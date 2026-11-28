@@ -1,1 +1,0 @@
-A `task_update` call that carries a `log` together with other fields no longer leaves the log entry behind when the call is refused. The log is now written only after every refusal, so retrying a corrected call records it once (#1975).

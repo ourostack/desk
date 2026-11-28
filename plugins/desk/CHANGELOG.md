@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.715 — 2026-11-28
+
+A `task_update` call that carries a `log` together with other fields no longer leaves the log entry behind when the call is refused. The log is now written only after every refusal, so retrying a corrected call records it once (#1975).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.714 — 2026-11-28
 
 Desk's MCP server now vendors Ouro UI v1.3.683, moved by Ouro Current.
