@@ -102,20 +102,27 @@ jobs:
         run: |
           set -euo pipefail
           # True when nothing the image runs differs between the deployed commit ($1) and this one ($2): only the
-          # release's stamps do. Plugin manifests count as stamps when they differ in `version` alone. Anything else
-          # under plugins/desk or hosted (the image's build context, less hosted/test), or a deployed commit this
-          # checkout doesn't have, means deploy.
+          # release's stamps do. The stamps are CHANGELOG.md, changelog.d/, and the release version itself, in the
+          # plugin manifests and the two activation JSON files (other activation files are not stamps). Every other
+          # change under plugins/desk or hosted (the image's build context, less hosted/test), a file that fails to
+          # parse, or a deployed commit this checkout doesn't have, means deploy.
           unchanged() {
-            git cat-file -e "$1^{commit}" 2>/dev/null || return 1
-            local files file old new
+            git cat-file -e "$1^{commit}" 2>/dev/null || { echo "::notice::$1 is not in this checkout; deploying."; return 1; }
+            local files file old new oldv newv
             files="$(git diff --no-renames --name-only "$1" "$2" -- plugins/desk hosted ':(exclude)hosted/test')" || return 1
+            oldv="$(git show "$1:plugins/desk/plugin.json" | jq -er .version)" || { echo "::warning::plugin.json at $1 has no readable version; deploying."; return 1; }
+            newv="$(git show "$2:plugins/desk/plugin.json" | jq -er .version)" || { echo "::warning::plugin.json at $2 has no readable version; deploying."; return 1; }
             while IFS= read -r file; do
               [ -n "$file" ] || continue
               case "$file" in
-                plugins/desk/CHANGELOG.md | plugins/desk/changelog.d/* | plugins/desk/activation/*) ;;
+                plugins/desk/CHANGELOG.md | plugins/desk/changelog.d/*) ;;
                 plugins/desk/plugin.json | plugins/desk/agency.json | plugins/desk/.claude-plugin/plugin.json)
-                  old="$(git show "$1:$file" | jq -S 'del(.version)')" || return 1
-                  new="$(git show "$2:$file" | jq -S 'del(.version)')" || return 1
+                  old="$(git show "$1:$file" | jq -S 'del(.version)')" || { echo "::warning::$file at $1 does not parse; deploying."; return 1; }
+                  new="$(git show "$2:$file" | jq -S 'del(.version)')" || { echo "::warning::$file at $2 does not parse; deploying."; return 1; }
+                  [ "$old" = "$new" ] || return 1 ;;
+                plugins/desk/activation/desk.activation.json | plugins/desk/activation/copilot-root.flattened-bundle.json)
+                  old="$(git show "$1:$file" | jq -S --arg v "$oldv" 'walk(if . == $v then "VERSION" else . end)')" || { echo "::warning::$file at $1 does not parse; deploying."; return 1; }
+                  new="$(git show "$2:$file" | jq -S --arg v "$newv" 'walk(if . == $v then "VERSION" else . end)')" || { echo "::warning::$file at $2 does not parse; deploying."; return 1; }
                   [ "$old" = "$new" ] || return 1 ;;
                 *) return 1 ;;
               esac
@@ -138,7 +145,7 @@ jobs:
               echo "current=true"
               echo "skip=true"
             } >> "$GITHUB_OUTPUT"
-            echo "$APP's $current runs the same code as $image; not deploying. The daily run brings the version stamps up to date."
+            echo "$APP's $current runs the same code as $image; not deploying. The next daily run brings the version stamps up to date."
             echo "Skipped: \`$current\` runs the same code as \`$image\`." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "current=false" >> "$GITHUB_OUTPUT"

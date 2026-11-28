@@ -34,6 +34,7 @@ const fixture = (t) => {
   write("plugins/desk/plugin.json", JSON.stringify({ name: "desk", version: "1.0.0", mcp: "a" }));
   write("plugins/desk/CHANGELOG.md", "one\n");
   write("plugins/desk/activation/desk.activation.json", '{"version":"1.0.0"}');
+  write("plugins/desk/activation/support-matrix.json", "[]\n");
   write("plugins/desk/mcp/index.js", "export {}\n");
   write("hosted/src/main.js", "export {}\n");
   write("hosted/test/a.test.js", "a\n");
@@ -85,6 +86,9 @@ for (const [name, file, text] of [
   ["Desk's MCP server", "plugins/desk/mcp/index.js", "export const x = 1\n"],
   ["a skill", "plugins/desk/skills/using-desk/SKILL.md", "new\n"],
   ["a manifest beyond its version", "plugins/desk/plugin.json", JSON.stringify({ name: "desk", version: "1.0.1", mcp: "b" })],
+  ["an activation file beyond the version", "plugins/desk/activation/desk.activation.json", '{"version":"1.0.1","schema_version":2}'],
+  ["an activation file that isn't a version-stamped JSON file", "plugins/desk/activation/support-matrix.json", "{}\n"],
+  ["an activation file that doesn't parse", "plugins/desk/activation/desk.activation.json", "{not json"],
 ]) {
   test(`a release that changes ${name} deploys`, (t) => {
     const f = choose(t, {});
