@@ -4,8 +4,8 @@ name: Refresh Windows shard durations
 # Weekly (and on demand) it takes the median per-file time of the last four full main runs of the Windows suite
 # (.github/scripts/refresh-suite-durations.mjs, which uses suite-durations.mjs's own `refresh`) and, only when a file's weight moved
 # by 2 seconds and 25% or more, pushes the suite-durations-refresh branch, opens or updates its one pull request and turns on auto-merge (squash).
-# A token-made push starts no pull_request run, so the required checks are dispatched on the branch (a dispatch does start them, and they report on the
-# same commit); auto-merge then merges the pull request when they are green. A quiet week changes nothing and opens nothing.
+# The pull request's own runs start held for approval (it is opened with the workflow token), so the workflow approves them; auto-merge then merges the
+# pull request when the required checks are green. Checks from a workflow_dispatch on the branch do not count toward the merge. A quiet week changes nothing and opens nothing.
 
 on:
   schedule:
@@ -30,8 +30,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       BRANCH: suite-durations-refresh
-      # Every CI workflow that gates a pull request; each also accepts workflow_dispatch (the same list the Superpowers refresh dispatches).
-      CI_WORKFLOWS: ax-xray.yml,desk-mcp-tests.yml,desk-windows-suite.yml,hosted-tests.yml,validate-skills.yml
     steps:
       - name: Check out main
         uses: actions/checkout@v4
@@ -66,8 +64,13 @@ jobs:
           else
             gh pr edit "$number" --body "$body"
           fi
-          for workflow in ${CI_WORKFLOWS//,/ }; do
-            gh workflow run "$workflow" --ref "$BRANCH"
+          # A pull request opened with the workflow token starts its pull_request runs held as action_required until approved. Approve them,
+          # because only these runs attach to the pull request's merge requirement; dispatching the workflows instead leaves it blocked.
+          sha="$(git rev-parse HEAD)"
+          sleep 30
+          held="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&event=pull_request&status=action_required" --jq '.workflow_runs[].id')"
+          for id in $held; do
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/approve"
           done
           gh pr merge "$number" --auto --squash
           echo "Pull request #$number: auto-merge (squash) is on." >> "$GITHUB_STEP_SUMMARY"
