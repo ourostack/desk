@@ -78,6 +78,7 @@ test("the workflow is weekly and manual, Linux only, bounded, never overlaps, an
   assert.equal(job.env.GH_TOKEN, "${{ github.token }}")
   const steps = job.steps.map((step) => step.run ?? "").join("\n")
   assert.match(steps, /gh pr merge .* --auto --squash/u)
+  assert.match(steps, /runs\/\$id\/approve/u, "the held pull_request runs are approved")
   assert.match(steps, /git push --force origin "HEAD:refs\/heads\/\$BRANCH"/u)
   assert.equal(job.steps.find((s) => s.id === "refresh").run.includes("git push"), false, "the no-change path pushes nothing")
   assert.match(job.steps.find((s) => s.run?.includes("git push"))["if"], /steps\.refresh\.outputs\.changed == 'true'/u)
