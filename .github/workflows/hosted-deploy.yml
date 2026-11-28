@@ -137,6 +137,9 @@ jobs:
           # A release run that found nothing to release leaves main where it was; the app already runs it.
           if [ "$current" = "$image" ]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
+            # Release runs that found nothing to release are the common case; a health check of an unchanged app
+            # only wakes it. A dispatch or the daily run still checks.
+            [ "$FORCE" = "true" ] || echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "$APP already runs $image."
           elif [ "$FORCE" != "true" ] && unchanged "${current##*:}" "$sha"; then
             # Both apps stay on the image the gateway runs; the health checks would only wake the app.
