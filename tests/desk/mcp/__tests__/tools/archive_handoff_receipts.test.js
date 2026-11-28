@@ -1,6 +1,6 @@
 // IPC controls are separate from suites imported by real Windows qualification.
 import "../_isolated_env.mjs"
-import { test, after } from "node:test"
+import { test, after, mock } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import { promises as io } from "node:fs"
@@ -100,4 +100,21 @@ test("actor receipts keep absent observations unknown after abort before action"
     assert.deepEqual(outcome.productionAttempts, [])
   })
   assert.equal(actor.exit.code, 0)
+})
+
+test("an actor's result wait outlasts the ordinary message bound but ends with the actor", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] })
+  try {
+    const slow = { role: "archive", pid: 1, messages: [], waiters: new Set(), exit: null }
+    const pending = actorMessage(slow, "result")
+    mock.timers.tick(6500)
+    slow.messages.push({ type: "result" })
+    for (const wake of slow.waiters) wake()
+    assert.deepEqual(await pending, { type: "result" })
+
+    const hung = { role: "archive", pid: 2, messages: [], waiters: new Set(), exit: null }
+    const never = actorMessage(hung, "result")
+    mock.timers.tick(20000)
+    await assert.rejects(never, /archive:result exceeded 20000ms/u)
+  } finally { mock.timers.reset() }
 })

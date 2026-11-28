@@ -268,6 +268,10 @@ function bounded(promise, ms, label) {
 // A forked actor's start includes importing Desk, which the coverage run instruments for every changed source file; that
 // alone took the two-actor race from 3.6 s to 6.8 s locally, so the start gets a wider bound than each later message.
 const STARTUP_MS = 20000
+// The result of a real archive (git plus native Windows calls) has no fixed cost either: a Windows runner's cold first
+// run of the archive passed in 9.7 s for the whole file but cut the 6 s wait on its 12.6 s run (#1973). The actor's own
+// 20 s lease already ends a hung actor, so the result wait takes that bound; every other message keeps 6 s.
+const RESULT_MS = 20000
 function next(actor, type) {
   const read = () => actor.messages.find((message) => message.type === type)
   if (read()) return Promise.resolve(read())
@@ -278,7 +282,7 @@ function next(actor, type) {
       else if (actor.exit) { actor.waiters.delete(wake); reject(new Error(`Actor ${actor.pid} exited before ${type}`)) }
     }
     actor.waiters.add(wake)
-  }), type === "hello" ? STARTUP_MS : 6000, `${actor.role}:${type}`)
+  }), type === "hello" ? STARTUP_MS : type === "result" ? RESULT_MS : 6000, `${actor.role}:${type}`)
 }
 export const actorMessage = next
 export function send(actor, value) {
