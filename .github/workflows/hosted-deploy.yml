@@ -4,6 +4,12 @@ name: Hosted Desk deploy
 # Desk, so this runs after a successful Desk release and deploys the newest Release Desk commit on main, never an
 # unreleased merge. A dispatch deploys that same newest release, so a gateway change ships with the next release.
 #
+# A release run skips the deploy when the app's image would run the same code: a deploy gives the app a new revision,
+# and a new revision starts a replica, which is billed at the active rate for the deploy's health checks and the
+# scale-down cooldown. Most releases change nothing the gateway runs (they stamp versions and fold changelog
+# fragments), so deploying each one kept the app from ever scaling to zero. A dispatch, and a daily run that catches
+# the version stamps up, always deploy the newest release.
+#
 # It signs in to Azure with OIDC as identity id-ourowork-github-prod, whose federated credential trusts
 # repo:ourostack@265728804/desk@1386529300:ref:refs/heads/main (hosted/infra/provision.sh; ourostack's OIDC subjects carry ids). The job therefore names no environment, which
 # would change the token's subject. Repository variables: AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, and
@@ -19,6 +25,8 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "37 9 * * *"
 
 permissions: {}
 
@@ -32,7 +40,8 @@ jobs:
     name: Deploy hosted Desk
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -88,8 +97,30 @@ jobs:
 
       - name: Choose the image
         id: image
+        env:
+          FORCE: ${{ github.event_name != 'workflow_run' }}
         run: |
           set -euo pipefail
+          # True when nothing the image runs differs between the deployed commit ($1) and this one ($2): only the
+          # release's stamps do. Plugin manifests count as stamps when they differ in `version` alone. Anything else
+          # under plugins/desk or hosted (the image's build context, less hosted/test), or a deployed commit this
+          # checkout doesn't have, means deploy.
+          unchanged() {
+            git cat-file -e "$1^{commit}" 2>/dev/null || return 1
+            local files file old new
+            files="$(git diff --no-renames --name-only "$1" "$2" -- plugins/desk hosted ':(exclude)hosted/test')" || return 1
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              case "$file" in
+                plugins/desk/CHANGELOG.md | plugins/desk/changelog.d/* | plugins/desk/activation/*) ;;
+                plugins/desk/plugin.json | plugins/desk/agency.json | plugins/desk/.claude-plugin/plugin.json)
+                  old="$(git show "$1:$file" | jq -S 'del(.version)')" || return 1
+                  new="$(git show "$2:$file" | jq -S 'del(.version)')" || return 1
+                  [ "$old" = "$new" ] || return 1 ;;
+                *) return 1 ;;
+              esac
+            done <<<"$files"
+          }
           sha="$(git rev-parse HEAD)"
           login_server="$(az acr show -n "$REGISTRY" --subscription "$SUBSCRIPTION" --query loginServer -o tsv)"
           image="$login_server/$APP:$sha"
@@ -100,6 +131,15 @@ jobs:
           if [ "$current" = "$image" ]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
             echo "$APP already runs $image."
+          elif [ "$FORCE" != "true" ] && unchanged "${current##*:}" "$sha"; then
+            # Both apps stay on the image the gateway runs; the health checks would only wake the app.
+            {
+              echo "image=$current"
+              echo "current=true"
+              echo "skip=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "$APP's $current runs the same code as $image; not deploying. The daily run brings the version stamps up to date."
+            echo "Skipped: \`$current\` runs the same code as \`$image\`." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "current=false" >> "$GITHUB_OUTPUT"
             echo "$APP runs $current; deploying $image."
@@ -122,6 +162,7 @@ jobs:
       # The previous revision keeps serving until the new one is ready, so /healthz alone could answer from the old
       # image. Wait until the latest revision runs the new image and is the ready one, then check /healthz.
       - name: Wait for the new revision and its health check
+        if: steps.image.outputs.skip != 'true'
         env:
           IMAGE: ${{ steps.image.outputs.image }}
           DESK_PUBLIC_URL: ${{ vars.DESK_PUBLIC_URL }}
@@ -160,6 +201,7 @@ jobs:
       # 10 s. It is never the app's startup or liveness probe, so this step fails the workflow but rolls nothing back;
       # rollback stays manual (hosted/README.md).
       - name: Wait for the deep health check
+        if: steps.image.outputs.skip != 'true'
         env:
           DESK_PUBLIC_URL: ${{ vars.DESK_PUBLIC_URL }}
         run: |
@@ -185,7 +227,8 @@ jobs:
 
       # The hooks receiver (plugins/desk/docs/webhooks.md) runs the same image as Container App ouro-desk-hooks, made
       # once by hosted/infra/provision-hooks.sh. Until it exists this step only says so. It follows the gateway even
-      # when the gateway already ran this image, so a receiver left behind catches up. It also copies the gateway's
+      # when the gateway already ran this image, so a receiver left behind catches up; a receiver already on it is
+      # left alone, because a health check would only wake it. It also copies the gateway's
       # account mapping and store settings (none of them secret), so an account removed from the gateway can't keep
       # managing hooks on the receiver.
       - name: Deploy the hooks receiver
@@ -220,10 +263,12 @@ jobs:
               echo "$HOOKS_APP's $name differs from $APP's; copying it."
             fi
           done
-          if [ "$shown" != "$IMAGE" ] || [ "${#wanted[@]}" -gt 0 ]; then
-            if [ "$shown" != "$IMAGE" ]; then echo "$HOOKS_APP runs $shown; deploying $IMAGE."; fi
-            az containerapp update -n "$HOOKS_APP" -g "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" --image "$IMAGE" ${wanted[@]+--set-env-vars "${wanted[@]}"} --output none
+          if [ "$shown" = "$IMAGE" ] && [ "${#wanted[@]}" -eq 0 ]; then
+            echo "$HOOKS_APP already runs $IMAGE with the gateway's settings."
+            exit 0
           fi
+          if [ "$shown" != "$IMAGE" ]; then echo "$HOOKS_APP runs $shown; deploying $IMAGE."; fi
+          az containerapp update -n "$HOOKS_APP" -g "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" --image "$IMAGE" ${wanted[@]+--set-env-vars "${wanted[@]}"} --output none
           show() { az containerapp show -n "$HOOKS_APP" -g "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" --query "$1" -o tsv; }
           deadline=$((SECONDS + 600))
           until [ "$(show properties.latestReadyRevisionName)" = "$(show properties.latestRevisionName)" ] \
