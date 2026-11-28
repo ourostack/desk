@@ -120,6 +120,15 @@ test("a running image whose commit this checkout lacks deploys", (t) => {
   assert.equal(out.skip, undefined);
 });
 
+test("a release run that finds the app already on the newest release skips its health checks, unless dispatched", (t) => {
+  const out = choose(t, {}).run();
+  assert.equal(out.current, "true");
+  assert.equal(out.skip, "true");
+  const forced = choose(t, { force: true }).run();
+  assert.equal(forced.current, "true");
+  assert.equal(forced.skip, undefined);
+});
+
 test("the health checks that would wake a skipped app are skipped with it, and the schedule is declared", () => {
   for (const name of ["Wait for the new revision and its health check", "Wait for the deep health check"]) {
     const start = workflow.indexOf(`- name: ${name}`);
