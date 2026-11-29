@@ -144,6 +144,19 @@ test("an install on the release channel loads the newer release's copy once, kee
   assert.match(newestReleaseLine(first), /^Desk's tools run 3\.2\.117, the newest release; this session's skill list, skill descriptions, agents and tool descriptions come from the 3\.2\.116 copy/u)
 })
 
+test("a serving copy whose version cannot be read is replaced by the newest release, and is never blamed on the channel", async () => {
+  const { pluginRoot, env, copiesDir } = await install("newest-unreadable-serving-")
+  for (const running of [null, undefined, ""]) {
+    const result = await ensureNewestRelease({ env, pluginRoot, running, fetchFn: github("3.2.117").fetchFn, copiesDir })
+    assert.equal(result.state, "loaded", `running ${JSON.stringify(running)}`)
+    assert.equal(result.latest, "3.2.117")
+    assert.equal(result.mcpRoot, path.join(copiesDir, "3.2.117", "mcp"))
+  }
+  const unreadableChannel = await ensureNewestRelease({ env, pluginRoot, running: null, fetchFn: github("banana").fetchFn, copiesDir })
+  assert.equal(unreadableChannel.state, "fell_back")
+  assert.equal(unreadableChannel.reason, "the release channel's version was not readable")
+})
+
 test("pruning tolerates a copy it cannot read", async (t) => {
   if (process.platform === "win32") return t.skip("a dangling link needs privileges on Windows")
   const { pluginRoot, env, copiesDir } = await install("newest-prune-")
