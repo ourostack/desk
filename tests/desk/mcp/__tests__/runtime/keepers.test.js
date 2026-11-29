@@ -43,6 +43,9 @@ test("gaming: a fix_system job survives later endings that ship nothing, and onl
   // Interleaving other endings does not reset the count of renewed waits on the same owned system.
   const renewed = [wait("a", -30, "release", -150), later(-120, { kind: "no_ready_work", checked: "q" }), wait("a", -10, "release", -90), later(-60, { kind: "no_ready_work", checked: "q" }), wait("a", 60, "release", -30), later(-1, { kind: "no_ready_work", checked: "q" })]
   assert.deepEqual(findings({ endings: renewed, now: NOW }).map((f) => f.kind), ["fix_system"])
+  // A wait on another owned system does not replace an expired one.
+  const switched = [expired, wait("a", 24 * 60, "release", -30), later(-1, { kind: "no_ready_work", checked: "q" })]
+  assert.deepEqual(findings({ endings: switched, now: NOW }).map((f) => [f.kind, f.on]), [["fix_system", "CI on PR 12"]])
   // An owned wait not yet expired and not renewed stays quiet after a no ready work ending.
   assert.deepEqual(findings({ endings: [wait("a", 30, "CI on PR 12"), later(-1, { kind: "no_ready_work", checked: "q" })], now: NOW }), [])
 })

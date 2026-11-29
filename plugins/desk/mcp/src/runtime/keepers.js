@@ -13,18 +13,21 @@ const OWNED_SYSTEM = /\b(ci|checks?|actions?|workflows?|merge[- ]?queue|auto[- ]
 
 const isOwnedWait = (ending) => ending.kind === "waiting" && OWNED_SYSTEM.test(String(ending.on))
 
-/** The last ending of each card, plus how many waits on the same thing it chained in a row, plus its outstanding wait on a system we
- *  own. That wait stands through later endings until a `done` with shipped evidence (the gate records `done` only once it verified
- *  `shipped:`), so a `no ready work`, `blocked` or other ending cannot hide it. Order comes from the ledger's own times. */
+/** The last ending of each card, plus how many waits on the same thing it chained in a row, plus its outstanding waits on systems we
+ *  own, one per system. Each stands through later endings until a `done` with shipped evidence (the gate records `done` only once it
+ *  verified `shipped:`), so a `no ready work`, `blocked` or a wait on another system cannot hide it. Order comes from the ledger's own times. */
 function lastPerCard(endings) {
   const cards = new Map()
   for (const e of [...endings].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     if (typeof e.card !== "string" || !e.ending) continue
     const before = cards.get(e.card)
     const chained = e.ending.kind === "waiting" && before?.ending.kind === "waiting" && before.ending.on === e.ending.on ? before.chained + 1 : e.ending.kind === "waiting" ? 1 : 0
-    let owned = before?.owned ?? null
-    if (e.ending.kind === "done" && typeof e.ending.shipped === "string" && e.ending.shipped.trim()) owned = null
-    else if (isOwnedWait(e.ending)) owned = { ...e.ending, chained: owned?.on === e.ending.on ? owned.chained + 1 : 1 }
+    let owned = before?.owned ?? new Map()
+    if (e.ending.kind === "done" && typeof e.ending.shipped === "string" && e.ending.shipped.trim()) owned = new Map()
+    else if (isOwnedWait(e.ending)) {
+      const on = String(e.ending.on)
+      owned = new Map(owned).set(on, { ...e.ending, chained: (owned.get(on)?.chained ?? 0) + 1 })
+    }
     cards.set(e.card, { ...e, chained, owned })
   }
   return cards
@@ -34,8 +37,7 @@ function lastPerCard(endings) {
 export function findings({ endings = [], leases = [], now }) {
   const out = []
   for (const [card, e] of lastPerCard(endings)) {
-    if (e.owned) {
-      const { on, blocks, expires, chained } = e.owned
+    for (const { on, blocks, expires, chained } of e.owned.values()) {
       if (Date.parse(expires) <= now) out.push({ kind: "fix_system", card, on, blocks, why: `its wait on ${on} expired ${expires}; ${on} is ours, so the job is to fix it and end \`done\` with what shipped` })
       else if (chained >= RENEWED_WAITS) out.push({ kind: "fix_system", card, on, blocks, why: `it has waited on ${on} ${chained} times; ${on} is ours, so the job is to fix it and end \`done\` with what shipped` })
     }
