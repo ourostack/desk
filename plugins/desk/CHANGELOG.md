@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.735 — 2026-11-29
+
+### Boot's migration recovery command now runs
+
+Boot could tell a session to run a migration (`02-tidy-desk`) with `mcp/scripts/migrations.js` and the command failed two ways: Desk's release copies (`~/.cache/ouroboros-skills/desk/release-copies`) kept `mcp/`, `skills/`, `docs/` and the rest but not `migrations/`, so the copy's own runner answered "Desk has no migration 02-tidy-desk", and the command could name a plugin root with no `mcp/scripts/migrations.js` on disk (a session's skill folder, a cache entry Agency had since replaced). New release copies now keep `migrations/`, and the startup line names a runner that is on disk and defines the migration: the plugin root's own when it can, else the newest complete release copy that can. A required migration stays pending until it has run; nothing is marked done, and when no runner is on disk the line is as before.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.734 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.701, moved by Ouro Current.
