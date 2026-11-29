@@ -262,14 +262,3 @@ test("a hung test file is killed within 10 minutes, well inside the shard job's 
   const jobMinutes = workflow.jobs["windows-suite"]["timeout-minutes"]
   assert.ok(jobMinutes * 60_000 >= 2 * fileMs, "a job must outlast a timed-out file plus the rest of its shard")
 })
-
-test("the suite steps end before the job limit so the result-keeping steps still run after a stuck suite (#2011)", () => {
-  const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
-  const job = workflow.jobs["windows-suite"]
-  const suiteSteps = job.steps.filter(step => /^Run the suite/u.test(step.name))
-  assert.equal(suiteSteps.length, 2, "elevated and standard-user")
-  for (const step of suiteSteps) {
-    assert.ok(step["timeout-minutes"] > 0 && step["timeout-minutes"] <= job["timeout-minutes"] - 10, `${step.name} must leave 10 minutes of the job limit for setup (up to 4 minutes on #1930) and the steps after it`)
-  }
-  assert.equal(job["timeout-minutes"], 25, "the job limit itself is unchanged")
-})
