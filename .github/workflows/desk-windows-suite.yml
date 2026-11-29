@@ -130,6 +130,8 @@ jobs:
 
       - name: Run the suite (elevated)
         if: matrix.mode == 'elevated'
+        # A step limit under the job limit lets the runner cancel a stuck suite itself, so the steps below still run and keep the finished files. A job-limit cancel ran none of them (#2011).
+        timeout-minutes: 20
         shell: pwsh
         run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/26 --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
         env:
@@ -139,6 +141,8 @@ jobs:
 
       - name: Run the suite (standard user)
         if: matrix.mode == 'standard'
+        # A step limit under the job limit lets the runner cancel a stuck suite itself, so the steps below still run and keep the finished files. A job-limit cancel ran none of them (#2011).
+        timeout-minutes: 20
         shell: pwsh
         run: |
           $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/26 --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
