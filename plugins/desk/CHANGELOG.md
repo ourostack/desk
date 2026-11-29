@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.723 — 2026-11-29
+
+A stuck session is now replaced like for like. [Session resumption](skills/session-resumption/SKILL.md#replace-a-stuck-session-like-for-like) says the replacement keeps the old session's place in the tree (a top-level session stays top-level, never the replacer's child), its model, context tier, reasoning effort, workspace and mode, replaces one session with one, and takes over every session that reported to the old one. The skill also loads when a stuck session is being replaced. Before this, a stuck Opus lead was replaced by a Sonnet child with a smaller context in a separate worktree.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.722 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.689, moved by Ouro Current.
