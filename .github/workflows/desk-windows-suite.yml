@@ -130,8 +130,8 @@ jobs:
 
       - name: Run the suite (elevated)
         if: matrix.mode == 'elevated'
-        # A step limit under the job limit lets the runner cancel a stuck suite itself, so the steps below still run and keep the finished files. A job-limit cancel ran none of them (#2011).
-        timeout-minutes: 20
+        # Shards take about 5 minutes. A step limit well under the job limit (setup has taken up to 4 minutes) lets the runner cancel a stuck suite and still run the steps below that keep the finished files. A job-limit cancel on #2011's shard 23 ran none of them; why is unobserved, so this is a hedge, not a known fix.
+        timeout-minutes: 15
         shell: pwsh
         run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/26 --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
         env:
@@ -141,8 +141,8 @@ jobs:
 
       - name: Run the suite (standard user)
         if: matrix.mode == 'standard'
-        # A step limit under the job limit lets the runner cancel a stuck suite itself, so the steps below still run and keep the finished files. A job-limit cancel ran none of them (#2011).
-        timeout-minutes: 20
+        # Shards take about 5 minutes. A step limit well under the job limit (setup has taken up to 4 minutes) lets the runner cancel a stuck suite and still run the steps below that keep the finished files. A job-limit cancel on #2011's shard 23 ran none of them; why is unobserved, so this is a hedge, not a known fix.
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/26 --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
