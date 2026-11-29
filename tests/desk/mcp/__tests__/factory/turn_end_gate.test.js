@@ -5,6 +5,8 @@ import path from "node:path"
 import { spawn, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { checkTurnEnd, endingOf } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
+import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { scratch, ID, START, END } from "./_session_helpers.js"
 
 const NOW = Date.parse(END)
@@ -49,6 +51,21 @@ const receipt = (hours = 2, over = {}) => ({ sessionId: ID, automation: { id: WA
 const WAKE_STEP = ["save_session_automation", { interval: "once", prompt: "<redacted>" }, receipt()]
 const CLEAR_STEP = ["save_session_automation", { clear: true }, { sessionId: ID }]
 const FOCUS_STEP = ["task_focus", FOCUS, focused()]
+
+test("an expired gate-recorded CI wait survives a later no-ready-work ending", () => scratch(async ctx => {
+  const first = await fixture(ctx, "copilot", {
+    steps: [FOCUS_STEP, WAKE_STEP],
+    reply: `Ending: waiting; on: CI run 77; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: merge`,
+  })
+  assert.equal((await checkTurnEnd(first)).status, "complete")
+  const later = await fixture(ctx, "copilot", { reply: "Ending: no ready work; checked: issue queue" })
+  const now = NOW + 3 * 3600_000
+  assert.equal((await checkTurnEnd({ ...later, now: () => now })).status, "complete")
+  const result = findings({ endings: readEndings(endingsDir(ctx.env)), now })
+  assert.deepEqual(result.map(({ kind, card, on }) => ({ kind, card, on })), [
+    { kind: "fix_system", card: "desk-plugin/keep-moving", on: "CI run 77" },
+  ])
+}))
 
 for (const host of ["copilot", "claude"]) {
   test(`${host}: an open card with no Ending line gets one correction naming the four endings`, () => scratch(async ctx => {
