@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream"
 import { gzipSync } from "node:zlib"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import { checkStaleDesk } from "../../../../../plugins/desk/mcp/src/runtime/stale-desk.js"
-import { ensureNewestRelease, extractRelease, newestReleaseLine, tarFiles } from "../../../../../plugins/desk/mcp/src/runtime/newest-release.js"
+import { ensureNewestRelease, extractRelease, healReleaseCopies, newestReleaseLine, tarFiles } from "../../../../../plugins/desk/mcp/src/runtime/newest-release.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { idleSearchEngine } from "./_in_process_desk.js"
@@ -239,6 +239,8 @@ test("a copy an older loader made without migrations gets them from the same rel
   const offline = await ensureNewestRelease({ ...options, fetchFn: async (url) => (url.endsWith("plugin.json") ? { ok: true, status: 200, text: async () => JSON.stringify({ version: "3.2.117" }) } : { ok: false, status: 503 }) })
   assert.equal(offline.state, "loaded")
   assert.equal(existsSync(path.join(legacy, "migrations")), false, "offline, nothing is invented")
+  assert.match(offline.migrations_missing, /download failed/u, "and the result says why")
+  assert.match(newestReleaseLine(offline), /3\.2\.117 copy has no migration runner and Desk could not add it/u)
   const other = await ensureNewestRelease({ ...options, fetchFn: github("3.2.117", { tarball: () => gzipSync(tarOf(release("3.2.118"))) }).fetchFn })
   assert.equal(other.state, "loaded")
   assert.equal(existsSync(path.join(legacy, "migrations")), false, "a tarball of another version is not mixed in")
@@ -255,6 +257,25 @@ test("a copy an older loader made without migrations gets them from the same rel
   writeFileSync(path.join(noFolder, ".complete.json"), "{}")
   await ensureNewestRelease({ ...options, fetchFn: github("3.2.119", { tarball: () => gzipSync(tarOf({ [`${top}/plugins/desk/plugin.json`]: JSON.stringify({ version: "3.2.119" }) })) }).fetchFn })
   assert.equal(existsSync(path.join(noFolder, "migrations")), false, "a release with no migrations adds no folder")
+})
+
+test("healReleaseCopies adds migrations to the newest legacy copy whatever version the caller runs, and says when it cannot", async () => {
+  const { env, copiesDir } = await install("newest-heal-")
+  assert.deepEqual(await healReleaseCopies({ env, copiesDir, fetchFn: github("3.2.117").fetchFn }), { state: "none" }, "no copies, nothing to do")
+  const legacy = path.join(copiesDir, "3.2.117")
+  mkdirSync(path.join(legacy, "mcp"), { recursive: true })
+  writeFileSync(path.join(legacy, ".complete.json"), "{}")
+  const failed = await healReleaseCopies({ env, copiesDir, fetchFn: async () => ({ ok: false, status: 503 }) })
+  assert.equal(failed.state, "failed")
+  assert.equal(failed.version, "3.2.117")
+  assert.match(failed.reason, /download failed/u)
+  assert.equal(existsSync(path.join(legacy, "migrations")), false)
+  const gh = github("3.2.117")
+  assert.deepEqual(await healReleaseCopies({ env, copiesDir, fetchFn: gh.fetchFn }), { state: "healed", version: "3.2.117" })
+  assert.equal(readFileSync(path.join(legacy, "migrations", "02-tidy-desk.md"), "utf8"), "migration")
+  assert.deepEqual(await healReleaseCopies({ env, copiesDir, fetchFn: gh.fetchFn }), { state: "none" })
+  assert.equal(gh.tarballs(), 1)
+  assert.deepEqual(await healReleaseCopies({ env: { ...env, DESK_NEWEST_RELEASE: "0" }, copiesDir, fetchFn: gh.fetchFn }), { state: "none" })
 })
 
 test("the outcome sentence is empty for a state with nothing to say", () => {

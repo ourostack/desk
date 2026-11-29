@@ -1773,7 +1773,7 @@ test("bootOnce: migrations run first; a pending one that needs a restart stops b
   assert.ok(cannotRun.degraded.some((line) => line.includes("its Migrate failed")))
 })
 
-test("bootOnce: a migration stop with no runnable runner on disk first lets the release step add a legacy copy's migrations", async () => {
+test("bootOnce: a migration stop with no runnable runner on disk first adds a legacy copy's migrations, and says when it cannot", async () => {
   const root = await mkDeskWorkspace()
   const pluginRoot = await mkTempRoot("boot-runner-")
   await fs.mkdir(path.join(pluginRoot, "mcp", "scripts"), { recursive: true })
@@ -1781,15 +1781,21 @@ test("bootOnce: a migration stop with no runnable runner on disk first lets the 
   await fs.writeFile(path.join(pluginRoot, "mcp", "scripts", "migrations.js"), "")
   await fs.writeFile(path.join(pluginRoot, "migrations", "01-move.md"), "")
   const env = osEnv({ DESK: root, XDG_CACHE_HOME: await mkTempRoot("boot-cache-") })
-  const asked = []
-  const staleDeskFn = async (options) => { asked.push(options.pluginRoot); return null }
+  let asked = 0
+  const healCopiesFn = async () => { asked += 1; return { state: "healed", version: "3.2.735" } }
   const migrationsFn = async () => [{ id: "01-move", state: "restart", description: "moves the desk" }]
-  await healthyBoot(root, { env, migrationsFn, staleDeskFn, pluginRoot })
-  assert.deepEqual(asked, [], "a runner that can run it needs no download")
+  await healthyBoot(root, { env, migrationsFn, healCopiesFn, pluginRoot })
+  assert.equal(asked, 0, "a runner that can run it needs no download")
   const bare = await mkTempRoot("boot-no-runner-")
-  const stopped = await healthyBoot(root, { env, migrationsFn, staleDeskFn: async (options) => { asked.push(options.pluginRoot); throw new Error("offline") }, pluginRoot: bare })
-  assert.deepEqual(asked, [bare], "without one it asks first, and an answer that fails changes nothing")
-  assert.equal(stopped.status, "degraded")
+  const healed = await healthyBoot(root, { env, migrationsFn, healCopiesFn, pluginRoot: bare })
+  assert.equal(asked, 1, "without one it heals first, with the booting root being the copy itself or not")
+  assert.equal(healed.status, "degraded")
+  const failed = await healthyBoot(root, { env, migrationsFn, healCopiesFn: async () => ({ state: "failed", version: "3.2.735", reason: "the download failed (offline)" }), pluginRoot: bare })
+  assert.ok(failed.instructions.some((line) => /could not add the migration runner to its 3\.2\.735 release copy \(the download failed \(offline\)\).*stays pending/u.test(line)))
+  const before = await healthyBoot(root, { env, healCopiesFn: async () => ({ state: "failed", version: "3.2.735", reason: "offline" }), pluginRoot: bare })
+  assert.ok(before.pending.some((line) => /3\.2\.735 release copy has no migrations and Desk could not add them \(offline\)/u.test(line)), "a boot served from the copy says so when no migration could be checked")
+  const thrown = await healthyBoot(root, { env, migrationsFn, healCopiesFn: async () => { throw new Error("boom") }, pluginRoot: bare })
+  assert.equal(thrown.status, "degraded", "a heal that throws changes nothing")
 })
 
 test("bootOnce: agent-work, unchecked and ran migrations become instructions while boot continues", async () => {

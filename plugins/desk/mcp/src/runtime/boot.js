@@ -88,6 +88,7 @@ import { resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-res
 import { installCardGuard } from "../desk/card-commit-guard.js"
 import { NEW_WORK_INSTRUCTION, NEW_WORK_INSTRUCTION_UNATTENDED, NO_TASK_INSTRUCTION, NO_TASK_INSTRUCTION_TEXT, ROUTE_CHECKED, UNMATCHED_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION_TEXT, formatBootText, lastSyncedAt, notesInstruction, pushRoute, readAgentsMd, shownRepoPath, syncSummary } from "./boot-text.js"
 import { checkStaleDesk } from "./stale-desk.js"
+import { healReleaseCopies } from "./newest-release.js"
 import { checkPluginUpdate } from "./plugin-update.js"
 import { checkReleaseAlert } from "./release-alert.js"
 import { planStaleRefresh, startStaleRefresh, startedLine } from "./stale-desk-refresh.js"
@@ -1267,6 +1268,7 @@ export async function bootOnce({
   personFn = improvementPerson,
   memberFn = resolveMember,
   staleDeskFn = checkStaleDesk,
+  healCopiesFn = healReleaseCopies,
   pluginUpdateFn = checkPluginUpdate,
   otherSessionsFn = otherSessions,
   releaseAlertFn = checkReleaseAlert,
@@ -1285,6 +1287,15 @@ export async function bootOnce({
   // Migrations settle before anything touches `$DESK/`: a stale pre-migration
   // path must never be scanned or synced.
   let migrationEntries = []
+  // A release copy an older loader made lacks the migrations folder. A boot served from that copy (pluginRoot is the copy, so the
+  // release step sees nothing newer) would detect no migration at all, and the runner the line names would not exist: add the folder
+  // first. Bounded by its own budget, never rejects, and does nothing once the folder is there. A failure is said below; the migration stays pending.
+  let heal = null
+  const healNow = async () => { heal ??= await Promise.resolve().then(() => healCopiesFn({ env })).catch(() => ({ state: "none" })) }
+  if (!(taskOnly && taskQuery !== null) && !startupChangesNothing(env) && !existsSync(path.join(pluginRoot, "migrations"))) {
+    await healNow()
+    if (heal.state === "failed") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and Desk could not add them (${heal.reason})`)
+  }
   try {
     // A task-only boot follows a full boot of the same session, which ran the migration checks.
     migrationEntries = taskOnly && taskQuery !== null ? [] : await migrationsFn({ pluginRoot, env, cwd })
@@ -1316,10 +1327,10 @@ export async function bootOnce({
     ] }
   }
   if (stopForMigration) {
-    // A release copy an older loader made lacks the migrations folder, and the step that checks the release channel adds it; it only
-    // runs after this return, so when no runner on disk can run a pending migration it runs first (bounded by its own budget, never rejects).
-    if (!startupChangesNothing(env) && migrationEntries.some((entry) => runnableRoot(pluginRoot, entry.id, env) === null)) await Promise.resolve().then(() => staleDeskFn({ env, pluginRoot, agentHost: host.agent, now })).catch(() => null)
+    // Detection found a migration but no runner on disk can run it: the pluginRoot has migrations, the copy the line would name has none.
+    if (!startupChangesNothing(env) && migrationEntries.some((entry) => runnableRoot(pluginRoot, entry.id, env) === null)) await healNow()
     const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform, env).replace(/^Desk migrations: /u, ""))
+    if (heal?.state === "failed") instructions.push(`Desk could not add the migration runner to its ${heal.version} release copy (${heal.reason}); no runner is available yet, so the migration stays pending and the next session start tries again.`)
     return { ...emptyResult({ status: "degraded", degraded, pending, root, host }), instructions, migrations: migrationSummary }
   }
 
