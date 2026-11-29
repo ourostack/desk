@@ -10,11 +10,14 @@
 // appended here comes last and wins. Anything less certain (no override, a remote that is not HTTPS, no account that can
 // reach it) leaves the environment untouched.
 
+import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 
 import { fastGitAnswer } from "./fast-refs.js"
 
 const NETWORK_COMMANDS = new Set(["fetch", "pull", "push"])
+// Commands that fetch a missing object from a partial clone's promisor remote on their own.
+const LAZY_COMMANDS = new Set(["write-tree", "read-tree", "cat-file", "checkout", "merge", "diff", "show", "reset", "restore", "archive"])
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u
 const REPO = /^[A-Za-z0-9._-]+$/u
 const HOST = /^[a-z0-9][a-z0-9.-]*$/iu
@@ -24,6 +27,9 @@ const ACCESS_TIMEOUT_MS = 5000
 const CACHE_MS = 5 * 60_000
 
 const lookupCache = new Map()
+
+/** Forgets what gh said, for a caller (a test) that changes the accounts under a running process. */
+export function resetIdentityCache() { lookupCache.clear() }
 
 /** `{ origin, host, user, owner, repo }` for an HTTPS repository URL with no embedded password, else `null`. */
 export function parseHttpsRemote(url) {
@@ -142,17 +148,52 @@ function remoteUrl({ spawn, root, args, env }) {
   return read(upstream === "" ? "origin" : upstream)
 }
 
+// The token variable Git's `gh` helper would answer with for this host, "" when none is set.
+function inheritedToken(env, host) {
+  const names = host === "github.com" ? ["GH_TOKEN", "GITHUB_TOKEN"] : ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
+  return names.map((name) => env[name] ?? "").find((value) => value !== "") ?? ""
+}
+
+// Whether the token the session inherited can already use the repository: a correctly scoped service or CI token is kept.
+function inheritedCanUse({ host, token, owner, repo, push, env, spawn, cache, now }) {
+  const digest = createHash("sha256").update(token).digest("hex")
+  return remembered(cache, now, ["inherited", host, digest, owner, repo, push].join("\0"), () => {
+    const field = push ? "push" : "pull"
+    const result = spawn("gh", ["api", `repos/${owner}/${repo}`, "--hostname", host, "--jq", `.permissions.${field}`], { windowsHide: true, encoding: "utf8", timeout: ACCESS_TIMEOUT_MS, env: { ...cleanEnv(env), GH_TOKEN: token } })
+    return result.status === 0 && result.stdout.trim() === "true"
+  })
+}
+
+// The remote a lazy fetch goes to: the partial clone's promisor remote, "" when the checkout is not a partial clone.
+function promisorRemote({ spawn, root, env }) {
+  const named = gitText(spawn, root, ["config", "--get", "extensions.partialclone"], env)
+  return named !== "" ? named : gitText(spawn, root, ["config", "--get", "remote.origin.promisor"], env) === "true" ? "origin" : ""
+}
+
 /**
- * `env` for one Git command. For a fetch, pull or push whose remote is an HTTPS repository, and only when `env` already
- * overrides credential helpers, the result ends with a helper for the first signed-in `gh` account that can reach the
- * repository (the account named in the URL first, then its owner, then the rest). Any other command or situation returns
- * `env` itself. `spawn` runs both `git` and `gh`.
+ * `env` for one Git command. For a fetch, pull or push, or a command that lazily fetches a partial clone's missing objects,
+ * whose remote is an HTTPS repository, and only when `env` already overrides credential helpers or carries a token variable,
+ * the result ends with a helper for the first signed-in `gh` account that can reach the repository (the account named in
+ * the URL first, then its owner, then the rest). A token the session inherited that can already reach the repository is
+ * kept, and when no account can reach it nothing is substituted. Any other command or situation returns `env` itself.
+ * `spawn` runs both `git` and `gh`.
  */
 export function remoteIdentityEnv({ root, args, env, spawn, cache = lookupCache, now = Date.now }) {
-  if (!NETWORK_COMMANDS.has(args[0]) || !hasCredentialOverride(env)) return env
-  const remote = parseHttpsRemote(remoteUrl({ spawn, root, args, env }))
+  const lazy = LAZY_COMMANDS.has(args[0])
+  if (!NETWORK_COMMANDS.has(args[0]) && !lazy) return env
+  const tokenSet = TOKEN_VARIABLES.some((name) => name !== "GH_HOST" && (env[name] ?? "") !== "")
+  if (!hasCredentialOverride(env) && !tokenSet) return env
+  let url
+  if (lazy) {
+    const promisor = promisorRemote({ spawn, root, env })
+    if (promisor === "") return env
+    url = gitText(spawn, root, ["config", "--get", `remote.${promisor}.url`], env)
+  } else url = remoteUrl({ spawn, root, args, env })
+  const remote = parseHttpsRemote(url)
   if (remote === null) return env
   const push = args[0] === "push"
+  const token = inheritedToken(env, remote.host)
+  if (token !== "" && inheritedCanUse({ ...remote, token, push, env, spawn, cache, now })) return env
   const named = [remote.user, remote.owner, ...signedInLogins({ host: remote.host, env, spawn, cache, now })]
   const candidates = [...new Set(named)].filter((login) => login !== null && LOGIN.test(login))
   const login = candidates.find((candidate) => canUse({ ...remote, login: candidate, push, env, spawn, cache, now }))

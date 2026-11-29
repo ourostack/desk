@@ -7,7 +7,7 @@ import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { credentialHelperFor, ghEnvFor, hasCredentialOverride, parseHttpsRemote, remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
+import { credentialHelperFor, ghEnvFor, hasCredentialOverride, parseHttpsRemote, remoteIdentityEnv, resetIdentityCache } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 
 const APP_OVERRIDE = { GIT_CONFIG_PARAMETERS: "'credential.https://github.com.helper=' 'credential.https://github.com.helper=copilot'", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.interactive", GIT_CONFIG_VALUE_0: "never" }
@@ -186,7 +186,9 @@ test("delivery fetches and pushes with the remote's account, and local commands 
     if (args[2] === "diff" || args[2] === "log") seen.push({ command: args[2], key: options.env.GIT_CONFIG_PARAMETERS })
     return spawnSync(command, args, options)
   }
-  const saved = Object.fromEntries(Object.keys(APP_OVERRIDE).map((key) => [key, process.env[key]]))
+  const ambient = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
+  const saved = Object.fromEntries([...Object.keys(APP_OVERRIDE), ...ambient].map((key) => [key, process.env[key]]))
+  for (const name of ambient) delete process.env[name]
   Object.assign(process.env, APP_OVERRIDE)
   try {
     const result = deliver({ root, spawnGit })
@@ -259,4 +261,98 @@ test("gh's environment skips bad names, uses an enterprise host's own token vari
   const ghe = ghEnvFor({ ...base, host: "example.ghe.com", spawn: fakeSpawn({ logins: ["a"], access: { a: { pull: true, push: true } } }).spawn })
   assert.deepEqual([ghe.GH_ENTERPRISE_TOKEN, ghe.GH_HOST], ["secret-a", "example.ghe.com"])
   assert.equal(ghEnvFor({ ...base, spawn: fakeSpawn({ logins: ["a"], tokens: [], access: { a: { pull: true, push: true } } }).spawn }), base.env, "an account with no token is skipped")
+})
+
+// A synthetic partial clone whose lazy fetch reaches a fake `git-remote-https`: it asks Git's real credential protocol for
+// the remote's password, records it, and refuses, so what `git write-tree` itself sends is observable without a network.
+// `gh` is a fake too: `personal` is signed in and may read the repository; `work` is not.
+async function partialCloneFixture({ ghAccounts = "personal" } = {}) {
+  resetIdentityCache()
+  const fs = await import("node:fs/promises")
+  const base = await mkTempRoot("desk-partial-")
+  const origin = `${base}/origin`
+  const clone = `${base}/clone`
+  const bin = `${base}/bin`
+  const record = `${base}/asked.txt`
+  await fs.mkdir(bin)
+  git(base, ["init", "-q", origin])
+  await fs.writeFile(`${origin}/card.md`, "synthetic card\n")
+  git(origin, ["add", "."])
+  git(origin, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"])
+  git(origin, ["config", "uploadpack.allowFilter", "true"])
+  git(origin, ["config", "uploadpack.allowAnySHA1InWant", "true"])
+  git(base, ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, clone])
+  git(clone, ["remote", "set-url", "origin", "https://github.com/arimendelow/desk.git"])
+  await fs.writeFile(`${bin}/git-remote-https`, `#!/bin/sh
+read first
+out=$(printf 'protocol=https\\nhost=github.com\\npath=arimendelow/desk.git\\n\\n' | git credential fill 2>/dev/null)
+printf '%s\\n' "$out" | grep '^password=' >> "${record}"
+echo "remote: Repository not found." >&2
+exit 1
+`, { mode: 0o755 })
+  await fs.writeFile(`${bin}/gh`, `#!/bin/sh
+case "$1 $2" in
+  "auth status") for a in ${ghAccounts}; do echo "  ✓ Logged in to github.com account $a (keyring)"; done ;;
+  "auth token") u=$6; for a in ${ghAccounts}; do [ "$a" = "$u" ] && { echo "secret-$u"; exit 0; }; done; exit 1 ;;
+  *) [ "$GH_TOKEN" = "secret-personal" ] && { echo true; exit 0; }; [ "$GH_TOKEN" = "service-token" ] && { echo true; exit 0; }; echo "HTTP 404" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 })
+  const lines = git(clone, ["ls-tree", "-r", "origin/HEAD"]).split("\n")
+  const blob = lines[0].split(/\s+/u)[2]
+  const index = `${base}/index`
+  const ambient = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:GIT_CONFIG_|GH_|GITHUB_)/u.test(name)))
+  const env = {
+    ...ambient,
+    // A developer's launcher shims for git and gh would add their own accounts, so they stay off this PATH.
+    PATH: [bin, ...String(process.env.PATH).split(":").filter((dir) => !dir.includes("/.local/bin"))].join(":"),
+    GIT_EXEC_PATH: bin,
+    GIT_INDEX_FILE: index,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_PARAMETERS: "'credential.https://github.com.helper=' 'credential.https://github.com.helper=!f() { echo username=work; echo password=$GH_TOKEN; }; f'",
+    GH_TOKEN: "work-token",
+  }
+  const seed = spawnSync("git", ["-C", clone, "update-index", "--add", "--cacheinfo", `100644,${blob},card.md`], { encoding: "utf8", env })
+  assert.equal(seed.status, 0, seed.stderr)
+  const asked = async () => (await fs.readFile(record, "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
+  return { clone, env, asked }
+}
+
+test("a missing blob's lazy fetch during write-tree is made with the account that can reach the desk, not the inherited work token", async () => {
+  const { gitText } = {}
+  void gitText
+  const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
+  const { clone, env, asked } = await partialCloneFixture()
+  const out = casGit(spawnSync, clone, ["write-tree"], { env })
+  assert.equal(out.ok, false, "the fetch stub always refuses, so write-tree stops there")
+  assert.deepEqual(await asked(), ["password=secret-personal"], out.stderr)
+})
+
+test("an inherited token that can already reach the desk is kept for a lazy fetch", async () => {
+  const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
+  const { clone, env, asked } = await partialCloneFixture()
+  casGit(spawnSync, clone, ["write-tree"], { env: { ...env, GH_TOKEN: "service-token" } })
+  assert.deepEqual(await asked(), ["password=service-token"])
+})
+
+test("with no signed-in account that can reach the desk, the lazy fetch keeps the inherited credential and fails as before", async () => {
+  const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
+  const { clone, env, asked } = await partialCloneFixture({ ghAccounts: "stranger" })
+  const out = casGit(spawnSync, clone, ["write-tree"], { env })
+  assert.equal(out.ok, false)
+  assert.deepEqual(await asked(), ["password=work-token"])
+  assert.doesNotMatch(out.stderr, /secret-|work-token/u)
+})
+
+test("a checkout that is not a partial clone, or has no token or override, is left as it was", async () => {
+  const root = await mkTempRoot("desk-lazy-none-")
+  git(root, ["init", "-q"])
+  const { spawn } = fakeSpawn({ config: { "remote.origin.url": ORG_REMOTE }, logins: ["arimendelow"], access: { arimendelow: { pull: true, push: true } } })
+  const env = { GH_TOKEN: "work-token" }
+  assert.equal(remoteIdentityEnv({ root, args: ["write-tree"], env, spawn, cache: new Map() }), env, "not a partial clone")
+  const partial = fakeSpawn({ config: { "remote.origin.promisor": "true", "remote.origin.url": ORG_REMOTE }, logins: ["arimendelow"], access: { arimendelow: { pull: true, push: true } } })
+  const plain = {}
+  assert.equal(remoteIdentityEnv({ root, args: ["write-tree"], env: plain, spawn: partial.spawn, cache: new Map() }), plain, "no token and no override")
+  assert.match(remoteIdentityEnv({ root, args: ["write-tree"], env, spawn: partial.spawn, cache: new Map() }).GIT_CONFIG_PARAMETERS, /--user arimendelow /u, "a partial clone with a token that cannot reach it")
 })
