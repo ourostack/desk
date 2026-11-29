@@ -94,8 +94,38 @@ function ghFailure(args, result, host) {
 const FIRST_PUSH_MS = 60_000
 const REPEAT_PUSH_MS = 330_000
 
-/** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it. */
-export function publishPullRequest({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
+// GitHub lists at most 250 commits for one pull request, and checks that read a PR's commits fail past that.
+const MAX_PR_COMMITS = 200
+
+/** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it.
+ *  A candidate more than MAX_PR_COMMITS ahead of `onto` goes up in ancestry-ordered batches, each its own pull request. */
+export function publishPullRequest(args) {
+  const { git, head } = args
+  let onto = args.onto
+  for (;;) {
+    let candidate = head
+    // A bad id falls through to publishOne, which refuses it before anything is pushed.
+    if (OBJECT_ID.test(String(head)) && OBJECT_ID.test(String(onto))) {
+      const unreadable = (what) => Object.assign(new Error(`Check that git rev-list --count ${onto}..${head} works in this repository, then run it again: this batch was not pushed because git rev-list returned no usable ${what} for them, so the batch's size is unknown; earlier batches of this publication may already have merged`), { code: "pr_publication_run_it_again_the_size_unknown" })
+      const counted = git(["rev-list", "--count", `${onto}..${head}`])
+      const count = counted.status === 0 && /^\d+$/u.test(String(counted.stdout).trim()) ? Number(String(counted.stdout).trim()) : NaN
+      if (Number.isNaN(count)) throw unreadable("count")
+      if (count > MAX_PR_COMMITS) {
+        const listed = git(["rev-list", "--topo-order", "--reverse", `${onto}..${head}`])
+        const commits = listed.status === 0 ? String(listed.stdout).split("\n").filter((id) => id !== "") : []
+        if (commits.length !== count || commits.some((id) => !OBJECT_ID.test(id))) throw unreadable("list")
+        // Every commit's ancestors come before it in this order, so the Nth commit is at most N commits ahead of `onto`.
+        candidate = commits[MAX_PR_COMMITS - 1]
+      }
+    }
+    const published = publishOne({ ...args, head: candidate, onto })
+    if (candidate === head) return published
+    // publishOne only returns once the candidate is an ancestor of the upstream, so the next round starts strictly ahead of this one.
+    onto = published.head
+  }
+}
+
+function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
   // Both candidates must be object ids: a head or base that was never read would build a branch name, and a command, with nothing in them.
   if (!OBJECT_ID.test(String(head)) || !OBJECT_ID.test(String(onto))) {
     throw Object.assign(new Error("Run it again: Desk has no readable commit to publish, so nothing was pushed"), { code: "pr_publication_run_it_again_desk_has_no" })
