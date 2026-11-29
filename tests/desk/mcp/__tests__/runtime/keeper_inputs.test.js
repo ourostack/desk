@@ -134,3 +134,54 @@ test("a track or desk folder that cannot be listed makes the source partial, not
   assert.match(inputs.sources[0].reason, /locked.*EACCES/u)
   assert.equal(only(inputs, "x").work, "next_step")
 })
+
+test("2045-R1: every card carries the root it was read from, so same-named roots stay distinct", () => {
+  const a = path.join(scratch("ki-"), "d")
+  const b = path.join(scratch("ki-"), "d")
+  card(a, "work", "x", { body: "\n**Next step:** go\n" })
+  card(b, "work", "x", { body: "\n**Next step:** go\n" })
+  const inputs = read([a, b])
+  assert.deepEqual(inputs.cards.map((c) => [c.desk, c.root]), [["d", a], ["d", b]])
+})
+
+test("2045-R3: an in-progress step nothing is ready behind is resumable work, with its ids", () => {
+  const root = scratch("ki-")
+  card(root, "t", "orphan", { body: TABLE([["a", "—", "delivered"], ["b", "a", "in progress"]]) })
+  card(root, "t", "review", { body: TABLE([["a", "—", "in review"]]) })
+  const inputs = read([root])
+  assert.deepEqual([only(inputs, "orphan").work, only(inputs, "orphan").in_progress], ["in_progress_steps", ["b"]])
+  assert.equal(only(inputs, "review").work, "none")
+})
+
+test("2045-R4: a wrapped Next step paragraph is found, one inside a fence is not", () => {
+  const root = scratch("ki-")
+  card(root, "t", "wrapped", { body: "\n**Next step:**\nwire the reader\n" })
+  card(root, "t", "fenced", { body: "\n```\n**Next step:** x\n```\n" })
+  const inputs = read([root])
+  assert.equal(only(inputs, "wrapped").work, "next_step")
+  assert.equal(only(inputs, "fenced").work, "none")
+})
+
+test("2045-R5: frontmatter that never closes is unknown, not an empty card", () => {
+  const root = scratch("ki-")
+  mkdirSync(path.join(root, "t", "cut"), { recursive: true })
+  writeFileSync(path.join(root, "t", "cut", "task.md"), "---\nstatus: active\n")
+  const inputs = read([root])
+  assert.equal(only(inputs, "cut").work, "unknown")
+  assert.equal(inputs.sources[0].state, "partial")
+})
+
+test("a card with no status is judged by its work, and a desks folder that cannot be listed makes the source partial", () => {
+  const root = scratch("ki-")
+  card(root, "t", "bare", { fm: "title: x", body: "\n**Next step:** go\n" })
+  const real = (dir) => readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+  const readDir = (dir) => {
+    if (path.basename(dir) === "desks") throw Object.assign(new Error("denied"), { code: "EACCES" })
+    return real(dir)
+  }
+  const inputs = read([root], { readDir })
+  assert.equal(only(inputs, "bare").status, "unknown")
+  assert.equal(only(inputs, "bare").work, "next_step")
+  assert.equal(inputs.sources[0].state, "partial")
+  assert.match(inputs.sources[0].reason, /desks.*EACCES/u)
+})

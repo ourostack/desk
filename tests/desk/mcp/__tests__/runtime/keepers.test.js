@@ -273,7 +273,7 @@ test("a config with a bad host, repo or context names none of them, and a check 
   assert.ok(Array.isArray(result.findings ?? []))
 })
 
-const ready = (desk, card, extra = {}) => ({ desk, card, status: "active", rest: null, work: "next_step", ready: [], ...extra })
+const ready = (desk, card, extra = {}) => ({ desk, root: `/r/${desk}`, card, status: "active", rest: null, work: "next_step", ready: [], ...extra })
 const inputsOf = (cards, sources = [{ root: "/r", state: "ok", cards: cards.length }]) => ({ inputs: "read", at: NOW, sources, cards })
 const kinds = (list) => list.map((f) => `${f.kind}:${f.desk ?? ""}:${f.card ?? ""}`)
 const noReady = (card, t = 0) => ({ card, at: at(t), ending: { kind: "no_ready_work", checked: "the roadmap ready list" } })
@@ -351,4 +351,52 @@ test("keepersCheck passes inputs through and shows the desk beside each finding"
   const r = await keepersCheck({ config: { host: null, repo: null, peers: [] }, heartbeatDir: tmpdir(), endings: [], leases: [], inputs: inputsOf([ready("d", "t/a")]), now: NOW })
   assert.deepEqual(kinds(r.findings), ["unattended_work:d:t/a"])
   assert.ok(r.status.some((line) => line.startsWith("unattended_work d/t/a:")))
+})
+
+test("2045-R1: desks that share a name are not one desk; a desk-qualified lease credits none of them and ids stay distinct", () => {
+  const inputs = inputsOf([ready("d", "work/x", { root: "/a/d" }), ready("d", "work/x", { root: "/b/d" })])
+  const out = findings({ leases: [{ card: "d/work/x", state: "held", why: "w" }], inputs, now: NOW })
+  assert.equal(out.filter((f) => f.kind === "unattended_work").length, 2)
+  assert.equal(new Set(out.map((f) => f.id)).size, out.length)
+  assert.ok(out.some((f) => f.kind === "ambiguous_scope"))
+})
+
+test("2045-R2: a legacy id is not unique while another configured source was not fully read, so it credits nothing", () => {
+  const inputs = inputsOf([ready("one", "work/x")], [{ root: "/r/one", state: "ok", cards: 1 }, { root: "/r/two", state: "partial", reason: "x", cards: 0 }])
+  const lease = findings({ leases: [{ card: "work/x", state: "held", why: "w" }], inputs, now: NOW })
+  assert.ok(lease.some((f) => f.kind === "unattended_work" && /ownership unverified/u.test(f.why)))
+  const ending = findings({ endings: [noReady("work/x")], inputs, now: NOW })
+  assert.ok(!ending.some((f) => f.kind === "ready_work_open"))
+  assert.ok(ending.some((f) => f.kind === "unattended_work"))
+})
+
+test("2045-R3: an in-progress step with no verified claim is unfinished work; a held claim quiets it", () => {
+  const inputs = inputsOf([ready("d", "t/a", { work: "in_progress_steps", in_progress: ["b"] })])
+  const none = findings({ inputs, now: NOW })
+  assert.deepEqual(kinds(none), ["unattended_work:d:t/a"])
+  assert.match(none[0].why, /in progress step b/u)
+  assert.ok(findings({ leases: [{ card: "d/t/a", state: "lapsed", why: "w" }], inputs, now: NOW }).some((f) => f.kind === "unattended_work"))
+  assert.ok(!findings({ leases: [{ card: "d/t/a", state: "held", why: "w" }], inputs, now: NOW }).some((f) => f.kind === "unattended_work"))
+})
+
+test("2045-R6: the newest ending of a card decides after legacy and qualified ids are joined", () => {
+  const inputs = inputsOf([ready("d", "t/a")])
+  const out = findings({ endings: [noReady("t/a", -20), wait("d/t/a", 60, "Ari", -5)], inputs, now: NOW })
+  assert.ok(!out.some((f) => f.kind === "ready_work_open"))
+  const reverse = findings({ endings: [wait("t/a", 60, "Ari", -20), noReady("d/t/a", -5)], inputs, now: NOW })
+  assert.ok(reverse.some((f) => f.kind === "ready_work_open"))
+})
+
+test("2045: findings state each source problem, skip malformed ledger rows, and name every in-progress step", () => {
+  const inputs = inputsOf([
+    ready("d", "t/a", { work: "in_progress_steps", in_progress: ["b", "c"] }),
+    ready("d", "t/u", { work: "unknown" }),
+    ready("d", "t/one", { work: "in_progress_steps", in_progress: ["z"] }),
+  ], [{ root: "/r/d", state: "partial", cards: 3 }, { root: "/r/e", state: "unavailable", reason: "ENOENT", cards: 0 }])
+  const out = findings({ endings: [{ at: at(0) }, { card: "d/t/a", at: at(0) }, { card: 7, ending: {} }], inputs, now: NOW })
+  assert.ok(out.some((f) => f.kind === "input_partial" && /partly read, so/u.test(f.why)))
+  assert.ok(out.some((f) => f.kind === "input_unavailable" && /\(ENOENT\)/u.test(f.why)))
+  assert.match(out.find((f) => f.card === "t/a").why, /in progress steps b, c/u)
+  assert.match(out.find((f) => f.card === "t/one").why, /in progress step z,/u)
+  assert.match(out.find((f) => f.kind === "card_unverified").why, /could not be judged: unreadable/u)
 })

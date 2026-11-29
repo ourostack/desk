@@ -40,15 +40,15 @@ export function findings({ endings = [], leases = [], inputs = null, now }) {
 
 const NO_CLAIM = "this is not proof nobody is working on it and not permission to take it over"
 
-/** Which scanned card a record's `card` names: `desk/track/slug` joins its own desk, `track/slug` joins only when exactly one scanned card has it. */
-function resolveCard(id, cards) {
+/** Which scanned card a record's `card` names: `desk/track/slug` joins the one scanned card with that desk name, `track/slug` joins only when exactly one scanned card has it and every configured source was fully read. */
+function resolveCard(id, { cards, sources }) {
   const parts = String(id).split("/")
-  if (parts.length === 3) {
-    const hit = cards.find((c) => c.desk === parts[0] && c.card === `${parts[1]}/${parts[2]}`)
-    return hit ? { hit } : { miss: true }
-  }
-  const hits = parts.length === 2 ? cards.filter((c) => c.card === id) : []
-  return hits.length === 1 ? { hit: hits[0] } : hits.length === 0 ? { miss: true } : { ambiguous: hits }
+  if (parts.length !== 2 && parts.length !== 3) return { miss: true }
+  const slug = parts.slice(-2).join("/")
+  const hits = cards.filter((c) => c.card === slug && (parts.length === 2 || c.desk === parts[0]))
+  if (hits.length > 1) return { ambiguous: hits }
+  if (hits.length === 0) return { miss: true }
+  return parts.length === 2 && sources.some((s) => s.state !== "ok") ? { uncertain: hits[0] } : { hit: hits[0] }
 }
 
 /** What the current cards say needs a job, joined to the ledger and the leases without ever crediting a record to a card it may not belong to. */
@@ -56,40 +56,51 @@ function inputFindings({ endings, leases, inputs }) {
   if (inputs.inputs === "unconfigured") return [{ id: "inputs_unconfigured", kind: "inputs_unconfigured", card: null, why: "no Desk root is configured (desks in keepers.json), so no card was read; nothing is concluded about unfinished work, with or without a ready list" }]
   const out = []
   for (const s of inputs.sources) if (s.state !== "ok") out.push({ id: `input_${s.state}|${s.root}`, kind: `input_${s.state}`, card: null, why: `${s.root} ${s.state === "partial" ? "was only partly read" : "could not be read"}${s.reason ? ` (${s.reason})` : ""}, so nothing is concluded from it about unfinished work or an empty ready list` })
-  const key = (c) => `${c.desk}/${c.card}`
+  // A card is identified by the root it was read from: two roots (or aliases) can share a desk name.
+  const key = (c) => `${c.root}|${c.card}`
   const held = new Set()
   const note = new Map()
   const noReady = new Set()
-  const join = (id, source, apply) => {
-    const r = resolveCard(id, inputs.cards)
-    if (r.hit) return apply(r.hit)
+  const resolve = (id) => resolveCard(id, inputs)
+  const report = (id, source) => {
+    const r = resolve(id)
     if (r.miss) return out.push({ id: `unknown_card||${id}|${source}`, kind: "unknown_card", card: String(id), why: `its ${source} names ${id}, which no desk root that was read has, so it is not credited to any card` })
+    if (r.uncertain) return note.set(key(r.uncertain), `ownership unverified: a ${source} for ${id} is not credited because another configured desk root was not fully read, so ${id} is not proven unique`)
+    if (!r.ambiguous) return
     const desks = r.ambiguous.map((c) => c.desk).sort().join(", ")
-    out.push({ id: `ambiguous_scope||${id}|${source}`, kind: "ambiguous_scope", card: String(id), candidates: r.ambiguous.map((c) => c.desk).sort(), why: `its ${source} names ${id} without a desk and ${desks} all have that card; it is credited to none, and ownership is unverified` })
+    out.push({ id: `ambiguous_scope||${id}|${source}`, kind: "ambiguous_scope", card: String(id), candidates: r.ambiguous.map((c) => c.desk).sort(), why: `its ${source} names ${id} and ${desks} all have a card by that name; it is credited to none, and ownership is unverified` })
     for (const c of r.ambiguous) note.set(key(c), `ownership unverified: a ${source} for ${id} could belong to any of ${desks}`)
   }
-  for (const [id, e] of lastPerCard(endings)) {
-    if (e.ending.kind !== "done") join(id, "ending", (c) => { if (e.ending.kind === "no_ready_work") noReady.add(key(c)) })
+  // The newest ending of each card decides, after every spelling of its id has been joined to the one card it names.
+  const latest = new Map()
+  for (const e of [...endings].sort((x, y) => String(x.at).localeCompare(String(y.at)))) {
+    if (typeof e.card !== "string" || !e.ending) continue
+    const r = resolve(e.card)
+    if (r.hit) latest.set(key(r.hit), e.ending.kind)
+    else if (r.uncertain) latest.delete(key(r.uncertain))
   }
+  for (const [k, kind] of latest) if (kind === "no_ready_work") noReady.add(k)
+  for (const [id, e] of lastPerCard(endings)) if (e.ending.kind !== "done") report(id, "ending")
   for (const l of leases) {
-    join(l.card, "lease", (c) => {
-      if (l.state === "held") held.add(key(c))
-      else note.set(key(c), l.state === "lapsed" || l.state === "ownerless" ? `its claim is ${l.state}` : `ownership unverified: its claim's state (${l.state}) cannot be established`)
-    })
+    const r = resolve(l.card)
+    if (!r.hit) { report(l.card, "lease"); continue }
+    if (l.state === "held") held.add(key(r.hit))
+    else note.set(key(r.hit), l.state === "lapsed" || l.state === "ownerless" ? `its claim is ${l.state}` : `ownership unverified: its claim's state (${l.state}) cannot be established`)
   }
   for (const c of inputs.cards) {
     if (c.rest !== null || c.work === "none") continue
     const base = { desk: c.desk, card: c.card }
     if (c.work === "unknown") {
-      out.push({ ...base, id: `card_unverified|${key(c)}`, kind: "card_unverified", why: `it could not be judged: ${c.partial ?? "unreadable"}; it is not counted as empty or as safe` })
+      out.push({ ...base, id: `card_unverified|${c.desk}|${key(c)}`, kind: "card_unverified", why: `it could not be judged: ${c.partial ?? "unreadable"}; it is not counted as empty or as safe` })
       continue
     }
     if (held.has(key(c))) continue
-    const detail = c.work === "ready_steps" ? `ready step${c.ready.length === 1 ? "" : "s"} ${c.ready.join(", ")}` : "a Next step is recorded and there is no steps table"
+    const many = (ids) => (ids.length === 1 ? "" : "s")
+    const detail = c.work === "ready_steps" ? `ready step${many(c.ready)} ${c.ready.join(", ")}` : c.work === "in_progress_steps" ? `in progress step${many(c.in_progress)} ${c.in_progress.join(", ")}, started and not finished` : "a Next step is recorded and there is no steps table"
     const claim = `no verified active claim covers it${note.has(key(c)) ? ` (${note.get(key(c))})` : ""}; ${NO_CLAIM}`
     out.push(noReady.has(key(c))
-      ? { ...base, id: `ready_work_open|${key(c)}`, kind: "ready_work_open", timing_unverified: true, why: `work is available now; whether it was available at the ending is unverified (${detail}); an earlier "no ready work" ending does not settle it, and ${claim}` }
-      : { ...base, id: `unattended_work|${key(c)}`, kind: "unattended_work", why: `unfinished work is available now (${detail}) and ${claim}` })
+      ? { ...base, id: `ready_work_open|${c.desk}|${key(c)}`, kind: "ready_work_open", timing_unverified: true, why: `work is available now; whether it was available at the ending is unverified (${detail}); an earlier "no ready work" ending does not settle it, and ${claim}` }
+      : { ...base, id: `unattended_work|${c.desk}|${key(c)}`, kind: "unattended_work", why: `unfinished work is available now (${detail}) and ${claim}` })
   }
   return out
 }

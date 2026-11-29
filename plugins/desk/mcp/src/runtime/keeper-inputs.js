@@ -3,13 +3,15 @@
 // that cannot be read is `unavailable`, never an empty one. Nothing here writes, and no card is judged from its age.
 import { closeSync, fstatSync, openSync, readSync, readdirSync } from "node:fs"
 import * as path from "node:path"
+import { nextStepOf } from "../desk/active-tasks.js"
 import { loadFrontmatterParser } from "../desk/organization.js"
 import { readSteps, readyOf } from "../desk/steps.js"
 import { cardRestReason } from "./focused-card.js"
 
 const LIMIT = 64 * 1024
 const parseFrontmatter = loadFrontmatterParser()
-const NEXT_STEP = /^\*\*Next step:\*\*[ \t]*\S/u
+// An opening `---` line with no closing one is a cut-off card, not an empty one.
+const UNCLOSED_FRONTMATTER = /^---[ \t]*\r?\n(?![\s\S]*?\r?\n---[ \t]*(?:\r?\n|$))/u
 
 const defaultReadDir = (dir) => readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
 
@@ -26,11 +28,12 @@ function defaultReadFile(file, limit) {
   }
 }
 
-const why = (error) => (error?.code ? `${error.code}: ${error.message}` : String(error?.message ?? error))
+const why = (error) => (error.code ? `${error.code}: ${error.message}` : error.message)
 const visible = (name) => !name.startsWith("_") && !name.startsWith(".")
 
 /** The state of one open card's work: what is ready, or `unknown` with the reason it could not be judged. */
 function judge(raw, now) {
+  if (UNCLOSED_FRONTMATTER.test(raw.text)) return { status: "unknown", rest: null, work: "unknown", ready: [], partial: "its frontmatter is never closed, so the card is cut off or malformed" }
   let parsed
   try {
     parsed = parseFrontmatter(raw.text)
@@ -43,12 +46,13 @@ function judge(raw, now) {
   if (raw.truncated) return { status, rest, work: "unknown", ready: [], partial: `the card is longer than ${LIMIT / 1024} KiB, so it was not judged` }
   const steps = readSteps(parsed.content)
   if (!steps.found) {
-    const next = steps.lines.some((line, index) => !steps.fenced[index] && NEXT_STEP.test(line))
-    return { status, rest, work: next ? "next_step" : "none", ready: [] }
+    return { status, rest, work: nextStepOf(parsed.content) === null ? "none" : "next_step", ready: [] }
   }
   if (steps.reason) return { status, rest, work: "unknown", ready: [], partial: `its steps table cannot be read: ${steps.reason}` }
   const ready = readyOf(steps.rows)
-  return { status, rest, work: ready.length > 0 ? "ready_steps" : "none", ready }
+  // A step marked in progress that nothing is ready behind was started and not finished; whether anyone still holds it is for the claim to say.
+  const in_progress = steps.rows.filter((row) => row.state === "in progress").map((row) => row.id)
+  return { status, rest, work: ready.length > 0 ? "ready_steps" : in_progress.length > 0 ? "in_progress_steps" : "none", ready, in_progress }
 }
 
 function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
@@ -71,22 +75,22 @@ function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
       } catch (error) {
         if (error?.code === "ENOENT") continue
         problems.push(`${file}: ${why(error)}`)
-        cards.push({ desk, card: id, status: "unknown", rest: null, work: "unknown", ready: [], partial: `the card could not be read (${why(error)})` })
+        cards.push({ desk, root: base, card: id, status: "unknown", rest: null, work: "unknown", ready: [], partial: `the card could not be read (${why(error)})` })
         continue
       }
       const verdict = judge(raw, now)
       if (verdict.partial) problems.push(`${file}: ${verdict.partial}`)
-      cards.push({ desk, card: id, ...verdict })
+      cards.push({ desk, root: base, card: id, ...verdict })
     }
   }
   return cards
 }
 
 /**
- * `{ inputs: "read" | "unconfigured", at, sources: [{ root, state: "ok" | "unavailable" | "partial", reason?, cards }], cards: [{ desk, card: "track/slug", status, rest, work: "none" | "ready_steps" | "next_step" | "unknown", ready, partial? }] }`
+ * `{ inputs: "read" | "unconfigured", at, sources: [{ root, state: "ok" | "unavailable" | "partial", reason?, cards }], cards: [{ desk, card: "track/slug", root, status, rest, work: "none" | "ready_steps" | "in_progress_steps" | "next_step" | "unknown", ready, in_progress?, partial? }] }`
  * for each Desk root in `desks` and its `desks/<alias>/` subtrees. `readDir` and `readFile` are test seams; real callers never pass them.
  */
-export function readKeeperInputs({ desks = [], now, readDir = defaultReadDir, readFile = defaultReadFile }) {
+export function readKeeperInputs({ desks, now, readDir = defaultReadDir, readFile = defaultReadFile }) {
   if (desks.length === 0) return { inputs: "unconfigured", at: now, sources: [], cards: [] }
   const sources = []
   const cards = []
