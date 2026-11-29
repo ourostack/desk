@@ -365,3 +365,11 @@ test("an inherited enterprise token that can reach an enterprise desk is probed 
   const env = { GH_ENTERPRISE_TOKEN: "ghe-token" }
   assert.equal(remoteIdentityEnv({ root, args: ["write-tree"], env, spawn, cache: new Map() }), env)
 })
+
+test("a lazy fetch run with leading -c settings, as the replay worktree's read-tree is, is still given the reachable account", async () => {
+  const root = await mkTempRoot("desk-lazy-prefixed-")
+  git(root, ["init", "-q"])
+  const { spawn } = fakeSpawn({ config: { "remote.origin.promisor": "true", "remote.origin.url": ORG_REMOTE }, logins: ["arimendelow"], access: { arimendelow: { pull: true, push: true } } })
+  const args = ["-c", "core.hooksPath=/x", "-c", "core.sparseCheckout=true", "read-tree", "-mu", "HEAD"]
+  assert.match(remoteIdentityEnv({ root, args, env: { GH_TOKEN: "work-token" }, spawn, cache: new Map() }).GIT_CONFIG_PARAMETERS, /--user arimendelow /u)
+})

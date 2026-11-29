@@ -178,7 +178,10 @@ function promisorRemote({ spawn, root, env }) {
  * kept, and when no account can reach it nothing is substituted. Any other command or situation returns `env` itself.
  * `spawn` runs both `git` and `gh`.
  */
-export function remoteIdentityEnv({ root, args, env, spawn, cache = lookupCache, now = Date.now }) {
+export function remoteIdentityEnv({ root, args: given, env, spawn, cache = lookupCache, now = Date.now }) {
+  let at = 0
+  while (given[at] === "-c") at += 2
+  const args = given.slice(at)
   const lazy = LAZY_COMMANDS.has(args[0])
   if (!NETWORK_COMMANDS.has(args[0]) && !lazy) return env
   const tokenSet = TOKEN_VARIABLES.some((name) => name !== "GH_HOST" && (env[name] ?? "") !== "")
