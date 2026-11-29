@@ -51,6 +51,7 @@ function release(version, extra = {}) {
     [`${top}/plugins/desk/mcp/index.js`]: "// server\n",
     [`${top}/plugins/desk/mcp/src/${longDir}`]: "// long path\n",
     [`${top}/plugins/desk/skills/x/SKILL.md`]: "skill",
+    [`${top}/plugins/desk/migrations/02-tidy-desk.md`]: "migration",
     [`${top}/README.md`]: "readme",
     [`${top}/plugins/desk/mcp/../../escape.txt`]: "escape",
     [`${top}/plugins/desk/mcp/c:/drive.txt`]: "drive",
@@ -88,6 +89,7 @@ test("a release tarball extracts the plugin manifest and the server, and the fil
   assert.equal(version, "3.2.117")
   assert.equal(readFileSync(path.join(dir, "mcp", "src", ...Array(22).fill("deep"), "file.js"), "utf8"), "// long path\n", "a pax long name is read")
   assert.equal(readFileSync(path.join(dir, "skills", "x", "SKILL.md"), "utf8"), "skill", "skills are kept for the hooks that read them on demand")
+  assert.equal(readFileSync(path.join(dir, "migrations", "02-tidy-desk.md"), "utf8"), "migration", "the migrations the copy's own runner and boot name are kept")
   assert.equal(existsSync(path.join(path.dirname(dir), "escape.txt")), false, "a path that climbs out is never written")
   assert.equal(existsSync(path.join(dir, "README.md")), false)
 })

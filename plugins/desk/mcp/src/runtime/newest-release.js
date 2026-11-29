@@ -31,9 +31,10 @@ const MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
 const KEEP_COPIES = 3
 const COMPLETE_FILE = ".complete.json"
 const SWITCH = "DESK_NEWEST_RELEASE"
-// What a copy keeps from the release: the plugin manifest, the MCP server with its runtime packs, and the skills, docs, hooks and
-// activation files that hooks and skills read on demand (`hooks/lib/current-release.cjs`).
-const WANTED = /^(?:plugin\.json|(?:mcp|skills|docs|hooks|activation|agents)\/.+)$/u
+// What a copy keeps from the release: the plugin manifest, the MCP server with its runtime packs, and the skills, docs, hooks,
+// activation files and migrations that hooks and skills read on demand (`hooks/lib/current-release.cjs`). The migrations stay
+// beside `mcp/scripts/migrations.js`, which finds them under its own plugin root.
+const WANTED = /^(?:plugin\.json|(?:mcp|skills|docs|hooks|activation|agents|migrations)\/.+)$/u
 
 /** Where the copies live: next to the runtime caches, `<cache>/ouroboros-skills/desk/release-copies`. */
 function releaseCopiesDir({ env, homeDir }) {
