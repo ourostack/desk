@@ -94,8 +94,32 @@ function ghFailure(args, result, host) {
 const FIRST_PUSH_MS = 60_000
 const REPEAT_PUSH_MS = 330_000
 
-/** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it. */
-export function publishPullRequest({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
+// GitHub lists at most 250 commits for one pull request, and checks that read a PR's commits fail past that.
+export const MAX_PR_COMMITS = 200
+
+/** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it.
+ *  A candidate more than MAX_PR_COMMITS ahead of `onto` goes up in ancestry-ordered batches, each its own pull request. */
+export function publishPullRequest(args) {
+  const { git, head } = args
+  let onto = args.onto
+  for (;;) {
+    let candidate = head
+    if (OBJECT_ID.test(String(head)) && OBJECT_ID.test(String(onto))) {
+      const counted = git(["rev-list", "--count", `${onto}..${head}`])
+      if (counted.status === 0 && Number(counted.stdout.trim()) > MAX_PR_COMMITS) {
+        const listed = git(["rev-list", "--topo-order", "--reverse", `${onto}..${head}`])
+        const commits = listed.status === 0 ? listed.stdout.split("\n").filter((id) => OBJECT_ID.test(id)) : []
+        // Every commit's ancestors come before it in this order, so the Nth commit is at most N commits ahead of `onto`.
+        if (commits.length > MAX_PR_COMMITS) candidate = commits[MAX_PR_COMMITS - 1]
+      }
+    }
+    const published = publishOne({ ...args, head: candidate, onto })
+    if (candidate === head) return published
+    onto = published.head
+  }
+}
+
+function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
   // Both candidates must be object ids: a head or base that was never read would build a branch name, and a command, with nothing in them.
   if (!OBJECT_ID.test(String(head)) || !OBJECT_ID.test(String(onto))) {
     throw Object.assign(new Error("Run it again: Desk has no readable commit to publish, so nothing was pushed"), { code: "pr_publication_run_it_again_desk_has_no" })

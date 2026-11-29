@@ -31,6 +31,7 @@ function fixture(options = {}) {
     if (args[0] === "push") return options.pushResult ?? { status: 0 }
     if (args[0] === "fetch") return options.fetchResult ?? { status: 0 }
     if (args[0] === "rev-parse") return { status: 0, stdout: merged }
+    if (args[0] === "rev-list") return options.revList?.(args) ?? { status: 0, stdout: "1\n" }
     if (args[0] === "merge-base") return { status: options.ancestryFailure ? 1 : 0 }
     assert.fail(`unexpected git call: ${args.join(" ")}`)
   }
@@ -139,6 +140,16 @@ test("HTTPS, SCP and SSH publication use an exact-head merge and never push upst
     assert.deepEqual(f.calls.filter((call) => call[1] === "push").map((call) => call.at(-1)), [`${head}:refs/heads/desk/publish/${head}`])
     assert.ok(f.calls.some((call) => call.includes(`sha=${head}`)))
   }
+})
+
+test("a candidate past 200 commits is published in batches, the first ending at the 200th commit", () => {
+  const ids = Array.from({ length: 201 }, (_, i) => i.toString(16).padStart(40, "0"))
+  const f = fixture({
+    create: true,
+    revList: (args) => args.includes("--count") ? { status: 0, stdout: "201\n" } : { status: 0, stdout: `${ids.join("\n")}\n` },
+  })
+  assert.throws(() => publishPullRequest(f.request), /changed, closed, or made draft/u)
+  assert.deepEqual(f.calls.filter((call) => call[1] === "push").map((call) => call.at(-1)), [`${ids[199]}:refs/heads/desk/publish/${ids[199]}`])
 })
 
 test("remote, branch, JSON, lookup, creation and merge failures refuse without credential echoes", () => {

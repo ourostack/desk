@@ -1,0 +1,1 @@
+Workspace publication now sends a candidate more than 200 commits ahead of the base in ancestry-ordered batches, one pull request each, so no publish pull request outgrows the 250 commits GitHub lists and checks can read (#2055).
