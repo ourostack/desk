@@ -1006,7 +1006,7 @@
       "when": "A headless lane's runner checks the lane's final output before accepting its ending, to learn whether the work shipped and to get the resume text when it did not",
       "effect": "write",
       "errors": [
-        { "code": "bad-call", "means": "The command was not check, a flag is missing, --repo is not owner/repo, or the evidence file cannot be read; exit 2.", "fix": "Run it as check --session <id> --evidence-file <output.txt> --pr-head <branch> --repo <owner/repo>." }
+        { "code": "bad-call", "means": "The command was not check, a flag (including --card) is missing, --repo is not owner/repo, or the evidence file cannot be read; exit 2.", "fix": "Run it as check --session <id> --evidence-file <output.txt> --pr-head <branch> --card <task card> --repo <owner/repo>." }
       ]
     }
   ]
