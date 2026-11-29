@@ -106,7 +106,7 @@ export function publishPullRequest(args) {
     let candidate = head
     // A bad id falls through to publishOne, which refuses it before anything is pushed.
     if (OBJECT_ID.test(String(head)) && OBJECT_ID.test(String(onto))) {
-      const unreadable = (what) => Object.assign(new Error(`Run it again: nothing was pushed because Git could not ${what} ${onto}..${head}, so the publication's size is unknown`), { code: "pr_publication_run_it_again_the_size_unknown" })
+      const unreadable = (what) => Object.assign(new Error(`Run it again: this batch was not pushed because Git could not ${what} ${onto}..${head}, so its size is unknown; earlier batches of this publication may already have merged`), { code: "pr_publication_run_it_again_the_size_unknown" })
       const counted = git(["rev-list", "--count", `${onto}..${head}`])
       const count = counted.status === 0 && /^\d+$/u.test(String(counted.stdout).trim()) ? Number(String(counted.stdout).trim()) : NaN
       if (Number.isNaN(count)) throw unreadable("count")

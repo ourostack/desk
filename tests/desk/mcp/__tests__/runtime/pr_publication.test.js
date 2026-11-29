@@ -188,6 +188,7 @@ test("a long history with a merge lands in batches of at most 200 commits and en
     assert.ok(total > 400)
     const prs = new Map()
     const mergedHeads = []
+    const aheadAtMerge = []
     const git = (args) => {
       if (args[0] === "remote" && args[1] === "get-url") return { status: 0, stdout: "https://github.example/example/workspace.git" }
       return spawnSync("git", args, { cwd: work, encoding: "utf8" })
@@ -212,6 +213,7 @@ test("a long history with a merge lands in batches of at most 200 commits and en
       if (args.includes("PUT")) {
         const sha = args[args.indexOf("-f") + 1].replace("sha=", "")
         const [pr] = [...prs.values()].filter((p) => p.headRefOid === sha)
+        aheadAtMerge.push(Number(run(work, "rev-list", "--count", `${mainOid()}..${sha}`)))
         const treeOf = run(bare, "rev-parse", `${sha}^{tree}`)
         const merge = run(bare, "commit-tree", treeOf, "-p", mainOid(), "-p", sha, "-m", "merge")
         run(bare, "update-ref", "refs/heads/main", merge)
@@ -236,6 +238,9 @@ test("a long history with a merge lands in batches of at most 200 commits and en
     assert.equal(run(bare, "rev-parse", "refs/heads/main^{tree}"), run(work, "rev-parse", `${finalHead}^{tree}`))
     run(work, "merge-base", "--is-ancestor", finalHead, result.head)
     assert.ok(Number(run(work, "rev-list", "--count", "--merges", `${base}..${result.head}`)) >= 4)
+    // each pull request was at most 200 commits ahead of the main it merged onto, measured just before its merge
+    assert.equal(aheadAtMerge.length, 3)
+    assert.ok(aheadAtMerge.every((count) => count <= 200 && count > 0), String(aheadAtMerge))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
