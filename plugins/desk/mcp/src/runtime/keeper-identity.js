@@ -4,9 +4,9 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
 import * as path from "node:path"
 
-export const HEARTBEAT_CONTEXT = "desk-keeper-heartbeat-v1"
+const HEARTBEAT_CONTEXT = "desk-keeper-heartbeat-v1"
 /** The context a heartbeat is signed for: the protocol tag, plus the deployment's configured `context` when it has one. */
-export const contextOf = (configured) => (typeof configured === "string" && configured ? `${HEARTBEAT_CONTEXT}:${configured}` : HEARTBEAT_CONTEXT)
+const contextOf = (configured) => (typeof configured === "string" && configured ? `${HEARTBEAT_CONTEXT}:${configured}` : HEARTBEAT_CONTEXT)
 const KEY_FILE = "private.pem"
 const posix = process.platform !== "win32"
 
@@ -72,7 +72,7 @@ export function signHeartbeat({ identity, host, now, context }) {
 export const canonicalKey = (publicKey) => pinnedKey(publicKey)?.export({ type: "spki", format: "der" }).toString("base64") ?? null
 
 /** The pinned public key as a key object, or null when the pin is missing or not an ed25519 SPKI key. */
-export function pinnedKey(publicKey) {
+function pinnedKey(publicKey) {
   if (typeof publicKey !== "string") return null
   try {
     const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" })
