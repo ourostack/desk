@@ -10,6 +10,7 @@ import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
 import { allStuckSaves, stuckLine } from "./unmerged-saves.js"
 import { pollRelays, readRelayConfig, readRelayStates, relayPaths, relayStatusLines, relaysOfPull, whyRelay } from "./relays.js"
 import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines } from "./pluginless-runtimes.js"
+import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { keepersCheck, readKeeperConfig } from "./keepers.js"
 import { claimCard, leasePaths, leaseStatus } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
@@ -48,6 +49,12 @@ const WAKE = { type: "string", required: true, description: "The id of the wake 
 const ERROR = { type: "string", description: "Why delivery failed; leave it out when the wake was delivered." }
 const READ = { effect: "private", readOnly: true }
 const ACK = (kind, flags) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state: STATE } })
+const identityDir = (home) => path.join(home, "keeper-identity")
+const identityError = (error) => {
+  /* istanbul ignore next -- defensive: the identity code throws only its own refusals, and a raw file error is passed on unchanged. */
+  if (typeof error?.keeperIdentityInvalid !== "string") return error
+  return new AxError({ code: "keepers-identity-invalid", exit: 1, thing: "keepers", problem: `${error.keeperIdentityInvalid}, so nothing was signed or checked`, fix: "Fix its permissions to 600 (folder 700) if only those are wrong; otherwise move the keeper-identity folder away, run drains keepers identity and pin the new public key on each peer." })
+}
 const text = (result) => JSON.stringify(result, null, 1)
 
 const WHY_TARGET = /^([^#\s/]+\/[^#\s/]+)#(\d+)$/u
@@ -173,12 +180,25 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         const file = input.config ?? path.join(home, "keepers.json")
         let config
         try { config = readKeeperConfig(file) } catch (error) {
-          throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} cannot be read (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json as { \"host\": \"<name>\", \"repo\": \"<clone path>\", \"peers\": [{ \"host\": \"<name>\" }] } and run drains keepers check again." })
+          throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json as { \"host\": \"<name>\", \"repo\": \"<clone path>\", \"peers\": [{ \"host\": \"<name>\", \"publicKey\": \"<its keepers identity>\" }] } with each host and key named once and run drains keepers check again." })
         }
         const t = now()
+        let identity
+        try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
         const { leases } = await leaseStatus({ paths: leasePaths({ env }), now: t, env })
-        const result = keepersCheck({ config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, now: t })
-        return withDesk(await result, { script, env })
+        let result
+        try { result = await keepersCheck({ config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, now: t, identity }) } catch (error) {
+          /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
+          if (typeof error?.keepersConfigInvalid !== "string") throw error
+          throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} is ambiguous (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Give each peer its own host name and its own pinned publicKey, then run drains keepers check again." })
+        }
+        return withDesk(result, { script, env })
+      }),
+      command("keepers identity", { effect: "private", summary: "Create this host's keeper identity if it has none and print its public key and fingerprint for peers to pin; an existing identity is kept.", flags: {} }, async () => {
+        const home = drainsHome({ env })
+        let id
+        try { id = ensureIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
+        return withDesk({ ...id, status: [id.created ? "created this host's keeper identity" : "this host's keeper identity already exists and was kept", `publicKey: ${id.publicKey}`, `fingerprint: ${id.fingerprint}`, 'Pin it on each peer as { "host": "<this host>", "publicKey": "<publicKey>" } in keepers.json over a channel you already trust; this prints no private key.'] }, { script, env })
       }),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
