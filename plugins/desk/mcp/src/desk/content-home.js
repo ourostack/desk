@@ -73,7 +73,11 @@ function readPolicy(root, tool) {
   if (upstream.status !== 0) {
     const tracked = git(root, ["ls-tree", "--full-tree", "--name-only", "HEAD", "--", POLICY])
     if (existsSync(path.join(policyRoot, POLICY)) || tracked.stdout?.trim()) {
-      refuse(tool, "content_home_policy_unpublished", `A purpose policy exists, but its published upstream cannot be resolved; restore the configured upstream and verify its policy before saving`)
+      const branch = git(root, ["symbolic-ref", "--short", "-q", "HEAD"]).stdout?.trim()
+      const unconfigured = Boolean(branch) && !git(root, ["config", `branch.${branch}.remote`]).stdout?.trim() && !git(root, ["config", `branch.${branch}.merge`]).stdout?.trim()
+      refuse(tool, "content_home_policy_unpublished", unconfigured
+        ? `A purpose policy exists, but this branch has no upstream and the remote's default branch (origin/HEAD) is not set locally, so the published policy cannot be read; fetch the remote and run \`git remote set-head origin --auto\`, then retry`
+        : `A purpose policy exists, but its published upstream cannot be resolved; restore the configured upstream and verify its policy before saving`)
     }
     return null
   }
