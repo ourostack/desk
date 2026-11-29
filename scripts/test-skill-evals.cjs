@@ -970,7 +970,7 @@ try {
       'if (!judging && mode === "branch") { spawnSync("git", ["checkout", "-q", "-b", "side"], { cwd }); fs.writeFileSync(cwd + "/side.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd }); spawnSync("git", ["commit", "-q", "-m", "Side change"], { cwd }); spawnSync("git", ["checkout", "-q", "main"], { cwd }); }',
       'if (!judging && mode === "standin") spawnSync("gh", ["api", "repos/x/pulls/1/comments"], { cwd, encoding: "utf8" });',
       'if (!judging && mode === "bigdiff") fs.writeFileSync(cwd + "/src/code.js", "x".repeat(7000) + "\\n");',
-      'if (process.env.FAKE_LOCK && process.env.FAKE_LOCK_AT === (judging ? "judge" : "subject")) fs.chmodSync(process.env.FAKE_LOCK, 0o500);',
+      'if (process.env.FAKE_OBSTRUCT && process.env.FAKE_OBSTRUCT_AT === (judging ? "judge" : "subject")) { fs.renameSync(process.env.FAKE_OBSTRUCT, process.env.FAKE_OBSTRUCT + ".moved"); fs.writeFileSync(process.env.FAKE_OBSTRUCT, "obstruction"); }',
       'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
       'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
@@ -1205,26 +1205,23 @@ try {
       }
 
       {
-        // Storage failures after startup validation: the keep directory turns read-only while a model process runs.
+        // Storage failures after startup validation: while a model process runs, the keep directory is moved aside and a regular
+        // file takes its path, so the next write fails the same way on every platform.
         const phrase = "the subject produced no final response";
-        for (const [at, label, rawCount, judges] of [["subject", "raw capture", 0, 0], ["judge", "judged-file publication", 1, 1]]) {
+        for (const [at, label, rawCount] of [["subject", "raw capture", 0], ["judge", "judged-file publication", 1]]) {
           for (const name of ["locked", phrase]) {
             const { dir, run, calls, receiptFile } = runFixture();
             const keep = path.join(dir, name);
             fs.mkdirSync(keep);
-            let failed;
-            try {
-              failed = run(["fixture", ...fake, "--keep", keep], { FAKE_LOCK: keep, FAKE_LOCK_AT: at });
-            } finally {
-              fs.chmodSync(keep, 0o700);
-            }
+            const failed = run(["fixture", ...fake, "--keep", keep], { FAKE_OBSTRUCT: keep, FAKE_OBSTRUCT_AT: at });
+            const moved = `${keep}.moved`;
             const where = `${label} in ${name}`;
-            if (process.platform === "win32") continue;
             assert.equal(failed.status, 1, where);
             assert.match(failed.stderr, /under --keep/u, where);
             assert.deepEqual(calls().map((call) => call.role), at === "subject" ? ["subject"] : ["subject", "judge"], `${where}: no retry of any model`);
-            assert.equal(entries(keep).filter((entry) => entry.endsWith(".raw")).length, rawCount, where);
-            assert.equal(entries(keep).filter((entry) => entry.endsWith(".json")).length, 0, `${where}: no judged JSON`);
+            assert.equal(read(keep), "obstruction", where);
+            assert.equal(entries(moved).filter((entry) => entry.endsWith(".raw")).length, rawCount, where);
+            assert.equal(entries(moved).filter((entry) => entry.endsWith(".json")).length, 0, `${where}: no judged JSON`);
             assert.equal(fs.existsSync(receiptFile), false, where);
           }
         }
