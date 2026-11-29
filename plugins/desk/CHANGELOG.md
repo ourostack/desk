@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.767 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.728, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.766 — 2026-11-29
 
 A running Desk server whose own `plugin.json` is absent or unreadable now replaces itself with the newest release at the next background check. Before, the refresh kept the serving runtime and blamed the release channel ("the release channel's version was not readable") even when the channel was readable, so it never recovered. An unreadable release channel still keeps the serving runtime and says so, and the notice names a serving copy whose version could not be read instead of printing a version.
