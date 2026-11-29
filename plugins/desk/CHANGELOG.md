@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.758 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.722, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.757 — 2026-11-29
 
 The headless turn-end gate now binds a `done` to the job, not just the branch name. `check` takes `--since <job start>` and accepts only an open or merged pull request created at or after it, so an earlier job's pull request on a reused branch no longer satisfies a new run, while a resumed run that passes the job's original start still finds its own earlier pull request. Callers must add `--since`; without a valid date the command exits 2 and says so. See [keep the work moving](docs/keep-the-work-moving.md).
