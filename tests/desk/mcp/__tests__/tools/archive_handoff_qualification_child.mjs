@@ -224,6 +224,37 @@ function missingHandleStages(native) {
   if (native.archiveMove?.released) required.push("callback_started", "callback_completed", "GO_attempted")
   return required.filter(type => !native.events?.some(event => event.type === type))
 }
+// Diagnostic only: every duration is measured on one process's own clock (never compared across processes), is a
+// bounded number, and lives in the existing actor receipt so a run whose `result` never arrives keeps what it saw.
+const MAX_ACTOR_PHASES = 8, MAX_WAITS = 8
+const PHASE_NAMES = ["move-entered", "move-finished", "archive-returned"]
+const whole = (value) => Number.isFinite(value) && value >= 0 && value < 3.6e6 ? Math.round(value) : null
+export function newActorTiming(now = () => performance.now()) {
+  let spawnedAt = now(), helloAt = null, startAt = null
+  const timing = { spawnToHelloMs: null, helloToStartSentMs: null, startToResultMs: null, exitAfterSpawnMs: null,
+    actorImportMs: null, actorPhases: [], waits: [],
+    hello(uptimeMs) { helloAt = now(); timing.spawnToHelloMs = whole(helloAt - spawnedAt); timing.actorImportMs = whole(uptimeMs) },
+    startSent() { if (startAt !== null) return; startAt = now(); timing.helloToStartSentMs = helloAt === null ? null : whole(startAt - helloAt) },
+    result() { if (startAt !== null && timing.startToResultMs === null) timing.startToResultMs = whole(now() - startAt) },
+    exited() { timing.exitAfterSpawnMs = whole(now() - spawnedAt) },
+    phase(name, sinceStartMs) {
+      if (PHASE_NAMES.includes(name) && timing.actorPhases.length < MAX_ACTOR_PHASES && whole(sinceStartMs) !== null)
+        timing.actorPhases.push({ name, sinceStartMs: whole(sinceStartMs) })
+    },
+    waited(type, outcome, since) { if (timing.waits.length < MAX_WAITS) timing.waits.push({ type, outcome, waitedMs: whole(now() - since) }) },
+    clock: now }
+  return timing
+}
+export function observeActorMessage(actor, message) {
+  if (message?.type === "hello") actor.timing.hello(message.uptimeMs)
+  else if (message?.type === "result") actor.timing.result()
+  else if (message?.type === "phase") actor.timing.phase(message.name, message.sinceStartMs)
+}
+export function actorTimingReceipt(actor) {
+  const { spawnToHelloMs, helloToStartSentMs, startToResultMs, exitAfterSpawnMs, actorImportMs, actorPhases, waits } = actor.timing
+  return { spawnToHelloMs, helloToStartSentMs, startToResultMs, exitAfterSpawnMs, actorImportMs,
+    actorPhases: actorPhases.map(item => ({ ...item })), waits: waits.map(item => ({ ...item })) }
+}
 export function nativeActorObservations() {
   return [...actors].filter(actor => actor.role === "archive").map(actor => {
     const attempts = actor.messages.findLast(message => message.candidateAttempts)?.candidateAttempts ?? []
@@ -236,6 +267,7 @@ export function nativeActorObservations() {
         observation ? nativeStages.filter(type => !observation.events.some(item => item.type === type)) : nativeStages,
       candidateAttempts: attempts,
       productionAttempts: production,
+      phaseTimings: actorTimingReceipt(actor),
       receiptReceived: observation !== null }
   })
 }
@@ -271,17 +303,25 @@ const STARTUP_MS = 20000
 function next(actor, type) {
   const read = () => actor.messages.find((message) => message.type === type)
   if (read()) return Promise.resolve(read())
-  if (actor.exit) return Promise.reject(new Error(`Actor ${actor.pid} exited before ${type}`))
+  const since = actor.timing.clock()
+  if (actor.exit) {
+    actor.timing.waited(type, "actor_exited", since)
+    return Promise.reject(new Error(`Actor ${actor.pid} exited before ${type}`))
+  }
   return bounded(new Promise((resolve, reject) => {
     const wake = () => {
       if (read()) { actor.waiters.delete(wake); resolve(read()) }
       else if (actor.exit) { actor.waiters.delete(wake); reject(new Error(`Actor ${actor.pid} exited before ${type}`)) }
     }
     actor.waiters.add(wake)
-  }), type === "hello" ? STARTUP_MS : 6000, `${actor.role}:${type}`)
+  }), type === "hello" ? STARTUP_MS : 6000, `${actor.role}:${type}`).catch((error) => {
+    actor.timing.waited(type, actor.exit ? "actor_exited" : "wait_timeout", since)
+    throw error
+  })
 }
 export const actorMessage = next
 export function send(actor, value) {
+  if (value.cmd === "start") actor.timing.startSent()
   if (actor.child.connected && !actor.exit) actor.child.send(value, (error) => {
     if (error) record("owned-pipe-send-error", { childPid: actor.pid, cmd: value.cmd, code: error.code })
   })
@@ -293,7 +333,7 @@ export function spawnActor(role, fixture, mode = "plain") {
     execArgv, env: process.env, stdio: ["ignore", "pipe", "pipe", "ipc"],
   })
   const actor = { child, pid: child.pid, role, caseId: digest(fixture.root),
-    messages: [], waiters: new Set(), exit: null, stderr: "", stdout: "" }
+    messages: [], waiters: new Set(), exit: null, stderr: "", stdout: "", timing: newActorTiming() }
   actors.add(actor)
   record("actor-born", { childPid: child.pid, role, exe: process.execPath,
     importCount: execArgv.filter((arg) => arg === "--import").length,
@@ -302,11 +342,13 @@ export function spawnActor(role, fixture, mode = "plain") {
   child.stdout.on("data", (chunk) => { actor.stdout += String(chunk) })
   child.on("message", (message) => {
     actor.messages.push(message)
+    observeActorMessage(actor, message)
     record("actor-message", { childPid: actor.pid, role, message })
     for (const wake of actor.waiters) wake()
   })
   actor.ended = new Promise((resolve) => child.once("exit", (code, signal) => {
     actor.exit = { code, signal, stderr: actor.stderr, stdout: actor.stdout }
+    actor.timing.exited()
     record("actor-ended", { childPid: actor.pid, role, ...actor.exit })
     for (const wake of actor.waiters) wake()
     resolve(actor.exit)
@@ -593,9 +635,12 @@ if (process.argv[1] === HELPER) {
   const lease = setTimeout(() => { record("actor-lease-expired", { role }); process.exit(124) }, 20000)
   lease.unref()
   await sendMessage({ type: "hello", pid: process.pid, exe: process.execPath, start: await readOwnProcessStart(),
-    role, importCount: process.execArgv.filter((arg) => arg === "--import").length,
+    role, importCount: process.execArgv.filter((arg) => arg === "--import").length, uptimeMs: process.uptime() * 1000,
     nodeOptionsPresent: Object.hasOwn(process.env, "NODE_OPTIONS") })
   const start = await take("start")
+  const startedAt = performance.now()
+  // Fire and forget: a diagnostic send never waits in the move path, and a lost one changes nothing the actor does.
+  const phase = (name) => { sendMessage({ type: "phase", name, sinceStartMs: performance.now() - startedAt }).catch(() => {}) }
   let result
   let failure
   let reader
@@ -612,6 +657,7 @@ if (process.argv[1] === HELPER) {
           nativeMoveObserver({ source, destination, fixture: owned })
         moveObserver = observer
         moveObservation = observer.receipt
+        phase("move-entered")
         await observer.before()
         let nativeMove
         try {
@@ -629,7 +675,7 @@ if (process.argv[1] === HELPER) {
           }, { spawn: observer.spawn })
           observer.returned(nativeMove)
         } catch (error) { observer.threw(error); throw error }
-        finally { await observer.after() }
+        finally { await observer.after(); phase("move-finished") }
         if (nativeMove) record("native-move-returned", nativeMove)
         renameReturned = true
         observer.event("rename-returned-set")
@@ -652,6 +698,7 @@ if (process.argv[1] === HELPER) {
   finally {
     if (reader) await reader.journal.close()
   }
+  phase("archive-returned")
   moveObserver?.event("archive-result", { status: result?.status ?? null, errorPhase: failure?.phase ?? null })
   await sendMessage({ type: "result", result: result ?? null, error: failure ?? null, renameReturned, moveObservation,
     candidateAttempts: archiveCandidateObservations(), productionAttempts: archiveProductionObservations() })
