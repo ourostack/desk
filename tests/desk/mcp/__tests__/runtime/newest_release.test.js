@@ -2,11 +2,12 @@
 import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { PassThrough } from "node:stream"
 import { gzipSync } from "node:zlib"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
+import { removeTreeSync } from "../_remove_tree.js"
 import { checkStaleDesk } from "../../../../../plugins/desk/mcp/src/runtime/stale-desk.js"
 import { ensureNewestRelease, extractRelease, healReleaseCopies, newestReleaseLine, tarFiles } from "../../../../../plugins/desk/mcp/src/runtime/newest-release.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
@@ -332,7 +333,7 @@ test("healReleaseCopies leaves a legacy copy as it was, with the reason, when th
   mkdirSync(path.join(newerWhole, "migrations"), { recursive: true })
   writeFileSync(path.join(newerWhole, ".complete.json"), "{}")
   assert.deepEqual(await heal(() => gzipSync(tarOf(release("3.2.117")))), { state: "none" })
-  rmSync(newerWhole, { recursive: true })
+  removeTreeSync(newerWhole)
   const older = await heal(() => gzipSync(tarOf(release("3.2.116"))))
   assert.equal(older.state, "failed", "a release older than the copy is not a newer one coming")
   assert.match(older.reason, /newest release is 3\.2\.116, not 3\.2\.117/u)
@@ -342,7 +343,7 @@ test("healReleaseCopies leaves a legacy copy as it was, with the reason, when th
     throw new Error("rename lost the race")
   } })
   assert.deepEqual(lost, { state: "healed", version: "3.2.117" })
-  rmSync(path.join(legacy, "migrations"), { recursive: true })
+  removeTreeSync(path.join(legacy, "migrations"))
   const raced = await healReleaseCopies({ env, pluginRoot, copiesDir, fetchFn: async (url) => {
     mkdirSync(path.join(legacy, "migrations"))
     return github("3.2.117").fetchFn(url)
