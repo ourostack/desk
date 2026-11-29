@@ -723,21 +723,21 @@ test("home paths and an email address are rewritten, the report files, and the r
   const root = await mkTempDeskRoot()
   const { calls, fileIssue } = scrubbingFiler()
   const body = "Sessions under /Users/someone/.local/agency/plugins/sessions/a1 and /home/someone/x and C:\\Users\\someone\\app and ~/notes fail."
-  const result = await fileFriction({ deskRoot: root, input: { about: "system", title: "Ask someone@example.com about it", body }, env: await stateEnv(), fileIssue })
+  const result = await fileFriction({ deskRoot: root, input: { about: "system", title: "Ask someone@example.com or other@example.org about it", body }, env: await stateEnv(), fileIssue })
   assert.equal(result.status, "filed")
   assert.equal(result.issue_url, ISSUE)
-  assert.equal(calls[0].title, "Ask <email> about it")
+  assert.equal(calls[0].title, "Ask <email> or <email> about it")
   assert.equal(calls[0].body, "Sessions under <home>/.local/agency/plugins/sessions/a1 and <home>/x and <home>\\app and <home>/notes fail.")
-  assert.equal(result.rewrote, "Rewrote 4 home paths as `<home>` and 1 email address as `<email>` before filing; the note on the desk keeps the original.")
+  assert.equal(result.rewrote, "Rewrote 4 home paths as `<home>` and 2 email addresses as `<email>` before filing; the note on the desk keeps the original.")
   assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /\/Users\/someone\/\.local/u)
 })
 
 test("a credential is still refused, even inside an email address, and the note stays on the desk", async () => {
-  for (const body of ["Under /Users/someone/x the token: ghp_abcdefghijklmnop1234 leaks.", "Sent ghp_abcdefghijklmnop1234567890@example.org along."]) {
+  for (const [plugin, body] of [["desk", "Under /Users/someone/x the token: ghp_abcdefghijklmnop1234 leaks."], ["shepherd", "Sent ghp_abcdefghijklmnop1234567890@example.org along."]]) {
     const root = await mkTempDeskRoot()
     const { calls, fileIssue } = scrubbingFiler()
     await assert.rejects(
-      fileFriction({ deskRoot: root, input: { about: "system", title: "Token leaks", body }, env: await stateEnv(), fileIssue }),
+      fileFriction({ deskRoot: root, input: { about: "system", title: "Token leaks", body, plugin }, env: await stateEnv(), fileIssue }),
       (error) => error.code === "friction_add_issue_not_filed" && /holds a credential/u.test(error.message) && !/home paths/u.test(error.message),
     )
     assert.equal(calls[0].body, body)

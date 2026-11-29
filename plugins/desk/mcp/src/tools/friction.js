@@ -293,7 +293,7 @@ export async function friction_add({ deskRoot, input, person = null, search, env
     const line = ok
       ? `Issue for "${card.title}" on ${issue.repo}: ${issue.result === "filed" ? "filed" : "already open, new evidence added"} at ${issue.url}`
       : issue.reason === "not_generic"
-        ? `Issue for "${card.title}" on ${issue.repo ?? tool}: not filed (not_generic); the text holds a credential or a machine path, so it is not safe to post; the note stays on the desk only.${keepsCard ? "" : `\n\n${body}`}`
+        ? `Issue for "${card.title}" on ${issue.repo}: not filed (not_generic); the text holds a credential or a machine path, so it is not safe to post; the note stays on the desk only.${keepsCard ? "" : `\n\n${body}`}`
         : `Issue for "${card.title}" on ${issue.repo ?? tool}: not filed (${issue.reason ?? issue.result}); file it by hand with the text below.\n\n${issue.body ?? filedBody}`
     entry = keepsCard ? `${entry.trimEnd()}\n\n${line}` : line
   }
