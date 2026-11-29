@@ -744,6 +744,7 @@ test("a credential is still refused, even inside an email address, and the note 
     const note = await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8")
     assert.match(note, /not filed \(not_generic\); the text holds a credential/u)
     assert.doesNotMatch(note, /file it by hand/u)
+    assert.equal(note.split(body).length, 2, "the refused body is written to the desk once")
   }
 })
 
