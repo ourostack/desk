@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -11,7 +11,7 @@ const GATE = fileURLToPath(new URL("../../../../../plugins/desk/hooks/lib/turn-e
 const PR = "https://github.com/o/r/pull/9"
 const run = (output, prExists) => {
   const home = mkdtempSync(path.join(tmpdir(), "gate-"))
-  const r = headlessCheck({ session: "s1", output, repo: "o/r", head: "lane/x", prExists, env: { HOME: home } })
+  const r = headlessCheck({ session: "s1", output, repo: "o/r", head: "lane/x", card: "work/task", prExists, env: { HOME: home } })
   const ledger = readFileSync(path.join(home, ".local/state/ouroboros-skills/desk/turn-ends/s1.jsonl"), "utf8").trim().split("\n").map(JSON.parse)
   return { ...r, ledger }
 }
@@ -46,12 +46,33 @@ test("the command exits 10 with resume text, and 2 on a bad call", () => {
   const file = path.join(home, "out.txt")
   writeFileSync(file, "Ending: no ready work; checked: nothing yet")
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: "" }
-  const bad = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--repo", "o/r"], { env, encoding: "utf8" })
+  const bad = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--repo", "o/r"], { env, encoding: "utf8" })
   assert.equal(bad.status, 0, bad.stderr)
   writeFileSync(file, "no ending")
-  const r = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--repo", "o/r"], { env, encoding: "utf8" })
+  const r = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--repo", "o/r"], { env, encoding: "utf8" })
   assert.equal(r.status, 10)
   assert.match(r.stdout, /Ending: done/)
   assert.equal(spawnSync(process.execPath, [GATE, "check"], { env, encoding: "utf8" }).status, 2)
   assert.ok(readdirSync(path.join(home, ".local/state/ouroboros-skills/desk/turn-ends")).includes("s2.jsonl"))
+})
+
+test("the ledger records the task card, not the branch", () => {
+  assert.equal(run("Ending: done; shipped: x", () => PR).ledger[0].card, "work/task")
+})
+
+test("the command ignores a closed unmerged PR, accepts an open one, and records the card", { skip: process.platform === "win32" }, () => {
+  const home = mkdtempSync(path.join(tmpdir(), "gate-"))
+  const bin = path.join(home, "bin")
+  mkdirSync(bin)
+  writeFileSync(path.join(bin, "gh"), "#!/bin/sh\ncat \"$GH_FIXTURE\"\n", { mode: 0o755 })
+  const file = path.join(home, "out.txt")
+  writeFileSync(file, "Ending: done; shipped: x")
+  const fixture = path.join(home, "prs.json")
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: "", GH_FIXTURE: fixture, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
+  const go = prs => { writeFileSync(fixture, JSON.stringify(prs)); return spawnSync(process.execPath, [GATE, "check", "--session", "s3", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--repo", "o/r"], { env, encoding: "utf8" }) }
+  assert.equal(go([{ url: PR, state: "CLOSED" }]).status, 10)
+  assert.equal(go([{ url: PR, state: "CLOSED" }, { url: PR + "0", state: "OPEN" }]).status, 0)
+  const ledger = readFileSync(path.join(home, ".local/state/ouroboros-skills/desk/turn-ends/s3.jsonl"), "utf8").trim().split("\n").map(JSON.parse)
+  assert.deepEqual(ledger.map(e => e.card), ["work/task", "work/task"])
+  assert.equal(spawnSync(process.execPath, [GATE, "check", "--session", "s3", "--evidence-file", file, "--pr-head", "lane/x", "--repo", "o/r"], { env, encoding: "utf8" }).status, 2)
 })
