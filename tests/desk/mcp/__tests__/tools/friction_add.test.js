@@ -10,7 +10,7 @@ import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 import { osEnv } from "../_os_env.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
-import { fingerprintOf } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
+import { fingerprintOf, isGeneric } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
 import { cardFile, claimNext, readCards, updateCard } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { notCommitted } from "./_route_around.js"
 
@@ -704,4 +704,54 @@ test("an error_code report files no issue", async () => {
   const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
   await fileFriction({ deskRoot: root, input: { error_code: "desk_push_blocked" }, env: await stateEnv(), fileIssue })
   assert.equal(calls.length, 0)
+})
+
+// ── home paths and email addresses are rewritten before filing; a credential is not ──
+
+// Gates on the same scrub the real filer does, so a text it would refuse is refused here.
+function scrubbingFiler() {
+  const calls = []
+  return { calls, fileIssue: async (env, options) => {
+    calls.push(options)
+    return isGeneric(options.title) && isGeneric(options.body)
+      ? { result: "filed", repo: "ourostack/desk", url: ISSUE }
+      : { result: "not_filed", reason: "not_generic", repo: "ourostack/desk", body: `${options.title}\n\n${options.body}` }
+  } }
+}
+
+test("home paths and an email address are rewritten, the report files, and the result says what changed", async () => {
+  const root = await mkTempDeskRoot()
+  const { calls, fileIssue } = scrubbingFiler()
+  const body = "Sessions under /Users/someone/.local/agency/plugins/sessions/a1 and /home/someone/x and C:\\Users\\someone\\app and ~/notes fail."
+  const result = await fileFriction({ deskRoot: root, input: { about: "system", title: "Ask someone@example.com about it", body }, env: await stateEnv(), fileIssue })
+  assert.equal(result.status, "filed")
+  assert.equal(result.issue_url, ISSUE)
+  assert.equal(calls[0].title, "Ask <email> about it")
+  assert.equal(calls[0].body, "Sessions under <home>/.local/agency/plugins/sessions/a1 and <home>/x and <home>\\app and <home>/notes fail.")
+  assert.equal(result.rewrote, "Rewrote 4 home paths as `<home>` and 1 email address as `<email>` before filing; the note on the desk keeps the original.")
+  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /\/Users\/someone\/\.local/u)
+})
+
+test("a credential is still refused, even inside an email address, and the note stays on the desk", async () => {
+  for (const body of ["Under /Users/someone/x the token: ghp_abcdefghijklmnop1234 leaks.", "Sent ghp_abcdefghijklmnop1234567890@example.org along."]) {
+    const root = await mkTempDeskRoot()
+    const { calls, fileIssue } = scrubbingFiler()
+    await assert.rejects(
+      fileFriction({ deskRoot: root, input: { about: "system", title: "Token leaks", body }, env: await stateEnv(), fileIssue }),
+      (error) => error.code === "friction_add_issue_not_filed" && /holds a credential/u.test(error.message) && !/home paths/u.test(error.message),
+    )
+    assert.equal(calls[0].body, body)
+    const note = await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8")
+    assert.match(note, /not filed \(not_generic\); the text holds a credential/u)
+    assert.doesNotMatch(note, /file it by hand/u)
+  }
+})
+
+test("file_card files the rewritten title and body", async () => {
+  const root = await mkTempDeskRoot()
+  const { calls, fileCard } = cardFiler({ result: "filed", url: URL })
+  const result = await friction_add({ deskRoot: root, input: { about: "system", title: "Breaks for someone@example.com", body: "See /Users/someone/app.", plugin: "crew", file_card: true }, fileCard, env: await stateEnv() })
+  assert.equal(calls[0].options.title, "Breaks for <email>")
+  assert.equal(calls[0].options.body, "See <home>/app.")
+  assert.match(result.rewrote, /1 home path as `<home>` and 1 email address/u)
 })
