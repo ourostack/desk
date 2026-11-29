@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync, readdirSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 
 const PR_URL = /^https:\/\/github\.com\/([^\s/]+\/[^\s/]+)\/pull\/(\d+)$/u
 
@@ -15,13 +16,23 @@ export function endingsDir(env = process.env) {
   return path.join(base, "ouroboros-skills", "desk", "turn-ends")
 }
 
-/** Reads every ending the turn-end gate recorded, oldest first. A damaged line is skipped, never counted. */
+const unreadable = (target, error) => new AxError({ code: "turn-end-ledger-unreadable", exit: 1, thing: "turn-end ledger", problem: `${target} cannot be read (${error.code}), so no ending was counted`, fix: "Repair that path (a file where a folder belongs, or permissions) or point XDG_STATE_HOME at the right state folder, then run the command again" })
+
+/**
+ * Reads every ending the turn-end gate recorded, oldest first. A damaged line is skipped, never counted.
+ * A ledger folder that was never created is an empty ledger; any other read failure throws, so a broken path never reads as "no endings".
+ */
 export function readEndings(dir) {
   let files
-  try { files = readdirSync(dir).filter((f) => f.endsWith(".jsonl")) } catch { return [] }
+  try { files = readdirSync(dir).filter((f) => f.endsWith(".jsonl")) } catch (error) {
+    if (error.code === "ENOENT") return []
+    throw unreadable(dir, error)
+  }
   const entries = []
   for (const file of files) {
-    for (const line of readFileSync(path.join(dir, file), "utf8").split("\n")) {
+    let text
+    try { text = readFileSync(path.join(dir, file), "utf8") } catch (error) { throw unreadable(path.join(dir, file), error) }
+    for (const line of text.split("\n")) {
       try { const e = JSON.parse(line); if (e && typeof e === "object") entries.push(e) } catch { /* skipped */ }
     }
   }
