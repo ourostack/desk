@@ -34,7 +34,7 @@ export function loadIdentity(dir) {
   const file = path.join(dir, KEY_FILE)
   let st
   try { st = lstatSync(file) } catch (error) {
-    if (error?.code === "ENOENT") return null
+    if (error.code === "ENOENT") return null
     /* istanbul ignore next -- defensive: the folder was just checked, so only a race can make its key file uninspectable. */
     throw invalid(`${file} cannot be inspected (${error.code})`)
   }
@@ -51,7 +51,7 @@ export function ensureIdentity(dir) {
   const existing = loadIdentity(dir)
   if (existing) return { created: false, ...describePublic(existing) }
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  if (posix) chmodSync(dir, 0o700)
+  chmodSync(dir, 0o700)
   checkDir(dir) // a link made between the check above and now is still refused, before the key is written
   const { privateKey } = generateKeyPairSync("ed25519")
   const fd = openSync(path.join(dir, KEY_FILE), "wx", 0o600) // wx: never replaces a key another run just made

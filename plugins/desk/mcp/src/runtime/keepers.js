@@ -87,7 +87,7 @@ function sshRead(peer, name) {
 }
 
 /** Judges each peer from its signed heartbeat: verified (fresh), silent (signed by its pinned key but stale) or unverifiable (anything else, with the reason). A heartbeat nobody can verify is never health. */
-function peerStatuses({ peers = [], now, read, context }) {
+function peerStatuses({ peers, now, read, context }) {
   return peers.map((peer) => {
     let raw = null
     try { raw = read(peer, peer.host) } catch { /* unreadable */ }
