@@ -79,3 +79,27 @@ test("the command ignores a closed unmerged PR, accepts an open one, and records
   assert.deepEqual(ledger.map(e => e.card), Array(4).fill("work/task"))
   assert.equal(spawnSync(process.execPath, [GATE, "check", "--session", "s3", "--evidence-file", file, "--pr-head", "lane/x", "--repo", "o/r"], { env, encoding: "utf8" }).status, 2)
 })
+
+test("an unwritable ledger is never a quiet exit 0: code 3 names the ledger folder, and a rejected ending stays 10", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "gate-"))
+  const notAFolder = path.join(home, "state")
+  writeFileSync(notAFolder, "")
+  const ledgerDir = path.join(notAFolder, "ouroboros-skills", "desk", "turn-ends")
+  const env = { HOME: home, XDG_STATE_HOME: notAFolder }
+  const call = (output, prExists) => headlessCheck({ session: "s1", output, repo: "o/r", head: "lane/x", card: "work/task", prExists, env })
+  const verified = call("Ending: done; shipped: x", () => PR)
+  assert.equal(verified.code, 3)
+  assert.ok(verified.text.includes(ledgerDir), verified.text)
+  assert.match(verified.text, /not recorded/)
+  assert.match(verified.text, /Check that folder is writable/)
+  const rejected = call("no ending", () => PR)
+  assert.equal(rejected.code, 10)
+  assert.ok(rejected.text.includes(ledgerDir), rejected.text)
+
+  const file = path.join(home, "out.txt")
+  writeFileSync(file, "Ending: no ready work; checked: nothing yet")
+  const cli = spawnSync(process.execPath, [GATE, "check", "--session", "s1", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--since", "2026-11-29T12:00:00Z", "--repo", "o/r"], { env: { ...process.env, ...env }, encoding: "utf8" })
+  assert.equal(cli.status, 3)
+  assert.equal(cli.stdout, "")
+  assert.ok(cli.stderr.includes(ledgerDir), cli.stderr)
+})
