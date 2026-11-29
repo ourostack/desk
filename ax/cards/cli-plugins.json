@@ -305,7 +305,17 @@
       "when": "A scheduled run outside agent sessions that shows this host's heartbeat and lists waits, endings, claims and a peer keeper that need a job",
       "effect": "write",
       "errors": [
-        { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON or cannot be read, so no peer was checked", "fix": "Repair keepers.json with this host's name and its peers and rerun keepers check" }
+        { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name and each peer's host and pinned publicKey, each named once, and rerun keepers check" },
+        { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" }
+      ]
+    },
+    {
+      "id": "cli:drains keepers identity",
+      "group": "drains-keep-moving",
+      "when": "Provisioning this host's keeper signing key so a peer can pin its public key; repeating it keeps the existing key",
+      "effect": "write",
+      "errors": [
+        { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so it was not reused", "fix": "Set the key to mode 600 and its folder to 700, or move the keeper-identity folder away and run keepers identity again" }
       ]
     },
     {

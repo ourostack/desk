@@ -1,0 +1,78 @@
+// A keeper's identity: an Ed25519 key pair whose private half stays in a 0600 file outside Git and outside every output. A peer pins the public
+// half in keepers.json, so a heartbeat counts only if that key signed it; a host name, a commit author or a timestamp alone proves nothing.
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto"
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
+import * as path from "node:path"
+
+export const HEARTBEAT_CONTEXT = "desk-keeper-heartbeat-v1"
+const KEY_FILE = "private.pem"
+const posix = process.platform !== "win32"
+
+const invalid = (message) => ({ keeperIdentityInvalid: message })
+const describe = (privateKey) => {
+  const der = createPublicKey(privateKey).export({ type: "spki", format: "der" })
+  return { publicKey: der.toString("base64"), fingerprint: `SHA256:${createHash("sha256").update(der).digest("base64").replace(/=+$/u, "")}` }
+}
+
+/** Reads the identity in `dir`; null when there is none, a thrown `{keeperIdentityInvalid}` when what is there is unsafe or unusable. */
+export function loadIdentity(dir) {
+  const file = path.join(dir, KEY_FILE)
+  let st
+  try { st = lstatSync(file) } catch (error) {
+    if (error?.code === "ENOENT") return null
+    throw invalid(`${file} cannot be inspected (${error.code ?? error.message})`)
+  }
+  if (!st.isFile()) throw invalid(`${file} is not a regular file`)
+  if (posix && (st.mode & 0o077) !== 0) throw invalid(`${file} is readable by others (mode ${(st.mode & 0o777).toString(8)}); it must be 600`)
+  if (posix && (lstatSync(dir).mode & 0o077) !== 0) throw invalid(`${dir} is accessible to others; it must be 700`)
+  let privateKey
+  try { privateKey = createPrivateKey(readFileSync(file, "utf8")) } catch (error) { throw invalid(`${file} is not a usable ed25519 private key (${error.message})`) }
+  if (privateKey.asymmetricKeyType !== "ed25519") throw invalid(`${file} is not a usable ed25519 private key (it is ${privateKey.asymmetricKeyType})`)
+  return { privateKey, ...describe(privateKey) }
+}
+
+/** Creates the identity when `dir` has none and leaves an existing one untouched, so it is safe to repeat. */
+export function ensureIdentity(dir) {
+  const existing = loadIdentity(dir)
+  if (existing) return { created: false, ...describePublic(existing) }
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (posix) chmodSync(dir, 0o700)
+  const { privateKey } = generateKeyPairSync("ed25519")
+  const fd = openSync(path.join(dir, KEY_FILE), "wx", 0o600) // wx: never replaces a key another run just made
+  try { writeSync(fd, privateKey.export({ type: "pkcs8", format: "pem" })) } finally { closeSync(fd) }
+  return { created: true, ...describe(privateKey) }
+}
+
+const describePublic = ({ publicKey, fingerprint }) => ({ publicKey, fingerprint })
+
+const signedBytes = ({ context, host, at }) => Buffer.from(JSON.stringify([context, host, at]))
+
+/** The heartbeat a keeper publishes: host, time and context, signed by its own key. */
+export function signHeartbeat({ identity, host, now }) {
+  const body = { v: 1, host, at: new Date(now).toISOString(), context: HEARTBEAT_CONTEXT }
+  return `${JSON.stringify({ ...body, sig: sign(null, signedBytes(body), identity.privateKey).toString("base64") })}\n`
+}
+
+/** The pinned public key as a key object, or null when the pin is missing or not an ed25519 SPKI key. */
+export function pinnedKey(publicKey) {
+  if (typeof publicKey !== "string") return null
+  try {
+    const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" })
+    return key.asymmetricKeyType === "ed25519" ? key : null
+  } catch { return null }
+}
+
+/** Whether `raw` is a heartbeat for `host` signed by the pinned key: `{ ok: true, at }`, or `{ ok: false, reason }`. */
+export function verifyHeartbeat({ raw, host, publicKey }) {
+  const key = pinnedKey(publicKey)
+  if (!key) return { ok: false, reason: publicKey === undefined ? "no public key is pinned for this peer" : "the pinned public key is not a valid ed25519 key" }
+  let body
+  try { body = JSON.parse(raw) } catch { return { ok: false, reason: "the heartbeat is not valid JSON" } }
+  if (body?.v !== 1 || body.context !== HEARTBEAT_CONTEXT) return { ok: false, reason: "the heartbeat is not a signed Desk keeper heartbeat" }
+  if (body.host !== host) return { ok: false, reason: `the heartbeat names ${String(body.host)}, not ${host}` }
+  const at = Date.parse(body.at)
+  if (typeof body.at !== "string" || !Number.isFinite(at)) return { ok: false, reason: "the heartbeat has no valid time" }
+  let good = false
+  try { good = typeof body.sig === "string" && verify(null, signedBytes(body), key, Buffer.from(body.sig, "base64")) } catch { /* unverifiable */ }
+  return good ? { ok: true, at } : { ok: false, reason: `the heartbeat is not signed by the key pinned for ${host}` }
+}
