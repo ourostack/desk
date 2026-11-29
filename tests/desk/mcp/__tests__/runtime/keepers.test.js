@@ -39,7 +39,8 @@ test("gaming: a fix_system job survives later endings that ship nothing, and onl
   for (const ending of [{ kind: "no_ready_work", checked: "queue" }, { kind: "blocked", on: "Ari", resume: "ask" }, { kind: "unverified", why: "no wake" }, { kind: "waiting", on: "Ari", wake: "w", expires: at(60), blocks: "x" }, { kind: "done" }]) {
     assert.ok(findings({ endings: [expired, later(-1, ending)], now: NOW }).some((f) => f.kind === "fix_system" && f.card === "a" && f.on === "CI on PR 12"), ending.kind)
   }
-  assert.deepEqual(findings({ endings: [expired, later(-2, { kind: "no_ready_work", checked: "queue" }), later(-1, { kind: "done", shipped: "https://github.com/o/r/pull/9" })], now: NOW }), [])
+  const lookup = () => ({ merged: true, mergedAt: at(-1) })
+  assert.deepEqual(findings({ endings: [expired, later(-2, { kind: "no_ready_work", checked: "queue" }), later(-1, { kind: "done", shipped: "https://github.com/o/r/pull/9" })], now: NOW, lookup }), [])
   // Interleaving other endings does not reset the count of renewed waits on the same owned system.
   const renewed = [wait("a", -30, "release", -150), later(-120, { kind: "no_ready_work", checked: "q" }), wait("a", -10, "release", -90), later(-60, { kind: "no_ready_work", checked: "q" }), wait("a", 60, "release", -30), later(-1, { kind: "no_ready_work", checked: "q" })]
   assert.deepEqual(findings({ endings: renewed, now: NOW }).map((f) => f.kind), ["fix_system"])
@@ -48,6 +49,49 @@ test("gaming: a fix_system job survives later endings that ship nothing, and onl
   assert.deepEqual(findings({ endings: switched, now: NOW }).map((f) => [f.kind, f.on]), [["fix_system", "CI on PR 12"]])
   // An owned wait not yet expired and not renewed stays quiet after a no ready work ending.
   assert.deepEqual(findings({ endings: [wait("a", 30, "CI on PR 12"), later(-1, { kind: "no_ready_work", checked: "q" })], now: NOW }), [])
+})
+
+test("renewing an expired owned-system wait cannot hide it, but a timely renewal does not expire early", () => {
+  const first = wait("a", -40, "CI", -60)
+  const overdue = [first, wait("a", 60, "CI", -20)]
+  assert.deepEqual(findings({ endings: overdue, now: NOW }).map((f) => [f.kind, f.card, f.on]), [["fix_system", "a", "CI"]])
+  const atExpiry = [first, wait("a", 60, "CI", -40)]
+  assert.deepEqual(findings({ endings: atExpiry, now: NOW }).map((f) => f.kind), ["fix_system"])
+  const timely = [first, wait("a", 60, "CI", -50)]
+  assert.deepEqual(findings({ endings: timely, now: NOW }), [])
+})
+
+test("an owned-system finding clears only for a later verified merged PR", () => {
+  const expired = wait("a", -40, "CI", -60)
+  const done = (shipped) => ({ card: "a", at: at(-10), ending: { kind: "done", shipped } })
+  const pr = "https://github.com/o/r/pull/9"
+  const run = (shipped, lookup) => findings({ endings: [expired, done(shipped)], now: NOW, lookup })
+
+  for (const [shipped, lookup] of [
+    [pr, () => ({ merged: false, mergedAt: null })],
+    [pr, () => null],
+    ["abcdef1", () => { throw new Error("a bare SHA must not be looked up as a PR") }],
+    [pr, () => ({ merged: true, mergedAt: at(-90) })],
+    [pr, () => ({ merged: true, mergedAt: null })],
+    [pr, () => ({ merged: true, mergedAt: at(10) })],
+  ]) {
+    const result = run(shipped, lookup)
+    assert.ok(result.some((f) => f.kind === "fix_system" && f.on === "CI"))
+    assert.ok(result.some((f) => f.kind === "unverified_end"), "the failed verification must be visible")
+  }
+  assert.deepEqual(run(pr, () => ({ merged: true, mergedAt: at(-20) })), [])
+  const later = { card: "a", at: at(-5), ending: { kind: "no_ready_work", checked: "queue" } }
+  assert.ok(findings({ endings: [expired, done(pr), later], now: NOW, lookup: () => ({ merged: false }) }).some((f) => f.kind === "fix_system"))
+})
+
+test("a merged PR cannot clear an owned-system wait that began after its merge", () => {
+  const endings = [
+    wait("a", -90, "CI", -120),
+    wait("a", -20, "release", -30),
+    { card: "a", at: at(-1), ending: { kind: "done", shipped: "https://github.com/o/r/pull/9" } },
+  ]
+  const lookup = () => ({ merged: true, mergedAt: at(-60) })
+  assert.deepEqual(findings({ endings, now: NOW, lookup }).filter((f) => f.kind === "fix_system").map((f) => f.on), ["release"])
 })
 
 test("gaming: a later ending replaces an earlier one, so a done after an expired wait clears it, and an unverified end is a finding", () => {

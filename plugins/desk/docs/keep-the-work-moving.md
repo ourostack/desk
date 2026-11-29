@@ -55,7 +55,7 @@ Code: [keepers.js](../mcp/src/runtime/keepers.js), tests in [keepers.test.js](..
 
 - `wait_expired`: a wait's expiry passed and nothing ended it afterwards.
 - `wait_renewed`: three waits in a row on the same thing, even unexpired.
-- `unverified_end`: the gate could not verify the last ending.
+- `unverified_end`: the gate could not verify the last ending, or GitHub could not confirm a claimed fix was merged after its wait began.
 - `lease_lapsed`, `no_owner`: see part 3.
 - `peer_silent`: a peer's heartbeat is missing, unreadable, from the future or older than 30 minutes.
 
@@ -65,7 +65,7 @@ Code: [keepers.js](../mcp/src/runtime/keepers.js), tests in [keepers.test.js](..
 |---|---|
 | Look busy | Busy is not an input; findings come from the ledger and leases alone (test: a running session hides nothing) |
 | Renew a wait again and again | Three in a row on the same thing is a finding even while unexpired |
-| Replace an expired wait with a later ending | Only a later `done`, `blocked` or `no ready work` clears a wait on a person or outside system, each with its own checks from parts 1 and 2; a wait on a system we own stays until a `done` with shipped evidence (part 5) |
+| Replace an expired wait with a later ending | Only a later `done`, `blocked` or `no ready work` clears a wait on a person or outside system, each with its own checks from parts 1 and 2; a wait on a system we own stays until a `done` with a verified merged pull request (part 5) |
 | Stop the keeper or fake a peer's heartbeat | Each keeper publishes its heartbeat as a one-file commit on `refs/heartbeats/<host>` of the shared remote and reads the other's from there, so no host needs inbound ssh and a Dev Box can join as a third (a peer with an `ssh` alias is still read over ssh); a missing, old or future heartbeat is `peer_silent` |
 | Delete its own ledger file | Not caught by one host; the ledger is outside the agent's tools, and a missing ledger leaves leases (GitHub pushes) and the peer's view to catch the card |
 
@@ -73,10 +73,10 @@ The keeper only lists findings and wakes no session. A runner that delivers find
 
 ## 5. Waits on systems we own
 
-A wait whose `on` names CI, checks, a workflow, the merge queue, auto-merge, a release, publishing, a pipeline, a runner or the keeper, and whose expiry passed or that was renewed three times in a row, shows as `fix_system` instead of `wait_expired` or `wait_renewed`. Its job is to fix that system, then clear the wait with a `done` ending whose `shipped:` names the fix. The finding stands through any other ending on the card (`no ready work`, `blocked`, an unverified ending or a wait on something else), and renewals on the same system count even with other endings between them. Waits on people or outside systems keep their own kinds.
+A wait whose `on` names CI, checks, a workflow, the merge queue, auto-merge, a release, publishing, a pipeline, a runner or the keeper, and whose expiry passed or that was renewed three times, shows as `fix_system` instead of `wait_expired` or `wait_renewed`. Its job is to fix that system. A `done` ending clears the wait only when its `shipped:` is a pull request GitHub confirms merged after that wait began. An open pull request, a bare commit, an older merge or an unavailable lookup leaves the finding in place; if that `done` is the latest ending, `unverified_end` says why. The finding stands through any other ending on the card (`no ready work`, `blocked`, an unverified ending or a wait on something else), and renewals on the same system count even with other endings between them. Waits on people or outside systems keep their own kinds. The keeper checks the card and merge time, not whether the pull request actually fixes the named system.
 
 | How an agent could game it | What stops it |
 |---|---|
 | Name the wait vaguely ("it") so it is not seen as an owned system | It is still a `wait_expired` finding at expiry, so only the label changes, not whether someone looks (test) |
 | Renew a wait on the merge queue forever | Three in a row is a `fix_system` finding even while unexpired (test) |
-| Clear the finding by ending with `no ready work` or `blocked`, or reset the renewal count by ending in between | A `fix_system` job is ready work; the keeper keeps listing it until a `done` with shipped evidence, and counts renewals across other endings (test) |
+| Clear the finding by ending with `no ready work` or `blocked`, renewing after expiry, or citing an unmerged pull request | A `fix_system` job is ready work; the keeper remembers a missed expiry and checks GitHub for a later merged pull request before clearing it (tests) |

@@ -76,6 +76,30 @@ const withGh = async (script, fn) => {
   try { return await fn() } finally { process.env.PATH = before }
 }
 
+test("keepers check leaves an owned-system fix visible until GitHub confirms the PR merged", { skip: process.platform === "win32" }, async () => {
+  const { state, run } = setup()
+  const now = Date.now()
+  const time = (minutes) => new Date(now + minutes * 60_000).toISOString()
+  const dir = path.join(state, "ouroboros-skills", "desk", "turn-ends")
+  mkdirSync(dir, { recursive: true })
+  const endings = [
+    { card: "t/c", at: time(-120), ending: { kind: "waiting", on: "CI", wake: "wake", expires: time(-60), blocks: "merge" } },
+    { card: "t/c", at: time(-20), ending: { kind: "done", shipped: "https://github.com/o/r/pull/9" } },
+  ]
+  writeFileSync(path.join(dir, "lane.jsonl"), endings.map((e) => JSON.stringify(e)).join("\n"))
+  const open = await withGh("printf 'OPEN\\t\\n'", () => run(["keepers", "check"]))
+  assert.equal(open.code, 0)
+  assert.match(open.text, /fix_system t\/c/)
+  assert.match(open.text, /not merged/)
+  const unavailable = await withGh("exit 1", () => run(["keepers", "check"]))
+  assert.equal(unavailable.code, 0)
+  assert.match(unavailable.text, /fix_system t\/c/)
+  assert.match(unavailable.text, /GitHub could not confirm it/)
+  const merged = await withGh(`printf 'MERGED\\t${time(-30)}\\n'`, () => run(["keepers", "check"]))
+  assert.equal(merged.code, 0)
+  assert.doesNotMatch(merged.text, /fix_system t\/c/)
+})
+
 test("a lease reads the last push GitHub recorded, and anything unreadable counts as no push", { skip: process.platform === "win32" }, async () => {
   const { home, env } = setup()
   const paths = leasePaths({ env })

@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { progressOf } from "./outcomes.js"
 
 const PEER_QUIET_MS = 30 * 60_000
 const RENEWED_WAITS = 3
@@ -13,32 +14,47 @@ const OWNED_SYSTEM = /\b(ci|checks?|actions?|workflows?|merge[- ]?queue|auto[- ]
 
 const isOwnedWait = (ending) => ending.kind === "waiting" && OWNED_SYSTEM.test(String(ending.on))
 
-/** The last ending of each card, plus how many waits on the same thing it chained in a row, plus its outstanding waits on systems we
- *  own, one per system. Each stands through later endings until a `done` with shipped evidence (the gate records `done` only once it
- *  verified `shipped:`), so a `no ready work`, `blocked` or a wait on another system cannot hide it. Order comes from the ledger's own times. */
-function lastPerCard(endings) {
+/** Last endings and outstanding owned-system waits, ordered by the ledger's times. */
+function lastPerCard(endings, { now, lookup }) {
   const cards = new Map()
+  const checks = new Map()
   for (const e of [...endings].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     if (typeof e.card !== "string" || !e.ending) continue
     const before = cards.get(e.card)
     const chained = e.ending.kind === "waiting" && before?.ending.kind === "waiting" && before.ending.on === e.ending.on ? before.chained + 1 : e.ending.kind === "waiting" ? 1 : 0
     let owned = before?.owned ?? new Map()
-    if (e.ending.kind === "done" && typeof e.ending.shipped === "string" && e.ending.shipped.trim()) owned = new Map()
-    else if (isOwnedWait(e.ending)) {
+    let doneProblem = null
+    if (e.ending.kind === "done" && owned.size) {
+      const ref = String(e.ending.shipped ?? "")
+      const key = ref.toLowerCase()
+      if (!checks.has(key)) checks.set(key, progressOf({ card: e.card, endings: [e], lookup }))
+      const result = checks.get(key)
+      const mergedAt = Date.parse(result.shipped[0]?.at)
+      if (!result.shipped.length) doneProblem = result.unverified[0]?.why ?? "no merged pull request was confirmed"
+      else if (!Number.isFinite(mergedAt) || mergedAt > now) doneProblem = "the pull request has no valid, non-future merge time"
+      else {
+        owned = new Map(owned)
+        for (const [on, wait] of owned) if (Date.parse(wait.waitAt) <= mergedAt) owned.delete(on)
+        if (owned.size) doneProblem = "the pull request merged before an outstanding wait began"
+      }
+    } else if (isOwnedWait(e.ending)) {
       const on = String(e.ending.on)
-      owned = new Map(owned).set(on, { ...e.ending, chained: (owned.get(on)?.chained ?? 0) + 1 })
+      const previous = owned.get(on)
+      const missedExpiry = previous?.missedExpiry ?? (Date.parse(previous?.expires) <= Date.parse(e.at) ? previous.expires : null)
+      owned = new Map(owned).set(on, { ...e.ending, waitAt: e.at, chained: (previous?.chained ?? 0) + 1, missedExpiry })
     }
-    cards.set(e.card, { ...e, chained, owned })
+    cards.set(e.card, { ...e, chained, owned, doneProblem })
   }
   return cards
 }
 
 /** What needs a job, from the ledger and the leases alone. A session's "busy" flag is not an input, so it can't hide anything. */
-export function findings({ endings = [], leases = [], now }) {
+export function findings({ endings = [], leases = [], now, lookup }) {
   const out = []
-  for (const [card, e] of lastPerCard(endings)) {
-    for (const { on, blocks, expires, chained } of e.owned.values()) {
-      if (Date.parse(expires) <= now) out.push({ kind: "fix_system", card, on, blocks, why: `its wait on ${on} expired ${expires}; ${on} is ours, so the job is to fix it and end \`done\` with what shipped` })
+  for (const [card, e] of lastPerCard(endings, { now, lookup })) {
+    for (const { on, blocks, expires, chained, missedExpiry } of e.owned.values()) {
+      const expired = missedExpiry ?? (Date.parse(expires) <= now ? expires : null)
+      if (expired) out.push({ kind: "fix_system", card, on, blocks, why: `its wait on ${on} expired ${expired}; ${on} is ours, so the job is to fix it and end \`done\` with what shipped` })
       else if (chained >= RENEWED_WAITS) out.push({ kind: "fix_system", card, on, blocks, why: `it has waited on ${on} ${chained} times; ${on} is ours, so the job is to fix it and end \`done\` with what shipped` })
     }
     const { kind, on, blocks, expires } = e.ending
@@ -46,6 +62,7 @@ export function findings({ endings = [], leases = [], now }) {
     if (kind === "waiting" && Date.parse(expires) <= now) out.push({ kind: "wait_expired", card, on, blocks, why: `its wait on ${on} expired ${expires}` })
     else if (kind === "waiting" && e.chained >= RENEWED_WAITS) out.push({ kind: "wait_renewed", card, on, blocks, why: `it has waited on ${on} ${e.chained} times in a row; a wait that keeps moving is not a wait` })
     else if (kind === "unverified") out.push({ kind: "unverified_end", card, why: e.ending.why ?? "its last ending could not be verified" })
+    else if (kind === "done" && e.doneProblem) out.push({ kind: "unverified_end", card, why: `its claimed fix was not verified: ${e.doneProblem}; check the card with drains progress` })
   }
   for (const l of leases) if (l.state !== "held") out.push({ kind: l.state === "ownerless" ? "no_owner" : "lease_lapsed", card: l.card, why: `${l.state}: ${l.why}` })
   return out
