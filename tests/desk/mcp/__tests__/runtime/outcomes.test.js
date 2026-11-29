@@ -100,8 +100,10 @@ test("readEndings fails loudly when the ledger cannot be read, and stays empty o
   const file = path.join(root, "a-file")
   writeFileSync(file, "x")
   assert.deepEqual(readEndings(path.join(root, "never-created")), [])
-  assert.throws(() => readEndings(path.join(file, "turn-ends")), (e) => e.shape?.code === "turn-end-ledger-unreadable" && /ENOTDIR/.test(e.message))
-  assert.throws(() => readEndings(file), (e) => e.shape?.code === "turn-end-ledger-unreadable")
+  if (process.platform !== "win32") { // Windows reports a path through a file as ENOENT, not ENOTDIR
+    assert.throws(() => readEndings(path.join(file, "turn-ends")), (e) => e.shape?.code === "turn-end-ledger-unreadable" && /ENOTDIR/.test(e.message))
+    assert.throws(() => readEndings(file), (e) => e.shape?.code === "turn-end-ledger-unreadable")
+  }
   const dir = path.join(root, "ledger")
   mkdirSync(path.join(dir, "s.jsonl"), { recursive: true })
   assert.throws(() => readEndings(dir), (e) => e.shape?.code === "turn-end-ledger-unreadable" && /EISDIR/.test(e.message))
