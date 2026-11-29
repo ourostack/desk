@@ -5,11 +5,15 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import { promises as io } from "node:fs"
 import path from "node:path"
-import { ART, exists, fixture, spawnActor, actorMessage, send, finishActor, drainActors,
+import os from "node:os"
+import { fileURLToPath } from "node:url"
+import { removeTreeSync } from "../_remove_tree.js"
+import { exists, fixture, spawnActor, actorMessage, send, finishActor, drainActors,
   persistNativeObservations, drainWithNativeObservations, newActorTiming, observeActorMessage, actorTimingReceipt } from "./archive_handoff_qualification_child.mjs"
 
 const persistedActorChecks = []
-const target = path.join(ART, "ipc-receipts.json")
+// Kept apart from the qualification observations; the Windows suite uploads this file, so a failing run keeps these receipts.
+const target = fileURLToPath(new URL("../../../../../windows-archive-receipt-control-observations.json", import.meta.url))
 after(async () => {
   await drainWithNativeObservations(drainActors, () => persistNativeObservations(target))
   const artifact = JSON.parse(await io.readFile(target, "utf8"))
@@ -102,8 +106,37 @@ test("actor receipts keep absent observations unknown after abort before action"
     assert.notEqual(retained.missingNativeStages.length, 0)
     assert.deepEqual(retained.productionAttempts, [])
     assert.deepEqual(outcome.productionAttempts, [])
+    const timing = retained.phaseTimings
+    assert.equal(Number.isFinite(timing.spawnToHelloMs), true)
+    assert.equal(Number.isFinite(timing.exitAfterSpawnMs), true)
+    assert.equal(timing.startToResultMs, null)
   })
   assert.equal(actor.exit.code, 0)
+})
+
+test("partial phase timings from a result wait that times out reach the persisted receipt", async () => {
+  const f = await fixture("receipt-timeout", { status: "done" })
+  const actor = spawnActor("archive", f)
+  try {
+    await actor.ready
+    mock.timers.enable({ apis: ["setTimeout"] })
+    let pending
+    try {
+      pending = actorMessage(actor, "result")
+      mock.timers.tick(6000)
+      await assert.rejects(pending, /^Error: archive:result exceeded 6000ms$/u)
+    } finally { mock.timers.reset() }
+    const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "receipt-timeout-")), "observations.json")
+    try {
+      persistNativeObservations(copy)
+      const retained = JSON.parse(fs.readFileSync(copy, "utf8")).actorReceipts.find(row => row.actorPid === actor.pid)
+      assert.deepEqual(retained.phaseTimings.waits.map(wait => [wait.type, wait.outcome]), [["result", "wait_timeout"]])
+      assert.equal(retained.phaseTimings.startToResultMs, null)
+      assert.equal(Number.isFinite(retained.phaseTimings.spawnToHelloMs), true)
+    } finally { removeTreeSync(path.dirname(copy)) }
+  } finally { await finishActor(actor) }
+  assert.equal(actor.exit.code, 0)
+  persistedActorChecks.push(() => {})
 })
 
 function fakeActor(clock) {

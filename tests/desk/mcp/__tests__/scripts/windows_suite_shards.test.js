@@ -31,11 +31,17 @@ test("archive handoff and identity observations cannot overwrite each other and 
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   const uploads = workflow.jobs["windows-suite"].steps.filter(step =>
     step.uses === "actions/upload-artifact@v4" && step.with.name.startsWith("windows-archive-race-"))
-  assert.equal(uploads.length, 2, "primary and retry uploads must retain both producers")
+  const controlFile = path.join(testsRoot, "tools", "archive_handoff_receipts.test.js")
+  const controlTarget = readFileSync(controlFile, "utf8").match(/new URL\("([^"]+windows-archive-receipt-control-observations\.json)"/u)
+  assert.ok(controlTarget, "the receipts control must write its receipts where the workflow uploads them")
+  const controlPath = fileURLToPath(new URL(controlTarget[1], pathToFileURL(controlFile)))
+  assert.deepEqual(new Set([handoffPath, identityPath, controlPath]).size, 3, "control receipts stay apart from qualification evidence")
+  assert.equal(path.dirname(controlPath), path.dirname(handoffPath), "uploads read the repository root")
+  assert.equal(uploads.length, 2, "primary and retry uploads must retain every producer")
   for (const step of uploads) {
     assert.deepEqual(step.with.path.trim().split(/\s+/u).sort(),
-      [path.basename(handoffPath), path.basename(identityPath)].sort())
-    for (const file of [handoffPath, identityPath]) {
+      [path.basename(handoffPath), path.basename(identityPath), path.basename(controlPath)].sort())
+    for (const file of [handoffPath, identityPath, controlPath]) {
       assert.ok(step.if.includes(`hashFiles('${path.basename(file)}') != ''`), "either producer can create the artifact")
     }
     assert.match(step.if, /\|\|/u)
