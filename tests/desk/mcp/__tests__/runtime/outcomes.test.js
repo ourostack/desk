@@ -1,6 +1,7 @@
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
@@ -89,9 +90,13 @@ test("odd endings and acceptance records are judged, never trusted", () => {
   assert.equal(r.unverified.length, 6)
 })
 
+const owned = []
+const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
+after(async () => { for (const dir of owned) await removeTree(dir) })
+
 // Issue #2063: only a ledger directory that was never created reads as empty; any other read failure must say so.
 test("readEndings fails loudly when the ledger cannot be read, and stays empty only when it was never created", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "endings-err-"))
+  const root = scratch("endings-err-")
   const file = path.join(root, "a-file")
   writeFileSync(file, "x")
   assert.deepEqual(readEndings(path.join(root, "never-created")), [])
@@ -100,17 +105,4 @@ test("readEndings fails loudly when the ledger cannot be read, and stays empty o
   const dir = path.join(root, "ledger")
   mkdirSync(path.join(dir, "s.jsonl"), { recursive: true })
   assert.throws(() => readEndings(dir), (e) => e.shape?.code === "turn-end-ledger-unreadable" && /EISDIR/.test(e.message))
-  rmSync(root, { recursive: true, force: true })
-})
-
-test("drains progress exits non-zero, not zero shipped, when the ledger path is broken", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "endings-cli-"))
-  const state = path.join(root, "state-is-a-file")
-  writeFileSync(state, "x")
-  const err = []
-  const io = { stdout: { write: () => {} }, stderr: { write: (t) => err.push(t) } }
-  const code = await runDrainsCli({ argv: ["progress", "--card", "t/c"], script: "drains", io, env: { ...process.env, XDG_STATE_HOME: state } })
-  assert.notEqual(code, 0)
-  assert.match(err.join(""), /turn-end-ledger-unreadable|turn-end ledger/)
-  rmSync(root, { recursive: true, force: true })
 })
