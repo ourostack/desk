@@ -265,10 +265,10 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
  * better is on disk). A session's skill folder or a pruned cache entry can lack the script, and a release copy made before it kept
  * `migrations/` cannot run the migration, so a path alone is not a recovery command.
  */
-function runnerRoot(pluginRoot, id, { env = process.env, home = os.homedir() } = {}) {
+function runnerRoot(pluginRoot, id, env) {
   const runs = (root) => statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() === true && statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
   if (runs(pluginRoot)) return pluginRoot
-  const cacheHome = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : path.join(env.HOME || home, ".cache")
+  const cacheHome = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : path.join(env.HOME || os.homedir(), ".cache")
   const copies = path.join(cacheHome, "ouroboros-skills", "desk", "release-copies")
   let names = []
   try { names = readdirSync(copies) } catch { return pluginRoot }
@@ -411,7 +411,7 @@ export function bashHint(platform, long = false) {
  */
 export function migrationLine(pending, pluginRoot, platform = process.platform, runnerEnv = process.env) {
   const parts = pending.map((entry) => {
-    const run = (options) => `run \`${migrationCommand(runnerRoot(pluginRoot, entry.id, { env: runnerEnv }), entry.id, options)}\``
+    const run = (options) => `run \`${migrationCommand(runnerRoot(pluginRoot, entry.id, runnerEnv), entry.id, options)}\``
     switch (entry.state) {
       case "agent_work":
         return `${entry.id} is pending. Do it now, before other work and without asking: call desk_status, then ${run({ tools: true })} and do what it prints.`
