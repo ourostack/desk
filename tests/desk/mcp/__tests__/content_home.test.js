@@ -368,6 +368,14 @@ test("missing upstream cannot make a tracked or local policy disappear", async (
   assert.deepEqual(await snapshot(root), before)
 })
 
+test("a branch with no upstream reads the policy from the remote's default branch", async (t) => {
+  const root = await fixture(t)
+  git(root, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
+  git(root, ["checkout", "-q", "-b", "app-worktree-branch"])
+  const result = await update(root, { note: "Context.", content_home: context() })
+  assert.ok(result.content_admission)
+})
+
 test("unpublished opt-in and declarations without published policy refuse before writing", async (t) => {
   const root = await fixture(t, null)
   await assert.rejects(update(root, { note: "Context.", content_home: context() }), /content_home_policy_unpublished/u)
