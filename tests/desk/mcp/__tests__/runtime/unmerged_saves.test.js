@@ -815,3 +815,54 @@ test("the repository a gh command names comes from --repo or a pull request URL"
   assert.equal(repositoryOf(["pr", "list"]), null)
   assert.equal(repositoryOf(["pr", "view", "--repo"]), null)
 })
+
+// #2055: a legacy receipt for a pull request far past Desk's commit limit is measured by settlement against the base GitHub reports
+// for it; readers only show what was measured, and a failed lookup says so instead of leaving an old count looking current.
+async function legacyOversized(label, commits) {
+  const { origin, desk, env } = await world(label)
+  const base = git(desk, ["rev-parse", "HEAD"])
+  for (let index = 0; index < commits; index += 1) git(desk, ["commit", "-q", "--allow-empty", "-m", `save ${index}`])
+  const head = git(desk, ["rev-parse", "HEAD"])
+  const gh = fakeGh(origin, { pending: true })
+  const branch = `desk/publish/${head}`
+  git(desk, ["push", "-q", "origin", `${head}:refs/heads/${branch}`])
+  gh.prs.set(1, { number: 1, branch, url: "https://github.example/team/workspace/pull/1", state: "OPEN", labels: [], head })
+  updateSyncStatus(desk, env, () => ({ unmerged_saves: [{ url: gh.prs.get(1).url, head, branch, base: "main", since: new Date(Date.now() - 480 * MINUTE).toISOString() }] }))
+  return { desk, env, gh, base }
+}
+const stuckNow = ({ desk, env }) => stuckSaves({ root: desk, env, now: () => Date.now() + 60 * MINUTE })
+
+test("settlement measures a legacy oversized publication PR and names its limit, URL and recovery command", async () => {
+  const world = await legacyOversized("legacy-oversized", 201)
+  settleSaves({ root: world.desk, env: world.env, spawnGit: world.gh, clock: clockOf() })
+  const [save] = stuckNow(world)
+  assert.equal(save.size.commits, 201)
+  assert.equal(save.size.base, world.base)
+  const line = stuckLine(save)
+  assert.match(line, /pull\/1 .*it has 201 commits, over Desk's 200-commit publication limit/u)
+  assert.match(line, /GitHub lists at most 250 commits/u)
+  assert.match(line, /sync-push\.js/u)
+  assert.match(line, /does not rerun a check that already failed/u)
+  assert.doesNotMatch(line, /check failed on/u)
+  const reply = withStuckSaves({ ok: true }, { root: world.desk, env: world.env, now: () => Date.now() + 60 * MINUTE })
+  assert.deepEqual([reply.desk_unmerged_saves[0].commits, reply.desk_unmerged_saves[0].limit], [201, 200])
+})
+
+test("a publication PR within the limit gets no oversize clause, and an unreadable lookup replaces an old count with an explicit unknown", async () => {
+  const world = await legacyOversized("legacy-lookup", 3)
+  settleSaves({ root: world.desk, env: world.env, spawnGit: world.gh, clock: clockOf() })
+  assert.equal(stuckNow(world)[0].size.commits, 3)
+  assert.doesNotMatch(stuckLine(stuckNow(world)[0]), /publication limit/u)
+  const broken = (command, args, options) => (command === "gh" && args[1] === "view" ? { status: 1, stdout: "", stderr: "" } : world.gh(command, args, options))
+  settleSaves({ root: world.desk, env: world.env, spawnGit: broken, clock: clockOf() })
+  const [save] = stuckNow(world)
+  assert.deepEqual(save.size, { unverified: "pull_request_unreadable" })
+  assert.match(stuckLine(save), /not verified \(pull_request_unreadable\)/u)
+  assert.doesNotMatch(stuckLine(save), /it has \d+ commits/u)
+  const moved = (command, args, options) => {
+    const result = world.gh(command, args, options)
+    return command === "gh" && args[1] === "view" ? { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), baseRefOid: "f".repeat(40) }) } : result
+  }
+  settleSaves({ root: world.desk, env: world.env, spawnGit: moved, clock: clockOf() })
+  assert.deepEqual(stuckNow(world)[0].size, { unverified: "base_not_local" })
+})

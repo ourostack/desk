@@ -1,0 +1,1 @@
+A save whose publication pull request is more than 200 commits ahead of its base is now named to its owner, with its URL, the count, the limit and the recovery command, and a size Desk could not read is said to be unverified instead of passing as normal; Desk's batches do not rerun a check that already failed (#2055).

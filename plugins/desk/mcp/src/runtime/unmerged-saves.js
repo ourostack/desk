@@ -11,7 +11,7 @@ import * as path from "node:path"
 
 import { deliveryPaths, removeWorktree, replay, runner, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
-import { publicationPolicy, publishPullRequest, repository } from "./pr-publication.js"
+import { MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
 import { ghEnvFor } from "./remote-identity.js"
 import { readSyncStatus, updateSyncStatus } from "./sync-worker.js"
 
@@ -109,10 +109,18 @@ function markConflict({ root, env, url, files }) {
 
 const conflictFiles = (save) => save.conflict?.files ?? []
 
+// What settlement measured of a save's pull request: its commits against the base GitHub reports for it, or why that could not be read.
+const sizeClause = (save) => {
+  if (save.size?.unverified !== undefined) return `; its size against Desk's ${MAX_PR_COMMITS}-commit publication limit is not verified (${save.size.unverified})`
+  if (!(save.size?.commits > save.size?.limit)) return ""
+  const recovery = typeof save.size.root === "string" ? `; run ${publicationRecovery(save.size.root)} to publish the pending work in batches of at most ${save.size.limit}` : ""
+  return `; it has ${save.size.commits} commits, over Desk's ${save.size.limit}-commit publication limit, and GitHub lists at most 250 commits for a pull request, so a check that reads its commits may be unable to${recovery}. Publishing batches does not rerun a check that already failed on this pull request: whoever is authorized for that check must rerun it`
+}
+
 /** One plain sentence per stuck save, naming its PR link, and the files that conflict when Desk could not merge them. */
-export const stuckLine = (save) => conflictFiles(save).length > 0
+export const stuckLine = (save) => (conflictFiles(save).length > 0
   ? `Desk save not on main after ${save.minutes} min: ${save.url} conflicts with main in ${conflictFiles(save).join(", ")}, which Desk cannot merge by itself; open the pull request, resolve the conflict and merge it`
-  : `Desk save not on main after ${save.minutes} min: ${save.url} (the pull request is still open; Desk retries qualification and merges it or hands it to the merge-when-green relay only after its checks pass)`
+  : `Desk save not on main after ${save.minutes} min: ${save.url} (the pull request is still open; Desk retries qualification and merges it or hands it to the merge-when-green relay only after its checks pass)`) + sizeClause(save)
 
 /** `reply` with the stuck saves named, when there are any. A reply that is not an object, or a call with no desk, is returned as it is. */
 export function withStuckSaves(reply, { root, env, now }) {
@@ -121,7 +129,7 @@ export function withStuckSaves(reply, { root, env, now }) {
   if (stuck.length === 0) return reply
   return {
     ...reply,
-    desk_unmerged_saves: stuck.map((save) => ({ pr: save.url, minutes: save.minutes, ...(conflictFiles(save).length > 0 ? { conflicts: conflictFiles(save) } : {}) })),
+    desk_unmerged_saves: stuck.map((save) => ({ pr: save.url, minutes: save.minutes, ...(conflictFiles(save).length > 0 ? { conflicts: conflictFiles(save) } : {}), ...(save.size?.commits > save.size?.limit ? { commits: save.size.commits, limit: save.size.limit } : {}), ...(save.size?.unverified === undefined ? {} : { size_unverified: save.size.unverified }) })),
     desk_unmerged_note: `${stuck.map(stuckLine).join("; ")}. Tell the operator this save is not merged yet; do not report it as merged.`,
   }
 }
@@ -259,6 +267,32 @@ function adoptConflicting({ spawnGit, root, env, repo, base, known }) {
   }
 }
 
+/** Records what settlement measured of a save's size, replacing any earlier measurement so a failed lookup never leaves an old count looking current. Never throws. */
+function recordSize({ root, env, url, size }) {
+  try {
+    updateSyncStatus(root, env, (current) => {
+      const list = entries(current)
+      const known = list.find((save) => save.url === url)
+      if (known === undefined || JSON.stringify(known.size) === JSON.stringify(size)) return {}
+      return { [KEY]: list.map((save) => (save.url === url ? { ...save, size } : save)) }
+    })
+  } catch {
+    // Measuring only makes an oversized save louder; losing it never fails settlement.
+  }
+}
+
+// The commits of the save's head beyond the base GitHub reports for its pull request, read from local objects only.
+function sizeOf({ git, save, view, root }) {
+  const base = view.baseRefOid
+  if (!OBJECT_ID.test(String(base))) return { unverified: "base_unknown" }
+  if (typeof view.headRefOid === "string" && view.headRefOid !== save.head) return { unverified: "pull_request_head_changed" }
+  if (git(["cat-file", "-e", `${base}^{commit}`]).status !== 0) return { unverified: "base_not_local" }
+  if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) return { unverified: "head_not_local" }
+  const counted = git(["rev-list", "--count", `${base}..${save.head}`])
+  if (counted.status !== 0 || !/^\d+$/u.test(counted.stdout.trim())) return { unverified: "count_failed" }
+  return { commits: Number(counted.stdout.trim()), limit: MAX_PR_COMMITS, base, root }
+}
+
 function settle({ root, env, spawnGit, clock }) {
   const outcome = { closed: [], rebased: [], waiting: [] }
   const git = runner(spawnGit, root)
@@ -278,17 +312,19 @@ function settle({ root, env, spawnGit, clock }) {
   }
   if (list.length === 0) return outcome
   if (upstream === null || git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) {
+    for (const save of list) recordSize({ root, env, url: save.url, size: { unverified: "fetch_failed" } })
     outcome.waiting.push(...list.map((save) => save.url))
     return outcome
   }
   const main = git(["rev-parse", upstream.tracking]).stdout.trim()
   for (const save of list) {
-    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable"])
+    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,baseRefOid,headRefOid"])
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
-    if (viewed.status !== 0 || view === null) { outcome.waiting.push(save.url); continue }
+    if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" } }); outcome.waiting.push(save.url); continue }
     if (view.state !== "OPEN") { clearUnmerged({ root, env, url: save.url }); continue }
     if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) git(["fetch", "--quiet", "--no-tags", upstream.remote, `refs/heads/${save.branch}`], NETWORK_TIMEOUT_MS)
+    recordSize({ root, env, url: save.url, size: sizeOf({ git, save, view, root }) })
     if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { clearUnmerged({ root, env, url: save.url }); continue }
     const evidence = supersession(git, save.head, main, (file) => `https://${repo?.full ?? ""}/blob/${main}/${file.split("/").map(encodeURIComponent).join("/")}`)
     if (evidence !== null) {
