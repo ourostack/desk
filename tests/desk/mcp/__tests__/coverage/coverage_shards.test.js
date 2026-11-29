@@ -134,8 +134,8 @@ function shardProducer({ status = 0, raw = { "coverage-1.json": "{}" } } = {}) {
 /** Write shard manifests the way a real shard would, under one merge input directory. */
 function writeShards(fixture, manifests, { raw = true } = {}) {
   const input = path.join(fixture.root, "shards")
-  for (const manifest of manifests) {
-    const directory = path.join(input, `desk-coverage-shard-${manifest.index}`)
+  for (const { attempt, directoryName, ...manifest } of manifests) {
+    const directory = path.join(input, directoryName ?? `desk-coverage-shard-${manifest.index}${attempt ? `-attempt-${attempt}` : ""}`)
     write(directory, "shard.json", JSON.stringify({ schema_version: 1, status: 0, seconds: 1, required_files: [sourceFile], ...manifest }))
     if (raw) write(directory, `raw/coverage-${manifest.index}.json`, JSON.stringify({ shard: manifest.index }))
   }
@@ -376,6 +376,91 @@ test("the merge reports every shard's raw coverage once and applies the gate to 
   assert.match(output.stdout, /passed for 1 changed production file/u)
 })
 
+test("the merge takes the newest attempt of each shard and keeps older attempts out of the report", (t) => {
+  const fixture = fixtureRepo(t)
+  // A failed-job-only rerun: shard 1 passed once in attempt 1; shard 2 failed in attempt 1 and passed in attempt 2.
+  const input = writeShards(fixture, [
+    { index: 1, total: 2, attempt: 1, test_files: [testFiles[0], testFiles[2]] },
+    { index: 2, total: 2, attempt: 1, status: 1, test_files: [testFiles[1]] },
+    { index: 2, total: 2, attempt: 2, test_files: [testFiles[1]] },
+  ])
+  let merged
+  const { result, output } = run(fixture, ["--merge", input], {
+    producer: (invocation) => {
+      merged = readdirSync(invocation.config.tempDir).sort()
+      return reportProducer({ [sourceFile]: metrics(), total: metrics() })(invocation)
+    },
+  })
+  assert.equal(result, 0, output.stderr)
+  assert.deepEqual(merged, ["shard-1-coverage-1.json", "shard-2-coverage-2.json"])
+  assert.equal(readdirSync(input).length, 3, "the failed attempt's evidence stays where it was retained")
+})
+
+test("the merge fails on a shard's newest attempt even when an older attempt passed, and does not fall back", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [
+    { index: 1, total: 1, attempt: 1, test_files: testFiles },
+    { index: 1, total: 1, attempt: 2, status: 1, test_files: testFiles },
+  ])
+  const { result, output } = run(fixture, ["--merge", input])
+  assert.equal(result, 1)
+  assert.match(output.stderr, /coverage shard 1\/1 finished with status 1/u)
+})
+
+test("a newer attempt that left no manifest fails the merge instead of falling back to an older pass", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [{ index: 1, total: 1, attempt: 1, test_files: testFiles }])
+  write(input, "desk-coverage-shard-1-attempt-2/status-request-diagnostics.jsonl", "{}\n")
+  const { result, output } = run(fixture, ["--merge", input])
+  assert.equal(result, 1)
+  assert.match(output.stderr, /desk-coverage-shard-1-attempt-2 has no shard\.json/u)
+})
+
+test("a manifest cannot rename its own directory to win the newest-attempt choice", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [
+    { index: 1, total: 1, attempt: 1, test_files: testFiles },
+    { index: 1, total: 1, attempt: 2, status: 1, name: "desk-coverage-shard-1", directory: "/elsewhere", test_files: testFiles },
+  ])
+  const { result, output } = run(fixture, ["--merge", input])
+  assert.equal(result, 1)
+  assert.match(output.stderr, /coverage shard 1\/1 finished with status 1/u)
+})
+
+test("an unreadable older attempt does not block a healthy newer one, and long attempt numbers compare exactly", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [
+    { index: 1, total: 1, attempt: 1, test_files: testFiles },
+    { index: 1, total: 1, attempt: 2, test_files: testFiles },
+  ])
+  write(input, "desk-coverage-shard-1-attempt-1/shard.json", "{ not json")
+  const healthy = run(fixture, ["--merge", input], { producer: reportProducer({ [sourceFile]: metrics(), total: metrics() }) })
+  assert.equal(healthy.result, 0, healthy.output.stderr)
+  const exact = writeShards(fixtureRepo(t), [
+    { index: 1, total: 1, attempt: "9007199254740992", test_files: testFiles },
+    { index: 1, total: 1, attempt: "9007199254740993", status: 1, test_files: testFiles },
+  ])
+  const result = run(fixtureRepo(t), ["--merge", exact])
+  assert.equal(result.result, 1)
+  assert.match(result.output.stderr, /coverage shard 1\/1 finished with status 1/u)
+})
+
+test("the merge refuses a shard directory whose name and manifest disagree or follow no rule", (t) => {
+  for (const [directoryName, pattern] of [
+    ["desk-coverage-shard-2-attempt-1", /desk-coverage-shard-2-attempt-1 holds a manifest for shard 1/u],
+    ["desk-coverage-shard-1-attempt-x", /desk-coverage-shard-1-attempt-x is not named/u],
+    ["desk-coverage-shard-01", /desk-coverage-shard-01 is not named/u],
+    ["desk-coverage-shard-1-attempt-01", /desk-coverage-shard-1-attempt-01 is not named/u],
+    ["desk-coverage-shard-1-attempt-0", /desk-coverage-shard-1-attempt-0 is not named/u],
+  ]) {
+    const fixture = fixtureRepo(t)
+    const input = writeShards(fixture, [{ index: 1, total: 1, directoryName, test_files: testFiles }])
+    const { result, output } = run(fixture, ["--merge", input])
+    assert.equal(result, 1)
+    assert.match(output.stderr, pattern)
+  }
+})
+
 test("the merge fails a combined result below the gate", (t) => {
   const fixture = fixtureRepo(t)
   const input = writeShards(fixture, [{ index: 1, total: 1, test_files: testFiles }], { raw: false })
@@ -525,11 +610,11 @@ test("real shards each cover part of a file, and only their merged coverage pass
     },
   })
   const shards = path.join(root, "shards")
-  assert.equal(command(["--shard", "1/2", "--output", path.join(shards, "one")]), 0, output.stderr)
-  assert.equal(command(["--shard", "2/2", "--output", path.join(shards, "two")]), 0, output.stderr)
-  const ran = ["one", "two"].map((name) => JSON.parse(readFileSync(path.join(shards, name, "shard.json"), "utf8")).test_files)
+  assert.equal(command(["--shard", "1/2", "--output", path.join(shards, "desk-coverage-shard-1-attempt-1")]), 0, output.stderr)
+  assert.equal(command(["--shard", "2/2", "--output", path.join(shards, "desk-coverage-shard-2-attempt-1")]), 0, output.stderr)
+  const ran = ["desk-coverage-shard-1-attempt-1", "desk-coverage-shard-2-attempt-1"].map((name) => JSON.parse(readFileSync(path.join(shards, name, "shard.json"), "utf8")).test_files)
   assert.deepEqual(ran, [["tests/desk/mcp/__tests__/left.test.js"], ["tests/desk/mcp/__tests__/right.test.js"]])
-  const timings = JSON.parse(readFileSync(path.join(shards, "one", "timings.json"), "utf8"))
+  const timings = JSON.parse(readFileSync(path.join(shards, "desk-coverage-shard-1-attempt-1", "timings.json"), "utf8"))
   // The reporter keys files relative to this repository, so a fixture outside it shows up as a relative path that ends in the shard's one file.
   assert.equal(Object.keys(timings.file_seconds).length, 1)
   assert.ok(Object.keys(timings.file_seconds)[0].endsWith("tests/desk/mcp/__tests__/left.test.js"))
@@ -541,7 +626,7 @@ test("real shards each cover part of a file, and only their merged coverage pass
   assert.match(output.stdout, /passed for 1 changed production file/u)
 
   // Without the second shard's raw coverage the same complete split no longer covers the file.
-  removeTreeSync(path.join(shards, "two", "raw"))
+  removeTreeSync(path.join(shards, "desk-coverage-shard-2-attempt-1", "raw"))
   output.stderr = ""
   assert.equal(command(["--merge", shards]), 1)
   assert.match(output.stderr, /covered\.js (?:branches|lines|statements) coverage \d+(?:\.\d+)? is below 100/u)
@@ -662,4 +747,7 @@ test("CI runs the merge after a failed shard, so the aggregate check fails inste
   const upload = step(job("desk-mcp-coverage-shards"), "Retain the shard's raw coverage")
   assert.match(upload, /uses: actions\/upload-artifact@/u)
   assert.match(upload, /^        if: \$\{\{ !cancelled\(\) \}\}$/mu, "a failed shard must still hand its manifest to the merge")
+  assert.match(upload, /name: desk-coverage-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}$/mu, "a rerun must not replace the failed attempt's artifact")
+  const retry = step(job("desk-mcp-coverage-shards"), "Retain the shard's raw coverage \\(retry\\)")
+  assert.match(retry, /name: desk-coverage-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}$/mu)
 })
