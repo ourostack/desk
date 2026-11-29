@@ -38,14 +38,14 @@ export function findings({ endings = [], leases = [], now }) {
   return out
 }
 
-const heartbeatBody = ({ identity, host, now }) => (identity ? signHeartbeat({ identity, host, now }) : `${JSON.stringify({ host, at: new Date(now).toISOString() })}\n`)
+const heartbeatBody = ({ identity, host, now, context }) => (identity ? signHeartbeat({ identity, host, now, context }) : `${JSON.stringify({ host, at: new Date(now).toISOString() })}\n`)
 
 /** Writes this host's heartbeat where the peer reads it: signed when this keeper has an identity, otherwise a plain one no peer can verify. */
-export function beat({ dir, host, now, identity }) {
+export function beat({ dir, host, now, identity, context }) {
   const file = path.join(dir, `${host}.json`)
   mkdirSync(dir, { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, heartbeatBody({ identity, host, now }))
+  writeFileSync(tmp, heartbeatBody({ identity, host, now, context }))
   renameSync(tmp, file)
   return file
 }
@@ -53,11 +53,11 @@ export function beat({ dir, host, now, identity }) {
 const git = (repo, args, input) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout: 30_000, windowsHide: true })
 
 /** Publishes the heartbeat as a one-file commit on `refs/heartbeats/<host>` of a shared remote (hosts such as GitHub refuse a bare blob there), so a peer reads it with no inbound ssh. Returns whether it landed. */
-export function publish({ repo, host, now, identity }) {
+export function publish({ repo, host, now, identity, context }) {
   if (!repo || !identity || !/^[\w.-]+$/u.test(host)) return false
   // Each step reads the one before: the heartbeat's blob, a tree holding it, a commit of that tree, then the push. Any step failing stops the publish.
   const steps = [
-    () => [["hash-object", "-w", "--stdin"], heartbeatBody({ identity, host, now })],
+    () => [["hash-object", "-w", "--stdin"], heartbeatBody({ identity, host, now, context })],
     (blob) => [["mktree"], `100644 blob ${blob}\theartbeat.json\n`],
     (tree) => [["-c", "user.name=keeper", "-c", "user.email=keeper@localhost", "commit-tree", tree, "-m", `heartbeat ${host}`]],
     (commit) => [["push", "-q", "origin", `+${commit}:refs/heartbeats/${host}`]],
@@ -87,12 +87,12 @@ function sshRead(peer, name) {
 }
 
 /** Judges each peer from its signed heartbeat: verified (fresh), silent (signed by its pinned key but stale) or unverifiable (anything else, with the reason). A heartbeat nobody can verify is never health. */
-export function peerStatuses({ peers = [], now, read }) {
+export function peerStatuses({ peers = [], now, read, context }) {
   return peers.map((peer) => {
     let raw = null
     try { raw = read(peer, peer.host) } catch { /* unreadable */ }
     if (raw === null || raw === undefined) return { host: peer.host, state: "unverifiable", reason: "its heartbeat could not be read" }
-    const v = verifyHeartbeat({ raw, host: peer.host, publicKey: peer.publicKey })
+    const v = verifyHeartbeat({ raw, host: peer.host, publicKey: peer.publicKey, context })
     if (!v.ok) return { host: peer.host, state: "unverifiable", reason: v.reason }
     if (v.at > now) return { host: peer.host, state: "unverifiable", reason: "its signed heartbeat is dated in the future" }
     if (now - v.at >= PEER_QUIET_MS) return { host: peer.host, state: "silent", reason: `its last signed heartbeat is ${new Date(v.at).toISOString()}` }
@@ -101,9 +101,9 @@ export function peerStatuses({ peers = [], now, read }) {
 }
 
 /** A peer is silent when its last verified heartbeat is half an hour old, and unverifiable when no heartbeat can be proven to come from it. */
-export function peerFindings({ peers = [], now, read }) {
+export function peerFindings({ peers = [], now, read, context }) {
   const out = []
-  for (const p of peerStatuses({ peers, now, read })) {
+  for (const p of peerStatuses({ peers, now, read, context })) {
     if (p.state === "silent") out.push({ kind: "peer_silent", card: null, peer: p.host, why: `the keeper on ${p.host} has not shown a verified heartbeat in ${Math.round(PEER_QUIET_MS / 60_000)} minutes (${p.reason})` })
     else if (p.state === "unverifiable") out.push({ kind: "peer_unverifiable", card: null, peer: p.host, why: `the keeper on ${p.host} cannot be verified: ${p.reason}; pin its public key as publicKey in keepers.json (drains keepers identity prints it on that host)` })
   }
@@ -123,14 +123,14 @@ function ambiguous(host, peers, ownKey = null) {
   }
 }
 
-/** `keepers.json`: `{ "host": "<this host's name>", "repo": "<clone whose origin both hosts push to>", "peers": [{ "host": "<name>", "publicKey": "<that host's keepers identity>" }] }`; a peer with an `ssh` alias is read over ssh instead. */
+/** `keepers.json`: `{ "host": "<this host's name>", "repo": "<clone whose origin both hosts push to>", "context": "<optional deployment name every keeper here shares>", "peers": [{ "host": "<name>", "publicKey": "<that host's keepers identity>" }] }`; a peer with an `ssh` alias is read over ssh instead. */
 export function readKeeperConfig(file) {
   try {
     const raw = JSON.parse(readFileSync(file, "utf8"))
     const peers = Array.isArray(raw.peers) ? raw.peers.filter((p) => typeof p?.host === "string") : []
     const host = typeof raw.host === "string" && /^[\w.-]+$/u.test(raw.host) ? raw.host : null
     ambiguous(host, peers)
-    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers }
+    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
   } catch (error) {
     if (error?.code === "ENOENT") return { host: null, repo: null, peers: [] }
     throw { keepersConfigInvalid: error.keepersConfigInvalid ?? error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
@@ -141,10 +141,10 @@ export function readKeeperConfig(file) {
 export async function keepersCheck({ config, heartbeatDir, endings, leases, now, read: readSsh, identity = null }) {
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
-  if (host !== null) beat({ dir: heartbeatDir, host, now, identity })
-  const shared = host !== null && config.repo ? publish({ repo: config.repo, host, now, identity }) : null
+  if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
+  const shared = host !== null && config.repo ? publish({ repo: config.repo, host, now, identity, context: config.context }) : null
   const read = readSsh ?? ((peer, name) => (peer.ssh ? sshRead(peer, name) : gitRead(config.repo, name)))
   const own = host !== null && (!identity || shared === false) ? [{ kind: "own_heartbeat_unpublished", card: null, peer: host, why: identity ? `this keeper's signed heartbeat did not reach the shared repo, so its peer cannot see ${host}` : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity` }] : []
-  const all = [...findings({ endings, leases, now }), ...own, ...peerFindings({ peers: config.peers, now, read })]
+  const all = [...findings({ endings, leases, now }), ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
   return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map((f) => `${f.kind}${f.card ? ` ${f.card}` : ""}: ${f.why}`)] }
 }

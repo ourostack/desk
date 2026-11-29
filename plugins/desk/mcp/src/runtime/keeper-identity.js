@@ -5,6 +5,8 @@ import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, wri
 import * as path from "node:path"
 
 export const HEARTBEAT_CONTEXT = "desk-keeper-heartbeat-v1"
+/** The context a heartbeat is signed for: the protocol tag, plus the deployment's configured `context` when it has one. */
+export const contextOf = (configured) => (typeof configured === "string" && configured ? `${HEARTBEAT_CONTEXT}:${configured}` : HEARTBEAT_CONTEXT)
 const KEY_FILE = "private.pem"
 const posix = process.platform !== "win32"
 
@@ -48,8 +50,8 @@ const describePublic = ({ publicKey, fingerprint }) => ({ publicKey, fingerprint
 const signedBytes = ({ context, host, at }) => Buffer.from(JSON.stringify([context, host, at]))
 
 /** The heartbeat a keeper publishes: host, time and context, signed by its own key. */
-export function signHeartbeat({ identity, host, now }) {
-  const body = { v: 1, host, at: new Date(now).toISOString(), context: HEARTBEAT_CONTEXT }
+export function signHeartbeat({ identity, host, now, context }) {
+  const body = { v: 1, host, at: new Date(now).toISOString(), context: contextOf(context) }
   return `${JSON.stringify({ ...body, sig: sign(null, signedBytes(body), identity.privateKey).toString("base64") })}\n`
 }
 
@@ -63,12 +65,13 @@ export function pinnedKey(publicKey) {
 }
 
 /** Whether `raw` is a heartbeat for `host` signed by the pinned key: `{ ok: true, at }`, or `{ ok: false, reason }`. */
-export function verifyHeartbeat({ raw, host, publicKey }) {
+export function verifyHeartbeat({ raw, host, publicKey, context }) {
   const key = pinnedKey(publicKey)
   if (!key) return { ok: false, reason: publicKey === undefined ? "no public key is pinned for this peer" : "the pinned public key is not a valid ed25519 key" }
   let body
   try { body = JSON.parse(raw) } catch { return { ok: false, reason: "the heartbeat is not valid JSON" } }
-  if (body?.v !== 1 || body.context !== HEARTBEAT_CONTEXT) return { ok: false, reason: "the heartbeat is not a signed Desk keeper heartbeat" }
+  if (body?.v !== 1 || typeof body.context !== "string" || !body.context.startsWith(HEARTBEAT_CONTEXT)) return { ok: false, reason: "the heartbeat is not a signed Desk keeper heartbeat" }
+  if (body.context !== contextOf(context)) return { ok: false, reason: "the heartbeat is signed for a different keeper context than this config names" }
   if (body.host !== host) return { ok: false, reason: `the heartbeat names ${String(body.host)}, not ${host}` }
   const at = Date.parse(body.at)
   if (typeof body.at !== "string" || !Number.isFinite(at)) return { ok: false, reason: "the heartbeat has no valid time" }
