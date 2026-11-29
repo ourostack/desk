@@ -27,6 +27,16 @@ test("a wait on a system we own that ran past its expiry becomes a job to fix th
   assert.deepEqual(findings({ endings, now: NOW }).map((f) => [f.kind, f.card]), [["fix_system", "a"], ["fix_system", "b"], ["wait_expired", "c"], ["wait_expired", "d"]])
 })
 
+test("publishing, runners, pipelines and keepers remain owned-system findings after no ready work", () => {
+  const endings = [
+    wait("a", -5, "publishing"), wait("b", -5, "runners"), wait("c", -5, "pipelines"), wait("d", -5, "keepers"),
+    ...["a", "b", "c", "d"].map((card) => ({ card, at: at(-1), ending: { kind: "no_ready_work", checked: "queue" } })),
+  ]
+  assert.deepEqual(findings({ endings, now: NOW }).map(({ kind, card, on }) => [kind, card, on]), [
+    ["fix_system", "a", "publishing"], ["fix_system", "b", "runners"], ["fix_system", "c", "pipelines"], ["fix_system", "d", "keepers"],
+  ])
+})
+
 test("gaming: renewing a wait on an owned system, or wording it vaguely, still surfaces a finding", () => {
   const renewed = [wait("a", -30, "release", -150), wait("a", -10, "release", -90), wait("a", 60, "release", -30)]
   assert.deepEqual(findings({ endings: renewed, now: NOW }).map((f) => f.kind), ["fix_system"])

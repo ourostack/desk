@@ -10,7 +10,7 @@ import { progressOf } from "./outcomes.js"
 const PEER_QUIET_MS = 30 * 60_000
 const RENEWED_WAITS = 3
 // Systems we own. A wait on one that ran past its expiry is a defect in that system, so the job is to fix it, not to wait again.
-const OWNED_SYSTEM = /\b(ci|checks?|actions?|workflows?|merge[- ]?queue|auto[- ]?merge|release|releases|publish|pipeline|runner|keeper)\b/iu
+const OWNED_SYSTEM = /\b(ci|checks?|actions?|workflows?|merge[- ]?queue|auto[- ]?merge|release|releases|publish(?:ing)?|pipelines?|runners?|keepers?)\b/iu
 
 const isOwnedWait = (ending) => ending.kind === "waiting" && OWNED_SYSTEM.test(String(ending.on))
 
