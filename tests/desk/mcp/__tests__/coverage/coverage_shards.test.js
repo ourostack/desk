@@ -407,6 +407,44 @@ test("the merge fails on a shard's newest attempt even when an older attempt pas
   assert.match(output.stderr, /coverage shard 1\/1 finished with status 1/u)
 })
 
+test("a newer attempt that left no manifest fails the merge instead of falling back to an older pass", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [{ index: 1, total: 1, attempt: 1, test_files: testFiles }])
+  write(input, "desk-coverage-shard-1-attempt-2/status-request-diagnostics.jsonl", "{}\n")
+  const { result, output } = run(fixture, ["--merge", input])
+  assert.equal(result, 1)
+  assert.match(output.stderr, /desk-coverage-shard-1-attempt-2 has no shard\.json/u)
+})
+
+test("a manifest cannot rename its own directory to win the newest-attempt choice", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [
+    { index: 1, total: 1, attempt: 1, test_files: testFiles },
+    { index: 1, total: 1, attempt: 2, status: 1, name: "desk-coverage-shard-1", directory: "/elsewhere", test_files: testFiles },
+  ])
+  const { result, output } = run(fixture, ["--merge", input])
+  assert.equal(result, 1)
+  assert.match(output.stderr, /coverage shard 1\/1 finished with status 1/u)
+})
+
+test("an unreadable older attempt does not block a healthy newer one, and long attempt numbers compare exactly", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [
+    { index: 1, total: 1, attempt: 1, test_files: testFiles },
+    { index: 1, total: 1, attempt: 2, test_files: testFiles },
+  ])
+  write(input, "desk-coverage-shard-1-attempt-1/shard.json", "{ not json")
+  const healthy = run(fixture, ["--merge", input], { producer: reportProducer({ [sourceFile]: metrics(), total: metrics() }) })
+  assert.equal(healthy.result, 0, healthy.output.stderr)
+  const exact = writeShards(fixtureRepo(t), [
+    { index: 1, total: 1, attempt: "9007199254740992", test_files: testFiles },
+    { index: 1, total: 1, attempt: "9007199254740993", status: 1, test_files: testFiles },
+  ])
+  const result = run(fixtureRepo(t), ["--merge", exact])
+  assert.equal(result.result, 1)
+  assert.match(result.output.stderr, /coverage shard 1\/1 finished with status 1/u)
+})
+
 test("the merge refuses a shard directory whose name and manifest disagree or follow no rule", (t) => {
   for (const [directoryName, pattern] of [
     ["desk-coverage-shard-2-attempt-1", /desk-coverage-shard-2-attempt-1 holds a manifest for shard 1/u],

@@ -355,25 +355,38 @@ function listLeftoverFiles(fsOps, directory) {
 const SHARD_DIRECTORY_PATTERN = /^desk-coverage-shard-([1-9]\d*)(?:-attempt-([1-9]\d*))?$/u
 
 /**
- * Per shard, the newest attempt is the one merged; older attempts stay as retained evidence and are never combined with it. A directory whose name and manifest disagree, or that follows no naming rule, is refused rather than guessed at.
+ * Per shard, the newest attempt directory is the one merged; older attempts stay as retained evidence and are never combined with it, and are not read, so a damaged old one cannot block a healthy newer recovery. The newest must hold a readable manifest: a newer attempt that left only diagnostics fails the merge instead of falling back to older evidence. The directory's own name and path are authoritative; a manifest that disagrees about its shard is refused.
  */
-function selectNewestShardAttempts(retained) {
+function selectNewestShardAttempts(input) {
   const issues = []
-  const attempts = []
-  for (const manifest of retained) {
-    const match = SHARD_DIRECTORY_PATTERN.exec(manifest.name)
-    if (!match) {
-      issues.push(`coverage shard directory ${manifest.name} is not named desk-coverage-shard-<index>[-attempt-<n>]`)
-    } else if (Number(match[1]) !== manifest.index) {
-      issues.push(`coverage shard directory ${manifest.name} holds a manifest for shard ${manifest.index}`)
-    } else {
-      attempts.push({ attempt: Number(match[2] ?? 0), manifest })
-    }
-  }
-  // Ascending, so the last write per shard is its newest attempt whatever order the directory listing had.
   const newest = new Map()
-  for (const entry of attempts.sort((left, right) => left.attempt - right.attempt)) newest.set(entry.manifest.index, entry)
-  return { issues, manifests: [...newest.values()].map((entry) => entry.manifest).sort((left, right) => left.index - right.index) }
+  for (const entry of existsSync(input) ? readdirSync(input, { withFileTypes: true }) : []) {
+    if (!entry.isDirectory()) continue
+    const match = SHARD_DIRECTORY_PATTERN.exec(entry.name)
+    if (!match) {
+      if (existsSync(path.join(input, entry.name, "shard.json"))) issues.push(`coverage shard directory ${entry.name} is not named desk-coverage-shard-<index>[-attempt-<n>]`)
+      continue
+    }
+    // BigInt keeps long numeric attempts exact; the canonical pattern makes each (index, attempt) one name.
+    const attempt = BigInt(match[2] ?? 0)
+    const current = newest.get(match[1])
+    if (!current || attempt > current.attempt) newest.set(match[1], { attempt, name: entry.name, directory: path.join(input, entry.name) })
+  }
+  const manifests = []
+  for (const [index, { name, directory }] of newest) {
+    const manifestPath = path.join(directory, "shard.json")
+    if (!existsSync(manifestPath)) {
+      issues.push(`coverage shard directory ${name} has no shard.json`)
+      continue
+    }
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+    if (String(manifest.index) !== index) {
+      issues.push(`coverage shard directory ${name} holds a manifest for shard ${manifest.index}`)
+      continue
+    }
+    manifests.push({ ...manifest, name, directory })
+  }
+  return { issues, manifests: manifests.sort((left, right) => left.index - right.index) }
 }
 
 /**
@@ -381,10 +394,7 @@ function selectNewestShardAttempts(retained) {
  */
 function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageIncludeFiles, reportDirectory, fsOps, spawn, env }) {
   const input = path.resolve(request.input)
-  const retained = (existsSync(input) ? readdirSync(input, { withFileTypes: true }) : [])
-    .filter((entry) => entry.isDirectory() && existsSync(path.join(input, entry.name, "shard.json")))
-    .map((entry) => ({ name: entry.name, directory: path.join(input, entry.name), ...JSON.parse(readFileSync(path.join(input, entry.name, "shard.json"), "utf8")) }))
-  const { manifests, issues: selectionIssues } = selectNewestShardAttempts(retained)
+  const { manifests, issues: selectionIssues } = selectNewestShardAttempts(input)
   if (selectionIssues.length) return { issues: selectionIssues }
   if (!manifests.length) return { issues: [`no coverage shard manifests under ${input}`] }
   const total = manifests[0].total
