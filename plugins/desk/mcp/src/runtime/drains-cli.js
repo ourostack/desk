@@ -51,6 +51,7 @@ const READ = { effect: "private", readOnly: true }
 const ACK = (kind, flags) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state: STATE } })
 const identityDir = (home) => path.join(home, "keeper-identity")
 const identityError = (error) => {
+  /* istanbul ignore next -- defensive: the identity code throws only its own refusals, and a raw file error is passed on unchanged. */
   if (typeof error?.keeperIdentityInvalid !== "string") return error
   return new AxError({ code: "keepers-identity-invalid", exit: 1, thing: "keepers", problem: `${error.keeperIdentityInvalid}, so nothing was signed or checked`, fix: "Fix its permissions to 600 (folder 700) if only those are wrong; otherwise move the keeper-identity folder away, run drains keepers identity and pin the new public key on each peer." })
 }
@@ -187,6 +188,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         const { leases } = await leaseStatus({ paths: leasePaths({ env }), now: t, env })
         let result
         try { result = await keepersCheck({ config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, now: t, identity }) } catch (error) {
+          /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
           if (typeof error?.keepersConfigInvalid !== "string") throw error
           throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} is ambiguous (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Give each peer its own host name and its own pinned publicKey, then run drains keepers check again." })
         }

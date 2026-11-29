@@ -21,7 +21,7 @@ function checkDir(dir) {
   let st
   try { st = lstatSync(dir) } catch (error) {
     if (error?.code === "ENOENT") return false
-    throw invalid(`${dir} cannot be inspected (${error.code ?? error.message})`)
+    throw invalid(`${dir} cannot be inspected (${error.code})`)
   }
   if (!st.isDirectory()) throw invalid(`${dir} is not a real folder (a link or file is refused)`)
   if (posix && (st.mode & 0o077) !== 0) throw invalid(`${dir} is accessible to others; it must be 700`)
@@ -35,7 +35,8 @@ export function loadIdentity(dir) {
   let st
   try { st = lstatSync(file) } catch (error) {
     if (error?.code === "ENOENT") return null
-    throw invalid(`${file} cannot be inspected (${error.code ?? error.message})`)
+    /* istanbul ignore next -- defensive: the folder was just checked, so only a race can make its key file uninspectable. */
+    throw invalid(`${file} cannot be inspected (${error.code})`)
   }
   if (!st.isFile()) throw invalid(`${file} is not a regular file`)
   if (posix && (st.mode & 0o077) !== 0) throw invalid(`${file} is readable by others (mode ${(st.mode & 0o777).toString(8)}); it must be 600`)
@@ -92,6 +93,7 @@ export function verifyHeartbeat({ raw, host, publicKey, context }) {
   const at = Date.parse(body.at)
   if (typeof body.at !== "string" || !Number.isFinite(at)) return { ok: false, reason: "the heartbeat has no valid time" }
   let good = false
+  /* istanbul ignore next -- defensive: verify refuses a malformed signature by returning false; a throw would still read as unverifiable. */
   try { good = typeof body.sig === "string" && verify(null, signedBytes(body), key, Buffer.from(body.sig, "base64")) } catch { /* unverifiable */ }
   return good ? { ok: true, at } : { ok: false, reason: `the heartbeat is not signed by the key pinned for ${host}` }
 }

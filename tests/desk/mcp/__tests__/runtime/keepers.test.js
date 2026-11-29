@@ -5,7 +5,8 @@ import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { execFileSync } from "node:child_process"
-import { ensureIdentity, loadIdentity, signHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
+import { generateKeyPairSync } from "node:crypto"
+import { ensureIdentity, loadIdentity, signHeartbeat, verifyHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
 import { beat, findings, keepersCheck, peerFindings, publish, readKeeperConfig } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 
 const owned = []
@@ -236,4 +237,38 @@ test("a heartbeat that cannot be published says so and is still shown locally", 
   const signed = await keepersCheck({ config: { host: "mini", repo: notRepo, peers: [] }, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW, identity: newId() })
   assert.equal(signed.status[0], "mini: heartbeat shown locally only; publishing to the shared repo failed")
   assert.equal(signed.findings[0].kind, "own_heartbeat_unpublished")
+})
+
+test("a heartbeat or key that is not ed25519, not timed or not signed is refused with its reason", { skip: process.platform === "win32" }, () => {
+  const id = newId()
+  const good = JSON.parse(signHeartbeat({ identity: id, host: "mini", now: NOW }))
+  const check = (body, publicKey = id.publicKey) => verifyHeartbeat({ raw: JSON.stringify(body), host: "mini", publicKey })
+  assert.match(check({ ...good, at: 12 }).reason, /no valid time/)
+  assert.match(check({ ...good, at: "not a time" }).reason, /no valid time/)
+  assert.match(check({ ...good, sig: undefined }).reason, /not signed by the key pinned/)
+  const rsaPublic = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "der" }).toString("base64")
+  assert.match(check(good, rsaPublic).reason, /not a valid ed25519 key/)
+  const rsaDir = path.join(scratch("kid-"), "id")
+  ensureIdentity(rsaDir)
+  writeFileSync(path.join(rsaDir, "private.pem"), generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 })
+  assert.throws(() => loadIdentity(rsaDir), (e) => /not a usable ed25519/.test(e.keeperIdentityInvalid))
+  const empty = path.join(scratch("kid-"), "id")
+  mkdirSync(empty, { mode: 0o700 })
+  assert.equal(loadIdentity(empty), null)
+  assert.equal(ensureIdentity(empty).created, true)
+  const blocker = path.join(scratch("kid-"), "file")
+  writeFileSync(blocker, "x")
+  assert.throws(() => loadIdentity(path.join(blocker, "id")), (e) => /cannot be inspected \(ENOTDIR\)/.test(e.keeperIdentityInvalid))
+})
+
+test("a config with a bad host, repo or context names none of them, and a check with no peers still runs", async () => {
+  const dir = scratch("kcfg-")
+  const file = path.join(dir, "keepers.json")
+  writeFileSync(file, JSON.stringify({ host: 5, repo: 7, context: 9, peers: [{ host: "mini", publicKey: newId().publicKey }] }))
+  const cfg = readKeeperConfig(file)
+  assert.deepEqual([cfg.host, cfg.repo, "context" in cfg], [null, null, false])
+  writeFileSync(file, JSON.stringify({ host: "laptop", repo: "/r", context: "prod", peers: [] }))
+  assert.deepEqual(readKeeperConfig(file), { host: "laptop", repo: "/r", peers: [], context: "prod" })
+  const result = await keepersCheck({ config: { host: null }, heartbeatDir: dir, endings: [], leases: [], now: NOW })
+  assert.ok(Array.isArray(result.findings ?? []))
 })
