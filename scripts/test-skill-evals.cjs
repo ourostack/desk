@@ -1205,6 +1205,18 @@ try {
       }
 
       {
+        // Without a readable Git repository the source fields are null, not guessed.
+        const { dir, run } = runFixture();
+        const keep = path.join(dir, "kept-nogit");
+        const result = run(["fixture", ...fake, "--keep", keep], { GIT_DIR: path.join(dir, "no-such-git-dir") });
+        assert.equal(result.status, 0, result.stderr);
+        const [raw] = entries(keep).filter((name) => name.endsWith(".raw"));
+        const meta = JSON.parse(read(path.join(keep, raw, "run.json")));
+        assert.equal(meta.sourceHead, null);
+        assert.equal(meta.workingTreeDirty, null);
+      }
+
+      {
         // Storage failures after startup validation: while a model process runs, the keep directory is moved aside and a regular
         // file takes its path, so the next write fails the same way on every platform.
         const phrase = "the subject produced no final response";
