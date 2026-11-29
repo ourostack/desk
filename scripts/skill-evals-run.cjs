@@ -13,6 +13,7 @@ function copilotAccountEnvironment() {
   accountEnvironment ??= copilotEnvironment(process.env, process.cwd());
   return accountEnvironment;
 }
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -554,6 +555,50 @@ function budget(context, seconds) {
   return Math.min(seconds, left);
 }
 
+const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
+const runnerFingerprint = sha256(fs.readFileSync(__filename, "utf8"));
+
+// Under --keep, every subject attempt's buffered output and run metadata are written before any guard or judge can discard them.
+// The strings are hashed as the runner decoded them; this records what was emitted, not what the model consumed.
+function retainAttempt(context, testCase, startedAt, subjectRun) {
+  const { options } = context;
+  if (options.keep === null) return null;
+  const attemptId = `${testCase.id}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+  const directory = path.join(options.keep, `${attemptId}.raw`);
+  try {
+    fs.mkdirSync(directory, { mode: 0o700 });
+    writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+  } catch (error) {
+    throw Object.assign(new Error(`case ${testCase.id}: could not retain the attempt under --keep: ${error.message}`), { storage: true });
+  }
+  return attemptId;
+}
+
+function writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun) {
+  const { options } = context;
+  const write = (name, content) => fs.writeFileSync(path.join(directory, name), content, { mode: 0o600 });
+  write("stdout.jsonl", subjectRun.stdout);
+  write("stderr.txt", subjectRun.stderr);
+  write("run.json", `${JSON.stringify({
+    suiteId: context.suiteId,
+    caseId: testCase.id,
+    attemptId,
+    sourceHead: context.sourceHead,
+    workingTreeDirty: context.workingTreeDirty,
+    runnerFingerprint,
+    suiteFingerprint: context.suiteFingerprint,
+    runtimeRevision: context.version,
+    subjectModel: options.subjectModel,
+    judgeModel: options.judgeModel,
+    startedAt: startedAt.toISOString(),
+    completedAt: new Date().toISOString(),
+    subjectExitCode: subjectRun.code,
+    subjectTimedOut: subjectRun.timedOut,
+    stdoutSha256: sha256(subjectRun.stdout),
+    stderrSha256: sha256(subjectRun.stderr),
+  }, null, 2)}\n`);
+}
+
 async function runCaseOnce(testCase, context) {
   budget(context, 1);
   const workspace = cloneTemplate(context.template, testCase.id);
@@ -570,7 +615,7 @@ async function runCase(testCase, context) {
   try {
     return await runCaseOnce(testCase, context);
   } catch (error) {
-    if (!/the subject produced no final response/u.test(error.message)) throw error;
+    if (error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
     context.log(`  ${context.suiteId}/${testCase.id}: the subject produced no final response; running the case once more`);
     return runCaseOnce(testCase, context);
   }
@@ -581,7 +626,9 @@ async function runCaseIn(testCase, context, workspace) {
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline } : seedWorld(workspace, testCase.world, root, template);
   const person = testCase.world === undefined ? null : worldPerson(root, testCase.world);
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(root, testCase.world, workspace.directory);
+  const startedAt = new Date();
   const subjectRun = await runProcess(command, subjectArguments(testCase, options, pluginDirs), { cwd: workspace.repo ?? workspace.desk, env: subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns), timeoutSeconds: budget(context, options.timeoutSeconds ?? subjectTimeoutSeconds) });
+  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
   if (subjectRun.timedOut || subjectRun.code !== 0) throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   const subject = parseTranscript(subjectRun.stdout);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
@@ -598,8 +645,7 @@ async function runCaseIn(testCase, context, workspace) {
       const checks = parseVerdict(judgeRun.stdout, testCase);
       context.log(`  ${context.suiteId}/${testCase.id}: ${checks.filter((check) => check.passed).length}/${checks.length} checks passed`);
       if (options.keep !== null) {
-        fs.mkdirSync(options.keep, { recursive: true });
-        fs.writeFileSync(path.join(options.keep, `${testCase.id}-${Date.now()}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks }, null, 2)}\n`);
+        fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks }, null, 2)}\n`);
       }
       return { id: testCase.id, checks };
     } catch (error) {
@@ -662,6 +708,7 @@ function findEntry(entries, root, target, fail) {
 async function runSuite(entry, context, api) {
   const { options, root, command, log } = context;
   const { suite } = entry;
+  const suiteFingerprint = api.contractFingerprint(suite);
   if (options.cases !== null) {
     const unknown = options.cases.filter((id) => !suite.cases.some((testCase) => testCase.id === id));
     if (unknown.length > 0) throw new Error(`${suite.id} has no case ${unknown.join(", ")}`);
@@ -672,7 +719,7 @@ async function runSuite(entry, context, api) {
   const startedAt = new Date();
   const template = prepareTemplate(suite, root, log);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), template };
+  const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), template, suiteFingerprint };
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -748,7 +795,17 @@ async function runCommand(args, api) {
   const command = harnessCommand(options.harness);
   const version = harnessVersion(command, root);
   if (version === null && options.harness === "copilot") api.fail("could not run `copilot --version`; install the GitHub Copilot CLI or pass --harness <command>");
-  const context = { options, root, command, version, log, limit: createLimiter(options.concurrency) };
+  if (options.keep !== null) {
+    try {
+      fs.mkdirSync(options.keep, { recursive: true });
+      fs.accessSync(options.keep, fs.constants.W_OK);
+    } catch (error) {
+      api.fail(`--keep ${options.keep} is not a writable directory: ${error.message}`);
+    }
+  }
+  const sourceHead = git(root, ["rev-parse", "HEAD"])?.trim() ?? null;
+  const status = git(root, ["status", "--porcelain"]);
+  const context = { options, root, command, version, sourceHead, workingTreeDirty: status === null ? null : status.trim() !== "", log, limit: createLimiter(options.concurrency) };
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: error.harnessError === true ? "harness-error" : "failed", error: error.message };
   })));
