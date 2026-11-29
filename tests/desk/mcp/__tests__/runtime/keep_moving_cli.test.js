@@ -1,6 +1,6 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -72,6 +72,25 @@ test("keepers check runs from keepers.json and refuses a config it cannot read",
   const dir = await run(["keepers", "check", "--config", home])
   assert.notEqual(dir.code, 0)
   assert.match(dir.text, /cannot be used/)
+})
+
+// Issue #2063: a ledger path that is not a folder is an error for each consumer, never "no endings".
+test("a turn-end ledger that cannot be read stops drains progress and keepers check with exit 1 and names the path", { skip: process.platform === "win32" }, async () => {
+  const { home, state, run } = setup()
+  const ledger = endingsDir({ XDG_STATE_HOME: state })
+  writeFileSync(ledger, "not a folder")
+  const progress = await run(["progress", "--card", "t/c"])
+  assert.equal(progress.code, 1)
+  assert.match(progress.text, /turn-end-ledger-unreadable|turn-end ledger/)
+  assert.ok(progress.text.includes(ledger) && /ENOTDIR/.test(progress.text))
+  assert.doesNotMatch(progress.text, /0 shipped/)
+  assert.equal((await run(["keepers", "identity"])).code, 0)
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [] }))
+  const check = await run(["keepers", "check"])
+  assert.equal(check.code, 1)
+  assert.ok(check.text.includes(ledger) && /ENOTDIR/.test(check.text))
+  assert.doesNotMatch(check.text, /heartbeat shown/)
+  assert.equal(existsSync(path.join(path.dirname(ledger), "heartbeats")), false)
 })
 
 test("keepers identity prints only the public half, keeps the key on repeat, and keepers check then signs and pins", { skip: process.platform === "win32" }, async () => {
