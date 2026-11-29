@@ -76,10 +76,16 @@ export function gate({ repo, head, event, trigger = {}, api, redMain }) {
   return verified.ok ? { red, stale, release: true, reason: "main's own runs passed on this commit" } : { red, stale, release: false, reason: `${verified.reason}; main's run starts the release when it passes` }
 }
 
-function gh(args) {
-  const result = spawnSync("gh", args, { encoding: "utf8" })
-  if (result.status !== 0) throw new Error(`gh ${args.join(" ")} failed: ${result.stderr.trim()}`)
-  return result.stdout
+// GitHub's API answers 502 to 504 now and then; a release gate that fails on one reports a red main that is not there.
+export function gh(args, run = (a) => spawnSync("gh", a, { encoding: "utf8" }), wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
+  let result
+  for (let attempt = 0; attempt < 5; attempt++) {
+    result = run(args)
+    if (result.status === 0) return result.stdout
+    if (!/\b50[234]\b|timed? ?out/i.test(result.stderr)) break
+    wait(2000 * (attempt + 1))
+  }
+  throw new Error(`gh ${args.join(" ")} failed: ${result.stderr.trim()}`)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
