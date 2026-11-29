@@ -1,6 +1,7 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { execFileSync } from "node:child_process"
@@ -9,7 +10,7 @@ import { beat, findings, keepersCheck, peerFindings, publish, readKeeperConfig }
 
 const owned = []
 const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
-after(() => { for (const dir of owned) rmSync(dir, { recursive: true, force: true }) })
+after(async () => { for (const dir of owned) await removeTree(dir) })
 
 const NOW = Date.parse("2026-11-26T12:00:00Z")
 const newId = () => { const dir = path.join(scratch("kid-"), "id"); ensureIdentity(dir); return loadIdentity(dir) }

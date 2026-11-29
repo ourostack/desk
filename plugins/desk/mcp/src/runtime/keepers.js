@@ -91,7 +91,7 @@ function peerStatuses({ peers = [], now, read, context }) {
   return peers.map((peer) => {
     let raw = null
     try { raw = read(peer, peer.host) } catch { /* unreadable */ }
-    if (raw === null || raw === undefined) return { host: peer.host, state: "unverifiable", reason: "its heartbeat could not be read" }
+    if (raw === null || raw === undefined) return { host: peer.host, state: "unverifiable", reason: "no heartbeat was found in the shared location, so this peer has not started or the shared location is unreachable" }
     const v = verifyHeartbeat({ raw, host: peer.host, publicKey: peer.publicKey, context })
     if (!v.ok) return { host: peer.host, state: "unverifiable", reason: v.reason }
     if (v.at > now) return { host: peer.host, state: "unverifiable", reason: "its signed heartbeat is dated in the future" }

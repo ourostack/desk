@@ -1,6 +1,7 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -12,7 +13,7 @@ import { findings, keepersCheck, publish, readKeeperConfig } from "../../../../.
 
 const owned = []
 const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
-after(() => { for (const dir of owned) rmSync(dir, { recursive: true, force: true }) })
+after(async () => { for (const dir of owned) await removeTree(dir) })
 
 const setup = () => {
   const state = scratch("kmcli-")
