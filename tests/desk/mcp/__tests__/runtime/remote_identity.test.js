@@ -266,6 +266,7 @@ test("gh's environment skips bad names, uses an enterprise host's own token vari
 // A synthetic partial clone whose lazy fetch reaches a fake `git-remote-https`: it asks Git's real credential protocol for
 // the remote's password, records it, and refuses, so what `git write-tree` itself sends is observable without a network.
 // `gh` is a fake too: `personal` is signed in and may read the repository; `work` is not.
+// The fixture's fake git-remote-https and gh are POSIX shell scripts, so the tests that use it run off Windows; the unit tests below cover the selection everywhere.
 async function partialCloneFixture({ ghAccounts = "personal" } = {}) {
   resetIdentityCache()
   const fs = await import("node:fs/promises")
@@ -319,7 +320,7 @@ esac
   return { clone, env, asked }
 }
 
-test("a missing blob's lazy fetch during write-tree is made with the account that can reach the desk, not the inherited work token", async () => {
+test("a missing blob's lazy fetch during write-tree is made with the account that can reach the desk, not the inherited work token", { skip: process.platform === "win32" }, async () => {
   const { gitText } = {}
   void gitText
   const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
@@ -329,14 +330,14 @@ test("a missing blob's lazy fetch during write-tree is made with the account tha
   assert.deepEqual(await asked(), ["password=secret-personal"], out.stderr)
 })
 
-test("an inherited token that can already reach the desk is kept for a lazy fetch", async () => {
+test("an inherited token that can already reach the desk is kept for a lazy fetch", { skip: process.platform === "win32" }, async () => {
   const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
   const { clone, env, asked } = await partialCloneFixture()
   casGit(spawnSync, clone, ["write-tree"], { env: { ...env, GH_TOKEN: "service-token" } })
   assert.deepEqual(await asked(), ["password=service-token"])
 })
 
-test("with no signed-in account that can reach the desk, the lazy fetch keeps the inherited credential and fails as before", async () => {
+test("with no signed-in account that can reach the desk, the lazy fetch keeps the inherited credential and fails as before", { skip: process.platform === "win32" }, async () => {
   const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
   const { clone, env, asked } = await partialCloneFixture({ ghAccounts: "stranger" })
   const out = casGit(spawnSync, clone, ["write-tree"], { env })
@@ -372,4 +373,16 @@ test("a lazy fetch run with leading -c settings, as the replay worktree's read-t
   const { spawn } = fakeSpawn({ config: { "remote.origin.promisor": "true", "remote.origin.url": ORG_REMOTE }, logins: ["arimendelow"], access: { arimendelow: { pull: true, push: true } } })
   const args = ["-c", "core.hooksPath=/x", "-c", "core.sparseCheckout=true", "read-tree", "-mu", "HEAD"]
   assert.match(remoteIdentityEnv({ root, args, env: { GH_TOKEN: "work-token" }, spawn, cache: new Map() }).GIT_CONFIG_PARAMETERS, /--user arimendelow /u)
+})
+
+test("an inherited token is probed for push access when the command pushes, and a promisor named by extensions.partialclone is the lazy remote", async () => {
+  const root = await mkTempRoot("desk-lazy-named-")
+  git(root, ["init", "-q"])
+  const { spawn, calls } = fakeSpawn({ config: { "extensions.partialclone": "upstream", "remote.upstream.url": ORG_REMOTE }, logins: ["arimendelow"], access: { arimendelow: { pull: true, push: true } } })
+  const env = { GH_TOKEN: "work-token" }
+  assert.match(remoteIdentityEnv({ root, args: ["write-tree"], env, spawn, cache: new Map() }).GIT_CONFIG_PARAMETERS, /--user arimendelow /u)
+  assert.ok(calls.some((call) => call.includes("remote.upstream.url")))
+  const { spawn: pushSpawn, calls: pushCalls } = fakeSpawn({ config: { "remote.origin.url": ORG_REMOTE }, logins: ["arimendelow"], access: { arimendelow: { pull: true, push: true } } })
+  remoteIdentityEnv({ root, args: ["push", "origin"], env, spawn: pushSpawn, cache: new Map() })
+  assert.ok(pushCalls.some((call) => call.includes(".permissions.push")), "the inherited token was asked about push access")
 })
