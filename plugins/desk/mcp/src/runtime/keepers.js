@@ -38,7 +38,7 @@ function lastPerCard(endings, { now, lookup }) {
         if (owned.size) doneProblem = "the pull request merged before an outstanding wait began"
       }
     } else if (isOwnedWait(e.ending)) {
-      const on = String(e.ending.on)
+      const on = String(e.ending.on).trim().replace(/\s+/gu, " ").toLowerCase()
       const previous = owned.get(on)
       const missedExpiry = previous?.missedExpiry ?? (Date.parse(previous?.expires) <= Date.parse(e.at) ? previous.expires : null)
       owned = new Map(owned).set(on, { ...e.ending, waitAt: e.at, chained: (previous?.chained ?? 0) + 1, missedExpiry })

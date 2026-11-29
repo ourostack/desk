@@ -51,6 +51,18 @@ test("gaming: renewing a wait on an owned system, or wording it vaguely, still s
   assert.deepEqual(findings({ endings: [wait("a", -5, "it")], now: NOW }).map((f) => f.kind), ["wait_expired"])
 })
 
+test("case and whitespace changes do not reset renewals on the same owned-system wait", () => {
+  const endings = [
+    wait("a", 30, "CI on PR 12", -90),
+    { card: "a", at: at(-75), ending: { kind: "no_ready_work", checked: "queue" } },
+    wait("a", 45, "ci on pr 12", -60),
+    wait("a", 60, " Ci   on PR 12 ", -30),
+  ]
+  assert.deepEqual(findings({ endings, now: NOW }).map(({ kind, card }) => [kind, card]), [["fix_system", "a"]])
+  const different = [wait("a", 30, "CI for one", -90), wait("a", 45, "CI for two", -60), wait("a", 60, "CI for three", -30)]
+  assert.deepEqual(findings({ endings: different, now: NOW }), [])
+})
+
 test("gaming: a fix_system job survives later endings that ship nothing, and only a done with shipped evidence clears it", () => {
   const expired = wait("a", -5, "CI on PR 12")
   const later = (min, ending) => ({ card: "a", at: at(min), ending })
