@@ -29,3 +29,9 @@ test("host manifests register the session-end events and only the turn-end gate 
     assert.equal(verifier.validateFactoryHooks(c, p).length, 1)
   }
 })
+
+test("the capture docs keep the factory-end Stop row for custom hosts and say the plugin's own Stop runs only the gate", () => {
+  const doc = readFileSync(new URL("../../../../../plugins/desk/docs/factory-local-capture.md", import.meta.url), "utf8")
+  assert.match(doc, /\| Claude `Stop`, Copilot `agentStop` \| Refresh the protected session marker\. \| Run `factory\.js finalize/u)
+  assert.match(doc, /own `Stop` and `agentStop` entries run only the \[turn-end gate\].*custom capture setup/su)
+})

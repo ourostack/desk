@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { promises as fs } from "node:fs"
 import path from "node:path"
-import { spawn } from "node:child_process"
+import { spawn, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { checkTurnEnd, endingOf } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { scratch, ID, START, END } from "./_session_helpers.js"
@@ -208,6 +208,31 @@ test("an unwritable ledger is an unverified diagnostic, never a verified ending"
   assert.deepEqual(r, { status: "unavailable", diagnostic: "ledger_unwritable" })
 }))
 
+// The card a call belongs to is the one focused when it was invoked, not the one focused when its result arrives.
+const OTHER = { track: "desk-plugin", slug: "other-card" }
+const resultAfter = (host, firstId, lastId) => lines => {
+  const isResult = (l, id) => host === "copilot" ? l.type === "tool.execution_complete" && l.data.toolCallId === id : l.type === "user" && l.message?.content?.[0]?.tool_use_id === id
+  const at = lines.findIndex(l => isResult(l, firstId))
+  const [moved] = lines.splice(at, 1)
+  lines.splice(lines.findIndex(l => isResult(l, lastId)) + 1, 0, moved)
+}
+const CREATE = ["bash", { command: "gh pr create --fill" }, `Creating pull request\n${PR}`]
+for (const host of ["copilot", "claude"]) {
+  const verdict = async (steps, reply, moveFrom, moveTo) => scratch(async ctx => (await checkTurnEnd(await fixture(ctx, host, { steps, reply, edit: resultAfter(host, moveFrom, moveTo) }))).status)
+  test(`${host}: a call invoked under one card, finished after focus moved to another, is no work or wake for the other`, async () => {
+    const toOther = ["task_focus", OTHER, focused()]
+    assert.equal(await verdict([FOCUS_STEP, CREATE, toOther], done(PR), "c1", "c2"), "correction")
+    assert.equal(await verdict([CREATE, FOCUS_STEP], done(PR), "c0", "c1"), "correction")
+    assert.equal(await verdict([FOCUS_STEP, WAKE_STEP, toOther], wait(), "c1", "c2"), "correction")
+    assert.equal(await verdict([WAKE_STEP, FOCUS_STEP], wait(), "c0", "c1"), "correction")
+  })
+  test(`${host}: a call invoked under a card still counts for it after focus leaves and returns before the result`, async () => {
+    const toOther = ["task_focus", OTHER, focused()]
+    assert.equal(await verdict([FOCUS_STEP, CREATE, toOther, FOCUS_STEP], done(PR), "c1", "c3"), "complete")
+    assert.equal(await verdict([FOCUS_STEP, WAKE_STEP, toOther, FOCUS_STEP], wait(), "c1", "c3"), "complete")
+  })
+}
+
 // The real hook, run with the command each host's manifest registers, against isolated session fixtures.
 const PLUGIN = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
 const manifest = async name => JSON.parse(await fs.readFile(path.join(PLUGIN, "hooks", name), "utf8"))
@@ -258,6 +283,21 @@ for (const host of ["copilot", "claude"]) {
     const r = await runHook(host, f, { stdin: JSON.stringify(foreign) })
     assert.deepEqual([r.code, r.stdout], [0, ""])
     assert.match(r.stderr, /unverified: foreign_transcript/u)
+  }))
+}
+
+for (const host of ["copilot", "claude"]) {
+  // A named pipe as the ledger file makes the gate's synchronous append block until a reader opens it, which none does.
+  test(`${host}: a gate blocked in synchronous work still ends at the deadline with an unverified diagnostic and no late success`, { skip: process.platform === "win32" }, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" })
+    const dir = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends")
+    await fs.mkdir(dir, { recursive: true })
+    execFileSync("mkfifo", [path.join(dir, `${ID}.jsonl`)])
+    const r = await runHook(host, f)
+    assert.equal(r.code, 0)
+    assert.equal(r.stdout, "")
+    assert.match(r.stderr, /unverified: deadline/u)
+    assert.ok(r.ms < 2500, `${r.ms} ms`)
   }))
 }
 

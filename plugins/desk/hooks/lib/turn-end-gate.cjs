@@ -139,12 +139,13 @@ function producedBy(command, raw) {
 // enabled or status field; a clear returns { sessionId } alone. The id is taken only from automation.id, never from the arguments or the prompt.
 function wakeFrom(s, call, value) {
   if (call.clear) { if (value && !value.automation && value.sessionId === s.session) s.wakes.clear(); return; }
+  if (!call.card) return;
   const a = value?.automation;
   if (!plain(a) || !text(a.id) || !UUID.test(a.id) || a.sessionId !== s.session || value.sessionId !== s.session) return;
   const at = Date.parse(a.nextRunAt);
   if (!Number.isFinite(at)) return;
   s.wakes.clear();
-  s.wakes.set(a.id.toLowerCase(), { at, card: s.target });
+  s.wakes.set(a.id.toLowerCase(), { at, card: call.card });
 }
 
 function toolDone(s, call, failed, content) {
@@ -152,7 +153,7 @@ function toolDone(s, call, failed, content) {
   const raw = resultText(content);
   if (SHELL.has(call.name)) {
     const ref = producedBy(call.command, raw);
-    if (ref && s.target) s.produced.push({ ref, card: s.target });
+    if (ref && call.card) s.produced.push({ ref, card: call.card });
     else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
   } else if (call.name === "save_session_automation") wakeFrom(s, call, parse(content));
   else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) s.unsupported.add(call.name);
@@ -181,6 +182,9 @@ function callOf(name, args) {
   return { kind: match[1], target, name, args: raw, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true };
 }
 
+// A call belongs to the card focused when it was invoked, so a result that lands after focus moved is never credited to the new card.
+function started(s, call) { return call && { ...call, card: s.target }; }
+
 function copilot(s, e, payload) {
   const d = e.data ?? {};
   if (e.agentId || d.agentId || d.parentToolCallId) return;
@@ -192,7 +196,7 @@ function copilot(s, e, payload) {
     }
   }
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
-  if (e.type === "tool.execution_start") s.calls.set(d.toolCallId, callOf(d.toolName, d.arguments));
+  if (e.type === "tool.execution_start") s.calls.set(d.toolCallId, started(s, callOf(d.toolName, d.arguments)));
   if (e.type === "tool.execution_complete") {
     const call = s.calls.get(d.toolCallId); s.calls.delete(d.toolCallId);
     toolDone(s, call, d.success === false || d.result?.isError === true, d.result?.content);
@@ -217,7 +221,7 @@ function claude(s, e, payload) {
   }
   if (e.toolUseResult?.interrupted || e.message?.stop_reason === "refusal") s.interrupted = true;
   if (e.type === "assistant" && Array.isArray(blocks)) {
-    for (const b of blocks) if (b.type === "tool_use") s.calls.set(b.id, callOf(b.name, b.input));
+    for (const b of blocks) if (b.type === "tool_use") s.calls.set(b.id, started(s, callOf(b.name, b.input)));
   }
   if (e.type === "user" && Array.isArray(blocks)) for (const b of blocks) {
     if (b.type === "text" && text(b.text) && b.text.includes(TAG)) s.corrected = true;

@@ -4,7 +4,7 @@ Desk enforces [keep the work moving, and count only what ships](stalled-nudges.m
 
 ## 1. The turn-end gate
 
-Code: [turn-end-gate.cjs](../hooks/lib/turn-end-gate.cjs), registered as its own gate-only entrypoint, [turn-end.cjs](../hooks/turn-end.cjs), on Claude `Stop` and Copilot `agentStop` (3 s host timeout, 1.5 s internal deadline). It starts no factory capture and no child, so #1016's no-factory-per-turn rule holds; any failure prints `[desk-turn-end] unverified: <reason>` and never blocks. It reads the session's own transcript. A session whose focused card is open (not `done`, `cancelled`, archived or still `drafting`, which the intake check owns) must end its turn with one `Ending:` line:
+Code: [turn-end-gate.cjs](../hooks/lib/turn-end-gate.cjs), registered as its own gate-only entrypoint, [turn-end.cjs](../hooks/turn-end.cjs), on Claude `Stop` and Copilot `agentStop` (3 s host timeout; the gate runs in a child process that is killed at a 1.5 s internal deadline, so blocked synchronous work still ends as `unverified: deadline`; the host's own timeout enforcement is unverified). It starts no factory capture and no child, so #1016's no-factory-per-turn rule holds; any failure prints `[desk-turn-end] unverified: <reason>` and never blocks. It reads the session's own transcript. A session whose focused card is open (not `done`, `cancelled`, archived or still `drafting`, which the intake check owns) must end its turn with one `Ending:` line:
 
 ```text
 Ending: done; shipped: <PR or run URL or commit sha this session produced>
