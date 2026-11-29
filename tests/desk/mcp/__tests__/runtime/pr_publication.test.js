@@ -1,6 +1,9 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { checkPollDelay, publicationPolicy, publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 
 const head = "a".repeat(40)
@@ -142,14 +145,100 @@ test("HTTPS, SCP and SSH publication use an exact-head merge and never push upst
   }
 })
 
-test("a candidate past 200 commits is published in batches, the first ending at the 200th commit", () => {
+test("unreadable commit counts or lists refuse before any push", () => {
   const ids = Array.from({ length: 201 }, (_, i) => i.toString(16).padStart(40, "0"))
-  const f = fixture({
-    create: true,
-    revList: (args) => args.includes("--count") ? { status: 0, stdout: "201\n" } : { status: 0, stdout: `${ids.join("\n")}\n` },
-  })
-  assert.throws(() => publishPullRequest(f.request), /changed, closed, or made draft/u)
-  assert.deepEqual(f.calls.filter((call) => call[1] === "push").map((call) => call.at(-1)), [`${ids[199]}:refs/heads/desk/publish/${ids[199]}`])
+  const cases = {
+    "count fails": (args) => args.includes("--count") ? { status: 1, stdout: "" } : undefined,
+    "count is not a number": (args) => args.includes("--count") ? { status: 0, stdout: "many\n" } : undefined,
+    "list fails": (args) => args.includes("--count") ? { status: 0, stdout: "201\n" } : { status: 1, stdout: "" },
+    "list is short": (args) => args.includes("--count") ? { status: 0, stdout: "201\n" } : { status: 0, stdout: `${ids.slice(0, 150).join("\n")}\n` },
+    "list has junk": (args) => args.includes("--count") ? { status: 0, stdout: "201\n" } : { status: 0, stdout: `${[...ids.slice(0, 200), "nope"].join("\n")}\n` },
+  }
+  for (const [name, revList] of Object.entries(cases)) {
+    const f = fixture({ create: true, revList })
+    assert.throws(() => publishPullRequest(f.request), /size is unknown/u, name)
+    assert.equal(f.calls.filter((call) => call[1] === "push").length, 0, name)
+  }
+})
+
+test("a long history with a merge lands in batches of at most 200 commits and ends at the same head and tree", () => {
+  const dir = mkdtempSync(join(tmpdir(), "batches-"))
+  try {
+    const run = (cwd, ...args) => execFileSync("git", cwd.endsWith(".git") ? ["--git-dir", cwd, ...args] : args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e.x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e.x" } }).trim()
+    const bare = join(dir, "remote.git"), work = join(dir, "work")
+    run(dir, "init", "--bare", "-b", "main", bare)
+    run(dir, "init", "-b", "main", work)
+    run(work, "remote", "add", "origin", bare)
+    const empty = execFileSync("git", ["mktree"], { cwd: work, input: "", encoding: "utf8" }).trim()
+    const commit = (tree, ...parents) => run(work, "commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", "c")
+    const base = commit(empty)
+    run(work, "push", "-q", "origin", `${base}:refs/heads/main`)
+    run(work, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    // One fast-import stream builds the 450-commit chain and the side commit forked at the 101st.
+    const stamp = "committer t <t@e.x> 0 +0000\ndata 1\nc\n"
+    let stream = ""
+    for (let i = 0; i < 450; i++) stream += `commit refs/heads/chain\n${i === 100 ? "mark :1\n" : ""}${stamp}${i === 0 ? `from ${base}\n` : ""}\n`
+    stream += `commit refs/heads/side\n${stamp}from :1\n\n`
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: work, input: stream })
+    const tip = run(work, "rev-parse", "refs/heads/chain"), side = run(work, "rev-parse", "refs/heads/side")
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: work, input: "x", encoding: "utf8" }).trim()
+    const tree = execFileSync("git", ["mktree"], { cwd: work, input: `100644 blob ${blob}\tf\n`, encoding: "utf8" }).trim()
+    const finalHead = commit(tree, tip, side)
+    const total = Number(run(work, "rev-list", "--count", `${base}..${finalHead}`))
+    assert.ok(total > 400)
+    const prs = new Map()
+    const mergedHeads = []
+    const git = (args) => {
+      if (args[0] === "remote" && args[1] === "get-url") return { status: 0, stdout: "https://github.example/example/workspace.git" }
+      return spawnSync("git", args, { cwd: work, encoding: "utf8" })
+    }
+    const ok2 = (value) => ({ status: 0, stdout: JSON.stringify(value) })
+    const spawnGit = (command, args) => {
+      assert.equal(command, "gh")
+      const mainOid = () => run(bare, "rev-parse", "refs/heads/main")
+      if (args[0] === "pr" && args[1] === "list") { const pr = prs.get(args[args.indexOf("--head") + 1]); return ok2(pr ? [{ ...pr, baseRefOid: mainOid() }] : []) }
+      if (args[0] === "pr" && args[1] === "create") {
+        const branch = args[args.indexOf("--head") + 1]
+        prs.set(branch, { number: prs.size + 1, url: `https://github.example/example/workspace/pull/${prs.size + 1}`, state: "OPEN", isDraft: false, headRefOid: branch.split("/").at(-1), baseRefName: "main", mergeable: "MERGEABLE" })
+        return { status: 0, stdout: "" }
+      }
+      if (args[0] === "pr" && args[1] === "view") { const pr = [...prs.values()].find((p) => String(p.number) === args[2]); return ok2({ ...pr, baseRefOid: mainOid() }) }
+      if (args[0] === "label") return { status: 0, stdout: "" }
+      if (args.some((arg) => arg.includes("/status?"))) return ok2([{ statuses: [] }])
+      if (args.some((arg) => arg.includes("/check-runs?"))) return ok2([{ check_runs: [{ id: 1, name: "workspace-policy", status: "completed", conclusion: "success" }] }])
+      if (args.some((arg) => arg.includes("/rules/branches/"))) return ok2([[]])
+      if (args.some((arg) => /\/branches\/main$/u.test(arg))) return ok2({ protected: false })
+      if (args.some((arg) => /\/labels$/u.test(arg))) return ok2([{ name: "merge-when-green" }])
+      if (args.includes("PUT")) {
+        const sha = args[args.indexOf("-f") + 1].replace("sha=", "")
+        const [pr] = [...prs.values()].filter((p) => p.headRefOid === sha)
+        const treeOf = run(bare, "rev-parse", `${sha}^{tree}`)
+        const merge = run(bare, "commit-tree", treeOf, "-p", mainOid(), "-p", sha, "-m", "merge")
+        run(bare, "update-ref", "refs/heads/main", merge)
+        pr.state = "MERGED"
+        pr.mergeCommit = { oid: merge }
+        mergedHeads.push(sha)
+        return ok2({ merged: true, sha: merge })
+      }
+      if (args.includes("DELETE")) return { status: 0, stdout: "" }
+      assert.fail(`unexpected gh call: ${args.join(" ")}`)
+    }
+    const request = {
+      git, spawnGit, root: work, head: finalHead, onto: base, policy,
+      upstream: { remote: "origin", merge: "refs/heads/main", tracking: "refs/remotes/origin/main" },
+      clock: { now: () => 0, sleep: () => {} },
+    }
+    const result = publishPullRequest(request)
+    assert.equal(mergedHeads.length, 3)
+    assert.equal(mergedHeads.at(-1), finalHead)
+    assert.ok(mergedHeads.every((sha) => sha === finalHead || sha !== base))
+    assert.equal(result.head, run(bare, "rev-parse", "refs/heads/main"))
+    assert.equal(run(bare, "rev-parse", "refs/heads/main^{tree}"), run(work, "rev-parse", `${finalHead}^{tree}`))
+    run(work, "merge-base", "--is-ancestor", finalHead, result.head)
+    assert.ok(Number(run(work, "rev-list", "--count", "--merges", `${base}..${result.head}`)) >= 4)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("remote, branch, JSON, lookup, creation and merge failures refuse without credential echoes", () => {

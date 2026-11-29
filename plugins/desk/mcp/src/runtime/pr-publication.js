@@ -104,17 +104,23 @@ export function publishPullRequest(args) {
   let onto = args.onto
   for (;;) {
     let candidate = head
+    // A bad id falls through to publishOne, which refuses it before anything is pushed.
     if (OBJECT_ID.test(String(head)) && OBJECT_ID.test(String(onto))) {
+      const unreadable = (what) => Object.assign(new Error(`Run it again: nothing was pushed because Git could not ${what} ${onto}..${head}, so the publication's size is unknown`), { code: "pr_publication_run_it_again_the_size_unknown" })
       const counted = git(["rev-list", "--count", `${onto}..${head}`])
-      if (counted.status === 0 && Number(counted.stdout.trim()) > MAX_PR_COMMITS) {
+      const count = counted.status === 0 && /^\d+$/u.test(String(counted.stdout).trim()) ? Number(String(counted.stdout).trim()) : NaN
+      if (Number.isNaN(count)) throw unreadable("count")
+      if (count > MAX_PR_COMMITS) {
         const listed = git(["rev-list", "--topo-order", "--reverse", `${onto}..${head}`])
-        const commits = listed.status === 0 ? listed.stdout.split("\n").filter((id) => OBJECT_ID.test(id)) : []
+        const commits = listed.status === 0 ? String(listed.stdout).split("\n").filter((id) => id !== "") : []
+        if (commits.length !== count || commits.some((id) => !OBJECT_ID.test(id))) throw unreadable("list")
         // Every commit's ancestors come before it in this order, so the Nth commit is at most N commits ahead of `onto`.
-        if (commits.length > MAX_PR_COMMITS) candidate = commits[MAX_PR_COMMITS - 1]
+        candidate = commits[MAX_PR_COMMITS - 1]
       }
     }
     const published = publishOne({ ...args, head: candidate, onto })
     if (candidate === head) return published
+    if (published.head === onto) throw Object.assign(new Error("Run it again: a publication batch merged without moving the upstream, so the rest was not published"), { code: "pr_publication_run_it_again_no_progress" })
     onto = published.head
   }
 }
