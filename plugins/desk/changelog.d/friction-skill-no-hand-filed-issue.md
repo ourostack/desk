@@ -1,1 +1,0 @@
-The [friction-management skill](skills/friction-management/SKILL.md) no longer tells agents to search for and open an `ourostack/desk` issue by hand before calling `friction_add`. `friction_add` files that issue itself, or adds the evidence to the open one, so doing it by hand only made duplicates.

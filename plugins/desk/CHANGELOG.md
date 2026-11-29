@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.765 — 2026-11-29
+
+The [friction-management skill](skills/friction-management/SKILL.md) no longer tells agents to search for and open an `ourostack/desk` issue by hand before calling `friction_add`. `friction_add` files that issue itself, or adds the evidence to the open one, so doing it by hand only made duplicates.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.764 — 2026-11-29
 
 `friction_add` no longer refuses a report because its text names a home folder or an email address. Before it files anything, it rewrites each home path (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, `~/`, `$HOME/`) as `<home>` and each email address as `<email>`, files the report, and says what it changed in the result's `rewrote`. The note on the desk keeps the original text. A credential is still refused, because rewriting cannot make a leaked secret safe, and the refused text is no longer offered as ready to paste into an issue. See [`mcp/src/factory/kaizen-file.js`](mcp/src/factory/kaizen-file.js) (`rewritePrivate`).
