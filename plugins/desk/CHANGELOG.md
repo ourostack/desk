@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.763 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.726, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.762 — 2026-11-29
 
 The turn-end gate now runs on normal agent turns (#2041): Claude `Stop` and Copilot `agentStop` register a gate-only [turn-end.cjs](hooks/turn-end.cjs) that starts no factory capture. The gate (#2040) no longer treats read-only tool output as proof: work counts only from a single simple `gh pr create`, `gh ouro-pr` or `git commit` with an attributable result after the card was focused, and a wake only from a `save_session_automation` receipt for this session that is not cleared or expired. Failures are reported as unverified. Host honoring of the block and the receipt shape in a live transcript remain unverified; see [keep-the-work-moving](docs/keep-the-work-moving.md).
