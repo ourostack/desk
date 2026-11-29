@@ -639,8 +639,8 @@ if (process.argv[1] === HELPER) {
     nodeOptionsPresent: Object.hasOwn(process.env, "NODE_OPTIONS") })
   const start = await take("start")
   const startedAt = performance.now()
-  // Best effort: a lost diagnostic message must never change what the actor does.
-  const phase = (name) => sendMessage({ type: "phase", name, sinceStartMs: performance.now() - startedAt }).catch(() => {})
+  // Fire and forget: a diagnostic send never waits in the move path, and a lost one changes nothing the actor does.
+  const phase = (name) => { sendMessage({ type: "phase", name, sinceStartMs: performance.now() - startedAt }).catch(() => {}) }
   let result
   let failure
   let reader
@@ -657,7 +657,7 @@ if (process.argv[1] === HELPER) {
           nativeMoveObserver({ source, destination, fixture: owned })
         moveObserver = observer
         moveObservation = observer.receipt
-        await phase("move-entered")
+        phase("move-entered")
         await observer.before()
         let nativeMove
         try {
@@ -675,7 +675,7 @@ if (process.argv[1] === HELPER) {
           }, { spawn: observer.spawn })
           observer.returned(nativeMove)
         } catch (error) { observer.threw(error); throw error }
-        finally { await observer.after(); await phase("move-finished") }
+        finally { await observer.after(); phase("move-finished") }
         if (nativeMove) record("native-move-returned", nativeMove)
         renameReturned = true
         observer.event("rename-returned-set")
@@ -698,7 +698,7 @@ if (process.argv[1] === HELPER) {
   finally {
     if (reader) await reader.journal.close()
   }
-  await phase("archive-returned")
+  phase("archive-returned")
   moveObserver?.event("archive-result", { status: result?.status ?? null, errorPhase: failure?.phase ?? null })
   await sendMessage({ type: "result", result: result ?? null, error: failure ?? null, renameReturned, moveObservation,
     candidateAttempts: archiveCandidateObservations(), productionAttempts: archiveProductionObservations() })

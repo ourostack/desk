@@ -146,3 +146,16 @@ test("phase timings survive an early actor exit without changing the failure", a
   assert.deepEqual(receipt.actorPhases, [{ name: "move-entered", sinceStartMs: 19 }])
   assert.deepEqual(receipt.waits, [{ type: "result", outcome: "actor_exited", waitedMs: 0 }])
 })
+
+test("phase timings record an actor that exits while a wait is pending", async () => {
+  const clock = { now: 0 }
+  const actor = fakeActor(clock)
+  deliver(actor, { type: "hello", pid: 7, uptimeMs: 10 })
+  const pending = actorMessage(actor, "result")
+  clock.now += 250
+  actor.exit = { code: 1, signal: null }
+  actor.timing.exited()
+  for (const wake of actor.waiters) wake()
+  await assert.rejects(pending, /^Error: Actor 7 exited before result$/u)
+  assert.deepEqual(actorTimingReceipt(actor).waits, [{ type: "result", outcome: "actor_exited", waitedMs: 250 }])
+})
