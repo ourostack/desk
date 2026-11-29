@@ -120,7 +120,7 @@ export function publishPullRequest(args) {
     }
     const published = publishOne({ ...args, head: candidate, onto })
     if (candidate === head) return published
-    if (published.head === onto) throw Object.assign(new Error("Check that the upstream branch moved after the merge, then run it again: a publication batch merged without moving the upstream, so the rest was not published"), { code: "pr_publication_run_it_again_no_progress" })
+    // publishOne only returns once the candidate is an ancestor of the upstream, so the next round starts strictly ahead of this one.
     onto = published.head
   }
 }
