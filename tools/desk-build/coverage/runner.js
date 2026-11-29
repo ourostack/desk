@@ -359,7 +359,7 @@ const SHARD_DIRECTORY_PATTERN = /^desk-coverage-shard-([1-9]\d*)(?:-attempt-([1-
  */
 function selectNewestShardAttempts(input) {
   const issues = []
-  const newest = new Map()
+  const candidates = []
   for (const entry of existsSync(input) ? readdirSync(input, { withFileTypes: true }) : []) {
     if (!entry.isDirectory()) continue
     const match = SHARD_DIRECTORY_PATTERN.exec(entry.name)
@@ -368,10 +368,12 @@ function selectNewestShardAttempts(input) {
       continue
     }
     // BigInt keeps long numeric attempts exact; the canonical pattern makes each (index, attempt) one name.
-    const attempt = BigInt(match[2] ?? 0)
-    const current = newest.get(match[1])
-    if (!current || attempt > current.attempt) newest.set(match[1], { attempt, name: entry.name, directory: path.join(input, entry.name) })
+    candidates.push({ index: match[1], attempt: BigInt(match[2] ?? 0), name: entry.name, directory: path.join(input, entry.name) })
   }
+  // Ascending by attempt, so the last write per shard is its newest whatever order the directory listing came in.
+  candidates.sort((left, right) => Number(left.attempt > right.attempt) - Number(left.attempt < right.attempt))
+  const newest = new Map()
+  for (const candidate of candidates) newest.set(candidate.index, candidate)
   const manifests = []
   for (const [index, { name, directory }] of newest) {
     const manifestPath = path.join(directory, "shard.json")
