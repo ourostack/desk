@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.757 — 2026-11-29
+
+The headless turn-end gate now binds a `done` to the job, not just the branch name. `check` takes `--since <job start>` and accepts only an open or merged pull request created at or after it, so an earlier job's pull request on a reused branch no longer satisfies a new run, while a resumed run that passes the job's original start still finds its own earlier pull request. Callers must add `--since`; without a valid date the command exits 2 and says so. See [keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.756 — 2026-11-29
 
 The headless turn-end gate no longer lets a closed, unmerged pull request end a lane as `done`: it asks GitHub for each pull request's state and accepts only an open or merged one. The `check` command also takes `--card <task card>` and records that card in the ledger instead of the branch name, so a merged pull request counts toward the task it belongs to. Callers must add `--card`; without it the command exits 2 and says so. See [keep the work moving](docs/keep-the-work-moving.md).
