@@ -2,6 +2,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { promises as fs } from "node:fs"
 import path from "node:path"
+import { spawn } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { checkTurnEnd, endingOf } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { scratch, ID, START, END } from "./_session_helpers.js"
 
@@ -39,7 +41,14 @@ async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], 
   return { host, payload, env: ctx.env, now: () => NOW }
 }
 const ledger = async ctx => (await fs.readFile(path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends", `${ID}.jsonl`), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(JSON.parse)
-const WAKE_STEP = ["schedule_wake", { id: "wake-ci-77", at: future(2) }, { registered: "wake-ci-77" }]
+// Shape of a real save_session_automation result, from the Copilot app's historical store (session e4656c50, call toolu_0172v8fa5rQ6ubR3fVBm2Ubg,
+// 2026-11-27T11:10:44Z; the clear at 12:01:16Z returned only { sessionId }). Prompt text is redacted. It has no enabled or status field. The shape is
+// observed in that store, not in today's hook transcript.
+const WAKE_ID = "a509f765-4e51-45e1-affb-304eff83121e"
+const receipt = (hours = 2, over = {}) => ({ sessionId: ID, automation: { id: WAKE_ID, execution: "session", sessionId: ID, prompt: "<redacted>", interval: "once", nextRunAt: future(hours), updatedAt: future(0), cadenceLabel: "Once", ...over } })
+const WAKE_STEP = ["save_session_automation", { interval: "once", prompt: "<redacted>" }, receipt()]
+const CLEAR_STEP = ["save_session_automation", { clear: true }, { sessionId: ID }]
+const FOCUS_STEP = ["task_focus", FOCUS, focused()]
 
 for (const host of ["copilot", "claude"]) {
   test(`${host}: an open card with no Ending line gets one correction naming the four endings`, () => scratch(async ctx => {
@@ -59,18 +68,19 @@ for (const host of ["copilot", "claude"]) {
     assert.deepEqual((await ledger(ctx))[0].ending, { kind: "no_ready_work", checked: "roadmap ready list and the issue queue" })
   }))
   test(`${host}: a wait needs a wake this session registered, a near expiry and what it blocks`, () => scratch(async ctx => {
-    const ok = `Ending: waiting; on: CI run 77; wake: wake-ci-77; expires: ${future(2)}; blocks: the merge of ${PR}`
+    const ok = `Ending: waiting; on: CI run 77; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: the merge of ${PR}`
     const steps = [["task_focus", FOCUS, focused()], WAKE_STEP]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: ok }))).status, "complete")
-    assert.equal((await ledger(ctx))[0].ending.wake, "wake-ci-77")
+    assert.equal((await ledger(ctx))[0].ending.wake, WAKE_ID)
   }))
   test(`${host}: gaming a wait fails (invented wake, far or past expiry, no blocks)`, () => scratch(async ctx => {
     const steps = [["task_focus", FOCUS, focused()], WAKE_STEP]
     const bad = [
       `Ending: waiting; on: CI; wake: wake-made-up; expires: ${future(2)}; blocks: merge`,
-      `Ending: waiting; on: CI; wake: wake-ci-77; expires: ${future(24 * 30)}; blocks: merge`,
-      `Ending: waiting; on: CI; wake: wake-ci-77; expires: ${future(-1)}; blocks: merge`,
-      `Ending: waiting; on: CI; wake: wake-ci-77; expires: ${future(2)}`,
+      `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${future(24 * 30)}; blocks: merge`,
+      `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${future(-1)}; blocks: merge`,
+      `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${future(2)}`,
+      `Ending: waiting; on: CI; wake: ${ID}; expires: ${future(2)}; blocks: merge`,
     ]
     for (const reply of bad) assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "correction", reply)
   }))
@@ -86,7 +96,7 @@ for (const host of ["copilot", "claude"]) {
     }
   }))
   test(`${host}: done must cite something a tool of this session produced, not a typed link`, () => scratch(async ctx => {
-    const steps = [["task_focus", FOCUS, focused()], ["bash", { command: "gh ouro-pr" }, `opened ${PR}`]]
+    const steps = [["task_focus", FOCUS, focused()], ["bash", { command: "gh ouro-pr" }, `ouro-pr: opened\n${PR}`]]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: `Ending: done; shipped: ${PR}` }))).status, "complete")
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Ending: done; shipped: https://github.com/ourostack/desk/pull/1" }))).status, "correction")
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Ending: done; shipped: 1234567890abcdef1234567890abcdef12345678" }))).status, "correction")
@@ -106,6 +116,161 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(f)).status, "no_open_job")
   }))
 }
+
+const OLD_PR = "https://github.com/ourostack/desk/pull/1"
+const SHA = "1a2b3c4d5e6f"
+const done = ref => `Ending: done; shipped: ${ref}`
+const wait = (id = WAKE_ID) => `Ending: waiting; on: CI; wake: ${id}; expires: ${future(2)}; blocks: merge`
+
+for (const host of ["copilot", "claude"]) {
+  const verdict = async (ctx, steps, reply, extra = {}) => (await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ...steps], reply, ...extra }))).status
+  test(`${host}: read-only output and unrecognized shell shapes are never produced work`, () => scratch(async ctx => {
+    const cases = [
+      [["bash", { command: "gh pr view 1 --json url" }, OLD_PR]],
+      [["bash", { command: "git log -1" }, `commit ${SHA}0000000000000000000000000000000000`]],
+      [["bash", { command: "cat notes.txt" }, OLD_PR]],
+      [["view", { path: "/x" }, OLD_PR]],
+      [["bash", { command: 'echo "gh pr create"' }, OLD_PR]],
+      [["bash", { command: `gh pr create --fill && echo ${OLD_PR}` }, OLD_PR]],
+      [["bash", { command: "gh pr create; gh pr view 1 --json url" }, OLD_PR]],
+      [["bash", { command: "bash -c 'gh pr create'" }, OLD_PR]],
+      [["bash", { command: "env X=1 gh pr create" }, OLD_PR]],
+      [["bash", { command: "gh pr create > out.txt" }, OLD_PR]],
+      [["bash", { command: "echo $(gh pr create)" }, OLD_PR]],
+      [["bash", { command: "gh pr create --fill" }, `a pull request for branch "x" already exists:\n${OLD_PR}`]],
+      [["bash", { command: "gh pr create --fill" }, `Creating pull request\n${OLD_PR}\nstill uploading`]],
+      [["create_pull_request", { title: "t" }, { url: OLD_PR }]],
+      [["bash", { command: "git commit --dry-run" }, `[main ${SHA}] x`]],
+    ]
+    for (const steps of cases) assert.equal(await verdict(ctx, steps, done(steps[0][2].url ?? OLD_PR)), "correction", JSON.stringify(steps))
+    assert.equal(await verdict(ctx, [cases[1][0]], done(SHA)), "correction")
+  }))
+  test(`${host}: a single simple gh pr create, gh ouro-pr or git commit is produced work`, () => scratch(async ctx => {
+    assert.equal(await verdict(ctx, [["bash", { command: 'gh pr create --title "Fix it" --fill' }, `${PR}\n`]], done(PR)), "complete")
+    assert.equal(await verdict(ctx, [["bash", { command: "gh ouro-pr --draft" }, `ouro-pr: pushing\n${PR}`]], done(PR)), "complete")
+    assert.equal(await verdict(ctx, [["bash", { command: 'git commit -m "Fix it, then more"' }, `[lane/x (root-commit) ${SHA}] Fix it\n 1 file changed`]], done(SHA)), "complete")
+    assert.equal(await verdict(ctx, [["bash", { command: 'git commit -m "x"' }, `[lane/x ${SHA}] x`]], done(OLD_PR)), "correction")
+  }))
+  test(`${host}: a registration that is read, listed, failed, cleared, replaced or expired is no wake`, () => scratch(async ctx => {
+    const other = receipt(2, { id: "b509f765-4e51-45e1-affb-304eff83121e" })
+    const bad = [
+      [["get_session_automation", {}, receipt()]],
+      [["save_session_automation", { interval: "once" }, { sessionId: ID }]],
+      [["save_session_automation", { interval: "once" }, receipt(2, { sessionId: "00000000-0000-4000-8000-000000000000" })]],
+      [["save_session_automation", { interval: "once" }, receipt(-1)]],
+      [["save_session_automation", { interval: "once" }, receipt(2, { nextRunAt: "soon" })]],
+      [WAKE_STEP, CLEAR_STEP],
+      [WAKE_STEP, ["save_session_automation", { interval: "once" }, other]],
+      [["save_workflow", { name: "n" }, { id: "wf-77777", enabled: true }]],
+      [["create_automation", { name: "n" }, { id: "auto-77777" }]],
+    ]
+    for (const steps of bad) assert.equal(await verdict(ctx, steps, wait()), "correction", JSON.stringify(steps))
+    assert.equal(await verdict(ctx, [WAKE_STEP, ["save_session_automation", { interval: "once" }, other]], wait("b509f765-4e51-45e1-affb-304eff83121e")), "complete")
+    assert.equal(await verdict(ctx, [WAKE_STEP, CLEAR_STEP, WAKE_STEP], wait()), "complete")
+  }))
+  test(`${host}: a failed call neither registers a wake nor cancels one`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, CLEAR_STEP], reply: wait(), edit(lines) {
+      const i = lines.findLastIndex(l => l.type === "tool.execution_complete" || l.message?.content?.[0]?.type === "tool_result")
+      if (host === "copilot") lines[i].data.success = false; else lines[i].message.content[0].is_error = true
+    } })
+    assert.equal((await checkTurnEnd(f)).status, "complete")
+  }))
+  test(`${host}: evidence belongs to the card focused when it was produced`, () => scratch(async ctx => {
+    const OTHER = { track: "desk-plugin", slug: "other" }
+    const pr = ["bash", { command: "gh pr create --fill" }, PR]
+    const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
+    // produced before any focus, or under another card
+    assert.equal(await verdict(ctx, [], done(PR), { steps: [pr, FOCUS_STEP] }), "correction")
+    assert.equal(await verdict(ctx, [], done(PR), { steps: [FOCUS_STEP, focusOther, pr, FOCUS_STEP] }), "correction")
+    assert.equal(await verdict(ctx, [], wait(), { steps: [WAKE_STEP, FOCUS_STEP] }), "correction")
+    assert.equal(await verdict(ctx, [], wait(), { steps: [FOCUS_STEP, focusOther, WAKE_STEP, FOCUS_STEP] }), "correction")
+    // same card, resumed after focus moved away and back, or after another user turn's focus
+    assert.equal(await verdict(ctx, [], done(PR), { steps: [FOCUS_STEP, pr, focusOther, FOCUS_STEP] }), "complete")
+    assert.equal(await verdict(ctx, [], wait(), { steps: [FOCUS_STEP, WAKE_STEP, focusOther, FOCUS_STEP] }), "complete")
+  }))
+}
+
+test("an unsupported registrar or a shell compound is named in the correction, not counted", () => scratch(async ctx => {
+  const f = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, ["save_workflow", { name: "n" }, { id: "wf-77777" }]], reply: wait("wf-77777") })
+  const r = await checkTurnEnd(f)
+  assert.equal(r.status, "correction")
+  assert.match(r.output.reason, /save_workflow/u)
+  assert.match(r.output.reason, /only save_session_automation/u)
+  const g = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, ["bash", { command: `gh pr create && echo ${PR}` }, PR]], reply: done(PR) })
+  assert.match((await checkTurnEnd(g)).output.reason, /single simple command/u)
+}))
+
+test("an unwritable ledger is an unverified diagnostic, never a verified ending", () => scratch(async ctx => {
+  const f = await fixture(ctx, "copilot", { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" })
+  const file = path.join(ctx.base, "not-a-dir")
+  await fs.writeFile(file, "x")
+  const r = await checkTurnEnd({ ...f, env: { ...f.env, XDG_STATE_HOME: file } })
+  assert.deepEqual(r, { status: "unavailable", diagnostic: "ledger_unwritable" })
+}))
+
+// The real hook, run with the command each host's manifest registers, against isolated session fixtures.
+const PLUGIN = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
+const manifest = async name => JSON.parse(await fs.readFile(path.join(PLUGIN, "hooks", name), "utf8"))
+async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false } = {}) {
+  const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
+  const command = (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+  const started = Date.now()
+  return new Promise(resolve => {
+    const child = spawn(command, { shell: true, env: { ...f.env, CLAUDE_CONFIG_DIR: undefined }, stdio: ["pipe", "pipe", "pipe"] })
+    let stdout = "", stderr = ""
+    child.stdout.on("data", c => { stdout += c }); child.stderr.on("data", c => { stderr += c })
+    child.on("close", code => resolve({ code, stdout, stderr, ms: Date.now() - started, timeout: m.timeout ?? m.timeoutSec }))
+    child.stdin.on("error", () => {})
+    if (keepOpen) child.stdin.write(stdin); else child.stdin.end(stdin)
+  })
+}
+const stateFiles = async ctx => (await fs.readdir(path.join(ctx.env.XDG_STATE_HOME), { recursive: true }).catch(() => [])).filter(x => x.endsWith(".jsonl") || x.endsWith(".json") || x.endsWith(".lock"))
+
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: the registered turn-end command blocks an open task once, then records unverified, and passes genuine no ready work`, () => scratch(async ctx => {
+    const open = await fixture(ctx, host, { reply: "Working on it, more soon." })
+    const first = await runHook(host, open)
+    assert.equal(first.code, 0)
+    assert.equal(first.timeout, 3)
+    assert.ok(first.ms < 1500, `${first.ms} ms`)
+    assert.equal(JSON.parse(first.stdout).decision, "block")
+    assert.match(JSON.parse(first.stdout).reason, /\[DESK_TURN_END_GATE\]/u)
+    assert.equal(first.stderr, "")
+    const second = await runHook(host, await fixture(ctx, host, { reply: "Still going.", stopActive: true }))
+    assert.equal(second.stdout, "")
+    assert.match(second.stderr, /\[desk-turn-end\] unverified: turn_end_gate_exhausted/u)
+    assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
+    const rest = await runHook(host, await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" }))
+    assert.deepEqual([rest.code, rest.stdout, rest.stderr], [0, "", ""])
+    assert.equal((await ledger(ctx)).at(-1).ending.kind, "no_ready_work")
+    // no factory capture ran: the only state written is the turn-end ledger
+    assert.deepEqual((await stateFiles(ctx)).map(x => path.basename(path.dirname(x))), ["turn-ends"])
+  }))
+  test(`${host}: the registered turn-end command reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "x" })
+    const junk = await runHook(host, f, { stdin: "not json" })
+    assert.deepEqual([junk.code, junk.stdout], [0, ""])
+    assert.match(junk.stderr, /unverified: input_unavailable/u)
+    const stuck = await runHook(host, f, { keepOpen: true })
+    assert.deepEqual([stuck.code, stuck.stdout], [0, ""])
+    assert.match(stuck.stderr, /unverified: input_unavailable/u)
+    const foreign = host === "copilot" ? { ...f.payload, transcriptPath: path.join(ctx.base, "other.jsonl") } : { ...f.payload, transcript_path: path.join(ctx.base, "other.jsonl") }
+    const r = await runHook(host, f, { stdin: JSON.stringify(foreign) })
+    assert.deepEqual([r.code, r.stdout], [0, ""])
+    assert.match(r.stderr, /unverified: foreign_transcript/u)
+  }))
+}
+
+test("a turn-end hook that outlives its deadline exits 0 with an unverified diagnostic and no block", async () => {
+  const code = `require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}).main(["node","x","copilot"], process.stdin, undefined, 20)`
+  const r = await new Promise(resolve => {
+    const child = spawn(process.execPath, ["-e", code], { stdio: ["pipe", "pipe", "pipe"] })
+    let stdout = "", stderr = ""
+    child.stdout.on("data", c => { stdout += c }); child.stderr.on("data", c => { stderr += c })
+    child.on("close", c => resolve({ c, stdout, stderr }))
+  })
+  assert.deepEqual([r.c, r.stdout, r.stderr], [0, "", "[desk-turn-end] unverified: deadline\n"])
+})
 
 test("a headless factory session and a subagent are excluded", () => scratch(async ctx => {
   const f = await fixture(ctx, "copilot", { reply: "x" })

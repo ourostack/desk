@@ -230,15 +230,19 @@ function checkClaudePlugin({ repoRoot, methodId, errors, checked }) {
 function validateFactoryHooks(claude, copilot) {
   const errors = [];
   // Session end is one command per host (session-end.cjs runs the unpushed check in one detached worker). The per-turn event registers
-  // nothing: since Epoch 3 no factory hook runs at session start or after a turn.
+  // only the lightweight turn-end gate (turn-end.cjs): since Epoch 3 no factory hook runs at session start or after a turn.
   const sessionEnd = {
     claude: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] }],
     copilot: [{ type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', timeoutSec: 3 }],
   };
   if (!sameJson(claude.hooks?.SessionEnd, sessionEnd.claude)) errors.push("factory-hooks SessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");
   if (!sameJson(copilot.hooks?.sessionEnd, sessionEnd.copilot)) errors.push("factory-hooks sessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");
-  if (claude.hooks?.Stop !== undefined) errors.push("factory-hooks Stop must register nothing: the factory has no per-turn hook (Epoch 3)");
-  if (copilot.hooks?.agentStop !== undefined) errors.push("factory-hooks agentStop must register nothing: the factory has no per-turn hook (Epoch 3)");
+  const turnEnd = {
+    claude: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.cjs" claude', timeout: 3 }] }],
+    copilot: [{ type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot', powershell: 'node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot', timeoutSec: 3 }],
+  };
+  if (!sameJson(claude.hooks?.Stop, turnEnd.claude)) errors.push("factory-hooks Stop must register only the turn-end gate (turn-end.cjs): the factory has no per-turn hook (Epoch 3)");
+  if (!sameJson(copilot.hooks?.agentStop, turnEnd.copilot)) errors.push("factory-hooks agentStop must register only the turn-end gate (turn-end.cjs): the factory has no per-turn hook (Epoch 3)");
   return errors;
 }
 

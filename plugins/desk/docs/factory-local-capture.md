@@ -10,7 +10,7 @@ Before you design, plan, change or review anything here, invoke the `factory-wor
 
 | Event | Local action | Detached action |
 | --- | --- | --- |
-| Claude `Stop`, Copilot `agentStop` | Refresh the protected session marker. | Run `factory.js finalize --job <job>` for each pending finalize request, at most eight. |
+| Claude `Stop`, Copilot `agentStop` | Run only the [turn-end gate](../hooks/turn-end.cjs); no capture, marker or finalize runs per turn. | None. |
 | Claude `SessionEnd`, Copilot `sessionEnd` | Refresh the marker with the end reason. | Run `factory.js derive --marker <file> --wait-quiet 30000`. |
 
 The [end hook](../hooks/lib/factory-end.cjs) is not registered in the [host manifests](../hooks/hooks.json) or the [Copilot manifest](../hooks/copilot-hooks.json) since Epoch 3, and the session-end hook runs only the unpushed-commit check. A host that registers `hooks/factory-end.cjs` itself gets the events in the table. The handler caps stdin at 1 MiB and stops waiting for input after 150 ms. Its supervisor keeps the unchanged 1.5-second deadline outside the worker that performs synchronous metadata and OS-protection work, terminates a blocked worker and waits for its exit. Both processes print nothing. Ordinary native operation targets 500 ms; the [subprocess tests](../../../tests/desk/mcp/__tests__/factory/end_hook.test.js) allow 2 seconds for CI. The local protection helpers may invoke OS ACL utilities, but neither the hook nor derivation requests a network operation.

@@ -13,14 +13,17 @@ const MAX_LINE = 2 * 1024 * 1024;
 const MAX_WAIT_MS = 7 * 24 * 3600 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_update|task_archive|task_signoff)$/u;
-// A wake exists only if a tool that registers one ran in this session and returned or was given the id the ending cites.
-const WAKE_TOOL = /(?:schedule|automation|wake|watch|remind)/iu;
+// A wake exists only if a supported registrar returned a confirmed registration (see wakeFrom). Any other tool that looks like one is reported as unsupported.
+const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
+const SHELL = new Set(["bash", "Bash"]);
+const PR_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+$/u;
+const MENTIONS_MUTATOR = /\bgh\s+(?:pr\s+create|ouro-pr)\b|\bgit\s+commit\b/u;
 const CLOSED = new Set(["done", "cancelled", "archived", "drafting"]);
 const NOT_A_PERSON = /^(?:me|myself|i|us|nobody|no one|none|n\/a|na|the user|user|agent|an agent|the agent|a session|session|ci|the system|system|tbd|unknown|someone|anyone)$/iu;
 // Chores a deterministic tool can do; a person is never the step that restarts them.
 const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b/iu;
 const FORM = `Ending: done; shipped: <PR or run URL or commit sha this session produced>
-Ending: waiting; on: <named event>; wake: <id of the schedule or watch you registered>; expires: <ISO time within 7 days>; blocks: <what cannot move>
+Ending: waiting; on: <named event>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
 Ending: blocked; on: <named person>; resume: <exact step that restarts the work>
 Ending: no ready work; checked: <where you looked for ready work>`;
 const text = value => typeof value === "string";
@@ -88,23 +91,71 @@ function parse(value) {
 }
 
 function state() {
-  return { calls: new Map(), target: null, status: null, tools: new Set(), wakes: new Set(), human: null,
-    interrupted: false, corrected: false, final: null, envelope: false };
+  return { calls: new Map(), target: null, status: null, session: null, produced: [], wakes: new Map(), unsupported: new Set(), unrecognized: false,
+    human: null, interrupted: false, corrected: false, final: null, envelope: false };
 }
-function remember(set, raw, extract) {
-  for (const m of raw.matchAll(extract)) set.add(m[0].toLowerCase());
+
+// The words of a shell command when it is ONE simple command: no operators, substitutions, redirection, escapes or newlines outside quotes.
+// Anything else (a compound, a wrapper, an echo of a mutator's name) is not recognized, so it can never be proof of work.
+function simpleCommand(command) {
+  if (!text(command) || command.length > 4096) return null;
+  const words = [];
+  let word = "", open = false, quote = null;
+  for (const ch of command) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === "\"" && "$`\\".includes(ch)) return null;
+      else word += ch;
+    } else if (ch === "'" || ch === "\"") { quote = ch; open = true; }
+    else if (/\s/u.test(ch)) {
+      if (ch === "\n" || ch === "\r") return null;
+      if (open || word) { words.push(word); word = ""; open = false; }
+    } else if (";&|<>`$()\\".includes(ch)) return null;
+    else word += ch;
+  }
+  if (quote) return null;
+  if (open || word) words.push(word);
+  return words;
 }
-const REFS = /https:\/\/github\.com\/[^\s/"\\]+\/[^\s/"\\]+\/(?:pull\/\d+|actions\/runs\/\d+)|\b[0-9a-f]{7,40}\b/giu;
-const WORDS = /[A-Za-z0-9][A-Za-z0-9._:-]{3,}/gu;
+
+// What a recognized shell call produced, as a lowercase reference taken from its own result, or null. Only a PR URL printed last by a single
+// `gh pr create` / `gh ouro-pr`, or the sha in a single `git commit`'s `[branch sha]` line. A result that says the PR already exists is not new work.
+function producedBy(command, raw) {
+  const w = simpleCommand(command);
+  if (!w || w.includes("--dry-run") || w.includes("--web") || w.includes("-w")) return null;
+  const lines = raw.split(/\r?\n/u).map(x => x.trim()).filter(Boolean);
+  if (w[0] === "gh" && (w[1] === "pr" && w[2] === "create" || w[1] === "ouro-pr" && (w[2] === undefined || w[2].startsWith("-")))) {
+    if (/already exists/iu.test(raw)) return null;
+    const last = lines.filter(x => !/^ouro-pr:/u.test(x)).at(-1);
+    return last && PR_URL.test(last) ? last.toLowerCase() : null;
+  }
+  if (w[0] === "git" && w[1] === "commit") {
+    for (const line of lines) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line); if (m) return m[1].toLowerCase(); }
+  }
+  return null;
+}
+
+// The Copilot app's save_session_automation is the one supported registrar. A create returns { sessionId, automation: { id, sessionId, nextRunAt, ... } } with no
+// enabled or status field; a clear returns { sessionId } alone. The id is taken only from automation.id, never from the arguments or the prompt.
+function wakeFrom(s, call, value) {
+  if (call.clear) { if (value && !value.automation && value.sessionId === s.session) s.wakes.clear(); return; }
+  const a = value?.automation;
+  if (!plain(a) || !text(a.id) || !UUID.test(a.id) || a.sessionId !== s.session || value.sessionId !== s.session) return;
+  const at = Date.parse(a.nextRunAt);
+  if (!Number.isFinite(at)) return;
+  s.wakes.clear();
+  s.wakes.set(a.id.toLowerCase(), { at, card: s.target });
+}
 
 function toolDone(s, call, failed, content) {
   if (!call || failed) return;
   const raw = resultText(content);
-  remember(s.tools, raw, REFS);
-  if (WAKE_TOOL.test(call.name)) {
-    remember(s.wakes, raw, WORDS);
-    remember(s.wakes, call.args, WORDS);
-  }
+  if (SHELL.has(call.name)) {
+    const ref = producedBy(call.command, raw);
+    if (ref && s.target) s.produced.push({ ref, card: s.target });
+    else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
+  } else if (call.name === "save_session_automation") wakeFrom(s, call, parse(content));
+  else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) s.unsupported.add(call.name);
   if (!call.kind) return;
   const value = parse(content);
   if (call.kind === "task_focus") {
@@ -125,7 +176,7 @@ function callOf(name, args) {
   const match = DESK.exec(name);
   const target = plain(args) && text(args.track) && text(args.slug) ? `${args.track}/${args.slug}` : null;
   const raw = plain(args) ? JSON.stringify(args) : "";
-  if (!match) return { kind: null, name, args: raw };
+  if (!match) return { kind: null, name, args: raw, command: plain(args) && text(args.command) ? args.command : null, clear: plain(args) && args.clear === true };
   if (match[1] === "task_focus" && plain(args) && args.clear === true) return { kind: "task_focus", clear: true, name, args: raw };
   return { kind: match[1], target, name, args: raw, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true };
 }
@@ -182,12 +233,14 @@ function ledgerDir(env) {
   return path.join(base, "ouroboros-skills", "desk", "turn-ends");
 }
 // The ending is recorded for the runner outside the agent (a wait's expiry, "no ready work" audits). Recording never blocks the turn.
+// Returns whether it was written: the gate reports an unwritable ledger as an unverified diagnostic, and never blocks on it.
 function record(env, entry) {
   try {
     const dir = ledgerDir(env);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.appendFileSync(path.join(dir, `${entry.session}.jsonl`), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  } catch { /* the gate stays fail-open */ }
+    return true;
+  } catch { return false; }
 }
 
 async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }) {
@@ -204,6 +257,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const until = host === "copilot" ? payload.timestamp : Date.now();
   if (!Number.isSafeInteger(until) || until < 0) return failure("invalid_timestamp");
   const s = state();
+  s.session = id;
   let bytes = 0;
   try {
     const stat = await fs.promises.lstat(log);
@@ -229,14 +283,18 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   if (!s.human || s.interrupted || !s.target || CLOSED.has(s.status)) return { status: "no_open_job" };
   const final = host === "claude" ? payload.last_assistant_message : s.final;
   if (!text(final)) return failure("final_reply_unavailable");
-  const evidence = { tools: [...s.tools], wakes: [...s.wakes] };
   const at = now();
-  const verdict = judge(endingOf(final), evidence, at);
+  // Only what was produced or registered under the card now focused counts: another card's output, or output before any focus, is not this job's proof.
+  const evidence = { tools: s.produced.filter(x => x.card === s.target).map(x => x.ref),
+    wakes: [...s.wakes].filter(([, w]) => w.card === s.target && w.at > at).map(([id]) => id) };
+  const ending = endingOf(final);
+  const verdict = judge(ending, evidence, at);
+  if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
+  if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
-  if (verdict.ok) { record(env, { ...entry, ending: verdict.record }); return { status: "complete" }; }
+  if (verdict.ok) return record(env, { ...entry, ending: verdict.record }) ? { status: "complete" } : failure("ledger_unwritable");
   if (payload.stop_hook_active === true || s.corrected) {
-    record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
-    return { status: "unverified", diagnostic: "turn_end_gate_exhausted" };
+    return record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } }) ? { status: "unverified", diagnostic: "turn_end_gate_exhausted" } : failure("ledger_unwritable");
   }
   return { status: "correction", output: { decision: "block", reason:
     `Keep working the card, or end the reply with one Ending line. ${TAG} Your focused card ${s.target} is ${s.status}, and ${verdict.why}. If ready work remains, do it. If not, end with exactly one of these lines, filled in with facts you can show:\n${FORM}\n"No ready work" is a valid ending: say it, never invent work to avoid it. This is the only correction; do not repeat finished steps.` } };
