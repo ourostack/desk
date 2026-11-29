@@ -211,7 +211,7 @@ test("syncSummary preserves failure and unknown effects and names when the desk 
   assert.match(syncSummary({ sync: undefined }), /^sync failed: it did not run;/u)
   assert.equal(syncSummary({ sync: { state: "synced" } }), "sync ok")
   assert.equal(syncSummary({ sync: { state: "synced", nothingToSync: "no_remote" } }), "no remote; nothing to sync")
-  assert.equal(syncSummary({ sync: { state: "synced", nothingToSync: "no_upstream" } }), "no upstream branch; nothing to sync")
+  assert.equal(syncSummary({ sync: { state: "synced", nothingToSync: "no_upstream" } }), "no upstream branch; branch sync skipped")
 })
 
 test("syncSummary names the paths a local edit keeps the checkout from moving past", () => {
@@ -368,7 +368,7 @@ test("syncWords says the sync in plain words and passes any other wording throug
   assert.equal(syncWords("sync failed: remote unreachable; nothing was pulled or pushed; local desk is as of unknown"), "Desk could not sync: remote unreachable; local state shown")
   assert.equal(syncWords("sync failed: git timed out; nothing was pulled or pushed; local desk is as of 2026-09-30T10:00:00.000Z (1 stray untracked path had been moved to /d/_cache/stray-d/ first)"), "Desk could not sync: git timed out; local state shown, as of 2026-09-30T10:00:00.000Z (1 stray untracked path had been moved to /d/_cache/stray-d/ first)")
   assert.equal(syncWords("no remote; nothing to sync"), "Desk has no remote; nothing to sync")
-  assert.equal(syncWords("no upstream branch; nothing to sync"), "Desk has no upstream branch; nothing to sync")
+  assert.equal(syncWords("no upstream branch; branch sync skipped"), "Desk branch has no upstream; branch sync skipped (card and default-branch publication are separate)")
   assert.equal(syncWords("sync: the pull succeeded, but the desk's uncommitted local changes conflict with what came in (conflicted: a.md); nothing was pushed; resolve them before changing the desk"), "Desk pulled from origin, but the desk's uncommitted local changes conflict with what came in (conflicted: a.md); nothing was pushed; resolve them before changing the desk")
   assert.equal(syncWords("something else"), "something else")
   assert.equal(syncWords(null), null)

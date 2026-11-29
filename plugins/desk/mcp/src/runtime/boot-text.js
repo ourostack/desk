@@ -59,7 +59,7 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
   }
   if (sync.nothingToSync === "headless") return "headless session; nothing synced"
   if (sync.nothingToSync === "no_remote") return "no remote; nothing to sync"
-  if (sync.nothingToSync === "no_upstream") return "no upstream branch; nothing to sync"
+  if (sync.nothingToSync === "no_upstream") return "no upstream branch; branch sync skipped"
   return `sync ok${unpushed}`
 }
 
@@ -304,8 +304,9 @@ export function syncWords(summary) {
   if (summary.startsWith("sync pending: ")) return `Desk sync pending: ${summary.slice("sync pending: ".length)}`
   const failed = /^sync failed: (.+?); (?:effects unverified|nothing was pulled or pushed); local desk is as of (\S+)(.*)$/u.exec(summary)
   if (failed) return `Desk could not sync: ${failed[1]}; local state shown${failed[2] === "unknown" ? "" : `, as of ${failed[2]}`}${failed[3]}`
-  const nothing = /^no (remote|upstream branch); nothing to sync$/u.exec(summary)
+  const nothing = /^no (remote); nothing to sync$/u.exec(summary)
   if (nothing) return `Desk has no ${nothing[1]}; nothing to sync`
+  if (summary === "no upstream branch; branch sync skipped") return "Desk branch has no upstream; branch sync skipped (card and default-branch publication are separate)"
   if (summary.startsWith("sync: the pull succeeded, but ")) return `Desk pulled from origin, but ${summary.slice("sync: the pull succeeded, but ".length)}`
   return summary
 }

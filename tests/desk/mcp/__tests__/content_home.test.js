@@ -368,6 +368,20 @@ test("missing upstream cannot make a tracked or local policy disappear", async (
   assert.deepEqual(await snapshot(root), before)
 })
 
+test("an unconfigured branch with no origin/HEAD names the missing default branch, not a configured upstream", async (t) => {
+  const root = await fixture(t)
+  git(root, ["checkout", "-q", "-b", "app-worktree-branch"])
+  git(root, ["update-ref", "-d", "refs/remotes/origin/HEAD"])
+  const before = await snapshot(root)
+  assert.throws(() => admitContent({ deskRoot: root, tool: "task_update", subjects: [] }), (error) => {
+    assert.match(error.message, /content_home_policy_unpublished/u)
+    assert.match(error.message, /origin\/HEAD/u)
+    assert.doesNotMatch(error.message, /restore the configured upstream/u)
+    return true
+  })
+  assert.deepEqual(await snapshot(root), before)
+})
+
 test("a branch with no upstream reads the policy from the remote's default branch", async (t) => {
   const root = await fixture(t)
   git(root, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
