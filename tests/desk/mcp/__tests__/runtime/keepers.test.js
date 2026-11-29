@@ -272,3 +272,83 @@ test("a config with a bad host, repo or context names none of them, and a check 
   const result = await keepersCheck({ config: { host: null }, heartbeatDir: dir, endings: [], leases: [], now: NOW })
   assert.ok(Array.isArray(result.findings ?? []))
 })
+
+const ready = (desk, card, extra = {}) => ({ desk, card, status: "active", rest: null, work: "next_step", ready: [], ...extra })
+const inputsOf = (cards, sources = [{ root: "/r", state: "ok", cards: cards.length }]) => ({ inputs: "read", at: NOW, sources, cards })
+const kinds = (list) => list.map((f) => `${f.kind}:${f.desk ?? ""}:${f.card ?? ""}`)
+const noReady = (card, t = 0) => ({ card, at: at(t), ending: { kind: "no_ready_work", checked: "the roadmap ready list" } })
+
+test("unfinished ready work is flagged though a session looks busy, and no ending, however recent, suppresses it", () => {
+  const inputs = inputsOf([ready("d", "t/a")])
+  assert.deepEqual(kinds(findings({ endings: [], leases: [], inputs, now: NOW })), ["unattended_work:d:t/a"])
+  for (const ending of [{ kind: "done", shipped: "u" }, { kind: "waiting", on: "Ari", wake: "w", expires: at(60), blocks: "x" }, { kind: "unverified", why: "w" }]) {
+    const out = findings({ endings: [{ card: "d/t/a", at: at(-1), ending }], leases: [], inputs, now: NOW })
+    assert.ok(out.some((f) => f.kind === "unattended_work" && f.card === "t/a"), ending.kind)
+  }
+  assert.match(findings({ inputs, now: NOW })[0].why, /no verified active claim/u)
+  assert.deepEqual(findings({ endings: [], leases: [], now: NOW }), [])
+})
+
+test("only a held lease that names the card exactly quiets it; lapsed, ownerless and unknown-state leases do not, and say ownership is unverified", () => {
+  const inputs = inputsOf([ready("d", "t/a", { work: "ready_steps", ready: ["s"] })])
+  assert.deepEqual(kinds(findings({ leases: [{ card: "d/t/a", state: "held", why: "w" }], inputs, now: NOW })), [])
+  for (const state of ["lapsed", "ownerless", "unknown"]) {
+    const out = findings({ leases: [{ card: "d/t/a", state, why: "w" }], inputs, now: NOW })
+    assert.ok(out.some((f) => f.kind === "unattended_work"), state)
+  }
+  const unknown = findings({ leases: [{ card: "d/t/a", state: "unknown", why: "w" }], inputs, now: NOW }).find((f) => f.kind === "unattended_work")
+  assert.match(unknown.why, /ownership unverified/u)
+  assert.match(unknown.why, /not proof .*absent|not proof nobody/u)
+  assert.match(unknown.why, /not permission to take/u)
+})
+
+test("a card at rest, or with no work, is quiet", () => {
+  const inputs = inputsOf([ready("d", "t/rest", { rest: "the card is done" }), ready("d", "t/none", { work: "none" })])
+  assert.deepEqual(findings({ inputs, now: NOW }), [])
+})
+
+test("a no-ready-work ending with work available now says so, without claiming when; a genuinely empty card says nothing", () => {
+  const out = findings({ endings: [noReady("d/t/a")], inputs: inputsOf([ready("d", "t/a")]), now: NOW })
+  assert.deepEqual(kinds(out), ["ready_work_open:d:t/a"])
+  assert.equal(out[0].timing_unverified, true)
+  assert.match(out[0].why, /available now; whether it was available at the ending is unverified/u)
+  assert.deepEqual(findings({ endings: [noReady("d/t/a")], inputs: inputsOf([ready("d", "t/a", { work: "none" })]), now: NOW }), [])
+})
+
+test("input problems are findings, never an empty verdict", () => {
+  assert.deepEqual(kinds(findings({ inputs: { inputs: "unconfigured", at: NOW, sources: [], cards: [] }, now: NOW })), ["inputs_unconfigured::"])
+  const out = findings({ inputs: inputsOf([], [{ root: "/a", state: "unavailable", reason: "ENOENT", cards: 0 }, { root: "/b", state: "partial", reason: "one card unreadable", cards: 1 }]), endings: [noReady("d/t/a")], now: NOW })
+  assert.deepEqual(out.map((f) => f.kind), ["input_unavailable", "input_partial", "unknown_card"])
+  assert.match(out[2].why, /no desk root that was read has/u)
+  assert.doesNotMatch(JSON.stringify(out), /ready_work_open/u)
+  const unknown = findings({ inputs: inputsOf([ready("d", "t/a", { work: "unknown", partial: "the card was cut at 64 KiB" })]), now: NOW })
+  assert.deepEqual(kinds(unknown), ["card_unverified:d:t/a"])
+  assert.match(unknown[0].why, /could not be judged: the card was cut at 64 KiB/u)
+})
+
+test("two desks with the same track and slug: a legacy lease or ending credits neither and the scope is ambiguous", () => {
+  const inputs = inputsOf([ready("one", "work/x"), ready("two", "work/x")])
+  const lease = findings({ leases: [{ card: "work/x", state: "held", why: "w" }], inputs, now: NOW })
+  assert.deepEqual(kinds(lease).sort(), ["ambiguous_scope::work/x", "unattended_work:one:work/x", "unattended_work:two:work/x"])
+  assert.match(lease.find((f) => f.kind === "ambiguous_scope").why, /one, two/u)
+  const ending = findings({ endings: [noReady("work/x")], inputs, now: NOW })
+  assert.deepEqual(kinds(ending).sort(), ["ambiguous_scope::work/x", "unattended_work:one:work/x", "unattended_work:two:work/x"])
+  assert.match(ending.find((f) => f.kind === "unattended_work").why, /ownership unverified/u)
+  assert.equal(new Set(lease.map((f) => f.id)).size, lease.length)
+})
+
+test("a desk-qualified record joins only its own desk; a unique legacy id joins; an unknown card is reported", () => {
+  const inputs = inputsOf([ready("one", "work/x"), ready("two", "work/x"), ready("one", "work/solo")])
+  const held = (card) => ({ card, state: "held", why: "w" })
+  assert.deepEqual(kinds(findings({ leases: [held("one/work/x")], inputs, now: NOW })), ["unattended_work:two:work/x", "unattended_work:one:work/solo"])
+  assert.deepEqual(kinds(findings({ leases: [held("work/solo")], inputs, now: NOW })), ["unattended_work:one:work/x", "unattended_work:two:work/x"])
+  const unique = findings({ endings: [noReady("work/solo")], inputs, now: NOW })
+  assert.ok(unique.some((f) => f.kind === "ready_work_open" && f.card === "work/solo"))
+  assert.ok(findings({ leases: [held("ghost/a/b"), held("nonsense")], inputs: inputsOf([]), now: NOW }).filter((f) => f.kind === "unknown_card").length === 2)
+})
+
+test("keepersCheck passes inputs through and shows the desk beside each finding", async () => {
+  const r = await keepersCheck({ config: { host: null, repo: null, peers: [] }, heartbeatDir: tmpdir(), endings: [], leases: [], inputs: inputsOf([ready("d", "t/a")]), now: NOW })
+  assert.deepEqual(kinds(r.findings), ["unattended_work:d:t/a"])
+  assert.ok(r.status.some((line) => line.startsWith("unattended_work d/t/a:")))
+})

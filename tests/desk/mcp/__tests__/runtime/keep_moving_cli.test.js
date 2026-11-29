@@ -74,6 +74,27 @@ test("keepers check runs from keepers.json and refuses a config it cannot read",
   assert.match(dir.text, /cannot be used/)
 })
 
+test("keepers check reads config.desks: it flags unfinished work, says an unreadable desk is unavailable, and refuses a bad desks value", async () => {
+  const { home, run } = setup()
+  const desk = scratch("kmdesk-")
+  mkdirSync(path.join(desk, "work", "x"), { recursive: true })
+  writeFileSync(path.join(desk, "work", "x", "task.md"), "---\nstatus: active\n---\n\n**Next step:** build it\n")
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: null, peers: [], desks: [desk, path.join(desk, "missing")] }))
+  const ok = await run(["keepers", "check"])
+  assert.equal(ok.code, 0)
+  assert.match(ok.text, /unattended_work .*work\/x: .*no verified active claim/u)
+  assert.match(ok.text, /input_unavailable/u)
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ peers: [] }))
+  assert.match((await run(["keepers", "check"])).text, /inputs_unconfigured/u)
+  for (const desks of ["x", ["relative/path"], [1]]) {
+    writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ peers: [], desks }))
+    const bad = await run(["keepers", "check"])
+    assert.notEqual(bad.code, 0)
+    assert.match(bad.text, /desks/u)
+    assert.match(bad.text, /Repair keepers\.json/u)
+  }
+})
+
 test("keepers identity prints only the public half, keeps the key on repeat, and keepers check then signs and pins", { skip: process.platform === "win32" }, async () => {
   const { home, run } = setup()
   const first = await run(["keepers", "identity"])

@@ -25,7 +25,7 @@ function lastPerCard(endings) {
 }
 
 /** What needs a job, from the ledger and the leases alone. A session's "busy" flag is not an input, so it can't hide anything. */
-export function findings({ endings = [], leases = [], now }) {
+export function findings({ endings = [], leases = [], inputs = null, now }) {
   const out = []
   for (const [card, e] of lastPerCard(endings)) {
     const { kind, on, blocks, expires } = e.ending
@@ -35,6 +35,62 @@ export function findings({ endings = [], leases = [], now }) {
     else if (kind === "unverified") out.push({ kind: "unverified_end", card, why: e.ending.why ?? "its last ending could not be verified" })
   }
   for (const l of leases) if (l.state !== "held") out.push({ kind: l.state === "ownerless" ? "no_owner" : "lease_lapsed", card: l.card, why: `${l.state}: ${l.why}` })
+  return inputs === null ? out : [...out, ...inputFindings({ endings, leases, inputs })]
+}
+
+const NO_CLAIM = "this is not proof nobody is working on it and not permission to take it over"
+
+/** Which scanned card a record's `card` names: `desk/track/slug` joins its own desk, `track/slug` joins only when exactly one scanned card has it. */
+function resolveCard(id, cards) {
+  const parts = String(id).split("/")
+  if (parts.length === 3) {
+    const hit = cards.find((c) => c.desk === parts[0] && c.card === `${parts[1]}/${parts[2]}`)
+    return hit ? { hit } : { miss: true }
+  }
+  const hits = parts.length === 2 ? cards.filter((c) => c.card === id) : []
+  return hits.length === 1 ? { hit: hits[0] } : hits.length === 0 ? { miss: true } : { ambiguous: hits }
+}
+
+/** What the current cards say needs a job, joined to the ledger and the leases without ever crediting a record to a card it may not belong to. */
+function inputFindings({ endings, leases, inputs }) {
+  if (inputs.inputs === "unconfigured") return [{ id: "inputs_unconfigured", kind: "inputs_unconfigured", card: null, why: "no Desk root is configured (desks in keepers.json), so no card was read; nothing is concluded about unfinished work, with or without a ready list" }]
+  const out = []
+  for (const s of inputs.sources) if (s.state !== "ok") out.push({ id: `input_${s.state}|${s.root}`, kind: `input_${s.state}`, card: null, why: `${s.root} ${s.state === "partial" ? "was only partly read" : "could not be read"}${s.reason ? ` (${s.reason})` : ""}, so nothing is concluded from it about unfinished work or an empty ready list` })
+  const key = (c) => `${c.desk}/${c.card}`
+  const held = new Set()
+  const note = new Map()
+  const noReady = new Set()
+  const join = (id, source, apply) => {
+    const r = resolveCard(id, inputs.cards)
+    if (r.hit) return apply(r.hit)
+    if (r.miss) return out.push({ id: `unknown_card||${id}|${source}`, kind: "unknown_card", card: String(id), why: `its ${source} names ${id}, which no desk root that was read has, so it is not credited to any card` })
+    const desks = r.ambiguous.map((c) => c.desk).sort().join(", ")
+    out.push({ id: `ambiguous_scope||${id}|${source}`, kind: "ambiguous_scope", card: String(id), candidates: r.ambiguous.map((c) => c.desk).sort(), why: `its ${source} names ${id} without a desk and ${desks} all have that card; it is credited to none, and ownership is unverified` })
+    for (const c of r.ambiguous) note.set(key(c), `ownership unverified: a ${source} for ${id} could belong to any of ${desks}`)
+  }
+  for (const [id, e] of lastPerCard(endings)) {
+    if (e.ending.kind !== "done") join(id, "ending", (c) => { if (e.ending.kind === "no_ready_work") noReady.add(key(c)) })
+  }
+  for (const l of leases) {
+    join(l.card, "lease", (c) => {
+      if (l.state === "held") held.add(key(c))
+      else note.set(key(c), l.state === "lapsed" || l.state === "ownerless" ? `its claim is ${l.state}` : `ownership unverified: its claim's state (${l.state}) cannot be established`)
+    })
+  }
+  for (const c of inputs.cards) {
+    if (c.rest !== null || c.work === "none") continue
+    const base = { desk: c.desk, card: c.card }
+    if (c.work === "unknown") {
+      out.push({ ...base, id: `card_unverified|${key(c)}`, kind: "card_unverified", why: `it could not be judged: ${c.partial ?? "unreadable"}; it is not counted as empty or as safe` })
+      continue
+    }
+    if (held.has(key(c))) continue
+    const detail = c.work === "ready_steps" ? `ready step${c.ready.length === 1 ? "" : "s"} ${c.ready.join(", ")}` : "a Next step is recorded and there is no steps table"
+    const claim = `no verified active claim covers it${note.has(key(c)) ? ` (${note.get(key(c))})` : ""}; ${NO_CLAIM}`
+    out.push(noReady.has(key(c))
+      ? { ...base, id: `ready_work_open|${key(c)}`, kind: "ready_work_open", timing_unverified: true, why: `work is available now; whether it was available at the ending is unverified (${detail}); an earlier "no ready work" ending does not settle it, and ${claim}` }
+      : { ...base, id: `unattended_work|${key(c)}`, kind: "unattended_work", why: `unfinished work is available now (${detail}) and ${claim}` })
+  }
   return out
 }
 
@@ -123,14 +179,15 @@ function ambiguous(host, peers, ownKey = null) {
   }
 }
 
-/** `keepers.json`: `{ "host": "<this host's name>", "repo": "<clone whose origin both hosts push to>", "context": "<optional deployment name every keeper here shares>", "peers": [{ "host": "<name>", "publicKey": "<that host's keepers identity>" }] }`; a peer with an `ssh` alias is read over ssh instead. */
+/** `keepers.json`: `{ "host": "<this host's name>", "repo": "<clone whose origin both hosts push to>", "context": "<optional deployment name every keeper here shares>", "peers": [{ "host": "<name>", "publicKey": "<that host's keepers identity>" }], "desks": ["<absolute path of a Desk root to read for unfinished work>"] }`; a peer with an `ssh` alias is read over ssh instead. */
 export function readKeeperConfig(file) {
   try {
     const raw = JSON.parse(readFileSync(file, "utf8"))
     const peers = Array.isArray(raw.peers) ? raw.peers.filter((p) => typeof p?.host === "string") : []
     const host = typeof raw.host === "string" && /^[\w.-]+$/u.test(raw.host) ? raw.host : null
     ambiguous(host, peers)
-    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
+    if (raw.desks !== undefined && (!Array.isArray(raw.desks) || raw.desks.some((d) => typeof d !== "string" || !path.isAbsolute(d)))) throw { keepersConfigInvalid: "desks must be a list of absolute Desk root paths" }
+    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
   } catch (error) {
     if (error?.code === "ENOENT") return { host: null, repo: null, peers: [] }
     throw { keepersConfigInvalid: error.keepersConfigInvalid ?? error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
@@ -138,13 +195,13 @@ export function readKeeperConfig(file) {
 }
 
 /** One keeper run: show this host's heartbeat, then list what needs a job. Idempotent, so a rerun reports the same findings until someone acts. */
-export async function keepersCheck({ config, heartbeatDir, endings, leases, now, read: readSsh, identity = null }) {
+export async function keepersCheck({ config, heartbeatDir, endings, leases, inputs = null, now, read: readSsh, identity = null }) {
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
   const shared = host !== null && config.repo ? publish({ repo: config.repo, host, now, identity, context: config.context }) : null
   const read = readSsh ?? ((peer, name) => (peer.ssh ? sshRead(peer, name) : gitRead(config.repo, name)))
   const own = host !== null && (!identity || shared === false) ? [{ kind: "own_heartbeat_unpublished", card: null, peer: host, why: identity ? `this keeper's signed heartbeat did not reach the shared repo, so its peer cannot see ${host}` : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity` }] : []
-  const all = [...findings({ endings, leases, now }), ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
-  return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map((f) => `${f.kind}${f.card ? ` ${f.card}` : ""}: ${f.why}`)] }
+  const all = [...findings({ endings, leases, inputs, now }), ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
+  return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map((f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`)] }
 }
