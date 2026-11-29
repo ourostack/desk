@@ -19,13 +19,14 @@ export function endingsDir(env = process.env) {
 const unreadable = (target, error) => new AxError({ code: "turn-end-ledger-unreadable", exit: 1, thing: "turn-end ledger", problem: `${target} cannot be read (${error.code}), so no ending was counted`, fix: "Repair that path (a file where a folder belongs, or permissions) or point XDG_STATE_HOME at the right state folder, then run the command again" })
 
 // Some platforms (Windows) report a path through a file as ENOENT; look at the path read-only to tell that from a ledger never created.
-function blockingError(dir) {
-  for (let at = dir, parent = path.dirname(at); ; at = parent, parent = path.dirname(at)) {
-    try { return statSync(at).isDirectory() ? null : { code: "ENOTDIR" } } catch (error) {
-      if (error.code !== "ENOENT") return error
-      if (parent === at) return null
-    }
+function blockingError(at) {
+  let info
+  try { info = statSync(at) } catch (error) {
+    if (error.code !== "ENOENT") return error
+    const parent = path.dirname(at)
+    return parent === at ? null : blockingError(parent)
   }
+  return info.isDirectory() ? null : { code: "ENOTDIR" }
 }
 
 /**
