@@ -1,6 +1,6 @@
 ---
 name: session-resumption
-description: Use to checkpoint and resume a non-terminal task after interruption or resource pressure, and to decide where private operational evidence (transcripts, credentials, customer data) is kept.
+description: Use to checkpoint and resume a non-terminal task after interruption or resource pressure, to replace a stuck session with a new one, and to decide where private operational evidence (transcripts, credentials, customer data) is kept.
 ---
 
 # Session resumption
@@ -55,6 +55,18 @@ Start a fresh process with a bounded handoff from the canonical record; do not r
 Inspect actual committed and unfinished source without overwriting it, then reconcile pending external side effects using source-system readback bound to the recorded operation identity or the destination's existing idempotency mechanism before retrying. Classify each effect as confirmed applied, confirmed absent or unknown; unknown outcomes remain unresolved, never inferred absent from a timeout. Retry only with confirmed absence and a safe authorized retry, or the destination's verified duplicate-suppression semantics; never blind replay or transcript replay. An uncertain delivery is not permission to resend, and unresolved conflicting effects leave that workload non-ready. Refresh a stale checkpoint from reachable source and evidence before admission. Treat missing, corrupt, stale or foreign-owned recovery evidence, invalid process identity, active writers and insufficient storage as explicit non-ready states rather than success-shaped fallbacks.
 
 Process monitoring and restart belong outside the worker process to the owning host. Use its maintained launch/recovery capability without changing authentication, source selection, permissions or default profiles. An in-session reminder, restored terminal label, live MCP server or successful process launch does not prove the worker resumed. If the required host capability is unavailable, report that specific gap and continue independent safe work rather than inventing a scheduler or claiming unattended recovery.
+
+## Replace a stuck session like for like
+
+When a session can't continue (its replies keep failing, it was set up wrong, or the operator asks for a new one) and you start a session to take over its work, the new session is the old one again, not a smaller helper:
+
+- **Same place in the tree.** A replaced top-level session stays top-level: create it detached, never as your own child. Only a replaced child is created under its old coordinator.
+- **Same model, context tier and reasoning effort.** Read what the old session actually ran on (the host's usage records for that session) and pass each one explicitly. Never let the new session inherit your own model, and never move it to a cheaper model or a smaller context.
+- **Same workspace and mode.** Use the old session's workspace type (branch or worktree, same repository and checkout) and its mode.
+- **One session for one session.** Two sessions that need replacing get two replacements, unless the operator asks to merge them.
+- **It takes over completely.** Its kickoff names the session it replaces and every session that reported to it, tells each of them where to report now, and has any stopgap that ran in between log its state to the task and stand down.
+
+Then watch the replacement like any other session. Ari, 2026-11-28 22:37 ET, after a stuck Opus lead was replaced by a Sonnet child in a worktree: "when replacing a session, you MUST actually replace it".
 
 ## Bounded execution and recovery
 
