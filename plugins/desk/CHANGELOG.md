@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.739 — 2026-11-29
+
+### A release copy an older Desk made gets its migrations
+
+Desk's release copies made before they kept `migrations/` were marked complete without them, and the older loader that made them reuses them as they are, so the boot line's recovery command (`migrations.js run 02-tidy-desk`) failed with "Desk has no migration". The newer step now adds the `migrations/` folder to such a copy, from the same release's tarball and only when its version matches, the next time it checks the release channel. Offline, or when the download does not match, the copy stays as it was and the pending migration stays pending.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.738 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.703, moved by Ouro Current.
