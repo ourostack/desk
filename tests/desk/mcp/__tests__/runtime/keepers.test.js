@@ -33,6 +33,20 @@ test("gaming: renewing a wait on an owned system, or wording it vaguely, still s
   assert.deepEqual(findings({ endings: [wait("a", -5, "it")], now: NOW }).map((f) => f.kind), ["wait_expired"])
 })
 
+test("gaming: a fix_system job survives later endings that ship nothing, and only a done with shipped evidence clears it", () => {
+  const expired = wait("a", -5, "CI on PR 12")
+  const later = (min, ending) => ({ card: "a", at: at(min), ending })
+  for (const ending of [{ kind: "no_ready_work", checked: "queue" }, { kind: "blocked", on: "Ari", resume: "ask" }, { kind: "unverified", why: "no wake" }, { kind: "waiting", on: "Ari", wake: "w", expires: at(60), blocks: "x" }, { kind: "done" }]) {
+    assert.ok(findings({ endings: [expired, later(-1, ending)], now: NOW }).some((f) => f.kind === "fix_system" && f.card === "a" && f.on === "CI on PR 12"), ending.kind)
+  }
+  assert.deepEqual(findings({ endings: [expired, later(-2, { kind: "no_ready_work", checked: "queue" }), later(-1, { kind: "done", shipped: "https://github.com/o/r/pull/9" })], now: NOW }), [])
+  // Interleaving other endings does not reset the count of renewed waits on the same owned system.
+  const renewed = [wait("a", -30, "release", -150), later(-120, { kind: "no_ready_work", checked: "q" }), wait("a", -10, "release", -90), later(-60, { kind: "no_ready_work", checked: "q" }), wait("a", 60, "release", -30), later(-1, { kind: "no_ready_work", checked: "q" })]
+  assert.deepEqual(findings({ endings: renewed, now: NOW }).map((f) => f.kind), ["fix_system"])
+  // An owned wait not yet expired and not renewed stays quiet after a no ready work ending.
+  assert.deepEqual(findings({ endings: [wait("a", 30, "CI on PR 12"), later(-1, { kind: "no_ready_work", checked: "q" })], now: NOW }), [])
+})
+
 test("gaming: a later ending replaces an earlier one, so a done after an expired wait clears it, and an unverified end is a finding", () => {
   assert.equal(findings({ endings: [wait("a", -5), { card: "a", at: at(-1), ending: { kind: "done", shipped: "u" } }], now: NOW }).length, 0)
   assert.equal(findings({ endings: [{ card: "a", at: at(-1), ending: { kind: "unverified", why: "no wake" } }], now: NOW })[0].kind, "unverified_end")
