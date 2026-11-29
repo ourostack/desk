@@ -48,6 +48,11 @@ function upstreamCommit(root) {
   const branch = git(root, ["symbolic-ref", "--short", "-q", "HEAD"]).stdout?.trim()
   const remote = branch ? git(root, ["config", `branch.${branch}.remote`]).stdout?.trim() : ""
   const merge = branch ? git(root, ["config", `branch.${branch}.merge`]).stdout?.trim() : ""
+  if (!remote && !merge) {
+    // A branch with no upstream (a fresh worktree branch) reads the policy from the remote's default branch.
+    const fallback = git(root, ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"])
+    return fallback.status === 0 ? fallback : direct
+  }
   if (!remote || remote === "." || !merge?.startsWith("refs/heads/")) return direct
   const named = git(root, ["rev-parse", "--verify", `refs/remotes/${remote}/${merge.slice("refs/heads/".length)}^{commit}`])
   return named.status === 0 ? named : direct
