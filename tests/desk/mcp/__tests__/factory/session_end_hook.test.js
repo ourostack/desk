@@ -25,9 +25,9 @@ test("each host registers exactly one session-end command, and it is session-end
   assert.deepEqual(claude.SessionEnd, [
     { hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] },
   ])
-  // No per-turn event is registered: the factory runs nothing after a turn.
-  assert.equal(claude.Stop, undefined)
-  assert.equal(copilot.agentStop, undefined)
+  // The only per-turn entry is the gate-only turn-end hook; the factory runs nothing after a turn.
+  assert.deepEqual(claude.Stop.flatMap(e => e.hooks.map(h => h.command)), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.cjs" claude'])
+  assert.deepEqual(copilot.agentStop.map(e => e.bash), ['node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot'])
 })
 
 function git(root, args) {

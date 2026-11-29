@@ -49,6 +49,7 @@
       "entry": [
         // Registered in hooks.json and copilot-hooks.json.
         "session-end.cjs",
+        "turn-end.cjs",
         "claude-session-start.cjs",
         "orca-session-title.cjs",
         "copilot-session-start.cjs",

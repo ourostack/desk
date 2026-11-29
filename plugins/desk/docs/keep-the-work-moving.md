@@ -4,14 +4,16 @@ Desk enforces [keep the work moving, and count only what ships](stalled-nudges.m
 
 ## 1. The turn-end gate
 
-Code: [turn-end-gate.cjs](../hooks/lib/turn-end-gate.cjs), called by the Stop hook right after the delivery reply check. It reads the session's own transcript. A session whose focused card is open (not `done`, `cancelled`, archived or still `drafting`, which the intake check owns) must end its turn with one `Ending:` line:
+Code: [turn-end-gate.cjs](../hooks/lib/turn-end-gate.cjs), registered as its own gate-only entrypoint, [turn-end.cjs](../hooks/turn-end.cjs), on Claude `Stop` and Copilot `agentStop` (3 s host timeout; the gate runs in a child process that is killed at a 1.5 s internal deadline, so blocked synchronous work still ends as `unverified: deadline`; the host's own timeout enforcement is unverified). It starts no factory capture, worker or Desk runtime (only its own short-lived gate child), so #1016's no-factory-per-turn rule holds; any failure prints `[desk-turn-end] unverified: <reason>` and never blocks. It reads the session's own transcript. A session whose focused card is open (not `done`, `cancelled`, archived or still `drafting`, which the intake check owns) must end its turn with one `Ending:` line:
 
 ```text
 Ending: done; shipped: <PR or run URL or commit sha this session produced>
-Ending: waiting; on: <named event>; wake: <id of the schedule or watch you registered>; expires: <ISO time within 7 days>; blocks: <what cannot move>
+Ending: waiting; on: <named event>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
 Ending: blocked; on: <named person>; resume: <exact step that restarts the work>
 Ending: no ready work; checked: <where you looked for ready work>
 ```
+
+Evidence is strict. Work counts only from one simple `gh pr create`/`gh ouro-pr` whose result ends in a bare PR URL, or one `git commit` whose result has its `[branch sha]` line, made after the card was focused and credited to that card; quoted, compound, wrapped, dry-run or already-existing results count for nothing and are named in the correction. A wake counts only from a `save_session_automation` result carrying a UUID automation id for this session and a future `nextRunAt`; a later call replaces it, and a clear or a failed call cancels or ignores it. Other registrars are unsupported. Limits: the receipt shape is observed only in historical session records, not in a live hook transcript; whether hosts honor `block` on Stop/agentStop or the timeouts is unverified; the transcript is read only up to the stop event; no GitHub check runs in the hook.
 
 Headless lanes (no hooks, no transcript) call the same module as a command: `node plugins/desk/hooks/lib/turn-end-gate.cjs check --session <id> --evidence-file <output.txt> --pr-head <branch> --card <task card> --since <job start, ISO 8601> --repo <owner/repo>`. It exits 0 for a verified ending, 10 with the resume text when the work did not ship, 2 on a bad call, and records the ending in the ledger. Because the output file is the agent's own words, `done` counts only when GitHub shows an open or merged pull request for the branch (a closed, unmerged one does not) that was created at or after `--since`, the start of the job (a resumed run passes the job's original start, so its own earlier PR still counts; an earlier job's PR on a reused branch name does not), the ledger records `--card` (the task card, such as `work/task`, never the branch) so a merged pull request counts for that card, and `waiting` is refused: a headless lane has no registered wake to check. The caller owns the resume cap.
 
