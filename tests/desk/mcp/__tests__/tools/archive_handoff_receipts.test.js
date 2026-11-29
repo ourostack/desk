@@ -7,6 +7,7 @@ import { promises as io } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import { fileURLToPath } from "node:url"
+import { removeTreeSync } from "../_remove_tree.js"
 import { exists, fixture, spawnActor, actorMessage, send, finishActor, drainActors,
   persistNativeObservations, drainWithNativeObservations, newActorTiming, observeActorMessage, actorTimingReceipt } from "./archive_handoff_qualification_child.mjs"
 
@@ -132,7 +133,7 @@ test("partial phase timings from a result wait that times out reach the persiste
       assert.deepEqual(retained.phaseTimings.waits.map(wait => [wait.type, wait.outcome]), [["result", "wait_timeout"]])
       assert.equal(retained.phaseTimings.startToResultMs, null)
       assert.equal(Number.isFinite(retained.phaseTimings.spawnToHelloMs), true)
-    } finally { fs.rmSync(path.dirname(copy), { recursive: true, force: true }) }
+    } finally { removeTreeSync(path.dirname(copy)) }
   } finally { await finishActor(actor) }
   assert.equal(actor.exit.code, 0)
   persistedActorChecks.push(() => {})
