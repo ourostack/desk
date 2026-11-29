@@ -306,7 +306,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
 
 // Headless lanes (no transcript, no hooks): `check` reads the lane's output file and judges its last `Ending:` line.
 // A `done` counts only if GitHub shows an open or merged PR for the lane's branch (a closed, unmerged one does not) that was created at or after the job's start (`--since`), so a reused branch name cannot be satisfied by an earlier job's PR, since the output file is the agent's own words.
-// `waiting` is refused: a headless lane has no registered wake to verify. Exit 0 = acceptable, 10 = not shipped, 2 = bad call.
+// `waiting` is refused: a headless lane has no registered wake to verify. Exit 0 = acceptable and recorded, 10 = not shipped, 2 = bad call, 3 = the ledger could not be written.
 function headlessCheck({ session, output, repo, head, card = head, prExists, env = process.env, now = Date.now }) {
   const at = now();
   const ending = endingOf(output);
@@ -316,9 +316,11 @@ function headlessCheck({ session, output, repo, head, card = head, prExists, env
     const pr = prExists(repo, head);
     verdict = pr ? { ok: true, record: { kind: "done", shipped: pr } } : { ok: false, why: `\`done\` but GitHub shows no pull request for ${head} in ${repo}; push the branch and open one` };
   } else verdict = judge(ending, { tools: [], wakes: [] }, at);
-  record(env, { session, host: "headless", at: new Date(at).toISOString(), card, ending: verdict.ok ? verdict.record : { kind: "unverified", why: verdict.why } });
+  const written = record(env, { session, host: "headless", at: new Date(at).toISOString(), card, ending: verdict.ok ? verdict.record : { kind: "unverified", why: verdict.why } });
+  // Exit 0 promises the ending was recorded, so an accepted ending the ledger cannot hold is its own operational failure, never a quiet 0; a rejected one stays 10 and keeps the lane working.
+  if (!written && verdict.ok) return { code: 3, text: `${TAG} the ending was not recorded: the ledger folder ${ledgerDir(env)} could not be written. The work itself is unchanged; do not redo it. Check that folder is writable (it must be a folder, with free space and permission), then run this check again.` };
   if (verdict.ok) return { code: 0, text: "" };
-  return { code: 10, text: `Keep working, or end with exactly one of these lines, filled in with facts you can show. ${TAG} ${verdict.why}.\n${FORM.split("\n").filter(l => !l.includes("waiting")).join("\n")}\n"No ready work" is a valid ending: say it, never invent work.` };
+  return { code: 10, text: `Keep working, or end with exactly one of these lines, filled in with facts you can show. ${TAG} ${verdict.why}.\n${FORM.split("\n").filter(l => !l.includes("waiting")).join("\n")}\n"No ready work" is a valid ending: say it, never invent work.${written ? "" : ` (This check also could not record the attempt: the ledger folder ${ledgerDir(env)} is not writable.)`}` };
 }
 
 function cli(argv) {
@@ -336,7 +338,7 @@ function cli(argv) {
     try { return JSON.parse(r.stdout).find(p => (p.state === "OPEN" || p.state === "MERGED") && Date.parse(p.createdAt) >= since)?.url ?? null; } catch { return null; }
   };
   const r = headlessCheck({ session: a.session.replace(/[^\w.-]/gu, "_"), output, repo: a.repo, head: a["pr-head"], card: a.card.trim(), prExists });
-  if (r.text) process.stdout.write(`${r.text}\n`);
+  if (r.text) (r.code === 3 ? process.stderr : process.stdout).write(`${r.text}\n`);
   return r.code;
 }
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));

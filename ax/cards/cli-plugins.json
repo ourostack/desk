@@ -1016,7 +1016,8 @@
       "when": "A headless lane's runner checks the lane's final output before accepting its ending, to learn whether the work shipped and to get the resume text when it did not",
       "effect": "write",
       "errors": [
-        { "code": "bad-call", "means": "The command was not check, a flag (including --card or --since, which must be a date) is missing, --repo is not owner/repo, or the evidence file cannot be read; exit 2.", "fix": "Run it as check --session <id> --evidence-file <output.txt> --pr-head <branch> --card <task card> --since <job start, ISO 8601> --repo <owner/repo>." }
+        { "code": "bad-call", "means": "The command was not check, a flag (including --card or --since, which must be a date) is missing, --repo is not owner/repo, or the evidence file cannot be read; exit 2.", "fix": "Run it as check --session <id> --evidence-file <output.txt> --pr-head <branch> --card <task card> --since <job start, ISO 8601> --repo <owner/repo>." },
+        { "code": "ledger-unwritable", "means": "An accepted ending was not recorded because the ledger folder named on stderr is not writable; exit 3, and a rejected ending still exits 10.", "fix": "Make that folder writable (a folder, with free space and permission) and run the same check again; the work needs no redo." }
       ]
     }
   ]
