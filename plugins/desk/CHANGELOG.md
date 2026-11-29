@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.737 — 2026-11-29
+
+Boot no longer implies that a branch without an upstream cannot publish. Its sync line now says the branch sync was skipped and that card and default-branch publication are separate. When a branch has no upstream configuration at all and the remote's default branch (`origin/HEAD`) is not set locally, the `content_home_policy_unpublished` refusal names that missing reference and the fix (`git remote set-head origin --auto`) instead of telling you to restore an upstream that was never configured. A partly configured upstream keeps its existing message, and policy enforcement is unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.736 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.702, moved by Ouro Current.
