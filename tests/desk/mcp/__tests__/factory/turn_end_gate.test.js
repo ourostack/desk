@@ -168,6 +168,13 @@ for (const host of ["copilot", "claude"]) {
     assert.equal(await verdict(ctx, [WAKE_STEP, ["save_session_automation", { interval: "once" }, other]], wait("b509f765-4e51-45e1-affb-304eff83121e")), "complete")
     assert.equal(await verdict(ctx, [WAKE_STEP, CLEAR_STEP, WAKE_STEP], wait()), "complete")
   }))
+  test(`${host}: a registration replaced while no card is focused still supersedes the earlier one`, () => scratch(async ctx => {
+    const W2 = "b509f765-4e51-45e1-affb-304eff83121e"
+    const second = ["save_session_automation", { interval: "once" }, receipt(2, { id: W2 })]
+    const unfocus = ["task_focus", { clear: true }, { status: "cleared" }]
+    assert.equal(await verdict(ctx, [WAKE_STEP, unfocus, second, FOCUS_STEP], wait()), "correction")
+    assert.equal(await verdict(ctx, [WAKE_STEP, unfocus, second, FOCUS_STEP], wait(W2)), "correction")
+  }))
   test(`${host}: a failed call neither registers a wake nor cancels one`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, CLEAR_STEP], reply: wait(), edit(lines) {
       const i = lines.findLastIndex(l => l.type === "tool.execution_complete" || l.message?.content?.[0]?.type === "tool_result")
@@ -310,6 +317,45 @@ test("a turn-end hook that outlives its deadline exits 0 with an unverified diag
     child.on("close", c => resolve({ c, stdout, stderr }))
   })
   assert.deepEqual([r.c, r.stdout, r.stderr], [0, "", "[desk-turn-end] unverified: deadline\n"])
+})
+
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: terminating the hook kills its gate child`, { skip: process.platform === "win32" }, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" })
+    const dir = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends")
+    await fs.mkdir(dir, { recursive: true })
+    execFileSync("mkfifo", [path.join(dir, `${ID}.jsonl`)])
+    const code = `require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}).main(["node","x",${JSON.stringify(host)}], process.stdin, undefined, 60000)`
+    const parent = spawn(process.execPath, ["-e", code], { env: { ...f.env, CLAUDE_CONFIG_DIR: undefined }, stdio: ["pipe", "ignore", "ignore"] })
+    parent.stdin.end(JSON.stringify(f.payload))
+    let child = ""
+    for (let i = 0; i < 40 && !child; i++) { await new Promise(r => setTimeout(r, 100)); try { child = execFileSync("pgrep", ["-P", String(parent.pid)]).toString().trim() } catch { /* not spawned yet */ } }
+    assert.ok(child, "gate child started")
+    const closed = new Promise(r => parent.on("close", r))
+    parent.kill("SIGTERM")
+    await closed
+    await new Promise(r => setTimeout(r, 300))
+    let alive = true
+    try { process.kill(Number(child), 0) } catch { alive = false }
+    if (alive) process.kill(Number(child), "SIGKILL")
+    assert.equal(alive, false, "gate child outlived its supervisor")
+  }))
+}
+
+test("a gate child that prints a result and then exits non-zero is unverified, never silent success", async () => {
+  const hook = path.join(PLUGIN, "hooks/lib/turn-end.cjs")
+  const code = `
+    const cp = require("node:child_process"), real = cp.spawn
+    cp.spawn = (cmd, args, o) => real(cmd, ["-e", "process.stdin.resume(); process.stdout.write(JSON.stringify({ output: { decision: 'block' } })); process.exit(23)"], o)
+    require(${JSON.stringify(hook)}).main(["node","x","copilot"], process.stdin, undefined, 5000)`
+  const r = await new Promise(resolve => {
+    const child = spawn(process.execPath, ["-e", code], { stdio: ["pipe", "pipe", "pipe"] })
+    let stdout = "", stderr = ""
+    child.stdout.on("data", c => { stdout += c }); child.stderr.on("data", c => { stderr += c })
+    child.on("close", c => resolve({ c, stdout, stderr }))
+    child.stdin.end(JSON.stringify({ sessionId: "s", transcriptPath: "/x" }))
+  })
+  assert.deepEqual([r.c, r.stdout, r.stderr], [0, "", "[desk-turn-end] unverified: guard_unavailable\n"])
 })
 
 test("a headless factory session and a subagent are excluded", () => scratch(async ctx => {

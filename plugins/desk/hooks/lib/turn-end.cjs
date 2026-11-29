@@ -37,7 +37,9 @@ function main(argv = process.argv, stdin = process.stdin, io = { stdout: process
     let out = "";
     child.stdout.on("data", c => { out += c; });
     child.on("error", () => settle("guard_unavailable"));
-    child.on("close", () => { try { const g = JSON.parse(out); settle(g.diagnostic, g.output); } catch { settle("guard_unavailable"); } });
+    const onTerm = () => { stop(); process.exit(0); };
+    process.once("SIGTERM", onTerm); process.once("SIGINT", onTerm);
+    child.on("close", (code, signal) => { if (code !== 0 || signal) return settle("guard_unavailable"); try { const g = JSON.parse(out); settle(g.diagnostic, g.output); } catch { settle("guard_unavailable"); } });
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify({ gate: require.resolve("./turn-end-gate.cjs"), host, payload }));
   }, () => settle("guard_unavailable"));

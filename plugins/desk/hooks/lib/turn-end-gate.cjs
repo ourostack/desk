@@ -139,12 +139,12 @@ function producedBy(command, raw) {
 // enabled or status field; a clear returns { sessionId } alone. The id is taken only from automation.id, never from the arguments or the prompt.
 function wakeFrom(s, call, value) {
   if (call.clear) { if (value && !value.automation && value.sessionId === s.session) s.wakes.clear(); return; }
-  if (!call.card) return;
   const a = value?.automation;
   if (!plain(a) || !text(a.id) || !UUID.test(a.id) || a.sessionId !== s.session || value.sessionId !== s.session) return;
   const at = Date.parse(a.nextRunAt);
   if (!Number.isFinite(at)) return;
   s.wakes.clear();
+  if (!call.card) return;
   s.wakes.set(a.id.toLowerCase(), { at, card: call.card });
 }
 
