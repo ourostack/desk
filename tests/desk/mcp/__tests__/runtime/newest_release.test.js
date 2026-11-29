@@ -144,6 +144,83 @@ test("an install on the release channel loads the newer release's copy once, kee
   assert.match(newestReleaseLine(first), /^Desk's tools run 3\.2\.117, the newest release; this session's skill list, skill descriptions, agents and tool descriptions come from the 3\.2\.116 copy/u)
 })
 
+test("a serving copy whose version cannot be read is replaced by the newest release, and is never blamed on the channel", async () => {
+  const { pluginRoot, env, copiesDir } = await install("newest-unreadable-serving-")
+  for (const running of [null, undefined, ""]) {
+    const result = await ensureNewestRelease({ env, pluginRoot, running, fetchFn: github("3.2.117").fetchFn, copiesDir })
+    assert.equal(result.state, "loaded", `running ${JSON.stringify(running)}`)
+    assert.equal(result.latest, "3.2.117")
+    assert.equal(result.mcpRoot, path.join(copiesDir, "3.2.117", "mcp"))
+  }
+  const unreadableChannel = await ensureNewestRelease({ env, pluginRoot, running: null, fetchFn: github("banana").fetchFn, copiesDir })
+  assert.equal(unreadableChannel.state, "fell_back")
+  assert.equal(unreadableChannel.reason, "the release channel's version was not readable")
+})
+
+test("the outcome sentence names a serving copy whose version is unreadable without inventing one", () => {
+  for (const running of [null, undefined, ""]) {
+    const loaded = newestReleaseLine({ state: "loaded", running, latest: "3.2.117" })
+    assert.match(loaded, /^Desk's tools run 3\.2\.117, the newest release; .* come from the copy Agency cached, whose version could not be read, and refresh when the Copilot app restarts\.$/u)
+    assert.doesNotMatch(loaded, /null|undefined/u)
+    const kept = newestReleaseLine({ state: "fell_back", running, latest: "3.2.117", reason: "the download failed (HTTP 503)" })
+    assert.equal(kept, "Desk's tools run the cached copy (its version could not be read), though the newest release is 3.2.117: the download failed (HTTP 503). The next session start tries again.")
+  }
+})
+
+test("a serving plugin manifest that goes absent is recovered on the next call: the real preparation loads the release, the next call serves it and identity reads its version", async () => {
+  const { base, pluginRoot: agencyRoot, env: agencyEnv, copiesDir } = await install("newest-serving-absent-")
+  const servingDir = path.join(base, "serving")
+  mkdirSync(servingDir, { recursive: true })
+  writeFileSync(path.join(servingDir, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.116" }))
+  const runtimeNamed = (name, copy) => ({
+    _deskRuntime: { plugin_root: copy, source_mirror_path: path.join(copy, "mirror", `${name}-hash`), loaded_from_source_mirror: true },
+    callTool: async () => ({ content: [{ type: "text", text: JSON.stringify({ served_by: name }) }] }),
+    createSearchEngine: () => idleSearchEngine(),
+  })
+  const gh = github("3.2.117")
+  const prepared = []
+  const input = new PassThrough()
+  const handle = await main({
+    argv: ["--root", base], env: osEnv({ HOME: base, DESK_RUNTIME_REFRESH_MINUTES: "0.0001" }), cwd: base, homeDir: base, stateHome: path.join(base, "state"),
+    input, output: new PassThrough(), stderr: { write() { return true } },
+    admissionKickoffMs: 0, runtimeInspector: null, readinessPolicy: { semantic: "unsupported" },
+    offload: async (job) => resolveAdmissionInputs(job.input),
+    // A readable serving version is stubbed as current; for the unreadable (null) one the real ensureNewestRelease runs, with only the Agency install, the release channel's network and the copies folder as stand-ins.
+    newestRelease: async ({ running, ...rest }) => {
+      if (running !== null) return { state: "current", running, latest: running }
+      const result = await ensureNewestRelease({ ...rest, running, env: agencyEnv, pluginRoot: agencyRoot, fetchFn: gh.fetchFn, copiesDir })
+      prepared.push(result)
+      return result
+    },
+    runtimeImporter: async ({ mcpRoot }) => runtimeNamed(mcpRoot.startsWith(copiesDir) ? "newer" : "older", mcpRoot.startsWith(copiesDir) ? path.resolve(mcpRoot, "..") : servingDir),
+  })
+  try {
+    const status = async () => JSON.parse((await handle.session.callTool({ name: "desk_status", input: { detail: true } })).content[0].text).runtime
+    const until = async (read) => {
+      for (let tries = 0; tries < 600; tries += 1) {
+        const value = await read()
+        if (value) return value
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.fail("timed out")
+    }
+    await until(() => handle.admission.snapshot().state === "ready")
+    assert.equal((await status()).plugin.version, "3.2.116")
+    removeTreeSync(path.join(servingDir, "plugin.json"))
+    const swapped = await until(async () => {
+      const runtime = await status()
+      return runtime.swapped_at === undefined ? null : runtime
+    })
+    assert.equal(prepared[0].state, "loaded", "an unreadable serving version is not reported as an unreadable release channel")
+    assert.equal(swapped.plugin.version, "3.2.117")
+    assert.equal(swapped.from, null)
+    assert.equal(JSON.parse((await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).content[0].text).served_by, "newer")
+  } finally {
+    input.end()
+    await handle.closed
+  }
+})
+
 test("pruning tolerates a copy it cannot read", async (t) => {
   if (process.platform === "win32") return t.skip("a dangling link needs privileges on Windows")
   const { pluginRoot, env, copiesDir } = await install("newest-prune-")

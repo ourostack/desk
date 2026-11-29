@@ -226,8 +226,9 @@ export async function ensureNewestRelease({ env, pluginRoot, running, agentHost,
   } catch (error) {
     return fellBack(undefined, `it could not read the release channel's version (${short(error)})`)
   }
-  const order = compareVersions(running, latest)
-  if (order === null) return fellBack(undefined, "the release channel's version was not readable")
+  if (parseVersion(latest) === null) return fellBack(undefined, "the release channel's version was not readable")
+  // A serving copy whose own version cannot be read (its plugin.json is absent or invalid) cannot be shown current, so the newest release replaces it.
+  const order = parseVersion(running) === null ? -1 : compareVersions(running, latest)
   if (order >= 0) return { state: "current", running, latest }
   const ready = copyMcpRoot({ copiesDir, version: latest })
   if (ready !== null) {
@@ -239,7 +240,7 @@ export async function ensureNewestRelease({ env, pluginRoot, running, agentHost,
     const tar = await fetchBody(doFetch, RELEASE_TARBALL_URL, Math.max(0, budgetMs - (now() - started)), readTarball)
     mkdirSync(stage, { recursive: true })
     const got = extractRelease({ tar, dir: stage })
-    if (compareVersions(got, running) <= 0) return { state: "current", running, latest: got }
+    if (parseVersion(running) !== null && compareVersions(got, running) <= 0) return { state: "current", running, latest: got }
     writeFileSync(path.join(stage, COMPLETE_FILE), `${JSON.stringify({ version: got, fetched_at: new Date(now()).toISOString() })}\n`)
     // Another start may have finished the same copy first; its copy is as good.
     if (copyMcpRoot({ copiesDir, version: got }) === null) {
@@ -257,7 +258,10 @@ export async function ensureNewestRelease({ env, pluginRoot, running, agentHost,
 
 /** One plain sentence about the outcome, for the agent: which version Desk's tools run and why. Empty when there is nothing to say. */
 export function newestReleaseLine(result) {
-  if (result.state === "loaded") return `${result.migrations_missing === undefined ? "" : `The ${result.latest} copy has no migration runner and Desk could not add it (${result.migrations_missing}); the next session start tries again. `}Desk's tools run ${result.latest}, the newest release; this session's skill list, skill descriptions, agents and tool descriptions come from the ${result.running} copy Agency cached, and refresh when the Copilot app restarts.`
-  if (result.state === "fell_back") return `Desk's tools run ${result.running} from the cached copy${result.latest === undefined ? "" : `, though the newest release is ${result.latest}`}: ${result.reason}. The next session start tries again.`
+  // A serving copy whose version is unreadable is named as such, never by a made-up version.
+  const readable = parseVersion(result.running) !== null
+  const cachedCopy = readable ? `the ${result.running} copy Agency cached` : "the copy Agency cached, whose version could not be read"
+  if (result.state === "loaded") return `${result.migrations_missing === undefined ? "" : `The ${result.latest} copy has no migration runner and Desk could not add it (${result.migrations_missing}); the next session start tries again. `}Desk's tools run ${result.latest}, the newest release; this session's skill list, skill descriptions, agents and tool descriptions come from ${cachedCopy}, and refresh when the Copilot app restarts.`
+  if (result.state === "fell_back") return `Desk's tools run ${readable ? `${result.running} from the cached copy` : "the cached copy (its version could not be read)"}${result.latest === undefined ? "" : `, though the newest release is ${result.latest}`}: ${result.reason}. The next session start tries again.`
   return ""
 }
