@@ -1291,10 +1291,11 @@ export async function bootOnce({
   // release step sees nothing newer) would detect no migration at all, and the runner the line names would not exist: add the folder
   // first. Bounded by its own budget, never rejects, and does nothing once the folder is there. A failure is said below; the migration stays pending.
   let heal = null
-  const healNow = async () => { heal ??= await Promise.resolve().then(() => healCopiesFn({ env })).catch(() => ({ state: "none" })) }
+  const healNow = async () => { heal ??= await Promise.resolve().then(() => healCopiesFn({ env, pluginRoot, agentHost: host.agent })).catch(() => ({ state: "none" })) }
   if (!(taskOnly && taskQuery !== null) && !startupChangesNothing(env) && !existsSync(path.join(pluginRoot, "migrations"))) {
     await healNow()
     if (heal.state === "failed") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and Desk could not add them (${heal.reason})`)
+    if (heal.state === "superseded") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and ${heal.latest} is newer; the next session start runs ${heal.latest}, which has them`)
   }
   try {
     // A task-only boot follows a full boot of the same session, which ran the migration checks.

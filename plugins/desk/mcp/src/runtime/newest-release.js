@@ -16,6 +16,7 @@ import * as path from "node:path"
 import { promisify } from "node:util"
 import { gunzip } from "node:zlib"
 import { resolveDeskChannel } from "./desk-channel.js"
+import { deskVersion } from "../package-metadata.js"
 import { compareVersions, latestPluginUrl, parseVersion } from "./stale-desk.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { looksLikeNodeTestRunner } from "./test-state-guard.js"
@@ -70,7 +71,7 @@ async function addMigrations({ doFetch, copiesDir, version, budgetMs }) {
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, data)
     }
-    if (tarVersion !== version) return { ok: false, superseded: tarVersion !== null, reason: `the newest release is ${tarVersion ?? "unreadable"}, not ${version}` }
+    if (tarVersion !== version) return { ok: false, superseded: tarVersion !== null, latest: tarVersion, reason: `the newest release is ${tarVersion ?? "unreadable"}, not ${version}` }
     if (!existsSync(path.join(stage, "migrations"))) return { ok: false, reason: "the release has no migrations folder" }
     // Another start may have added them first.
     if (!existsSync(path.join(dir, "migrations"))) renameWithRetry(path.join(stage, "migrations"), path.join(dir, "migrations"))
@@ -83,21 +84,27 @@ async function addMigrations({ doFetch, copiesDir, version, budgetMs }) {
 }
 
 /**
- * Heals the newest complete release copy that lacks `migrations/`, whatever version the caller itself runs: a boot script served
- * from that very copy sees `running === latest`, so the release step never reaches it. `{ state: "none" }` when no copy needs it,
- * `{ state: "healed", version }`, or `{ state: "failed", version, reason }`. Never rejects.
+ * Heals the newest complete release copy that lacks `migrations/`, whatever version the caller itself runs: a boot script served from
+ * that very copy sees `running === latest`, so the release step never reaches it. It follows the release step's own admission (an
+ * Agency install on the release channel, the off switch, no test run or headless evaluator), judged from the Agency plugin root
+ * (`DESK_PLUGIN_ROOT`, else `pluginRoot`), never from the copy. Results: `{ state: "none", reason? }` when nothing is to be done or this
+ * install is not admitted, `{ state: "healed", version }`, `{ state: "superseded", version, latest }` when the release is newer than the
+ * copy (the release step makes the newer copy, which has its migrations; until then none are checked), or `{ state: "failed", version, reason }`.
+ * Never rejects.
  */
-export async function healReleaseCopies({ env, homeDir = os.homedir(), fetchFn, budgetMs = BUDGET_MS, copiesDir = releaseCopiesDir({ env, homeDir }) }) {
-  if (String(env[SWITCH] ?? "").trim() === "0") return { state: "none" }
-  if (fetchFn === undefined && looksLikeNodeTestRunner(env)) return { state: "none" }
+export async function healReleaseCopies({ env, pluginRoot, agentHost, homeDir = os.homedir(), readFile, fetchFn, budgetMs = BUDGET_MS, copiesDir = releaseCopiesDir({ env, homeDir }) }) {
+  const root = typeof env.DESK_PLUGIN_ROOT === "string" && env.DESK_PLUGIN_ROOT.trim() !== "" ? env.DESK_PLUGIN_ROOT : pluginRoot
+  const running = typeof root === "string" ? deskVersion({ DESK_PLUGIN_ROOT: root }) : null
+  if (running === null) return { state: "none", reason: "the running Desk version is not readable" }
+  const skip = notApplicable({ env, pluginRoot: root, agentHost, running, homeDir, readFile, fetchFn })
+  if (skip !== null) return { state: "none", reason: skip }
   let names = []
   try { names = readdirSync(copiesDir) } catch { return { state: "none" } }
   const newest = names.filter((name) => parseVersion(name) !== null && existsSync(path.join(copiesDir, name, COMPLETE_FILE))).sort((a, b) => compareVersions(b, a))[0]
   if (newest === undefined || existsSync(path.join(copiesDir, newest, "migrations"))) return { state: "none" }
   // istanbul ignore next -- outside a node:test run the real fetch is used; every test hands its own.
   const result = await addMigrations({ doFetch: fetchFn ?? globalThis.fetch, copiesDir, version: newest, budgetMs })
-  // A copy older than the newest release is not healed: the release step makes the newer copy, which has its migrations.
-  if (result.superseded === true) return { state: "none" }
+  if (result.superseded === true) return { state: "superseded", version: newest, latest: result.latest }
   return result.ok ? { state: "healed", version: newest } : { state: "failed", version: newest, reason: result.reason }
 }
 

@@ -1794,6 +1794,8 @@ test("bootOnce: a migration stop with no runnable runner on disk first adds a le
   assert.ok(failed.instructions.some((line) => /could not add the migration runner to its 3\.2\.735 release copy \(the download failed \(offline\)\).*stays pending/u.test(line)))
   const before = await healthyBoot(root, { env, healCopiesFn: async () => ({ state: "failed", version: "3.2.735", reason: "offline" }), pluginRoot: bare })
   assert.ok(before.pending.some((line) => /3\.2\.735 release copy has no migrations and Desk could not add them \(offline\)/u.test(line)), "a boot served from the copy says so when no migration could be checked")
+  const behind = await healthyBoot(root, { env, healCopiesFn: async () => ({ state: "superseded", version: "3.2.735", latest: "3.2.736" }), pluginRoot: bare })
+  assert.ok(behind.pending.some((line) => /3\.2\.735 release copy has no migrations and 3\.2\.736 is newer/u.test(line)), "migrations not checked stay visibly pending")
   const thrown = await healthyBoot(root, { env, migrationsFn, healCopiesFn: async () => { throw new Error("boom") }, pluginRoot: bare })
   assert.equal(thrown.status, "degraded", "a heal that throws changes nothing")
 })

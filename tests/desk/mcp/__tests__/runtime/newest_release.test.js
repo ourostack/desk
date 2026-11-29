@@ -259,25 +259,44 @@ test("a copy an older loader made without migrations gets them from the same rel
   assert.equal(existsSync(path.join(noFolder, "migrations")), false, "a release with no migrations adds no folder")
 })
 
-test("healReleaseCopies adds migrations to the newest legacy copy whatever version the caller runs, and says when it cannot", async () => {
-  const { env, copiesDir } = await install("newest-heal-")
-  assert.deepEqual(await healReleaseCopies({ env, copiesDir, fetchFn: github("3.2.117").fetchFn }), { state: "none" }, "no copies, nothing to do")
+test("healReleaseCopies adds migrations to the newest legacy copy whatever version the boot runs, and follows the release step's admission", async () => {
+  const { base, pluginRoot, env, copiesDir } = await install("newest-heal-")
+  writeFileSync(path.join(pluginRoot, "plugin.json"), JSON.stringify({ version: "3.2.116" }))
+  const heal = (extra) => healReleaseCopies({ env, pluginRoot, copiesDir, ...extra })
+  assert.deepEqual(await heal({ fetchFn: github("3.2.117").fetchFn }), { state: "none" }, "no copies, nothing to do")
   const legacy = path.join(copiesDir, "3.2.117")
   mkdirSync(path.join(legacy, "mcp"), { recursive: true })
   writeFileSync(path.join(legacy, ".complete.json"), "{}")
-  const failed = await healReleaseCopies({ env, copiesDir, fetchFn: async () => ({ ok: false, status: 503 }) })
+  const failed = await heal({ fetchFn: async () => ({ ok: false, status: 503 }) })
   assert.equal(failed.state, "failed")
   assert.equal(failed.version, "3.2.117")
   assert.match(failed.reason, /download failed/u)
   assert.equal(existsSync(path.join(legacy, "migrations")), false)
-  const newer = await healReleaseCopies({ env, copiesDir, fetchFn: github("3.2.117", { tarball: () => gzipSync(tarOf(release("3.2.118"))) }).fetchFn })
-  assert.deepEqual(newer, { state: "none" }, "a copy one release behind is left for the release step, not reported as failed")
+  const newer = await heal({ fetchFn: github("3.2.117", { tarball: () => gzipSync(tarOf(release("3.2.118"))) }).fetchFn })
+  assert.deepEqual(newer, { state: "superseded", version: "3.2.117", latest: "3.2.118" }, "a copy one release behind is not reported as failed or healed; the release step makes the newer copy")
+  const refused = github("3.2.117")
+  const notAgency = osEnv({ HOME: base, XDG_CACHE_HOME: path.join(base, "cache") })
+  const plain = path.join(base, "plain")
+  mkdirSync(plain)
+  writeFileSync(path.join(plain, "plugin.json"), JSON.stringify({ version: "3.2.116" }))
+  for (const [why, options] of [
+    ["not an Agency install", { env: notAgency, pluginRoot: plain }],
+    ["switched off", { env: { ...env, DESK_NEWEST_RELEASE: "0" } }],
+    ["a headless evaluator", { env: { ...env, DESK_FACTORY_HEADLESS: "1" } }],
+    ["an unreadable running version", { pluginRoot: plain + "-missing" }],
+  ]) {
+    const result = await heal({ ...options, fetchFn: refused.fetchFn })
+    assert.equal(result.state, "none", why)
+    assert.equal(typeof result.reason, "string", why)
+  }
+  assert.deepEqual(refused.seen, [], "a refused install makes no request")
+  assert.equal(existsSync(path.join(legacy, "migrations")), false)
   const gh = github("3.2.117")
-  assert.deepEqual(await healReleaseCopies({ env, copiesDir, fetchFn: gh.fetchFn }), { state: "healed", version: "3.2.117" })
+  // The boot served from the copy itself: its own plugin root is the copy, and the Agency root is in DESK_PLUGIN_ROOT.
+  assert.deepEqual(await heal({ env: { ...env, DESK_PLUGIN_ROOT: pluginRoot }, pluginRoot: legacy, fetchFn: gh.fetchFn }), { state: "healed", version: "3.2.117" })
   assert.equal(readFileSync(path.join(legacy, "migrations", "02-tidy-desk.md"), "utf8"), "migration")
-  assert.deepEqual(await healReleaseCopies({ env, copiesDir, fetchFn: gh.fetchFn }), { state: "none" })
+  assert.deepEqual(await heal({ fetchFn: gh.fetchFn }), { state: "none" })
   assert.equal(gh.tarballs(), 1)
-  assert.deepEqual(await healReleaseCopies({ env: { ...env, DESK_NEWEST_RELEASE: "0" }, copiesDir, fetchFn: gh.fetchFn }), { state: "none" })
 })
 
 test("the outcome sentence is empty for a state with nothing to say", () => {
