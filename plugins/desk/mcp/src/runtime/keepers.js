@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { pinnedKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
+import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 
 const PEER_QUIET_MS = 30 * 60_000
 const RENEWED_WAITS = 3
@@ -113,11 +113,11 @@ export function peerFindings({ peers = [], now, read, context }) {
 /** One private key must never stand for two identities, so a config that names a host or a key twice, or a peer that is this host, is refused. */
 function ambiguous(host, peers, ownKey = null) {
   const hosts = new Set(host === null ? [] : [host])
-  const keys = new Set(ownKey === null ? [] : [ownKey])
+  const keys = new Set(ownKey === null ? [] : [canonicalKey(ownKey)])
   for (const p of peers) {
     if (hosts.has(p.host)) throw { keepersConfigInvalid: `the host ${p.host} appears more than once among this host and its peers` }
     hosts.add(p.host)
-    const key = pinnedKey(p.publicKey) && p.publicKey
+    const key = canonicalKey(p.publicKey)
     if (key && keys.has(key)) throw { keepersConfigInvalid: `the public key pinned for ${p.host} is also pinned for another peer or is this host's own key` }
     if (key) keys.add(key)
   }

@@ -1,6 +1,6 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { execFileSync } from "node:child_process"
@@ -140,6 +140,34 @@ test("gaming: one key or name may not stand for two identities", async () => {
   const f = path.join(scratch("cfg-"), "keepers.json")
   writeFileSync(f, JSON.stringify({ host: "a", peers: [{ host: "b" }, { host: "b" }] }))
   assert.throws(() => readKeeperConfig(f), (e) => typeof e.keepersConfigInvalid === "string")
+})
+
+test("gaming: an equivalent encoding of a key cannot slip past the one-key-one-identity checks", async () => {
+  const own = newId(); const k = newId()
+  const bad = (config, identity = null) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW, identity })
+  await assert.rejects(bad({ host: "a", peers: [{ host: "b", publicKey: `${own.publicKey}\n` }] }, own), (e) => /own key/.test(e.keepersConfigInvalid))
+  await assert.rejects(bad({ host: "a", peers: [{ host: "b", publicKey: k.publicKey }, { host: "c", publicKey: ` ${k.publicKey}\n` }] }), (e) => /another peer/.test(e.keepersConfigInvalid))
+})
+
+test("gaming: an identity folder that is a symlink or otherwise unsafe is refused before anything is created or changed", { skip: process.platform === "win32" }, () => {
+  const root = scratch("kid-")
+  const target = path.join(root, "target")
+  mkdirSync(target, { mode: 0o755 })
+  chmodSync(target, 0o755)
+  const link = path.join(root, "id")
+  symlinkSync(target, link)
+  assert.throws(() => ensureIdentity(link), (e) => typeof e.keeperIdentityInvalid === "string")
+  assert.deepEqual(readdirSync(target), [], "nothing was written through the link")
+  assert.equal(statSync(target).mode & 0o777, 0o755, "the link's target keeps its mode")
+  const file = path.join(root, "plain")
+  writeFileSync(file, "x")
+  assert.throws(() => ensureIdentity(file), (e) => typeof e.keeperIdentityInvalid === "string")
+  const open = path.join(root, "open")
+  mkdirSync(open, { mode: 0o755 })
+  chmodSync(open, 0o755)
+  assert.throws(() => ensureIdentity(open), (e) => /accessible to others/.test(e.keeperIdentityInvalid))
+  assert.deepEqual(readdirSync(open), [])
+  assert.equal(statSync(open).mode & 0o777, 0o755)
 })
 
 test("keeper identity is created once, kept on repeat, never printed as a private key, and bad existing material fails explicitly", { skip: process.platform === "win32" }, () => {

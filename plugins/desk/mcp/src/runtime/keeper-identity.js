@@ -16,8 +16,21 @@ const describe = (privateKey) => {
   return { publicKey: der.toString("base64"), fingerprint: `SHA256:${createHash("sha256").update(der).digest("base64").replace(/=+$/u, "")}` }
 }
 
+/** Checks the identity folder before anything touches it: absent is fine, a link, a file or a folder others can reach is not. */
+function checkDir(dir) {
+  let st
+  try { st = lstatSync(dir) } catch (error) {
+    if (error?.code === "ENOENT") return false
+    throw invalid(`${dir} cannot be inspected (${error.code ?? error.message})`)
+  }
+  if (!st.isDirectory()) throw invalid(`${dir} is not a real folder (a link or file is refused)`)
+  if (posix && (st.mode & 0o077) !== 0) throw invalid(`${dir} is accessible to others; it must be 700`)
+  return true
+}
+
 /** Reads the identity in `dir`; null when there is none, a thrown `{keeperIdentityInvalid}` when what is there is unsafe or unusable. */
 export function loadIdentity(dir) {
+  if (!checkDir(dir)) return null
   const file = path.join(dir, KEY_FILE)
   let st
   try { st = lstatSync(file) } catch (error) {
@@ -26,7 +39,6 @@ export function loadIdentity(dir) {
   }
   if (!st.isFile()) throw invalid(`${file} is not a regular file`)
   if (posix && (st.mode & 0o077) !== 0) throw invalid(`${file} is readable by others (mode ${(st.mode & 0o777).toString(8)}); it must be 600`)
-  if (posix && (lstatSync(dir).mode & 0o077) !== 0) throw invalid(`${dir} is accessible to others; it must be 700`)
   let privateKey
   try { privateKey = createPrivateKey(readFileSync(file, "utf8")) } catch (error) { throw invalid(`${file} is not a usable ed25519 private key (${error.message})`) }
   if (privateKey.asymmetricKeyType !== "ed25519") throw invalid(`${file} is not a usable ed25519 private key (it is ${privateKey.asymmetricKeyType})`)
@@ -39,6 +51,7 @@ export function ensureIdentity(dir) {
   if (existing) return { created: false, ...describePublic(existing) }
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   if (posix) chmodSync(dir, 0o700)
+  checkDir(dir) // a link made between the check above and now is still refused, before the key is written
   const { privateKey } = generateKeyPairSync("ed25519")
   const fd = openSync(path.join(dir, KEY_FILE), "wx", 0o600) // wx: never replaces a key another run just made
   try { writeSync(fd, privateKey.export({ type: "pkcs8", format: "pem" })) } finally { closeSync(fd) }
@@ -54,6 +67,9 @@ export function signHeartbeat({ identity, host, now, context }) {
   const body = { v: 1, host, at: new Date(now).toISOString(), context: contextOf(context) }
   return `${JSON.stringify({ ...body, sig: sign(null, signedBytes(body), identity.privateKey).toString("base64") })}\n`
 }
+
+/** The one form a public key has however it was written (whitespace, padding), so equal keys compare equal; null when it is not an ed25519 key. */
+export const canonicalKey = (publicKey) => pinnedKey(publicKey)?.export({ type: "spki", format: "der" }).toString("base64") ?? null
 
 /** The pinned public key as a key object, or null when the pin is missing or not an ed25519 SPKI key. */
 export function pinnedKey(publicKey) {
