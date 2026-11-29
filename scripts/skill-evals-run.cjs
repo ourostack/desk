@@ -556,7 +556,6 @@ function budget(context, seconds) {
 }
 
 const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
-const runnerFingerprint = sha256(fs.readFileSync(__filename, "utf8"));
 
 // Under --keep, every subject attempt's buffered output and run metadata are written before any guard or judge can discard them.
 // The strings are hashed as the runner decoded them; this records what was emitted, not what the model consumed.
@@ -583,9 +582,9 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     suiteId: context.suiteId,
     caseId: testCase.id,
     attemptId,
-    sourceHead: context.sourceHead,
-    workingTreeDirty: context.workingTreeDirty,
-    runnerFingerprint,
+    sourceHead: context.source.head,
+    workingTreeDirty: context.source.dirty,
+    runnerFingerprint: sha256(fs.readFileSync(__filename, "utf8")),
     suiteFingerprint: context.suiteFingerprint,
     runtimeRevision: context.version,
     subjectModel: options.subjectModel,
@@ -635,6 +634,7 @@ async function runCaseIn(testCase, context, workspace) {
   const evidence = workspaceEvidence(workspace, baselines, testCase.world === undefined ? null : worldHeldOut(root, testCase.world));
   const judgeArgs = ["-p", judgePrompt(testCase, subject, evidence), "-s", "--model", options.judgeModel, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
   let lastError;
+  let verdictChecks;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     if (judgeRun.timedOut || judgeRun.code !== 0) {
@@ -642,15 +642,24 @@ async function runCaseIn(testCase, context, workspace) {
       continue;
     }
     try {
-      const checks = parseVerdict(judgeRun.stdout, testCase);
-      context.log(`  ${context.suiteId}/${testCase.id}: ${checks.filter((check) => check.passed).length}/${checks.length} checks passed`);
-      if (options.keep !== null) {
-        fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks }, null, 2)}\n`);
-      }
-      return { id: testCase.id, checks };
+      verdictChecks = parseVerdict(judgeRun.stdout, testCase);
+      break;
     } catch (error) {
       lastError = error;
     }
+  }
+  if (verdictChecks !== undefined) {
+    const checks = verdictChecks;
+    context.log(`  ${context.suiteId}/${testCase.id}: ${checks.filter((check) => check.passed).length}/${checks.length} checks passed`);
+    // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
+    try {
+      if (options.keep !== null) {
+        fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks }, null, 2)}\n`);
+      }
+    } catch (error) {
+      throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
+    }
+    return { id: testCase.id, checks };
   }
   throw Object.assign(new Error(`case ${testCase.id}: ${lastError.message}`), { harnessError: lastError.harnessError === true });
 }
@@ -803,9 +812,9 @@ async function runCommand(args, api) {
       api.fail(`--keep ${options.keep} is not a writable directory: ${error.message}`);
     }
   }
-  const sourceHead = git(root, ["rev-parse", "HEAD"])?.trim() ?? null;
-  const status = git(root, ["status", "--porcelain"]);
-  const context = { options, root, command, version, sourceHead, workingTreeDirty: status === null ? null : status.trim() !== "", log, limit: createLimiter(options.concurrency) };
+  const status = options.keep === null ? null : git(root, ["status", "--porcelain"]);
+  const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
+  const context = { options, root, command, version, source, log, limit: createLimiter(options.concurrency) };
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: error.harnessError === true ? "harness-error" : "failed", error: error.message };
   })));

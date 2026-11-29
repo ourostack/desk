@@ -970,14 +970,16 @@ try {
       'if (!judging && mode === "branch") { spawnSync("git", ["checkout", "-q", "-b", "side"], { cwd }); fs.writeFileSync(cwd + "/side.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd }); spawnSync("git", ["commit", "-q", "-m", "Side change"], { cwd }); spawnSync("git", ["checkout", "-q", "main"], { cwd }); }',
       'if (!judging && mode === "standin") spawnSync("gh", ["api", "repos/x/pulls/1/comments"], { cwd, encoding: "utf8" });',
       'if (!judging && mode === "bigdiff") fs.writeFileSync(cwd + "/src/code.js", "x".repeat(7000) + "\\n");',
+      'if (process.env.FAKE_LOCK && process.env.FAKE_LOCK_AT === (judging ? "judge" : "subject")) fs.chmodSync(process.env.FAKE_LOCK, 0o500);',
+      'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
       'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
       '  const subjectCalls = log ? fs.readFileSync(log, "utf8").split("\\n").filter((line) => line.includes(\'"role":"subject"\')).length : 0;',
       '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : "Subject answer.";',
-      '  const toolRequests = mode === "tools" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : [];',
+      '  const toolRequests = mode === "rich" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : mode === "tools" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : [];',
       '  if (content) console.log(JSON.stringify({ type: "assistant.message", data: { content: "Earlier checks no longer cover the changed requirement." } }));',
-      '  if (mode === "rich") { console.log(JSON.stringify({ type: "hook.end", data: { hookType: "synthetic" } })); console.error("synthetic stderr"); }',
+      '  if (mode === "rich") { console.log(JSON.stringify({ type: "hook.end", data: { hookType: "synthetic" } })); console.error("synthetic stderr\\n"); }',
       '  console.log(JSON.stringify({ type: "assistant.message", data: { content, toolRequests } }));',
       '  if (mode === "rich") console.log(JSON.stringify({ type: "tool.execution_complete", data: { result: "synthetic result" } }));',
       '} else if (mode === "garbage" || (mode === "flaky" && earlier === 0)) {',
@@ -1142,8 +1144,14 @@ try {
         assert.deepEqual(entries(rawDir), ["run.json", "stderr.txt", "stdout.jsonl"]);
         const stdout = read(path.join(rawDir, "stdout.jsonl"));
         const stderr = read(path.join(rawDir, "stderr.txt"));
-        assert.deepEqual(stdout.trim().split("\n").map((line) => JSON.parse(line).type), ["assistant.message", "hook.end", "assistant.message", "tool.execution_complete"], "non-assistant events are retained in emitted order");
-        assert.match(stderr, /synthetic stderr/u);
+        const line = (event) => `${JSON.stringify(event)}\n`;
+        assert.equal(stdout, [
+          { type: "assistant.message", data: { content: "Earlier checks no longer cover the changed requirement." } },
+          { type: "hook.end", data: { hookType: "synthetic" } },
+          { type: "assistant.message", data: { content: "Subject answer.", toolRequests: [{ name: "view", arguments: { path: "SKILL.md" } }] } },
+          { type: "tool.execution_complete", data: { result: "synthetic result" } },
+        ].map(line).join(""), "retained stdout equals the emitted string exactly");
+        assert.equal(stderr, "synthetic stderr\n\n");
         const meta = JSON.parse(read(path.join(rawDir, "run.json")));
         assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectExitCode", "subjectModel", "subjectTimedOut", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
         assert.equal(meta.stdoutSha256, sha(stdout));
@@ -1177,7 +1185,9 @@ try {
           const raws = entries(keep).filter((name) => name.endsWith(".raw"));
           const meta = raws.map((name) => JSON.parse(read(path.join(keep, name, "run.json")))).find((candidate) => candidate.subjectTimedOut === timedOut && candidate.subjectExitCode === exitCode);
           assert.ok(meta, `${mode} keeps its process metadata`);
-          if (mode === "exit-subject") assert.match(read(path.join(keep, `${meta.attemptId}.raw`, "stderr.txt")), /fake failure/u);
+          const rawDirectory = path.join(keep, `${meta.attemptId}.raw`);
+          assert.equal(read(path.join(rawDirectory, "stdout.jsonl")), "partial stdout\n", `${mode} keeps its buffered stdout`);
+          if (mode === "exit-subject") assert.equal(read(path.join(rawDirectory, "stderr.txt")), "fake failure\n\n");
         }
         assert.equal(entries(keep).filter((name) => name.endsWith(".json")).length, 0, "failed subject processes leave no judged JSON or verdict");
         assert.deepEqual(calls().map((call) => call.role), ["subject", "subject"], "no judge ran");
@@ -1192,6 +1202,32 @@ try {
         assert.equal(entries(keep).filter((name) => name.endsWith(".raw")).length, 1, "the subject output survives an exhausted judge failure");
         assert.equal(entries(keep).filter((name) => name.endsWith(".json")).length, 0, "no verdict is fabricated");
         assert.deepEqual(calls().map((call) => call.role), ["subject", "judge", "judge"]);
+      }
+
+      {
+        // Storage failures after startup validation: the keep directory turns read-only while a model process runs.
+        const phrase = "the subject produced no final response";
+        for (const [at, label, rawCount, judges] of [["subject", "raw capture", 0, 0], ["judge", "judged-file publication", 1, 1]]) {
+          for (const name of ["locked", phrase]) {
+            const { dir, run, calls, receiptFile } = runFixture();
+            const keep = path.join(dir, name);
+            fs.mkdirSync(keep);
+            let failed;
+            try {
+              failed = run(["fixture", ...fake, "--keep", keep], { FAKE_LOCK: keep, FAKE_LOCK_AT: at });
+            } finally {
+              fs.chmodSync(keep, 0o700);
+            }
+            const where = `${label} in ${name}`;
+            if (process.platform === "win32") continue;
+            assert.equal(failed.status, 1, where);
+            assert.match(failed.stderr, /under --keep/u, where);
+            assert.deepEqual(calls().map((call) => call.role), at === "subject" ? ["subject"] : ["subject", "judge"], `${where}: no retry of any model`);
+            assert.equal(entries(keep).filter((entry) => entry.endsWith(".raw")).length, rawCount, where);
+            assert.equal(entries(keep).filter((entry) => entry.endsWith(".json")).length, 0, `${where}: no judged JSON`);
+            assert.equal(fs.existsSync(receiptFile), false, where);
+          }
+        }
       }
 
       {
