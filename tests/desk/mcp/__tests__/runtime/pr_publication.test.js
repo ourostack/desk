@@ -1,7 +1,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync } from "node:fs"
+import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { checkPollDelay, publicationPolicy, publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
@@ -242,7 +243,7 @@ test("a long history with a merge lands in batches of at most 200 commits and en
     assert.equal(aheadAtMerge.length, 3)
     assert.ok(aheadAtMerge.every((count) => count <= 200 && count > 0), String(aheadAtMerge))
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    removeTreeSync(dir)
   }
 })
 
