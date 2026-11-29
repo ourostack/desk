@@ -23,4 +23,4 @@ function main(argv = process.argv, stdin = process.stdin, io = { stdout: process
   run(host, stdin, out).then(() => { clearTimeout(timer); finish(); }, () => { clearTimeout(timer); io.stderr.write("[desk-turn-end] unverified: guard_unavailable\n"); finish(); });
 }
 
-module.exports = { main, run };
+module.exports = { main };

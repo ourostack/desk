@@ -466,13 +466,13 @@
       "effect": "write",
       "errors": [
         {
-          "code": "input_unavailable",
-          "means": "The payload did not arrive within the hook's 150 ms wait or was not JSON, so the turn ended unverified.",
+          "code": "input-unavailable",
+          "means": "Printed as input_unavailable: The payload did not arrive within the hook's 150 ms wait or was not JSON, so the turn ended unverified.",
           "fix": "Check hooks register turn-end.cjs under Stop with the claude argument."
         },
         {
-          "code": "foreign_transcript",
-          "means": "The payload's transcript is not this session's, so nothing was judged.",
+          "code": "foreign-transcript",
+          "means": "Printed as foreign_transcript: The payload's transcript is not this session's, so nothing was judged.",
           "fix": "Expected only on a mismatched host; check the transcript path in the payload."
         },
         {
@@ -481,13 +481,13 @@
           "fix": "Rerun the turn; if it repeats, shrink the session transcript."
         },
         {
-          "code": "turn_end_gate_exhausted",
-          "means": "The correction was already spent this turn, so the ending is recorded unverified.",
+          "code": "turn-end-gate-exhausted",
+          "means": "Printed as turn_end_gate_exhausted: The correction was already spent this turn, so the ending is recorded unverified.",
           "fix": "End the next turn with one Ending: line the task's evidence supports."
         },
         {
-          "code": "ledger_unwritable",
-          "means": "The ending could not be written to the turn-end ledger, so it is not reported verified.",
+          "code": "ledger-unwritable",
+          "means": "Printed as ledger_unwritable: The ending could not be written to the turn-end ledger, so it is not reported verified.",
           "fix": "Make the Desk state folder writable, then end the turn again."
         }
       ],
@@ -500,13 +500,13 @@
       "effect": "write",
       "errors": [
         {
-          "code": "input_unavailable",
-          "means": "The payload did not arrive within the hook's 150 ms wait or was not JSON, so the turn ended unverified.",
+          "code": "input-unavailable",
+          "means": "Printed as input_unavailable: The payload did not arrive within the hook's 150 ms wait or was not JSON, so the turn ended unverified.",
           "fix": "Check hooks register turn-end.cjs under agentStop with the copilot argument."
         },
         {
-          "code": "foreign_transcript",
-          "means": "The payload's transcript is not this session's, so nothing was judged.",
+          "code": "foreign-transcript",
+          "means": "Printed as foreign_transcript: The payload's transcript is not this session's, so nothing was judged.",
           "fix": "Expected only on a mismatched host; check the transcript path in the payload."
         },
         {
@@ -515,13 +515,13 @@
           "fix": "Rerun the turn; if it repeats, shrink the session transcript."
         },
         {
-          "code": "turn_end_gate_exhausted",
-          "means": "The correction was already spent this turn, so the ending is recorded unverified.",
+          "code": "turn-end-gate-exhausted",
+          "means": "Printed as turn_end_gate_exhausted: The correction was already spent this turn, so the ending is recorded unverified.",
           "fix": "End the next turn with one Ending: line the task's evidence supports."
         },
         {
-          "code": "ledger_unwritable",
-          "means": "The ending could not be written to the turn-end ledger, so it is not reported verified.",
+          "code": "ledger-unwritable",
+          "means": "Printed as ledger_unwritable: The ending could not be written to the turn-end ledger, so it is not reported verified.",
           "fix": "Make the Desk state folder writable, then end the turn again."
         }
       ],
