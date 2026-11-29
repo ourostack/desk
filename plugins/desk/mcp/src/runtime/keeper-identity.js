@@ -34,8 +34,8 @@ export function loadIdentity(dir) {
   const file = path.join(dir, KEY_FILE)
   let st
   try { st = lstatSync(file) } catch (error) {
+    /* istanbul ignore else -- defensive: the folder was just checked, so only a race can make its key file uninspectable. */
     if (error.code === "ENOENT") return null
-    /* istanbul ignore next -- defensive: the folder was just checked, so only a race can make its key file uninspectable. */
     throw invalid(`${file} cannot be inspected (${error.code})`)
   }
   if (!st.isFile()) throw invalid(`${file} is not a regular file`)
