@@ -46,10 +46,10 @@ test("the command exits 10 with resume text, and 2 on a bad call", () => {
   const file = path.join(home, "out.txt")
   writeFileSync(file, "Ending: no ready work; checked: nothing yet")
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: "" }
-  const bad = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--repo", "o/r"], { env, encoding: "utf8" })
+  const bad = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--since", "2026-11-29T12:00:00Z", "--repo", "o/r"], { env, encoding: "utf8" })
   assert.equal(bad.status, 0, bad.stderr)
   writeFileSync(file, "no ending")
-  const r = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--repo", "o/r"], { env, encoding: "utf8" })
+  const r = spawnSync(process.execPath, [GATE, "check", "--session", "s2", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--since", "2026-11-29T12:00:00Z", "--repo", "o/r"], { env, encoding: "utf8" })
   assert.equal(r.status, 10)
   assert.match(r.stdout, /Ending: done/)
   assert.equal(spawnSync(process.execPath, [GATE, "check"], { env, encoding: "utf8" }).status, 2)
@@ -69,10 +69,13 @@ test("the command ignores a closed unmerged PR, accepts an open one, and records
   writeFileSync(file, "Ending: done; shipped: x")
   const fixture = path.join(home, "prs.json")
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: "", GH_FIXTURE: fixture, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
-  const go = prs => { writeFileSync(fixture, JSON.stringify(prs)); return spawnSync(process.execPath, [GATE, "check", "--session", "s3", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--repo", "o/r"], { env, encoding: "utf8" }) }
-  assert.equal(go([{ url: PR, state: "CLOSED" }]).status, 10)
-  assert.equal(go([{ url: PR, state: "CLOSED" }, { url: PR + "0", state: "OPEN" }]).status, 0)
+  const go = prs => { writeFileSync(fixture, JSON.stringify(prs)); return spawnSync(process.execPath, [GATE, "check", "--session", "s3", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--since", "2026-11-29T12:00:00Z", "--repo", "o/r"], { env, encoding: "utf8" }) }
+  const t = "2026-11-29T13:00:00Z"
+  assert.equal(go([{ url: PR, state: "CLOSED", createdAt: t }]).status, 10)
+  assert.equal(go([{ url: PR, state: "CLOSED", createdAt: t }, { url: PR + "0", state: "OPEN", createdAt: t }]).status, 0)
+  assert.equal(go([{ url: PR, state: "MERGED", createdAt: "2026-11-26T09:00:00Z" }]).status, 10)
+  assert.equal(go([{ url: PR, state: "MERGED", createdAt: "2026-11-29T12:00:00Z" }]).status, 0)
   const ledger = readFileSync(path.join(home, ".local/state/ouroboros-skills/desk/turn-ends/s3.jsonl"), "utf8").trim().split("\n").map(JSON.parse)
-  assert.deepEqual(ledger.map(e => e.card), ["work/task", "work/task"])
+  assert.deepEqual(ledger.map(e => e.card), Array(4).fill("work/task"))
   assert.equal(spawnSync(process.execPath, [GATE, "check", "--session", "s3", "--evidence-file", file, "--pr-head", "lane/x", "--repo", "o/r"], { env, encoding: "utf8" }).status, 2)
 })
