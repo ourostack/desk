@@ -333,6 +333,16 @@ test("healReleaseCopies leaves a legacy copy as it was, with the reason, when th
   writeFileSync(path.join(newerWhole, ".complete.json"), "{}")
   assert.deepEqual(await heal(() => gzipSync(tarOf(release("3.2.117")))), { state: "none" })
   rmSync(newerWhole, { recursive: true })
+  const older = await heal(() => gzipSync(tarOf(release("3.2.116"))))
+  assert.equal(older.state, "failed", "a release older than the copy is not a newer one coming")
+  assert.match(older.reason, /newest release is 3\.2\.116, not 3\.2\.117/u)
+  // Another start that finishes first leaves the folder this one's rename then fails on: that is a healed copy, not a failure.
+  const lost = await healReleaseCopies({ env, pluginRoot, copiesDir, fetchFn: async () => {
+    mkdirSync(path.join(legacy, "migrations"))
+    throw new Error("rename lost the race")
+  } })
+  assert.deepEqual(lost, { state: "healed", version: "3.2.117" })
+  rmSync(path.join(legacy, "migrations"), { recursive: true })
   const raced = await healReleaseCopies({ env, pluginRoot, copiesDir, fetchFn: async (url) => {
     mkdirSync(path.join(legacy, "migrations"))
     return github("3.2.117").fetchFn(url)

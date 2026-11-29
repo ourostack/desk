@@ -71,12 +71,14 @@ async function addMigrations({ doFetch, copiesDir, version, budgetMs }) {
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, data)
     }
-    if (tarVersion !== version) return { ok: false, superseded: tarVersion !== null, latest: tarVersion, reason: `the newest release is ${tarVersion ?? "unreadable"}, not ${version}` }
+    if (tarVersion !== version) return { ok: false, superseded: tarVersion !== null && compareVersions(tarVersion, version) > 0, latest: tarVersion, reason: `the newest release is ${tarVersion ?? "unreadable"}, not ${version}` }
     if (!existsSync(path.join(stage, "migrations"))) return { ok: false, reason: "the release has no migrations folder" }
     // Another start may have added them first.
     if (!existsSync(path.join(dir, "migrations"))) renameWithRetry(path.join(stage, "migrations"), path.join(dir, "migrations"))
     return { ok: true }
   } catch (error) {
+    // A concurrent start that added them first makes this one's rename fail on a folder that is now there.
+    if (existsSync(path.join(dir, "migrations"))) return { ok: true }
     return { ok: false, reason: error.name === "AbortError" ? "the download did not finish in time" : `the download failed (${short(error)})` }
   } finally {
     rmSync(stage, { recursive: true, force: true })
