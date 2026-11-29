@@ -106,7 +106,7 @@ export function publishPullRequest(args) {
     let candidate = head
     // A bad id falls through to publishOne, which refuses it before anything is pushed.
     if (OBJECT_ID.test(String(head)) && OBJECT_ID.test(String(onto))) {
-      const unreadable = (what) => Object.assign(new Error(`Run it again: this batch was not pushed because Git could not ${what} ${onto}..${head}, so its size is unknown; earlier batches of this publication may already have merged`), { code: "pr_publication_run_it_again_the_size_unknown" })
+      const unreadable = (what) => Object.assign(new Error(`Check that git rev-list --count ${onto}..${head} works in this repository, then run it again: this batch was not pushed because git rev-list returned no usable ${what} for them, so the batch's size is unknown; earlier batches of this publication may already have merged`), { code: "pr_publication_run_it_again_the_size_unknown" })
       const counted = git(["rev-list", "--count", `${onto}..${head}`])
       const count = counted.status === 0 && /^\d+$/u.test(String(counted.stdout).trim()) ? Number(String(counted.stdout).trim()) : NaN
       if (Number.isNaN(count)) throw unreadable("count")
@@ -120,7 +120,7 @@ export function publishPullRequest(args) {
     }
     const published = publishOne({ ...args, head: candidate, onto })
     if (candidate === head) return published
-    if (published.head === onto) throw Object.assign(new Error("Run it again: a publication batch merged without moving the upstream, so the rest was not published"), { code: "pr_publication_run_it_again_no_progress" })
+    if (published.head === onto) throw Object.assign(new Error("Check that the upstream branch moved after the merge, then run it again: a publication batch merged without moving the upstream, so the rest was not published"), { code: "pr_publication_run_it_again_no_progress" })
     onto = published.head
   }
 }
