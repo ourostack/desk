@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.764 — 2026-11-29
+
+`friction_add` no longer refuses a report because its text names a home folder or an email address. Before it files anything, it rewrites each home path (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, `~/`, `$HOME/`) as `<home>` and each email address as `<email>`, files the report, and says what it changed in the result's `rewrote`. The note on the desk keeps the original text. A credential is still refused, because rewriting cannot make a leaked secret safe, and the refused text is no longer offered as ready to paste into an issue. See [`mcp/src/factory/kaizen-file.js`](mcp/src/factory/kaizen-file.js) (`rewritePrivate`).
+
+Desk's MCP server now vendors Ouro UI v1.3.727, moved by Ouro Current.
+
+Workspace publication now sends a candidate more than 200 commits ahead of the base in ancestry-ordered batches, one pull request each, so no publish pull request outgrows the 250 commits GitHub lists and checks can read (#2055).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.763 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.726, moved by Ouro Current.
