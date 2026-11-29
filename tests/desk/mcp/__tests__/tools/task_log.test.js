@@ -137,6 +137,20 @@ test("a log entry needs a task and a non-empty entry", async (t) => {
   assert.deepEqual(waitingLogs(root), [])
 })
 
+test("a refused call with a log leaves the log, card, index and HEAD untouched, and the corrected retry logs once", async (t) => {
+  const root = await fixture(t)
+  const snapshot = async () => ({ head: git(root, ["rev-parse", "HEAD"]), status: git(root, ["status", "--porcelain"]), card: await fs.readFile(path.join(root, "track/work/task.md"), "utf8"), log: await fs.readFile(path.join(root, "track/work/log.md"), "utf8").catch(() => null), waiting: waitingLogs(root) })
+  const before = await snapshot()
+  const pushes = []
+  const schedulePush = (options) => { pushes.push(options) }
+  await assert.rejects(call(root, { status: "processing", return_reason: "new_information", log: "Intake.", next_step: "Go." }, { schedulePush }), { code: "task_update_return_reason_is_only_for" })
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(pushes, [])
+  const answer = await call(root, { status: "processing", log: "Intake.", next_step: "Go." }, { schedulePush })
+  assert.equal(answer.status, "updated")
+  assert.equal((await fs.readFile(path.join(root, "track/work/log.md"), "utf8")).match(/Intake\./gu).length, 1)
+})
+
 test("under a purpose policy, entries queue behind Desk's own unpublished commit instead of being refused", async (t) => {
   const root = await fixture(t, { policy: true })
   await call(root, { note: "First write.", content_home })

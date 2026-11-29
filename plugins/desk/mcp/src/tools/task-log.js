@@ -19,15 +19,20 @@ const digest = (file) => createHash("sha256").update(readFileSync(file)).digest(
 const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
+/** Refuses a `child_session` that is not a session id, so a caller can check it before doing other work. */
+export function assertChildSession(childSession) {
+  if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
+    throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
+  }
+}
+
 /**
  * Appends `text` to the task's log and schedules the push worker that commits it. Returns the answer fields: the log's path
  * and the note that says no git is needed. Throws before writing anything when the task does not exist or the purpose policy
  * refuses; `admission` is the receipt `admitContent` gave this call, which has checked the base.
  */
 export async function appendCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, now = new Date() }) {
-  if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
-    throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
-  }
+  assertChildSession(childSession)
   const card = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })
   if (!(await pathExists(card))) {
     throw Object.assign(new Error(`task_update: Check the track and slug, then try again: task does not exist at ${deskRelativePath(deskRoot, card)}`), { code: "task_update_task_does_not_exist_at" })
