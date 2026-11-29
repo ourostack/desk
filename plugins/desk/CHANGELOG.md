@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.721 — 2026-11-29
+
+A session whose branch has no upstream, such as a fresh worktree branch made by the Copilot app, no longer fails every `task_update` and `desk_save` with `content_home_policy_unpublished`. Desk now reads the published purpose policy from the remote's default branch (`origin/HEAD`) when the branch tracks nothing. A branch with neither an upstream nor a remote default still refuses, as before.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.720 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.688, moved by Ouro Current.
