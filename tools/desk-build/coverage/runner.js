@@ -351,15 +351,41 @@ function listLeftoverFiles(fsOps, directory) {
   }
 }
 
+/** CI retains each shard attempt under `desk-coverage-shard-<index>-attempt-<n>`, so a rerun never replaces the failed attempt's evidence; the bare `desk-coverage-shard-<index>` is the older layout, treated as attempt 0. Indexes and attempts carry no leading zeros, so one shard attempt has exactly one possible name and two directories can never claim the same one. */
+const SHARD_DIRECTORY_PATTERN = /^desk-coverage-shard-([1-9]\d*)(?:-attempt-([1-9]\d*))?$/u
+
+/**
+ * Per shard, the newest attempt is the one merged; older attempts stay as retained evidence and are never combined with it. A directory whose name and manifest disagree, or that follows no naming rule, is refused rather than guessed at.
+ */
+function selectNewestShardAttempts(retained) {
+  const issues = []
+  const attempts = []
+  for (const manifest of retained) {
+    const match = SHARD_DIRECTORY_PATTERN.exec(manifest.name)
+    if (!match) {
+      issues.push(`coverage shard directory ${manifest.name} is not named desk-coverage-shard-<index>[-attempt-<n>]`)
+    } else if (Number(match[1]) !== manifest.index) {
+      issues.push(`coverage shard directory ${manifest.name} holds a manifest for shard ${manifest.index}`)
+    } else {
+      attempts.push({ attempt: Number(match[2] ?? 0), manifest })
+    }
+  }
+  // Ascending, so the last write per shard is its newest attempt whatever order the directory listing had.
+  const newest = new Map()
+  for (const entry of attempts.sort((left, right) => left.attempt - right.attempt)) newest.set(entry.manifest.index, entry)
+  return { issues, manifests: [...newest.values()].map((entry) => entry.manifest).sort((left, right) => left.index - right.index) }
+}
+
 /**
  * Admit the combined shards: every shard of one split is present once and passed, measured the same changed files, and together they ran exactly the test files one whole-suite run would. Their raw coverage is then reported as one run.
  */
 function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageIncludeFiles, reportDirectory, fsOps, spawn, env }) {
   const input = path.resolve(request.input)
-  const manifests = (existsSync(input) ? readdirSync(input, { withFileTypes: true }) : [])
+  const retained = (existsSync(input) ? readdirSync(input, { withFileTypes: true }) : [])
     .filter((entry) => entry.isDirectory() && existsSync(path.join(input, entry.name, "shard.json")))
-    .map((entry) => ({ directory: path.join(input, entry.name), ...JSON.parse(readFileSync(path.join(input, entry.name, "shard.json"), "utf8")) }))
-    .sort((left, right) => left.index - right.index)
+    .map((entry) => ({ name: entry.name, directory: path.join(input, entry.name), ...JSON.parse(readFileSync(path.join(input, entry.name, "shard.json"), "utf8")) }))
+  const { manifests, issues: selectionIssues } = selectNewestShardAttempts(retained)
+  if (selectionIssues.length) return { issues: selectionIssues }
   if (!manifests.length) return { issues: [`no coverage shard manifests under ${input}`] }
   const total = manifests[0].total
   const indexes = manifests.map((manifest) => manifest.index)
