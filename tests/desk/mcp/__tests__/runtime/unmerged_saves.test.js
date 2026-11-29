@@ -12,7 +12,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { abandonedComment, allStuckSaves, hasSettledSave, repositoryOf, savesFor, settleSaves, stuckLine, stuckSaves, withStuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
+import { abandonedComment, allStuckSaves, hasSettledSave, repositoryOf, savesFor, settleSaves, settlementDiagnostic, stuckLine, stuckSaves, withStuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
@@ -925,10 +925,44 @@ test("a size measurement that cannot be saved is reported by the sync worker on 
   const stop = new Error("stop after settlement")
   const clock = { now: Date.now, sleep: async () => { if (++waits > 1) throw stop } }
   await assert.rejects(obstructStatus(env, gh, (spawnGit) => runPushWorker({ root: desk, env, spawnGit, debounceMs: 0, retryDelaysMs: [], publicationClock: clockOf(), clock, stderr: { write: (text) => written.push(text) }, fileProblem: () => assert.fail("not a Desk defect") })), stop)
-  assert.match(written.join(""), /\[desk-mcp\] unmerged saves: .*pull\/1: size not recorded .*earlier measurement with the time it was taken/u)
+  assert.match(written.join(""), /\[desk-mcp\] unmerged saves: .*pull\/1: size not recorded .*Desk still shows the earlier count of 201, measured 2026-11-28T00:00:00\.000Z/u)
   const [save] = stuckNow({ desk, env })
   assert.equal(save.size.commits, 201)
   assert.match(stuckLine(save), /measured 2026-11-28T00:00:00\.000Z/u)
   const reply = withStuckSaves({ ok: true }, { root: desk, env, now: () => Date.now() + 60 * MINUTE })
   assert.equal(reply.desk_unmerged_saves[0].size_measured_at, "2026-11-28T00:00:00.000Z")
+})
+
+test("a first measurement that cannot be saved says no measurement exists, and a conflict write failing on the same status in that settlement does not hide it", async () => {
+  const { origin, seed, desk, env } = await world("size-unsaved-conflict")
+  const gh = fakeGh(origin, { pending: true, conflicting: true })
+  await fs.writeFile(path.join(seed, "app.json"), "{}\n")
+  git(seed, ["add", "."])
+  git(seed, ["commit", "-q", "-m", "app"])
+  git(seed, ["push", "-q", "origin", "HEAD:main"])
+  git(desk, ["pull", "-q", "--ff-only"])
+  await fs.writeFile(path.join(desk, "app.json"), "{\"a\":1}\n")
+  git(desk, ["commit", "-q", "-am", "save"])
+  const head = git(desk, ["rev-parse", "HEAD"])
+  const onto = git(desk, ["rev-parse", "HEAD^"])
+  assert.throws(() => publish({ desk, env, gh, head, onto }), /checks still missing or pending/u)
+  await fs.writeFile(path.join(seed, "app.json"), "{\"b\":2}\n")
+  git(seed, ["commit", "-q", "-am", "same line, different words"])
+  git(seed, ["push", "-q", "origin", "HEAD:main"])
+  // The status folder stays blocked from the measurement until the settlement ends, so the conflict note's own write throws too.
+  const dir = path.join(resolveDeskStateDir({ env }), "sync")
+  const aside = `${dir}.aside-2055`
+  let blocked = false
+  const blocking = (command, args, options) => {
+    if (!blocked && args.includes("rev-list") && args.includes("--count") && !args.includes("--left-right")) { blocked = true; renameSync(dir, aside); writeFileSync(dir, "in the way") }
+    return gh(command, args, options)
+  }
+  let outcome
+  try { outcome = settleSaves({ root: desk, env, spawnGit: blocking, clock: clockOf() }) } finally { if (blocked) { rmSync(dir, { force: true }); renameSync(aside, dir) } }
+  assert.equal(blocked, true)
+  assert.deepEqual(outcome.waiting, [])
+  assert.equal(outcome.errors.length, 1)
+  assert.match(outcome.errors[0], /pull\/1: size not recorded .*no measurement is recorded, so the size stays unverified/u)
+  assert.doesNotMatch(outcome.errors[0], /earlier count/u)
+  assert.match(settlementDiagnostic(outcome), /^\[desk-mcp\] unmerged saves: .*pull\/1/u)
 })

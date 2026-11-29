@@ -252,16 +252,19 @@ export const abandonedComment = ({ target, branch, publication }) => publication
  * expected). Returns `{ closed, rebased, waiting }` (PR urls), plus `errors` (a message for each size measurement that could not be saved) when there are any; never throws.
  */
 export function settleSaves(options) {
+  const errors = []
   try {
-    return settle(options)
+    const outcome = settle({ ...options, errors })
+    if (errors.length === 0) delete outcome.errors
+    return outcome
   } catch {
-    // A settle that fails leaves the saves recorded, and named.
-    return { closed: [], rebased: [], waiting: [] }
+    // A settle that fails leaves the saves recorded, and named; size failures already found are still reported.
+    return { closed: [], rebased: [], waiting: [], ...(errors.length === 0 ? {} : { errors }) }
   }
 }
 
 /** The line a caller of `settleSaves` writes on its stderr when a size measurement could not be saved, or "" when every one was. */
-export const settlementDiagnostic = (outcome) => ((outcome?.errors ?? []).length === 0 ? "" : `[desk-mcp] unmerged saves: ${outcome.errors.join("; ")}. Desk shows the earlier measurement with the time it was taken until a later settlement saves a new one.\n`)
+export const settlementDiagnostic = (outcome) => ((outcome?.errors ?? []).length === 0 ? "" : `[desk-mcp] unmerged saves: ${outcome.errors.join("; ")}\n`)
 
 // Open desk/publish/* pull requests against `base` that GitHub reports as conflicting and this desk never recorded (another
 // machine's save, or a record lost): recorded from the time they were opened, so they are as loud as any other waiting save.
@@ -275,7 +278,7 @@ function adoptConflicting({ spawnGit, root, env, repo, base, known }) {
 
 /** Records what settlement measured of a save's size, replacing any earlier measurement so a failed lookup never leaves an old count looking current.
  *  A write that fails is added to `outcome.errors`; the earlier measurement then still shows the time it was taken. */
-function recordSize({ root, env, url, size, outcome }) {
+function recordSize({ root, env, url, size, outcome, previous }) {
   try {
     updateSyncStatus(root, env, (current) => {
       const list = entries(current)
@@ -283,7 +286,8 @@ function recordSize({ root, env, url, size, outcome }) {
       return { [KEY]: list.map((save) => (save.url === url ? { ...save, size } : save)) }
     })
   } catch (error) {
-    (outcome.errors ??= []).push(`${url}: size not recorded (${redactCredentialLikeText(String(error?.message ?? error)).slice(0, 200)})`)
+    const shown = Number.isInteger(previous?.commits) ? `Desk still shows the earlier count of ${previous.commits}, measured ${previous.at}` : "no measurement is recorded, so the size stays unverified"
+    ;(outcome.errors ??= []).push(`${url}: size not recorded (${redactCredentialLikeText(String(error?.message ?? error)).slice(0, 200)}); ${shown} until a later settlement saves a new one`)
   }
 }
 
@@ -300,8 +304,9 @@ function sizeOf({ git, save, view, root }) {
   return { commits: Number(counted.stdout.trim()), limit: MAX_PR_COMMITS, base, root, at: new Date().toISOString() }
 }
 
-function settle({ root, env, spawnGit, clock }) {
+function settle({ root, env, spawnGit, clock, errors }) {
   const outcome = { closed: [], rebased: [], waiting: [] }
+  if (errors !== undefined) outcome.errors = errors
   const git = runner(spawnGit, root)
   const upstream = upstreamOf(git)
   let list = entries(readSyncStatus({ root, env }))
@@ -319,7 +324,7 @@ function settle({ root, env, spawnGit, clock }) {
   }
   if (list.length === 0) return outcome
   if (upstream === null || git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) {
-    for (const save of list) recordSize({ root, env, url: save.url, size: { unverified: "fetch_failed" }, outcome })
+    for (const save of list) recordSize({ root, env, url: save.url, size: { unverified: "fetch_failed" }, outcome, previous: save.size })
     outcome.waiting.push(...list.map((save) => save.url))
     return outcome
   }
@@ -328,10 +333,10 @@ function settle({ root, env, spawnGit, clock }) {
     const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,baseRefOid,headRefOid"])
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
-    if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome }); outcome.waiting.push(save.url); continue }
+    if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome, previous: save.size }); outcome.waiting.push(save.url); continue }
     if (view.state !== "OPEN") { clearUnmerged({ root, env, url: save.url }); continue }
     if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) git(["fetch", "--quiet", "--no-tags", upstream.remote, `refs/heads/${save.branch}`], NETWORK_TIMEOUT_MS)
-    recordSize({ root, env, url: save.url, size: sizeOf({ git, save, view, root }), outcome })
+    recordSize({ root, env, url: save.url, size: sizeOf({ git, save, view, root }), outcome, previous: save.size })
     if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { clearUnmerged({ root, env, url: save.url }); continue }
     const evidence = supersession(git, save.head, main, (file) => `https://${repo?.full ?? ""}/blob/${main}/${file.split("/").map(encodeURIComponent).join("/")}`)
     if (evidence !== null) {
