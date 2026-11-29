@@ -94,6 +94,28 @@ test("a merged PR cannot clear an owned-system wait that began after its merge",
   assert.deepEqual(findings({ endings, now: NOW, lookup }).filter((f) => f.kind === "fix_system").map((f) => f.on), ["release"])
 })
 
+test("a malformed PR reference cannot reuse a different card's cached verification", () => {
+  const pr = "https://github.com/o/r/pull/9"
+  const endings = [
+    wait("a", -10, "CI", -90),
+    wait("b", -10, "release", -90),
+    wait("c", -10, "runner", -90),
+    { card: "a", at: at(-5), ending: { kind: "done", shipped: pr } },
+    { card: "b", at: at(-4), ending: { kind: "done", shipped: "https://github.com/o/r/PULL/9" } },
+    { card: "c", at: at(-3), ending: { kind: "done", shipped: pr } },
+  ]
+  let lookups = 0
+  const lookup = (url) => {
+    assert.equal(url, pr)
+    lookups++
+    return { repo: "o/r", merged: true, mergedAt: at(-30) }
+  }
+  assert.deepEqual(findings({ endings, now: NOW, lookup }).map(({ kind, card }) => [kind, card]), [
+    ["fix_system", "b"], ["unverified_end", "b"],
+  ])
+  assert.equal(lookups, 1)
+})
+
 test("gaming: a later ending replaces an earlier one, so a done after an expired wait clears it, and an unverified end is a finding", () => {
   assert.equal(findings({ endings: [wait("a", -5), { card: "a", at: at(-1), ending: { kind: "done", shipped: "u" } }], now: NOW }).length, 0)
   assert.equal(findings({ endings: [{ card: "a", at: at(-1), ending: { kind: "unverified", why: "no wake" } }], now: NOW })[0].kind, "unverified_end")

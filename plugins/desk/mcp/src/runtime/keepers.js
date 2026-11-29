@@ -26,11 +26,10 @@ function lastPerCard(endings, { now, lookup }) {
     let doneProblem = null
     if (e.ending.kind === "done" && owned.size) {
       const ref = String(e.ending.shipped ?? "")
-      const key = ref.toLowerCase()
-      if (!checks.has(key)) checks.set(key, progressOf({ card: e.card, endings: [e], lookup }))
-      const result = checks.get(key)
+      if (!checks.has(ref)) checks.set(ref, progressOf({ card: e.card, endings: [e], lookup }))
+      const result = checks.get(ref)
       const mergedAt = Date.parse(result.shipped[0]?.at)
-      if (!result.shipped.length) doneProblem = result.unverified[0]?.why ?? "no merged pull request was confirmed"
+      if (!result.shipped.length) doneProblem = result.unverified[0].why
       else if (!Number.isFinite(mergedAt) || mergedAt > now) doneProblem = "the pull request has no valid, non-future merge time"
       else {
         owned = new Map(owned)
