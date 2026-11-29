@@ -370,6 +370,16 @@ test("2045-R2: a legacy id is not unique while another configured source was not
   assert.ok(ending.some((f) => f.kind === "unattended_work"))
 })
 
+test("2045-R8: a desk-qualified record is not credited while an unread source could hold another desk of that name", () => {
+  for (const unread of [{ root: "/b/d", state: "unavailable", reason: "x", cards: 0 }, { root: "/b/crew", state: "partial", reason: "alias unread", cards: 0 }]) {
+    const inputs = inputsOf([ready("d", "work/x", { root: "/a/d" })], [{ root: "/a/d", state: "ok", cards: 1 }, unread])
+    const lease = findings({ leases: [{ card: "d/work/x", state: "held", why: "w" }], inputs, now: NOW })
+    assert.ok(lease.some((f) => f.kind === "unattended_work" && /ownership unverified/u.test(f.why)))
+    const ending = findings({ endings: [noReady("d/work/x")], inputs, now: NOW })
+    assert.ok(!ending.some((f) => f.kind === "ready_work_open"))
+  }
+})
+
 test("2045-R3: an in-progress step with no verified claim is unfinished work; a held claim quiets it", () => {
   const inputs = inputsOf([ready("d", "t/a", { work: "in_progress_steps", in_progress: ["b"] })])
   const none = findings({ inputs, now: NOW })

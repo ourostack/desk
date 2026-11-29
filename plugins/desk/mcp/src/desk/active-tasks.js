@@ -27,6 +27,7 @@
 import { open, readdir } from "node:fs/promises"
 import * as path from "node:path"
 import { loadFrontmatterParser } from "./organization.js"
+import { LABEL_LINE, nextStepText, withoutFences } from "./card-text.js"
 import { redactCredentialLikeText, redactName, redactTitle, REDACTED_SEGMENT, REDACTED_TITLE } from "../util/redact.js"
 import { folderHandle } from "./handles.js"
 import { TERMINAL_STATES } from "./lifecycle.js"
@@ -51,33 +52,10 @@ async function listDirs(dir) {
   }
 }
 
-// The card's text with fenced code blocks blanked, so a marker quoted inside a fence is never mistaken for the card's own.
-function withoutFences(content) {
-  let open = null
-  return content
-    .split(/\r?\n/u)
-    .map((line) => {
-      const fence = /^\s{0,3}(`{3,}|~{3,})/u.exec(line)
-      if (open === null) {
-        if (fence === null) return line
-        open = fence[1]
-        return ""
-      }
-      if (fence !== null && fence[1][0] === open[0] && fence[1].length >= open.length && line.trim() === fence[1]) open = null
-      return ""
-    })
-    .join("\n")
-}
-
-// A line that starts a new labelled field (`**Label:** ...`) ends the paragraph before it.
-const LABEL_LINE = /^\s*(?:>\s*)?(?:[-*+]\s+)?\*\*[^*\n]+:\*\*/u
-
 // The card's `**Next step:**` paragraph (task-body.js writes it), one line, redacted like any other text, or null.
 export function nextStepOf(content) {
-  const match = /^\*\*Next step:\*\*[ \t]*(.*(?:\n(?![ \t]*\n|[ \t]*(?:[-*+]|\d+[.)])\s|#{1,6}\s|\*\*[^*\n]+:\*\*).+)*)/mu.exec(withoutFences(content))
-  if (match === null) return null
-  const line = redactCredentialLikeText(match[1].replace(/\s+/gu, " ").trim())
-  return line === "" ? null : line
+  const line = nextStepText(content)
+  return line === null ? null : redactCredentialLikeText(line)
 }
 
 const BLOCKER_LABELS = "(?:blockers?|waiting on|blocked on|blocked by)"

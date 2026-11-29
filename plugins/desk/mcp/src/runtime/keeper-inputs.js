@@ -3,7 +3,7 @@
 // that cannot be read is `unavailable`, never an empty one. Nothing here writes, and no card is judged from its age.
 import { closeSync, fstatSync, openSync, readSync, readdirSync } from "node:fs"
 import * as path from "node:path"
-import { nextStepOf } from "../desk/active-tasks.js"
+import { nextStepText } from "../desk/card-text.js"
 import { loadFrontmatterParser } from "../desk/organization.js"
 import { readSteps, readyOf } from "../desk/steps.js"
 import { cardRestReason } from "./focused-card.js"
@@ -46,7 +46,7 @@ function judge(raw, now) {
   if (raw.truncated) return { status, rest, work: "unknown", ready: [], partial: `the card is longer than ${LIMIT / 1024} KiB, so it was not judged` }
   const steps = readSteps(parsed.content)
   if (!steps.found) {
-    return { status, rest, work: nextStepOf(parsed.content) === null ? "none" : "next_step", ready: [] }
+    return { status, rest, work: nextStepText(parsed.content) === null ? "none" : "next_step", ready: [] }
   }
   if (steps.reason) return { status, rest, work: "unknown", ready: [], partial: `its steps table cannot be read: ${steps.reason}` }
   const ready = readyOf(steps.rows)

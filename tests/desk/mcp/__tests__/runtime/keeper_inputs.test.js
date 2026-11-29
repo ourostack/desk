@@ -185,3 +185,10 @@ test("a card with no status is judged by its work, and a desks folder that canno
   assert.equal(inputs.sources[0].state, "partial")
   assert.match(inputs.sources[0].reason, /desks.*EACCES/u)
 })
+
+test("2045-R9: the reader takes its Next-step paragraph from a module with no imports, not the redacting task listing", async () => {
+  const { readFileSync } = await import("node:fs")
+  const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8")
+  assert.doesNotMatch(read("../../../../../plugins/desk/mcp/src/desk/card-text.js"), /^import /mu)
+  assert.doesNotMatch(read("../../../../../plugins/desk/mcp/src/runtime/keeper-inputs.js"), /active-tasks/u)
+})

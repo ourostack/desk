@@ -40,7 +40,7 @@ export function findings({ endings = [], leases = [], inputs = null, now }) {
 
 const NO_CLAIM = "this is not proof nobody is working on it and not permission to take it over"
 
-/** Which scanned card a record's `card` names: `desk/track/slug` joins the one scanned card with that desk name, `track/slug` joins only when exactly one scanned card has it and every configured source was fully read. */
+/** Which scanned card a record's `card` names: either spelling joins only when exactly one scanned card matches and every configured source was fully read, because an unread root or Crew alias could hold another desk or card of that name. */
 function resolveCard(id, { cards, sources }) {
   const parts = String(id).split("/")
   if (parts.length !== 2 && parts.length !== 3) return { miss: true }
@@ -48,7 +48,7 @@ function resolveCard(id, { cards, sources }) {
   const hits = cards.filter((c) => c.card === slug && (parts.length === 2 || c.desk === parts[0]))
   if (hits.length > 1) return { ambiguous: hits }
   if (hits.length === 0) return { miss: true }
-  return parts.length === 2 && sources.some((s) => s.state !== "ok") ? { uncertain: hits[0] } : { hit: hits[0] }
+  return sources.some((s) => s.state !== "ok") ? { uncertain: hits[0] } : { hit: hits[0] }
 }
 
 /** What the current cards say needs a job, joined to the ledger and the leases without ever crediting a record to a card it may not belong to. */
