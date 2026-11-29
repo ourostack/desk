@@ -32,7 +32,7 @@ function main(argv = process.argv, stdin = process.stdin, io = { stdout: process
   setTimeout(() => settle("deadline"), Math.max(0, deadlineMs - process.uptime() * 1000));
   require("./factory-end.cjs").readInput(stdin).then(payload => {
     if (payload === null) return settle("input_unavailable");
-    const child = spawn(process.execPath, ["-e", CHILD], { stdio: ["pipe", "pipe", "ignore"], env: io.env });
+    const child = spawn(process.execPath, ["-e", CHILD], { stdio: ["pipe", "pipe", "ignore"], env: io.env, windowsHide: true });
     stop = () => { try { child.kill("SIGKILL"); } catch { /* already gone */ } };
     let out = "";
     child.stdout.on("data", c => { out += c; });

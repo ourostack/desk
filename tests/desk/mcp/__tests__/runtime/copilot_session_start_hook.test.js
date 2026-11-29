@@ -150,7 +150,7 @@ test("the plugin registers only Desk's own boundary hooks for Copilot", () => {
   assert.equal(hooks.preToolUse[1].matcher, "create|edit|[a-z_]*image[a-z_]*")
   assert.deepEqual(commands("postToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-intake-context.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-skill-current.cjs"'])
   assert.deepEqual(hooks.postToolUse.map((entry) => entry.matcher), ["skill", "skill"])
-  assert.equal(hooks.agentStop, undefined, "Desk registers no per-turn hook: the factory runs nothing after a turn")
+  assert.deepEqual(commands("agentStop"), ['node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot'], "the only per-turn hook is the gate-only turn-end entrypoint: the factory runs nothing after a turn")
   assert.deepEqual(commands("userPromptSubmitted"), ['node "${PLUGIN_ROOT}/hooks/copilot-boot-prompt.cjs"'])
 })
 
