@@ -9,6 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { remoteIdentityEnv } from "../runtime/remote-identity.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -19,7 +20,11 @@ const ZERO = "0".repeat(40)
 // What a Git older than 2.36 says to `git hook run`.
 const NO_HOOK_RUN = /'hook' is not a git command/u
 
+// The private-index commands that fetch a partial clone's absent blobs themselves.
+const LAZY_FETCHERS = new Set(["write-tree"])
+
 function git(spawnGit, root, args, { env, input, timeout = GIT_TIMEOUT_MS } = {}) {
+  if (env !== undefined && LAZY_FETCHERS.has(args[0])) env = remoteIdentityEnv({ root, args, env, spawn: spawnGit })
   const answer = (spawnGit === spawnSync || spawnGit.real === spawnSync ? fastGitAnswer(root, args, input) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input })
   const ok = !answer.error && answer.status === 0
   const stderr = String(answer.stderr ?? "").trim() || (ok ? "" : answer.error
