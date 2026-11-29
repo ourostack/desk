@@ -185,7 +185,7 @@ test("a serving plugin manifest that goes absent is recovered on the next call: 
     input, output: new PassThrough(), stderr: { write() { return true } },
     admissionKickoffMs: 0, runtimeInspector: null, readinessPolicy: { semantic: "unsupported" },
     offload: async (job) => resolveAdmissionInputs(job.input),
-    // Only the Agency install, the release channel's network and the copies folder are stand-ins; the comparison and the copy step are the shipped ones.
+    // A readable serving version is stubbed as current; for the unreadable (null) one the real ensureNewestRelease runs, with only the Agency install, the release channel's network and the copies folder as stand-ins.
     newestRelease: async ({ running, ...rest }) => {
       if (running !== null) return { state: "current", running, latest: running }
       const result = await ensureNewestRelease({ ...rest, running, env: agencyEnv, pluginRoot: agencyRoot, fetchFn: gh.fetchFn, copiesDir })
@@ -194,28 +194,31 @@ test("a serving plugin manifest that goes absent is recovered on the next call: 
     },
     runtimeImporter: async ({ mcpRoot }) => runtimeNamed(mcpRoot.startsWith(copiesDir) ? "newer" : "older", mcpRoot.startsWith(copiesDir) ? path.resolve(mcpRoot, "..") : servingDir),
   })
-  const status = async () => JSON.parse((await handle.session.callTool({ name: "desk_status", input: { detail: true } })).content[0].text).runtime
-  const until = async (read) => {
-    for (let tries = 0; tries < 600; tries += 1) {
-      const value = await read()
-      if (value) return value
-      await new Promise((resolve) => setTimeout(resolve, 10))
+  try {
+    const status = async () => JSON.parse((await handle.session.callTool({ name: "desk_status", input: { detail: true } })).content[0].text).runtime
+    const until = async (read) => {
+      for (let tries = 0; tries < 600; tries += 1) {
+        const value = await read()
+        if (value) return value
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.fail("timed out")
     }
-    assert.fail("timed out")
+    await until(() => handle.admission.snapshot().state === "ready")
+    assert.equal((await status()).plugin.version, "3.2.116")
+    removeTreeSync(path.join(servingDir, "plugin.json"))
+    const swapped = await until(async () => {
+      const runtime = await status()
+      return runtime.swapped_at === undefined ? null : runtime
+    })
+    assert.equal(prepared[0].state, "loaded", "an unreadable serving version is not reported as an unreadable release channel")
+    assert.equal(swapped.plugin.version, "3.2.117")
+    assert.equal(swapped.from, null)
+    assert.equal(JSON.parse((await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).content[0].text).served_by, "newer")
+  } finally {
+    input.end()
+    await handle.closed
   }
-  await until(() => handle.admission.snapshot().state === "ready")
-  assert.equal((await status()).plugin.version, "3.2.116")
-  removeTreeSync(path.join(servingDir, "plugin.json"))
-  const swapped = await until(async () => {
-    const runtime = await status()
-    return runtime.swapped_at === undefined ? null : runtime
-  })
-  assert.equal(prepared[0].state, "loaded", "an unreadable serving version is not reported as an unreadable release channel")
-  assert.equal(swapped.plugin.version, "3.2.117")
-  assert.equal(swapped.from, null)
-  assert.equal(JSON.parse((await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).content[0].text).served_by, "newer")
-  input.end()
-  await handle.closed
 })
 
 test("pruning tolerates a copy it cannot read", async (t) => {
