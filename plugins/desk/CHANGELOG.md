@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.768 — 2026-11-29
+
+The headless turn-end gate no longer exits 0 when it could not record the ending. When a ledger cannot be written, `turn-end-gate.cjs check` now exits 3 and names the ledger folder on stderr for an otherwise accepted ending, so the recording failure is visible instead of silent; recorded endings still exit 0, and rejected endings still exit 10 with a note on stdout that the attempt was not recorded. The Stop hook is unchanged: it keeps never blocking and reports the unwritable ledger as an unverified diagnostic. See [Keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.767 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.728, moved by Ouro Current.
