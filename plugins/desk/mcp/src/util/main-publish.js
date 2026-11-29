@@ -23,7 +23,7 @@ import * as path from "node:path"
 import { gitEnv } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationPolicy, publishPullRequest } from "../runtime/pr-publication.js"
-import { savesFor, settleSaves } from "../runtime/unmerged-saves.js"
+import { savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { commitIndexPaths } from "./git-stage.js"
 import { treeLines } from "./cas-commit.js"
 
@@ -174,7 +174,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   try {
     // Saves still waiting from earlier writes are settled first: closed when superseded, rebuilt when they conflict with main.
-    settleSaves({ root, env, spawnGit, clock })
+    process.stderr.write(settlementDiagnostic(settleSaves({ root, env, spawnGit, clock })))
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
       const fetched = git(["fetch", "--quiet", "--no-tags", REMOTE, `+refs/heads/${defaultBranch}:${remoteRef}`], NETWORK_TIMEOUT_MS)
       if (fetched.status !== 0) {

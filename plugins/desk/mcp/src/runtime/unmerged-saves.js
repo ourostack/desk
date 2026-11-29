@@ -132,7 +132,7 @@ export function withStuckSaves(reply, { root, env, now }) {
   if (stuck.length === 0) return reply
   return {
     ...reply,
-    desk_unmerged_saves: stuck.map((save) => ({ pr: save.url, minutes: save.minutes, ...(conflictFiles(save).length > 0 ? { conflicts: conflictFiles(save) } : {}), ...(sizeOfSave(save).commits > sizeOfSave(save).limit ? { commits: sizeOfSave(save).commits, limit: sizeOfSave(save).limit } : {}), ...(sizeOfSave(save).unverified === undefined ? {} : { size_unverified: sizeOfSave(save).unverified }) })),
+    desk_unmerged_saves: stuck.map((save) => ({ pr: save.url, minutes: save.minutes, ...(conflictFiles(save).length > 0 ? { conflicts: conflictFiles(save) } : {}), ...(sizeOfSave(save).commits > sizeOfSave(save).limit ? { commits: sizeOfSave(save).commits, limit: sizeOfSave(save).limit, size_measured_at: sizeOfSave(save).at } : {}), ...(sizeOfSave(save).unverified === undefined ? {} : { size_unverified: sizeOfSave(save).unverified }) })),
     desk_unmerged_note: `${stuck.map(stuckLine).join("; ")}. Tell the operator this save is not merged yet; do not report it as merged.`,
   }
 }
@@ -259,6 +259,9 @@ export function settleSaves(options) {
     return { closed: [], rebased: [], waiting: [] }
   }
 }
+
+/** The line a caller of `settleSaves` writes on its stderr when a size measurement could not be saved, or "" when every one was. */
+export const settlementDiagnostic = (outcome) => ((outcome?.errors ?? []).length === 0 ? "" : `[desk-mcp] unmerged saves: ${outcome.errors.join("; ")}. Desk shows the earlier measurement with the time it was taken until a later settlement saves a new one.\n`)
 
 // Open desk/publish/* pull requests against `base` that GitHub reports as conflicting and this desk never recorded (another
 // machine's save, or a record lost): recorded from the time they were opened, so they are as loud as any other waiting save.

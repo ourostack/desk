@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, promises as fs } from "node:fs"
+import { existsSync, promises as fs, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -893,13 +893,42 @@ test("a lookup that cannot be trusted replaces an old count with an explicit unk
   unknown(world.reporting({ baseRefOid: "f".repeat(40) }), "base_not_local")
 })
 
-test("a size measurement that cannot be saved is reported in the settlement outcome, not dropped", async () => {
-  const world = await legacyOversized("legacy-unsaved")
-  settleWith(world, world.gh)
-  const status = path.join(resolveDeskStateDir({ env: world.env }), "sync")
-  await fs.chmod(status, 0o500)
-  let outcome
-  try { outcome = settleWith(world, world.gh) } finally { await fs.chmod(status, 0o700) }
-  assert.match(String(outcome.errors?.[0] ?? ""), /pull\/1: size not recorded/u)
-  assert.match(stuckLine(stuckNow(world)[0]), /measured \d{4}-\d\d-\d\dT/u, "an old count still says when it was measured")
+// A regular file standing where the sync status folder is makes the write that records a size fail on every platform; the folder is put back on the next command, or when the run ends.
+async function obstructStatus(env, spawnGit, run) {
+  const dir = path.join(resolveDeskStateDir({ env }), "sync")
+  const aside = `${dir}.aside-2055`
+  let obstructed = false
+  const restore = () => { if (obstructed) { rmSync(dir, { force: true }); renameSync(aside, dir); obstructed = false } }
+  let measured = false
+  const obstructing = (command, args, options) => {
+    restore()
+    if (!measured && args.includes("rev-list") && args.includes("--count") && !args.includes("--left-right")) {
+      measured = true
+      renameSync(dir, aside)
+      writeFileSync(dir, "in the way")
+      obstructed = true
+    }
+    return spawnGit(command, args, options)
+  }
+  try { return await run(obstructing) } finally { restore() }
+}
+
+test("a size measurement that cannot be saved is reported by the sync worker on stderr, and the old count says when it was taken", async () => {
+  const w = await legacyOversized("size-unsaved")
+  const earlier = { commits: 201, limit: 200, base: w.base, root: w.desk, at: "2026-11-28T00:00:00.000Z" }
+  updateSyncStatus(w.desk, w.env, (current) => ({ unmerged_saves: current.unmerged_saves.map((save) => ({ ...save, size: earlier })) }))
+  const { desk, env } = w
+  const gh = w.gh
+  const written = []
+  // Settlement runs before the worker's first publication round; the second wait it makes ends the run, which is not what is under test.
+  let waits = 0
+  const stop = new Error("stop after settlement")
+  const clock = { now: Date.now, sleep: async () => { if (++waits > 1) throw stop } }
+  await assert.rejects(obstructStatus(env, gh, (spawnGit) => runPushWorker({ root: desk, env, spawnGit, debounceMs: 0, retryDelaysMs: [], publicationClock: clockOf(), clock, stderr: { write: (text) => written.push(text) }, fileProblem: () => assert.fail("not a Desk defect") })), stop)
+  assert.match(written.join(""), /\[desk-mcp\] unmerged saves: .*pull\/1: size not recorded .*earlier measurement with the time it was taken/u)
+  const [save] = stuckNow({ desk, env })
+  assert.equal(save.size.commits, 201)
+  assert.match(stuckLine(save), /measured 2026-11-28T00:00:00\.000Z/u)
+  const reply = withStuckSaves({ ok: true }, { root: desk, env, now: () => Date.now() + 60 * MINUTE })
+  assert.equal(reply.desk_unmerged_saves[0].size_measured_at, "2026-11-28T00:00:00.000Z")
 })

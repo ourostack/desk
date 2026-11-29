@@ -57,7 +57,7 @@ import { fileURLToPath } from "node:url"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { readProcessStart, readProcessStartSync } from "../readiness/process-start.js"
 import { formatDeskProblem } from "./index-drift.js"
-import { settleSaves } from "./unmerged-saves.js"
+import { settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason } from "./argv-safe-reason.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -621,10 +621,11 @@ async function upstreamBack({ root, spawnGit, clock }) {
   return false
 }
 
-async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock }) {
+async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr }) {
   let pushedAt = null
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
-  settleSaves({ root, env, spawnGit, clock: publicationClock })
+  const diagnostic = settlementDiagnostic(settleSaves({ root, env, spawnGit, clock: publicationClock }))
+  if (diagnostic !== "") stderr.write(diagnostic)
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const delivered = deliveredSoFar(root, env)
     const pending = undeliveredCommits({ root, spawnGit, delivered })
@@ -718,7 +719,7 @@ async function pushRound({
     const logs = commitWaitingLogs(root, spawnGit)
     if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
     if (!pushable) return { result: { result: "skipped" }, logs }
-    return { result: await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock }), logs }
+    return { result: await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr }), logs }
   } finally {
     lock.release()
   }
