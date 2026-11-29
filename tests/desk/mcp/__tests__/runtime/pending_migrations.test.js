@@ -466,6 +466,10 @@ test("the recovery command names a runner that is on disk and defines the migrat
   const own = copy("3.2.740")
   assert.ok(migrationLine(entry, own, "linux", env).includes(`node ${shellQuote(runner(own))} run`), "a root that can run the migration keeps its own runner")
   assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: path.join(home, "none") }).includes(`node ${shellQuote(runner("/p"))} run`), "with no runner anywhere the line is unchanged")
+  const lone = path.join(home, "lone")
+  mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "3.2.731"), { recursive: true })
+  mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "not-a-version"), { recursive: true })
+  assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: lone }).includes(`node ${shellQuote(runner("/p"))} run`), "release copies that cannot run it leave the line unchanged")
 })
 
 // ── What the startup hooks find ──────────────────────────────────────────
