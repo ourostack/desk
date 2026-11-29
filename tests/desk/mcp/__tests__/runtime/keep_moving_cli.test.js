@@ -1,16 +1,22 @@
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { claimCard, leasePaths, leaseStatus } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
 import { endingsDir, progressOf } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
+import { ensureIdentity, loadIdentity, signHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
 import { findings, keepersCheck, publish, readKeeperConfig } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 
+const owned = []
+const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
+after(async () => { for (const dir of owned) await removeTree(dir) })
+
 const setup = () => {
-  const state = mkdtempSync(path.join(tmpdir(), "kmcli-"))
+  const state = scratch("kmcli-")
   const home = path.join(state, "ouroboros-skills", "desk", "drains")
   mkdirSync(home, { recursive: true })
   const env = { ...process.env, XDG_STATE_HOME: state }
@@ -61,14 +67,40 @@ test("keepers check runs from keepers.json and refuses a config it cannot read",
   const ok = await run(["keepers", "check"])
   assert.equal(ok.code, 0)
   assert.match(ok.text, /laptop: heartbeat shown/)
-  assert.match(ok.text, /peer_silent/)
+  assert.match(ok.text, /peer_unverifiable/)
+  assert.match(ok.text, /own_heartbeat_unpublished/)
   const dir = await run(["keepers", "check", "--config", home])
   assert.notEqual(dir.code, 0)
-  assert.match(dir.text, /cannot be read/)
+  assert.match(dir.text, /cannot be used/)
+})
+
+test("keepers identity prints only the public half, keeps the key on repeat, and keepers check then signs and pins", { skip: process.platform === "win32" }, async () => {
+  const { home, run } = setup()
+  const first = await run(["keepers", "identity"])
+  assert.equal(first.code, 0)
+  assert.match(first.text, /created this host's keeper identity/)
+  const pub = /publicKey: ([A-Za-z0-9+/=]+)/.exec(first.text)[1]
+  assert.doesNotMatch(first.text, /PRIVATE/)
+  const again = await run(["keepers", "identity"])
+  assert.match(again.text, /already exists and was kept/)
+  assert.ok(again.text.includes(pub))
+  const dir = path.join(home, "keeper-identity")
+  assert.equal(loadIdentity(dir).publicKey, pub)
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [{ host: "mini", publicKey: pub }, { host: "mini", publicKey: pub }] }))
+  const dup = await run(["keepers", "check"])
+  assert.notEqual(dup.code, 0)
+  assert.match(dup.text, /more than once/)
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [{ host: "mini", publicKey: pub }] }))
+  assert.match((await run(["keepers", "check"])).text, /own key/)
+  chmodSync(path.join(dir, "private.pem"), 0o644)
+  const bad = await run(["keepers", "identity"])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.text, /readable by others/)
+  assert.notEqual((await run(["keepers", "check"])).code, 0)
 })
 
 const withGh = async (script, fn) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "fakegh-"))
+  const dir = scratch("fakegh-")
   writeFileSync(path.join(dir, "gh"), `#!/bin/sh\n${script}\n`)
   chmodSync(path.join(dir, "gh"), 0o755)
   const before = process.env.PATH
@@ -117,34 +149,41 @@ test("a lease reads the last push GitHub recorded, and anything unreadable count
   assert.equal(all.length, 2)
 })
 
-test("a peer with an ssh alias is read over ssh, and an unusable alias or failed read counts as silent", { skip: process.platform === "win32" }, async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "fakessh-"))
+test("a peer with an ssh alias is read over ssh, and an unusable alias or failed read is unverifiable", { skip: process.platform === "win32" }, async () => {
+  const dir = scratch("fakessh-")
   const now = Date.parse("2026-11-26T12:00:00Z")
-  writeFileSync(path.join(dir, "ssh"), `#!/bin/sh\necho '{"host":"mini","at":"${new Date(now - 60_000).toISOString()}"}'\n`)
+  const dirId = path.join(dir, "id")
+  ensureIdentity(dirId)
+  const identity = loadIdentity(dirId)
+  writeFileSync(path.join(dir, "ssh"), `#!/bin/sh\ncat <<'EOF'\n${signHeartbeat({ identity, host: "mini", now: now - 60_000 })}EOF\n`)
   chmodSync(path.join(dir, "ssh"), 0o755)
   const before = process.env.PATH
   process.env.PATH = `${dir}${path.delimiter}${before}`
   try {
-    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [peer] }, heartbeatDir: dir, endings: [], leases: [], now })
+    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [{ publicKey: identity.publicKey, ...peer }] }, heartbeatDir: dir, endings: [], leases: [], now })
     assert.equal((await run({ host: "mini", ssh: "aris-mac-mini" })).findings.length, 0)
     assert.equal((await run({ host: "mini", ssh: "bad alias" })).findings.length, 1)
     writeFileSync(path.join(dir, "ssh"), "#!/bin/sh\nexit 255\n")
-    assert.equal((await run({ host: "mini", ssh: "aris-mac-mini" })).findings.length, 1)
+    assert.equal((await run({ host: "mini", ssh: "aris-mac-mini" })).findings[0].kind, "peer_unverifiable")
   } finally { process.env.PATH = before }
 })
 
 test("the heartbeat publishes to a shared remote and says so when it cannot", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "pub-"))
+  const root = scratch("pub-")
   const bare = path.join(root, "origin.git")
   const clone = path.join(root, "clone")
   spawnSync("git", ["init", "-q", "--bare", bare], { windowsHide: true })
   spawnSync("git", ["init", "-q", clone], { windowsHide: true })
   spawnSync("git", ["-C", clone, "remote", "add", "origin", bare], { windowsHide: true })
   const now = Date.parse("2026-11-26T12:00:00Z")
-  assert.equal(publish({ repo: clone, host: "laptop", now }), true)
-  assert.equal(publish({ repo: path.join(root, "missing"), host: "laptop", now }), false)
-  assert.equal(publish({ repo: clone, host: "bad host", now }), false)
-  const dir = mkdtempSync(path.join(tmpdir(), "hb-"))
+  const idDir = path.join(root, "id")
+  ensureIdentity(idDir)
+  const identity = loadIdentity(idDir)
+  assert.equal(publish({ repo: clone, host: "laptop", now, identity }), true)
+  assert.equal(publish({ repo: clone, host: "laptop", now }), false)
+  assert.equal(publish({ repo: path.join(root, "missing"), host: "laptop", now, identity }), false)
+  assert.equal(publish({ repo: clone, host: "bad host", now, identity }), false)
+  const dir = scratch("hb-")
   const noRemote = path.join(root, "bare-clone")
   spawnSync("git", ["init", "-q", noRemote], { windowsHide: true })
   const r = await keepersCheck({ config: { host: "laptop", repo: noRemote, peers: [] }, heartbeatDir: dir, endings: [], leases: [], now })
@@ -152,7 +191,7 @@ test("the heartbeat publishes to a shared remote and says so when it cannot", as
 })
 
 test("odd configs, endings and acceptance records are each judged, never trusted", async () => {
-  const f = path.join(mkdtempSync(path.join(tmpdir(), "cfg-")), "keepers.json")
+  const f = path.join(scratch("cfg-"), "keepers.json")
   writeFileSync(f, JSON.stringify({ host: "bad host", repo: 5, peers: "none" }))
   assert.deepEqual(readKeeperConfig(f), { host: null, repo: null, peers: [] })
   writeFileSync(f, JSON.stringify({ host: "a", repo: "/r", peers: [{ host: "b" }, 3] }))
@@ -170,7 +209,7 @@ test("odd configs, endings and acceptance records are each judged, never trusted
 
 test("a lease judges an owner by its own history, and an unreadable gh reads as no push", { skip: process.platform === "win32" }, async () => {
   const { env } = setup()
-  const home = mkdtempSync(path.join(tmpdir(), "cop-"))
+  const home = scratch("cop-")
   env.COPILOT_HOME = home
   const paths = leasePaths({ env })
   mkdirSync(path.dirname(paths.claims), { recursive: true })
@@ -186,7 +225,7 @@ test("a lease judges an owner by its own history, and an unreadable gh reads as 
   assert.deepEqual((await leaseStatus({ paths, now: NOW, env })).leases, [])
   writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/c", owner: "s1", repo: "o/r", branch: "b", claimedAt: "2026-11-26T11:59:00Z" }] }))
   const before = process.env.PATH
-  process.env.PATH = mkdtempSync(path.join(tmpdir(), "nogh-"))
+  process.env.PATH = scratch("nogh-")
   try { assert.equal((await leaseStatus({ paths, now: NOW, env })).leases[0].state, "held") } finally { process.env.PATH = before }
 })
 

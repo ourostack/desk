@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.761 — 2026-11-29
+
+### The keeper now verifies who a heartbeat is from
+
+A peer keeper's heartbeat used to count if it named the right host and was recent, so any other writer to the shared remote could keep a dead keeper looking alive. Each keeper now signs its heartbeat with an Ed25519 key made by `drains keepers identity` (kept outside Git and never printed), and a peer is healthy only when a fresh heartbeat verifies under the public key pinned for it in `keepers.json`. A peer with no pin, an unreadable or forged heartbeat, or one for another host is the new `peer_unverifiable` finding instead of healthy, a verified but stale heartbeat stays `peer_silent`, and a keeper whose own heartbeat is unsigned or did not reach the shared repo reports `own_heartbeat_unpublished`. A heartbeat is also signed for the deployment's configured `context` in `keepers.json`, so one signed for another deployment is refused. A config that names a host or key twice, or pins this host's own key to a peer, is refused. Existing unsigned keepers show `peer_unverifiable` until they run this version and are pinned; see [keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.760 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.725, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.759 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.723, moved by Ouro Current.
