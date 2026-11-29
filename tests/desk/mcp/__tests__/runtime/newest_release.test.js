@@ -270,6 +270,8 @@ test("healReleaseCopies adds migrations to the newest legacy copy whatever versi
   assert.equal(failed.version, "3.2.117")
   assert.match(failed.reason, /download failed/u)
   assert.equal(existsSync(path.join(legacy, "migrations")), false)
+  const newer = await healReleaseCopies({ env, copiesDir, fetchFn: github("3.2.117", { tarball: () => gzipSync(tarOf(release("3.2.118"))) }).fetchFn })
+  assert.deepEqual(newer, { state: "none" }, "a copy one release behind is left for the release step, not reported as failed")
   const gh = github("3.2.117")
   assert.deepEqual(await healReleaseCopies({ env, copiesDir, fetchFn: gh.fetchFn }), { state: "healed", version: "3.2.117" })
   assert.equal(readFileSync(path.join(legacy, "migrations", "02-tidy-desk.md"), "utf8"), "migration")

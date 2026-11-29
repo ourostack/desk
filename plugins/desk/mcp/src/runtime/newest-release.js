@@ -70,7 +70,7 @@ async function addMigrations({ doFetch, copiesDir, version, budgetMs }) {
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, data)
     }
-    if (tarVersion !== version) return { ok: false, reason: `the newest release is ${tarVersion ?? "unreadable"}, not ${version}` }
+    if (tarVersion !== version) return { ok: false, superseded: tarVersion !== null, reason: `the newest release is ${tarVersion ?? "unreadable"}, not ${version}` }
     if (!existsSync(path.join(stage, "migrations"))) return { ok: false, reason: "the release has no migrations folder" }
     // Another start may have added them first.
     if (!existsSync(path.join(dir, "migrations"))) renameWithRetry(path.join(stage, "migrations"), path.join(dir, "migrations"))
@@ -96,6 +96,8 @@ export async function healReleaseCopies({ env, homeDir = os.homedir(), fetchFn, 
   if (newest === undefined || existsSync(path.join(copiesDir, newest, "migrations"))) return { state: "none" }
   // istanbul ignore next -- outside a node:test run the real fetch is used; every test hands its own.
   const result = await addMigrations({ doFetch: fetchFn ?? globalThis.fetch, copiesDir, version: newest, budgetMs })
+  // A copy older than the newest release is not healed: the release step makes the newer copy, which has its migrations.
+  if (result.superseded === true) return { state: "none" }
   return result.ok ? { state: "healed", version: newest } : { state: "failed", version: newest, reason: result.reason }
 }
 
