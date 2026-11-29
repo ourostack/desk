@@ -440,6 +440,38 @@ test("shellQuote keeps a path with spaces and quotes one word", () => {
   assert.match(migrationCommand("/p", "02-x", { tools: true }), / run 02-x --tools-root <root\.path> --tools-person <write_scope\.person; leave out when none>$/u)
 })
 
+test("the recovery command names a runner that is on disk and defines the migration, not a root without one", async () => {
+  const home = realpathSync(await mkTempRoot("desk-runner-root-"))
+  const env = { HOME: home, XDG_CACHE_HOME: path.join(home, "cache") }
+  const copies = path.join(home, "cache", "ouroboros-skills", "desk", "release-copies")
+  const copy = (version, { script = true, migration = true, complete = true } = {}) => {
+    const dir = path.join(copies, version)
+    mkdirSync(path.join(dir, "mcp", "scripts"), { recursive: true })
+    mkdirSync(path.join(dir, "migrations"), { recursive: true })
+    if (script) writeFileSync(path.join(dir, "mcp", "scripts", "migrations.js"), "")
+    if (migration) writeFileSync(path.join(dir, "migrations", "02-tidy-desk.md"), "")
+    if (complete) writeFileSync(path.join(dir, ".complete.json"), "{}")
+    return dir
+  }
+  const bare = path.join(home, "sessions", "root-1", "desk")
+  mkdirSync(path.join(bare, "migrations"), { recursive: true })
+  writeFileSync(path.join(bare, "migrations", "02-tidy-desk.md"), "")
+  copy("3.2.730", { migration: false })
+  copy("3.2.729")
+  const newest = copy("3.2.731")
+  copy("3.2.732", { complete: false })
+  const entry = [{ id: "02-tidy-desk", state: "unchecked" }]
+  const runner = (root) => path.join(root, "mcp", "scripts", "migrations.js")
+  assert.ok(migrationLine(entry, bare, "linux", env).includes(`node ${shellQuote(runner(newest))} run 02-tidy-desk`), "the newest complete copy that has both the script and the migration")
+  const own = copy("3.2.740")
+  assert.ok(migrationLine(entry, own, "linux", env).includes(`node ${shellQuote(runner(own))} run`), "a root that can run the migration keeps its own runner")
+  assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: path.join(home, "none") }).includes(`node ${shellQuote(runner("/p"))} run`), "with no runner anywhere the line is unchanged")
+  const lone = path.join(home, "lone")
+  mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "3.2.731"), { recursive: true })
+  mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "not-a-version"), { recursive: true })
+  assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: lone }).includes(`node ${shellQuote(runner("/p"))} run`), "release copies that cannot run it leave the line unchanged")
+})
+
 // ── What the startup hooks find ──────────────────────────────────────────
 
 test("pendingMigrations sorts every fired Detect into what the startup line asks for", async () => {

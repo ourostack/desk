@@ -1170,7 +1170,7 @@ function buildInstructionItems(ctx) {
   const namedBlockers = taskQuery !== null ? blockingClones(task, repoStateList) : []
   if (namedBlockers.length > 0) add(askThenHandOff(namedBlockers, task.task))
   for (const entry of migrationEntries) {
-    add(migrationLine([entry], ctx.pluginRoot, ctx.platform).replace(/^Desk migrations: /u, ""))
+    add(migrationLine([entry], ctx.pluginRoot, ctx.platform, ctx.env).replace(/^Desk migrations: /u, ""))
   }
   add(
     `Use the absolute path ${root.path} for the desk in every command and tool call. Each shell call starts fresh, so an exported \`$DESK\` would not persist; where a Desk skill says \`$DESK\`, it means this path.`,
@@ -1316,7 +1316,7 @@ export async function bootOnce({
     ] }
   }
   if (stopForMigration) {
-    const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform).replace(/^Desk migrations: /u, ""))
+    const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform, env).replace(/^Desk migrations: /u, ""))
     return { ...emptyResult({ status: "degraded", degraded, pending, root, host }), instructions, migrations: migrationSummary }
   }
 
@@ -1553,7 +1553,7 @@ export async function bootOnce({
   const otherWork = await others
   const releaseFinding = await releaseAlert
   const status = healthWord(degraded)
-  const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
+  const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, env, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
   const instructions = buildInstructions(instructionContext)
   return {
     boot_complete: true,
