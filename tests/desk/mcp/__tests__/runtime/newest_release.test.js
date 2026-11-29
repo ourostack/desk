@@ -2,7 +2,7 @@
 import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { PassThrough } from "node:stream"
 import { gzipSync } from "node:zlib"
@@ -284,6 +284,7 @@ test("healReleaseCopies adds migrations to the newest legacy copy whatever versi
     ["switched off", { env: { ...env, DESK_NEWEST_RELEASE: "0" } }],
     ["a headless evaluator", { env: { ...env, DESK_FACTORY_HEADLESS: "1" } }],
     ["an unreadable running version", { pluginRoot: plain + "-missing" }],
+    ["no plugin root at all", { pluginRoot: undefined }],
   ]) {
     const result = await heal({ ...options, fetchFn: refused.fetchFn })
     assert.equal(result.state, "none", why)
@@ -297,6 +298,47 @@ test("healReleaseCopies adds migrations to the newest legacy copy whatever versi
   assert.equal(readFileSync(path.join(legacy, "migrations", "02-tidy-desk.md"), "utf8"), "migration")
   assert.deepEqual(await heal({ fetchFn: gh.fetchFn }), { state: "none" })
   assert.equal(gh.tarballs(), 1)
+})
+
+test("healReleaseCopies leaves a legacy copy as it was, with the reason, when the release cannot supply its migrations", async () => {
+  const { pluginRoot, env, copiesDir } = await install("newest-heal-refuse-")
+  writeFileSync(path.join(pluginRoot, "plugin.json"), JSON.stringify({ version: "3.2.116" }))
+  const legacy = path.join(copiesDir, "3.2.117")
+  mkdirSync(path.join(legacy, "mcp"), { recursive: true })
+  writeFileSync(path.join(legacy, ".complete.json"), "{}")
+  mkdirSync(path.join(copiesDir, "3.2.999"), { recursive: true })
+  const heal = (tarball) => healReleaseCopies({ env, pluginRoot, copiesDir, fetchFn: github("3.2.117", { tarball }).fetchFn })
+  const without = release("3.2.117")
+  delete without[`${top}/plugins/desk/migrations/02-tidy-desk.md`]
+  const noManifest = release("3.2.117")
+  delete noManifest[`${top}/plugins/desk/plugin.json`]
+  const huge = release("3.2.117", { [`${top}/plugins/desk/migrations/big.md`]: Buffer.alloc(61 * 1024 * 1024) })
+  const cases = [
+    [() => gzipSync(tarOf(huge)), /migrations were too large/u],
+    [() => gzipSync(tarOf(without)), /no migrations folder/u],
+    [() => gzipSync(tarOf(noManifest)), /newest release is unreadable/u],
+    [() => { throw Object.assign(new Error("late"), { name: "AbortError" }) }, /did not finish in time/u],
+  ]
+  for (const [tarball, reason] of cases) {
+    const result = await heal(tarball)
+    assert.equal(result.state, "failed")
+    assert.match(result.reason, reason)
+    assert.equal(result.version, "3.2.117", "a copy that is not complete is never the one healed")
+    assert.equal(existsSync(path.join(legacy, "migrations")), false)
+  }
+  // Another start adds them while this one downloads: nothing is replaced.
+  // The newest complete copy is the one that is checked: an older legacy copy beside a newer one that has its migrations is left alone.
+  const newerWhole = path.join(copiesDir, "3.2.118")
+  mkdirSync(path.join(newerWhole, "migrations"), { recursive: true })
+  writeFileSync(path.join(newerWhole, ".complete.json"), "{}")
+  assert.deepEqual(await heal(() => gzipSync(tarOf(release("3.2.117")))), { state: "none" })
+  rmSync(newerWhole, { recursive: true })
+  const raced = await healReleaseCopies({ env, pluginRoot, copiesDir, fetchFn: async (url) => {
+    mkdirSync(path.join(legacy, "migrations"))
+    return github("3.2.117").fetchFn(url)
+  } })
+  assert.deepEqual(raced, { state: "healed", version: "3.2.117" })
+  assert.deepEqual(readdirSync(path.join(legacy, "migrations")), [])
 })
 
 test("the outcome sentence is empty for a state with nothing to say", () => {

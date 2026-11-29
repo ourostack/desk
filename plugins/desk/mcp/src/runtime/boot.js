@@ -1295,7 +1295,7 @@ export async function bootOnce({
   if (!(taskOnly && taskQuery !== null) && !startupChangesNothing(env) && !existsSync(path.join(pluginRoot, "migrations"))) {
     await healNow()
     if (heal.state === "failed") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and Desk could not add them (${heal.reason})`)
-    if (heal.state === "superseded") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and ${heal.latest} is newer; the next session start runs ${heal.latest}, which has them`)
+    if (heal.state === "superseded") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and ${heal.latest} is newer; they are checked once Desk runs a release that has them`)
   }
   try {
     // A task-only boot follows a full boot of the same session, which ran the migration checks.
