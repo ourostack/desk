@@ -266,19 +266,24 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
  * `migrations/` cannot run the migration, so a path alone is not a recovery command.
  */
 function runnerRoot(pluginRoot, id, env) {
+  return runnableRoot(pluginRoot, id, env) ?? pluginRoot
+}
+
+/** The root `runnerRoot` finds a runnable runner in, or null when none on disk can run `id`. */
+export function runnableRoot(pluginRoot, id, env) {
   const runs = (root) => statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() === true && statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
   if (runs(pluginRoot)) return pluginRoot
   const cacheHome = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : path.join(env.HOME || os.homedir(), ".cache")
   const copies = path.join(cacheHome, "ouroboros-skills", "desk", "release-copies")
   let names = []
-  try { names = readdirSync(copies) } catch { return pluginRoot }
+  try { names = readdirSync(copies) } catch { return null }
   const versions = names.map((name) => ({ name, parts: /^(\d+)\.(\d+)\.(\d+)$/u.exec(name)?.slice(1).map(Number) })).filter((entry) => entry.parts !== undefined)
   versions.sort((a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2])
   for (const { name } of versions.reverse()) {
     const dir = path.join(copies, name)
     if (statSyncOrNull(path.join(dir, ".complete.json"))?.isFile() === true && runs(dir)) return dir
   }
-  return pluginRoot
+  return null
 }
 
 function statSyncOrNull(file) {

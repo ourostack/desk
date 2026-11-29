@@ -48,6 +48,39 @@ function copyMcpRoot({ copiesDir, version }) {
   return existsSync(path.join(dir, COMPLETE_FILE)) ? path.join(dir, "mcp") : null
 }
 
+/**
+ * A copy made before copies kept `migrations/` is marked complete without them, and an older loader reuses it as it is, so
+ * `migrations.js` in it cannot run any migration. Adds the folder from the release tarball when it is the same version as the
+ * copy. Returns whether the copy now has it; the copy is otherwise untouched, and a failure leaves it as it was.
+ */
+async function addMigrations({ doFetch, copiesDir, version, budgetMs }) {
+  const dir = path.join(copiesDir, version)
+  const stage = path.join(copiesDir, `.stage-migrations-${process.pid}-${Date.now()}`)
+  try {
+    const tar = await fetchBody(doFetch, RELEASE_TARBALL_URL, budgetMs, readTarball)
+    let total = 0
+    let tarVersion = null
+    for (const { name, data } of tarFiles(tar)) {
+      const rest = copyPath(name)
+      if (rest === "plugin.json") tarVersion = JSON.parse(data.toString("utf8")).version
+      if (rest === null || !rest.startsWith("migrations/")) continue
+      total += data.length
+      if (total > MAX_EXTRACTED_BYTES) return false
+      const target = path.join(stage, ...rest.split("/"))
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, data)
+    }
+    if (tarVersion !== version || !existsSync(path.join(stage, "migrations"))) return false
+    // Another start may have added them first.
+    if (!existsSync(path.join(dir, "migrations"))) renameWithRetry(path.join(stage, "migrations"), path.join(dir, "migrations"))
+    return true
+  } catch {
+    return false
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+}
+
 /** Entries of a gzip-decompressed tar as `{ name, data }` for regular files, reading the pax long names git archive writes. Throws on a malformed archive. */
 export function* tarFiles(buffer) {
   let offset = 0
@@ -168,7 +201,10 @@ export async function ensureNewestRelease({ env, pluginRoot, running, agentHost,
   if (order === null) return fellBack(undefined, "the release channel's version was not readable")
   if (order >= 0) return { state: "current", running, latest }
   const ready = copyMcpRoot({ copiesDir, version: latest })
-  if (ready !== null) return { state: "loaded", running, latest, mcpRoot: ready }
+  if (ready !== null) {
+    if (!existsSync(path.join(copiesDir, latest, "migrations"))) await addMigrations({ doFetch, copiesDir, version: latest, budgetMs: Math.max(0, budgetMs - (now() - started)) })
+    return { state: "loaded", running, latest, mcpRoot: ready }
+  }
   const stage = path.join(copiesDir, `.stage-${process.pid}-${started}`)
   try {
     const tar = await fetchBody(doFetch, RELEASE_TARBALL_URL, Math.max(0, budgetMs - (now() - started)), readTarball)

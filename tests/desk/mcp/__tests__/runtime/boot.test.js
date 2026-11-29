@@ -1773,6 +1773,25 @@ test("bootOnce: migrations run first; a pending one that needs a restart stops b
   assert.ok(cannotRun.degraded.some((line) => line.includes("its Migrate failed")))
 })
 
+test("bootOnce: a migration stop with no runnable runner on disk first lets the release step add a legacy copy's migrations", async () => {
+  const root = await mkDeskWorkspace()
+  const pluginRoot = await mkTempRoot("boot-runner-")
+  await fs.mkdir(path.join(pluginRoot, "mcp", "scripts"), { recursive: true })
+  await fs.mkdir(path.join(pluginRoot, "migrations"), { recursive: true })
+  await fs.writeFile(path.join(pluginRoot, "mcp", "scripts", "migrations.js"), "")
+  await fs.writeFile(path.join(pluginRoot, "migrations", "01-move.md"), "")
+  const env = osEnv({ DESK: root, XDG_CACHE_HOME: await mkTempRoot("boot-cache-") })
+  const asked = []
+  const staleDeskFn = async (options) => { asked.push(options.pluginRoot); return null }
+  const migrationsFn = async () => [{ id: "01-move", state: "restart", description: "moves the desk" }]
+  await healthyBoot(root, { env, migrationsFn, staleDeskFn, pluginRoot })
+  assert.deepEqual(asked, [], "a runner that can run it needs no download")
+  const bare = await mkTempRoot("boot-no-runner-")
+  const stopped = await healthyBoot(root, { env, migrationsFn, staleDeskFn: async (options) => { asked.push(options.pluginRoot); throw new Error("offline") }, pluginRoot: bare })
+  assert.deepEqual(asked, [bare], "without one it asks first, and an answer that fails changes nothing")
+  assert.equal(stopped.status, "degraded")
+})
+
 test("bootOnce: agent-work, unchecked and ran migrations become instructions while boot continues", async () => {
   const root = await mkDeskWorkspace()
   const result = await healthyBoot(root, {

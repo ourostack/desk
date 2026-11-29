@@ -81,7 +81,7 @@ import { openNotes } from "./inbox.js"
 import { runtimeResolverFailure } from "../desk/runtime-resolver.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import { healthWord, syncDegradation } from "./health.js"
-import { pendingMigrations, migrationLine, bashHint } from "./pending-migrations.js"
+import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pending-migrations.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
@@ -1316,6 +1316,9 @@ export async function bootOnce({
     ] }
   }
   if (stopForMigration) {
+    // A release copy an older loader made lacks the migrations folder, and the step that checks the release channel adds it; it only
+    // runs after this return, so when no runner on disk can run a pending migration it runs first (bounded by its own budget, never rejects).
+    if (!startupChangesNothing(env) && migrationEntries.some((entry) => runnableRoot(pluginRoot, entry.id, env) === null)) await Promise.resolve().then(() => staleDeskFn({ env, pluginRoot, agentHost: host.agent, now })).catch(() => null)
     const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform, env).replace(/^Desk migrations: /u, ""))
     return { ...emptyResult({ status: "degraded", degraded, pending, root, host }), instructions, migrations: migrationSummary }
   }
