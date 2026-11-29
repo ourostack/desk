@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.756 — 2026-11-29
+
+The headless turn-end gate no longer lets a closed, unmerged pull request end a lane as `done`: it asks GitHub for each pull request's state and accepts only an open or merged one. The `check` command also takes `--card <task card>` and records that card in the ledger instead of the branch name, so a merged pull request counts toward the task it belongs to. Callers must add `--card`; without it the command exits 2 and says so. See [keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.755 — 2026-11-29
 
 Desk's MCP server now vendors Ouro UI v1.3.721, moved by Ouro Current.
