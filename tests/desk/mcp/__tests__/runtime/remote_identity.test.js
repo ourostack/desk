@@ -356,3 +356,12 @@ test("a checkout that is not a partial clone, or has no token or override, is le
   assert.equal(remoteIdentityEnv({ root, args: ["write-tree"], env: plain, spawn: partial.spawn, cache: new Map() }), plain, "no token and no override")
   assert.match(remoteIdentityEnv({ root, args: ["write-tree"], env, spawn: partial.spawn, cache: new Map() }).GIT_CONFIG_PARAMETERS, /--user arimendelow /u, "a partial clone with a token that cannot reach it")
 })
+
+test("an inherited enterprise token that can reach an enterprise desk is probed through its own variable and kept", async () => {
+  const root = await mkTempRoot("desk-lazy-ghe-")
+  git(root, ["init", "-q"])
+  const { spawn: base } = fakeSpawn({ config: { "remote.origin.promisor": "true", "remote.origin.url": "https://example.ghe.com/org/desk.git" }, logins: ["a"], access: { a: { pull: true, push: true } } })
+  const spawn = (command, args, options) => (command === "gh" && args[0] === "api" ? { status: 0, stdout: `${options.env.GH_ENTERPRISE_TOKEN === "ghe-token" || options.env.GH_TOKEN === "secret-a"}\n`, stderr: "" } : base(command, args, options))
+  const env = { GH_ENTERPRISE_TOKEN: "ghe-token" }
+  assert.equal(remoteIdentityEnv({ root, args: ["write-tree"], env, spawn, cache: new Map() }), env)
+})

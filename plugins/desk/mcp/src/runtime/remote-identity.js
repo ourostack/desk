@@ -159,7 +159,7 @@ function inheritedCanUse({ host, token, owner, repo, push, env, spawn, cache, no
   const digest = createHash("sha256").update(token).digest("hex")
   return remembered(cache, now, ["inherited", host, digest, owner, repo, push].join("\0"), () => {
     const field = push ? "push" : "pull"
-    const result = spawn("gh", ["api", `repos/${owner}/${repo}`, "--hostname", host, "--jq", `.permissions.${field}`], { windowsHide: true, encoding: "utf8", timeout: ACCESS_TIMEOUT_MS, env: { ...cleanEnv(env), GH_TOKEN: token } })
+    const result = spawn("gh", ["api", `repos/${owner}/${repo}`, "--hostname", host, "--jq", `.permissions.${field}`], { windowsHide: true, encoding: "utf8", timeout: ACCESS_TIMEOUT_MS, env: { ...cleanEnv(env), [host === "github.com" ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN"]: token } })
     return result.status === 0 && result.stdout.trim() === "true"
   })
 }
