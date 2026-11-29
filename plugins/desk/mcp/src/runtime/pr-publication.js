@@ -95,7 +95,7 @@ const FIRST_PUSH_MS = 60_000
 const REPEAT_PUSH_MS = 330_000
 
 // GitHub lists at most 250 commits for one pull request, and checks that read a PR's commits fail past that.
-export const MAX_PR_COMMITS = 200
+const MAX_PR_COMMITS = 200
 
 /** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it.
  *  A candidate more than MAX_PR_COMMITS ahead of `onto` goes up in ancestry-ordered batches, each its own pull request. */
