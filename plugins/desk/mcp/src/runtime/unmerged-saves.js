@@ -273,7 +273,6 @@ const STRANDED_AFTER_MS = 10 * 60_000
 // Open desk/publish/* pull requests against `base` that this desk never recorded (another machine's save, or a record lost) and
 // that GitHub reports as conflicting or that have been open past STRANDED_AFTER_MS: recorded from the time they were opened, so
 // settlement requalifies and merges them, and they are as loud as any other waiting save.
-
 function adoptConflicting({ spawnGit, root, env, repo, base, known }) {
   const listed = ghRun(spawnGit, root, ["pr", "list", "--repo", repo.full, "--state", "open", "--base", base, "--limit", "200", "--json", "url,headRefName,headRefOid,baseRefName,mergeable,createdAt"])
   for (const pr of JSON.parse(listed.stdout)) {

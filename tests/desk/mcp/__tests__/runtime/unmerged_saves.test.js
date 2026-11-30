@@ -12,6 +12,8 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import * as syncWorker from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import * as savesModule from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { abandonedComment, allStuckSaves, hasSettledSave, repositoryOf, savesFor, settleSaves, settlementDiagnostic, stuckLine, stuckSaves, withStuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
@@ -985,4 +987,172 @@ test("a first measurement that cannot be saved says no measurement exists, and a
   assert.match(outcome.errors[0], /pull\/1: size not recorded .*no measurement is recorded, so the size stays unverified/u)
   assert.doesNotMatch(outcome.errors[0], /earlier count/u)
   assert.match(settlementDiagnostic(outcome), /^\[desk-mcp\] unmerged saves: .*pull\/1/u)
+})
+
+// Amendment B (#2055): a size that could not be saved is kept in a separate, bounded warning record that every owner-facing reply reads.
+const stuckAt = ({ desk, env }) => ({ root: desk, env, now: () => Date.now() + 60 * MINUTE })
+const warningPath = (world) => syncWorker.syncWarningsPath({ root: world.desk, env: world.env })
+const statusPath = (world) => syncWorker.syncStatusPath({ root: world.desk, env: world.env })
+const warnUrl = (n) => `https://github.example/team/workspace/pull/${n}`
+const warnOf = (world, n, reason = "disk full") => savesModule.recordSizeWarning({ root: world.desk, env: world.env, url: warnUrl(n), reason })
+
+// Fails both the status write and the warning write at the measurement, then puts the folders back.
+async function obstructBoth(env, spawnGit, run) {
+  const sync = path.join(resolveDeskStateDir({ env }), "sync")
+  const warnings = path.join(resolveDeskStateDir({ env }), "sync-warnings")
+  let blocked = false
+  const restore = () => { if (blocked) { rmSync(sync, { force: true }); renameSync(`${sync}.aside-2055`, sync); rmSync(warnings, { force: true, recursive: true }); blocked = false } }
+  const blocking = (command, args, options) => {
+    if (!blocked && args.includes("rev-list") && args.includes("--count") && !args.includes("--left-right")) {
+      blocked = true
+      renameSync(sync, `${sync}.aside-2055`)
+      writeFileSync(sync, "in the way")
+      writeFileSync(warnings, "in the way")
+    }
+    return spawnGit(command, args, options)
+  }
+  try { return await run(blocking) } finally { restore() }
+}
+
+test("2055 warning: a failed refresh after a cached count within the limit is reported unverified with the PR and recovery, not as reassurance", async () => {
+  const w = await legacyOversized("warn-cached")
+  const cached = { commits: 199, limit: 200, base: w.base, root: w.desk, at: "2026-11-28T00:00:00.000Z" }
+  updateSyncStatus(w.desk, w.env, (current) => ({ unmerged_saves: current.unmerged_saves.map((save) => ({ ...save, size: cached })) }))
+  const outcome = await obstructStatus(w.env, w.gh, (spawnGit) => settleSaves({ root: w.desk, env: w.env, spawnGit, clock: clockOf() }))
+  assert.equal(outcome.errors.length, 1)
+  const reply = withStuckSaves({ ok: true }, stuckAt(w))
+  const [save] = reply.desk_unmerged_saves
+  assert.deepEqual([save.size_unverified, save.commits, save.size_measured_at], ["measurement_not_saved", 199, cached.at])
+  assert.match(reply.desk_unmerged_note, /pull\/1 .*could not save a fresh measurement.*earlier count of 199 \(measured 2026-11-28T00:00:00\.000Z\) is historical, not current.*sync-push\.js/u)
+  assert.equal(reply.desk_unmerged_warnings.entries[0].pr, warnUrl(1))
+  assert.match(reply.desk_unmerged_note, /do not report it as verified/u)
+})
+
+test("2055 warning: a warning is reported with no saves listed, with an unreadable saves record, and an unreadable record is never read as clean", async () => {
+  const w = await world("warn-reply")
+  const clean = withStuckSaves({ ok: true }, stuckAt(w))
+  assert.deepEqual(clean, { ok: true })
+  warnOf(w, 7)
+  const warned = withStuckSaves({ ok: true }, stuckAt(w))
+  assert.equal(warned.desk_unmerged_saves, undefined)
+  assert.deepEqual(warned.desk_unmerged_warnings.entries.map((entry) => entry.pr), [warnUrl(7)])
+  assert.match(warned.desk_unmerged_note, /pull\/7: .*disk full/u)
+  mkdirSyncFor(statusPath(w))
+  writeFileSync(statusPath(w), "{ not json")
+  const unreadable = withStuckSaves({ ok: true }, stuckAt(w))
+  assert.equal(unreadable.desk_unmerged_warnings.saves_list, "unreadable")
+  assert.match(unreadable.desk_unmerged_note, /cannot say there are no unmerged saves/u)
+})
+
+function mkdirSyncFor(file) { require_mkdir(path.dirname(file)) }
+function require_mkdir(dir) { spawnSync("mkdir", ["-p", dir]) }
+
+test("2055 warning: only a missing warning record is none; malformed, wrong-shaped and unreadable ones are unverified", async () => {
+  const w = await world("warn-kinds")
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "none")
+  const file = warningPath(w)
+  mkdirSyncFor(file)
+  for (const text of ["{ not json", "[]", "null", JSON.stringify({ entries: "x" }), JSON.stringify({ entries: [{ url: 1 }], overflow: 0 })]) {
+    writeFileSync(file, text)
+    assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "unreadable", text)
+    const reply = withStuckSaves({ ok: true }, stuckAt(w))
+    assert.equal(reply.desk_unmerged_warnings.warnings, "unreadable", text)
+    assert.match(reply.desk_unmerged_note, /record of size warnings is unreadable/u)
+  }
+  rmSync(file)
+  spawnSync("mkdir", ["-p", file])
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "unreadable", "a directory in its place")
+})
+
+test("2055 warning: a malformed record is set aside and the new warning keeps the lost history explicit, never starting from empty", async () => {
+  const w = await world("warn-lost")
+  const file = warningPath(w)
+  mkdirSyncFor(file)
+  writeFileSync(file, "{ not json")
+  warnOf(w, 1)
+  const read = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  assert.deepEqual([read.state, read.entries.length, read.lost], ["present", 1, true])
+  assert.match(withStuckSaves({ ok: true }, stuckAt(w)).desk_unmerged_note, /earlier warnings were lost/u)
+})
+
+test("2055 warning: at most 20 warnings are kept, a repeat for one PR replaces its entry, and overflow is counted and never clear", async () => {
+  const w = await world("warn-cap")
+  for (let n = 1; n <= 20; n += 1) warnOf(w, n)
+  warnOf(w, 3, "again")
+  let read = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  assert.deepEqual([read.entries.length, read.overflow], [20, 0])
+  assert.equal(read.entries.filter((entry) => entry.url === warnUrl(3)).length, 1)
+  warnOf(w, 21)
+  warnOf(w, 22)
+  read = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  assert.deepEqual([read.entries.length, read.overflow], [20, 2])
+  const reply = withStuckSaves({ ok: true }, stuckAt(w))
+  assert.equal(reply.desk_unmerged_warnings.overflow, 2)
+  assert.match(reply.desk_unmerged_note, /2 more .*not listed/u)
+})
+
+test("2055 warning: clearing removes only the observed generation, even when a newer warning shares its time or the clock went back", async () => {
+  const w = await world("warn-generation")
+  warnOf(w, 1)
+  warnOf(w, 2)
+  const observed = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  savesModule.recordSizeWarning({ root: w.desk, env: w.env, url: warnUrl(1), reason: "newer", at: new Date(0) })
+  savesModule.clearSizeWarnings({ root: w.desk, env: w.env, observed, url: warnUrl(1) })
+  savesModule.clearSizeWarnings({ root: w.desk, env: w.env, observed, url: warnUrl(2) })
+  const read = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  assert.deepEqual(read.entries.map((entry) => [entry.url, entry.reason]), [[warnUrl(1), "newer"]])
+  for (let n = 3; n <= 23; n += 1) warnOf(w, n)
+  const full = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  warnOf(w, 24)
+  savesModule.clearSizeWarnings({ root: w.desk, env: w.env, observed: full, rootLevel: true })
+  assert.ok(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).overflow > 0, "overflow noted after the observation survives it")
+  savesModule.clearSizeWarnings({ root: w.desk, env: w.env, observed: syncWorker.readSyncWarnings({ root: w.desk, env: w.env }), rootLevel: true })
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).overflow, 0)
+})
+
+test("2055 warning: a measurement that is saved clears its warning; one that could not be saved, or whose receipt vanished, does not", async () => {
+  const w = await legacyOversized("warn-clear")
+  warnOf(w, 1)
+  await obstructStatus(w.env, w.gh, (spawnGit) => settleSaves({ root: w.desk, env: w.env, spawnGit, clock: clockOf() }))
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).entries.length, 1, "a failed save leaves the warning")
+  let removed = false
+  settleSaves({ root: w.desk, env: w.env, clock: clockOf(), spawnGit: (command, args, options) => {
+    if (!removed && args.includes("rev-list") && args.includes("--count") && !args.includes("--left-right")) { removed = true; updateSyncStatus(w.desk, w.env, { unmerged_saves: [] }) }
+    return w.gh(command, args, options)
+  } })
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).entries.length, 1, "a receipt that vanished was not measured")
+  updateSyncStatus(w.desk, w.env, { unmerged_saves: [{ url: warnUrl(1), head: w.head, branch: `desk/publish/${w.head}`, base: "main", since: new Date(Date.now() - 480 * MINUTE).toISOString() }] })
+  settleWith(w, w.gh)
+  assert.equal(stuckNow(w)[0].size.commits, 201)
+  assert.deepEqual(withStuckSaves({ ok: true }, stuckAt(w)).desk_unmerged_warnings, undefined)
+})
+
+test("2055 warning: a receipt resolved as merged takes only its own observed warning with it", async () => {
+  const w = await legacyOversized("warn-terminal")
+  warnOf(w, 1)
+  warnOf(w, 9)
+  settleWith(w, w.reporting({ state: "MERGED" }))
+  assert.deepEqual(readSyncStatus({ root: w.desk, env: w.env }).unmerged_saves, [])
+  assert.deepEqual(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).entries.map((entry) => entry.url), [warnUrl(9)])
+})
+
+test("2055 warning: when the warning cannot be saved either, the report says no durable record exists", async () => {
+  const w = await legacyOversized("warn-dual")
+  const outcome = await obstructBoth(w.env, w.gh, (spawnGit) => settleSaves({ root: w.desk, env: w.env, spawnGit, clock: clockOf() }))
+  assert.equal(outcome.errors.length, 1)
+  assert.match(outcome.errors[0], /size not recorded .*the warning could not be saved either, so nothing durable tells the owner; only this message does/u)
+})
+
+test("2055 warning: boot and drains status carry the same warnings", async () => {
+  const w = await world("warn-callers")
+  warnOf(w, 5)
+  const note = savesModule.ownerWarningNote({ root: w.desk, env: w.env })
+  assert.match(note, /pull\/5: .*disk full/u)
+  assert.match(formatBootText({ status: "ready", unmerged_warnings: note }), /## Unmerged saves\n\n.*pull\/5/u)
+  const out = []
+  const code = await runDrainsCli({ argv: ["status"], script: path.resolve("plugins/desk/mcp/scripts/drains.js"), env: w.env, now: () => Date.now(), io: { stdout: { write: (text) => out.push(text) }, stderr: { write: () => {} } } })
+  assert.equal(code, 0)
+  assert.ok(JSON.parse(out.join("")).status.some((line) => line.includes("unmerged save size unverified") && line.includes("pull/5")))
+  writeFileSync(statusPath(w), "{ not json")
+  assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /cannot say there are no unmerged saves/u)
 })
