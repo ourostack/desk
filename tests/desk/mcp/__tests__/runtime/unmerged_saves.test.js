@@ -1302,3 +1302,18 @@ test("2055 warning: an unreadable warning record is never replaced when its back
   assert.deepEqual((await fs.readdir(path.dirname(file))).filter((name) => name.endsWith(".tmp")), [], "no temporary file is left")
   assert.equal(syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, (current) => current).lost, true, "with the backup possible again the replacement is installed")
 })
+
+test("2055 warning: the backup of an unreadable warning record survives pruning even when older backups sort after it, and the bound holds", async () => {
+  const w = await world("warn-backup-retained")
+  warnOf(w, 12)
+  const file = warningPath(w)
+  const dir = path.dirname(file)
+  writeFileSync(file, "{ not json")
+  // Backups from a clock that ran ahead: their names sort after any backup made now.
+  for (const n of [1, 2, 3]) writeFileSync(`${file}.invalid-9999-12-31T00-00-00.000Z-0000000${n}`, `old ${n}`)
+  assert.equal(syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, (current) => current).lost, true)
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "present", "the original is replaced only after its bytes are kept")
+  const backups = await Promise.all((await fs.readdir(dir)).filter((name) => name.includes(".invalid-")).map((name) => fs.readFile(path.join(dir, name), "utf8")))
+  assert.equal(backups.length, 3, "retention stays bounded")
+  assert.ok(backups.includes("{ not json"), "the replaced record's bytes are in a kept backup")
+})

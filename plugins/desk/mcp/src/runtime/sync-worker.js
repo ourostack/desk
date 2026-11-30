@@ -412,12 +412,12 @@ function releaseStatusLock({ file, token }) {
   }
 }
 
-/** Keeps the newest `INVALID_STATUS_KEPT` set-aside records beside `file`. Best effort. */
-function pruneInvalidStatusFiles(file) {
+/** Keeps `INVALID_STATUS_KEPT` set-aside records beside `file`: `protect` (the one just made, whatever its name sorts as) and the newest others. Best effort. */
+function pruneInvalidStatusFiles(file, protect = null) {
   const dir = path.dirname(file)
   const prefix = `${path.basename(file)}.invalid-`
-  const kept = readdirSync(dir).filter((name) => name.startsWith(prefix)).sort()
-  for (const name of kept.slice(0, -INVALID_STATUS_KEPT)) {
+  const kept = readdirSync(dir).filter((name) => name.startsWith(prefix) && name !== protect).sort()
+  for (const name of kept.slice(0, -(INVALID_STATUS_KEPT - (protect === null ? 0 : 1)))) {
     try {
       unlinkSync(path.join(dir, name))
     } catch {
@@ -428,9 +428,11 @@ function pruneInvalidStatusFiles(file) {
 
 /** Moves an invalid status record aside, so its evidence stays. Throws if it cannot, as the write that follows would fail the same way. */
 function keepInvalidCopy(file) {
+  let backup = null
   try {
     if (!lstatSync(file).isFile()) return
-    copyFileSync(file, `${file}.invalid-${new Date().toISOString().replace(/:/gu, "-")}-${randomUUID().slice(0, 8)}`)
+    backup = `${file}.invalid-${new Date().toISOString().replace(/:/gu, "-")}-${randomUUID().slice(0, 8)}`
+    copyFileSync(file, backup)
   } catch (error) {
     throw new Error(deskFailure({
       code: "sync_warning_backup_failed",
@@ -442,7 +444,7 @@ function keepInvalidCopy(file) {
     }))
   }
   try {
-    pruneInvalidStatusFiles(file)
+    pruneInvalidStatusFiles(file, path.basename(backup))
   } catch {
     // Pruning only trims older backups; the new backup above already exists.
   }
