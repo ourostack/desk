@@ -9,7 +9,8 @@
 //     session start resolves the same person.
 //   - desk: how Desk's tools and installed plugins' skills behave. It is recorded as system friction against the `owner`
 //     that carries the behaviour, which opens an improvement card; the lesson is in effect only once that card's change
-//     ships. A desk lesson without an owner is refused.
+//     ships, and storing the card is not delivery: the reply never says a curator or drain will act on it, and tells the agent to
+//     confirm one that can reach the card before calling the lesson kept. A desk lesson without an owner is refused.
 //   - team: how every teammate's agents work in a repository the team shares. The tool writes the line into that
 //     repository's root AGENTS.md itself, through a pull request it merges (lesson-team.js).
 //
@@ -32,7 +33,7 @@ import { stageAndCommitFiles } from "./_card-commit.js"
 import { commitFailureWords, heldFileRouteFor, UNFINISHED, unfinishedNext, withNext } from "../util/route-around.js"
 import { factoryPluginScan } from "./factory-context.js"
 import { friction_add } from "./friction.js"
-import { installedPlugins } from "./lesson-owners.js"
+import { activeDeskRepository, installedPlugins } from "./lesson-owners.js"
 import { addTeamLesson } from "./lesson-team.js"
 import { lead, oneLine, topicOf } from "./lesson-lines.js"
 import { fastForwardStateBranch } from "../runtime/desk-health.js"
@@ -65,11 +66,11 @@ function ownerOf(owner, { env, scan }) {
       fix: 'call lesson_add with {"owner":"brief", ...}',
     }))
   if (typeof owner !== "string") throw usage()
-  if (owner === "brief" || owner === "foundation") return { owner, plugin: "desk", frictionClass: "skill" }
+  if (owner === "brief" || owner === "foundation") return { owner, plugin: "desk", frictionClass: "skill", repository: activeDeskRepository(env) }
   const tool = /^tool:(.+)$/u.exec(owner)
   if (tool) {
     if (!TOOL_NAMES.includes(tool[1])) throw Object.assign(new Error(`lesson_add: Name a Desk tool: Desk has no tool named ${tool[1]}`), { code: "lesson_add_desk_has_no_tool_named" })
-    return { owner, plugin: "desk", frictionClass: "mcp_tool" }
+    return { owner, plugin: "desk", frictionClass: "mcp_tool", repository: activeDeskRepository(env) }
   }
   const skill = /^skill:([^:]+):(.+)$/u.exec(owner)
   if (!skill || !NAME.test(skill[1]) || !NAME.test(skill[2])) throw usage()
@@ -79,7 +80,27 @@ function ownerOf(owner, { env, scan }) {
     throw Object.assign(new Error(`lesson_add: Install the plugin for any host and record the lesson again: no plugin named ${skill[1]} is installed for any host on this machine (installed: ${[...plugins.keys()].sort().join(", ")}). If ${skill[1]} is a real plugin, install it here for any host and record the lesson again, or file the lesson in that plugin's own repository, through its pull requests or issues.`), { code: "lesson_add_no_plugin_named_is_installed" })
   }
   if (!existsSync(path.join(plugin.dir, "skills", skill[2], "SKILL.md"))) throw Object.assign(new Error(`lesson_add: Name a skill the plugin has: the ${skill[1]} plugin has no skill named ${skill[2]}`), { code: "lesson_add_the_plugin_has_no_skill" })
-  return { owner, plugin: skill[1], frictionClass: "skill" }
+  return { owner, plugin: skill[1], frictionClass: "skill", repository: plugin.repository }
+}
+
+// Who might act on a stored card. `state` is about a consumer that can reach the card, which nothing here confirms, so it is always
+// "unconfirmed"; the owner's repository is reported separately, with the reason when there is none.
+const NO_REPOSITORY = {
+  missing: "the owning plugin's manifest names no repository",
+  unsupported: "the owning plugin's manifest names a repository that is not on GitHub or can't be read as owner/name",
+  invalid: "the owning plugin's manifest has no plugin name, so it can't be trusted",
+  unreadable: "the owning plugin's manifest can't be read",
+}
+
+function routeOf(repository) {
+  return { state: "unconfirmed", repository: repository.repo, ...(repository.repo === null ? { repository_reason: NO_REPOSITORY[repository.reason] } : {}) }
+}
+
+function handoffWords(route) {
+  const confirm = "First confirm that a running curator or an issue drain that can reach this card will take it (a card stored only in this desk is invisible to a drain on the owner's repository); if one will, do not open another issue or start another drain. Do not report the lesson as kept until that is confirmed."
+  return route.repository === null
+    ? ` No curator or drain is confirmed, and Desk can't tell which repository carries this owner (${route.repository_reason}). ${confirm} Only if none will: resolve the owner's repository (do not guess one or file elsewhere), then file the owner issue carrying this lesson and get a drain started on it (or ask your coordinator to).`
+    : ` No curator or drain is confirmed. ${confirm} Only if none will: file an issue on the owner's repository, ${route.repository}, that carries this lesson AND get a drain started on it (or ask your coordinator to).`
 }
 
 async function readIfPresent(file) {
@@ -207,6 +228,7 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
     lesson: { owner: target.owner, topic },
   })
   const opened = ["opened", "duplicate", "reopened"].includes(added.improvement)
+  const route = routeOf(target.repository)
   const result = {
     status: "routed",
     scope: "desk",
@@ -214,8 +236,9 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
     path: added.path,
     improvement: added.improvement,
     in_effect: false,
+    ...(opened ? { route } : {}),
     message: opened
-      ? `Not in effect yet. ${added.improvement_path === undefined ? "An improvement card" : `Improvement card ${added.improvement_path}`} is open against ${target.owner}; the lesson takes effect when the change it asks for ships.`
+      ? `Not in effect yet. ${added.improvement_path === undefined ? "An improvement card" : `Improvement card ${added.improvement_path}`} is open against ${target.owner}; the lesson takes effect when the change it asks for ships.${handoffWords(route)}`
       : `Not in effect, and no improvement card opened (${added.improvement}), so nothing will act on this lesson yet. The note is in ${added.path}.`,
     ...(opened ? {} : { route_around: notOpenedRoute(added, target, topic, body) }),
   }
@@ -233,7 +256,7 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
  *
  * Returns, by scope:
  *   personal: { status: "added" | "updated" | "unchanged", scope, path, tier: "shelf", in_effect, message, commit? }
- *   desk:     { status: "routed", scope, owner, path, improvement, in_effect: false, message, improvement_key?, improvement_path?, commit?,
+ *   desk:     { status: "routed", scope, owner, path, improvement, in_effect: false, route? ({ state: "unconfirmed", repository: owner/name from the plugin's manifest or null, repository_reason? }), message, improvement_key?, improvement_path?, commit?,
  *               improvement_commit? }
  *   team:     { status: "merged" | "pr_open" | "failed", scope, repo, path, section, line, in_effect, message, pr?,
  *               commit?, account?, replaces?, stage?, reason?, claude_code_loads? }

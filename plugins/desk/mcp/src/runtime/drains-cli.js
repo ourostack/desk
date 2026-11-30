@@ -11,6 +11,7 @@ import { allStuckSaves, stuckLine } from "./unmerged-saves.js"
 import { pollRelays, readRelayConfig, readRelayStates, relayPaths, relayStatusLines, relaysOfPull, whyRelay } from "./relays.js"
 import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines } from "./pluginless-runtimes.js"
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
+import { readKeeperInputs } from "./keeper-inputs.js"
 import { keepersCheck, readKeeperConfig } from "./keepers.js"
 import { claimCard, leasePaths, leaseStatus } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
@@ -175,7 +176,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         if (!String(input.card).trim() || !String(input.owner).trim()) throw usageError("lease-owner-missing", "a claim needs both a card and the session that owns it", "run drains leases take --card <card> --owner <session id>")
         return withDesk(await leaseFile(() => claimCard({ paths: leasePaths({ env }), card: input.card, owner: input.owner, repo: input.repo, branch: input.branch, now: now(), env })), { script, env })
       }),
-      command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed or ownerless claims and a silent peer.", flags: { config: CONFIG } }, async (input) => {
+      command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed or ownerless claims, unfinished card work without a verified active claim and a silent peer.", flags: { config: CONFIG } }, async (input) => {
         const home = drainsHome({ env })
         const file = input.config ?? path.join(home, "keepers.json")
         let config
@@ -187,7 +188,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
         const { leases } = await leaseStatus({ paths: leasePaths({ env }), now: t, env })
         let result
-        try { result = await keepersCheck({ config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, now: t, identity }) } catch (error) {
+        try { result = await keepersCheck({ config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, inputs: readKeeperInputs({ desks: config.desks ?? [], now: t }), now: t, identity }) } catch (error) {
           /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
           if (typeof error?.keepersConfigInvalid !== "string") throw error
           throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} is ambiguous (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Give each peer its own host name and its own pinned publicKey, then run drains keepers check again." })

@@ -266,12 +266,19 @@ export function settleSaves(options) {
 /** The line a caller of `settleSaves` writes on its stderr when a size measurement could not be saved, or "" when every one was. */
 export const settlementDiagnostic = (outcome) => ((outcome?.errors ?? []).length === 0 ? "" : `[desk-mcp] unmerged saves: ${outcome.errors.join("; ")}\n`)
 
-// Open desk/publish/* pull requests against `base` that GitHub reports as conflicting and this desk never recorded (another
-// machine's save, or a record lost): recorded from the time they were opened, so they are as loud as any other waiting save.
+// A publication PR is armed by the process that opened it; one still open after this long was stranded (that process stopped, or
+// its machine is gone), so any desk may take it up and finish it. Younger ones are left to their publisher.
+const STRANDED_AFTER_MS = 10 * 60_000
+
+// Open desk/publish/* pull requests against `base` that this desk never recorded (another machine's save, or a record lost) and
+// that GitHub reports as conflicting or that have been open past STRANDED_AFTER_MS: recorded from the time they were opened, so
+// settlement requalifies and merges them, and they are as loud as any other waiting save.
+
 function adoptConflicting({ spawnGit, root, env, repo, base, known }) {
   const listed = ghRun(spawnGit, root, ["pr", "list", "--repo", repo.full, "--state", "open", "--base", base, "--limit", "200", "--json", "url,headRefName,headRefOid,baseRefName,mergeable,createdAt"])
   for (const pr of JSON.parse(listed.stdout)) {
-    if (!pr.headRefName.startsWith("desk/publish/") || pr.mergeable !== "CONFLICTING" || known.has(pr.url)) continue
+    if (!pr.headRefName.startsWith("desk/publish/") || known.has(pr.url)) continue
+    if (pr.mergeable !== "CONFLICTING" && !(Date.now() - Date.parse(pr.createdAt) > STRANDED_AFTER_MS)) continue
     updateSyncStatus(root, env, (current) => ({ [KEY]: [...entries(current), { url: pr.url, head: pr.headRefOid, branch: pr.headRefName, base, since: pr.createdAt }] }))
   }
 }

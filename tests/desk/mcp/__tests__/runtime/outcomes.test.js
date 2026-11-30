@@ -1,6 +1,8 @@
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
+import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
@@ -87,4 +89,59 @@ test("odd endings and acceptance records are judged, never trusted", () => {
   const r = progressOf({ card: "c", lookup: () => null, endings: [{ card: "c" }, e({ kind: "waiting" }), e({ kind: "done" })], acceptance: [{ card: "z" }, { card: "c", passed: true, check: "x", version: "v1" }, { card: "c", passed: true, check: "x", version: "v2", at: "t" }, { card: "c", passed: true, check: "", version: "v" }, { card: "c", passed: true, check: "x", version: "" }, { card: "c", passed: false }, { card: "c", passed: true, check: 5, version: "v" }, { card: "c", passed: true, check: "x", version: 5 }] })
   assert.equal(r.count, 2)
   assert.equal(r.unverified.length, 6)
+})
+
+const owned = []
+const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
+after(async () => { for (const dir of owned) await removeTree(dir) })
+
+// Issue #2063: only a ledger directory that was never created reads as empty; any other read failure must say so.
+test("readEndings fails loudly when the ledger cannot be read, and stays empty only when it was never created", () => {
+  const root = scratch("endings-err-")
+  const file = path.join(root, "a-file")
+  writeFileSync(file, "x")
+  assert.deepEqual(readEndings(path.join(root, "never-created")), [])
+  const unreadable = (e) => e.shape?.code === "turn-end-ledger-unreadable" && e.shape?.exit === 1 && e.message.includes("cannot be read")
+  assert.throws(() => readEndings(path.join(file, "turn-ends")), unreadable)
+  assert.throws(() => readEndings(path.join(file, "a", "b", "turn-ends")), unreadable)
+  assert.throws(() => readEndings(file), unreadable)
+  const dir = path.join(root, "ledger")
+  mkdirSync(path.join(dir, "s.jsonl"), { recursive: true })
+  assert.throws(() => readEndings(dir), (e) => unreadable(e) && /EISDIR/.test(e.message))
+})
+
+// Windows reports a path through a file as ENOENT; POSIX says ENOTDIR directly, so the fallback is reached here by faulting only the named reads.
+const errno = (code) => Object.assign(new Error(`${code} injected`), { code })
+const faulted = (t, { readdir, stat }) => {
+  const realReaddir = fs.readdirSync
+  const realStat = fs.statSync
+  t.mock.method(fs, "readdirSync", (target, ...rest) => { if (readdir?.(String(target))) throw errno("ENOENT"); return realReaddir(target, ...rest) })
+  t.mock.method(fs, "statSync", (target, ...rest) => { const code = stat?.(String(target)); if (code) throw errno(code); return realStat(target, ...rest) })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+}
+
+test("readEndings still fails visibly when a platform reports a path through a file as ENOENT", (t) => {
+  const root = scratch("endings-enoent-")
+  const file = path.join(root, "a-file")
+  writeFileSync(file, "x")
+  const target = path.join(file, "turn-ends")
+  faulted(t, { readdir: (p) => p === target, stat: (p) => (p === target ? "ENOENT" : undefined) })
+  assert.throws(() => readEndings(target), (e) => e.shape?.code === "turn-end-ledger-unreadable" && e.shape?.exit === 1 && /ENOTDIR/.test(e.message) && e.message.includes(target))
+})
+
+test("readEndings keeps the real error when the path cannot be inspected, and is empty only when nothing on the path exists", (t) => {
+  const root = scratch("endings-inspect-")
+  const target = path.join(root, "x", "turn-ends")
+  faulted(t, { readdir: (p) => p === target, stat: (p) => (p === target ? "ENOENT" : p === path.dirname(target) ? "EACCES" : undefined) })
+  assert.throws(() => readEndings(target), (e) => e.shape?.code === "turn-end-ledger-unreadable" && /EACCES/.test(e.message))
+  t.mock.restoreAll()
+  faulted(t, { readdir: (p) => p === target, stat: () => "ENOENT" })
+  assert.deepEqual(readEndings(target), [])
+})
+
+test("readEndings is empty when the ledger folder vanishes between listing and inspection", (t) => {
+  const root = scratch("endings-vanish-")
+  faulted(t, { readdir: (p) => p === root })
+  assert.deepEqual(readEndings(root), [])
 })

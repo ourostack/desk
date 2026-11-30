@@ -75,10 +75,9 @@ export function deliveryIsPublication(root, spawnGit = spawnSync) {
 }
 
 /** The commit the remote's default branch holds when it contains `commit`, else null. Reads the remote, so a cut-off call is judged by what landed. */
-function landedOn(git, commit, defaultBranch) {
-  const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
-  const fetched = git(["fetch", "--quiet", "--no-tags", REMOTE, `+refs/heads/${defaultBranch}:${remoteRef}`], NETWORK_TIMEOUT_MS)
-  return fetched.status === 0 && git(["merge-base", "--is-ancestor", commit, remoteRef]).status === 0 ? git(["rev-parse", `${remoteRef}^{commit}`]).stdout.trim() : null
+function landedOn(git, commit, defaultBranch, fetchedRef) {
+  const fetched = git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
+  return fetched.status === 0 && git(["merge-base", "--is-ancestor", commit, fetchedRef]).status === 0 ? git(["rev-parse", `${fetchedRef}^{commit}`]).stdout.trim() : null
 }
 
 /**
@@ -172,15 +171,19 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const wanted = [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   const localCapture = { root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
+  // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
+  // that ref between the fetch's read of it and its update ("is at X but expected Y").
+  const fetchedRef = `refs/desk/publish-fetch/${path.basename(indexFile)}`
   try {
     // Saves still waiting from earlier writes are settled first: closed when superseded, rebuilt when they conflict with main.
     process.stderr.write(settlementDiagnostic(settleSaves({ root, env, spawnGit, clock })))
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
-      const fetched = git(["fetch", "--quiet", "--no-tags", REMOTE, `+refs/heads/${defaultBranch}:${remoteRef}`], NETWORK_TIMEOUT_MS)
+      const fetched = git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
       if (fetched.status !== 0) {
         return fail(relPaths, `Desk could not fetch ${REMOTE}/${defaultBranch}: ${fetched.stderr.split("\n")[0] || "git fetch failed"}`, "the remote is unreachable, refused this machine's credentials, or is not configured", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still on disk and staged, so the next write publishes it too; retry once the remote answers", fetched.timedOut ? "unknown" : "absent")
       }
-      const onto = git(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`]).stdout.trim()
+      const onto = git(["rev-parse", "--verify", "--quiet", `${fetchedRef}^{commit}`]).stdout.trim()
+      git(["update-ref", remoteRef, onto])
       if (indexGit(["read-tree", onto]).status !== 0) return fail(relPaths, `Desk could not read ${REMOTE}/${defaultBranch} into a private index`, "git read-tree failed", `git -C ${root} log -1 ${remoteRef}`, "nothing was written; retry the write")
       const previous = treeLines(spawnGit, top, onto, full)
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
@@ -218,12 +221,12 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         } catch (error) {
           // A PR that conflicts or fell behind stays recorded; the next write or the sync worker rebuilds it or closes it as superseded.
           // A call cut off after GitHub merged the pull request still published the card.
-          target = landedOn(git, commit, defaultBranch)
+          target = landedOn(git, commit, defaultBranch, fetchedRef)
           if (target === null) return fail(relPaths, error.message, "the publication pull request did not merge", `gh pr list --head desk/publish/${commit} --state all`, "the card is still staged; check the pull request, then retry the write", "unknown")
         }
       } else {
         const pushed = git(["push", "--quiet", REMOTE, `${commit}:refs/heads/${defaultBranch}`], NETWORK_TIMEOUT_MS)
-        const landed = pushed.timedOut ? landedOn(git, commit, defaultBranch) : null
+        const landed = pushed.timedOut ? landedOn(git, commit, defaultBranch, fetchedRef) : null
         if (landed !== null) target = landed
         else if (pushed.status !== 0) {
           if (!pushed.timedOut && REJECTED.test(pushed.stderr)) continue
@@ -235,6 +238,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {
+    git(["update-ref", "-d", fetchedRef])
     rmSync(indexFile, { force: true })
   }
 }
