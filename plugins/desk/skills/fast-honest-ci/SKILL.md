@@ -1,6 +1,6 @@
 ---
 name: fast-honest-ci
-description: Use when creating, changing or reviewing a CI workflow or merge queue, when CI is slow, queued, flaky, red, over budget or out of Actions minutes, when a paid or larger runner is proposed, when asked to shard, cache or path-filter, when re-running a failed job, owning the default branch's health or planning a release. Not for one test's product logic.
+description: Use when creating, changing or reviewing a CI workflow or merge queue, when CI is slow, queued, flaky, red, over budget or out of Actions minutes, when raising any budget or ceiling (CI time, bundle size, cost), when a paid or larger runner is proposed, when asked to shard, cache or path-filter, when re-running a failed job, owning the default branch's health or planning a release. Not for one test's product logic.
 ---
 
 # Fast, honest CI
@@ -47,7 +47,7 @@ CI should cost as little wall clock and money as it can while proving the same t
 
 ## 5. The budget guard
 
-A final job needs every other job and writes each job's minutes to the step summary. It records three numbers: the critical path, timed from each job's start so a wait for a runner doesn't count; the wall clock from the run's start to the last job's finish, queueing included; and the run's runner-minutes summed over every job, capped so a change that adds shards or a slow setup is caught even when the critical path stays short. On pull requests it fails only when the critical path or runner-minutes are over budget, since a shared runner pool can make any green run wait. Wall clock is reported, never a reason to fail. On the default branch, the merge queue and scheduled runs it only reports, and an over-budget run files or updates one tracked item with an owner. A test fails when a new job is missing from the guard's `needs`. Ratchet the budget down as the median falls; never raise it to pass.
+A final job needs every other job and writes each job's minutes to the step summary. It records three numbers: the critical path, timed from each job's start so a wait for a runner doesn't count; the wall clock from the run's start to the last job's finish, queueing included; and the run's runner-minutes summed over every job, capped so a change that adds shards or a slow setup is caught even when the critical path stays short. On pull requests it fails only when the critical path or runner-minutes are over budget, since a shared runner pool can make any green run wait. Wall clock is reported, never a reason to fail. On the default branch, the merge queue and scheduled runs it only reports, and an over-budget run files or updates one tracked item with an owner. A test fails when a new job is missing from the guard's `needs`. Ratchet the budget down as the median falls; never raise it to pass. Excellence is every measure at once (the best experience, the smallest bundle and cost, the shortest loop, the highest confidence), never one traded for another: raise this or any other budget or ceiling only by exactly what the best experience needs, after pushing the cost as low as it reasonably goes.
 
 ## 6. A red check
 
