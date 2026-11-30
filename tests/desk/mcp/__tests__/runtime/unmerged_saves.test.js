@@ -485,6 +485,22 @@ test("a conflicting append is rebuilt on the newest main and merged, and the old
   assert.deepEqual(stuckSaves({ root: desk, env, now: () => Date.now() + 60 * MINUTE }), [])
 })
 
+test("a superseded save whose close is refused stays recorded and waiting", async () => {
+  const { origin, seed, desk, env } = await world("superseded-refused")
+  const onto = git(desk, ["rev-parse", "HEAD"])
+  const head = await appendTo(desk, "- same line", "save")
+  const gh = fakeGh(origin, { pending: true, conflicting: true })
+  assert.throws(() => publish({ desk, env, gh, head, onto }), /checks still missing or pending/u)
+  await appendTo(seed, "- same line", "another save said it first")
+  await appendTo(seed, "- later", "and a later one")
+  git(seed, ["push", "-q", "origin", "HEAD:main"])
+  const refusing = (command, args, options) => (command === "gh" && args[1] === "close" ? { status: 1, stdout: "", stderr: "" } : gh(command, args, options))
+  const outcome = settleSaves({ root: desk, env, spawnGit: refusing, clock: clockOf() })
+  assert.deepEqual(outcome.closed, [])
+  assert.deepEqual(outcome.waiting, ["https://github.example/team/workspace/pull/1"])
+  assert.equal(gh.prs.get(1).state, "OPEN")
+})
+
 test("a save already on main is closed as superseded with the evidence", async () => {
   const { origin, seed, desk, env } = await world("superseded")
   const onto = git(desk, ["rev-parse", "HEAD"])
