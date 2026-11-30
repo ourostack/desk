@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.807 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.769, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.806 — 2026-11-30
 
 The always-on foundation, [`using-desk`](skills/using-desk/SKILL.md), now says never to settle early: before any weaker fallback, exhaust every rung, first matching exactly how the app that already solves the problem does it. It also says excellence is every measure at once. [`fast-honest-ci`](skills/fast-honest-ci/SKILL.md) section 5 holds the budget rule that goes with it: raise any budget or ceiling (CI time, bundle size, cost) only by exactly what the best experience needs, after pushing the cost as low as it reasonably goes, and the skill now loads when one is raised. The trigger was a Safari corner fix that raised a CSS size ceiling by 1.9 KB when about 1 KB may have been enough. The foundation is 1 byte smaller: the new text replaces the "don't take no for an answer" sentence and two clauses that repeated nearby text.
