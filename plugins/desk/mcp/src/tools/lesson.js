@@ -33,7 +33,7 @@ import { stageAndCommitFiles } from "./_card-commit.js"
 import { commitFailureWords, heldFileRouteFor, UNFINISHED, unfinishedNext, withNext } from "../util/route-around.js"
 import { factoryPluginScan } from "./factory-context.js"
 import { friction_add } from "./friction.js"
-import { installedPlugins } from "./lesson-owners.js"
+import { activeDeskRepository, installedPlugins } from "./lesson-owners.js"
 import { addTeamLesson } from "./lesson-team.js"
 import { lead, oneLine, topicOf } from "./lesson-lines.js"
 import { fastForwardStateBranch } from "../runtime/desk-health.js"
@@ -66,11 +66,11 @@ function ownerOf(owner, { env, scan }) {
       fix: 'call lesson_add with {"owner":"brief", ...}',
     }))
   if (typeof owner !== "string") throw usage()
-  if (owner === "brief" || owner === "foundation") return { owner, plugin: "desk", frictionClass: "skill", repository: deskRepository(env, scan) }
+  if (owner === "brief" || owner === "foundation") return { owner, plugin: "desk", frictionClass: "skill", repository: activeDeskRepository(env) }
   const tool = /^tool:(.+)$/u.exec(owner)
   if (tool) {
     if (!TOOL_NAMES.includes(tool[1])) throw Object.assign(new Error(`lesson_add: Name a Desk tool: Desk has no tool named ${tool[1]}`), { code: "lesson_add_desk_has_no_tool_named" })
-    return { owner, plugin: "desk", frictionClass: "mcp_tool", repository: deskRepository(env, scan) }
+    return { owner, plugin: "desk", frictionClass: "mcp_tool", repository: activeDeskRepository(env) }
   }
   const skill = /^skill:([^:]+):(.+)$/u.exec(owner)
   if (!skill || !NAME.test(skill[1]) || !NAME.test(skill[2])) throw usage()
@@ -83,16 +83,13 @@ function ownerOf(owner, { env, scan }) {
   return { owner, plugin: skill[1], frictionClass: "skill", repository: plugin.repository }
 }
 
-// The running Desk plugin's own manifest names its repository; null when it doesn't.
-function deskRepository(env, scan) {
-  return installedPlugins(env, scan).get("desk")?.repository ?? { repo: null, reason: "missing" }
-}
-
 // Who might act on a stored card. `state` is about a consumer that can reach the card, which nothing here confirms, so it is always
 // "unconfirmed"; the owner's repository is reported separately, with the reason when there is none.
 const NO_REPOSITORY = {
   missing: "the owning plugin's manifest names no repository",
   unsupported: "the owning plugin's manifest names a repository that is not on GitHub or can't be read as owner/name",
+  invalid: "the owning plugin's manifest has no plugin name, so it can't be trusted",
+  unreadable: "the owning plugin's manifest can't be read",
 }
 
 function routeOf(repository) {
@@ -100,10 +97,10 @@ function routeOf(repository) {
 }
 
 function handoffWords(route) {
-  const confirm = "Do not report the lesson as kept until a running curator or an issue drain that can reach this card is confirmed (a card stored only in this desk is invisible to a drain on the owner's repository)."
+  const confirm = "First confirm that a running curator or an issue drain that can reach this card will take it (a card stored only in this desk is invisible to a drain on the owner's repository); if one will, do not open another issue or start another drain. Do not report the lesson as kept until that is confirmed."
   return route.repository === null
-    ? ` No curator or drain is confirmed, and Desk can't tell which repository carries this owner (${route.repository_reason}). Resolve the owner's repository first; do not guess one or file elsewhere. Then file the owner issue carrying this lesson and get a drain started on it (or ask your coordinator to). ${confirm}`
-    : ` No curator or drain is confirmed. The owner's repository is ${route.repository}: file an issue there that carries this lesson AND get a drain started on it (or ask your coordinator to). ${confirm}`
+    ? ` No curator or drain is confirmed, and Desk can't tell which repository carries this owner (${route.repository_reason}). ${confirm} Only if none will: resolve the owner's repository (do not guess one or file elsewhere), then file the owner issue carrying this lesson and get a drain started on it (or ask your coordinator to).`
+    : ` No curator or drain is confirmed. ${confirm} Only if none will: file an issue on the owner's repository, ${route.repository}, that carries this lesson AND get a drain started on it (or ask your coordinator to).`
 }
 
 async function readIfPresent(file) {

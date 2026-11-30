@@ -327,25 +327,46 @@ test("lesson_add desk names the owner's own repository, never confirms a consume
   const result = await lesson_add({ deskRoot: root, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:thirdparty:s" }, addFriction: frictionSpy(opened).addFriction })
   assert.deepEqual(result.route, { state: "unconfirmed", repository: "acme/thirdparty" })
   assert.equal(result.in_effect, false)
-  assert.match(result.message, /repository is acme\/thirdparty/u)
   assert.match(result.message, /No curator or drain is confirmed/u)
-  assert.match(result.message, /file an issue there that carries this lesson AND get a drain started/u)
+  assert.match(result.message, /First confirm that a running curator or an issue drain that can reach this card will take it/u)
+  assert.match(result.message, /Only if none will: file an issue on the owner's repository, acme\/thirdparty, that carries this lesson AND get a drain started/u)
   assert.match(result.message, /invisible to a drain on the owner's repository/u)
   assert.match(result.message, /Do not report the lesson as kept/u)
   assert.doesNotMatch(result.message, /ourostack\/desk/u)
 })
 
+test("lesson_add desk reads a repository given as an npm-style object", async () => {
+  const root = await mkTempDeskRoot()
+  const other = await fixturePlugin("thirdparty", { repository: { type: "git", url: "git+https://github.com/acme/objrepo.git" } })
+  const result = await lesson_add({ deskRoot: root, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:thirdparty:s" }, addFriction: frictionSpy(opened).addFriction })
+  assert.equal(result.route.repository, "acme/objrepo")
+})
+
 test("lesson_add desk says ownership is unknown when the plugin names no repository, and never guesses one", async () => {
   const root = await mkTempDeskRoot()
-  const reasons = [[{}, /names no repository/u], [{ repository: "https://gitlab.com/acme/x" }, /not on GitHub/u], [{ repository: 7 }, /not on GitHub/u]]
+  const reasons = [[{}, /names no repository/u], [{ repository: "https://gitlab.com/acme/x" }, /not on GitHub/u], [{ repository: 7 }, /not on GitHub/u], [{ repository: { type: "git" } }, /not on GitHub/u]]
   for (const [manifest, reason] of reasons) {
     const other = await fixturePlugin("thirdparty", manifest)
     const result = await lesson_add({ deskRoot: root, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:thirdparty:s" }, addFriction: frictionSpy(opened).addFriction })
     assert.equal(result.route.state, "unconfirmed")
     assert.equal(result.route.repository, null)
     assert.match(result.route.repository_reason, reason)
-    assert.match(result.message, /can't tell which repository carries this owner .*Resolve the owner's repository first/u)
-    assert.doesNotMatch(result.message, /ourostack\/desk|file an issue there/u)
+    assert.match(result.message, /can't tell which repository carries this owner .*Only if none will: resolve the owner's repository/u)
+    assert.doesNotMatch(result.message, /ourostack\/desk|file an issue on the owner/u)
+  }
+})
+
+test("lesson_add desk reports an unreadable or invalid active Desk manifest, never another install's repository", async () => {
+  const root = await mkTempDeskRoot()
+  const other = await fixturePlugin("desk", { repository: "https://github.com/acme/other-desk" })
+  for (const [content, reason] of [["{not json", "unreadable"], [JSON.stringify({ version: "1.0.0" }), "invalid"], [null, "unreadable"]]) {
+    const active = await fixturePlugin("desk", { repository: "https://github.com/acme/active-desk" })
+    if (content === null) await fs.rm(path.join(active, "plugin.json"))
+    else await fs.writeFile(path.join(active, "plugin.json"), content)
+    const result = await lesson_add({ deskRoot: root, env: { DESK_PLUGIN_ROOT: active }, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "brief" }, addFriction: frictionSpy(opened).addFriction })
+    assert.equal(result.route.repository, null)
+    assert.match(result.route.repository_reason, reason === "invalid" ? /no plugin name/u : /can't be read/u)
+    assert.doesNotMatch(result.message, /acme\//u)
   }
 })
 

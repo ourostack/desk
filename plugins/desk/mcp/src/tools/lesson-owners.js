@@ -57,6 +57,30 @@ function githubRepo(value) {
   return match === null ? { repo: null, reason: "unsupported" } : { repo: match[1], reason: null }
 }
 
+/**
+ * The repository the running Desk plugin's own manifest names, with the reason when there is none: `missing` (no repository
+ * field), `unsupported` (not a GitHub repository), `invalid` (the manifest has no plugin name) or `unreadable` (no manifest
+ * can be read). Unlike `installedPlugins`, a bad manifest here never falls back to another installed copy of Desk.
+ */
+export function activeDeskRepository(env) {
+  for (const manifest of MANIFESTS) {
+    const file = path.join(deskPluginRoot(env), manifest)
+    let raw
+    try {
+      raw = readSmallText(file, MAX_MANIFEST_BYTES)
+    } catch {
+      continue
+    }
+    try {
+      const read = JSON.parse(raw)
+      return typeof read?.name === "string" ? githubRepo(read.repository) : { repo: null, reason: "invalid" }
+    } catch {
+      return { repo: null, reason: "unreadable" }
+    }
+  }
+  return { repo: null, reason: "unreadable" }
+}
+
 function isFolder(dir) {
   try {
     return statSync(dir).isDirectory()
