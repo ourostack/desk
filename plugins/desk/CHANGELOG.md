@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.774 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.735, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.773 — 2026-11-30
 
 `keepers check` now reads the cards of the Desk roots named in `keepers.json` `desks` (#2045). It reports unfinished ready work with no verified claim (`unattended_work`), an ending that said no ready work while a card has ready work now (`ready_work_open`, timing unverified), and cards or roots it could not read (`card_unverified`, `input_unavailable`, `input_partial`, `inputs_unconfigured`, `ambiguous_scope`, `unknown_card`). Missing input is never an empty desk, and none of these findings is proof nobody is working on a card or permission to take it over. Peer hosts' cards stay unverified until #2046. See [keep-the-work-moving](docs/keep-the-work-moving.md).
