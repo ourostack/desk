@@ -567,7 +567,7 @@ export function allSyncWarnings({ env }) {
   try {
     names = readdirSync(dir)
   } catch (error) {
-    return error?.code === "ENOENT" || error?.code === "ENOTDIR" ? [] : [{ key: null, record: { state: "unreadable" } }]
+    return error?.code === "ENOENT" ? [] : [{ key: null, record: { state: "unreadable" } }]
   }
   return names.filter((name) => name.endsWith(".json")).map((name) => ({ key: name.slice(0, -5), record: warningRecord(path.join(dir, name)) }))
 }

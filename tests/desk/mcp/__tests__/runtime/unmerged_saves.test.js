@@ -18,6 +18,7 @@ import { abandonedComment, allStuckSaves, hasSettledSave, repositoryOf, savesFor
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 
 const MINUTE = 60_000
@@ -1155,4 +1156,54 @@ test("2055 warning: boot and drains status carry the same warnings", async () =>
   mkdirSyncFor(statusPath(w))
   writeFileSync(statusPath(w), "{ not json")
   assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /cannot say there are no unmerged saves/u)
+})
+
+test("2055 warning: a card write that settles saves first reports a size that could not be saved on its own stderr", async () => {
+  const w = await legacyOversized("size-unsaved-card-write")
+  await fs.mkdir(path.join(w.desk, "t"), { recursive: true })
+  await fs.writeFile(path.join(w.desk, "t", "card.md"), "card\n")
+  const written = []
+  const realWrite = process.stderr.write
+  const realState = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = w.env.XDG_STATE_HOME
+  process.stderr.write = (text) => { written.push(String(text)); return true }
+  try {
+    await obstructStatus(w.env, w.gh, async (spawnGit) => { publishCardCommit({ root: w.desk, relPaths: ["t"], message: "card", defaultBranch: "main", spawnGit, clock: clockOf() }) })
+  } finally {
+    process.stderr.write = realWrite
+    if (realState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = realState
+  }
+  assert.match(written.join(""), /\[desk-mcp\] unmerged saves: .*pull\/1: size not recorded/u)
+})
+
+test("2055 warning: a regular file where the warning or status folder should be is reported by drains status as unreadable, never as nothing to report", async () => {
+  const w = await world("warn-obstructed")
+  const base = resolveDeskStateDir({ env: w.env })
+  const status = async () => {
+    const out = []
+    const code = await runDrainsCli({ argv: ["status"], script: path.resolve("plugins/desk/mcp/scripts/drains.js"), env: w.env, now: () => Date.now(), io: { stdout: { write: (text) => out.push(text) }, stderr: { write: () => {} } } })
+    assert.equal(code, 0)
+    return JSON.parse(out.join("")).status.filter((line) => /unmerged saves/u.test(line))
+  }
+  assert.deepEqual(await status(), [], "nothing obstructed, nothing to report")
+  fsMkdirSync(base, { recursive: true })
+  writeFileSync(path.join(base, "sync-warnings"), "in the way")
+  writeFileSync(path.join(base, "sync"), "in the way")
+  const lines = await status()
+  assert.equal(lines.length, 2)
+  assert.match(lines.join("\n"), /record of size warnings.* is unreadable, so sizes cannot be called verified/u)
+  assert.match(lines.join("\n"), /folder of status records is unreadable, so Desk cannot say there are no unmerged saves/u)
+  assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /record of size warnings is unreadable/u)
+})
+
+test("2055 warning: a warning record held by another live process refuses the update with a coded error and changes nothing", async () => {
+  const w = await world("warn-locked")
+  warnOf(w, 5)
+  const file = warningPath(w)
+  const start = "2026-11-30T00:00:00.000Z"
+  writeFileSync(`${file}.lock`, `${JSON.stringify({ token: "held", pid: process.ppid, start })}\n`)
+  assert.throws(() => syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, (current) => ({ ...current, overflow: 9 }), { waitMs: 20, processStart: () => start }), /sync_warning_record_locked/u)
+  rmSync(`${file}.lock`)
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).overflow, 0)
 })

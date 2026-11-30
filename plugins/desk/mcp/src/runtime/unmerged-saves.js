@@ -217,7 +217,7 @@ export function ownerWarningLines({ env }) {
       try { JSON.parse(readFileSync(path.join(dir, name), "utf8")) } catch { lines.push(`unmerged saves: a desk's status record (${name}) is unreadable, so Desk cannot say there are no unmerged saves`) }
     }
   } catch (error) {
-    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") lines.push("unmerged saves: the folder of status records is unreadable, so Desk cannot say there are no unmerged saves")
+    if (error?.code !== "ENOENT") lines.push("unmerged saves: the folder of status records is unreadable, so Desk cannot say there are no unmerged saves")
   }
   return lines
 }
