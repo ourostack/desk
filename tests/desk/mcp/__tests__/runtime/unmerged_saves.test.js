@@ -6,6 +6,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { existsSync, mkdirSync as fsMkdirSync, promises as fs, renameSync, rmSync, writeFileSync } from "node:fs"
+import { removeTreeSync } from "../_remove_tree.js"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -1018,7 +1019,7 @@ async function obstructBoth(env, spawnGit, run) {
   const sync = path.join(resolveDeskStateDir({ env }), "sync")
   const warnings = path.join(resolveDeskStateDir({ env }), "sync-warnings")
   let blocked = false
-  const restore = () => { if (blocked) { rmSync(sync, { force: true }); renameSync(`${sync}.aside-2055`, sync); rmSync(warnings, { force: true, recursive: true }); blocked = false } }
+  const restore = () => { if (blocked) { rmSync(sync, { force: true }); renameSync(`${sync}.aside-2055`, sync); removeTreeSync(warnings); blocked = false } }
   const blocking = (command, args, options) => {
     if (!blocked && args.includes("rev-list") && args.includes("--count") && !args.includes("--left-right")) {
       blocked = true
