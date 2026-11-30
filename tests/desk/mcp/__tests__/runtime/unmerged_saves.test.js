@@ -5,7 +5,8 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync as fsMkdirSync, promises as fs, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync as fsMkdirSync, promises as fs, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -1197,6 +1198,14 @@ test("2055 warning: drains status gives the recovery command for a warning with 
   }
 })
 
+test("2055 warning: under a test run, a warning write to a real state home is refused as a no-op and creates nothing", async (t) => {
+  const fakeReal = mkFakeRealRoot("desk-saves-warning-fake-real-")
+  t.after(() => removeTreeSync(fakeReal))
+  const env = { HOME: fakeReal }
+  assert.equal(savesModule.recordSizeWarning({ root: fakeReal, env, url: warnUrl(9), reason: "disk full" }), null)
+  assert.equal(existsSync(path.join(fakeReal, ".local")), false)
+})
+
 test("2055 warning: a card write that settles saves first reports a size that could not be saved on its own stderr", async () => {
   const w = await legacyOversized("size-unsaved-card-write")
   await fs.mkdir(path.join(w.desk, "t"), { recursive: true })
@@ -1339,4 +1348,32 @@ test("2055 warning: the backup of an unreadable warning record survives pruning 
   const backups = await Promise.all((await fs.readdir(dir)).filter((name) => name.includes(".invalid-")).map((name) => fs.readFile(path.join(dir, name), "utf8")))
   assert.equal(backups.length, 3, "retention stays bounded")
   assert.ok(backups.includes("{ not json"), "the replaced record's bytes are in a kept backup")
+})
+
+test("2055 warning: a record written before the desk folder was kept, or holding only an overflow count, still reports without a wrong command", async () => {
+  const w = await world("warn-legacy-record")
+  warnOf(w, 5)
+  const file = warningPath(w)
+  const record = JSON.parse(readFileSync(file, "utf8"))
+  delete record.root
+  writeFileSync(file, JSON.stringify(record))
+  assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /run .*<the desk folder>.* to publish pending work/u)
+  writeFileSync(file, JSON.stringify({ entries: [], overflow: 3, lost: false, token: "t" }))
+  const lines = savesModule.ownerWarningLines({ env: w.env })
+  assert.deepEqual(lines, ["unmerged saves: 3 more size warnings were not listed"])
+})
+
+test("2055 warning: a size that cannot be counted from local objects is reported with its reason", async () => {
+  const world = await legacyOversized("legacy-uncountable")
+  settleWith(world, (command, args, options) => (args.includes("rev-list") && args.includes("--count") ? { status: 1, stdout: "", stderr: "" } : world.gh(command, args, options)))
+  assert.deepEqual(stuckNow(world)[0].size, { unverified: "count_failed" })
+  const missing = "e".repeat(40)
+  updateSyncStatus(world.desk, world.env, (current) => ({ unmerged_saves: current.unmerged_saves.map((save) => ({ ...save, head: missing })) }))
+  settleWith(world, world.reporting({ headRefOid: missing }))
+  assert.deepEqual(stuckNow(world)[0].size, { unverified: "head_not_local" })
+})
+
+test("2055 warning: boot text keeps a warning note beside stuck saves", () => {
+  const text = formatBootText({ status: "ready", unmerged_saves: [{ url: warnUrl(1), minutes: 12 }], unmerged_warnings: "unmerged saves: a note" })
+  assert.match(text, /- unmerged saves: a note/u)
 })

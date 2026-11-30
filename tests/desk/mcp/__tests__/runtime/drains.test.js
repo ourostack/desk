@@ -1558,7 +1558,8 @@ test("a launcher that cannot be refreshed never stops a command, and the output 
   const code = await runDrainsCli({ argv: ["status", "--config", config, "--state", state], script: SCRIPT, io, env: { XDG_STATE_HOME: path.join(dir, "blocker") }, now: () => NOW })
   assert.equal(code, 0)
   const printed = JSON.parse(out.join(""))
-  assert.equal(printed.status.length, 3)
+  // Windows reports a path under a regular file as missing, which it cannot tell from no record, so only POSIX can name the obstruction.
+  assert.equal(printed.status.length, process.platform === "win32" ? 1 : 3)
   assert.match(printed.status[0], /./u)
   assert.ok(printed.status.slice(1).every((line) => /unreadable, so (sizes cannot be called verified|Desk cannot say there are no unmerged saves)/u.test(line)), printed.status.join("\n"))
   assert.deepEqual(printed.launcher, { error: "ENOTDIR" })
