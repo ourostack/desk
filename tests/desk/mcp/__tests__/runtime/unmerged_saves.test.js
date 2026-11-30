@@ -1223,3 +1223,32 @@ test("2055 warning: a warning record held by another live process refuses the up
   rmSync(`${file}.lock`)
   assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).overflow, 0)
 })
+
+test("2055 warning: clearing an observed warning whose record has since been corrupted leaves a lost marker, not absence", async () => {
+  const w = await world("warn-corrupt-clear")
+  warnOf(w, 7)
+  const observed = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  assert.equal(observed.state, "present")
+  writeFileSync(warningPath(w), "{ not json")
+  savesModule.clearSizeWarnings({ root: w.desk, env: w.env, observed, url: warnUrl(7) })
+  const after = syncWorker.readSyncWarnings({ root: w.desk, env: w.env })
+  assert.equal(after.state, "present")
+  assert.equal(after.lost, true)
+  assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /earlier size warnings were lost/u)
+})
+
+test("2055 warning: drains status names a primary status record that is valid JSON of the wrong shape and still reports the valid desk", async () => {
+  const w = await world("warn-primary-shape")
+  warnOf(w, 8)
+  const dir = path.join(resolveDeskStateDir({ env: w.env }), "sync")
+  fsMkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, "badshape.status.json"), "null\n")
+  writeFileSync(path.join(dir, "badlist.status.json"), "[]\n")
+  const out = []
+  const code = await runDrainsCli({ argv: ["status"], script: path.resolve("plugins/desk/mcp/scripts/drains.js"), env: w.env, now: () => Date.now(), io: { stdout: { write: (text) => out.push(text) }, stderr: { write: () => {} } } })
+  assert.equal(code, 0)
+  const lines = JSON.parse(out.join("")).status.filter((line) => /unmerged save/u.test(line))
+  assert.match(lines.join("\n"), /status record \(badshape\.status\.json\) is unreadable/u)
+  assert.match(lines.join("\n"), /status record \(badlist\.status\.json\) is unreadable/u)
+  assert.match(lines.join("\n"), new RegExp(`${warnUrl(8)}: its latest size measurement could not be saved`, "u"))
+})

@@ -484,7 +484,7 @@ export const syncWarningsPathForKey = (env, key) => path.join(resolveDeskStateDi
 export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, lastStartRootKey(root))
 
 // A JSON object, read so that only a missing file is "none"; anything else that cannot be read as one is "unreadable", never absent.
-function readCheckedObject(file) {
+export function readCheckedObject(file) {
   let text
   try {
     text = readFileSync(file, "utf8")
@@ -549,7 +549,9 @@ export function updateSyncWarnings({ root, env }, change, { waitMs = STATUS_LOCK
       setAsideInvalidStatus(file)
       current = { ...current, lost: true }
     }
-    const next = change(current)
+    let next = change(current)
+    // A record just set aside is never left as absence, even when the change itself had nothing to do.
+    if (next === null && read.state === "unreadable") next = { ...current, token: randomUUID() }
     if (next === null) return null
     const temporary = `${file}.${randomUUID()}.tmp`
     writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })

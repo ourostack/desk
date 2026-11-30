@@ -15,7 +15,7 @@ import { resolveDeskStateDir } from "./last-start.js"
 import { MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
-import { allSyncWarnings, readSyncStatus, readSyncWarnings, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
+import { allSyncWarnings, readCheckedObject, readSyncStatus, readSyncWarnings, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
 
 const STUCK_AFTER_MS = 10 * 60 * 1000
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
@@ -214,7 +214,7 @@ export function ownerWarningLines({ env }) {
   try {
     const dir = path.join(resolveDeskStateDir({ env }), "sync")
     for (const name of readdirSync(dir).filter((file) => file.endsWith(".status.json"))) {
-      try { JSON.parse(readFileSync(path.join(dir, name), "utf8")) } catch { lines.push(`unmerged saves: a desk's status record (${name}) is unreadable, so Desk cannot say there are no unmerged saves`) }
+      if (readCheckedObject(path.join(dir, name)).state === "unreadable") lines.push(`unmerged saves: a desk's status record (${name}) is unreadable, so Desk cannot say there are no unmerged saves`)
     }
   } catch (error) {
     if (error?.code !== "ENOENT") lines.push("unmerged saves: the folder of status records is unreadable, so Desk cannot say there are no unmerged saves")
