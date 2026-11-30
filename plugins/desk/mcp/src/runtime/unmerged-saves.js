@@ -6,6 +6,7 @@
 // PR of the repository that conflicts is found and settled even when this machine never recorded it.
 
 import { spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 
@@ -14,7 +15,7 @@ import { resolveDeskStateDir } from "./last-start.js"
 import { MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
-import { readSyncStatus, updateSyncStatus } from "./sync-worker.js"
+import { allSyncWarnings, readSyncStatus, readSyncWarnings, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
 
 const STUCK_AFTER_MS = 10 * 60 * 1000
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
@@ -44,11 +45,51 @@ function recordUnmerged({ root, env, receipt, at }) {
 /** Forgets a PR that merged or was closed. Never throws. */
 function clearUnmerged({ root, env, url }) {
   try {
-    updateSyncStatus(root, env, (current) => ({ [KEY]: entries(current).filter((save) => save.url !== url) }))
+    return updateSyncStatus(root, env, (current) => ({ [KEY]: entries(current).filter((save) => save.url !== url) })) !== null
   } catch {
     // See recordUnmerged.
+    return false
   }
 }
+
+const MAX_WARNINGS = 20
+
+/**
+ * Keeps a warning that the latest size of `url` could not be saved, in the separate warning record every owner-facing reply reads. At most
+ * MAX_WARNINGS are kept; a warning past them is only counted, which is never an all-clear. A repeat for one PR replaces its entry.
+ * Throws when the warning cannot be saved either; returns null when nothing was written.
+ */
+export function recordSizeWarning({ root, env, url, reason, at = new Date() }) {
+  return updateSyncWarnings({ root, env }, (current) => {
+    const rest = current.entries.filter((entry) => entry.url !== url)
+    if (rest.length >= MAX_WARNINGS) return { ...current, overflow: current.overflow + 1, token: randomUUID() }
+    return { ...current, entries: [...rest, { id: randomUUID(), url, at: at.toISOString(), reason: redactCredentialLikeText(String(reason)).slice(0, 200) }] }
+  })
+}
+
+/**
+ * Removes the warning of `url` that settlement observed (`observed` is what `readSyncWarnings` returned then), and with `rootLevel` the
+ * overflow and lost-history uncertainty, only while it is still the one observed: a warning written since, at any time on any clock, stays.
+ */
+export function clearSizeWarnings({ root, env, observed, url, rootLevel = false }) {
+  if (observed?.state !== "present") return null
+  const seen = url === undefined ? undefined : observed.entries.find((entry) => entry.url === url)
+  if (seen === undefined && !rootLevel) return null
+  return updateSyncWarnings({ root, env }, (current) => {
+    const kept = seen === undefined ? current.entries : current.entries.filter((entry) => entry.id !== seen.id)
+    const clearRoot = rootLevel && current.token === observed.token && (current.overflow > 0 || current.lost)
+    if (kept.length === current.entries.length && !clearRoot) return null
+    return clearRoot ? { entries: kept, overflow: 0, lost: false, token: randomUUID() } : { ...current, entries: kept }
+  })
+}
+
+// The warning that applies to a save: its own entry, or a root-level uncertainty (unreadable, overflowed or lost record) that may include it.
+const warningFor = (record, url) => {
+  if (record.state === "unreadable") return { at: null, reason: "the record of size warnings is unreadable" }
+  if (record.state !== "present") return undefined
+  return record.entries.find((entry) => entry.url === url) ?? (record.overflow > 0 || record.lost ? { at: null, reason: "warnings were not kept or were lost" } : undefined)
+}
+const withWarnings = (saves, record) => saves.map((save) => { const warning = warningFor(record, save.url); return warning === undefined ? save : { ...save, warning } })
 
 const stuckOf = (list, at) => list.map((save) => ({ ...save, minutes: Math.floor((at - Date.parse(save.since)) / 60_000) })).filter((save) => save.minutes * 60_000 >= STUCK_AFTER_MS)
 
@@ -79,8 +120,8 @@ function onFetchedMain({ root, save, spawnGit }) {
  * A save the fetched main already holds (even as a different commit) is not listed: its pull request is closed by settlement.
  */
 export function stuckSaves({ root, env, now, spawnGit = spawnSync }) {
-  return stuckOf(entries(readSyncStatus({ root, env })), now())
-    .filter((save) => !onFetchedMain({ root, save, spawnGit }))
+  return withWarnings(stuckOf(entries(readSyncStatus({ root, env })), now())
+    .filter((save) => !onFetchedMain({ root, save, spawnGit })), readSyncWarnings({ root, env }))
     .sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
 }
 
@@ -89,10 +130,11 @@ export function allStuckSaves({ env, now }) {
   try {
     const dir = path.join(resolveDeskStateDir({ env }), "sync")
     const found = []
+    const warned = new Map(allSyncWarnings({ env }).map(({ key, record }) => [key, record]))
     for (const name of readdirSync(dir).filter((file) => file.endsWith(".status.json"))) {
       let record = null
       try { record = JSON.parse(readFileSync(path.join(dir, name), "utf8")) } catch { continue }
-      found.push(...stuckOf(entries(record), now()))
+      found.push(...withWarnings(stuckOf(entries(record), now()), warned.get(name.slice(0, -".status.json".length)) ?? { state: "none" }))
     }
     return found.sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
   } catch {
@@ -114,6 +156,11 @@ const conflictFiles = (save) => save.conflict?.files ?? []
 const sizeOfSave = (save) => save.size ?? { unverified: "not_measured_yet" }
 const sizeClause = (save) => {
   const size = sizeOfSave(save)
+  if (save.warning !== undefined) {
+    const was = Number.isInteger(size.commits) ? `the earlier count of ${size.commits} (measured ${size.at}) is historical, not current` : "no current count is known"
+    const batches = typeof size.root === "string" ? `; run ${publicationRecovery(size.root)} to publish the pending work in batches of at most ${MAX_PR_COMMITS}` : ""
+    return `; Desk could not save a fresh measurement of its size against its ${MAX_PR_COMMITS}-commit publication limit${save.warning.at === null ? "" : ` (${save.warning.at})`}, so ${was}${batches}`
+  }
   if (size.unverified !== undefined) return `; its size against Desk's ${MAX_PR_COMMITS}-commit publication limit is not verified (${size.unverified})`
   if (!(size.commits > size.limit)) return ""
   const recovery = typeof size.root === "string" ? `; run ${publicationRecovery(size.root)} to publish the pending work in batches of at most ${size.limit}` : ""
@@ -125,15 +172,80 @@ export const stuckLine = (save) => (conflictFiles(save).length > 0
   ? `Desk save not on main after ${save.minutes} min: ${save.url} conflicts with main in ${conflictFiles(save).join(", ")}, which Desk cannot merge by itself; open the pull request, resolve the conflict and merge it`
   : `Desk save not on main after ${save.minutes} min: ${save.url} (the pull request is still open; Desk retries qualification and merges it or hands it to the merge-when-green relay only after its checks pass)`) + sizeClause(save)
 
-/** `reply` with the stuck saves named, when there are any. A reply that is not an object, or a call with no desk, is returned as it is. */
+// What the owner is told about size warnings and unreadable records: null when there is nothing to say. An unreadable record is never "no saves".
+function warningFields(savesState, record) {
+  const kept = record.state === "present" ? record : { entries: [], overflow: 0, lost: false }
+  if (savesState !== "unreadable" && record.state !== "unreadable" && kept.entries.length === 0 && kept.overflow === 0 && !kept.lost) return null
+  return {
+    ...(savesState === "unreadable" ? { saves_list: "unreadable" } : {}),
+    ...(record.state === "unreadable" ? { warnings: "unreadable" } : {}),
+    entries: kept.entries.map((entry) => ({ pr: entry.url, at: entry.at, reason: entry.reason })),
+    overflow: kept.overflow,
+    ...(kept.lost ? { history_lost: true } : {}),
+  }
+}
+
+const warningText = (fields, root) => [
+  ...(fields.saves_list === undefined ? [] : ["Desk's record of unmerged saves is unreadable, so it cannot say there are no unmerged saves"]),
+  ...(fields.warnings === undefined ? [] : ["the record of size warnings is unreadable, so Desk cannot say its saves' sizes are verified"]),
+  ...fields.entries.map((entry) => `${entry.pr}: its latest size measurement could not be saved (${entry.at}: ${entry.reason}), so its size against Desk's ${MAX_PR_COMMITS}-commit publication limit is unverified`),
+  ...(fields.overflow > 0 ? [`${fields.overflow} more size warnings were not listed here`] : []),
+  ...(fields.history_lost === true ? ["earlier warnings were lost with an unreadable record"] : []),
+].join("; ") + (fields.entries.length + fields.overflow > 0 ? `; run ${publicationRecovery(root)} to publish pending work in batches of at most ${MAX_PR_COMMITS}, which does not rerun a check that already failed` : "")
+
+const ownerWarningFields = ({ root, env }) => warningFields(syncStatusState({ root, env }), readSyncWarnings({ root, env }))
+
+/** The sentence boot shows when size warnings or unreadable records exist for the desk at `root`, or "". Local reads only. */
+export function ownerWarningNote({ root, env }) {
+  const fields = ownerWarningFields({ root, env })
+  return fields === null ? "" : `${warningText(fields, root)}. Tell the operator the size is unverified; do not report it as verified.`
+}
+
+/** The `drains status` lines for size warnings and unreadable records on this machine, across desks. Local reads only; never throws. */
+export function ownerWarningLines({ env }) {
+  const lines = []
+  for (const { key, record } of allSyncWarnings({ env })) {
+    if (record.state === "unreadable") lines.push(`unmerged saves: the record of size warnings${key === null ? "" : ` (${key})`} is unreadable, so sizes cannot be called verified`)
+    if (record.state !== "present") continue
+    for (const entry of record.entries) lines.push(`unmerged save size unverified: ${entry.url}: its latest size measurement could not be saved (${entry.at}: ${entry.reason})`)
+    if (record.overflow > 0) lines.push(`unmerged saves: ${record.overflow} more size warnings were not listed`)
+    if (record.lost) lines.push("unmerged saves: earlier size warnings were lost with an unreadable record")
+  }
+  try {
+    const dir = path.join(resolveDeskStateDir({ env }), "sync")
+    for (const name of readdirSync(dir).filter((file) => file.endsWith(".status.json"))) {
+      try { JSON.parse(readFileSync(path.join(dir, name), "utf8")) } catch { lines.push(`unmerged saves: a desk's status record (${name}) is unreadable, so Desk cannot say there are no unmerged saves`) }
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") lines.push("unmerged saves: the folder of status records is unreadable, so Desk cannot say there are no unmerged saves")
+  }
+  return lines
+}
+
+/** `reply` with the stuck saves and any size warnings named, when there are any. A reply that is not an object, or a call with no desk, is returned as it is. */
 export function withStuckSaves(reply, { root, env, now }) {
   if (typeof root !== "string" || reply === null || typeof reply !== "object" || Array.isArray(reply)) return reply
   const stuck = stuckSaves({ root, env, now })
-  if (stuck.length === 0) return reply
+  const fields = ownerWarningFields({ root, env })
+  if (stuck.length === 0 && fields === null) return reply
+  const size = (save) => sizeOfSave(save)
   return {
     ...reply,
-    desk_unmerged_saves: stuck.map((save) => ({ pr: save.url, minutes: save.minutes, ...(conflictFiles(save).length > 0 ? { conflicts: conflictFiles(save) } : {}), ...(sizeOfSave(save).commits > sizeOfSave(save).limit ? { commits: sizeOfSave(save).commits, limit: sizeOfSave(save).limit, size_measured_at: sizeOfSave(save).at } : {}), ...(sizeOfSave(save).unverified === undefined ? {} : { size_unverified: sizeOfSave(save).unverified }) })),
-    desk_unmerged_note: `${stuck.map(stuckLine).join("; ")}. Tell the operator this save is not merged yet; do not report it as merged.`,
+    ...(stuck.length === 0 ? {} : {
+      desk_unmerged_saves: stuck.map((save) => ({
+        pr: save.url,
+        minutes: save.minutes,
+        ...(conflictFiles(save).length > 0 ? { conflicts: conflictFiles(save) } : {}),
+        ...(save.warning !== undefined
+          ? { ...(Number.isInteger(size(save).commits) ? { commits: size(save).commits, limit: size(save).limit, size_measured_at: size(save).at } : {}), size_unverified: "measurement_not_saved" }
+          : { ...(size(save).commits > size(save).limit ? { commits: size(save).commits, limit: size(save).limit, size_measured_at: size(save).at } : {}), ...(size(save).unverified === undefined ? {} : { size_unverified: size(save).unverified }) }),
+      })),
+    }),
+    ...(fields === null ? {} : { desk_unmerged_warnings: fields }),
+    desk_unmerged_note: [
+      ...(stuck.length === 0 ? [] : [`${stuck.map(stuckLine).join("; ")}. Tell the operator this save is not merged yet; do not report it as merged.`]),
+      ...(fields === null ? [] : [`${warningText(fields, root)}. Tell the operator the size is unverified; do not report it as verified.`]),
+    ].join(" "),
   }
 }
 
@@ -283,17 +395,25 @@ function adoptConflicting({ spawnGit, root, env, repo, base, known }) {
 }
 
 /** Records what settlement measured of a save's size, replacing any earlier measurement so a failed lookup never leaves an old count looking current.
- *  A write that fails is added to `outcome.errors`; the earlier measurement then still shows the time it was taken. */
+ *  A write that fails is added to `outcome.errors` and kept in the warning record, which every owner-facing reply reads; the earlier measurement
+ *  then still shows the time it was taken. Returns whether the measurement was saved on a receipt that still exists. */
 function recordSize({ root, env, url, size, outcome, previous }) {
   try {
-    updateSyncStatus(root, env, (current) => {
+    let found = false
+    const written = updateSyncStatus(root, env, (current) => {
       const list = entries(current)
       if (!list.some((save) => save.url === url)) return {}
+      found = true
       return { [KEY]: list.map((save) => (save.url === url ? { ...save, size } : save)) }
     })
+    return written !== null && found
   } catch (error) {
+    const reason = redactCredentialLikeText(String(error?.message ?? error)).slice(0, 200)
     const shown = Number.isInteger(previous?.commits) ? `Desk still shows the earlier count of ${previous.commits}, measured ${previous.at}` : "no measurement is recorded, so the size stays unverified"
-    ;(outcome.errors ??= []).push(`${url}: size not recorded (${redactCredentialLikeText(String(error?.message ?? error)).slice(0, 200)}); ${shown} until a later settlement saves a new one`)
+    let kept = false
+    try { kept = recordSizeWarning({ root, env, url, reason }) !== null } catch { kept = false }
+    ;(outcome.errors ??= []).push(`${url}: size not recorded (${reason}); ${shown} until a later settlement saves a new one${kept ? "" : "; the warning could not be saved either, so nothing durable tells the owner; only this message does"}`)
+    return false
   }
 }
 
@@ -328,6 +448,24 @@ function settle({ root, env, spawnGit, clock, errors }) {
       // Finding strays is best effort; the recorded saves are still settled.
     }
   }
+  const observed = readSyncWarnings({ root, env })
+  const covered = new Set()
+  // Removes only the warning this settlement observed for the save, and only once the save is verified or no longer a save.
+  const resolved = (url) => {
+    covered.add(url)
+    try { clearSizeWarnings({ root, env, observed, url }) } catch { /* the warning stays, which is the cautious side */ }
+  }
+  try {
+    return settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved })
+  } finally {
+    const sound = list.every((save) => covered.has(save.url)) && syncStatusState({ root, env }) === "present"
+    if (sound) {
+      try { clearSizeWarnings({ root, env, observed, rootLevel: true }) } catch { /* see above */ }
+    }
+  }
+}
+
+function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved }) {
   if (list.length === 0) return outcome
   if (upstream === null || git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) {
     for (const save of list) recordSize({ root, env, url: save.url, size: { unverified: "fetch_failed" }, outcome, previous: save.size })
@@ -340,13 +478,14 @@ function settle({ root, env, spawnGit, clock, errors }) {
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
     if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome, previous: save.size }); outcome.waiting.push(save.url); continue }
-    if (view.state !== "OPEN") { clearUnmerged({ root, env, url: save.url }); continue }
+    if (view.state !== "OPEN") { if (clearUnmerged({ root, env, url: save.url })) resolved(save.url); continue }
     if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) git(["fetch", "--quiet", "--no-tags", upstream.remote, `refs/heads/${save.branch}`], NETWORK_TIMEOUT_MS)
-    recordSize({ root, env, url: save.url, size: sizeOf({ git, save, view, root }), outcome, previous: save.size })
-    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { clearUnmerged({ root, env, url: save.url }); continue }
+    const size = sizeOf({ git, save, view, root })
+    if (recordSize({ root, env, url: save.url, size, outcome, previous: save.size }) && Number.isInteger(size.commits)) resolved(save.url)
+    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { if (clearUnmerged({ root, env, url: save.url })) resolved(save.url); continue }
     const evidence = supersession(git, save.head, main, (file) => `https://${repo?.full ?? ""}/blob/${main}/${file.split("/").map(encodeURIComponent).join("/")}`)
     if (evidence !== null) {
-      if (closeSaved({ spawnGit, root, env, url: save.url, comment: supersededComment(main, evidence) })) outcome.closed.push(save.url)
+      if (closeSaved({ spawnGit, root, env, url: save.url, comment: supersededComment(main, evidence) })) { outcome.closed.push(save.url); resolved(save.url) }
       else outcome.waiting.push(save.url)
       continue
     }

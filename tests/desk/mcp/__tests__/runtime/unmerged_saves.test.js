@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, promises as fs, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync as fsMkdirSync, promises as fs, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -1044,8 +1044,7 @@ test("2055 warning: a warning is reported with no saves listed, with an unreadab
   assert.match(unreadable.desk_unmerged_note, /cannot say there are no unmerged saves/u)
 })
 
-function mkdirSyncFor(file) { require_mkdir(path.dirname(file)) }
-function require_mkdir(dir) { spawnSync("mkdir", ["-p", dir]) }
+function mkdirSyncFor(file) { fsMkdirSync(path.dirname(file), { recursive: true }) }
 
 test("2055 warning: only a missing warning record is none; malformed, wrong-shaped and unreadable ones are unverified", async () => {
   const w = await world("warn-kinds")
@@ -1153,6 +1152,7 @@ test("2055 warning: boot and drains status carry the same warnings", async () =>
   const code = await runDrainsCli({ argv: ["status"], script: path.resolve("plugins/desk/mcp/scripts/drains.js"), env: w.env, now: () => Date.now(), io: { stdout: { write: (text) => out.push(text) }, stderr: { write: () => {} } } })
   assert.equal(code, 0)
   assert.ok(JSON.parse(out.join("")).status.some((line) => line.includes("unmerged save size unverified") && line.includes("pull/5")))
+  mkdirSyncFor(statusPath(w))
   writeFileSync(statusPath(w), "{ not json")
   assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /cannot say there are no unmerged saves/u)
 })

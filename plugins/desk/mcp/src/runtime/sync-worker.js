@@ -479,6 +479,99 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
   }
 }
 
+/** Where this root's publication size warnings are kept: diagnostic evidence beside the status record, not a second saves list. */
+export const syncWarningsPathForKey = (env, key) => path.join(resolveDeskStateDir({ env }), "sync-warnings", `${key}.json`)
+export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, lastStartRootKey(root))
+
+// A JSON object, read so that only a missing file is "none"; anything else that cannot be read as one is "unreadable", never absent.
+function readCheckedObject(file) {
+  let text
+  try {
+    text = readFileSync(file, "utf8")
+  } catch (error) {
+    return { state: error?.code === "ENOENT" ? "none" : "unreadable" }
+  }
+  try {
+    const value = JSON.parse(text)
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? { state: "present", value } : { state: "unreadable" }
+  } catch {
+    return { state: "unreadable" }
+  }
+}
+
+const warningEntryValid = (entry) => entry !== null && typeof entry === "object" && ["id", "url", "at", "reason"].every((key) => typeof entry[key] === "string")
+
+function warningRecord(file) {
+  const read = readCheckedObject(file)
+  if (read.state !== "present") return read
+  const { entries, overflow, lost, token } = read.value
+  if (!Array.isArray(entries) || !entries.every(warningEntryValid) || !Number.isInteger(overflow) || overflow < 0 || typeof token !== "string" || (lost !== undefined && typeof lost !== "boolean")) return { state: "unreadable" }
+  return { state: "present", entries, overflow, lost: lost === true, token }
+}
+
+/**
+ * The publication size warnings of this desk's root: `{ state: "none" }` only when there is no record, `{ state: "unreadable" }`
+ * when one exists but cannot be read as one, else `{ state: "present", entries, overflow, lost, token }`: at most a bounded number of
+ * `{ id, url, at, reason }`, how many more were not kept, whether an earlier record was lost, and `token`, which changes whenever
+ * that root-level uncertainty does. Local read.
+ */
+export const readSyncWarnings = ({ root, env }) => warningRecord(syncWarningsPath({ root, env }))
+
+/**
+ * Changes the warning record under its lock. `change` gets the record as it is now (`{ entries, overflow, lost, token }`, or an empty one) and
+ * returns the new one, or null to leave it. A record that exists but cannot be read is set aside, never replaced as if empty: the new one
+ * says `lost`. Returns the record written, or null when nothing was written (the test guard, no change, or a lock that could not be taken).
+ */
+export function updateSyncWarnings({ root, env }, change, { waitMs = STATUS_LOCK_WAIT_MS, processStart = readProcessStartSync } = {}) {
+  const file = syncWarningsPath({ root, env })
+  try {
+    assertNotRealStateUnderTest(path.dirname(file), { env })
+  } catch (error) {
+    // istanbul ignore next -- see updateSyncStatus.
+    if (error.code !== DESK_TEST_REAL_STATE) throw error
+    return null
+  }
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const lock = acquireStatusLock(`${file}.lock`, waitMs, processStart)
+  if (lock === null) throw new Error(deskFailure({
+    code: "sync_warning_record_locked",
+    thing: "the record of unmerged-save size warnings is locked by another process",
+    probably: "another Desk process is updating it right now",
+    look: "run the same call again in a moment; the size stays unverified until a measurement is saved",
+    keepWorking: "local commits and saves are preserved; nothing was changed",
+    fix: "run the same call again in a moment",
+  }))
+  try {
+    const read = warningRecord(file)
+    let current = { entries: [], overflow: 0, lost: false, token: randomUUID() }
+    if (read.state === "present") current = read
+    else if (read.state === "unreadable") {
+      setAsideInvalidStatus(file)
+      current = { ...current, lost: true }
+    }
+    const next = change(current)
+    if (next === null) return null
+    const temporary = `${file}.${randomUUID()}.tmp`
+    writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })
+    renameWithRetry(temporary, file)
+    return next
+  } finally {
+    releaseStatusLock(lock)
+  }
+}
+
+/** The warning record of every desk on this machine, by root key: `{ key, record }` for each, where `record` is as `readSyncWarnings` returns. */
+export function allSyncWarnings({ env }) {
+  const dir = path.dirname(syncWarningsPathForKey(env, "x"))
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch (error) {
+    return error?.code === "ENOENT" || error?.code === "ENOTDIR" ? [] : [{ key: null, record: { state: "unreadable" } }]
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => ({ key: name.slice(0, -5), record: warningRecord(path.join(dir, name)) }))
+}
+
 /**
  * Records how the last desk sync (`syncWorkspace`'s fetch) ended, for `desk_status`'s one health word: a failed pull
  * changes no ahead/behind count, so without this record `desk_status` reads "in sync" beside a boot that said
@@ -523,6 +616,9 @@ export function readFetchOkAt({ root, env }) {
 export function readSyncStatus({ root, env }) {
   return readJsonIfPresent(syncStatusPath({ root, env }))
 }
+
+/** The status record, told apart: `"none"` only when there is no file, `"unreadable"` when one exists but cannot be read as a JSON object, else `"present"`. Local read. */
+export const syncStatusState = ({ root, env }) => readCheckedObject(syncStatusPath({ root, env })).state
 
 function text(value) {
   return typeof value === "string" && value.trim() !== "" ? value : null
