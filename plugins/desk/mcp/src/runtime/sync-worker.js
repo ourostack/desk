@@ -506,13 +506,31 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
 export const syncWarningsPathForKey = (env, key) => path.join(resolveDeskStateDir({ env }), "sync-warnings", `${key}.json`)
 export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, lastStartRootKey(root))
 
+// Windows (and a dangling link anywhere) reports ENOENT for a path under something that is not a folder, so a missing file is absence only when
+// the nearest ancestor that exists is a usable folder. Walks at most a few levels; a walk that ends without an answer is not absence.
+export function missingIsAbsence(file) {
+  let dir = path.dirname(file)
+  for (let level = 0; level < 8; level += 1) {
+    try {
+      lstatSync(dir)
+      try { return statSync(dir).isDirectory() } catch { return false }
+    } catch (error) {
+      if (error?.code !== "ENOENT") return false
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return true
+    dir = parent
+  }
+  return false
+}
+
 // A JSON object, read so that only a missing file is "none"; anything else that cannot be read as one is "unreadable", never absent.
 export function readCheckedObject(file) {
   let text
   try {
     text = readFileSync(file, "utf8")
   } catch (error) {
-    return { state: error?.code === "ENOENT" ? "none" : "unreadable" }
+    return { state: error?.code === "ENOENT" && missingIsAbsence(file) ? "none" : "unreadable" }
   }
   try {
     const value = JSON.parse(text)
@@ -596,7 +614,7 @@ export function allSyncWarnings({ env }) {
   try {
     names = readdirSync(dir)
   } catch (error) {
-    return error?.code === "ENOENT" ? [] : [{ key: null, record: { state: "unreadable" } }]
+    return error?.code === "ENOENT" && missingIsAbsence(path.join(dir, "x")) ? [] : [{ key: null, record: { state: "unreadable" } }]
   }
   return names.filter((name) => name.endsWith(".json")).map((name) => ({ key: name.slice(0, -5), record: warningRecord(path.join(dir, name)) }))
 }

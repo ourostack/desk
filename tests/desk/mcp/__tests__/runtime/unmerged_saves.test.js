@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync as fsMkdirSync, promises as fs, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync as fsMkdirSync, promises as fs, readFileSync, renameSync, symlinkSync, rmSync, writeFileSync } from "node:fs"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import * as path from "node:path"
@@ -1242,10 +1242,25 @@ test("2055 warning: a regular file where the warning or status folder should be 
   assert.equal(lines.length, 2)
   assert.match(lines.join("\n"), /record of size warnings.* is unreadable, so sizes cannot be called verified/u)
   assert.match(lines.join("\n"), /folder of status records is unreadable, so Desk cannot say there are no unmerged saves/u)
-  // Windows reports a path under a regular file as missing (ENOENT), which a single desk's read cannot tell from absence; the folder-level listing above still names the obstruction.
-  const note = savesModule.ownerWarningNote({ root: w.desk, env: w.env })
-  if (process.platform === "win32") assert.equal(note, "")
-  else assert.match(note, /record of size warnings is unreadable/u)
+  assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /record of size warnings is unreadable/u)
+})
+
+test("2055 warning: a missing file is absence only when its folder chain is usable; an obstruction that reports ENOENT is unreadable", async () => {
+  const w = await world("warn-enoent-obstruction")
+  const base = resolveDeskStateDir({ env: w.env })
+  fsMkdirSync(base, { recursive: true })
+  const file = path.join(base, "sync-warnings", "k.json")
+  assert.deepEqual(syncWorker.readCheckedObject(file), { state: "none" }, "no store at all is absence")
+  fsMkdirSync(path.join(base, "sync-warnings"), { recursive: true })
+  assert.deepEqual(syncWorker.readCheckedObject(file), { state: "none" }, "an empty store is absence")
+  removeTreeSync(path.join(base, "sync-warnings"))
+  // A link to nothing makes the open report ENOENT on every platform, as a regular file in the way does on Windows.
+  symlinkSync(path.join(base, "nowhere-2055"), path.join(base, "sync-warnings"), "junction")
+  assert.deepEqual(syncWorker.readCheckedObject(file), { state: "unreadable" })
+  assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /record of size warnings is unreadable/u)
+  assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /record of size warnings is unreadable/u)
+  symlinkSync(path.join(base, "nowhere-2055"), path.join(base, "sync"), "junction")
+  assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /folder of status records is unreadable/u)
 })
 
 test("2055 warning: a warning record held by another live process refuses the update with a coded error and changes nothing", async () => {
