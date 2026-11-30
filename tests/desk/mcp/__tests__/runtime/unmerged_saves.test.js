@@ -1283,3 +1283,22 @@ test("2055 warning: boot names the size of a stuck save from its own receipt eve
   const cached = formatBootText({ status: "ready", unmerged_saves: [{ url, minutes: 12, size: { commits: 199, limit: 200, at: "2026-11-30T00:00:00.000Z" }, warning: { at: "2026-11-30T01:00:00.000Z", reason: "x" } }] })
   assert.match(cached, /earlier count of 199 \(measured 2026-11-30T00:00:00\.000Z\) is historical, not current/u)
 })
+
+test("2055 warning: an unreadable warning record is never replaced when its backup cannot be made, and the failure is coded", async () => {
+  const w = await world("warn-backup-fails")
+  warnOf(w, 11)
+  const file = warningPath(w)
+  writeFileSync(file, "{ not json")
+  // The backup's name carries the time; a time with a path separator names a folder that does not exist, so the copy itself fails (portable, no chmod).
+  const real = Date.prototype.toISOString
+  Date.prototype.toISOString = () => "no-such-folder/now"
+  try {
+    assert.throws(() => syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, (current) => current), /sync_warning_backup_failed/u)
+  } finally {
+    Date.prototype.toISOString = real
+  }
+  assert.equal(await fs.readFile(file, "utf8"), "{ not json", "the original bytes are still the authoritative record")
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "unreadable")
+  assert.deepEqual((await fs.readdir(path.dirname(file))).filter((name) => name.endsWith(".tmp")), [], "no temporary file is left")
+  assert.equal(syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, (current) => current).lost, true, "with the backup possible again the replacement is installed")
+})

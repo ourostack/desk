@@ -431,9 +431,20 @@ function keepInvalidCopy(file) {
   try {
     if (!lstatSync(file).isFile()) return
     copyFileSync(file, `${file}.invalid-${new Date().toISOString().replace(/:/gu, "-")}-${randomUUID().slice(0, 8)}`)
+  } catch (error) {
+    throw new Error(deskFailure({
+      code: "sync_warning_backup_failed",
+      thing: "the unreadable record of unmerged-save size warnings could not be backed up, so it was not replaced",
+      probably: `the folder is full, read-only or not writable (${error?.code ?? "unknown"})`,
+      look: "the unreadable record is still in place and Desk still reports sizes as unverified",
+      keepWorking: "local commits and saves are preserved; nothing was changed",
+      fix: "free space or fix the permissions of the Desk state folder, then run the same call again",
+    }))
+  }
+  try {
     pruneInvalidStatusFiles(file)
   } catch {
-    // The copy is evidence only; the replacement still records that the earlier record was lost.
+    // Pruning only trims older backups; the new backup above already exists.
   }
 }
 
