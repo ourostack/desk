@@ -277,7 +277,7 @@ test("the hook probe and its config writer handle Windows-style paths and an uns
   assert.equal(shPath("D:\\a\\b"), "D:/a/b")
   const old = (command, args, options) => spawnSync(command, args, { ...options, env: { ...options.env, GIT_CONFIG_GLOBAL: path.join(base, "none") } })
   assert.equal(await preparingHookSupported(base, lane, old), false)
-  await fs.rm(path.join(base, "probe-hooks"), { recursive: true })
+  await removeTree(path.join(base, "probe-hooks"))
   await assert.rejects(preparingHookSupported(base, lane, () => ({ status: 128, stderr: "fatal" })), /hook probe failed/u)
 })
 
