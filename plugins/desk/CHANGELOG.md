@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.805 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.767, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.768, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.804 — 2026-11-30
 
 A desk-scope `lesson_add` reply no longer reads as if parking a card handled the lesson. It reports `route.state: "unconfirmed"` and names the owning plugin's repository from its manifest, or says why there is none (no repository, not on GitHub, or an unreadable or invalid manifest). It tells the agent to first confirm that a running curator or an issue drain that can reach the card will take it, and only if none will, to file the owner's issue and get a drain started or ask its coordinator. `in_effect` stays false, and the tool description says the same.
