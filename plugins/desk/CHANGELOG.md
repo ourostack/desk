@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.811 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.772, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.810 — 2026-11-30
 
 A publication pull request whose publisher stopped before arming it no longer sits open and unmerged. Settlement already took up conflicting `desk/publish/*` pull requests nobody had recorded; it now also takes up any that has been open more than ten minutes, requalifies it against the published policy and the base branch's required checks, and merges it. A newer pull request is left to its own publisher.
