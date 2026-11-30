@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.793 — 2026-11-30
+
+Saving a card or task update no longer fails with `commit_failed` when another save publishes to the same repository at the same moment. Each publication now fetches `main` into its own temporary ref instead of the shared `refs/remotes/origin/main`, whose compare-and-swap update made Git reject a fetch that raced another publisher ([#2080](https://github.com/ourostack/desk/issues/2080)). Real fetch, read and push errors are still reported as before.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.792 — 2026-11-30
 
 Desk's MCP server now vendors Ouro UI v1.3.755, moved by Ouro Current.
