@@ -241,7 +241,26 @@ test("a build Git cannot compare with the remote is refused", async (t) => {
   assert.equal(git(origin, ["rev-parse", "main"]), before)
 })
 
-test("a publisher moving the shared tracking ref during the fetch does not fail this publication (#2080)", { skip: process.platform === "win32" && "the hook is a POSIX sh script" }, async (t) => {
+// The race needs Git's `preparing` reference-transaction hook (Git 2.54+), so ask this Git whether it runs one rather than compare versions.
+// CI must have such a Git: there an unsupported one fails the test instead of skipping it.
+async function preparingHookSupported(t) {
+  const { lane, base } = await fixture(t)
+  const hooks = path.join(base, "probe-hooks")
+  const flag = path.join(base, "probe-ran")
+  await fs.mkdir(hooks)
+  await fs.writeFile(path.join(hooks, "reference-transaction"), `#!/bin/sh\n[ "$1" = preparing ] && : > '${flag}'\nexit 0\n`, { mode: 0o755 })
+  const config = path.join(base, "probe.gitconfig")
+  await fs.writeFile(config, `[core]\n\thooksPath = ${hooks}\n`)
+  spawnSync("git", ["-C", lane, "update-ref", "refs/desk-test/probe", "HEAD"], { env: { ...process.env, GIT_CONFIG_GLOBAL: config } })
+  return await fs.access(flag).then(() => true, () => false)
+}
+
+test("a publisher moving the shared tracking ref during the fetch does not fail this publication (#2080)", async (t) => {
+  if (!(await preparingHookSupported(t))) {
+    assert.ok(!process.env.CI, "CI needs a Git whose reference-transaction hook runs in the preparing state (2.54+)")
+    t.skip("this Git has no preparing reference-transaction hook (needs 2.54+)")
+    return
+  }
   const { lane, origin, base } = await fixture(t)
   const seed = git(origin, ["rev-parse", "main"])
   const other = path.join(base, "other")
