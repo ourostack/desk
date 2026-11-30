@@ -1,5 +1,61 @@
 # desk plugin — changelog
 
+## 3.2.769 — 2026-11-30
+
+`drains progress` and `drains keepers check` now stop with an explicit `turn-end-ledger-unreadable` error when the turn-end ledger cannot be read (a file where its folder belongs, a file that cannot be opened), instead of counting from no endings. A ledger folder that was never created still reads as empty (#2063). This only reports the failure; it does not check who wrote an ending or recover a broken ledger.
+
+Desk's MCP server now vendors Ouro UI v1.3.729, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.731, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.768 — 2026-11-29
+
+The headless turn-end gate no longer exits 0 when it could not record the ending. When a ledger cannot be written, `turn-end-gate.cjs check` now exits 3 and names the ledger folder on stderr for an otherwise accepted ending, so the recording failure is visible instead of silent; recorded endings still exit 0, and rejected endings still exit 10 with a note on stdout that the attempt was not recorded. The Stop hook is unchanged: it keeps never blocking and reports the unwritable ledger as an unverified diagnostic. See [Keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.767 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.728, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.766 — 2026-11-29
+
+A running Desk server whose own `plugin.json` is absent or unreadable now replaces itself with the newest release at the next background check. Before, the refresh kept the serving runtime and blamed the release channel ("the release channel's version was not readable") even when the channel was readable, so it never recovered. An unreadable release channel still keeps the serving runtime and says so, and the notice names a serving copy whose version could not be read instead of printing a version.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.765 — 2026-11-29
+
+The [friction-management skill](skills/friction-management/SKILL.md) no longer tells agents to search for and open an `ourostack/desk` issue by hand before calling `friction_add`. `friction_add` files that issue itself, or adds the evidence to the open one, so doing it by hand only made duplicates.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.764 — 2026-11-29
+
+`friction_add` no longer refuses a report because its text names a home folder or an email address. Before it files anything, it rewrites each home path (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, `~/`, `$HOME/`) as `<home>` and each email address as `<email>`, files the report, and says what it changed in the result's `rewrote`. The note on the desk keeps the original text. A credential is still refused, because rewriting cannot make a leaked secret safe, and the refused text is no longer offered as ready to paste into an issue. See [`mcp/src/factory/kaizen-file.js`](mcp/src/factory/kaizen-file.js) (`rewritePrivate`).
+
+Desk's MCP server now vendors Ouro UI v1.3.727, moved by Ouro Current.
+
+Workspace publication now sends a candidate more than 200 commits ahead of the base in ancestry-ordered batches, one pull request each, so no publish pull request outgrows the 250 commits GitHub lists and checks can read (#2055).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.763 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.726, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.762 — 2026-11-29
+
+The turn-end gate now runs on normal agent turns (#2041): Claude `Stop` and Copilot `agentStop` register a gate-only [turn-end.cjs](hooks/turn-end.cjs) that starts no factory capture. The gate (#2040) no longer treats read-only tool output as proof: work counts only from a single simple `gh pr create`, `gh ouro-pr` or `git commit` with an attributable result after the card was focused, and a wake only from a `save_session_automation` receipt for this session that is not cleared or expired. Failures are reported as unverified. Host honoring of the block and the receipt shape in a live transcript remain unverified; see [keep-the-work-moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.761 — 2026-11-29
 
 ### The keeper now verifies who a heartbeat is from

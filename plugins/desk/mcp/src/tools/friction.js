@@ -31,20 +31,29 @@ import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { stagingAllowed, stageAndCommitFile, writeCardCommitted, cardCommitMessage } from "./_card-commit.js"
 import { unfinishedNext } from "../util/route-around.js"
 import { cardKey, openImprovement } from "../desk/improvement-cards.js"
-import { FRICTION_CLASSES, fileKaizenCard, fingerprintOf } from "../factory/kaizen-file.js"
+import { FRICTION_CLASSES, fileKaizenCard, fingerprintOf, rewritePrivate } from "../factory/kaizen-file.js"
 import { PATTERNS } from "../factory/schema.js"
 import { OWNED_TOOLS, fileToolIssue, ownedToolFor } from "../factory/tool-issue-file.js"
 import { factoryStateRoot } from "../factory/outbox.js"
 import { failureEvidence } from "../runtime/failure-evidence.js"
 
 const ISSUE_FIXES = {
-  not_generic: "the repo is public, so take credentials, home paths and email addresses out of `title` and `body`, then call again",
+  not_generic: "the text holds a credential, or a machine path Desk cannot rewrite (a drive or network path, `%APPDATA%`); take it out of `title` and `body`, then call again",
   invalid_title: "`title` must be one line of at most 120 characters, then call again",
   invalid_body: "`body` must hold the evidence and be at most 8000 characters, then call again",
   no_suitable_account: "sign in to GitHub with an account that can open issues on that repo, then call again",
 }
 
 const ABOUT = new Set(["setup", "system"])
+
+// The result's account of what `rewritePrivate` changed, or null when it changed nothing.
+function rewroteLine(homePaths, emails) {
+  const parts = [
+    homePaths > 0 && `${homePaths} home ${homePaths === 1 ? "path" : "paths"} as \`<home>\``,
+    emails > 0 && `${emails} email ${emails === 1 ? "address" : "addresses"} as \`<email>\``,
+  ].filter(Boolean)
+  return parts.length === 0 ? null : `Rewrote ${parts.join(" and ")} before filing; the note on the desk keeps the original.`
+}
 
 // Every field friction_add reads off `input`, kept next to the handler so a
 // field added to its reads below is a field added here in the same diff.
@@ -179,7 +188,9 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  *
  * System friction about a tool owned in ourostack files a GitHub issue on that tool's repo for its drain
  * (`src/factory/tool-issue-file.js`): `plugin` defaults to "desk", and `desk-*` names and `superpowers` are Desk's repo. The title
- * and `body` are the issue, so the body carries the evidence. Desk's own parts also keep the improvement card; the other
+ * and `body` are the issue, so the body carries the evidence. Before anything is filed, each home folder in them (with the user's
+ * name) becomes `<home>` and each email address `<email>`, and the result's `rewrote` says what changed; a credential is
+ * never rewritten, so text holding one is refused (`not_generic`) and stays on the desk. Desk's own parts also keep the improvement card; the other
  * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`. A `plugin` that names no
  * owned tool gains `issue: "unknown_tool"` and `issue_next`, which names the argument that files it. A filing that fails
  * writes the entry (with the paste-ready text), then throws `friction_add_issue_not_filed`. `error_code` reports and a
@@ -251,12 +262,23 @@ export async function friction_add({ deskRoot, input, person = null, search, env
   // Desk's own parts also keep their improvement card; the other tools get the issue alone.
   const tool = card !== null && !reporting && fileIssue !== null ? ownedToolFor(card.plugin) : null
   const keepsCard = card !== null && (tool === null || tool === "desk" || tool === "superpowers")
+  // What leaves the machine is made safe here: home folders become `<home>` and email addresses `<email>`, before the
+  // fingerprint, so the card key and the filed text agree. The note on the desk keeps the original body.
+  let filedBody = body
+  let rewrote = null
+  if (tool !== null || (keepsCard && fileNow)) {
+    const title = rewritePrivate(card.title)
+    const text = rewritePrivate(body)
+    card.title = title.text
+    filedBody = text.text
+    rewrote = rewroteLine(title.homePaths + text.homePaths, title.emails + text.emails)
+  }
   const fingerprint = card === null || !keepsCard ? null : await fingerprintIfReady(env, deskRoot, card)
   let filed = null
   let issue = null
   let entry = body
   if (keepsCard && fileNow) {
-    filed = await fileCard(env, { deskRoot, title: card.title, body, plugin: card.plugin, frictionClass: card.frictionClass, signal: card.signal, evidenceJobs: card.evidenceJobs })
+    filed = await fileCard(env, { deskRoot, title: card.title, body: filedBody, plugin: card.plugin, frictionClass: card.frictionClass, signal: card.signal, evidenceJobs: card.evidenceJobs })
     entry = filed.result === "filed" || filed.result === "duplicate"
       ? `Kaizen card for "${card.title}": ${filed.result === "filed" ? "filed" : "already open"} at ${filed.url}`
       : `Kaizen card for "${card.title}": not filed (${filed.result}); it stays a candidate.`
@@ -266,11 +288,13 @@ export async function friction_add({ deskRoot, input, person = null, search, env
     entry = `${body.trimEnd()}\n\nSystem friction: "${card.title}"; plugin \`${card.plugin}\`, class \`${card.frictionClass}\`, measure ${measure}, evidence jobs ${jobs}.`
   }
   if (tool !== null) {
-    issue = await fileIssue(env, { tool, title: card.title, body })
+    issue = await fileIssue(env, { tool, title: card.title, body: filedBody })
     const ok = issue.result === "filed" || issue.result === "known"
     const line = ok
       ? `Issue for "${card.title}" on ${issue.repo}: ${issue.result === "filed" ? "filed" : "already open, new evidence added"} at ${issue.url}`
-      : `Issue for "${card.title}" on ${issue.repo ?? tool}: not filed (${issue.reason ?? issue.result}); file it by hand with the text below.\n\n${issue.body ?? body}`
+      : issue.reason === "not_generic"
+        ? `Issue for "${card.title}" on ${issue.repo}: not filed (not_generic); the text holds a credential or a machine path, so it is not safe to post; the note stays on the desk only.${keepsCard ? "" : `\n\n${body}`}`
+        : `Issue for "${card.title}" on ${issue.repo ?? tool}: not filed (${issue.reason ?? issue.result}); file it by hand with the text below.\n\n${issue.body ?? filedBody}`
     entry = keepsCard ? `${entry.trimEnd()}\n\n${line}` : line
   }
 
@@ -319,6 +343,7 @@ export async function friction_add({ deskRoot, input, person = null, search, env
     result.issue = "unknown_tool"
     result.issue_next = `Not filed as an issue: Desk does not know a tool called \`${card.plugin}\`. Pass \`plugin\` as one of ${Object.keys(OWNED_TOOLS).join(", ")} to file it on that tool's repo.`
   }
+  if (rewrote !== null) result.rewrote = rewrote
   if (commit) result.commit = commit
   if (keepsCard) {
     const opened = await openCard({ deskRoot, person, card, fingerprint, lesson, now, commitCard, spawnGit, schedulePush })
