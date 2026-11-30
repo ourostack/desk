@@ -240,3 +240,86 @@ test("a build Git cannot compare with the remote is refused", async (t) => {
   assert.match(result.stderr, /diff-tree/u)
   assert.equal(git(origin, ["rev-parse", "main"]), before)
 })
+
+// Let Git write the config so a native Windows path's backslashes are escaped for it.
+function writeHooksConfig(config, hooks, spawn = spawnSync) {
+  const written = spawn("git", ["config", "--file", config, "core.hooksPath", hooks], { encoding: "utf8" })
+  if (written.error || written.status !== 0) throw new Error(`git config failed: ${written.error?.message ?? written.stderr}`)
+}
+
+const shPath = (p) => p.replace(/\\/gu, "/")
+
+// The race needs Git's `preparing` reference-transaction hook (Git 2.54+), so ask this Git whether it runs one rather than compare versions.
+// A probe that cannot run at all throws: only a clean run without the hook means "unsupported". CI must have such a Git (see the test).
+async function preparingHookSupported(base, lane, spawn = spawnSync) {
+  const hooks = path.join(base, "probe-hooks")
+  const flag = path.join(base, "probe-ran")
+  await fs.mkdir(hooks)
+  await fs.writeFile(path.join(hooks, "reference-transaction"), `#!/bin/sh\n[ "$1" = preparing ] && : > '${shPath(flag)}'\nexit 0\n`, { mode: 0o755 })
+  const config = path.join(base, "probe.gitconfig")
+  writeHooksConfig(config, hooks)
+  const ran = spawn("git", ["-C", lane, "update-ref", "refs/desk-test/probe", "HEAD"], { env: { ...process.env, GIT_CONFIG_GLOBAL: config }, encoding: "utf8" })
+  if (ran.error || ran.status !== 0) throw new Error(`hook probe failed: ${ran.error?.message ?? ran.stderr}`)
+  try {
+    await fs.access(flag)
+    return true
+  } catch (error) {
+    if (error.code === "ENOENT") return false
+    throw error
+  }
+}
+
+test("the hook probe and its config writer handle Windows-style paths and an unsupported Git (#2080)", async (t) => {
+  const { lane, base } = await fixture(t)
+  const config = path.join(base, "win.gitconfig")
+  writeHooksConfig(config, "D:\\deskstd-tmp\\fixture\\probe-hooks")
+  assert.equal(git(base, ["config", "--file", config, "core.hooksPath"]), "D:\\deskstd-tmp\\fixture\\probe-hooks")
+  assert.equal(shPath("D:\\a\\b"), "D:/a/b")
+  const old = (command, args, options) => spawnSync(command, args, { ...options, env: { ...options.env, GIT_CONFIG_GLOBAL: path.join(base, "none") } })
+  assert.equal(await preparingHookSupported(base, lane, old), false)
+  await removeTree(path.join(base, "probe-hooks"))
+  await assert.rejects(preparingHookSupported(base, lane, () => ({ status: 128, stderr: "fatal" })), /hook probe failed/u)
+})
+
+test("a publisher moving the shared tracking ref during the fetch does not fail this publication (#2080)", async (t) => {
+  const probe = await fixture(t)
+  if (!(await preparingHookSupported(probe.base, probe.lane))) {
+    assert.ok(!process.env.CI, "CI needs a Git whose reference-transaction hook runs in the preparing state (2.54+)")
+    t.skip("this Git has no preparing reference-transaction hook (needs 2.54+)")
+    return
+  }
+  const { lane, origin, base } = await fixture(t)
+  const seed = git(origin, ["rev-parse", "main"])
+  const other = path.join(base, "other")
+  git(base, ["clone", "-q", origin, other])
+  git(other, ["config", "user.email", "test@example.com"])
+  git(other, ["config", "user.name", "Test"])
+  await fs.writeFile(path.join(other, "remote-only.md"), "remote\n")
+  git(other, ["add", "."])
+  git(other, ["commit", "-qm", "Remote moved"])
+  git(other, ["push", "-q", "origin", "main"])
+  const moved = git(origin, ["rev-parse", "main"])
+  // Another publisher advances the shared tracking ref to a commit it already holds after this fetch read the ref's old value and before it
+  // takes the ref's lock. Git runs the `preparing` hook in exactly that window, and only a global config reaches the fetch alone.
+  git(lane, ["fetch", "-q", "--refmap=", "origin", "+refs/heads/main:refs/desk-test/published-elsewhere"])
+  await fs.writeFile(path.join(other, "remote-later.md"), "later\n")
+  git(other, ["add", "."])
+  git(other, ["commit", "-qm", "Remote moved again"])
+  git(other, ["push", "-q", "origin", "main"])
+  const hooks = path.join(base, "hooks")
+  await fs.mkdir(hooks)
+  const flag = path.join(base, "hook-ran")
+  await fs.writeFile(path.join(hooks, "reference-transaction"), `#!/bin/sh\n[ "$1" = preparing ] && [ ! -e '${shPath(flag)}' ] || exit 0\n: > '${shPath(flag)}'\nunset GIT_DIR\ngit -C '${shPath(lane)}' update-ref refs/remotes/origin/main ${moved}\n`, { mode: 0o755 })
+  await fs.writeFile(path.join(lane, "t/card/log.md"), "new\n")
+  git(lane, ["add", "t/card/log.md"])
+  const config = path.join(base, "hook.gitconfig")
+  writeHooksConfig(config, hooks)
+  const racing = (command, args, options) => spawnSync(command, args, args.includes("fetch") ? { ...options, env: { ...options.env, GIT_CONFIG_GLOBAL: config } } : options)
+  const result = publishCardCommit({ root: lane, relPaths: ["t/card/log.md"], message: "log", defaultBranch: "main", spawnGit: racing })
+  await fs.access(path.join(base, "hook-ran"))
+  assert.equal(result.ok, true, result.stderr)
+  assert.equal(git(origin, ["show", "main:t/card/log.md"]), "new")
+  assert.equal(git(origin, ["show", "main:remote-only.md"]), "remote")
+  assert.equal(git(origin, ["show", "main:remote-later.md"]), "later")
+  assert.notEqual(seed, moved)
+})
