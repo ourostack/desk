@@ -157,13 +157,26 @@ function makeProfile(rootDir, { lastUsed = "Profile 1", withProfile = true } = {
 }
 
 const text = (result) => result.content[0].text
-const json = (result) => JSON.parse(text(result))
+// A refusal is plain text, so parsing it would hide the reply behind a SyntaxError that quotes ten characters of it.
+const json = (result) => {
+  try {
+    return JSON.parse(text(result))
+  } catch {
+    throw new Error(`the reply is not JSON (isError ${result.isError}): ${text(result)}`)
+  }
+}
 
 // ---- pure helpers ----
 
 test("the catalog lists exactly the two browser tools", () => {
   assert.deepEqual(catalog.tools.map((tool) => tool.name), web.BROWSER_TOOL_NAMES)
   assert.deepEqual(catalog.tools[0].inputSchema.properties.browser.enum, ["fresh", "mine"])
+})
+
+test("a refusal read as JSON fails with its whole text, not a SyntaxError about its first characters (#2083)", () => {
+  const refusal = { isError: true, content: [{ type: "text", text: "The browser did not start within 120 seconds and was stopped. Details: full trace" }] }
+  assert.throws(() => json(refusal), (error) => error.message.includes(refusal.content[0].text) && !/Unexpected token/u.test(error.message))
+  assert.deepEqual(json({ isError: false, content: [{ type: "text", text: "{\"a\":1}" }] }), { a: 1 })
 })
 
 test("no tool text claims that eval, run-code or raw commands are refused", () => {
