@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.771 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.733, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.770 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.732, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.769 — 2026-11-30
 
 `drains progress` and `drains keepers check` now stop with an explicit `turn-end-ledger-unreadable` error when the turn-end ledger cannot be read (a file where its folder belongs, a file that cannot be opened), instead of counting from no endings. A ledger folder that was never created still reads as empty (#2063). This only reports the failure; it does not check who wrote an ending or recover a broken ledger.
