@@ -833,7 +833,7 @@
     },
     {
       "name": "lesson_add",
-      "description": "Record a correction where something loads it, and read `in_effect` and `message` in the reply before you tell anyone the lesson is kept. `scope` \"personal\" adds a one-line rule to this person's AGENTS.md; \"desk\" is for how Desk's tools or a plugin's skills behave: it needs `owner` and opens an improvement card; \"team\" adds a line to a shared repository's AGENTS.md through a pull request: it needs `source`.",
+      "description": "Record a correction where something loads it; read `in_effect` and `message` before you call it kept. `scope` \"personal\" adds a one-line rule to this person's AGENTS.md; \"desk\" is for how Desk's tools or a plugin's skills behave: it needs `owner` and opens an improvement card, which only parks it: confirm a running curator or drain can reach the card, else file the owner's issue and get a drain started (or ask your coordinator); \"team\" adds a line to a shared repository's AGENTS.md through a pull request: it needs `source`.",
       "inputSchema": {
         "type": "object",
         "properties": {

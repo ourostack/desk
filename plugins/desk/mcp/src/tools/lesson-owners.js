@@ -44,9 +44,17 @@ function readJson(file, limit) {
 function pluginManifest(dir) {
   for (const manifest of MANIFESTS) {
     const read = readJson(path.join(dir, manifest), MAX_MANIFEST_BYTES)
-    if (typeof read?.name === "string") return { name: read.name, version: typeof read.version === "string" ? read.version : null }
+    if (typeof read?.name === "string") return { name: read.name, version: typeof read.version === "string" ? read.version : null, repository: githubRepo(read.repository) }
   }
   return null
+}
+
+// What a manifest says about its repository: `owner/name` for a GitHub URL or shorthand, else why there is none. No repository is guessed.
+function githubRepo(value) {
+  if (value === undefined || value === null) return { repo: null, reason: "missing" }
+  const raw = typeof value === "string" ? value : typeof value?.url === "string" ? value.url : ""
+  const match = /^(?:(?:git\+)?https:\/\/github\.com\/|github:)?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(raw.trim())
+  return match === null ? { repo: null, reason: "unsupported" } : { repo: match[1], reason: null }
 }
 
 function isFolder(dir) {
@@ -121,7 +129,7 @@ function newer(next, kept) {
 }
 
 /**
- * `installedPlugins(env, scan, hosts?) -> Map<name, { dir, version }>`: the plugins a desk lesson can name, each at its
+ * `installedPlugins(env, scan, hosts?) -> Map<name, { dir, version, repository }>`: the plugins a desk lesson can name, each at its
  * active folder: the running Desk, this host's plugins (`scan(env).dirs`) and every other host's (`hosts(env)`).
  */
 export function installedPlugins(env, scan, hosts = machinePluginDirs) {
@@ -131,7 +139,7 @@ export function installedPlugins(env, scan, hosts = machinePluginDirs) {
     const manifest = pluginManifest(dir)
     if (manifest === null) continue
     const kept = plugins.get(manifest.name)
-    if (kept === undefined || (kept.dir !== deskRoot && newer(manifest, kept))) plugins.set(manifest.name, { dir, version: manifest.version })
+    if (kept === undefined || (kept.dir !== deskRoot && newer(manifest, kept))) plugins.set(manifest.name, { dir, version: manifest.version, repository: manifest.repository })
   }
   return plugins
 }
