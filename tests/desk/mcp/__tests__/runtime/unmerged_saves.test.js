@@ -1242,7 +1242,10 @@ test("2055 warning: a regular file where the warning or status folder should be 
   assert.equal(lines.length, 2)
   assert.match(lines.join("\n"), /record of size warnings.* is unreadable, so sizes cannot be called verified/u)
   assert.match(lines.join("\n"), /folder of status records is unreadable, so Desk cannot say there are no unmerged saves/u)
-  assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /record of size warnings is unreadable/u)
+  // Windows reports a path under a regular file as missing (ENOENT), which a single desk's read cannot tell from absence; the folder-level listing above still names the obstruction.
+  const note = savesModule.ownerWarningNote({ root: w.desk, env: w.env })
+  if (process.platform === "win32") assert.equal(note, "")
+  else assert.match(note, /record of size warnings is unreadable/u)
 })
 
 test("2055 warning: a warning record held by another live process refuses the update with a coded error and changes nothing", async () => {
