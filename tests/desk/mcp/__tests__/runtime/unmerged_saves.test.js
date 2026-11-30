@@ -731,6 +731,26 @@ async function unrecordedConflict(label, { mine, theirs }) {
   return { origin, desk, env, gh, url: "https://github.example/team/workspace/pull/1" }
 }
 
+test("a publication whose publisher stopped before arming it is finished by settlement once it has been open past ten minutes", async () => {
+  const { origin, desk, env } = await world("stranded")
+  const onto = git(desk, ["rev-parse", "HEAD"])
+  const head = await appendTo(desk, "- stranded", "save")
+  const options = { pending: true }
+  const gh = fakeGh(origin, options)
+  assert.throws(() => publish({ desk, env, gh, head, onto, track: false }), /checks still missing or pending/u)
+  options.pending = false
+  const fresh = (command, args, spawnOptions) => {
+    const result = gh(command, args, spawnOptions)
+    if (command === "gh" && args[1] === "list" && !args.includes("--head")) return { ...result, stdout: JSON.stringify(JSON.parse(result.stdout).map((pr) => ({ ...pr, createdAt: new Date().toISOString() }))) }
+    return result
+  }
+  settleSaves({ root: desk, env, spawnGit: fresh, clock: clockOf() })
+  assert.equal(gh.prs.get(1).state, "OPEN", "a pull request opened moments ago is left to its publisher")
+  settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
+  assert.equal(gh.prs.get(1).state, "MERGED")
+  assert.equal(git(origin, ["rev-parse", "refs/heads/main"]), head)
+})
+
 test("a conflicting log append nobody recorded is found, rebuilt on main and its old pull request closed", async () => {
   const { origin, desk, env, gh, url } = await unrecordedConflict("sweep-append", {
     mine: (desk) => appendTo(desk, "- mine", "save"),
