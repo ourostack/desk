@@ -183,7 +183,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return fail(relPaths, `Desk could not fetch ${REMOTE}/${defaultBranch}: ${fetched.stderr.split("\n")[0] || "git fetch failed"}`, "the remote is unreachable, refused this machine's credentials, or is not configured", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still on disk and staged, so the next write publishes it too; retry once the remote answers", fetched.timedOut ? "unknown" : "absent")
       }
       const onto = git(["rev-parse", "--verify", "--quiet", `${fetchedRef}^{commit}`]).stdout.trim()
-      if (onto !== "") git(["update-ref", remoteRef, onto])
+      git(["update-ref", remoteRef, onto])
       if (indexGit(["read-tree", onto]).status !== 0) return fail(relPaths, `Desk could not read ${REMOTE}/${defaultBranch} into a private index`, "git read-tree failed", `git -C ${root} log -1 ${remoteRef}`, "nothing was written; retry the write")
       const previous = treeLines(spawnGit, top, onto, full)
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
