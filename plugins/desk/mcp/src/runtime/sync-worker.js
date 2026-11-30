@@ -50,7 +50,7 @@
 
 import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -427,6 +427,16 @@ function pruneInvalidStatusFiles(file) {
 }
 
 /** Moves an invalid status record aside, so its evidence stays. Throws if it cannot, as the write that follows would fail the same way. */
+function keepInvalidCopy(file) {
+  try {
+    if (!lstatSync(file).isFile()) return
+    copyFileSync(file, `${file}.invalid-${new Date().toISOString().replace(/:/gu, "-")}-${randomUUID().slice(0, 8)}`)
+    pruneInvalidStatusFiles(file)
+  } catch {
+    // The copy is evidence only; the replacement still records that the earlier record was lost.
+  }
+}
+
 function setAsideInvalidStatus(file) {
   renameWithRetry(file, `${file}.invalid-${new Date().toISOString().replace(/:/gu, "-")}-${randomUUID().slice(0, 8)}`)
   pruneInvalidStatusFiles(file)
@@ -545,17 +555,21 @@ export function updateSyncWarnings({ root, env }, change, { waitMs = STATUS_LOCK
     const read = warningRecord(file)
     let current = { entries: [], overflow: 0, lost: false, token: randomUUID() }
     if (read.state === "present") current = read
-    else if (read.state === "unreadable") {
-      setAsideInvalidStatus(file)
-      current = { ...current, lost: true }
-    }
+    else if (read.state === "unreadable") current = { ...current, lost: true }
     let next = change(current)
     // A record just set aside is never left as absence, even when the change itself had nothing to do.
     if (next === null && read.state === "unreadable") next = { ...current, token: randomUUID() }
     if (next === null) return null
     const temporary = `${file}.${randomUUID()}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })
-    renameWithRetry(temporary, file)
+    try {
+      writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })
+      // The unreadable record stays in place (so readers still see it) until the replacement is installed; a copy keeps its bytes.
+      if (read.state === "unreadable") keepInvalidCopy(file)
+      renameWithRetry(temporary, file)
+    } catch (error) {
+      rmSync(temporary, { force: true })
+      throw error
+    }
     return next
   } finally {
     releaseStatusLock(lock)

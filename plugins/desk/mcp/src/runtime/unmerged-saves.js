@@ -154,7 +154,7 @@ const conflictFiles = (save) => save.conflict?.files ?? []
 
 // What settlement last measured of a save's size, or that it has not (yet) measured one; a missing measurement is never a normal size.
 const sizeOfSave = (save) => save.size ?? { unverified: "not_measured_yet" }
-const sizeClause = (save) => {
+export const sizeClause = (save) => {
   const size = sizeOfSave(save)
   if (save.warning !== undefined) {
     const was = Number.isInteger(size.commits) ? `the earlier count of ${size.commits} (measured ${size.at}) is historical, not current` : "no current count is known"

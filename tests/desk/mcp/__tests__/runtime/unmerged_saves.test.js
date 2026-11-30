@@ -1252,3 +1252,34 @@ test("2055 warning: drains status names a primary status record that is valid JS
   assert.match(lines.join("\n"), /status record \(badlist\.status\.json\) is unreadable/u)
   assert.match(lines.join("\n"), new RegExp(`${warnUrl(8)}: its latest size measurement could not be saved`, "u"))
 })
+
+test("2055 warning: an unreadable warning record stays visible when the update fails, and is replaced atomically with its bytes kept when it succeeds", async () => {
+  const w = await world("warn-atomic")
+  warnOf(w, 9)
+  const file = warningPath(w)
+  writeFileSync(file, "{ not json")
+  const circular = {}
+  circular.self = circular
+  assert.throws(() => syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, () => { throw new Error("callback failed") }), /callback failed/u)
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "unreadable", "a throwing callback leaves the unreadable record, not absence")
+  assert.throws(() => syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, () => circular))
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "unreadable", "a failed write leaves the unreadable record, not absence")
+  assert.equal(syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, () => null).lost, true)
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).lost, true)
+  const kept = (await fs.readdir(path.dirname(file))).filter((name) => name.includes(".invalid-"))
+  assert.equal(kept.length, 1)
+  assert.equal(await fs.readFile(path.join(path.dirname(file), kept[0]), "utf8"), "{ not json")
+})
+
+test("2055 warning: boot names the size of a stuck save from its own receipt even with no sibling warning", () => {
+  const url = "https://github.example/team/workspace/pull/4"
+  const unknown = formatBootText({ status: "ready", unmerged_saves: [{ url, minutes: 12, size: { unverified: "fetch_failed" } }] })
+  assert.match(unknown, /pull\/4: not on main after 12 min.*not verified \(fetch_failed\)/u)
+  const never = formatBootText({ status: "ready", unmerged_saves: [{ url, minutes: 12 }] })
+  assert.match(never, /not verified \(not_measured_yet\)/u)
+  const over = formatBootText({ status: "ready", unmerged_saves: [{ url, minutes: 12, size: { commits: 300, limit: 200, at: "2026-11-30T00:00:00.000Z", root: "/desk" } }] })
+  assert.match(over, /it has 300 commits \(measured 2026-11-30T00:00:00\.000Z\), over Desk's 200-commit publication limit/u)
+  assert.match(over, /batches of at most 200/u)
+  const cached = formatBootText({ status: "ready", unmerged_saves: [{ url, minutes: 12, size: { commits: 199, limit: 200, at: "2026-11-30T00:00:00.000Z" }, warning: { at: "2026-11-30T01:00:00.000Z", reason: "x" } }] })
+  assert.match(cached, /earlier count of 199 \(measured 2026-11-30T00:00:00\.000Z\) is historical, not current/u)
+})
