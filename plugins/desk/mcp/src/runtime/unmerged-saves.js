@@ -207,7 +207,9 @@ export function ownerWarningLines({ env }) {
   for (const { key, record } of allSyncWarnings({ env })) {
     if (record.state === "unreadable") lines.push(`unmerged saves: the record of size warnings${key === null ? "" : ` (${key})`} is unreadable, so sizes cannot be called verified`)
     if (record.state !== "present") continue
-    for (const entry of record.entries) lines.push(`unmerged save size unverified: ${entry.url}: its latest size measurement could not be saved (${entry.at}: ${entry.reason})`)
+    // The desk's folder is recorded with the warning; one written before that was recorded names the command with a placeholder.
+    const recover = record.entries.length > 0 ? `; run ${publicationRecovery(record.root ?? "<the desk folder>")} to publish pending work in batches of at most ${MAX_PR_COMMITS}, which does not rerun a check that already failed` : ""
+    for (const entry of record.entries) lines.push(`unmerged save size unverified: ${entry.url}: its latest size measurement could not be saved (${entry.at}: ${entry.reason})${recover}`)
     if (record.overflow > 0) lines.push(`unmerged saves: ${record.overflow} more size warnings were not listed`)
     if (record.lost) lines.push("unmerged saves: earlier size warnings were lost with an unreadable record")
   }

@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
+import { publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import * as syncWorker from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import * as savesModule from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
@@ -1173,6 +1173,28 @@ test("2055 warning: boot and drains status carry the same warnings", async () =>
   mkdirSyncFor(statusPath(w))
   writeFileSync(statusPath(w), "{ not json")
   assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /cannot say there are no unmerged saves/u)
+})
+
+test("2055 warning: drains status gives the recovery command for a warning with no receipt and for one beside an empty primary record", async () => {
+  const status = async (w) => {
+    const out = []
+    const code = await runDrainsCli({ argv: ["status"], script: path.resolve("plugins/desk/mcp/scripts/drains.js"), env: w.env, now: () => Date.now(), io: { stdout: { write: (text) => out.push(text) }, stderr: { write: () => {} } } })
+    assert.equal(code, 0)
+    return JSON.parse(out.join("")).status.filter((line) => line.includes("size unverified"))
+  }
+  const a = await world("warn-drains-a")
+  warnOf(a, 5)
+  const f = await world("warn-drains-f")
+  warnOf(f, 6)
+  mkdirSyncFor(statusPath(f))
+  writeFileSync(statusPath(f), "{}\n")
+  for (const [w, n] of [[a, 5], [f, 6]]) {
+    const lines = await status(w)
+    assert.equal(lines.length, 1)
+    assert.ok(lines[0].includes(`pull/${n}`))
+    assert.ok(lines[0].includes(publicationRecovery(w.desk)), lines[0])
+    assert.match(lines[0], /does not rerun a check that already failed/u)
+  }
 })
 
 test("2055 warning: a card write that settles saves first reports a size that could not be saved on its own stderr", async () => {

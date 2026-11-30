@@ -527,9 +527,9 @@ const warningEntryValid = (entry) => entry !== null && typeof entry === "object"
 function warningRecord(file) {
   const read = readCheckedObject(file)
   if (read.state !== "present") return read
-  const { entries, overflow, lost, token } = read.value
+  const { entries, overflow, lost, token, root } = read.value
   if (!Array.isArray(entries) || !entries.every(warningEntryValid) || !Number.isInteger(overflow) || overflow < 0 || typeof token !== "string" || (lost !== undefined && typeof lost !== "boolean")) return { state: "unreadable" }
-  return { state: "present", entries, overflow, lost: lost === true, token }
+  return { state: "present", entries, overflow, lost: lost === true, token, ...(typeof root === "string" ? { root } : {}) }
 }
 
 /**
@@ -575,7 +575,7 @@ export function updateSyncWarnings({ root, env }, change, { waitMs = STATUS_LOCK
     if (next === null) return null
     const temporary = `${file}.${randomUUID()}.tmp`
     try {
-      writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })
+      writeFileSync(temporary, `${JSON.stringify({ ...next, root })}\n`, { mode: 0o600 })
       // The unreadable record stays in place (so readers still see it) until the replacement is installed; a copy keeps its bytes.
       if (read.state === "unreadable") keepInvalidCopy(file)
       renameWithRetry(temporary, file)
