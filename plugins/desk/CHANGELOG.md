@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.817 — 2026-12-01
+
+A save whose publication pull request is more than 200 commits ahead of its base is now named to its owner, with its URL, the count, the limit and the recovery command, and a size Desk could not read is said to be unverified instead of passing as normal. When a fresh size cannot be saved, a small warning record (at most 20 entries, then a count) keeps the PR unverified in tool replies, boot and `drains status` — including when the saves record itself is unreadable — until a later measurement is saved or the save is resolved; if that warning cannot be saved either, only the sync worker's stderr says so. Desk's batches do not rerun a check that already failed (#2055).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.816 — 2026-12-01
 
 Desk's MCP server now vendors Ouro UI v1.3.778, moved by Ouro Current.
