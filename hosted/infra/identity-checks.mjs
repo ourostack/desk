@@ -149,6 +149,35 @@ async function azJson(ctx, args) {
 const graphGet = (ctx, path) => (ctx.admin ? ctx.admin.call("GET", `${GRAPH}${path}`) : azJson(ctx, ["rest", "--method", "get", "--url", `${GRAPH}${path}`]));
 const graphPatch = (ctx, path, body) => (ctx.admin ? ctx.admin.call("PATCH", `${GRAPH}${path}`, body) : out(ctx, ["rest", "--method", "patch", "--url", `${GRAPH}${path}`, "--headers", "Content-Type=application/json", "--body", "@/dev/stdin"], body));
 
+// Graph's refusal codes and the properties it may name, as the only words a refusal's log line may take from its answer.
+// What they say is a clue, not a cause: a name Graph mentions need not be the property it refused.
+const REFUSAL_CODES = new Set(["Request_BadRequest", "BadRequest", "InvalidRequest", "Request_ResourceNotFound", "Authorization_RequestDenied", "Forbidden", "NotSupported"]);
+const REFUSAL_PROPERTIES = ["certificateData", "keyId", "developerId", "serviceId", "displayName", "clientId", "clientSecret"];
+const REFUSAL_HINTS = [["base64-format", /base-?64/i], ["required-property", /\b(required|missing)\b/i], ["unsupported-operation", /\bnot (supported|allowed)\b|\bunsupported\b/i]];
+
+// Reads the bounded start of a refused PATCH's error (Azure CLI stderr or the admin app's GraphError) into those words.
+// Anything it can't place becomes `other` or nothing; the answer's own text is never returned.
+function graphRefusalReason(error) {
+  try {
+    const stderr = typeof error?.stderr === "string" ? error.stderr.slice(0, 16384) : "";
+    const admin = typeof error?.code === "string" ? `${error.message ?? ""}`.slice(0, 16384) : "";
+    const text = stderr || admin;
+    const rawCode = typeof error?.code === "string" ? error.code : /"code"\s*:\s*"([^"]{1,2000})"/.exec(text)?.[1];
+    const message = admin ? text : /"message"\s*:\s*"([^"]*)"/.exec(text)?.[1];
+    const partial = message ?? /"message"\s*:\s*"([\s\S]*)$/.exec(text)?.[1] ?? "";
+    const mentions = REFUSAL_PROPERTIES.filter((name) => new RegExp(`\\b${name}\\b`, "i").test(text));
+    const hint = REFUSAL_HINTS.find(([, pattern]) => pattern.test(partial))?.[0] ?? (message === undefined ? undefined : "unclassified");
+    const parts = [
+      rawCode === undefined ? undefined : `code ${REFUSAL_CODES.has(rawCode) ? rawCode : "other"}`,
+      mentions.length ? `mentions ${mentions.join(", ")}` : undefined,
+      hint ? `message hint ${hint}` : undefined,
+    ].filter(Boolean);
+    return parts.join("; ");
+  } catch {
+    return "";
+  }
+}
+
 // Error text for the run log only: the command's own first line, with any accountId removed. Never for the alert.
 function detailOf(ctx, error) {
   return ctx.redact(String(error?.message ?? error).split("\n")[0].slice(0, 300));
@@ -343,9 +372,12 @@ async function renewApple(ctx) {
     try {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
-      // Graph's error body is never passed on; only its status words or number, which can't hold the key.
+      // Graph's error body is never passed on; only its status words or number, which can't hold the key,
+      // and the fixed-vocabulary hints graphRefusalReason keeps.
       const status = /ERROR: ([A-Za-z ]{3,40})\(/.exec(`${error?.stderr ?? ""}`)?.[1]?.trim() ?? (error?.status ? `HTTP ${error.status}` : undefined);
-      ctx.log(`apple-renewal: Graph did not accept the PATCH of slot ${send}${status ? ` (${status})` : ""}.`);
+      const reason = graphRefusalReason(error);
+      const shown = [status, ...(reason ? [reason] : [])].filter(Boolean).join("; ");
+      ctx.log(`apple-renewal: Graph did not accept the PATCH of slot ${send}${shown ? ` (${shown})` : ""}.`);
       return result("apple-renewal", "refused");
     }
     // Graph's 2xx is not enough: the provider read back must show the Key ID just sent.

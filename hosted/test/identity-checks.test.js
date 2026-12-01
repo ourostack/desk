@@ -300,6 +300,70 @@ test("a 4xx PATCH leaves the tag unchanged and exits non-zero", async (t) => {
   assert.match(stderr, /apple-renewal: Graph refused the update; the renewal date is unchanged/);
 });
 
+// A refused PATCH's log line may carry fixed-vocabulary hints (a code, property mentions, a message hint) and nothing else
+// from Graph's answer. They are clues, not a cause.
+async function refusal(t, patchFailure, options = {}) {
+  const { go, cloud, logs } = setup(t, options.setup);
+  cloud.patchFailure = patchFailure;
+  const before = structuredClone(cloud.vault["apple-siwa-active-test"]);
+  const run = await go({ renewApple: true, ...options.go });
+  assert.deepEqual(failed(run), ["apple-renewal"]);
+  assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "refused");
+  assert.deepEqual(cloud.vault["apple-siwa-active-test"], before);
+  assert.deepEqual(cloud.sets, []);
+  assert.equal(alertText({ env: "test", now: NOW, results: run.results }).includes("Request_"), false);
+  assert.match(alertText({ env: "test", now: NOW, results: run.results }), /Graph refused the update; the renewal date is unchanged/);
+  return logs.filter((line) => line.startsWith("apple-renewal: Graph did not accept"));
+}
+
+test("a refused renewal logs fixed-vocabulary hints from the Azure CLI's error, not its text", async (t) => {
+  const lines = await refusal(t, `ERROR: Bad Request({"error":{"code":"Request_BadRequest","message":"The property 'keyId' is required, and CERTIFICATEDATA is missing."}})`);
+  assert.deepEqual(lines, ["apple-renewal: Graph did not accept the PATCH of slot b (Bad Request; code Request_BadRequest; mentions certificateData, keyId; message hint required-property)."]);
+});
+
+test("a refused renewal through the admin app logs the same hints from its Graph error", async (t) => {
+  const { cloud, fake } = setup(t, { cloud: localCloud() });
+  void cloud;
+  const answer = (status, error) => new Response(JSON.stringify({ error }), { status });
+  const lines = await refusal(t, null, {
+    setup: { cloud: localCloud() },
+    go: {
+      adminApp: true,
+      fetch: async (url, init = {}) => (init.method === "PATCH" ? answer(400, { code: "NotSupported", message: "This operation is not supported for serviceId." }) : fake.fetch(url, init)),
+    },
+  });
+  assert.deepEqual(lines, ["apple-renewal: Graph did not accept the PATCH of slot b (HTTP 400; code NotSupported; mentions serviceId; message hint unsupported-operation)."]);
+});
+
+test("a refused renewal never logs a code or message Graph echoes, even key material", async (t) => {
+  const echoed = BODY_B;
+  const lines = await refusal(t, `ERROR: Bad Request({"error":{"code":"Request_BadRequest_${echoed}","message":"certificateData ${echoed} is not valid base64 ${KEY_B.split("\n")[1].slice(-20)}"}})`);
+  assert.deepEqual(lines, ["apple-renewal: Graph did not accept the PATCH of slot b (Bad Request; code other; mentions certificateData; message hint base64-format)."]);
+  for (const line of lines) {
+    assert.ok(!line.includes(echoed.slice(-20)), "part of the echoed key appeared");
+    assert.ok(!line.includes("Request_BadRequest_"), "the dynamic code appeared");
+  }
+});
+
+test("a refused renewal reads a multiline or truncated answer without throwing and keeps only the vocabulary", async (t) => {
+  assert.deepEqual(await refusal(t, 'ERROR: Bad Request({\n"error":{\n"code":"BadRequest",\n"message":"developerId\nis required"}})'), [
+    "apple-renewal: Graph did not accept the PATCH of slot b (Bad Request; code BadRequest; mentions developerId; message hint required-property).",
+  ]);
+  assert.deepEqual(await refusal(t, 'ERROR: Bad Request({"error":{"code":"InvalidRequest","message":"displayName'), [
+    "apple-renewal: Graph did not accept the PATCH of slot b (Bad Request; code InvalidRequest; mentions displayName).",
+  ]);
+});
+
+test("a refused renewal with no safe detail keeps the plain status line", async (t) => {
+  const plain = ["apple-renewal: Graph did not accept the PATCH of slot b (Bad Request)."];
+  // Nothing beyond the status, and an answer too long to read past its first 16 KiB.
+  assert.deepEqual(await refusal(t, "ERROR: Bad Request()"), plain);
+  assert.deepEqual(await refusal(t, `ERROR: Bad Request(${"x".repeat(20000)} keyId "code":"Request_BadRequest" is required)`), plain);
+  // A prose answer, and an error whose stderr isn't text.
+  assert.deepEqual(await refusal(t, "ERROR: Bad Request(The service is busy.)"), plain);
+  assert.deepEqual(await refusal(t, 12345), ["apple-renewal: Graph did not accept the PATCH of slot b."]);
+});
+
 test("alerts when the Entra client secret ends within 30 days", async (t) => {
   const { go, cloud } = setup(t);
   assert.equal((await go()).ok, true, "the credential Key Vault holds counts, not an older leftover about to end");
