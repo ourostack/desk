@@ -37,6 +37,7 @@ test("Desk 3.2.833 and MCP 1.4.0-alpha.6 candidate surfaces move together", asyn
   const errors = []
   const deskPlugin = readJson("plugins", "desk", "plugin.json")
   const claudePlugin = readJson("plugins", "desk", ".claude-plugin", "plugin.json")
+  const openclawPlugin = readJson("plugins", "desk", "openclaw.plugin.json")
   const marketplace = readJson(".claude-plugin", "marketplace.json")
   const activation = readJson("plugins", "desk", "activation", "desk.activation.json")
   const bundle = readJson(
@@ -54,6 +55,7 @@ test("Desk 3.2.833 and MCP 1.4.0-alpha.6 candidate surfaces move together", asyn
   for (const [label, version] of [
     ["plugins/desk/plugin.json", deskPlugin.version],
     ["plugins/desk/.claude-plugin/plugin.json", claudePlugin.version],
+    ["plugins/desk/openclaw.plugin.json", openclawPlugin.version],
     [".claude-plugin/marketplace.json desk entry", marketplaceDesk?.version],
     ["plugins/desk/activation/desk.activation.json", activation.version],
     ["plugins/desk/activation/desk.activation.json desk dependency", activationDesk?.version],
