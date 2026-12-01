@@ -24,6 +24,8 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
+import matter from "gray-matter"
+
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
@@ -175,19 +177,53 @@ function updatedAt(frontmatter) {
   return Number.isNaN(at) ? null : at
 }
 
+// Which kind of header a side has, read with the strict YAML parser (cache off, as in `util/fm.js`):
+// "empty" (no bytes), "plain" (no header), "headed" (a closing fence and a mapping that parses with no repeated key)
+// or "corrupt" (an opening fence with no closing one, YAML the parser refuses, a repeated key, or a header that is not a mapping).
+function headerState(text) {
+  if (text === "") return "empty"
+  if (FRONTMATTER.exec(text) === null) return /^---(?!-)/u.test(text) ? "corrupt" : "plain"
+  try {
+    const data = matter(text, {}).data
+    return data !== null && typeof data === "object" && !Array.isArray(data) ? "headed" : "corrupt"
+  } catch {
+    return "corrupt"
+  }
+}
+
+// With no common base only what cannot disagree is merged: a key on both sides must read the same, a key on one side is kept.
+function addFrontmatter(newer, older) {
+  const merged = frontmatterBlocks(newer)
+  for (const [key, value] of frontmatterBlocks(older)) {
+    if (!merged.has(key)) merged.set(key, value)
+    else if (merged.get(key) !== value) return null
+  }
+  return [...merged.values()].join("")
+}
+
 /**
- * Merges a conflicted Desk text file. `union(base, ours, theirs)` is a line merge that keeps both sides' lines. A file
- * with frontmatter on every side merges its body that way and its frontmatter key by key, the newer side (by its
- * `updated:` field, else by `oursIsNewer`) winning a key both sides changed.
+ * Merges a conflicted Desk text file, or returns `null` when it cannot be merged safely (the caller leaves the conflict
+ * unresolved). `union(base, ours, theirs)` is a line merge that keeps both sides' lines; it is used for text with no header
+ * anywhere, and for bodies, never for a header (a union of two headers repeats every key). A file with a header on both sides
+ * merges its body that way and its header key by key: with a header on the common base too, the newer side (by its
+ * `updated:` field, else by `oursIsNewer`) winning a key both sides changed; with an empty base (both sides added the file),
+ * only keys that agree or that one side has, so a key whose value differs is unresolved rather than guessed. A corrupt header,
+ * a header on one side only, or a base with text but no header beside headed sides is unresolved.
  */
 export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
-  const split = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
-  if (split.some((match) => match === null)) return union(base, ours, theirs)
-  const [b, o, t] = split
+  const states = [base, ours, theirs].map(headerState)
+  if (states.includes("corrupt")) return null
+  const [baseState, oursState, theirsState] = states
+  if (oursState !== "headed" && theirsState !== "headed") return union(base, ours, theirs)
+  if (oursState !== "headed" || theirsState !== "headed") return null
+  if (baseState === "plain") return null
+  const [b, o, t] = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
   const newerIsOurs = oursAt !== null && theirsAt !== null ? oursAt > theirsAt : oursIsNewer
-  const frontmatter = newerIsOurs ? mergeFrontmatter(b[1], o[1], t[1]) : mergeFrontmatter(b[1], t[1], o[1])
-  const body = union(base.slice(b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
+  const [newer, older] = newerIsOurs ? [o, t] : [t, o]
+  const frontmatter = baseState === "empty" ? addFrontmatter(newer[1], older[1]) : mergeFrontmatter(b[1], newer[1], older[1])
+  if (frontmatter === null) return null
+  const body = union(base.slice(b === null ? 0 : b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
   return `---\n${frontmatter}---\n${body}`
 }
 
@@ -222,6 +258,7 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit }) {
   const oursTime = Number(git(["log", "-1", "--format=%ct", "HEAD", "--", file]).stdout.trim())
   const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
   const merged = kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
+  if (merged === null) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
   writeFileSync(path.join(tree, file), merged)
   // `--sparse`: cherry-pick follows renames, so a conflict can land on a path outside the replay worktree's patterns.

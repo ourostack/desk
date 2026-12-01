@@ -495,8 +495,84 @@ test("mergeDeskText keeps both bodies' lines and merges frontmatter key by key, 
   assert.equal(mergeDeskText({ base: plain("a: 1\nb: 1\n"), ours: plain("a: 2\nb: 1\n"), theirs: plain("a: 3\n"), oursIsNewer: true, union }), "---\na: 2\n---\nx\n")
   assert.equal(mergeDeskText({ base: plain("a: 1\n"), ours: plain("a: 2\n"), theirs: plain("a: 3\n"), oursIsNewer: false, union }), "---\na: 3\n---\nx\n")
   assert.equal(mergeDeskText({ base: plain("a: 1\nupdated: not a date\n"), ours: plain("a: 2\nupdated: not a date\n"), theirs: plain("a: 3\nupdated: not a date\n"), oursIsNewer: true, union }), "---\na: 2\nupdated: not a date\n---\nx\n")
-  // A file without frontmatter on every side is one line merge.
-  assert.equal(mergeDeskText({ base: "a\n", ours: "---\nk: v\n---\na\n", theirs: "a\nb\n", oursIsNewer: true, union }), "---\nk: v\na\nb\n")
+  // A file without frontmatter on every side is one line merge; a header on one side only is left unresolved (it used to be line-unioned into the body).
+  assert.equal(mergeDeskText({ base: "a\n", ours: "a\nc\n", theirs: "a\nb\n", oursIsNewer: true, union }), "a\nc\nb\n")
+  assert.equal(mergeDeskText({ base: "a\n", ours: "---\nk: v\n---\na\n", theirs: "a\nb\n", oursIsNewer: true, union }), null)
+})
+
+// The header of a card is never joined by a line union: a union of two headers repeats every key. A merge that cannot
+// be done safely returns null (unresolved), which `resolveConflict` reports as a skipped commit with its bytes intact.
+test("mergeDeskText never line-unions a header: unsafe or ambiguous headers stay unresolved, a truly empty base merges additively", () => {
+  const union = (base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
+  let unioned = 0
+  const counting = (...args) => { unioned += 1; return union(...args) }
+  const merge = (base, ours, theirs, extra = {}) => mergeDeskText({ base, ours, theirs, oursIsNewer: true, union: counting, ...extra })
+  const card = (fields, body = "x\n") => `---\n${fields}---\n${body}`
+
+  // Plain text, with no header anywhere, is still one line merge (also CRLF text that merely contains a --- rule later).
+  assert.equal(merge("a\n", "a\nb\n", "a\nc\n"), "a\nb\nc\n")
+  assert.equal(merge("", "a\r\n", "b\r\n"), "a\r\nb\r\n")
+  assert.equal(merge("a\n", "a\n---\nk: v\n---\n", "a\nb\n"), "a\n---\nk: v\nb\n")
+
+  // Empty base, both sides headed: identical keys once, one-sided keys kept, body unioned.
+  assert.equal(merge("", card("title: T\nstatus: doing\n", "one\n"), card("title: T\nowner: ari\n", "two\n")), card("title: T\nstatus: doing\nowner: ari\n", "one\ntwo\n"))
+  // Quoted keys, multiline and flow values are carried whole and never edited.
+  const rich = "\"quoted key\": 1\nnote: |\n  title: not a key\n  more\nlist: [a, b]\n"
+  assert.equal(merge("", card(rich), card(rich)), card(rich))
+  assert.equal(merge("", card(rich.replace(/\n/gu, "\r\n"), "x\r\n"), card(rich.replace(/\n/gu, "\r\n"), "x\r\n")).includes("\"quoted key\": 1\r\nnote: |\r\n"), true)
+  // The same key with different values on an empty base is not guessed, newer or not.
+  unioned = 0
+  assert.equal(merge("", card("title: T\nstatus: doing\n"), card("title: T\nstatus: done\n")), null)
+  assert.equal(merge("", card("status: doing\n"), card("status: done\n"), { oursIsNewer: false }), null)
+  assert.equal(unioned, 0)
+
+  // A nonempty base without a header never becomes an empty base.
+  assert.equal(merge("a\n", card("title: T\n"), card("title: T\n")), null)
+  // One side headed beside a headerless side is ambiguous, whatever the base.
+  assert.equal(merge("a\n", card("k: v\n", "a\n"), "a\nb\n"), null)
+  assert.equal(merge("", "a\n", card("k: v\n")), null)
+  // An opening fence with no closing one, and an already-repeated key, are corrupt on whichever side they are.
+  assert.equal(merge("", "---\ntitle: T\nbody\n", card("title: T\n")), null)
+  assert.equal(merge("", card("title: T\n"), "---\ntitle: T\nbody\n"), null)
+  assert.equal(merge(card("title: T\n"), card("title: T\ncreated: 1\ncreated: 1\n"), card("title: T\n")), null)
+  assert.equal(merge("", card("created: 1\ncreated: 1\n"), card("created: 1\ncreated: 1\n")), null)
+  assert.equal(merge(card("title: T\ncreated: 1\ncreated: 1\n"), card("title: T\n"), card("title: T\n")), null)
+  assert.equal(unioned, 0, "no header was ever unioned")
+})
+
+// The real replay path: both machines add the same card path (an add/add conflict has an empty base). A line union of the two
+// headers used to publish every key twice. This reproduces two copies only; it does not explain a card with 41 copies.
+test("an add/add card conflict with differing headers is never published with repeated keys; the commit stays skipped and the remote bytes stay", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const theirs = "---\ntitle: New\nstatus: done\ncreated: 2026-10-29T09:00:00Z\nupdated: 2026-10-29T09:00:00Z\n---\n\n## Progress\n\n- elsewhere\n"
+  const ours = "---\ntitle: New\nstatus: doing\ncreated: 2026-10-29T10:00:00Z\nupdated: 2026-10-29T10:00:00Z\n---\n\n## Progress\n\n- desk\n"
+  await commit(elsewhere, "tasks/new.md", theirs, "elsewhere: add card")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/new.md", ours, "desk: add card")
+
+  const result = deliver({ root: desk })
+
+  const landed = bare(origin, ["show", "main:tasks/new.md"])
+  for (const key of ["title", "status", "created", "updated"]) {
+    assert.equal(landed.split("\n").filter((line) => line.startsWith(`${key}:`)).length, 1, `${key} is written once:\n${landed}`)
+  }
+  assert.equal(landed, theirs, "the remote's card is untouched")
+  assert.deepEqual(result.delivered, [], JSON.stringify(result))
+  assert.deepEqual(result.skipped.map((item) => item.paths), [["tasks/new.md"]])
+  assert.equal(git(desk, ["show", "HEAD:tasks/new.md"]), ours, "the desk's own card is untouched")
+})
+
+test("an add/add card conflict with identical shared and one-sided keys replays to one header", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/new.md", "---\ntitle: New\nstatus: doing\n---\nremote body\n", "elsewhere: add card")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/new.md", "---\ntitle: New\nowner: ari\n---\nlocal body\n", "desk: add card")
+
+  const result = deliver({ root: desk })
+
+  assert.equal(result.state, "delivered", JSON.stringify(result))
+  // The newer side's keys come first: the desk's commit is the later one.
+  assert.equal(bare(origin, ["show", "main:tasks/new.md"]), "---\ntitle: New\nowner: ari\nstatus: doing\n---\nremote body\nlocal body\n")
 })
 
 test("undeliveredCommits is null without an upstream, and leaves out commits already delivered as a resolved copy", async () => {

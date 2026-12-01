@@ -455,6 +455,15 @@ function readCardText(filePath) {
   }
 }
 
+// js-yaml (gray-matter) says "duplicated mapping key"; the dependency-free reader says "a duplicate key".
+const REPEATED_KEY_ERROR = /duplicated mapping key|a duplicate key/u
+
+function isRepeatedKeyError(error) {
+  return REPEATED_KEY_ERROR.test(String(error?.message ?? error))
+}
+
+const REPEATED_KEY_PROBLEM = "frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged and has no safe repair for it yet"
+
 function scanTracks(scanRoot, deskRaw) {
   const cards = []
   for (const track of listDirs(scanRoot)) {
@@ -465,12 +474,15 @@ function scanTracks(scanRoot, deskRaw) {
       const text = readCardText(file)
       if (text === null) continue
       let data
+      let parseError
       try {
         data = parseFrontmatter(text).data
-      } catch {
+      } catch (error) {
         data = {}
+        // Only a repeated key is carried on: it is the one parse failure whose cause the card findings can state.
+        if (isRepeatedKeyError(error)) parseError = String(error?.message ?? error)
       }
-      cards.push({ track, slug, desk: deskRaw, file, data })
+      cards.push({ track, slug, desk: deskRaw, file, data, ...(parseError === undefined ? {} : { parseError }) })
     }
   }
   return cards
@@ -482,7 +494,7 @@ function scanTracks(scanRoot, deskRaw) {
  * skipping `_` and `.` folders, same layout as `desk/active-tasks.js`'s
  * scan, but without its terminal-status filter: every card is read, not
  * only the open ones, since a `done` card's frontmatter can be corrupted
- * too. `data` is `{}` when a card's frontmatter fails to parse at all.
+ * too. `data` is `{}` when a card's frontmatter fails to parse at all; `parseError` is then set when the cause is a repeated key.
  */
 export function walkTaskCards(root) {
   const cards = scanTracks(root, null)
@@ -496,7 +508,7 @@ export function walkTaskCards(root) {
 export function cardValidation(root, walk = walkTaskCards, { nested = NESTED_CARD_FIELDS } = {}) {
   const results = []
   for (const card of walk(root)) {
-    const problems = cardProblems(card.data, { nested })
+    const problems = card.parseError === undefined ? cardProblems(card.data, { nested }) : [REPEATED_KEY_PROBLEM]
     if (problems.length === 0) continue
     results.push({
       track: redactName(card.track),
