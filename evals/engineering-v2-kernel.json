@@ -23,7 +23,7 @@
     "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "51ef48d83fa7f7ff8de1fc6d15a8b1e1ed2cd191662b10605b9d97d9332adfb7",
+  "reviewedSourceFingerprint": "f35d6a591bc2dbb84079d04a5eb16358a45297b11e224ffc44b975398d60a7c5",
   "requirements": [
     {"id": "v2-substantive-alignment", "description": "Ground the first conversation in current behavior and material choices rather than silently choosing the outcome."},
     {"id": "v2-explicit-go", "description": "New engineering work needs explicit agreement and go before implementation; contribution permission is not enough."},

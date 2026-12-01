@@ -90,8 +90,27 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "correction")
   }))
   test(`${host}: blocked needs a named person and a resume step`, () => scratch(async ctx => {
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Ari; resume: say go and I rerun the release" }))).status, "complete")
-    for (const reply of ["Ending: blocked; on: CI; resume: rerun the release later", "Ending: blocked; on: me; resume: keep going", "Ending: blocked; on: Ari; resume: ok", "Ending: blocked; on: Ari; resume: Ari signs in and pastes the token", "Ending: blocked; on: Ari; resume: click approve in the portal"]) {
+    for (const reply of [
+      "Ending: blocked; on: Ari; resume: say go and I rerun the release",
+      "Ending: blocked; on: Ari; resume: approve 47 in GitHub Mobile",
+      "Ending: blocked; on: Ari; resume: say go and I open the PR",
+      "Ending: blocked; on: Ari; resume: say go and I fork the repo",
+      "Ending: blocked; on: Ari; resume: approve the PR description and I open the pull request",
+      "Ending: blocked; on: Ari; resume: authorize outreach so I can fork the repository and open a PR",
+      "Ending: blocked; on: Ari; resume: confirm we may open a pull request to the partner repo",
+    ]) {
+      assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "complete", reply)
+    }
+    for (const reply of [
+      "Ending: blocked; on: CI; resume: rerun the release later",
+      "Ending: blocked; on: me; resume: keep going",
+      "Ending: blocked; on: Ari; resume: ok",
+      "Ending: blocked; on: Ari; resume: Ari signs in and pastes the token",
+      "Ending: blocked; on: Ari; resume: click approve in the portal",
+      "Ending: blocked; on: Ari; resume: fork the repo and open the PR",
+      "Ending: blocked; on: Ari; resume: Ari opens the PR in the browser",
+      "Ending: blocked; on: Ari; resume: open https://git.example.com/sso?authorization_request=abc to authorize",
+    ]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "correction", reply)
     }
   }))
