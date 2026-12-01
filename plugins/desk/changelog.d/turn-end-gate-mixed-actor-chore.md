@@ -1,1 +1,0 @@
-Scoped the fork/PR chore check in `hooks/lib/turn-end-gate.cjs` (`isToolable`) per matched fork/PR action so an agent-acted clause or leading decision verb can no longer exempt a separate human fork or PR chore in the same `Ending: blocked` `resume:` line, with mixed-actor regression coverage in `turn_end_gate.test.js`.

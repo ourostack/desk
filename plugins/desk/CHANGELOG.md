@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.834 — 2026-12-01
+
+Add native OpenClaw plugin support (`plugins/desk/openclaw.plugin.json` and `plugins/desk/openclaw.mjs`) reusing the canonical `./skills/` directory and `./mcp/src/server.js` tool dispatcher with no duplicated skills or tool code, and keep `openclaw.plugin.json` in release-version lockstep with `plugin.json`.
+
+Scoped the fork/PR chore check in `hooks/lib/turn-end-gate.cjs` (`isToolable`) per matched fork/PR action so an agent-acted clause or leading decision verb can no longer exempt a separate human fork or PR chore in the same `Ending: blocked` `resume:` line, with mixed-actor regression coverage in `turn_end_gate.test.js`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.833 — 2026-12-01
 
 Tightened pre-escalation credential and blocker-verification guidance in [`using-desk`](skills/using-desk/SKILL.md), [`coordinating-lanes`](skills/coordinating-lanes/SKILL.md), and [`interaction-style`](skills/interaction-style/SKILL.md), plus the turn-end gate backstop in `hooks/lib/turn-end-gate.cjs`. Before reporting an auth, permission, fork/PR, or manual-click blocker to the human, agents must exhaust credential and tool paths already on the host unread (environment account tokens such as `COPILOT_GH_ACCOUNT_*`, git credential helpers, existing CLI keyrings/profiles, local CLIs, and stopped daemons), coordinators must verify child blocker claims directly or through a verification lane, and expiring authorization URLs (such as `authorization_request=`) must never be pasted to the human.
