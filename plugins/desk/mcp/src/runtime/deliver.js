@@ -232,6 +232,16 @@ function addFrontmatter(newer, older) {
   }
 }
 
+// With a common header the raw merge also needs every side's keys bound to its parsed keys (a quoted spelling of a key is another raw key), and its result is read back: whether a merged header still parses strictly (no repeated key, whatever the spelling) as a mapping.
+function readsAsMapping(frontmatter) {
+  try {
+    const data = matter(`---\n${frontmatter}---\n`, {}).data
+    return data !== null && typeof data === "object" && !Array.isArray(data)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Merges a conflicted Desk text file, or returns `null` when it cannot be merged safely (the caller leaves the conflict
  * unresolved). `union(base, ours, theirs)` is a line merge that keeps both sides' lines; it is used for text with no header
@@ -254,8 +264,8 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
   const newerIsOurs = oursAt !== null && theirsAt !== null ? oursAt > theirsAt : oursIsNewer
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
-  const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }) : mergeFrontmatter(b[1], newer[1], older[1])
-  if (frontmatter === null) return null
+  const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }) : [b, o, t].every((m) => plainBlocks(m[1], matter(m[0], {}).data) !== null) ? mergeFrontmatter(b[1], newer[1], older[1]) : null
+  if (frontmatter === null || !readsAsMapping(frontmatter)) return null
   const body = union(base.slice(b === null ? 0 : b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
   return `---\n${frontmatter}---\n${body}`
 }

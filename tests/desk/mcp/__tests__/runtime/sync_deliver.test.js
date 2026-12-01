@@ -571,6 +571,21 @@ test("mergeDeskText add/add: quoted, flow and merge-key headers are never joined
   assert.equal(merge(card(rich), card("title: T\nowner: ari\n")), card(`${rich}owner: ari\n`))
 })
 
+// A three-way header merge works on raw spellings; its result is read back so a quoted and a plain spelling of one key never publish a repeated key.
+test("mergeDeskText with a common header never returns a repeated key, whichever side spells it quoted", () => {
+  let unioned = 0
+  const union = (base, ours, theirs) => { unioned += 1; return `${ours}${theirs}` }
+  const card = (fields) => `---\n${fields}---\nx\n`
+  const base = card("title: Base\n")
+  for (const oursIsNewer of [true, false]) {
+    assert.equal(mergeDeskText({ base, ours: card("title: One\n"), theirs: card("\"title\": Two\n"), oursIsNewer, union }), null)
+    assert.equal(mergeDeskText({ base, ours: card("\"title\": Two\n"), theirs: card("title: One\n"), oursIsNewer, union }), null)
+  }
+  assert.equal(unioned, 0, "no body is unioned for an unresolved header")
+  // The ordinary common-base policy is unchanged: the newer side wins a key both changed, a key only one changed is taken.
+  assert.equal(mergeDeskText({ base: card("a: 1\nb: 1\n"), ours: card("a: 2\nb: 1\n"), theirs: card("a: 3\nb: 4\n"), oursIsNewer: true, union: (b, o) => o }), card("a: 2\nb: 4\n"))
+})
+
 test("mergeDeskText only line-unions text with no header on all three inputs, and a byte-order-marked header is never unioned", () => {
   let unioned = 0
   const union = (base, ours, theirs) => { unioned += 1; return `${ours}${theirs}` }
