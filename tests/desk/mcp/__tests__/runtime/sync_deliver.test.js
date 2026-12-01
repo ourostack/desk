@@ -802,9 +802,9 @@ test("a commit with nothing left to deliver is counted delivered, and one Git wi
   assert.deepEqual(delivered.skipped, [])
 
   const again = await mkShared()
-  await commit(again.elsewhere, "tasks/ship.md", "remote\n", "elsewhere card")
+  await commit(again.elsewhere, "notes/shared.md", "remote\n", "elsewhere notes")
   git(again.elsewhere, ["push", "-q", "origin", "main"])
-  await commit(again.desk, "tasks/ship.md", "local\n", "desk card")
+  await commit(again.desk, "notes/shared.md", "local\n", "desk notes")
   const refuse = intercept((args) => args.includes("--continue"), () => ({ status: 1, stdout: "", stderr: "error: could not commit\n" }))
   assert.deepEqual(deliver({ root: again.desk, spawnGit: refuse }).skipped.map((skip) => skip.paths), [[]])
 })
