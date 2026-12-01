@@ -25,6 +25,7 @@ const DESK_VERSION_FILES = [
   "plugins/desk/plugin.json",
   "plugins/desk/.claude-plugin/plugin.json",
   "plugins/desk/agency.json",
+  "plugins/desk/openclaw.plugin.json",
   "plugins/desk/activation/desk.activation.json",
   "plugins/desk/activation/copilot-root.flattened-bundle.json",
   "tests/desk/mcp/__tests__/activation/copilot_packaging.test.js",

@@ -95,7 +95,7 @@ import { planStaleRefresh, startStaleRefresh, startedLine } from "./stale-desk-r
 import { deferredToolsHint, deferredToolsHintShort } from "../util/deferred-tools.js"
 import { recordUnsigned, signoffInstructions } from "../desk/unsigned-deliveries.js"
 import { noteSignoffListed } from "./signoff-listed.js"
-import { stuckSaves } from "./unmerged-saves.js"
+import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { resolveDeskStateDir } from "./last-start.js"
@@ -1030,6 +1030,7 @@ function emptyResult({ status, degraded, pending, instructions = [], root, host 
     release_alert: null,
     desk_problems: null,
     unmerged_saves: [],
+    unmerged_warnings: "",
   }
 }
 
@@ -1603,6 +1604,7 @@ export async function bootOnce({
     release_alert: releaseFinding?.release_alert ?? null,
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),
+    unmerged_warnings: headless ? "" : ownerWarningNote({ root: root.path, env }),
     needs_operator: needsOperator(instructionContext),
     // Only for the plain-text boot (`runBootCli` leaves it out of `--json`).
     text_instructions: buildTextInstructions(instructionContext),

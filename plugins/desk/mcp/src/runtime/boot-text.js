@@ -11,6 +11,7 @@ import { AGENTS_MD_CAP_BYTES, PERSON_AGENTS_MIN_BYTES } from "./agents-md.js"
 import { topicList } from "./lessons-shelf.js"
 import { ELSEWHERE_NOTE, saysElsewhere } from "./elsewhere-note.js"
 import { readSyncStatus } from "./sync-worker.js"
+import { sizeClause } from "./unmerged-saves.js"
 import { blockedWords } from "./deliver.js"
 import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
@@ -433,7 +434,9 @@ export function formatBootText(result) {
   for (const line of pendingRest) lines.push(line.startsWith("auth: ") ? `- warning: ${line.slice("auth: ".length)}` : `- pending (not finished in time, carry it): ${line}`)
   lines.push(...notesLines(result.notes))
   // A save is not done until it is on main: any still waiting in a publication pull request past ten minutes gets its own heading.
-  if ((result.unmerged_saves ?? []).length > 0) lines.push("", "## Unmerged saves", "", ...result.unmerged_saves.map((save) => `- ${save.url}: not on main after ${save.minutes} min${save.conflict === undefined ? "" : `, conflicting with main in ${save.conflict.files.join(", ")}`}. Tell the operator before you call this work saved.`))
+  if ((result.unmerged_saves ?? []).length === 0 && result.unmerged_warnings) lines.push("", "## Unmerged saves", "", `- ${result.unmerged_warnings}`)
+  else if (result.unmerged_warnings) lines.push("", `- ${result.unmerged_warnings}`)
+  if ((result.unmerged_saves ?? []).length > 0) lines.push("", "## Unmerged saves", "", ...result.unmerged_saves.map((save) => `- ${save.url}: not on main after ${save.minutes} min${save.conflict === undefined ? "" : `, conflicting with main in ${save.conflict.files.join(", ")}`}${sizeClause(save)}. Tell the operator before you call this work saved.`))
   // The task list, deliveries, pull requests and repos can run long; they are what gets shortened when the output would
   // pass its limit. The status, the instructions and the AGENTS.md files (the rules that bind the session) never are.
   const middle = [...namedTaskLines(result.task)]

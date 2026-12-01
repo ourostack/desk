@@ -311,6 +311,85 @@ test("lesson_add desk refuses a lesson with no owner, or an owner nothing has", 
   assert.equal(calls.length, 0)
 })
 
+async function fixturePlugin(name, manifest) {
+  const dir = await fs.mkdtemp(path.join((await mkTempDeskRoot()), "plugin-"))
+  await fs.mkdir(path.join(dir, "skills", "s"), { recursive: true })
+  await fs.writeFile(path.join(dir, "skills", "s", "SKILL.md"), "# s\n")
+  await fs.writeFile(path.join(dir, "plugin.json"), JSON.stringify({ name, version: "1.0.0", ...manifest }))
+  return dir
+}
+
+const opened = { status: "added", path: "_meta/friction.md", kaizen: "candidate", improvement: "opened", improvement_key: "friction_candidate:0123", improvement_path: "_meta/improvement/x.md" }
+
+test("lesson_add desk names the owner's own repository, never confirms a consumer, and says what to hand off", async () => {
+  const root = await mkTempDeskRoot()
+  const other = await fixturePlugin("thirdparty", { repository: "https://github.com/acme/thirdparty.git" })
+  const result = await lesson_add({ deskRoot: root, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:thirdparty:s" }, addFriction: frictionSpy(opened).addFriction })
+  assert.deepEqual(result.route, { state: "unconfirmed", repository: "acme/thirdparty" })
+  assert.equal(result.in_effect, false)
+  assert.match(result.message, /No curator or drain is confirmed/u)
+  assert.match(result.message, /First confirm that a running curator or an issue drain that can reach this card will take it/u)
+  assert.match(result.message, /Only if none will: file an issue on the owner's repository, acme\/thirdparty, that carries this lesson AND get a drain started/u)
+  assert.match(result.message, /invisible to a drain on the owner's repository/u)
+  assert.match(result.message, /Do not report the lesson as kept/u)
+  assert.doesNotMatch(result.message, /ourostack\/desk/u)
+})
+
+test("lesson_add desk reads a repository given as an npm-style object", async () => {
+  const root = await mkTempDeskRoot()
+  const other = await fixturePlugin("thirdparty", { repository: { type: "git", url: "git+https://github.com/acme/objrepo.git" } })
+  const result = await lesson_add({ deskRoot: root, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:thirdparty:s" }, addFriction: frictionSpy(opened).addFriction })
+  assert.equal(result.route.repository, "acme/objrepo")
+})
+
+test("lesson_add desk says ownership is unknown when the plugin names no repository, and never guesses one", async () => {
+  const root = await mkTempDeskRoot()
+  const reasons = [[{}, /names no repository/u], [{ repository: "https://gitlab.com/acme/x" }, /not on GitHub/u], [{ repository: 7 }, /not on GitHub/u], [{ repository: { type: "git" } }, /not on GitHub/u]]
+  for (const [manifest, reason] of reasons) {
+    const other = await fixturePlugin("thirdparty", manifest)
+    const result = await lesson_add({ deskRoot: root, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:thirdparty:s" }, addFriction: frictionSpy(opened).addFriction })
+    assert.equal(result.route.state, "unconfirmed")
+    assert.equal(result.route.repository, null)
+    assert.match(result.route.repository_reason, reason)
+    assert.match(result.message, /can't tell which repository carries this owner .*Only if none will: resolve the owner's repository/u)
+    assert.doesNotMatch(result.message, /ourostack\/desk|file an issue on the owner/u)
+  }
+})
+
+test("lesson_add desk reports an unreadable or invalid active Desk manifest, never another install's repository", async () => {
+  const root = await mkTempDeskRoot()
+  const other = await fixturePlugin("desk", { repository: "https://github.com/acme/other-desk" })
+  for (const [content, reason] of [["{not json", "unreadable"], [JSON.stringify({ version: "1.0.0" }), "invalid"], [null, "unreadable"]]) {
+    const active = await fixturePlugin("desk", { repository: "https://github.com/acme/active-desk" })
+    if (content === null) await fs.rm(path.join(active, "plugin.json"))
+    else await fs.writeFile(path.join(active, "plugin.json"), content)
+    const result = await lesson_add({ deskRoot: root, env: { DESK_PLUGIN_ROOT: active }, scan: () => ({ dirs: [other] }), input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "brief" }, addFriction: frictionSpy(opened).addFriction })
+    assert.equal(result.route.repository, null)
+    assert.match(result.route.repository_reason, reason === "invalid" ? /no plugin name/u : /can't be read/u)
+    assert.doesNotMatch(result.message, /acme\//u)
+  }
+})
+
+test("lesson_add desk keeps its not-opened words unchanged", async () => {
+  const root = await mkTempDeskRoot()
+  const { addFriction } = frictionSpy({ status: "added", path: "_meta/friction.md", improvement: "failed" })
+  const result = await lesson_add({ deskRoot: root, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "brief" }, addFriction })
+  assert.match(result.message, /^Not in effect, and no improvement card opened \(failed\)/u)
+  assert.doesNotMatch(result.message, /curator/u)
+  assert.equal(result.route, undefined)
+})
+
+test("lesson_add desk never reports a configured drain as a confirmed consumer", async () => {
+  const root = await mkTempDeskRoot()
+  const state = path.join(root, "state", "ouroboros-skills", "desk", "drains")
+  await fs.mkdir(state, { recursive: true })
+  await fs.writeFile(path.join(state, "config.json"), JSON.stringify({ drains: [{ repo: "ourostack/desk", session: "s-1" }] }))
+  const result = await lesson_add({ deskRoot: root, env: { XDG_STATE_HOME: path.join(root, "state") }, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "brief" }, addFriction: frictionSpy(opened).addFriction })
+  assert.equal(result.route.state, "unconfirmed")
+  assert.equal(result.in_effect, false)
+  assert.doesNotMatch(result.message, /s-1|configured/u)
+})
+
 test("lesson_add desk records system friction against the owner and says it is not in effect until the card ships", async () => {
   const root = await mkTempDeskRoot()
   const card = "_meta/improvement/friction_candidate--0123456789ab.md"
@@ -330,7 +409,8 @@ test("lesson_add desk records system friction against the owner and says it is n
   })
   // The card is titled from the lesson: its owner and topic.
   assert.deepEqual(calls[0].lesson, { owner: "skill:desk:interaction-style", topic: "Answer before a long wait" })
-  assert.deepEqual(result, {
+  const { message, ...rest } = result
+  assert.deepEqual(rest, {
     status: "routed",
     scope: "desk",
     owner: "skill:desk:interaction-style",
@@ -339,8 +419,9 @@ test("lesson_add desk records system friction against the owner and says it is n
     improvement_key: "friction_candidate:0123",
     improvement_path: card,
     in_effect: false,
-    message: `Not in effect yet. Improvement card ${card} is open against skill:desk:interaction-style; the lesson takes effect when the change it asks for ships.`,
+    route: { state: "unconfirmed", repository: "ourostack/desk" },
   })
+  assert.ok(message.startsWith(`Not in effect yet. Improvement card ${card} is open against skill:desk:interaction-style; the lesson takes effect when the change it asks for ships.`))
 })
 
 test("lesson_add desk maps each kind of owner to its plugin and friction class", async () => {
@@ -447,7 +528,7 @@ test("lesson_add desk opens a real improvement card when the factory state is re
   // The reply names the card, and the card names the lesson.
   assert.match(result.improvement_key, /^friction_candidate:[0-9a-f]{32}$/u)
   assert.match(result.improvement_path, /^_meta\/improvement\/friction_candidate--[0-9a-f]{12}\.md$/u)
-  assert.equal(result.message, `Not in effect yet. Improvement card ${result.improvement_path} is open against brief; the lesson takes effect when the change it asks for ships.`)
+  assert.ok(result.message.startsWith(`Not in effect yet. Improvement card ${result.improvement_path} is open against brief; the lesson takes effect when the change it asks for ships.`))
   assert.match(await fs.readFile(path.join(root, ...result.improvement_path.split("/")), "utf8"), /\n# Lesson for brief: credential gates need evidence\n/u)
   // A topic with a line or paragraph separator opens a card that Desk reads back, under the fixed words.
   for (const topic of ["check the gate\u2028before merging", "check the build\u2029before shipping"]) {
