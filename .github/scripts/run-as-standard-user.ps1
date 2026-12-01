@@ -5,10 +5,25 @@ param(
   [Parameter(Mandatory = $true)][string]$WorkDir,
   [Parameter(Mandatory = $true)][string]$Command,
   [string]$LogDir = (Join-Path $env:RUNNER_TEMP 'standard-user-logs'),
-  # The runner's D: drive is a separate, faster disk than the system drive: five git-heavy test files took about a third less time there (2026-11-13). Fall back to C: where there is no D:.
-  [string]$TempDir = $(if (Test-Path 'D:\') { 'D:\deskstd-tmp' } else { 'C:\deskstd-tmp' })
+  # The runner's D: drive is a separate, faster disk than the system drive: five git-heavy test files took about a third less time there (2026-11-13). Fall back to C: where there is no D: or D: is not NTFS (Desk's native Windows archive guard requires NTFS).
+  [string]$TempDir = ''
 )
 $ErrorActionPreference = 'Stop'
+function Get-DriveFormat([string]$Letter) {
+  try {
+    $drive = [IO.DriveInfo]::new($Letter)
+    if ($drive.IsReady) { return $drive.DriveFormat }
+    return 'not-ready'
+  } catch {
+    return 'unavailable'
+  }
+}
+$cFormat = Get-DriveFormat 'C'
+$dFormat = Get-DriveFormat 'D'
+if ([string]::IsNullOrWhiteSpace($TempDir)) {
+  $TempDir = if ((Test-Path 'D:\') -and ($dFormat -ceq 'NTFS')) { 'D:\deskstd-tmp' } else { 'C:\deskstd-tmp' }
+}
+Write-Host "standard-user temp dir: $TempDir (C:=$cFormat, D:=$dFormat)"
 $userName = 'deskstd'
 # Throwaway account on an ephemeral runner; the password never leaves this job.
 $plain = 'Ds!' + [guid]::NewGuid().ToString('N')
