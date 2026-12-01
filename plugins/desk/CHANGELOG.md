@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.818 — 2026-12-01
+
+Updated `skills/fast-honest-ci/SKILL.md` with release-pipeline and merge-queue rules that prevent 5-minute Latest stalls: O(1) relative promotion with monotonic watermarks and async calibration, product-tree equivalence for in-flight batches, keeping control-plane files outside the merge queue's gate, rerunning first-attempt infrastructure-only job failures (excluding GitHub Actions' generic exit-code annotation), and two-clock lag measurement from immutable readiness timestamps.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.817 — 2026-12-01
 
 A save whose publication pull request is more than 200 commits ahead of its base is now named to its owner, with its URL, the count, the limit and the recovery command, and a size Desk could not read is said to be unverified instead of passing as normal. When a fresh size cannot be saved, a small warning record (at most 20 entries, then a count) keeps the PR unverified in tool replies, boot and `drains status` — including when the saves record itself is unreadable — until a later measurement is saved or the save is resolved; if that warning cannot be saved either, only the sync worker's stderr says so. Desk's batches do not rerun a check that already failed (#2055).
