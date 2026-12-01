@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.835 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.794, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.834 — 2026-12-01
 
 Add native OpenClaw plugin support (`plugins/desk/openclaw.plugin.json` and `plugins/desk/openclaw.mjs`) reusing the canonical `./skills/` directory and `./mcp/src/server.js` tool dispatcher with no duplicated skills or tool code, and keep `openclaw.plugin.json` in release-version lockstep with `plugin.json`.
