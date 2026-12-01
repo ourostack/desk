@@ -1259,6 +1259,13 @@ test("2055 warning: a missing file is absence only when its folder chain is usab
   assert.deepEqual(syncWorker.readCheckedObject(file), { state: "unreadable" })
   assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /record of size warnings is unreadable/u)
   assert.match(savesModule.ownerWarningNote({ root: w.desk, env: w.env }), /record of size warnings is unreadable/u)
+  // The record itself being a link to nothing, in a usable folder, is not absence either.
+  removeTreeSync(path.join(base, "sync-warnings"))
+  fsMkdirSync(path.join(base, "sync-warnings"), { recursive: true })
+  symlinkSync(path.join(base, "nowhere-2055"), file)
+  assert.deepEqual(syncWorker.readCheckedObject(file), { state: "unreadable" })
+  assert.deepEqual(syncWorker.readCheckedObject(path.join(base, "sync-warnings", "other.json")), { state: "none" }, "a record that is simply not there beside it is still absence")
+  assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /record of size warnings \(k\) is unreadable/u)
   symlinkSync(path.join(base, "nowhere-2055"), path.join(base, "sync"), "junction")
   assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /folder of status records is unreadable/u)
 })

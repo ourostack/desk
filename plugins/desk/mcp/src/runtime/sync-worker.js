@@ -509,6 +509,8 @@ export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, l
 // Windows (and a dangling link anywhere) reports ENOENT for a path under something that is not a folder, so a missing file is absence only when
 // the nearest ancestor that exists is a usable folder. Walks at most a few levels; a walk that ends without an answer is not absence.
 export function missingIsAbsence(file) {
+  // The file itself being there (a link to nothing) is not absence; a folder listing passes a name that is never there.
+  try { lstatSync(file); return false } catch (error) { if (error?.code !== "ENOENT") return false }
   let dir = path.dirname(file)
   for (let level = 0; level < 8; level += 1) {
     try {
