@@ -25,7 +25,7 @@ import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
-import matter from "gray-matter"
+import { loadGrayMatter } from "../desk/organization.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
@@ -184,10 +184,20 @@ const BOM = "\uFEFF"
 // "empty" (no bytes), "plain" (no header), "headed" (a closing fence and a mapping that parses with no repeated key)
 // or "corrupt" (an opening fence with no closing one, YAML the parser refuses, a repeated key, a header that is not a mapping,
 // or a header behind a byte-order mark: the parser strips the mark, so such a side is refused rather than rewritten).
+// gray-matter is loaded on first use, not at import: session-boot.js imports this file from a plugin folder with no
+// node_modules, and only a merge of a headed card needs the strict parser. A load failure throws; it is never answered
+// with a weaker parser.
+let grayMatter = null
+function matter(text, options) {
+  grayMatter ??= loadGrayMatter()
+  return grayMatter(text, options)
+}
+
 function headerState(text) {
   if (text === "") return "empty"
   if (text.startsWith(BOM)) return /^---(?!-)/u.test(text.slice(1)) ? "corrupt" : "plain"
   if (FRONTMATTER.exec(text) === null) return /^---(?!-)/u.test(text) ? "corrupt" : "plain"
+  grayMatter ??= loadGrayMatter()
   try {
     const data = matter(text, {}).data
     return data !== null && typeof data === "object" && !Array.isArray(data) ? "headed" : "corrupt"
