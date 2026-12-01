@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.819 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.779, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.818 — 2026-12-01
 
 Updated `skills/fast-honest-ci/SKILL.md` with release-pipeline and merge-queue rules that prevent 5-minute Latest stalls: O(1) relative promotion with monotonic watermarks and async calibration, product-tree equivalence for in-flight batches, keeping control-plane files outside the merge queue's gate, rerunning first-attempt infrastructure-only job failures (excluding GitHub Actions' generic exit-code annotation), and two-clock lag measurement from immutable readiness timestamps.
