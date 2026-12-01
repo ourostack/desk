@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.833 — 2026-12-01
+
+Tightened pre-escalation credential and blocker-verification guidance in [`using-desk`](skills/using-desk/SKILL.md), [`coordinating-lanes`](skills/coordinating-lanes/SKILL.md), and [`interaction-style`](skills/interaction-style/SKILL.md), plus the turn-end gate backstop in `hooks/lib/turn-end-gate.cjs`. Before reporting an auth, permission, fork/PR, or manual-click blocker to the human, agents must exhaust credential and tool paths already on the host unread (environment account tokens such as `COPILOT_GH_ACCOUNT_*`, git credential helpers, existing CLI keyrings/profiles, local CLIs, and stopped daemons), coordinators must verify child blocker claims directly or through a verification lane, and expiring authorization URLs (such as `authorization_request=`) must never be pasted to the human.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.832 — 2026-12-01
 
 Desk's MCP server now vendors Ouro UI v1.3.792, moved by Ouro Current.
