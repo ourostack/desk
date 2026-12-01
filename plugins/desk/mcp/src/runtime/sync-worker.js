@@ -50,14 +50,14 @@
 
 import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { readProcessStart, readProcessStartSync } from "../readiness/process-start.js"
 import { formatDeskProblem } from "./index-drift.js"
-import { settleSaves } from "./unmerged-saves.js"
+import { settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason } from "./argv-safe-reason.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -412,12 +412,12 @@ function releaseStatusLock({ file, token }) {
   }
 }
 
-/** Keeps the newest `INVALID_STATUS_KEPT` set-aside records beside `file`. Best effort. */
-function pruneInvalidStatusFiles(file) {
+/** Keeps `INVALID_STATUS_KEPT` set-aside records beside `file`: `protect` (the one just made, whatever its name sorts as) and the newest others. Best effort. */
+function pruneInvalidStatusFiles(file, protect = null) {
   const dir = path.dirname(file)
   const prefix = `${path.basename(file)}.invalid-`
-  const kept = readdirSync(dir).filter((name) => name.startsWith(prefix)).sort()
-  for (const name of kept.slice(0, -INVALID_STATUS_KEPT)) {
+  const kept = readdirSync(dir).filter((name) => name.startsWith(prefix) && name !== protect).sort()
+  for (const name of kept.slice(0, -(INVALID_STATUS_KEPT - (protect === null ? 0 : 1)))) {
     try {
       unlinkSync(path.join(dir, name))
     } catch {
@@ -427,6 +427,29 @@ function pruneInvalidStatusFiles(file) {
 }
 
 /** Moves an invalid status record aside, so its evidence stays. Throws if it cannot, as the write that follows would fail the same way. */
+function keepInvalidCopy(file) {
+  let backup = null
+  try {
+    if (!lstatSync(file).isFile()) return
+    backup = `${file}.invalid-${new Date().toISOString().replace(/:/gu, "-")}-${randomUUID().slice(0, 8)}`
+    copyFileSync(file, backup)
+  } catch (error) {
+    throw new Error(deskFailure({
+      code: "sync_warning_backup_failed",
+      thing: "the unreadable record of unmerged-save size warnings could not be backed up, so it was not replaced",
+      probably: `the folder is full, read-only or not writable (${error.code})`,
+      look: "the unreadable record is still in place and Desk still reports sizes as unverified",
+      keepWorking: "local commits and saves are preserved; nothing was changed",
+      fix: "free space or fix the permissions of the Desk state folder, then run the same call again",
+    }))
+  }
+  try {
+    pruneInvalidStatusFiles(file, path.basename(backup))
+  } catch {
+    // Pruning only trims older backups; the new backup above already exists.
+  }
+}
+
 function setAsideInvalidStatus(file) {
   renameWithRetry(file, `${file}.invalid-${new Date().toISOString().replace(/:/gu, "-")}-${randomUUID().slice(0, 8)}`)
   pruneInvalidStatusFiles(file)
@@ -479,6 +502,125 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
   }
 }
 
+/** Where this root's publication size warnings are kept: diagnostic evidence beside the status record, not a second saves list. */
+export const syncWarningsPathForKey = (env, key) => path.join(resolveDeskStateDir({ env }), "sync-warnings", `${key}.json`)
+export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, lastStartRootKey(root))
+
+// Windows (and a dangling link anywhere) reports ENOENT for a path under something that is not a folder, so a missing file is absence only when
+// it is not there itself (a link to nothing is there) and the nearest ancestor that exists is a usable folder.
+const lstatCode = (target) => {
+  try {
+    lstatSync(target)
+    return ""
+  } catch (error) {
+    return String(error.code)
+  }
+}
+const usableFolder = (target) => {
+  try { return statSync(target).isDirectory() } catch { return false }
+}
+export function missingIsAbsence(file) {
+  if (lstatCode(file) !== "ENOENT") return false
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    if (lstatCode(dir) !== "ENOENT" || path.dirname(dir) === dir) return usableFolder(dir)
+  }
+}
+
+// A JSON object, read so that only a missing file is "none"; anything else that cannot be read as one is "unreadable", never absent.
+export function readCheckedObject(file) {
+  let text
+  try {
+    text = readFileSync(file, "utf8")
+  } catch (error) {
+    return { state: error?.code === "ENOENT" && missingIsAbsence(file) ? "none" : "unreadable" }
+  }
+  try {
+    const value = JSON.parse(text)
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? { state: "present", value } : { state: "unreadable" }
+  } catch {
+    return { state: "unreadable" }
+  }
+}
+
+const warningEntryValid = (entry) => entry !== null && typeof entry === "object" && ["id", "url", "at", "reason"].every((key) => typeof entry[key] === "string")
+
+function warningRecord(file) {
+  const read = readCheckedObject(file)
+  if (read.state !== "present") return read
+  const { entries, overflow, lost, token, root } = read.value
+  if (!Array.isArray(entries) || !entries.every(warningEntryValid) || !Number.isInteger(overflow) || overflow < 0 || typeof token !== "string" || (lost !== undefined && typeof lost !== "boolean")) return { state: "unreadable" }
+  return { state: "present", entries, overflow, lost: lost === true, token, ...(typeof root === "string" ? { root } : {}) }
+}
+
+/**
+ * The publication size warnings of this desk's root: `{ state: "none" }` only when there is no record, `{ state: "unreadable" }`
+ * when one exists but cannot be read as one, else `{ state: "present", entries, overflow, lost, token }`: at most a bounded number of
+ * `{ id, url, at, reason }`, how many more were not kept, whether an earlier record was lost, and `token`, which changes whenever
+ * that root-level uncertainty does. Local read.
+ */
+export const readSyncWarnings = ({ root, env }) => warningRecord(syncWarningsPath({ root, env }))
+
+/**
+ * Changes the warning record under its lock. `change` gets the record as it is now (`{ entries, overflow, lost, token }`, or an empty one) and
+ * returns the new one, or null to leave it. A record that exists but cannot be read is set aside, never replaced as if empty: the new one
+ * says `lost`. Returns the record written, or null when nothing was written (the test guard, no change, or a lock that could not be taken).
+ */
+export function updateSyncWarnings({ root, env }, change, { waitMs = STATUS_LOCK_WAIT_MS, processStart = readProcessStartSync } = {}) {
+  const file = syncWarningsPath({ root, env })
+  try {
+    assertNotRealStateUnderTest(path.dirname(file), { env })
+  } catch (error) {
+    // istanbul ignore next -- see updateSyncStatus.
+    if (error.code !== DESK_TEST_REAL_STATE) throw error
+    return null
+  }
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const lock = acquireStatusLock(`${file}.lock`, waitMs, processStart)
+  if (lock === null) throw new Error(deskFailure({
+    code: "sync_warning_record_locked",
+    thing: "the record of unmerged-save size warnings is locked by another process",
+    probably: "another Desk process is updating it right now",
+    look: "run the same call again in a moment; the size stays unverified until a measurement is saved",
+    keepWorking: "local commits and saves are preserved; nothing was changed",
+    fix: "run the same call again in a moment",
+  }))
+  try {
+    const read = warningRecord(file)
+    let current = { entries: [], overflow: 0, lost: false, token: randomUUID() }
+    if (read.state === "present") current = read
+    else if (read.state === "unreadable") current = { ...current, lost: true }
+    let next = change(current)
+    // A record just set aside is never left as absence, even when the change itself had nothing to do.
+    if (next === null && read.state === "unreadable") next = { ...current, token: randomUUID() }
+    if (next === null) return null
+    const temporary = `${file}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(temporary, `${JSON.stringify({ ...next, root })}\n`, { mode: 0o600 })
+      // The unreadable record stays in place (so readers still see it) until the replacement is installed; a copy keeps its bytes.
+      if (read.state === "unreadable") keepInvalidCopy(file)
+      renameWithRetry(temporary, file)
+    } catch (error) {
+      rmSync(temporary, { force: true })
+      throw error
+    }
+    return next
+  } finally {
+    releaseStatusLock(lock)
+  }
+}
+
+/** The warning record of every desk on this machine, by root key: `{ key, record }` for each, where `record` is as `readSyncWarnings` returns. */
+export function allSyncWarnings({ env }) {
+  const dir = path.dirname(syncWarningsPathForKey(env, "x"))
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch (error) {
+    return error?.code === "ENOENT" && missingIsAbsence(path.join(dir, "x")) ? [] : [{ key: null, record: { state: "unreadable" } }]
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => ({ key: name.slice(0, -5), record: warningRecord(path.join(dir, name)) }))
+}
+
 /**
  * Records how the last desk sync (`syncWorkspace`'s fetch) ended, for `desk_status`'s one health word: a failed pull
  * changes no ahead/behind count, so without this record `desk_status` reads "in sync" beside a boot that said
@@ -523,6 +665,9 @@ export function readFetchOkAt({ root, env }) {
 export function readSyncStatus({ root, env }) {
   return readJsonIfPresent(syncStatusPath({ root, env }))
 }
+
+/** The status record, told apart: `"none"` only when there is no file, `"unreadable"` when one exists but cannot be read as a JSON object, else `"present"`. Local read. */
+export const syncStatusState = ({ root, env }) => readCheckedObject(syncStatusPath({ root, env })).state
 
 function text(value) {
   return typeof value === "string" && value.trim() !== "" ? value : null
@@ -621,10 +766,11 @@ async function upstreamBack({ root, spawnGit, clock }) {
   return false
 }
 
-async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock }) {
+async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr }) {
   let pushedAt = null
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
-  settleSaves({ root, env, spawnGit, clock: publicationClock })
+  const diagnostic = settlementDiagnostic(settleSaves({ root, env, spawnGit, clock: publicationClock }))
+  if (diagnostic !== "") stderr.write(diagnostic)
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const delivered = deliveredSoFar(root, env)
     const pending = undeliveredCommits({ root, spawnGit, delivered })
@@ -718,7 +864,7 @@ async function pushRound({
     const logs = commitWaitingLogs(root, spawnGit)
     if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
     if (!pushable) return { result: { result: "skipped" }, logs }
-    return { result: await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock }), logs }
+    return { result: await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr }), logs }
   } finally {
     lock.release()
   }
