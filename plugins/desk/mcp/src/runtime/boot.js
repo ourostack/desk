@@ -455,11 +455,11 @@ function readCardText(filePath) {
   }
 }
 
-// js-yaml (gray-matter) says "duplicated mapping key"; the dependency-free reader says "a duplicate key".
-const REPEATED_KEY_ERROR = /duplicated mapping key|a duplicate key/u
-
+// Only the parser's own cause counts, never text from the card: js-yaml (gray-matter) sets `reason` apart from the formatted
+// message, which quotes the offending line; the dependency-free reader throws exactly this message and quotes nothing.
 function isRepeatedKeyError(error) {
-  return REPEATED_KEY_ERROR.test(String(error?.message ?? error))
+  if (error?.name === "YAMLException") return error.reason === "duplicated mapping key"
+  return error?.message === "frontmatter: a duplicate key"
 }
 
 const REPEATED_KEY_PROBLEM = "frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged and has no safe repair for it yet"
@@ -480,7 +480,7 @@ function scanTracks(scanRoot, deskRaw) {
       } catch (error) {
         data = {}
         // Only a repeated key is carried on: it is the one parse failure whose cause the card findings can state.
-        if (isRepeatedKeyError(error)) parseError = String(error?.message ?? error)
+        if (isRepeatedKeyError(error)) parseError = REPEATED_KEY_PROBLEM
       }
       cards.push({ track, slug, desk: deskRaw, file, data, ...(parseError === undefined ? {} : { parseError }) })
     }

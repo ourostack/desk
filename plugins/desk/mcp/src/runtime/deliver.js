@@ -23,6 +23,7 @@
 import { spawnSync } from "node:child_process"
 import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 
 import matter from "gray-matter"
 
@@ -177,11 +178,15 @@ function updatedAt(frontmatter) {
   return Number.isNaN(at) ? null : at
 }
 
+const BOM = "\uFEFF"
+
 // Which kind of header a side has, read with the strict YAML parser (cache off, as in `util/fm.js`):
 // "empty" (no bytes), "plain" (no header), "headed" (a closing fence and a mapping that parses with no repeated key)
-// or "corrupt" (an opening fence with no closing one, YAML the parser refuses, a repeated key, or a header that is not a mapping).
+// or "corrupt" (an opening fence with no closing one, YAML the parser refuses, a repeated key, a header that is not a mapping,
+// or a header behind a byte-order mark: the parser strips the mark, so such a side is refused rather than rewritten).
 function headerState(text) {
   if (text === "") return "empty"
+  if (text.startsWith(BOM)) return /^---(?!-)/u.test(text.slice(1)) ? "corrupt" : "plain"
   if (FRONTMATTER.exec(text) === null) return /^---(?!-)/u.test(text) ? "corrupt" : "plain"
   try {
     const data = matter(text, {}).data
@@ -191,14 +196,40 @@ function headerState(text) {
   }
 }
 
+// A header's top-level blocks keyed by raw spelling, only when every raw key is exactly a parsed key and the other way
+// round (so no quoted, flow, merge-key or other spelling whose identity differs from its text), and nothing but comments
+// precedes the first key; otherwise null.
+function plainBlocks(frontmatter, data) {
+  const blocks = frontmatterBlocks(frontmatter)
+  const preface = blocks.get("") ?? ""
+  if (preface.split(/\r?\n/u).some((line) => line.trim() !== "" && !line.trim().startsWith("#"))) return null
+  blocks.delete("")
+  const keys = Object.keys(data)
+  if (blocks.size !== keys.length || keys.some((key) => !blocks.has(key))) return null
+  return { preface, blocks }
+}
+
 // With no common base only what cannot disagree is merged: a key on both sides must read the same, a key on one side is kept.
+// Each side's blocks must be bound to its parsed keys, and the result must read back as exactly those values (an alias
+// or anchor carried across sides could otherwise change one); anything else is unresolved.
 function addFrontmatter(newer, older) {
-  const merged = frontmatterBlocks(newer)
-  for (const [key, value] of frontmatterBlocks(older)) {
+  const [n, o] = [newer, older].map((side) => ({ ...plainBlocks(side.text, side.data), data: side.data }))
+  if (n.blocks === undefined || o.blocks === undefined) return null
+  // Comments before the first key are kept from whichever side has them; two different ones are unresolved.
+  if (n.preface !== "" && o.preface !== "" && n.preface !== o.preface) return null
+  const merged = new Map(n.blocks)
+  for (const [key, value] of o.blocks) {
     if (!merged.has(key)) merged.set(key, value)
     else if (merged.get(key) !== value) return null
   }
-  return [...merged.values()].join("")
+  const text = (n.preface || o.preface) + [...merged.values()].join("")
+  try {
+    const read = matter(`---\n${text}---\n`, {}).data
+    const expected = { ...o.data, ...n.data }
+    return isDeepStrictEqual(read, expected) ? text : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -214,14 +245,16 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
   const states = [base, ours, theirs].map(headerState)
   if (states.includes("corrupt")) return null
   const [baseState, oursState, theirsState] = states
-  if (oursState !== "headed" && theirsState !== "headed") return union(base, ours, theirs)
-  if (oursState !== "headed" || theirsState !== "headed") return null
+  if (oursState !== "headed" || theirsState !== "headed") {
+    // Only text with no header on any of the three is one line merge.
+    return [baseState, oursState, theirsState].includes("headed") ? null : union(base, ours, theirs)
+  }
   if (baseState === "plain") return null
   const [b, o, t] = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
   const newerIsOurs = oursAt !== null && theirsAt !== null ? oursAt > theirsAt : oursIsNewer
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
-  const frontmatter = baseState === "empty" ? addFrontmatter(newer[1], older[1]) : mergeFrontmatter(b[1], newer[1], older[1])
+  const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }) : mergeFrontmatter(b[1], newer[1], older[1])
   if (frontmatter === null) return null
   const body = union(base.slice(b === null ? 0 : b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
   return `---\n${frontmatter}---\n${body}`

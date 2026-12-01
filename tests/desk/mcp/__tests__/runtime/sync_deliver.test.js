@@ -516,10 +516,11 @@ test("mergeDeskText never line-unions a header: unsafe or ambiguous headers stay
 
   // Empty base, both sides headed: identical keys once, one-sided keys kept, body unioned.
   assert.equal(merge("", card("title: T\nstatus: doing\n", "one\n"), card("title: T\nowner: ari\n", "two\n")), card("title: T\nstatus: doing\nowner: ari\n", "one\ntwo\n"))
-  // Quoted keys, multiline and flow values are carried whole and never edited.
-  const rich = "\"quoted key\": 1\nnote: |\n  title: not a key\n  more\nlist: [a, b]\n"
+  // Multiline and flow values are carried whole and never edited; a quoted key is not an identity Desk can bind, so it is unresolved.
+  const rich = "note: |\n  title: not a key\n  more\nlist: [a, b]\n"
   assert.equal(merge("", card(rich), card(rich)), card(rich))
-  assert.equal(merge("", card(rich.replace(/\n/gu, "\r\n"), "x\r\n"), card(rich.replace(/\n/gu, "\r\n"), "x\r\n")).includes("\"quoted key\": 1\r\nnote: |\r\n"), true)
+  assert.equal(merge("", card(rich.replace(/\n/gu, "\r\n"), "x\r\n"), card(rich.replace(/\n/gu, "\r\n"), "x\r\n")).includes("note: |\r\n"), true)
+  assert.equal(merge("", card(`"quoted key": 1\n${rich}`), card(`"quoted key": 1\n${rich}`)), null)
   // The same key with different values on an empty base is not guessed, newer or not.
   unioned = 0
   assert.equal(merge("", card("title: T\nstatus: doing\n"), card("title: T\nstatus: done\n")), null)
@@ -538,6 +539,46 @@ test("mergeDeskText never line-unions a header: unsafe or ambiguous headers stay
   assert.equal(merge("", card("created: 1\ncreated: 1\n"), card("created: 1\ncreated: 1\n")), null)
   assert.equal(merge(card("title: T\ncreated: 1\ncreated: 1\n"), card("title: T\n"), card("title: T\n")), null)
   assert.equal(unioned, 0, "no header was ever unioned")
+})
+
+// A header's keys are matched by what the parser reads, not by spelling, and anything not provably safe stays unresolved.
+test("mergeDeskText add/add: quoted, flow and merge-key headers are never joined into repeated or guessed metadata", () => {
+  const union = (base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
+  const merge = (ours, theirs, extra = {}) => mergeDeskText({ base: "", ours, theirs, oursIsNewer: true, union, ...extra })
+  const card = (fields, body = "x\n") => `---\n${fields}---\n${body}`
+
+  // The same key spelled quoted on one side and plain on the other is one key with two values.
+  assert.equal(merge(card("\"title\": One\n"), card("title: Two\n")), null)
+  assert.equal(merge(card("title: Two\n"), card("\"title\": One\n")), null)
+  assert.equal(merge(card("\"title\": One\n"), card("title: One\nowner: ari\n")), null, "an equal value does not make an unsupported spelling supported")
+  // A flow mapping is not concatenated with block fields.
+  assert.equal(merge(card("{title: One}\n"), card("owner: ari\n")), null)
+  assert.equal(merge(card("owner: ari\n"), card("{title: One}\n")), null)
+  // A merge key hides a shared key whose values differ.
+  assert.equal(merge(card("defaults: &d {status: doing}\n<<: *d\n"), card("status: done\n")), null)
+  assert.equal(merge(card("status: done\n"), card("defaults: &d {status: doing}\n<<: *d\n"), { oursIsNewer: false }), null)
+  // Safe plain keys still merge, comments and multiline values are carried whole.
+  const rich = "# note\ntitle: T\nbody: |\n  status: not a key\n"
+  assert.equal(merge(card(rich), card("title: T\nowner: ari\n")), card(`${rich}owner: ari\n`))
+})
+
+test("mergeDeskText only line-unions text with no header on all three inputs, and a byte-order-marked header is never unioned", () => {
+  let unioned = 0
+  const union = (base, ours, theirs) => { unioned += 1; return `${ours}${theirs}` }
+  const merge = (base, ours, theirs) => mergeDeskText({ base, ours, theirs, oursIsNewer: true, union })
+
+  // A headed base with both sides plain (the header was removed on both) is left unresolved.
+  assert.equal(merge("---\nk: v\n---\na\n", "a\nb\n", "a\nc\n"), null)
+  assert.equal(unioned, 0)
+  // A header behind a byte-order mark is recognised as a header, never unioned, and its bytes are never rewritten.
+  assert.equal(merge("", "\uFEFF---\ntitle: One\n---\nx\n", "\uFEFF---\ntitle: Two\n---\ny\n"), null)
+  assert.equal(merge("", "\uFEFF---\ntitle: One\n---\nx\n", "a\n"), null)
+  assert.equal(merge("\uFEFF---\nk: v\n---\na\n", "a\nb\n", "a\nc\n"), null)
+  assert.equal(unioned, 0)
+  // Ordinary all-plain text, with or without a base, still unions (a byte-order mark before plain text is plain).
+  assert.equal(merge("a\n", "a\nb\n", "a\nc\n"), "a\nb\na\nc\n")
+  assert.equal(merge("", "\uFEFFa\n", "b\n"), "\uFEFFa\nb\n")
+  assert.equal(unioned, 2)
 })
 
 // The real replay path: both machines add the same card path (an add/add conflict has an empty base). A line union of the two

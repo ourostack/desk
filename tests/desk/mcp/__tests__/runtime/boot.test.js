@@ -568,12 +568,17 @@ test("cardValidation: text that only looks like a repeated key, and other parse 
   const root = await mkDeskWorkspace()
   await writeCard(root, "track-a", "looks-repeated", `${VALID_CARD}\nnote: |\n  created: not a key\n  created: still text\nlist: [created, created]\nlist2:\n  - created: 1\n  - created: 2`)
   await writeCard(root, "track-a", "garbled", "title: [oops")
+  // The parser's formatted message quotes the offending line; that text is not the cause.
+  await writeCard(root, "track-a", "quoted-phrase", "title: [oops] duplicated mapping key")
+  await writeCard(root, "track-a", "snippet-phrase", "title: [oops\nnote: duplicated mapping key")
 
   const results = cardValidation(root)
 
-  assert.deepEqual(results.map((result) => result.slug), ["garbled"])
-  assert.ok(results[0].problems.every((problem) => !REPEATED_KEY_PROBLEM.test(problem)))
-  assert.ok(results[0].problems.some((problem) => /missing or not a string/u.test(problem)), "a card that fails for another reason is reported as before")
+  assert.deepEqual(results.map((result) => result.slug).sort(), ["garbled", "quoted-phrase", "snippet-phrase"])
+  for (const result of results) {
+    assert.ok(result.problems.every((problem) => !REPEATED_KEY_PROBLEM.test(problem)), result.slug)
+    assert.ok(result.problems.some((problem) => /missing or not a string/u.test(problem)), "a card that fails for another reason is reported as before")
+  }
 })
 
 test("cardValidation: the dependency-free reader's duplicate error is reported as a repeated key too", () => {
