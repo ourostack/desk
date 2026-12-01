@@ -97,6 +97,7 @@ for (const host of ["copilot", "claude"]) {
       "Ending: blocked; on: Ari; resume: say go and I fork the repo",
       "Ending: blocked; on: Ari; resume: approve the PR description and I open the pull request",
       "Ending: blocked; on: Ari; resume: authorize outreach so I can fork the repository and open a PR",
+      "Ending: blocked; on: Ari; resume: authorize us to fork the repository and open a PR",
       "Ending: blocked; on: Ari; resume: confirm we may open a pull request to the partner repo",
     ]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "complete", reply)
@@ -109,6 +110,12 @@ for (const host of ["copilot", "claude"]) {
       "Ending: blocked; on: Ari; resume: click approve in the portal",
       "Ending: blocked; on: Ari; resume: fork the repo and open the PR",
       "Ending: blocked; on: Ari; resume: Ari opens the PR in the browser",
+      "Ending: blocked; on: Ari; resume: Ari forks the repo manually and I open the PR",
+      "Ending: blocked; on: Ari; resume: Ari forks the repo manually; I open the PR",
+      "Ending: blocked; on: Ari; resume: Ari opens the PR manually, then I fork the repo",
+      "Ending: blocked; on: Ari; resume: I open the PR after Ari forks the repo",
+      "Ending: blocked; on: Ari; resume: say go and Ari forks the repo",
+      "Ending: blocked; on: Ari; resume: say go and fork the repo",
       "Ending: blocked; on: Ari; resume: open https://git.example.com/sso?authorization_request=abc to authorize",
     ]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "correction", reply)
