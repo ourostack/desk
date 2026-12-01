@@ -284,6 +284,8 @@ Don't use `gh workflow run "Identity checks" -f renew_apple=true` for this, beca
 
 The renewal sends the other slot's key, but only when its tags prove it is the recorded key. Key Vault holds the whole `.p8`; the renewal sends Graph only its Base64 body, without the `BEGIN` and `END` lines or line breaks, because Graph refuses a whole PEM. The renewal checks its own work by reading the provider back: Entra's audit log can't, because a change to the Apple provider logs only "Set federation settings on domain", with no Key ID. It records the new date only after Graph accepts the change and the provider, read back, shows the new Key ID. If the other slot is revoked or missing, it sends the live slot again, keeps the old date and alerts, so the next step is to [replace the revoked key](#replace-a-revoked-apple-key). An Apple provider created without a recorded date gets one from its first renewal, so run one renewal right after setup rather than waiting for the scheduled one.
 
+When Graph refuses the PATCH, the run log may add a fixed-vocabulary code, the property names it mentions and a message hint after the status. These are clues, not a cause: a named property need not be the one refused, and an unknown refusal stays unresolved with the renewal date unchanged. Graph's own text is never logged.
+
 #### Renew under outcome B
 
 Do this when the identity checks alert that the Apple client secret ends within 30 days. Every upload must switch to the other key slot, because Graph can't tell a second upload of the same key from no upload. Run all the commands in one shell, from the repository root, because later steps use the variables the first one sets.
