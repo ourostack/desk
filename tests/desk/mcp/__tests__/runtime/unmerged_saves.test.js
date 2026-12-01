@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync as fsMkdirSync, promises as fs, readFileSync, renameSync, symlinkSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync as fsMkdirSync, promises as fs, readFileSync, renameSync, symlinkSync, rmSync, writeFileSync } from "node:fs"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import * as path from "node:path"
@@ -935,7 +935,7 @@ test("a lookup that cannot be trusted replaces an old count with an explicit unk
 })
 
 // A regular file standing where the sync status folder is makes the write that records a size fail on every platform; the folder is put back on the next command, or when the run ends.
-async function obstructStatus(env, spawnGit, run) {
+async function obstructStatus(env, spawnGit, run, trigger = (args) => args.includes("rev-list") && args.includes("--count") && !args.includes("--left-right")) {
   const dir = path.join(resolveDeskStateDir({ env }), "sync")
   const aside = `${dir}.aside-2055`
   let obstructed = false
@@ -943,7 +943,7 @@ async function obstructStatus(env, spawnGit, run) {
   let measured = false
   const obstructing = (command, args, options) => {
     restore()
-    if (!measured && args.includes("rev-list") && args.includes("--count") && !args.includes("--left-right")) {
+    if (!measured && trigger(args)) {
       measured = true
       renameSync(dir, aside)
       writeFileSync(dir, "in the way")
@@ -1401,4 +1401,40 @@ test("2055 warning: a size that cannot be counted from local objects is reported
 test("2055 warning: boot text keeps a warning note beside stuck saves", () => {
   const text = formatBootText({ status: "ready", unmerged_saves: [{ url: warnUrl(1), minutes: 12 }], unmerged_warnings: "unmerged saves: a note" })
   assert.match(text, /- unmerged saves: a note/u)
+})
+
+test("2055 warning: a receipt that cannot be cleared stays listed and its warning stays; a size sentence is built for each shape of record", async () => {
+  const w = await legacyOversized("warn-uncleared")
+  warnOf(w, 1)
+  await obstructStatus(w.env, w.reporting({ state: "MERGED" }), (spawnGit) => settleSaves({ root: w.desk, env: w.env, spawnGit, clock: clockOf() }), (args) => args.includes("view"))
+  assert.equal(readSyncStatus({ root: w.desk, env: w.env }).unmerged_saves.length, 1, "the receipt that could not be cleared is still listed")
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).entries.length, 1)
+  const at = "2026-11-28T00:00:00.000Z"
+  assert.match(savesModule.sizeClause({ url: "u", warning: { at: null, reason: "r" }, size: { unverified: "fetch_failed" } }), /no current count is known$/u)
+  assert.match(savesModule.sizeClause({ url: "u", size: { commits: 201, limit: 200, at } }), /rerun it$/u)
+  updateSyncStatus(w.desk, w.env, (current) => ({ unmerged_saves: current.unmerged_saves.map((save) => ({ ...save, size: undefined })) }))
+  const reply = withStuckSaves({ ok: true }, stuckAt(w))
+  assert.equal(reply.desk_unmerged_saves[0].commits, undefined)
+})
+
+test("2055 warning: an unreadable or overflowed warning record applies to a stuck save with no entry of its own", async () => {
+  const w = await world("warn-root-level")
+  warnOf(w, 5)
+  const file = warningPath(w)
+  writeFileSync(file, JSON.stringify({ entries: [], overflow: 3, lost: false, token: "t" }))
+  updateSyncStatus(w.desk, w.env, { unmerged_saves: [{ url: warnUrl(1), head: "a".repeat(40), branch: "b", base: "main", since: new Date(Date.now() - 480 * MINUTE).toISOString() }] })
+  assert.match(stuckNow(w)[0].warning.reason, /not kept or were lost/u)
+  writeFileSync(file, "{ not json")
+  assert.match(stuckNow(w)[0].warning.reason, /unreadable/u)
+})
+
+test("2055 warning: a dangling link where the warning record should be is replaced, with nothing to back up", async () => {
+  const w = await world("warn-dangling-record")
+  const file = warningPath(w)
+  fsMkdirSync(path.dirname(file), { recursive: true })
+  symlinkSync(path.join(path.dirname(file), "nowhere"), file)
+  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).state, "unreadable")
+  assert.equal(syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, (current) => current).lost, true)
+  assert.equal(lstatSync(file).isFile(), true)
+  assert.deepEqual((await fs.readdir(path.dirname(file))).filter((name) => name.includes(".invalid-")), [])
 })

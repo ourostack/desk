@@ -437,7 +437,7 @@ function keepInvalidCopy(file) {
     throw new Error(deskFailure({
       code: "sync_warning_backup_failed",
       thing: "the unreadable record of unmerged-save size warnings could not be backed up, so it was not replaced",
-      probably: `the folder is full, read-only or not writable (${error?.code ?? "unknown"})`,
+      probably: `the folder is full, read-only or not writable (${error.code})`,
       look: "the unreadable record is still in place and Desk still reports sizes as unverified",
       keepWorking: "local commits and saves are preserved; nothing was changed",
       fix: "free space or fix the permissions of the Desk state folder, then run the same call again",
@@ -507,23 +507,21 @@ export const syncWarningsPathForKey = (env, key) => path.join(resolveDeskStateDi
 export const syncWarningsPath = ({ root, env }) => syncWarningsPathForKey(env, lastStartRootKey(root))
 
 // Windows (and a dangling link anywhere) reports ENOENT for a path under something that is not a folder, so a missing file is absence only when
-// the nearest ancestor that exists is a usable folder. Walks at most a few levels; a walk that ends without an answer is not absence.
-export function missingIsAbsence(file) {
-  // The file itself being there (a link to nothing) is not absence; a folder listing passes a name that is never there.
-  try { lstatSync(file); return false } catch (error) { if (error?.code !== "ENOENT") return false }
-  let dir = path.dirname(file)
-  for (let level = 0; level < 8; level += 1) {
-    try {
-      lstatSync(dir)
-      try { return statSync(dir).isDirectory() } catch { return false }
-    } catch (error) {
-      if (error?.code !== "ENOENT") return false
-    }
-    const parent = path.dirname(dir)
-    if (parent === dir) return true
-    dir = parent
+// it is not there itself (a link to nothing is there) and the nearest ancestor that exists is a usable folder.
+const kindOf = (target) => {
+  try {
+    lstatSync(target)
+  } catch (error) {
+    return error?.code === "ENOENT" ? "missing" : "other"
   }
-  return false
+  try { return statSync(target).isDirectory() ? "dir" : "other" } catch { return "other" }
+}
+export function missingIsAbsence(file) {
+  if (kindOf(file) !== "missing") return false
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    const kind = kindOf(dir)
+    if (kind !== "missing" || path.dirname(dir) === dir) return kind === "dir"
+  }
 }
 
 // A JSON object, read so that only a missing file is "none"; anything else that cannot be read as one is "unreadable", never absent.

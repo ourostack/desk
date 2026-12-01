@@ -410,7 +410,7 @@ function recordSize({ root, env, url, size, outcome, previous }) {
     })
     return written !== null && found
   } catch (error) {
-    const reason = redactCredentialLikeText(String(error?.message ?? error)).slice(0, 200)
+    const reason = redactCredentialLikeText(String(error.message)).slice(0, 200)
     const shown = Number.isInteger(previous?.commits) ? `Desk still shows the earlier count of ${previous.commits}, measured ${previous.at}` : "no measurement is recorded, so the size stays unverified"
     let kept = false
     try { kept = recordSizeWarning({ root, env, url, reason }) !== null } catch { kept = false }
@@ -433,8 +433,7 @@ function sizeOf({ git, save, view, root }) {
 }
 
 function settle({ root, env, spawnGit, clock, errors }) {
-  const outcome = { closed: [], rebased: [], waiting: [] }
-  if (errors !== undefined) outcome.errors = errors
+  const outcome = { closed: [], rebased: [], waiting: [], errors }
   const git = runner(spawnGit, root)
   const upstream = upstreamOf(git)
   let list = entries(readSyncStatus({ root, env }))
@@ -475,16 +474,17 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     return outcome
   }
   const main = git(["rev-parse", upstream.tracking]).stdout.trim()
+  const clearSave = (url) => { if (clearUnmerged({ root, env, url })) resolved(url) }
   for (const save of list) {
     const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,baseRefOid,headRefOid"])
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
     if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome, previous: save.size }); outcome.waiting.push(save.url); continue }
-    if (view.state !== "OPEN") { if (clearUnmerged({ root, env, url: save.url })) resolved(save.url); continue }
+    if (view.state !== "OPEN") { clearSave(save.url); continue }
     if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) git(["fetch", "--quiet", "--no-tags", upstream.remote, `refs/heads/${save.branch}`], NETWORK_TIMEOUT_MS)
     const size = sizeOf({ git, save, view, root })
     if (recordSize({ root, env, url: save.url, size, outcome, previous: save.size }) && Number.isInteger(size.commits)) resolved(save.url)
-    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { if (clearUnmerged({ root, env, url: save.url })) resolved(save.url); continue }
+    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { clearSave(save.url); continue }
     const evidence = supersession(git, save.head, main, (file) => `https://${repo?.full ?? ""}/blob/${main}/${file.split("/").map(encodeURIComponent).join("/")}`)
     if (evidence !== null) {
       if (closeSaved({ spawnGit, root, env, url: save.url, comment: supersededComment(main, evidence) })) { outcome.closed.push(save.url); resolved(save.url) }
