@@ -22,13 +22,14 @@ const CLOSED = new Set(["done", "cancelled", "archived", "drafting"]);
 const NOT_A_PERSON = /^(?:me|myself|i|us|nobody|no one|none|n\/a|na|the user|user|agent|an agent|the agent|a session|session|ci|the system|system|tbd|unknown|someone|anyone)$/iu;
 // Chores a deterministic tool can do; a person is never the step that restarts them.
 const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
-const FORK_OR_PR_CHORE = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/iu;
-const HUMAN_DECISION_LEAD = /^\s*(?:say go|approve|authorize|confirm|decide|choose)\b/iu;
-const AGENT_ACTING_ON_FORK_OR_PR = /\b(?:I|I'll|we|we'll|the agent|lane)\s+(?:(?:can|may|will)\s+)?(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/iu;
+const FORK_OR_PR_ACTION = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/giu;
+const AGENT_BEFORE_FORK_OR_PR = /\b(?:(?:I|I'll|we|we'll|the agent|the lane|lane)\s+(?:(?:can|may|will|should)\s+)?|(?:me|us|the agent|the lane)\s+to\s+)(?:(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\s+(?:and\s+then|and|then)\s+)?$/iu;
 function isToolable(resume) {
   if (TOOLABLE.test(resume)) return true;
-  if (!FORK_OR_PR_CHORE.test(resume)) return false;
-  return !HUMAN_DECISION_LEAD.test(resume) && !AGENT_ACTING_ON_FORK_OR_PR.test(resume);
+  for (const match of resume.matchAll(FORK_OR_PR_ACTION)) {
+    if (!AGENT_BEFORE_FORK_OR_PR.test(resume.slice(0, match.index))) return true;
+  }
+  return false;
 }
 const FORM = `Ending: done; shipped: <PR or run URL or commit sha this session produced>
 Ending: waiting; on: <named event>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
