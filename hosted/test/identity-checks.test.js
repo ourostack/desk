@@ -354,6 +354,23 @@ test("a refused renewal reads a multiline or truncated answer without throwing a
   ]);
 });
 
+test("a refused renewal decodes escaped quotes in valid JSON, and an oversized code is never inspected or echoed", async (t) => {
+  assert.deepEqual(await refusal(t, 'ERROR: Bad Request({"error":{"code":"Request_BadRequest","message":"The property \\"keyId\\" is required.\\nSee \\u0041."}})'), [
+    "apple-renewal: Graph did not accept the PATCH of slot b (Bad Request; code Request_BadRequest; mentions keyId; message hint required-property).",
+  ]);
+  const long = `Request_BadRequest${"x".repeat(20000)}`;
+  assert.deepEqual(await refusal(t, `ERROR: Bad Request({"error":{"code":"${long}","message":"refused"}})`), [
+    "apple-renewal: Graph did not accept the PATCH of slot b (Bad Request).",
+  ]);
+  const { fake } = setup(t, { cloud: localCloud() });
+  const lines = await refusal(t, null, {
+    setup: { cloud: localCloud() },
+    go: { adminApp: true, fetch: async (url, init = {}) => (init.method === "PATCH" ? new Response(JSON.stringify({ error: { code: long, message: "refused" } }), { status: 400 }) : fake.fetch(url, init)) },
+  });
+  assert.deepEqual(lines, ["apple-renewal: Graph did not accept the PATCH of slot b (HTTP 400; code other; message hint unclassified)."]);
+  assert.ok(!lines.join("").includes("xxxx"));
+});
+
 test("a refused renewal with no safe detail keeps the plain status line", async (t) => {
   const plain = ["apple-renewal: Graph did not accept the PATCH of slot b (Bad Request)."];
   // Nothing beyond the status, and an answer too long to read past its first 16 KiB.

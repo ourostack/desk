@@ -162,13 +162,22 @@ function graphRefusalReason(error) {
     const stderr = typeof error?.stderr === "string" ? error.stderr.slice(0, 16384) : "";
     const admin = typeof error?.code === "string" ? `${error.message ?? ""}`.slice(0, 16384) : "";
     const text = stderr || admin;
-    const rawCode = typeof error?.code === "string" ? error.code : /"code"\s*:\s*"([^"]{1,2000})"/.exec(text)?.[1];
-    const message = admin ? text : /"message"\s*:\s*"([^"]*)"/.exec(text)?.[1];
+    // A whole, valid JSON error object is decoded for its string fields; anything else falls back to the regexes.
+    let decoded;
+    try {
+      const parsed = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1))?.error;
+      if (!admin && parsed && typeof parsed === "object") decoded = parsed;
+    } catch {
+      decoded = undefined;
+    }
+    const field = (value) => (typeof value === "string" ? value : undefined);
+    const rawCode = typeof error?.code === "string" ? error.code : (field(decoded?.code) ?? (decoded ? undefined : /"code"\s*:\s*"([^"]{1,2000})"/.exec(text)?.[1]));
+    const message = admin ? text : (field(decoded?.message) ?? (decoded ? undefined : /"message"\s*:\s*"([^"]*)"/.exec(text)?.[1]));
     const partial = message ?? /"message"\s*:\s*"([\s\S]*)$/.exec(text)?.[1] ?? "";
     const mentions = REFUSAL_PROPERTIES.filter((name) => new RegExp(`\\b${name}\\b`, "i").test(text));
     const hint = REFUSAL_HINTS.find(([, pattern]) => pattern.test(partial))?.[0] ?? (message === undefined ? undefined : "unclassified");
     const parts = [
-      rawCode === undefined ? undefined : `code ${REFUSAL_CODES.has(rawCode) ? rawCode : "other"}`,
+      rawCode === undefined ? undefined : `code ${rawCode.length <= 64 && REFUSAL_CODES.has(rawCode) ? rawCode : "other"}`,
       mentions.length ? `mentions ${mentions.join(", ")}` : undefined,
       hint ? `message hint ${hint}` : undefined,
     ].filter(Boolean);
