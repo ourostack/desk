@@ -557,6 +557,15 @@ test("mergeDeskText add/add: quoted, flow and merge-key headers are never joined
   // A merge key hides a shared key whose values differ.
   assert.equal(merge(card("defaults: &d {status: doing}\n<<: *d\n"), card("status: done\n")), null)
   assert.equal(merge(card("status: done\n"), card("defaults: &d {status: doing}\n<<: *d\n"), { oursIsNewer: false }), null)
+  // A shared key whose raw block is identical but whose alias reads a different value is not guessed, in either order or newer choice.
+  const aliasOne = card("left: &x One\ntitle: *x\n")
+  const aliasTwo = card("right: &x Two\ntitle: *x\n")
+  for (const oursIsNewer of [true, false]) {
+    assert.equal(merge(aliasOne, aliasTwo, { oursIsNewer }), null)
+    assert.equal(merge(aliasTwo, aliasOne, { oursIsNewer }), null)
+  }
+  // The same alias reading the same value on both sides is safe.
+  assert.equal(merge(card("left: &x One\ntitle: *x\n"), card("left: &x One\ntitle: *x\nowner: ari\n")), card("left: &x One\ntitle: *x\nowner: ari\n"))
   // Safe plain keys still merge, comments and multiline values are carried whole.
   const rich = "# note\ntitle: T\nbody: |\n  status: not a key\n"
   assert.equal(merge(card(rich), card("title: T\nowner: ari\n")), card(`${rich}owner: ari\n`))

@@ -209,7 +209,7 @@ function plainBlocks(frontmatter, data) {
   return { preface, blocks }
 }
 
-// With no common base only what cannot disagree is merged: a key on both sides must read the same, a key on one side is kept.
+// With no common base only what cannot disagree is merged: a key on both sides must be written the same and read the same (an alias can read differently from identical text), a key on one side is kept.
 // Each side's blocks must be bound to its parsed keys, and the result must read back as exactly those values (an alias
 // or anchor carried across sides could otherwise change one); anything else is unresolved.
 function addFrontmatter(newer, older) {
@@ -220,7 +220,7 @@ function addFrontmatter(newer, older) {
   const merged = new Map(n.blocks)
   for (const [key, value] of o.blocks) {
     if (!merged.has(key)) merged.set(key, value)
-    else if (merged.get(key) !== value) return null
+    else if (merged.get(key) !== value || !isDeepStrictEqual(n.data[key], o.data[key])) return null
   }
   const text = (n.preface || o.preface) + [...merged.values()].join("")
   try {
