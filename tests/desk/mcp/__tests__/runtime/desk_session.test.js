@@ -694,11 +694,11 @@ test("head_sampler_withheld_callback_authoritative_transition", async (t) => {
   await session.start()
   assert.equal(session.admission.snapshot().state, "ready")
   let actionStarted
-  // The record is written asynchronously and replaced atomically, so a reader can find it absent or briefly locked (Windows) and just looks again.
+  // The record is written asynchronously after a state change, so it can be absent when first read; only that is "not yet", any other error stays visible.
   const recordedState = () => {
     try { return JSON.parse(readFileSync(path.join(fixture.stateDir, "last-start.json"), "utf8")).state }
     catch (error) {
-      if (["ENOENT", "EPERM", "EACCES", "EBUSY"].includes(error.code)) return null
+      if (error.code === "ENOENT") return null
       throw error
     }
   }
