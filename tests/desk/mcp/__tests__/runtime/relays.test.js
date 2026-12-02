@@ -538,6 +538,7 @@ test("merge-when-green: a labelled pull request the label-filtered issue list mi
   const polled = await w.poll()
   assert.deepEqual(polled.errors, [])
   assert.deepEqual(prWrites(w.world).map((write) => write.route), ["/repos/o/pages/pulls/7/merge"])
+  await w.poll(NOW + 10 * MIN)
   assert.deepEqual(w.state("pages merge").history.filter((entry) => entry.event === "label-list-lag").map((entry) => entry.numbers), [[7]])
 })
 
