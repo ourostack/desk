@@ -597,6 +597,8 @@ test("mergeDeskText leaves a header that is not a plain mapping, or has text bef
   // Blank lines and comments before the first key are carried, but two different ones are not guessed between.
   assert.equal(merge(card("# note\n\ntitle: T\n"), card("# note\n\ntitle: T\nowner: ari\n")), card("# note\n\ntitle: T\nowner: ari\n"))
   assert.equal(merge(card("# one\ntitle: T\n"), card("# two\nowner: ari\n")), null)
+  // Joining the sides moves an alias behind the other side's redefinition of its anchor, so the result would read a different value.
+  assert.equal(merge(card("x: &a 1\nz: &a 2\n"), card("x: &a 1\nw: *a\n")), null)
 })
 
 test("mergeDeskText only line-unions text with no header on all three inputs, and a byte-order-marked header is never unioned", () => {
