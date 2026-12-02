@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.850 — 2026-12-02
+
+Add minimal `package.json` manifests declaring `openclaw.extensions` (`./openclaw.mjs`) for `plugins/desk` and `plugins/crew`, so OpenClaw loads both as native OpenClaw plugins rather than falling back to bundle-only discovery.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.849 — 2026-12-02
 
 Desk's MCP server now vendors Ouro UI v1.3.808, moved by Ouro Current.
