@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
@@ -267,7 +268,7 @@ for (const code of ["EACCES", "EIO"]) test(`procfs retirement error model preser
   t.diagnostic(`Procfs ${code} error model owned PID ${child.pid}; exact error preserved.`)
 })
 
-// An existing receipt file can still be empty while writeFileSync publishes it, so wait for the complete exact PID.
+// writeFileSync creates the receipt before filling it; existence alone is not readiness.
 async function awaitPidReceipt(file, expected, message, budgetMs = 3000) {
   const deadline = Date.now() + budgetMs
   for (;;) {
@@ -283,17 +284,50 @@ test("PID receipt waiting ignores an existing but unpublished PID and accepts on
   t.after(() => fs.rm(dir, { recursive: true, force: true }))
   const file = path.join(dir, "receipt")
   const handle = await fs.open(file, "w")
-  t.after(() => handle.close().catch(() => {}))
-  let settled = false
-  const waiting = awaitPidReceipt(file, 10577, "receipt").then(() => { settled = true })
-  await delay(100)
-  assert.equal(settled, false, "an existing but empty receipt is not a PID")
-  await handle.write("1057")
-  await delay(100)
-  assert.equal(settled, false, "a partial PID is not the exact PID")
-  await handle.write("7")
-  await waiting
-  await assert.rejects(awaitPidReceipt(file, 10578, "receipt", 50), { code: "ERR_ASSERTION" })
+  const observed = [], originalRead = fs.readFile.bind(fs)
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    const text = await originalRead(target, ...args)
+    if (target !== file) return text
+    observed.push(text)
+    // Publish each next fragment only after the waiter has read the preceding physical file contents.
+    if (text === "") await handle.write("1057")
+    else if (text === "1057") await handle.write("7")
+    return text
+  })
+  let pid
+  try { pid = await awaitPidReceipt(file, 10577, "receipt") }
+  finally {
+    await handle.close()
+    t.diagnostic(`Physical PID receipt reads ${JSON.stringify(observed)}; readiness returned ${pid}.`)
+  }
+  assert.equal(pid, 10577)
+  assert.deepEqual(observed, ["", "1057", "10577"])
+  await assert.rejects(awaitPidReceipt(file, 10578, "receipt", 0), { code: "ERR_ASSERTION" })
+})
+
+test("PID receipt waiting handles absence but preserves unexpected read failures", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "desk-pid-receipt-errors-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const file = path.join(dir, "receipt"), originalRead = fs.readFile.bind(fs)
+  let absent = false, failure
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    if (target !== file) return originalRead(target, ...args)
+    if (failure) throw failure
+    try { return await originalRead(target, ...args) }
+    catch (error) {
+      if (error.code !== "ENOENT") throw error
+      absent = true
+      await fs.writeFile(file, "10577")
+      throw error
+    }
+  })
+  assert.equal(await awaitPidReceipt(file, 10577, "receipt"), 10577)
+  assert.equal(absent, true)
+  for (const code of ["EACCES", "EIO"]) {
+    failure = Object.assign(new Error(`owned receipt read failed: ${code}`), { code })
+    await assert.rejects(awaitPidReceipt(file, 10577, "receipt"), error => error === failure)
+  }
+  t.diagnostic("Missing receipt observed before publication; exact EACCES and EIO failures propagated.")
 })
 
 async function closeHookFixture({ hook, entered, control, holdStartup, phase, t }) {
