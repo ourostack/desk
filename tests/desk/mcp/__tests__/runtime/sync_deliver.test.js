@@ -875,11 +875,11 @@ test("a change the remote already has is nothing to deliver, and the checkout ca
 // The worker's loop, and what write tools and boot say.
 // ---------------------------------------------------------------------------
 
-test("the worker reports an unreadable pending list as nothing to push, and stops a delivery that never finishes", async () => {
+test("the worker reports an unreadable pending list as unknown, never as nothing to push, and stops a delivery that never finishes", async () => {
   const { desk } = await mkShared()
   await commit(desk, "tasks/a.md", "a\n", "a")
   const unreadable = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 1, stdout: "", stderr: "" }))
-  assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, spawnGit: unreadable }), { result: "ok" })
+  assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, spawnGit: unreadable, fileProblem() {} }), { result: "blocked", reason: "pending_unreadable", unpushed: null })
 
   const sha = git(desk, ["rev-parse", "HEAD"]).trim()
   let filed = null
@@ -891,7 +891,7 @@ test("the worker reports an unreadable pending list as nothing to push, and stop
   let reads = 0
   const fadingRead = intercept((args) => args.includes("--cherry-pick"), () => (reads++ < 1 ? { status: 0, stdout: `${sha}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "" }))
   const offline = (cmd, args, opts) => (args.includes("fetch") ? { status: 128, stdout: "", stderr: "fatal: Could not read from remote repository.\n" } : fadingRead(cmd, args, opts))
-  assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit: offline, fileProblem: () => assert.fail("not filed") }), { result: "blocked", reason: "unreachable", unpushed: 0 })
+  assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit: offline, fileProblem: () => assert.fail("not filed") }), { result: "blocked", reason: "unreachable", unpushed: null })
 })
 
 test("a commit made just after the worker's last check, while its own worker found the lock held, is still pushed", async () => {
