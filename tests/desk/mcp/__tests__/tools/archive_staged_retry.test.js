@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { archiveFixture, git, retry } from "./_archive_state_helpers.js"
 import { afterLanding, beforeLanding } from "../_index_commit_seam.js"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
+import { removeTree } from "../_remove_tree.js"
 
 const trackBefore = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/notes.md) |\n"
 const trackAfter = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](_archive/mode-proof/notes.md) |\n"
@@ -281,7 +282,7 @@ async function awaitPidReceipt(file, expected, message, budgetMs = 3000) {
 
 test("PID receipt waiting ignores an existing but unpublished PID and accepts only the exact PID", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "desk-pid-receipt-"))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  t.after(() => removeTree(dir))
   const file = path.join(dir, "receipt")
   const handle = await fs.open(file, "w")
   const observed = [], originalRead = fs.readFile.bind(fs)
@@ -307,7 +308,7 @@ test("PID receipt waiting ignores an existing but unpublished PID and accepts on
 
 test("PID receipt waiting handles absence but preserves unexpected read failures", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "desk-pid-receipt-errors-"))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  t.after(() => removeTree(dir))
   const file = path.join(dir, "receipt"), originalRead = fs.readFile.bind(fs)
   let absent = false, failure
   t.mock.method(fs, "readFile", async (target, ...args) => {
