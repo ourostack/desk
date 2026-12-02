@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.847 — 2026-12-02
+
+[fast-honest-ci](skills/fast-honest-ci/SKILL.md) now treats `GITHUB_TOKEN`'s hourly API limit as a shared budget, like runners: it says how to measure and spend it, how to back off when GitHub's GraphQL API answers 502, how to cancel older release passes without starving promotion, and which four links a pre-built hand-off past the merge queue needs, so the reuse doesn't drop to zero.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.846 — 2026-12-02
 
 Desk's MCP server now vendors Ouro UI v1.3.806, moved by Ouro Current.
