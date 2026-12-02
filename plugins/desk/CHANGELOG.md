@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.838 — 2026-12-02
+
+Desk no longer publishes task cards with repeated frontmatter keys when it replays a conflicted save. When two newly added headers give a shared key different values, or a common-base merge uses unsupported quoted, flow or merge-key headers, Desk leaves the conflict unresolved instead of guessing metadata. Plain text with no header still merges line by line. Session boot now names a card whose frontmatter repeats a key, so the card is no longer reported as an unreadable one. Desk has no safe automatic repair for such a card yet.
+
+Desk's MCP server now vendors Ouro UI v1.3.798, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.837 — 2026-12-02
 
 Desk's MCP server now vendors Ouro UI v1.3.796, moved by Ouro Current.
