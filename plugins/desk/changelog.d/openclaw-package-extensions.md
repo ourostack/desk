@@ -1,0 +1,1 @@
+Add minimal `package.json` manifests declaring `openclaw.extensions` (`./openclaw.mjs`) for `plugins/desk` and `plugins/crew`, so OpenClaw loads both as native OpenClaw plugins rather than falling back to bundle-only discovery.

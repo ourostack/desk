@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "openclaw": {
+    "extensions": [
+      "./openclaw.mjs"
+    ]
+  }
+}
