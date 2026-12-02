@@ -1080,12 +1080,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (values.child_session !== undefined && values.log === undefined) {
     throw Object.assign(new Error("task_update: Pass `log` with `child_session`: the child's session id is recorded in the log entry that says what was delegated; nothing was changed. Example: {\"track\": \"t\", \"slug\": \"s\", \"child_session\": \"<its session id>\", \"log\": \"Delegated S2 to S4\"}."), { code: "task_update_child_session_needs_log" })
   }
-  if (values.log !== undefined) {
-    logged = await appendCardLog({ deskRoot, person, track, slug, text: requiredText(values.log, "log"), childSession: values.child_session, admission: contentAdmission, search, schedulePush })
-    if (Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
-      if (contentAdmission !== null) logged.content_admission = contentAdmission
-      return logged
-    }
+  const logText = values.log === undefined ? undefined : requiredText(values.log, "log")
+  const appendLog = () => appendCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush })
+  if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
+    logged = await appendLog()
+    if (contentAdmission !== null) logged.content_admission = contentAdmission
+    return logged
   }
   // Checked before anything is read or written: a string spread into the
   // card would write one key per character.
@@ -1284,6 +1284,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (merged.status !== existing.data.status) {
     assertCleanContentTarget(deskRoot, relPath(deskRoot, path.join(path.dirname(path.dirname(filePath)), "track.md")), contentAdmission, "task_update")
   }
+  // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
+  if (logText !== undefined) logged = await appendLog()
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
   // The per-machine index of cards with open resource rows follows each resource write; a state folder that cannot be written never fails the card write.

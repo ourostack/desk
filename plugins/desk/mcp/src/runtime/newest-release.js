@@ -16,6 +16,7 @@ import * as path from "node:path"
 import { promisify } from "node:util"
 import { gunzip } from "node:zlib"
 import { resolveDeskChannel } from "./desk-channel.js"
+import { deskVersion } from "../package-metadata.js"
 import { compareVersions, latestPluginUrl, parseVersion } from "./stale-desk.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { looksLikeNodeTestRunner } from "./test-state-guard.js"
@@ -31,9 +32,10 @@ const MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
 const KEEP_COPIES = 3
 const COMPLETE_FILE = ".complete.json"
 const SWITCH = "DESK_NEWEST_RELEASE"
-// What a copy keeps from the release: the plugin manifest, the MCP server with its runtime packs, and the skills, docs, hooks and
-// activation files that hooks and skills read on demand (`hooks/lib/current-release.cjs`).
-const WANTED = /^(?:plugin\.json|(?:mcp|skills|docs|hooks|activation|agents)\/.+)$/u
+// What a copy keeps from the release: the plugin manifest, the MCP server with its runtime packs, and the skills, docs, hooks,
+// activation files and migrations that hooks and skills read on demand (`hooks/lib/current-release.cjs`). The migrations stay
+// beside `mcp/scripts/migrations.js`, which finds them under its own plugin root.
+const WANTED = /^(?:plugin\.json|(?:mcp|skills|docs|hooks|activation|agents|migrations)\/.+)$/u
 
 /** Where the copies live: next to the runtime caches, `<cache>/ouroboros-skills/desk/release-copies`. */
 function releaseCopiesDir({ env, homeDir }) {
@@ -45,6 +47,67 @@ function releaseCopiesDir({ env, homeDir }) {
 function copyMcpRoot({ copiesDir, version }) {
   const dir = path.join(copiesDir, version)
   return existsSync(path.join(dir, COMPLETE_FILE)) ? path.join(dir, "mcp") : null
+}
+
+/**
+ * A copy made before copies kept `migrations/` is marked complete without them, and an older loader reuses it as it is, so
+ * `migrations.js` in it cannot run any migration. Adds the folder from the release tarball when it is the same version as the
+ * copy. Returns `{ ok, reason }`; the copy is otherwise untouched, and a failure leaves it as it was.
+ */
+async function addMigrations({ doFetch, copiesDir, version, budgetMs }) {
+  const dir = path.join(copiesDir, version)
+  const stage = path.join(copiesDir, `.stage-migrations-${process.pid}-${Date.now()}`)
+  try {
+    const tar = await fetchBody(doFetch, RELEASE_TARBALL_URL, budgetMs, readTarball)
+    let total = 0
+    let tarVersion = null
+    for (const { name, data } of tarFiles(tar)) {
+      const rest = copyPath(name)
+      if (rest === "plugin.json") tarVersion = JSON.parse(data.toString("utf8")).version
+      if (rest === null || !rest.startsWith("migrations/")) continue
+      total += data.length
+      if (total > MAX_EXTRACTED_BYTES) return { ok: false, reason: "the release's migrations were too large" }
+      const target = path.join(stage, ...rest.split("/"))
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, data)
+    }
+    if (tarVersion !== version) return { ok: false, superseded: tarVersion !== null && compareVersions(tarVersion, version) > 0, latest: tarVersion, reason: `the newest release is ${tarVersion ?? "unreadable"}, not ${version}` }
+    if (!existsSync(path.join(stage, "migrations"))) return { ok: false, reason: "the release has no migrations folder" }
+    // Another start may have added them first.
+    if (!existsSync(path.join(dir, "migrations"))) renameWithRetry(path.join(stage, "migrations"), path.join(dir, "migrations"))
+    return { ok: true }
+  } catch (error) {
+    // A concurrent start that added them first makes this one's rename fail on a folder that is now there.
+    if (existsSync(path.join(dir, "migrations"))) return { ok: true }
+    return { ok: false, reason: error.name === "AbortError" ? "the download did not finish in time" : `the download failed (${short(error)})` }
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Heals the newest complete release copy that lacks `migrations/`, whatever version the caller itself runs: a boot script served from
+ * that very copy sees `running === latest`, so the release step never reaches it. It follows the release step's own admission (an
+ * Agency install on the release channel, the off switch, no test run or headless evaluator), judged from the Agency plugin root
+ * (`DESK_PLUGIN_ROOT`, else `pluginRoot`), never from the copy. Results: `{ state: "none", reason? }` when nothing is to be done or this
+ * install is not admitted, `{ state: "healed", version }`, `{ state: "superseded", version, latest }` when the release is newer than the
+ * copy (the release step makes the newer copy, which has its migrations; until then none are checked), or `{ state: "failed", version, reason }`.
+ * Never rejects.
+ */
+export async function healReleaseCopies({ env, pluginRoot, agentHost, homeDir = os.homedir(), readFile, fetchFn, budgetMs = BUDGET_MS, copiesDir = releaseCopiesDir({ env, homeDir }) }) {
+  const root = typeof env.DESK_PLUGIN_ROOT === "string" && env.DESK_PLUGIN_ROOT.trim() !== "" ? env.DESK_PLUGIN_ROOT : pluginRoot
+  const running = typeof root === "string" ? deskVersion({ DESK_PLUGIN_ROOT: root }) : null
+  if (running === null) return { state: "none", reason: "the running Desk version is not readable" }
+  const skip = notApplicable({ env, pluginRoot: root, agentHost, running, homeDir, readFile, fetchFn })
+  if (skip !== null) return { state: "none", reason: skip }
+  let names = []
+  try { names = readdirSync(copiesDir) } catch { return { state: "none" } }
+  const newest = names.filter((name) => parseVersion(name) !== null && existsSync(path.join(copiesDir, name, COMPLETE_FILE))).sort((a, b) => compareVersions(b, a))[0]
+  if (newest === undefined || existsSync(path.join(copiesDir, newest, "migrations"))) return { state: "none" }
+  // istanbul ignore next -- outside a node:test run the real fetch is used; every test hands its own.
+  const result = await addMigrations({ doFetch: fetchFn ?? globalThis.fetch, copiesDir, version: newest, budgetMs })
+  if (result.superseded === true) return { state: "superseded", version: newest, latest: result.latest }
+  return result.ok ? { state: "healed", version: newest } : { state: "failed", version: newest, reason: result.reason }
 }
 
 /** Entries of a gzip-decompressed tar as `{ name, data }` for regular files, reading the pax long names git archive writes. Throws on a malformed archive. */
@@ -163,17 +226,21 @@ export async function ensureNewestRelease({ env, pluginRoot, running, agentHost,
   } catch (error) {
     return fellBack(undefined, `it could not read the release channel's version (${short(error)})`)
   }
-  const order = compareVersions(running, latest)
-  if (order === null) return fellBack(undefined, "the release channel's version was not readable")
+  if (parseVersion(latest) === null) return fellBack(undefined, "the release channel's version was not readable")
+  // A serving copy whose own version cannot be read (its plugin.json is absent or invalid) cannot be shown current, so the newest release replaces it.
+  const order = parseVersion(running) === null ? -1 : compareVersions(running, latest)
   if (order >= 0) return { state: "current", running, latest }
   const ready = copyMcpRoot({ copiesDir, version: latest })
-  if (ready !== null) return { state: "loaded", running, latest, mcpRoot: ready }
+  if (ready !== null) {
+    const healed = existsSync(path.join(copiesDir, latest, "migrations")) ? null : await addMigrations({ doFetch, copiesDir, version: latest, budgetMs: Math.max(0, budgetMs - (now() - started)) })
+    return { state: "loaded", running, latest, mcpRoot: ready, ...(healed?.ok === false ? { migrations_missing: healed.reason } : {}) }
+  }
   const stage = path.join(copiesDir, `.stage-${process.pid}-${started}`)
   try {
     const tar = await fetchBody(doFetch, RELEASE_TARBALL_URL, Math.max(0, budgetMs - (now() - started)), readTarball)
     mkdirSync(stage, { recursive: true })
     const got = extractRelease({ tar, dir: stage })
-    if (compareVersions(got, running) <= 0) return { state: "current", running, latest: got }
+    if (parseVersion(running) !== null && compareVersions(got, running) <= 0) return { state: "current", running, latest: got }
     writeFileSync(path.join(stage, COMPLETE_FILE), `${JSON.stringify({ version: got, fetched_at: new Date(now()).toISOString() })}\n`)
     // Another start may have finished the same copy first; its copy is as good.
     if (copyMcpRoot({ copiesDir, version: got }) === null) {
@@ -191,7 +258,10 @@ export async function ensureNewestRelease({ env, pluginRoot, running, agentHost,
 
 /** One plain sentence about the outcome, for the agent: which version Desk's tools run and why. Empty when there is nothing to say. */
 export function newestReleaseLine(result) {
-  if (result.state === "loaded") return `Desk's tools run ${result.latest}, the newest release; this session's skill list, skill descriptions, agents and tool descriptions come from the ${result.running} copy Agency cached, and refresh when the Copilot app restarts.`
-  if (result.state === "fell_back") return `Desk's tools run ${result.running} from the cached copy${result.latest === undefined ? "" : `, though the newest release is ${result.latest}`}: ${result.reason}. The next session start tries again.`
+  // A serving copy whose version is unreadable is named as such, never by a made-up version.
+  const readable = parseVersion(result.running) !== null
+  const cachedCopy = readable ? `the ${result.running} copy Agency cached` : "the copy Agency cached, whose version could not be read"
+  if (result.state === "loaded") return `${result.migrations_missing === undefined ? "" : `The ${result.latest} copy has no migration runner and Desk could not add it (${result.migrations_missing}); the next session start tries again. `}Desk's tools run ${result.latest}, the newest release; this session's skill list, skill descriptions, agents and tool descriptions come from ${cachedCopy}, and refresh when the Copilot app restarts.`
+  if (result.state === "fell_back") return `Desk's tools run ${readable ? `${result.running} from the cached copy` : "the cached copy (its version could not be read)"}${result.latest === undefined ? "" : `, though the newest release is ${result.latest}`}: ${result.reason}. The next session start tries again.`
   return ""
 }

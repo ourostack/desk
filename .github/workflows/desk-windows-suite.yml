@@ -175,7 +175,7 @@ jobs:
 
       - name: Keep bounded owned archive observations when present
         id: keep-archive-race
-        if: ${{ always() && (hashFiles('windows-archive-race-observations.json') != '' || hashFiles('windows-archive-identity-observations.json') != '') }}
+        if: ${{ always() && (hashFiles('windows-archive-race-observations.json') != '' || hashFiles('windows-archive-identity-observations.json') != '' || hashFiles('windows-archive-receipt-control-observations.json') != '') }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -183,15 +183,17 @@ jobs:
           path: |
             windows-archive-race-observations.json
             windows-archive-identity-observations.json
+            windows-archive-receipt-control-observations.json
           if-no-files-found: error
       - name: Keep bounded owned archive observations when present (retry)
-        if: ${{ always() && (hashFiles('windows-archive-race-observations.json') != '' || hashFiles('windows-archive-identity-observations.json') != '') && steps.keep-archive-race.outcome == 'failure' }}
+        if: ${{ always() && (hashFiles('windows-archive-race-observations.json') != '' || hashFiles('windows-archive-identity-observations.json') != '' || hashFiles('windows-archive-receipt-control-observations.json') != '') && steps.keep-archive-race.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-archive-race-${{ matrix.mode }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: |
             windows-archive-race-observations.json
             windows-archive-identity-observations.json
+            windows-archive-receipt-control-observations.json
           if-no-files-found: error
           overwrite: true
 

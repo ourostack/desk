@@ -351,15 +351,53 @@ function listLeftoverFiles(fsOps, directory) {
   }
 }
 
+/** CI retains each shard attempt under `desk-coverage-shard-<index>-attempt-<n>`, so a rerun never replaces the failed attempt's evidence; the bare `desk-coverage-shard-<index>` is the older layout, treated as attempt 0. Indexes and attempts carry no leading zeros, so one shard attempt has exactly one possible name and two directories can never claim the same one. */
+const SHARD_DIRECTORY_PATTERN = /^desk-coverage-shard-([1-9]\d*)(?:-attempt-([1-9]\d*))?$/u
+
+/**
+ * Per shard, the newest attempt directory is the one merged; older attempts stay as retained evidence and are never combined with it, and are not read, so a damaged old one cannot block a healthy newer recovery. The newest must hold a readable manifest: a newer attempt that left only diagnostics fails the merge instead of falling back to older evidence. The directory's own name and path are authoritative; a manifest that disagrees about its shard is refused.
+ */
+function selectNewestShardAttempts(input) {
+  const issues = []
+  const candidates = []
+  for (const entry of existsSync(input) ? readdirSync(input, { withFileTypes: true }) : []) {
+    if (!entry.isDirectory()) continue
+    const match = SHARD_DIRECTORY_PATTERN.exec(entry.name)
+    if (!match) {
+      if (existsSync(path.join(input, entry.name, "shard.json"))) issues.push(`coverage shard directory ${entry.name} is not named desk-coverage-shard-<index>[-attempt-<n>]`)
+      continue
+    }
+    // BigInt keeps long numeric attempts exact; the canonical pattern makes each (index, attempt) one name.
+    candidates.push({ index: match[1], attempt: BigInt(match[2] ?? 0), name: entry.name, directory: path.join(input, entry.name) })
+  }
+  // Ascending by attempt, so the last write per shard is its newest whatever order the directory listing came in.
+  candidates.sort((left, right) => Number(left.attempt > right.attempt) - Number(left.attempt < right.attempt))
+  const newest = new Map()
+  for (const candidate of candidates) newest.set(candidate.index, candidate)
+  const manifests = []
+  for (const [index, { name, directory }] of newest) {
+    const manifestPath = path.join(directory, "shard.json")
+    if (!existsSync(manifestPath)) {
+      issues.push(`coverage shard directory ${name} has no shard.json`)
+      continue
+    }
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+    if (String(manifest.index) !== index) {
+      issues.push(`coverage shard directory ${name} holds a manifest for shard ${manifest.index}`)
+      continue
+    }
+    manifests.push({ ...manifest, name, directory })
+  }
+  return { issues, manifests: manifests.sort((left, right) => left.index - right.index) }
+}
+
 /**
  * Admit the combined shards: every shard of one split is present once and passed, measured the same changed files, and together they ran exactly the test files one whole-suite run would. Their raw coverage is then reported as one run.
  */
 function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageIncludeFiles, reportDirectory, fsOps, spawn, env }) {
   const input = path.resolve(request.input)
-  const manifests = (existsSync(input) ? readdirSync(input, { withFileTypes: true }) : [])
-    .filter((entry) => entry.isDirectory() && existsSync(path.join(input, entry.name, "shard.json")))
-    .map((entry) => ({ directory: path.join(input, entry.name), ...JSON.parse(readFileSync(path.join(input, entry.name, "shard.json"), "utf8")) }))
-    .sort((left, right) => left.index - right.index)
+  const { manifests, issues: selectionIssues } = selectNewestShardAttempts(input)
+  if (selectionIssues.length) return { issues: selectionIssues }
   if (!manifests.length) return { issues: [`no coverage shard manifests under ${input}`] }
   const total = manifests[0].total
   const indexes = manifests.map((manifest) => manifest.index)

@@ -259,6 +259,37 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
   })
 }
 
+/**
+ * The plugin root whose runner the line should name: `pluginRoot` when its `mcp/scripts/migrations.js` is on disk and its
+ * migrations folder defines `id`, else the newest complete Desk release copy that has both, else `pluginRoot` unchanged (nothing
+ * better is on disk). A session's skill folder or a pruned cache entry can lack the script, and a release copy made before it kept
+ * `migrations/` cannot run the migration, so a path alone is not a recovery command.
+ */
+function runnerRoot(pluginRoot, id, env) {
+  return runnableRoot(pluginRoot, id, env) ?? pluginRoot
+}
+
+/** The root `runnerRoot` finds a runnable runner in, or null when none on disk can run `id`. */
+export function runnableRoot(pluginRoot, id, env) {
+  const runs = (root) => statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() === true && statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
+  if (runs(pluginRoot)) return pluginRoot
+  const cacheHome = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : path.join(env.HOME || os.homedir(), ".cache")
+  const copies = path.join(cacheHome, "ouroboros-skills", "desk", "release-copies")
+  let names = []
+  try { names = readdirSync(copies) } catch { return null }
+  const versions = names.map((name) => ({ name, parts: /^(\d+)\.(\d+)\.(\d+)$/u.exec(name)?.slice(1).map(Number) })).filter((entry) => entry.parts !== undefined)
+  versions.sort((a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2])
+  for (const { name } of versions.reverse()) {
+    const dir = path.join(copies, name)
+    if (statSyncOrNull(path.join(dir, ".complete.json"))?.isFile() === true && runs(dir)) return dir
+  }
+  return null
+}
+
+function statSyncOrNull(file) {
+  try { return statSync(file) } catch { return null }
+}
+
 /** The command that runs one migration, for the agent to copy. `desk_status` supplies the bracketed values. */
 export function migrationCommand(pluginRoot, id, { tools = false } = {}) {
   const script = path.join(pluginRoot, "mcp", "scripts", "migrations.js")
@@ -383,9 +414,9 @@ export function bashHint(platform, long = false) {
  * The one `Desk migrations:` startup line for `pending`, addressed to the
  * agent, or "" when nothing is pending.
  */
-export function migrationLine(pending, pluginRoot, platform = process.platform) {
+export function migrationLine(pending, pluginRoot, platform = process.platform, runnerEnv = process.env) {
   const parts = pending.map((entry) => {
-    const run = (options) => `run \`${migrationCommand(pluginRoot, entry.id, options)}\``
+    const run = (options) => `run \`${migrationCommand(runnerRoot(pluginRoot, entry.id, runnerEnv), entry.id, options)}\``
     switch (entry.state) {
       case "agent_work":
         return `${entry.id} is pending. Do it now, before other work and without asking: call desk_status, then ${run({ tools: true })} and do what it prints.`
@@ -435,7 +466,7 @@ export async function startupMigrationLine({
     // The startup hooks pass `quietWhenUnchecked`: the boot script runs every Detect again and names any it cannot
     // check, so a slow machine's hook does not spend its words on "could not be checked in time".
     const pending = quietWhenUnchecked ? found.filter((entry) => entry.state !== "unchecked") : found
-    return [migrationLine(pending, pluginRoot, platform), ...drifts].filter((part) => part !== "").join("\n")
+    return [migrationLine(pending, pluginRoot, platform, env), ...drifts].filter((part) => part !== "").join("\n")
   } catch (error) {
     const reason = oneLine(error?.message ?? String(error))
     let file = "not filed: filer_unavailable"

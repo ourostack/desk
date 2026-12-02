@@ -16,6 +16,12 @@ const CLOCK = {
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
 }
 
+// Each pass re-reads the PR and its checks over REST, a quota every agent on the login shares:
+// wait 5 s, 10 s, 20 s, then 30 s between passes, so a quick check is seen soon and a long wait reads little.
+export function checkPollDelay(pass) {
+  return Math.min(30_000, 5000 * 2 ** pass)
+}
+
 export function publicationPolicy(git, commit) {
   const listed = git(["ls-tree", "--full-tree", "--name-only", commit, "--", POLICY])
   if (listed.status !== 0) throw Object.assign(new Error(`Check the published publication policy, then try again: Could not read the published ${POLICY}`), { code: "pr_publication_check_the_published_publication_policy_2" })
@@ -88,8 +94,38 @@ function ghFailure(args, result, host) {
 const FIRST_PUSH_MS = 60_000
 const REPEAT_PUSH_MS = 330_000
 
-/** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it. */
-export function publishPullRequest({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
+// GitHub lists at most 250 commits for one pull request, and checks that read a PR's commits fail past that.
+export const MAX_PR_COMMITS = 200
+
+/** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it.
+ *  A candidate more than MAX_PR_COMMITS ahead of `onto` goes up in ancestry-ordered batches, each its own pull request. */
+export function publishPullRequest(args) {
+  const { git, head } = args
+  let onto = args.onto
+  for (;;) {
+    let candidate = head
+    // A bad id falls through to publishOne, which refuses it before anything is pushed.
+    if (OBJECT_ID.test(String(head)) && OBJECT_ID.test(String(onto))) {
+      const unreadable = (what) => Object.assign(new Error(`Check that git rev-list --count ${onto}..${head} works in this repository, then run it again: this batch was not pushed because git rev-list returned no usable ${what} for them, so the batch's size is unknown; earlier batches of this publication may already have merged`), { code: "pr_publication_run_it_again_the_size_unknown" })
+      const counted = git(["rev-list", "--count", `${onto}..${head}`])
+      const count = counted.status === 0 && /^\d+$/u.test(String(counted.stdout).trim()) ? Number(String(counted.stdout).trim()) : NaN
+      if (Number.isNaN(count)) throw unreadable("count")
+      if (count > MAX_PR_COMMITS) {
+        const listed = git(["rev-list", "--topo-order", "--reverse", `${onto}..${head}`])
+        const commits = listed.status === 0 ? String(listed.stdout).split("\n").filter((id) => id !== "") : []
+        if (commits.length !== count || commits.some((id) => !OBJECT_ID.test(id))) throw unreadable("list")
+        // Every commit's ancestors come before it in this order, so the Nth commit is at most N commits ahead of `onto`.
+        candidate = commits[MAX_PR_COMMITS - 1]
+      }
+    }
+    const published = publishOne({ ...args, head: candidate, onto })
+    if (candidate === head) return published
+    // publishOne only returns once the candidate is an ancestor of the upstream, so the next round starts strictly ahead of this one.
+    onto = published.head
+  }
+}
+
+function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
   // Both candidates must be object ids: a head or base that was never read would build a branch name, and a command, with nothing in them.
   if (!OBJECT_ID.test(String(head)) || !OBJECT_ID.test(String(onto))) {
     throw Object.assign(new Error("Run it again: Desk has no readable commit to publish, so nothing was pushed"), { code: "pr_publication_run_it_again_desk_has_no" })
@@ -197,7 +233,7 @@ export function publishPullRequest({ git, spawnGit, root, upstream, head, onto, 
     const ruled = pr.state === "MERGED" ? [] : loadRuledChecks()
     if (pr.state !== "MERGED") for (const check of loadChecks()) observed.set(check.id, check.name)
     const deadline = clock.now() + WAIT_MS
-    for (;;) {
+    for (let pass = 0; ; pass++) {
       pr = view()
       verify(pr)
       if (pr.state === "MERGED") break
@@ -240,7 +276,7 @@ export function publishPullRequest({ git, spawnGit, root, upstream, head, onto, 
         receipt.pending_checks = true
         throw Object.assign(new Error(`Wait for the checks to finish, then run it again: PR checks still missing or pending: ${waiting.join(", ")}${unreported.length === 0 ? "" : `. Never reported on ${head}: ${unreported.join(", ")}. GitHub Actions will not supply a check that is only posted by running it against this exact commit (for example CIT's cit-check, which runs on a writer's machine); run it on branch ${branch}`}`), { code: "pr_publication_wait_for_the_checks_to" })
       }
-      clock.sleep(Math.min(5000, deadline - clock.now()))
+      clock.sleep(Math.min(checkPollDelay(pass), deadline - clock.now()))
     }
     const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], 60_000)
     if (fetched.status !== 0) throw Object.assign(new Error("Run it again: The PR merge could not be fetched for verification"), { code: "pr_publication_run_it_again_the_pr" })

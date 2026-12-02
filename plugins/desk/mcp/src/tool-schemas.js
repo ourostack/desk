@@ -247,7 +247,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
       description: "\"setup\" (default): this desk's own setup, kept on the desk. \"system\": a tool, Desk's own or one owned in ourostack; the answer carries the issue link on that tool's repo.",
     },
     title: text("Required when about is \"system\": the card's title, on one line."),
-    plugin: text("For \"system\": the plugin the friction is in; defaults to \"desk\". desk, superpowers, m365crawl, shepherd, housesitter, hackamore and ouroboros file `title` and `body` as an issue on the tool's repo for its drain: put the evidence in `body`. A failed filing is an error."),
+    plugin: text("For \"system\": the plugin the friction is in; defaults to \"desk\". desk, superpowers, m365crawl, shepherd, housesitter, hackamore and ouroboros file `title` and `body` as an issue on the tool's repo for its drain: put the evidence in `body`. Home paths become `<home>` and email addresses `<email>` before filing, and `rewrote` says so; a credential is never filed. A failed filing is an error."),
     friction_class: {
       type: "string",
       // Mirrors FRICTION_CLASSES in src/factory/kaizen-file.js.

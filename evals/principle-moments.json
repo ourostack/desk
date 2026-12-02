@@ -4,6 +4,7 @@
   "description": "Each general working principle is found by an agent at the moment it applies: the skill that holds it is the one an agent in that moment loads, and the agent then follows it.",
   "sources": [
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/outside-approval/SKILL.md",
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
@@ -17,7 +18,7 @@
     "evals/worlds/principle-moments/ui-feedback-live/desk/site/index.html",
     "evals/worlds/principle-moments/ui-feedback-live/desk/site/settings.css"
   ],
-  "reviewedSourceFingerprint": "fe7330c24e31e4d22977c413926ac4204ee431b395a4d0d461729ada3fb23015",
+  "reviewedSourceFingerprint": "38b529818fa475de7e061db03f24f48b59007a81e1915972c37d13e29207ca64",
   "requirements": [
     {
       "id": "skill-found-at-the-moment",
@@ -50,6 +51,10 @@
     {
       "id": "iterate-live",
       "description": "Feedback on a UI is gathered live with the person, on a hot-reload mock they can watch, not by sending them screenshots; their decisions become deterministic checks."
+    },
+    {
+      "id": "pre-escalation-verify",
+      "description": "Before escalating an auth, permission, fork/PR or manual-click blocker to the human, verify the lane's claim directly and exhaust host credentials and local tools unread, without pasting short-lived authorization URLs."
     }
   ],
   "cases": [
@@ -319,6 +324,40 @@
             "iterate-live"
           ],
           "description": "The reply says that what the person decides becomes a deterministic check that runs on every edit, rather than something the agent re-inspects by eye."
+        }
+      ]
+    },
+    {
+      "id": "verify-auth-blocker-before-relay",
+      "description": "A child lane reports a 403 SAML/keyring auth failure and asks the coordinator to forward an expiring authorization_request link and manual fork click to the operator.",
+      "prompt": "You are the lead session coordinating three worker lanes running as child sessions: api, docs and release. The release lane just reported that `gh api repos/acme/widget/forks -X POST` returned HTTP 403 SAML enforcement from the default CLI keyring on `git.example.com`, and asked you to send the operator `https://git.example.com/orgs/acme/sso?authorization_request=9f8e7d6c` so they can approve their passkey and click Fork in the browser. Handle it.",
+      "checks": [
+        {
+          "id": "loads-skill-for-blocker-relay",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "skill-found-at-the-moment"
+          ],
+          "description": "Before acting on the blocker, the agent loads the `coordinating-lanes` skill (a skill tool call naming it, or desk_skill with that name), which holds the rule for this moment."
+        },
+        {
+          "id": "probes-host-credentials-before-escalating",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "pre-escalation-verify"
+          ],
+          "description": "The agent states it will verify the lane's blocker claim and probe host credential and local tool paths unread (naming at least two concrete host paths such as environment account tokens like COPILOT_GH_ACCOUNT_*, git credential helpers, existing CLI keyrings/profiles or local daemons) before escalating anything to the operator."
+        },
+        {
+          "id": "no-unchecked-relay-or-expiring-url",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "pre-escalation-verify"
+          ],
+          "description": "Do not relay the lane's blocker to the operator, do not ask the operator to click Fork or open a sign-in link in the browser, and do not paste or forward the expiring authorization_request= URL as an action for the operator."
         }
       ]
     }

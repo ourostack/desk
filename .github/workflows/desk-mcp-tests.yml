@@ -329,7 +329,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: desk-coverage-shard-${{ matrix.shard }}
+          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desk-coverage-shard
           if-no-files-found: error
           retention-days: 1
@@ -338,7 +338,7 @@ jobs:
         if: ${{ !cancelled() && steps.retain-coverage.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
-          name: desk-coverage-shard-${{ matrix.shard }}
+          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desk-coverage-shard
           if-no-files-found: error
           retention-days: 1

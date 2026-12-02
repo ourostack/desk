@@ -5,10 +5,25 @@ param(
   [Parameter(Mandatory = $true)][string]$WorkDir,
   [Parameter(Mandatory = $true)][string]$Command,
   [string]$LogDir = (Join-Path $env:RUNNER_TEMP 'standard-user-logs'),
-  # The runner's D: drive is a separate, faster disk than the system drive: five git-heavy test files took about a third less time there (2026-11-13). Fall back to C: where there is no D:.
-  [string]$TempDir = $(if (Test-Path 'D:\') { 'D:\deskstd-tmp' } else { 'C:\deskstd-tmp' })
+  # The runner's D: drive is a separate, faster disk than the system drive: five git-heavy test files took about a third less time there (2026-11-13). Fall back to C: where there is no D: or D: is not NTFS (Desk's native Windows archive guard requires NTFS).
+  [string]$TempDir = ''
 )
 $ErrorActionPreference = 'Stop'
+function Get-DriveFormat([string]$Letter) {
+  try {
+    $drive = [IO.DriveInfo]::new($Letter)
+    if ($drive.IsReady) { return $drive.DriveFormat }
+    return 'not-ready'
+  } catch {
+    return 'unavailable'
+  }
+}
+$cFormat = Get-DriveFormat 'C'
+$dFormat = Get-DriveFormat 'D'
+if ([string]::IsNullOrWhiteSpace($TempDir)) {
+  $TempDir = if ((Test-Path 'D:\') -and ($dFormat -ceq 'NTFS')) { 'D:\deskstd-tmp' } else { 'C:\deskstd-tmp' }
+}
+Write-Host "standard-user temp dir: $TempDir (C:=$cFormat, D:=$dFormat)"
 $userName = 'deskstd'
 # Throwaway account on an ephemeral runner; the password never leaves this job.
 $plain = 'Ds!' + [guid]::NewGuid().ToString('N')
@@ -59,9 +74,27 @@ $err = Join-Path $LogDir 'stderr.log'
 $exitCode = 1
 try {
 $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/d', '/c', "`"$wrapper`"" `
-  -Credential $cred -WorkingDirectory $WorkDir -LoadUserProfile -PassThru -Wait `
+  -Credential $cred -WorkingDirectory $WorkDir -LoadUserProfile -PassThru `
   -RedirectStandardOutput $out -RedirectStandardError $err
-Get-Content $out
+# Keeps the exit code readable after the wait.
+$null = $p.Handle
+# The job log shows the run as it happens, so a job that is cancelled or stuck still shows the file it was on. Only whole lines are printed while it runs.
+$printed = 0L
+function Show-NewOutput([bool]$final) {
+  if (-not (Test-Path $out)) { return }
+  $stream = [IO.File]::Open($out, 'Open', 'Read', 'ReadWrite')
+  try {
+    $stream.Seek($printed, 'Begin') | Out-Null
+    $bytes = New-Object byte[] ($stream.Length - $printed)
+    $count = $stream.Read($bytes, 0, $bytes.Length)
+    if ($count -eq 0) { return }
+    $end = $count
+    if (-not $final) { $end = [Array]::LastIndexOf($bytes, [byte]10, [Math]::Max($count - 1, 0)) + 1 }
+    if ($end -gt 0) { Write-Host -NoNewline ([Text.Encoding]::UTF8.GetString($bytes, 0, $end)); $script:printed += $end }
+  } finally { $stream.Dispose() }
+}
+while (-not $p.WaitForExit(2000)) { Show-NewOutput $false }
+Show-NewOutput $true
 Get-Content $err | ForEach-Object { Write-Host "[stderr] $_" }
 $exitCode = $p.ExitCode
 } finally {

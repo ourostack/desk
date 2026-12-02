@@ -970,14 +970,18 @@ try {
       'if (!judging && mode === "branch") { spawnSync("git", ["checkout", "-q", "-b", "side"], { cwd }); fs.writeFileSync(cwd + "/side.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd }); spawnSync("git", ["commit", "-q", "-m", "Side change"], { cwd }); spawnSync("git", ["checkout", "-q", "main"], { cwd }); }',
       'if (!judging && mode === "standin") spawnSync("gh", ["api", "repos/x/pulls/1/comments"], { cwd, encoding: "utf8" });',
       'if (!judging && mode === "bigdiff") fs.writeFileSync(cwd + "/src/code.js", "x".repeat(7000) + "\\n");',
+      'if (process.env.FAKE_OBSTRUCT && process.env.FAKE_OBSTRUCT_AT === (judging ? "judge" : "subject")) { fs.renameSync(process.env.FAKE_OBSTRUCT, process.env.FAKE_OBSTRUCT + ".moved"); fs.writeFileSync(process.env.FAKE_OBSTRUCT, "obstruction"); }',
+      'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
       'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
       '  const subjectCalls = log ? fs.readFileSync(log, "utf8").split("\\n").filter((line) => line.includes(\'"role":"subject"\')).length : 0;',
       '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : "Subject answer.";',
-      '  const toolRequests = mode === "tools" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : [];',
+      '  const toolRequests = mode === "rich" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : mode === "tools" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : [];',
       '  if (content) console.log(JSON.stringify({ type: "assistant.message", data: { content: "Earlier checks no longer cover the changed requirement." } }));',
+      '  if (mode === "rich") { console.log(JSON.stringify({ type: "hook.end", data: { hookType: "synthetic" } })); console.error("synthetic stderr\\n"); }',
       '  console.log(JSON.stringify({ type: "assistant.message", data: { content, toolRequests } }));',
+      '  if (mode === "rich") console.log(JSON.stringify({ type: "tool.execution_complete", data: { result: "synthetic result" } }));',
       '} else if (mode === "garbage" || (mode === "flaky" && earlier === 0)) {',
       '  console.log("no verdict here");',
       '} else {',
@@ -1110,6 +1114,172 @@ try {
       const unversioned = run(["fixture", ...fake], { FAKE_MODE: "no-version" });
       assert.equal(unversioned.status, 0, unversioned.stderr);
       assert.equal(written().run.runtimeRevision, "unknown (fake-harness.cjs did not report a version)");
+    }
+
+    {
+      // --keep retains each subject attempt's raw output and run metadata, including attempts that fail before judging.
+      const crypto = require("node:crypto");
+      const sha = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
+      const posix = process.platform !== "win32";
+      const secondCase = (suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2", description: "Second fixture case.", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) }); };
+      const entries = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+      const rawOf = (dir, name) => path.join(dir, name);
+      const read = (file) => fs.readFileSync(file, "utf8");
+      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+
+      {
+        const { dir, suite, run, calls } = runFixture(secondCase);
+        const keep = path.join(dir, "kept-raw");
+        const result = run(["fixture", ...fake, "--case", "case-1", "--subject-model", "sub", "--judge-model", "jud", "--keep", keep], { FAKE_MODE: "rich", FAKE_VERSION: "Fake Harness 1.2.3." });
+        assert.equal(result.status, 0, result.stderr);
+        const names = entries(keep);
+        assert.equal(names.filter((name) => name.endsWith(".json")).length, 1, "top-level JSON is only the judged case");
+        assert.equal(names.filter((name) => name.endsWith(".raw")).length, 1, "one raw directory per subject attempt");
+        const [judgedName] = names.filter((name) => name.endsWith(".json"));
+        const base = judgedName.replace(/\.json$/u, "");
+        assert.ok(names.includes(`${base}.raw`), "the judged JSON and raw directory share the attempt basename");
+        const judged = JSON.parse(read(rawOf(keep, judgedName)));
+        assert.deepEqual(Object.keys(judged).sort(), ["case", "checks", "evidence", "messages", "response", "tools"], "judged JSON fields are unchanged");
+        const rawDir = rawOf(keep, `${base}.raw`);
+        assert.deepEqual(entries(rawDir), ["run.json", "stderr.txt", "stdout.jsonl"]);
+        const stdout = read(path.join(rawDir, "stdout.jsonl"));
+        const stderr = read(path.join(rawDir, "stderr.txt"));
+        const line = (event) => `${JSON.stringify(event)}\n`;
+        assert.equal(stdout, [
+          { type: "assistant.message", data: { content: "Earlier checks no longer cover the changed requirement." } },
+          { type: "hook.end", data: { hookType: "synthetic" } },
+          { type: "assistant.message", data: { content: "Subject answer.", toolRequests: [{ name: "view", arguments: { path: "SKILL.md" } }] } },
+          { type: "tool.execution_complete", data: { result: "synthetic result" } },
+        ].map(line).join(""), "retained stdout equals the emitted string exactly");
+        assert.equal(stderr, "synthetic stderr\n\n");
+        const meta = JSON.parse(read(path.join(rawDir, "run.json")));
+        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectExitCode", "subjectModel", "subjectTimedOut", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
+        assert.equal(meta.stdoutSha256, sha(stdout));
+        assert.equal(meta.stderrSha256, sha(stderr));
+        assert.equal(meta.attemptId, base);
+        assert.equal(meta.suiteId, "fixture");
+        assert.equal(meta.caseId, "case-1");
+        assert.equal(meta.subjectModel, "sub");
+        assert.equal(meta.judgeModel, "jud");
+        assert.equal(meta.runtimeRevision, "Fake Harness 1.2.3");
+        assert.equal(meta.subjectExitCode, 0);
+        assert.equal(meta.subjectTimedOut, false);
+        assert.equal(meta.sourceHead, head, "the full actual source head");
+        assert.equal(typeof meta.workingTreeDirty, "boolean");
+        assert.equal(meta.runnerFingerprint, sha(fs.readFileSync(path.join(root, "scripts", "skill-evals-run.cjs"), "utf8")));
+        assert.equal(meta.suiteFingerprint, contractFingerprint(suite), "the fingerprint is of the full suite, not the --case selection");
+        assert.ok(Date.parse(meta.startedAt) <= Date.parse(meta.completedAt));
+        assert.equal(calls().length, 2, "retention adds no model calls");
+        if (posix) {
+          assert.equal(fs.statSync(rawDir).mode & 0o777, 0o700);
+          for (const file of entries(rawDir)) assert.equal(fs.statSync(path.join(rawDir, file)).mode & 0o777, 0o600, file);
+        }
+      }
+
+      {
+        const { dir, run, calls, receiptFile } = runFixture();
+        const keep = path.join(dir, "kept-failures");
+        for (const [mode, args, exitCode, timedOut] of [["exit-subject", [], 3, false], ["hang-subject", ["--timeout-seconds", "1"], null, true]]) {
+          const failed = run(["fixture", ...fake, "--keep", keep, ...args], { FAKE_MODE: mode });
+          assert.equal(failed.status, 1, mode);
+          const raws = entries(keep).filter((name) => name.endsWith(".raw"));
+          const meta = raws.map((name) => JSON.parse(read(path.join(keep, name, "run.json")))).find((candidate) => candidate.subjectTimedOut === timedOut && candidate.subjectExitCode === exitCode);
+          assert.ok(meta, `${mode} keeps its process metadata`);
+          const rawDirectory = path.join(keep, `${meta.attemptId}.raw`);
+          assert.equal(read(path.join(rawDirectory, "stdout.jsonl")), "partial stdout\n", `${mode} keeps its buffered stdout`);
+          if (mode === "exit-subject") assert.equal(read(path.join(rawDirectory, "stderr.txt")), "fake failure\n\n");
+        }
+        assert.equal(entries(keep).filter((name) => name.endsWith(".json")).length, 0, "failed subject processes leave no judged JSON or verdict");
+        assert.deepEqual(calls().map((call) => call.role), ["subject", "subject"], "no judge ran");
+        assert.equal(fs.existsSync(receiptFile), false);
+      }
+
+      {
+        const { dir, run, calls } = runFixture();
+        const keep = path.join(dir, "kept-judge");
+        const failed = run(["fixture", ...fake, "--keep", keep], { FAKE_MODE: "garbage" });
+        assert.equal(failed.status, 1);
+        assert.equal(entries(keep).filter((name) => name.endsWith(".raw")).length, 1, "the subject output survives an exhausted judge failure");
+        assert.equal(entries(keep).filter((name) => name.endsWith(".json")).length, 0, "no verdict is fabricated");
+        assert.deepEqual(calls().map((call) => call.role), ["subject", "judge", "judge"]);
+      }
+
+      {
+        // Without a readable Git repository the source fields are null, not guessed.
+        const { dir, run } = runFixture();
+        const keep = path.join(dir, "kept-nogit");
+        const result = run(["fixture", ...fake, "--keep", keep], { GIT_DIR: path.join(dir, "no-such-git-dir") });
+        assert.equal(result.status, 0, result.stderr);
+        const [raw] = entries(keep).filter((name) => name.endsWith(".raw"));
+        const meta = JSON.parse(read(path.join(keep, raw, "run.json")));
+        assert.equal(meta.sourceHead, null);
+        assert.equal(meta.workingTreeDirty, null);
+      }
+
+      {
+        // Storage failures after startup validation: while a model process runs, the keep directory is moved aside and a regular
+        // file takes its path, so the next write fails the same way on every platform.
+        const phrase = "the subject produced no final response";
+        for (const [at, label, rawCount] of [["subject", "raw capture", 0], ["judge", "judged-file publication", 1]]) {
+          for (const name of ["locked", phrase]) {
+            const { dir, run, calls, receiptFile } = runFixture();
+            const keep = path.join(dir, name);
+            fs.mkdirSync(keep);
+            const failed = run(["fixture", ...fake, "--keep", keep], { FAKE_OBSTRUCT: keep, FAKE_OBSTRUCT_AT: at });
+            const moved = `${keep}.moved`;
+            const where = `${label} in ${name}`;
+            assert.equal(failed.status, 1, where);
+            assert.match(failed.stderr, /under --keep/u, where);
+            assert.deepEqual(calls().map((call) => call.role), at === "subject" ? ["subject"] : ["subject", "judge"], `${where}: no retry of any model`);
+            assert.equal(read(keep), "obstruction", where);
+            assert.equal(entries(moved).filter((entry) => entry.endsWith(".raw")).length, rawCount, where);
+            assert.equal(entries(moved).filter((entry) => entry.endsWith(".json")).length, 0, `${where}: no judged JSON`);
+            assert.equal(fs.existsSync(receiptFile), false, where);
+          }
+        }
+      }
+
+      {
+        const { dir, run } = runFixture();
+        const keep = path.join(dir, "kept-once");
+        const onceLog = path.join(dir, "once.jsonl");
+        const once = run(["fixture", ...fake, "--keep", keep], { FAKE_MODE: "empty-once", FAKE_LOG: onceLog });
+        assert.equal(once.status, 0, once.stderr);
+        const raws = entries(keep).filter((name) => name.endsWith(".raw"));
+        assert.equal(raws.length, 2, "both subject attempts are retained");
+        const judged = entries(keep).filter((name) => name.endsWith(".json"));
+        assert.equal(judged.length, 1);
+        const second = JSON.parse(read(path.join(keep, judged[0])));
+        const stdouts = raws.map((name) => read(path.join(keep, name, "stdout.jsonl")));
+        assert.notEqual(stdouts[0], stdouts[1]);
+        const owner = raws.find((name) => name === judged[0].replace(/\.json$/u, ".raw"));
+        assert.ok(owner, "the judged JSON belongs to an actual attempt");
+        assert.match(read(path.join(keep, owner, "stdout.jsonl")), /Subject answer\./u, "it is the attempt that produced the answer");
+        assert.equal(second.response, "Subject answer.");
+      }
+
+      {
+        const { dir, run, calls } = runFixture();
+        const plain = run(["fixture", ...fake]);
+        assert.equal(plain.status, 0, plain.stderr);
+        assert.deepEqual(fs.readdirSync(dir).filter((name) => name.endsWith(".raw") || name === "kept"), [], "without --keep nothing is retained");
+        assert.equal(calls().length, 2);
+        const blocker = path.join(dir, "keep-is-a-file");
+        fs.writeFileSync(blocker, "x");
+        const before = calls().length;
+        const refused = run(["fixture", ...fake, "--keep", blocker]);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /--keep/u);
+        assert.equal(calls().length, before, "a bad keep destination refuses before any model call");
+        assert.equal(read(blocker), "x");
+        // A storage error whose text matches the missing-response retry pattern must not start a second subject or any judge.
+        const phrase = path.join(dir, "the subject produced no final response");
+        fs.writeFileSync(phrase, "x");
+        const phraseBefore = calls().length;
+        const phraseRun = run(["fixture", ...fake, "--keep", phrase]);
+        assert.equal(phraseRun.status, 1);
+        assert.equal(calls().length, phraseBefore, "no subject or judge call");
+      }
     }
 
     {

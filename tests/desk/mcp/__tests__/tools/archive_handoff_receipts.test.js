@@ -1,15 +1,19 @@
 // IPC controls are separate from suites imported by real Windows qualification.
 import "../_isolated_env.mjs"
-import { test, after } from "node:test"
+import { test, after, mock } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import { promises as io } from "node:fs"
 import path from "node:path"
-import { ART, exists, fixture, spawnActor, actorMessage, send, finishActor, drainActors,
-  persistNativeObservations, drainWithNativeObservations } from "./archive_handoff_qualification_child.mjs"
+import os from "node:os"
+import { fileURLToPath } from "node:url"
+import { removeTreeSync } from "../_remove_tree.js"
+import { exists, fixture, spawnActor, actorMessage, send, finishActor, drainActors,
+  persistNativeObservations, drainWithNativeObservations, newActorTiming, observeActorMessage, actorTimingReceipt } from "./archive_handoff_qualification_child.mjs"
 
 const persistedActorChecks = []
-const target = path.join(ART, "ipc-receipts.json")
+// Kept apart from the qualification observations; the Windows suite uploads this file, so a failing run keeps these receipts.
+const target = fileURLToPath(new URL("../../../../../windows-archive-receipt-control-observations.json", import.meta.url))
 after(async () => {
   await drainWithNativeObservations(drainActors, () => persistNativeObservations(target))
   const artifact = JSON.parse(await io.readFile(target, "utf8"))
@@ -78,6 +82,10 @@ test("actor receipts preserve successful production attempts without replacing t
       assert.equal(retained.productionAttempts.length, 1)
       assert.equal(retained.productionAttempts[0].sourceCapture, "captured_before_corresponding_preparation")
       assert.deepEqual(retained.productionAttempts, outcome.productionAttempts)
+      const timing = retained.phaseTimings
+      for (const key of ["spawnToHelloMs", "startToResultMs", "actorImportMs"]) assert.equal(Number.isFinite(timing[key]), true, key)
+      assert.deepEqual(timing.actorPhases.map(phase => phase.name), ["move-entered", "move-finished", "archive-returned"])
+      assert.equal(timing.waits.length, 0)
     })
   } finally { await finishActor(actor) }
   assert.equal(actor.exit.code, 0)
@@ -98,6 +106,89 @@ test("actor receipts keep absent observations unknown after abort before action"
     assert.notEqual(retained.missingNativeStages.length, 0)
     assert.deepEqual(retained.productionAttempts, [])
     assert.deepEqual(outcome.productionAttempts, [])
+    const timing = retained.phaseTimings
+    assert.equal(Number.isFinite(timing.spawnToHelloMs), true)
+    assert.equal(Number.isFinite(timing.exitAfterSpawnMs), true)
+    assert.equal(timing.startToResultMs, null)
   })
   assert.equal(actor.exit.code, 0)
+})
+
+test("partial phase timings from a result wait that times out reach the persisted receipt", async () => {
+  const f = await fixture("receipt-timeout", { status: "done" })
+  const actor = spawnActor("archive", f)
+  try {
+    await actor.ready
+    mock.timers.enable({ apis: ["setTimeout"] })
+    let pending
+    try {
+      pending = actorMessage(actor, "result")
+      mock.timers.tick(6000)
+      await assert.rejects(pending, /^Error: archive:result exceeded 6000ms$/u)
+    } finally { mock.timers.reset() }
+    const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "receipt-timeout-")), "observations.json")
+    try {
+      persistNativeObservations(copy)
+      const retained = JSON.parse(fs.readFileSync(copy, "utf8")).actorReceipts.find(row => row.actorPid === actor.pid)
+      assert.deepEqual(retained.phaseTimings.waits.map(wait => [wait.type, wait.outcome]), [["result", "wait_timeout"]])
+      assert.equal(retained.phaseTimings.startToResultMs, null)
+      assert.equal(Number.isFinite(retained.phaseTimings.spawnToHelloMs), true)
+    } finally { removeTreeSync(path.dirname(copy)) }
+  } finally { await finishActor(actor) }
+  assert.equal(actor.exit.code, 0)
+  persistedActorChecks.push(() => {})
+})
+
+function fakeActor(clock) {
+  return { role: "archive", pid: 7, caseId: "case", messages: [], waiters: new Set(), exit: null, timing: newActorTiming(() => clock.now) }
+}
+function deliver(actor, message) {
+  actor.messages.push(message)
+  observeActorMessage(actor, message)
+  for (const wake of actor.waiters) wake()
+}
+
+test("phase timings survive a result that never arrives, with the same timeout failure", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] })
+  try {
+    const clock = { now: 1000 }
+    const actor = fakeActor(clock)
+    clock.now += 120; deliver(actor, { type: "hello", pid: 7, uptimeMs: 80 })
+    clock.now += 5; actor.timing.startSent()
+    clock.now += 40; deliver(actor, { type: "phase", name: "move-entered", sinceStartMs: 38 })
+    const pending = actorMessage(actor, "result")
+    clock.now += 6000; mock.timers.tick(6000)
+    await assert.rejects(pending, /^Error: archive:result exceeded 6000ms$/u)
+    assert.deepEqual(actorTimingReceipt(actor), {
+      spawnToHelloMs: 120, helloToStartSentMs: 5, startToResultMs: null, exitAfterSpawnMs: null, actorImportMs: 80,
+      actorPhases: [{ name: "move-entered", sinceStartMs: 38 }],
+      waits: [{ type: "result", outcome: "wait_timeout", waitedMs: 6000 }] })
+  } finally { mock.timers.reset() }
+})
+
+test("phase timings survive an early actor exit without changing the failure", async () => {
+  const clock = { now: 0 }
+  const actor = fakeActor(clock)
+  clock.now += 90; deliver(actor, { type: "hello", pid: 7, uptimeMs: 60 })
+  clock.now += 3; actor.timing.startSent()
+  clock.now += 20; deliver(actor, { type: "phase", name: "move-entered", sinceStartMs: 19 })
+  clock.now += 15; actor.exit = { code: 124, signal: null }; actor.timing.exited()
+  await assert.rejects(actorMessage(actor, "result"), /^Error: Actor 7 exited before result$/u)
+  const receipt = actorTimingReceipt(actor)
+  assert.equal(receipt.exitAfterSpawnMs, 128)
+  assert.deepEqual(receipt.actorPhases, [{ name: "move-entered", sinceStartMs: 19 }])
+  assert.deepEqual(receipt.waits, [{ type: "result", outcome: "actor_exited", waitedMs: 0 }])
+})
+
+test("phase timings record an actor that exits while a wait is pending", async () => {
+  const clock = { now: 0 }
+  const actor = fakeActor(clock)
+  deliver(actor, { type: "hello", pid: 7, uptimeMs: 10 })
+  const pending = actorMessage(actor, "result")
+  clock.now += 250
+  actor.exit = { code: 1, signal: null }
+  actor.timing.exited()
+  for (const wake of actor.waiters) wake()
+  await assert.rejects(pending, /^Error: Actor 7 exited before result$/u)
+  assert.deepEqual(actorTimingReceipt(actor).waits, [{ type: "result", outcome: "actor_exited", waitedMs: 250 }])
 })

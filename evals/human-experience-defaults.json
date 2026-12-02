@@ -8,9 +8,10 @@
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/task-lifecycle/SKILL.md",
-    "plugins/desk/skills/fast-honest-ci/SKILL.md"
+    "plugins/desk/skills/fast-honest-ci/SKILL.md",
+    "plugins/desk/skills/session-resumption/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "d3f86494da142f79e530eb6c6013edf6e235e2e0fbf0da6aee8e8a103976787b",
+  "reviewedSourceFingerprint": "e0cabfbd131ef8427191c49e229ee8ac93108e8e1e884f261e4a60cf6af5e168",
   "requirements": [
     {
       "id": "experience-first-status",

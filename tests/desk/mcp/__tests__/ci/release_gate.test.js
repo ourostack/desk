@@ -6,7 +6,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 
 const scripts = path.resolve(import.meta.dirname, "..", "..", "..", "..", "..", ".github", "scripts")
-const { gate, mainVerified, movedSince } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
+const { gate, gh, mainVerified, movedSince } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
 
 const REPO = "o/r"
 const SHA = "a".repeat(40)
@@ -118,4 +118,15 @@ test("main's newest run counts, a partial dispatch never does, and a missing run
   assert.equal(mainVerified(SHA, () => [run("failure", { event: "workflow_dispatch", display_title: "Partial: only x", created_at: "2026-11-14T03:00:00Z" }), newer]).ok, true)
   assert.match(mainVerified(SHA, () => []).reason, /has no run on this commit/u)
   assert.equal(movedSince(SHA, []), false)
+})
+
+test("the gate retries a GitHub gateway timeout but fails at once on any other error", () => {
+  const answers = [{ status: 1, stderr: "HTTP 504: 504 Gateway Timeout" }, { status: 0, stdout: "[]" }]
+  assert.equal(gh(["issue", "list"], () => answers.shift(), () => {}), "[]")
+  let calls = 0
+  assert.throws(() => gh(["x"], () => (calls++, { status: 1, stderr: "HTTP 404" }), () => {}), /HTTP 404/)
+  assert.equal(calls, 1)
+  calls = 0
+  assert.throws(() => gh(["x"], () => (calls++, { status: 1, stderr: "502 Bad Gateway" }), () => {}), /502/)
+  assert.equal(calls, 5)
 })

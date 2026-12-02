@@ -355,6 +355,7 @@ function main() {
     /the agent owns execution, verification and recovery within authority/iu,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /never hands the human a chore, sign-in or deploy/u,
+    /a human is never an agent's hands/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
     /Never improve one by shifting avoidable work onto the other/u,
@@ -366,11 +367,12 @@ function main() {
     "Status' first sentence says how it feels to use today, then the broken things in numbers against their bars",
     "\"on track\" means they'll enjoy it, not that it ships",
     "Test on synthetic data shaped like theirs, never their real data or account",
-    "counts-only telemetry",
-    "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring, and the time you will report the measured numbers.",
+    "the change ships counts-only telemetry",
+    "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.",
   ]);
   assert.match(section(skill, "Authority"), /Deploy, sign in and merge yourself \(`interaction-style` "Fix the tooling"\)/u);
-  assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself; never type a password into a page or put a secret in context[^\n]+only a password, MFA or consent screen you hit is the human's\./u);
+  assert.match(section(skill, "Authority"), /before reporting an auth, permission, fork\/PR or click blocker, exhaust host credentials and tools unread \(env tokens, git helpers, keyrings, daemons\), verify child claims and never paste expiring auth URLs/u);
+  assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
   assert.match(section(skill, "Authority"), /ship each small change live as you go \(`work-orchestration`\)/u);
   assert.match(owned("work-orchestration"), /side quests in their own lanes;/u);

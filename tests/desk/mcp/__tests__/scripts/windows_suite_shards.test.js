@@ -11,7 +11,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
 const { assignShards, shardFiles, loadDurations, defaultTablePath, WINDOWS_SHARDS, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
-const { checkTable, refreshTable } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
+const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
@@ -31,11 +31,17 @@ test("archive handoff and identity observations cannot overwrite each other and 
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   const uploads = workflow.jobs["windows-suite"].steps.filter(step =>
     step.uses === "actions/upload-artifact@v4" && step.with.name.startsWith("windows-archive-race-"))
-  assert.equal(uploads.length, 2, "primary and retry uploads must retain both producers")
+  const controlFile = path.join(testsRoot, "tools", "archive_handoff_receipts.test.js")
+  const controlTarget = readFileSync(controlFile, "utf8").match(/new URL\("([^"]+windows-archive-receipt-control-observations\.json)"/u)
+  assert.ok(controlTarget, "the receipts control must write its receipts where the workflow uploads them")
+  const controlPath = fileURLToPath(new URL(controlTarget[1], pathToFileURL(controlFile)))
+  assert.deepEqual(new Set([handoffPath, identityPath, controlPath]).size, 3, "control receipts stay apart from qualification evidence")
+  assert.equal(path.dirname(controlPath), path.dirname(handoffPath), "uploads read the repository root")
+  assert.equal(uploads.length, 2, "primary and retry uploads must retain every producer")
   for (const step of uploads) {
     assert.deepEqual(step.with.path.trim().split(/\s+/u).sort(),
-      [path.basename(handoffPath), path.basename(identityPath)].sort())
-    for (const file of [handoffPath, identityPath]) {
+      [path.basename(handoffPath), path.basename(identityPath), path.basename(controlPath)].sort())
+    for (const file of [handoffPath, identityPath, controlPath]) {
       assert.ok(step.if.includes(`hashFiles('${path.basename(file)}') != ''`), "either producer can create the artifact")
     }
     assert.match(step.if, /\|\|/u)
@@ -144,6 +150,23 @@ test("refresh takes the median of the runs, drops files that are gone and keeps 
   } finally {
     removeTreeSync(dir)
   }
+})
+
+test("driftedFiles names files far off their weight, worst first, and ignores small or unlisted-but-near ones", () => {
+  const table = { defaultSeconds: 12, files: { "a.test.js": 50, "b.test.js": 100, "c.test.js": 5, "d.test.js": 60 } }
+  const results = [
+    { file: "a.test.js", ms: 165000 },
+    { file: "b.test.js", ms: 30000 },
+    { file: "c.test.js", ms: 15000 },
+    { file: "d.test.js", ms: 70000 },
+    { file: "new.test.js", ms: 54000 },
+    { file: "slow.test.js", ms: 900000, timedOut: true },
+  ]
+  assert.deepEqual(driftedFiles(results, table).map((d) => d.file), ["a.test.js", "b.test.js", "new.test.js"])
+})
+
+test("the shard runner warns when files drift from the table", () => {
+  assert.match(readFileSync(path.join(scripts, "run-suite-files.mjs"), "utf8"), /driftedFiles\(results, durations\)/u)
 })
 
 test("refresh takes the median per file, so one outlier run does not set the weight", () => {

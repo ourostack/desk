@@ -1,5 +1,1433 @@
 # desk plugin — changelog
 
+## 3.2.837 — 2026-12-02
+
+Desk's MCP server now vendors Ouro UI v1.3.796, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.836 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.795, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.835 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.794, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.834 — 2026-12-01
+
+Add native OpenClaw plugin support (`plugins/desk/openclaw.plugin.json` and `plugins/desk/openclaw.mjs`) reusing the canonical `./skills/` directory and `./mcp/src/server.js` tool dispatcher with no duplicated skills or tool code, and keep `openclaw.plugin.json` in release-version lockstep with `plugin.json`.
+
+Scoped the fork/PR chore check in `hooks/lib/turn-end-gate.cjs` (`isToolable`) per matched fork/PR action so an agent-acted clause or leading decision verb can no longer exempt a separate human fork or PR chore in the same `Ending: blocked` `resume:` line, with mixed-actor regression coverage in `turn_end_gate.test.js`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.833 — 2026-12-01
+
+Tightened pre-escalation credential and blocker-verification guidance in [`using-desk`](skills/using-desk/SKILL.md), [`coordinating-lanes`](skills/coordinating-lanes/SKILL.md), and [`interaction-style`](skills/interaction-style/SKILL.md), plus the turn-end gate backstop in `hooks/lib/turn-end-gate.cjs`. Before reporting an auth, permission, fork/PR, or manual-click blocker to the human, agents must exhaust credential and tool paths already on the host unread (environment account tokens such as `COPILOT_GH_ACCOUNT_*`, git credential helpers, existing CLI keyrings/profiles, local CLIs, and stopped daemons), coordinators must verify child blocker claims directly or through a verification lane, and expiring authorization URLs (such as `authorization_request=`) must never be pasted to the human.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.832 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.792, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.831 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.791, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.830 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.790, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.829 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.789, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.828 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.788, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.827 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.787, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.826 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.786, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.825 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.785, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.824 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.784, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.823 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.783, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.822 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.782, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.821 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.781, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.820 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.780, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.819 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.779, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.818 — 2026-12-01
+
+Updated `skills/fast-honest-ci/SKILL.md` with release-pipeline and merge-queue rules that prevent 5-minute Latest stalls: O(1) relative promotion with monotonic watermarks and async calibration, product-tree equivalence for in-flight batches, keeping control-plane files outside the merge queue's gate, rerunning first-attempt infrastructure-only job failures (excluding GitHub Actions' generic exit-code annotation), and two-clock lag measurement from immutable readiness timestamps.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.817 — 2026-12-01
+
+A save whose publication pull request is more than 200 commits ahead of its base is now named to its owner, with its URL, the count, the limit and the recovery command, and a size Desk could not read is said to be unverified instead of passing as normal. When a fresh size cannot be saved, a small warning record (at most 20 entries, then a count) keeps the PR unverified in tool replies, boot and `drains status` — including when the saves record itself is unreadable — until a later measurement is saved or the save is resolved; if that warning cannot be saved either, only the sync worker's stderr says so. Desk's batches do not rerun a check that already failed (#2055).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.816 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.778, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.815 — 2026-12-01
+
+Desk's MCP server now vendors Ouro UI v1.3.777, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.814 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.776, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.813 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.775, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.812 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.773, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.811 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.772, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.810 — 2026-11-30
+
+A publication pull request whose publisher stopped before arming it no longer sits open and unmerged. Settlement already took up conflicting `desk/publish/*` pull requests nobody had recorded; it now also takes up any that has been open more than ten minutes, requalifies it against the published policy and the base branch's required checks, and merges it. A newer pull request is left to its own publisher.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.809 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.771, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.808 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.770, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.807 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.769, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.806 — 2026-11-30
+
+The always-on foundation, [`using-desk`](skills/using-desk/SKILL.md), now says never to settle early: before any weaker fallback, exhaust every rung, first matching exactly how the app that already solves the problem does it. It also says excellence is every measure at once. [`fast-honest-ci`](skills/fast-honest-ci/SKILL.md) section 5 holds the budget rule that goes with it: raise any budget or ceiling (CI time, bundle size, cost) only by exactly what the best experience needs, after pushing the cost as low as it reasonably goes, and the skill now loads when one is raised. The trigger was a Safari corner fix that raised a CSS size ceiling by 1.9 KB when about 1 KB may have been enough. The foundation is 1 byte smaller: the new text replaces the "don't take no for an answer" sentence and two clauses that repeated nearby text.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.805 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.767, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.768, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.804 — 2026-11-30
+
+A desk-scope `lesson_add` reply no longer reads as if parking a card handled the lesson. It reports `route.state: "unconfirmed"` and names the owning plugin's repository from its manifest, or says why there is none (no repository, not on GitHub, or an unreadable or invalid manifest). It tells the agent to first confirm that a running curator or an issue drain that can reach the card will take it, and only if none will, to file the owner's issue and get a drain started or ask its coordinator. `in_effect` stays false, and the tool description says the same.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.803 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.766, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.802 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.764, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.801 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.763, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.800 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.762, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.799 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.761, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.798 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.760, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.797 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.759, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.796 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.758, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.795 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.757, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.794 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.756, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.793 — 2026-11-30
+
+Saving a card or task update no longer fails with `commit_failed` when another save publishes to the same repository at the same moment. Each publication now fetches `main` into its own temporary ref instead of the shared `refs/remotes/origin/main`, whose compare-and-swap update made Git reject a fetch that raced another publisher ([#2080](https://github.com/ourostack/desk/issues/2080)). Real fetch, read and push errors are still reported as before.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.792 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.755, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.791 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.754, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.790 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.753, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.789 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.752, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.788 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.751, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.787 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.750, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.786 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.749, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.785 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.748, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.784 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.747, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.783 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.746, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.782 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.744, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.781 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.743, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.780 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.741, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.779 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.740, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.778 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.739, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.777 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.738, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.776 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.737, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.775 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.736, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.774 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.735, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.773 — 2026-11-30
+
+`keepers check` now reads the cards of the Desk roots named in `keepers.json` `desks` (#2045). It reports unfinished ready work with no verified claim (`unattended_work`), an ending that said no ready work while a card has ready work now (`ready_work_open`, timing unverified), and cards or roots it could not read (`card_unverified`, `input_unavailable`, `input_partial`, `inputs_unconfigured`, `ambiguous_scope`, `unknown_card`). Missing input is never an empty desk, and none of these findings is proof nobody is working on a card or permission to take it over. Peer hosts' cards stay unverified until #2046. See [keep-the-work-moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.772 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.734, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.771 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.733, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.770 — 2026-11-30
+
+Desk's MCP server now vendors Ouro UI v1.3.732, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.769 — 2026-11-30
+
+`drains progress` and `drains keepers check` now stop with an explicit `turn-end-ledger-unreadable` error when the turn-end ledger cannot be read (a file where its folder belongs, a file that cannot be opened), instead of counting from no endings. A ledger folder that was never created still reads as empty (#2063). This only reports the failure; it does not check who wrote an ending or recover a broken ledger.
+
+Desk's MCP server now vendors Ouro UI v1.3.729, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.731, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.768 — 2026-11-29
+
+The headless turn-end gate no longer exits 0 when it could not record the ending. When a ledger cannot be written, `turn-end-gate.cjs check` now exits 3 and names the ledger folder on stderr for an otherwise accepted ending, so the recording failure is visible instead of silent; recorded endings still exit 0, and rejected endings still exit 10 with a note on stdout that the attempt was not recorded. The Stop hook is unchanged: it keeps never blocking and reports the unwritable ledger as an unverified diagnostic. See [Keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.767 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.728, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.766 — 2026-11-29
+
+A running Desk server whose own `plugin.json` is absent or unreadable now replaces itself with the newest release at the next background check. Before, the refresh kept the serving runtime and blamed the release channel ("the release channel's version was not readable") even when the channel was readable, so it never recovered. An unreadable release channel still keeps the serving runtime and says so, and the notice names a serving copy whose version could not be read instead of printing a version.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.765 — 2026-11-29
+
+The [friction-management skill](skills/friction-management/SKILL.md) no longer tells agents to search for and open an `ourostack/desk` issue by hand before calling `friction_add`. `friction_add` files that issue itself, or adds the evidence to the open one, so doing it by hand only made duplicates.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.764 — 2026-11-29
+
+`friction_add` no longer refuses a report because its text names a home folder or an email address. Before it files anything, it rewrites each home path (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, `~/`, `$HOME/`) as `<home>` and each email address as `<email>`, files the report, and says what it changed in the result's `rewrote`. The note on the desk keeps the original text. A credential is still refused, because rewriting cannot make a leaked secret safe, and the refused text is no longer offered as ready to paste into an issue. See [`mcp/src/factory/kaizen-file.js`](mcp/src/factory/kaizen-file.js) (`rewritePrivate`).
+
+Desk's MCP server now vendors Ouro UI v1.3.727, moved by Ouro Current.
+
+Workspace publication now sends a candidate more than 200 commits ahead of the base in ancestry-ordered batches, one pull request each, so no publish pull request outgrows the 250 commits GitHub lists and checks can read (#2055).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.763 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.726, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.762 — 2026-11-29
+
+The turn-end gate now runs on normal agent turns (#2041): Claude `Stop` and Copilot `agentStop` register a gate-only [turn-end.cjs](hooks/turn-end.cjs) that starts no factory capture. The gate (#2040) no longer treats read-only tool output as proof: work counts only from a single simple `gh pr create`, `gh ouro-pr` or `git commit` with an attributable result after the card was focused, and a wake only from a `save_session_automation` receipt for this session that is not cleared or expired. Failures are reported as unverified. Host honoring of the block and the receipt shape in a live transcript remain unverified; see [keep-the-work-moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.761 — 2026-11-29
+
+### The keeper now verifies who a heartbeat is from
+
+A peer keeper's heartbeat used to count if it named the right host and was recent, so any other writer to the shared remote could keep a dead keeper looking alive. Each keeper now signs its heartbeat with an Ed25519 key made by `drains keepers identity` (kept outside Git and never printed), and a peer is healthy only when a fresh heartbeat verifies under the public key pinned for it in `keepers.json`. A peer with no pin, an unreadable or forged heartbeat, or one for another host is the new `peer_unverifiable` finding instead of healthy, a verified but stale heartbeat stays `peer_silent`, and a keeper whose own heartbeat is unsigned or did not reach the shared repo reports `own_heartbeat_unpublished`. A heartbeat is also signed for the deployment's configured `context` in `keepers.json`, so one signed for another deployment is refused. A config that names a host or key twice, or pins this host's own key to a peer, is refused. Existing unsigned keepers show `peer_unverifiable` until they run this version and are pinned; see [keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.760 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.725, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.759 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.723, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.758 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.722, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.757 — 2026-11-29
+
+The headless turn-end gate now binds a `done` to the job, not just the branch name. `check` takes `--since <job start>` and accepts only an open or merged pull request created at or after it, so an earlier job's pull request on a reused branch no longer satisfies a new run, while a resumed run that passes the job's original start still finds its own earlier pull request. Callers must add `--since`; without a valid date the command exits 2 and says so. See [keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.756 — 2026-11-29
+
+The headless turn-end gate no longer lets a closed, unmerged pull request end a lane as `done`: it asks GitHub for each pull request's state and accepts only an open or merged one. The `check` command also takes `--card <task card>` and records that card in the ledger instead of the branch name, so a merged pull request counts toward the task it belongs to. Callers must add `--card`; without it the command exits 2 and says so. See [keep the work moving](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.755 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.721, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.754 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.720, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.753 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.719, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.752 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.718, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.751 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.717, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.750 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.716, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.749 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.715, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.748 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.714, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.747 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.713, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.746 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.712, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.745 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.711, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.744 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.709, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.710, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.743 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.708, moved by Ouro Current.
+
+A task commit in a partial-clone desk (one cloned without file contents) no longer fails with "Repository not found" when the session inherited a token for a different GitHub account. Git fetches a missing file's contents on demand while it writes a commit, and that fetch used the inherited token. Desk now gives it the same trusted remote-account choice it already makes for fetch, pull and push: a signed-in account that can reach the desk is used, an inherited token that can already reach the desk (a service or CI token) is kept, and when no account can reach it nothing is substituted. See [`runtime/remote-identity.js`](mcp/src/runtime/remote-identity.js).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.742 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.707, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.741 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.706, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.740 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.704, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.705, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.739 — 2026-11-29
+
+### A release copy an older Desk made gets its migrations
+
+Desk's release copies made before they kept `migrations/` were marked complete without them, and the older loader that made them reuses them as they are, so the boot line's recovery command (`migrations.js run 02-tidy-desk`) failed with "Desk has no migration". The newer step now adds the `migrations/` folder to such a copy, from the same release's tarball and only when its version matches, the next time it checks the release channel. Offline, or when the download does not match, the copy stays as it was and the pending migration stays pending.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.738 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.703, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.737 — 2026-11-29
+
+Boot no longer implies that a branch without an upstream cannot publish. Its sync line now says the branch sync was skipped and that card and default-branch publication are separate. When a branch has no upstream configuration at all and the remote's default branch (`origin/HEAD`) is not set locally, the `content_home_policy_unpublished` refusal names that missing reference and the fix (`git remote set-head origin --auto`) instead of telling you to restore an upstream that was never configured. A partly configured upstream keeps its existing message, and policy enforcement is unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.736 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.702, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.735 — 2026-11-29
+
+### Boot's migration recovery command now runs
+
+Boot could tell a session to run a migration (`02-tidy-desk`) with `mcp/scripts/migrations.js` and the command failed two ways: Desk's release copies (`~/.cache/ouroboros-skills/desk/release-copies`) kept `mcp/`, `skills/`, `docs/` and the rest but not `migrations/`, so the copy's own runner answered "Desk has no migration 02-tidy-desk", and the command could name a plugin root with no `mcp/scripts/migrations.js` on disk (a session's skill folder, a cache entry Agency had since replaced). New release copies now keep `migrations/`, and the startup line names a runner that is on disk and defines the migration: the plugin root's own when it can, else the newest complete release copy that can. A required migration stays pending until it has run; nothing is marked done, and when no runner is on disk the line is as before.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.734 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.701, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.733 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.700, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.732 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.699, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.731 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.698, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.730 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.697, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.729 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.696, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.728 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.695, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.727 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.694, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.726 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.693, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.725 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.692, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.724 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.691, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.723 — 2026-11-29
+
+A stuck session is now replaced like for like. [Session resumption](skills/session-resumption/SKILL.md#replace-a-stuck-session-like-for-like) says the replacement keeps the old session's place in the tree (a top-level session stays top-level, never the replacer's child), its model, context tier, reasoning effort, workspace and mode, replaces one session with one, and takes over every session that reported to the old one. The skill also loads when a stuck session is being replaced. Before this, a stuck Opus lead was replaced by a Sonnet child with a smaller context in a separate worktree.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.722 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.689, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.721 — 2026-11-29
+
+A session whose branch has no upstream, such as a fresh worktree branch made by the Copilot app, no longer fails every `task_update` and `desk_save` with `content_home_policy_unpublished`. Desk now reads the published purpose policy from the remote's default branch (`origin/HEAD`) when the branch tracks nothing. A branch with neither an upstream nor a remote default still refuses, as before.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.720 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.688, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.719 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.687, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.718 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.686, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.717 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.685, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.716 — 2026-11-29
+
+Desk's MCP server now vendors Ouro UI v1.3.684, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.715 — 2026-11-28
+
+A `task_update` call that carries a `log` together with other fields no longer leaves the log entry behind when the call is refused. The log is now written only after every refusal, so retrying a corrected call records it once (#1975).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.714 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.683, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.713 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.682, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.712 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.681, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.711 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.680, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.710 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.679, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.709 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.677, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.708 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.676, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.707 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.675, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.706 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.674, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.705 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.673, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.704 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.672, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.703 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.671, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.702 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.670, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.701 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.669, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.700 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.668, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.699 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.667, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.698 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.666, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.697 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.664, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.696 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.663, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.695 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.662, moved by Ouro Current.
+
+On macOS, worktree roots now go in a `.noindex` folder, so Spotlight skips them. Spotlight had been indexing many worktrees at once, with 16 `mdworker_shared` processes using about 2 cores. The rule lives in [`git-hygiene`](skills/git-hygiene/SKILL.md) as Desk's override of `superpowers:using-git-worktrees`, which is pinned to upstream and stays unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.694 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.661, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.693 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.660, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.692 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.658, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.691 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.657, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.690 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.656, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.689 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.655, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.688 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.654, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.687 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.652, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.686 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.651, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.685 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.650, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.684 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.649, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.683 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.646, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.682 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.645, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.681 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.644, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.680 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.643, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.679 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.642, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.678 — 2026-11-28
+
+Desk's MCP server now vendors Ouro UI v1.3.641, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.677 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.640, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.676 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.639, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.675 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.638, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.674 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.637, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.673 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.636, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.672 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.635, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.671 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.634, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.670 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.633, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.669 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.632, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.668 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.631, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.667 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.630, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.666 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.629, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.665 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.628, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.664 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.627, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.663 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.626, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.662 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.625, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.661 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.624, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.660 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.623, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.659 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.622, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.658 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.620, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.657 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.619, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.656 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.618, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.655 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.617, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.654 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.616, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.653 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.615, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.652 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.614, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.651 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.613, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.650 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.612, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.649 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.611, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.648 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.610, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.647 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.609, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.646 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.608, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.645 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.607, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.644 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.605, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.643 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.604, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.642 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.603, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.641 — 2026-11-27
+
+Keeper heartbeats are published as a one-file commit on `refs/heartbeats/<host>`, because GitHub refuses a ref that points at a bare blob, so two hosts can check each other through a real GitHub repository.
+
+Desk's MCP server now vendors Ouro UI v1.3.602, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.640 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.601, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.639 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.600, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.638 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.598, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.637 — 2026-11-27
+
+A publication pull request waiting for its checks now re-reads them after 5, 10 and 20 seconds, then every 30 seconds, instead of every 5 seconds. A full five-minute wait makes 13 passes instead of 61, so publishing spends about a quarter of the GitHub REST quota it did, a quota every agent on the same login shares. What is judged, the five-minute limit and the merge are unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.636 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.597, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.635 — 2026-11-27
+
+A wait on a system we own (CI, the merge queue, a release, a workflow) that passes its expiry, or is renewed three times in a row, now shows up in `drains keepers check` as `fix_system`: the job is to fix that system, not to wait again. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.634 — 2026-11-27
+
+Card claims now expire. `drains leases take` records a claim, and `drains leases status` shows it as held, lapsed (nothing pushed to its branch for two hours, read from GitHub's push events) or ownerless (its session ended). Messages, reruns and claiming again never renew a lease. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+`drains keepers check` is a check that runs outside every agent session and spends no model turn. It lists waits that expired or keep being renewed, endings the turn-end gate could not verify, claims that lapsed or lost their owner, and a peer keeper whose heartbeat went quiet, whatever a session's "busy" status says. Two always-on hosts each run it and read the other's heartbeat. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Keepers publish their heartbeat as a blob on `refs/heartbeats/<host>` of a shared git remote and read the peer's from there, so no host needs inbound ssh and a Dev Box can join later as a third keeper. `keepers.json` takes a `repo` clone path; a peer with an `ssh` alias is still read over ssh.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.633 — 2026-11-27
+
+Desk's always-on text now tells agents they're resourceful and never hand a tool-doable chore to a person, and the turn-end gate refuses `blocked` endings whose resume step is such a chore.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.632 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.596, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.631 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.595, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.630 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.594, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.629 — 2026-11-27
+
+Desk's MCP server now vendors Ouro UI v1.3.593, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.628 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.592, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.627 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.591, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.626 — 2026-11-26
+
+Card claims now expire. `drains leases take` records a claim, and `drains leases status` shows it as held, lapsed (nothing pushed to its branch for two hours, read from GitHub's push events) or ownerless (its session ended). Messages, reruns and claiming again never renew a lease. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.625 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.590, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.624 — 2026-11-26
+
+The `evidence-discipline` pointer to `visual-proof` now covers checking a page, file or capture against its source or design (layout, colours against design tokens, counts, text against its data), and says to load `visual-proof` before checking and measure with a script rather than by eye. Before, it named only looking at a capture before showing it, so a measurement request that loaded `evidence-discipline` (every recorded miss did) never reached the rule that lives in `visual-proof`. `live-ui-iteration` now says to tell the person, in the handover message, how to reach each state, that each note becomes one small edit on the page, and that every decision becomes a deterministic check run on every edit. The `principle-moments` suite now declares `evidence-discipline` as a source, so its receipt binds the guidance the subject actually loads.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.623 — 2026-11-26
+
+The four human-experience defaults behave reliably again (#1858). Agent storage retention is set and run, never asked about or proposed: `interaction-style` no longer lists agent storage as a permanent-deletion decision, `task-lifecycle` tells the human in one line what was removed and the space before and after, and `session-resumption` says a session's own folder ages out under that retention once cited evidence is kept by pointer. A date is never relayed without a measurement: the reply says a trustworthy date needs measuring and gives the clock time the numbers will be reported. A change to a human's chat or account setup ships counts-only telemetry with the fix and says so. A status answer opens with how the work feels, never the release's state or date.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.622 — 2026-11-26
+
+`drains progress --card <card>` counts what shipped for a card: pull requests GitHub says are merged (each once) and acceptance checks that passed on a named version. Messages, commits, turns and "busy" never count, and a `done` ending the turn-end gate recorded is checked against GitHub rather than taken at its word. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+A session with an open focused card can now end its turn only as done (with a pull request, run or commit this session produced), waiting (on a named event, with a wake it registered, an expiry within 7 days and what it blocks), blocked on a named person (with the step that resumes the work), or "no ready work" (with where it looked). The Stop hook corrects any other ending once per turn, so it cannot loop, and records every ending for the runner that checks unfinished jobs outside agent sessions. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.621 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.589, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.620 — 2026-11-26
+
+A lane never asks a person for a keyboard or machine action: a command to run, a key at a prompt, a code from their mail, a sign-in on a particular machine, terms to accept or a setting to change by hand. Signing in is the agent's job, with the password from its vault filled by a tool; the person gets only the number or prompt to approve on their own phone, or a password for their own account that the agent doesn't hold. A "you need to sign in" ask is checked first (`gh auth status` for gh) and dropped when it is false. The `interaction-style` and `using-desk` skills no longer tell agents to hand a password, code or identity-proof screen to the person.
+
+The turn-end gate now has a command for headless lanes: `node hooks/lib/turn-end-gate.cjs check --session <id> --evidence-file <output.txt> --pr-head <branch> --repo <owner/repo>`. It exits 0 for a verified ending, prints resume text and exits 10 when the work did not ship, and records the ending in the ledger. A `done` counts only if GitHub shows a pull request for the branch, and a headless lane cannot end `waiting` because it has no wake to verify. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+### The mine browser no longer reads an unopenable cookie file as a clean copy
+
+When the copied cookie file can't be opened as a database on macOS, `browser_context open` with browser `mine` now says `COOKIES_NOT_INSPECTED` in `sessionWarning` instead of staying silent, and its note no longer promises that every signed-in GitHub account carried over whenever a `sessionWarning` is present ([#1853](https://github.com/ourostack/desk/issues/1853)).
+
+### The mine browser says when its copied sign-ins may be missing
+
+When `browser_context open` with browser `mine` copies a profile whose encrypted cookies could not be made readable on macOS (the browser's Safe Storage key was refused or timed out, or a cookie would not decrypt), the reply now carries `sessionWarning` (`SESSION_MAY_BE_MISSING`) with the count and the keychain failure reason, instead of passing off a signed-out copy as a normal open. The copy itself, the source profile and the access Desk asks for are unchanged ([#1853](https://github.com/ourostack/desk/issues/1853)).
+
+Desk's MCP server now vendors Ouro UI v1.3.587, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.588, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.619 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.586, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.618 — 2026-11-26
+
+The work-orchestration skill now says never to wake many agent sessions at once on one machine: wake one at a time, wait for each to answer or time out, and bound the sessions a machine runs. A burst of about ten wakes on a loaded Mac made every session reload time out ("Agency startup timed out" at 60 s, git admission timeouts). Keepers and any restart watcher that wake sessions follow the same rule.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.617 — 2026-11-26
+
+### Fixed
+
+`task_update` with `into_task` (and a move with `to_track`) from a desk bound to a Git worktree now publishes the move to the remote's default branch, as every other card write already does, instead of leaving the commit only on the worktree's own branch.
+
+Staging a card no longer fails with `index.lock: File exists` when another Desk writer, such as the queued log commit, takes the index lock just before the `git add`: a lock-refused add that staged nothing is run again within the existing three-second wait. A lock that never clears still fails inside that wait and is never removed.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.616 — 2026-11-26
+
+A session with an open focused card can now end its turn only as done (with a pull request, run or commit this session produced), waiting (on a named event, with a wake it registered, an expiry within 7 days and what it blocks), blocked on a named person (with the step that resumes the work), or "no ready work" (with where it looked). The Stop hook corrects any other ending once per turn, so it cannot loop, and records every ending for the runner that checks unfinished jobs outside agent sessions. See [keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.615 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.585, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.614 — 2026-11-26
+
+A quota observation Desk's spend ledger records after a process was killed mid-write is now its own line. The next observation was glued onto the unfinished one (`35` then `3900 …` read as `353900 …`), which lost the real number and could leave a read allowed under the floor; each observation now starts on a new line, and the floor itself is unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.613 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.584, moved by Ouro Current.
+
+Desk's spend ledger no longer holds a read because another process was still writing a quota observation. A reader that met a half-written last line of a window's observation log (`35` cut from `3500 …`) took it as a real observation with an unknown ceiling and held reads under the floor; only whole, newline-terminated lines with both numbers now count. The floor itself is unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.612 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.583, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.611 — 2026-11-26
+
+Desk's MCP server now vendors Ouro UI v1.3.582, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.610 — 2026-11-26
+
+A relay poll no longer reports a read that Desk held locally under the GitHub quota floor as a spent call. The hold sends no request, so `relays poll` and `relays status` showed `spent 1` for zero requests on the wire; it now shows 0. A real HTTP 429, a network failure, a write and every answer other than a free `304` still count as before. Partial change for [#1803](https://github.com/ourostack/desk/issues/1803).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.609 — 2026-11-26
+
+`task_focus` now survives an idle release of the Desk server. When the idle proxy ends the server child, it keeps the declared focus (or the deliberate clear) in its own memory and, over a private parent-child channel that is not an MCP method, hands it to the next child. The new server restores it only after checking that the root and write scope are unchanged and that the card still exists, and it writes nothing to the desk to do so. When the focus cannot be restored (the card moved, the scope changed, the restore timed out, the old server crashed, or the old server could not hand the focus over), `task_update` and the other task tools now say the earlier focus is unknown and to declare it again, instead of the misleading "no task in focus" hint. The focus is still memory-only: it is lost when the proxy or host ends, and an older server that does not speak the channel behaves as before. See [mcp/README.md](mcp/README.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.608 — 2026-11-26
 
 Desk's direct GitHub calls now find the shim's spend ledger on a host whose environment has `USERPROFILE` but no `HOME`, as Windows does, so those calls are counted too. An explicit ledger folder, `XDG_STATE_HOME` and `HOME` still win, and an empty environment still finds nothing.

@@ -81,20 +81,21 @@ import { openNotes } from "./inbox.js"
 import { runtimeResolverFailure } from "../desk/runtime-resolver.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import { healthWord, syncDegradation } from "./health.js"
-import { pendingMigrations, migrationLine, bashHint } from "./pending-migrations.js"
+import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pending-migrations.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
 import { NEW_WORK_INSTRUCTION, NEW_WORK_INSTRUCTION_UNATTENDED, NO_TASK_INSTRUCTION, NO_TASK_INSTRUCTION_TEXT, ROUTE_CHECKED, UNMATCHED_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION_TEXT, formatBootText, lastSyncedAt, notesInstruction, pushRoute, readAgentsMd, shownRepoPath, syncSummary } from "./boot-text.js"
 import { checkStaleDesk } from "./stale-desk.js"
+import { healReleaseCopies } from "./newest-release.js"
 import { checkPluginUpdate } from "./plugin-update.js"
 import { checkReleaseAlert } from "./release-alert.js"
 import { planStaleRefresh, startStaleRefresh, startedLine } from "./stale-desk-refresh.js"
 import { deferredToolsHint, deferredToolsHintShort } from "../util/deferred-tools.js"
 import { recordUnsigned, signoffInstructions } from "../desk/unsigned-deliveries.js"
 import { noteSignoffListed } from "./signoff-listed.js"
-import { stuckSaves } from "./unmerged-saves.js"
+import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { resolveDeskStateDir } from "./last-start.js"
@@ -1029,6 +1030,7 @@ function emptyResult({ status, degraded, pending, instructions = [], root, host 
     release_alert: null,
     desk_problems: null,
     unmerged_saves: [],
+    unmerged_warnings: "",
   }
 }
 
@@ -1170,7 +1172,7 @@ function buildInstructionItems(ctx) {
   const namedBlockers = taskQuery !== null ? blockingClones(task, repoStateList) : []
   if (namedBlockers.length > 0) add(askThenHandOff(namedBlockers, task.task))
   for (const entry of migrationEntries) {
-    add(migrationLine([entry], ctx.pluginRoot, ctx.platform).replace(/^Desk migrations: /u, ""))
+    add(migrationLine([entry], ctx.pluginRoot, ctx.platform, ctx.env).replace(/^Desk migrations: /u, ""))
   }
   add(
     `Use the absolute path ${root.path} for the desk in every command and tool call. Each shell call starts fresh, so an exported \`$DESK\` would not persist; where a Desk skill says \`$DESK\`, it means this path.`,
@@ -1267,6 +1269,7 @@ export async function bootOnce({
   personFn = improvementPerson,
   memberFn = resolveMember,
   staleDeskFn = checkStaleDesk,
+  healCopiesFn = healReleaseCopies,
   pluginUpdateFn = checkPluginUpdate,
   otherSessionsFn = otherSessions,
   releaseAlertFn = checkReleaseAlert,
@@ -1285,6 +1288,16 @@ export async function bootOnce({
   // Migrations settle before anything touches `$DESK/`: a stale pre-migration
   // path must never be scanned or synced.
   let migrationEntries = []
+  // A release copy an older loader made lacks the migrations folder. A boot served from that copy (pluginRoot is the copy, so the
+  // release step sees nothing newer) would detect no migration at all, and the runner the line names would not exist: add the folder
+  // first. Bounded by its own budget, never rejects, and does nothing once the folder is there. A failure is said below; the migration stays pending.
+  let heal = null
+  const healNow = async () => { heal ??= await Promise.resolve().then(() => healCopiesFn({ env, pluginRoot, agentHost: host.agent })).catch(() => ({ state: "none" })) }
+  if (!(taskOnly && taskQuery !== null) && !startupChangesNothing(env) && !existsSync(path.join(pluginRoot, "migrations"))) {
+    await healNow()
+    if (heal.state === "failed") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and Desk could not add them (${heal.reason})`)
+    if (heal.state === "superseded") pending.push(`migrations: not checked, the ${heal.version} release copy has no migrations and ${heal.latest} is newer; they are checked once Desk runs a release that has them`)
+  }
   try {
     // A task-only boot follows a full boot of the same session, which ran the migration checks.
     migrationEntries = taskOnly && taskQuery !== null ? [] : await migrationsFn({ pluginRoot, env, cwd })
@@ -1316,7 +1329,10 @@ export async function bootOnce({
     ] }
   }
   if (stopForMigration) {
-    const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform).replace(/^Desk migrations: /u, ""))
+    // Detection found a migration but no runner on disk can run it: the pluginRoot has migrations, the copy the line would name has none.
+    if (!startupChangesNothing(env) && migrationEntries.some((entry) => runnableRoot(pluginRoot, entry.id, env) === null)) await healNow()
+    const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform, env).replace(/^Desk migrations: /u, ""))
+    if (heal?.state === "failed") instructions.push(`Desk could not add the migration runner to its ${heal.version} release copy (${heal.reason}); no runner is available yet, so the migration stays pending and the next session start tries again.`)
     return { ...emptyResult({ status: "degraded", degraded, pending, root, host }), instructions, migrations: migrationSummary }
   }
 
@@ -1553,7 +1569,7 @@ export async function bootOnce({
   const otherWork = await others
   const releaseFinding = await releaseAlert
   const status = healthWord(degraded)
-  const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
+  const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, env, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
   const instructions = buildInstructions(instructionContext)
   return {
     boot_complete: true,
@@ -1588,6 +1604,7 @@ export async function bootOnce({
     release_alert: releaseFinding?.release_alert ?? null,
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),
+    unmerged_warnings: headless ? "" : ownerWarningNote({ root: root.path, env }),
     needs_operator: needsOperator(instructionContext),
     // Only for the plain-text boot (`runBootCli` leaves it out of `--json`).
     text_instructions: buildTextInstructions(instructionContext),

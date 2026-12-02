@@ -159,9 +159,11 @@ function currentRate(dir, pool, own = [], retry = true) {
       }
     } else {
       try {
-        for (const line of readFileSync(path.join(dir, name), "utf8").split("\n")) {
+        // The last line of a log a writer is still appending can be read half-written ("35" of "3500 ..."): only whole lines are observations.
+        const text = readFileSync(path.join(dir, name), "utf8")
+        for (const line of (text.endsWith("\n") ? text : text.slice(0, text.lastIndexOf("\n") + 1)).split("\n")) {
           const [remaining, , limit] = numbers(line, " ")
-          if (remaining !== null && limit !== null) seen.push({ remaining, reset, limit })
+          if (Number.isInteger(remaining) && Number.isInteger(limit)) seen.push({ remaining, reset, limit })
         }
       } catch (error) {
         // A newer window's writer may have removed this log since the listing: look again, and the newer window is then what counts. A log
@@ -174,7 +176,7 @@ function currentRate(dir, pool, own = [], retry = true) {
   return { rate: seen.length > 0 ? tightest(seen) : null, unreadable }
 }
 
-// Every observation is first appended to its window's log (one small O_APPEND write is atomic across processes; one that cannot be appended is kept in this process and warned about),
+// Every observation is first appended to its window's log (a leading newline ends any line a killed writer left unfinished, so an observation is never glued onto one; one small O_APPEND write is atomic across processes; one that cannot be appended is kept in this process and warned about),
 // then `<pool>.rate` is written once from the lowest remaining in them. That file is the shim's cache, not Desk's decision: two writers can
 // leave it a moment (or until the next observation) higher than the lowest, and the shim, which reads it, can see that. Desk's own reads
 // are not decided from it alone: they are decided from `currentRate`, so a raised file never lets one through. `fetched` moves only when `fresh` (a free
@@ -183,7 +185,7 @@ function mergeRate(dir, pool, { remaining, reset, limit }, now, fresh) {
   const file = path.join(dir, `${pool}.rate`)
   try {
     try {
-      appendFileSync(`${file}.obs.${reset}`, `${remaining} ${reset} ${limit}\n`)
+      appendFileSync(`${file}.obs.${reset}`, `\n${remaining} ${reset} ${limit}\n`)
     } catch (error) {
       // The answer is still known to this process: keep it, and say so once, rather than lose a below-floor observation silently.
       unlogged.set(`${dir}\0${pool}`, [tightest([{ remaining, reset, limit }, ...(unlogged.get(`${dir}\0${pool}`) ?? [])])])

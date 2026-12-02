@@ -7,14 +7,19 @@ import * as path from "node:path"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
-import { allStuckSaves, stuckLine } from "./unmerged-saves.js"
+import { allStuckSaves, ownerWarningLines, stuckLine } from "./unmerged-saves.js"
 import { pollRelays, readRelayConfig, readRelayStates, relayPaths, relayStatusLines, relaysOfPull, whyRelay } from "./relays.js"
 import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines } from "./pluginless-runtimes.js"
+import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
+import { readKeeperInputs } from "./keeper-inputs.js"
+import { keepersCheck, readKeeperConfig } from "./keepers.js"
+import { claimCard, leasePaths, leaseStatus } from "./leases.js"
+import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
 import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
-import { ackWake, connectGithub, recoverDrainTarget, drainPaths, deskInUse, drainStatusLines, installLauncher, pollDrains, readDrainConfig, readDrainStates, whyOf, withDrainLock } from "./drains.js"
+import { ackWake, connectGithub, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, pollDrains, readDrainConfig, readDrainStates, whyOf, withDrainLock } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
 const deskLabel = ({ version, release }) => (release ? `${version} ${release.slice(0, 8)}` : version)
@@ -45,11 +50,24 @@ const WAKE = { type: "string", required: true, description: "The id of the wake 
 const ERROR = { type: "string", description: "Why delivery failed; leave it out when the wake was delivered." }
 const READ = { effect: "private", readOnly: true }
 const ACK = (kind, flags) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state: STATE } })
+const identityDir = (home) => path.join(home, "keeper-identity")
+const identityError = (error) => {
+  /* istanbul ignore next -- defensive: the identity code throws only its own refusals, and a raw file error is passed on unchanged. */
+  if (typeof error?.keeperIdentityInvalid !== "string") return error
+  return new AxError({ code: "keepers-identity-invalid", exit: 1, thing: "keepers", problem: `${error.keeperIdentityInvalid}, so nothing was signed or checked`, fix: "Fix its permissions to 600 (folder 700) if only those are wrong; otherwise move the keeper-identity folder away, run drains keepers identity and pin the new public key on each peer." })
+}
 const text = (result) => JSON.stringify(result, null, 1)
 
 const WHY_TARGET = /^([^#\s/]+\/[^#\s/]+)#(\d+)$/u
 const WHY_NEEDS = "why needs an issue such as owner/name#123 or --relay <relay name>"
 const usageError = (code, problem, fix) => new AxError({ code, exit: 2, thing: "why", problem, fix })
+/** Runs a lease read; an unreadable claims.json stops the call, because treating it as "no claims" would let a corrupted file drop every claim. */
+async function leaseFile(run) {
+  try { return await run() } catch (error) {
+    if (error?.leasesFileInvalid) throw new AxError({ code: "leases-file-invalid", exit: 1, thing: "leases", problem: `claims.json cannot be read (${error.leasesFileInvalid}), so no claim is judged`, fix: "Repair or remove claims.json in the drains folder, then run the leases command again." })
+    throw error
+  }
+}
 
 /** The paths for a command's files, with `--config` and `--state` taking the place of the defaults. */
 const pathsOf = (defaults, flags) => ({
@@ -89,6 +107,8 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     groups: {
       schedule: "The prompts due to a session (schedules.json), at most one per schedule however many intervals were missed; see docs/schedules.md.",
       stalled: "The nudges due to sessions that went idle with their focused task card unfinished and nothing running, once per idle stretch; see docs/stalled-nudges.md.",
+      keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
+      leases: "Card claims that lapse after two hours with nothing pushed and have no owner once their session ends; see docs/keep-the-work-moving.md.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
@@ -107,7 +127,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        const status = [...drainStatusLines(readDrainConfig(paths.config), readDrainStates(paths.state), now()), ...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`)]
+        const status = [...drainStatusLines(readDrainConfig(paths.config), readDrainStates(paths.state), now()), ...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`), ...ownerWarningLines({ env })]
         return withDesk({ status }, { script, env })
       }),
       command("why", { ...READ, summary: "Print the recorded reason for each wake made for one issue, newest first, and what a merge relay decided about it; with --relay, that relay's recent fires, merges and what it waits on instead.", args: [{ name: "target", description: "The issue, as owner/name#123.", unless: "relay", missing: "needs an issue such as owner/name#123 or --relay <relay name>" }], flags: { state: STATE, relay: { type: "string", placeholder: "<relay name>", description: "A relay's name, instead of an issue." } }, examples: ["why owner/name#123", "why --relay <relay name>"] }, (input) => {
@@ -143,6 +163,43 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       command("stalled status", { effect: "private", summary: "List the nudges due and refresh the local launcher without updating nudge state.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(stalledPaths({ env }), input)
         return withDesk(await stalledStatus({ paths, now: now(), env, homeDir: os.homedir() }), { script, env })
+      }),
+      command("progress", { ...READ, summary: "Count what shipped for a card: merged pull requests GitHub confirms, never messages, commits or busy.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card as the turn-end ledger names it." } } }, (input) => {
+        if (!String(input.card).trim()) throw usageError("progress-card-missing", "no card was given, so nothing was counted", "run drains progress --card <card> with a card id from the turn-end ledger")
+        const result = progressOf({ card: input.card, endings: readEndings(endingsDir(env)) })
+        return withDesk({ ...result, status: [`${input.card}: ${result.count} shipped, ${result.unverified.length} claimed but not confirmed`] }, { script, env })
+      }),
+      command("leases status", { ...READ, summary: "List each card claim as held, lapsed (nothing pushed for two hours) or ownerless (its session ended).", flags: {} }, async () => {
+        return withDesk(await leaseFile(() => leaseStatus({ paths: leasePaths({ env }), now: now(), env })), { script, env })
+      }),
+      command("leases take", { effect: "private", summary: "Claim a card for a session; a held card stays with its owner, and claiming again does not restart its lease.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card to claim." }, owner: { type: "string", required: true, placeholder: "<session id>", description: "The session that will own it." }, repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to." }, branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to." } } }, async (input) => {
+        if (!String(input.card).trim() || !String(input.owner).trim()) throw usageError("lease-owner-missing", "a claim needs both a card and the session that owns it", "run drains leases take --card <card> --owner <session id>")
+        return withDesk(await leaseFile(() => claimCard({ paths: leasePaths({ env }), card: input.card, owner: input.owner, repo: input.repo, branch: input.branch, now: now(), env })), { script, env })
+      }),
+      command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed or ownerless claims, unfinished card work without a verified active claim and a silent peer.", flags: { config: CONFIG } }, async (input) => {
+        const home = drainsHome({ env })
+        const file = input.config ?? path.join(home, "keepers.json")
+        let config
+        try { config = readKeeperConfig(file) } catch (error) {
+          throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json as { \"host\": \"<name>\", \"repo\": \"<clone path>\", \"peers\": [{ \"host\": \"<name>\", \"publicKey\": \"<its keepers identity>\" }] } with each host and key named once and run drains keepers check again." })
+        }
+        const t = now()
+        let identity
+        try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
+        const { leases } = await leaseStatus({ paths: leasePaths({ env }), now: t, env })
+        let result
+        try { result = await keepersCheck({ config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, inputs: readKeeperInputs({ desks: config.desks ?? [], now: t }), now: t, identity }) } catch (error) {
+          /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
+          if (typeof error?.keepersConfigInvalid !== "string") throw error
+          throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} is ambiguous (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Give each peer its own host name and its own pinned publicKey, then run drains keepers check again." })
+        }
+        return withDesk(result, { script, env })
+      }),
+      command("keepers identity", { effect: "private", summary: "Create this host's keeper identity if it has none and print its public key and fingerprint for peers to pin; an existing identity is kept.", flags: {} }, async () => {
+        const home = drainsHome({ env })
+        let id
+        try { id = ensureIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
+        return withDesk({ ...id, status: [id.created ? "created this host's keeper identity" : "this host's keeper identity already exists and was kept", `publicKey: ${id.publicKey}`, `fingerprint: ${id.fingerprint}`, 'Pin it on each peer as { "host": "<this host>", "publicKey": "<publicKey>" } in keepers.json over a channel you already trust; this prints no private key.'] }, { script, env })
       }),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)

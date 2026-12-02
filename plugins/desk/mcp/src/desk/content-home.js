@@ -48,6 +48,11 @@ function upstreamCommit(root) {
   const branch = git(root, ["symbolic-ref", "--short", "-q", "HEAD"]).stdout?.trim()
   const remote = branch ? git(root, ["config", `branch.${branch}.remote`]).stdout?.trim() : ""
   const merge = branch ? git(root, ["config", `branch.${branch}.merge`]).stdout?.trim() : ""
+  if (!remote && !merge) {
+    // A branch with no upstream (a fresh worktree branch) reads the policy from the remote's default branch.
+    const fallback = git(root, ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"])
+    return fallback.status === 0 ? fallback : direct
+  }
   if (!remote || remote === "." || !merge?.startsWith("refs/heads/")) return direct
   const named = git(root, ["rev-parse", "--verify", `refs/remotes/${remote}/${merge.slice("refs/heads/".length)}^{commit}`])
   return named.status === 0 ? named : direct
@@ -68,7 +73,11 @@ function readPolicy(root, tool) {
   if (upstream.status !== 0) {
     const tracked = git(root, ["ls-tree", "--full-tree", "--name-only", "HEAD", "--", POLICY])
     if (existsSync(path.join(policyRoot, POLICY)) || tracked.stdout?.trim()) {
-      refuse(tool, "content_home_policy_unpublished", `A purpose policy exists, but its published upstream cannot be resolved; restore the configured upstream and verify its policy before saving`)
+      const branch = git(root, ["symbolic-ref", "--short", "-q", "HEAD"]).stdout?.trim()
+      const unconfigured = Boolean(branch) && !git(root, ["config", `branch.${branch}.remote`]).stdout?.trim() && !git(root, ["config", `branch.${branch}.merge`]).stdout?.trim()
+      refuse(tool, "content_home_policy_unpublished", unconfigured
+        ? `A purpose policy exists, but this branch has no upstream and the remote's default branch (origin/HEAD) is not set locally, so the published policy cannot be read; fetch the remote and run \`git remote set-head origin --auto\`, then retry`
+        : `A purpose policy exists, but its published upstream cannot be resolved; restore the configured upstream and verify its policy before saving`)
     }
     return null
   }

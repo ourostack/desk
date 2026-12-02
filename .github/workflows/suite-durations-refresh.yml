@@ -1,0 +1,76 @@
+name: Refresh Windows shard durations
+
+# Keeps .github/scripts/suite-durations.json, the weights that balance the 26 Windows shards, current without a person remembering.
+# Weekly (and on demand) it takes the median per-file time of the last four full main runs of the Windows suite
+# (.github/scripts/refresh-suite-durations.mjs, which uses suite-durations.mjs's own `refresh`) and, only when a file's weight moved
+# by 2 seconds and 25% or more, pushes the suite-durations-refresh branch, opens or updates its one pull request and turns on auto-merge (squash).
+# The pull request's own runs start held for approval (it is opened with the workflow token), so the workflow approves them; auto-merge then merges the
+# pull request when the required checks are green. Checks from a workflow_dispatch on the branch do not count toward the merge. A quiet week changes nothing and opens nothing.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: suite-durations-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh the shard duration table
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: suite-durations-refresh
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Refresh the table from the last main runs
+        id: refresh
+        run: node .github/scripts/refresh-suite-durations.mjs
+
+      - name: Push the branch and open or update the pull request
+        if: steps.refresh.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$BRANCH"
+          git add .github/scripts/suite-durations.json
+          git commit --quiet --message "Refresh the Windows shard duration table" --message "Median per-file time of the last four full main runs, by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+          # The branch belongs to this workflow and is rebuilt from main every run.
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+          body="The [scheduled refresh]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) took the median per-file time of the last four full main runs of the Windows suite (\`node .github/scripts/suite-durations.mjs refresh\`), because a file's weight had moved by 2 seconds and 25% or more. CI is dispatched on this branch and auto-merge (squash) merges it when the required checks pass."
+          number="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            url="$(gh pr create --head "$BRANCH" --base main --title "Refresh the Windows shard duration table" --body "$body")"
+            number="${url##*/}"
+          else
+            gh pr edit "$number" --body "$body"
+          fi
+          # A pull request opened with the workflow token starts its pull_request runs held as action_required until approved. Approve them,
+          # because only these runs attach to the pull request's merge requirement; dispatching the workflows instead leaves it blocked.
+          sha="$(git rev-parse HEAD)"
+          sleep 30
+          held="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&event=pull_request&status=action_required" --jq '.workflow_runs[].id')"
+          for id in $held; do
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/approve"
+          done
+          gh pr merge "$number" --auto --squash
+          echo "Pull request #$number: auto-merge (squash) is on." >> "$GITHUB_STEP_SUMMARY"
