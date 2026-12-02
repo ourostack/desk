@@ -260,4 +260,6 @@ test("a preflight that cannot read the counts is recorded by the worker and in t
   assert.equal(worker.reason, "pending_unreadable")
   const reply = await update(shared.root, { note: "Next." }, { spawnGit: unreadable })
   assert.equal(reply.desk_push_blocked, "pending_unreadable")
+  assert.match(reply.desk_note, /could not confirm it reached the remote/u)
+  assert.doesNotMatch(reply.desk_note, /last push failed/u, "only verification failed, not a push")
 })

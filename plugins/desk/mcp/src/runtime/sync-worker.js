@@ -1115,6 +1115,8 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
       thing: "push",
       probably: publication
         ? `Desk committed this locally, but it has not merged into the shared upstream: ${recorded.error ?? why}`
+        : recorded.reason === "pending_unreadable"
+          ? `Desk committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push, so ${left === null ? "the commits waiting could not be counted" : `up to ${left} local Desk commit(s) may still be only on this machine`}`
         : unreadableStatus
           ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${left === null ? "the commits waiting could not be counted either" : `up to ${left} local Desk commit(s) may still be only on this machine`}`
         : left === null
