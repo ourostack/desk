@@ -8,7 +8,7 @@ import { promises as fs, chmodSync, mkdirSync } from "node:fs"
 import { EventEmitter } from "node:events"
 import { spawnSync } from "node:child_process"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { defaultSpawnWorker, readSyncStatus, runPushWorker, schedulePush, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { defaultSpawnWorker, deskPushNote, readSyncStatus, runPushWorker, schedulePush, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const CARD = "---\nschema_version: 1\ntitle: Existing work\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Existing work\n\n**Next step:** Keep the existing owner.\n"
@@ -81,7 +81,7 @@ test("a pending read that fails neither clears an earlier block nor stays silent
   await runPushWorker({ root: shared.root, clock: instantClock, retryDelaysMs: [], fileProblem() {} })
 
   const worker = await runPushWorker({ root: shared.root, clock: instantClock, retryDelaysMs: [], spawnGit: failPending, fileProblem() {} })
-  assert.deepEqual(worker, { result: "blocked", reason: "conflict", unpushed: 1 }, "an unreadable pending list is not success, and keeps the cause")
+  assert.deepEqual(worker, { result: "blocked", reason: "conflict", unpushed: null }, "an unreadable pending list is not success, and keeps the cause")
   assert.equal(readSyncStatus({ root: shared.root, env: process.env }).blocked, true)
 
   const reply = await update(shared.root, { note: "Again." }, { spawnGit: failPending })
@@ -167,8 +167,9 @@ test("an unreadable status record is reported while commits may be waiting, neve
   await fs.writeFile(file, "{not json")
   const reply = await update(shared.root, { note: "Status unreadable." })
   assert.equal(reply.desk_push_blocked, "status_unreadable")
-  assert.equal(reply.desk_unpushed, 1)
-  assert.match(reply.desk_note, /could not read its push status record/u)
+  assert.equal("desk_unpushed" in reply, false, "a count taken without the delivered record is not stated as definite")
+  assert.match(reply.desk_note, /could not confirm it reached the remote.*could not be read.*up to 1 local Desk commit/u)
+  assert.doesNotMatch(reply.desk_note, /last push failed/u)
 })
 
 test("an unreadable pending list while the upstream has gone is skipped and keeps the earlier block", async () => {
@@ -179,12 +180,8 @@ test("an unreadable pending list while the upstream has gone is skipped and keep
   updateSyncStatus(shared.root, process.env, { blocked: true, reason: "auth_failed", paths: [] })
   let gone = false
   const spawnGit = (cmd, args, opts) => {
-    if (args.includes("--left-right")) {
-      const result = spawnSync(cmd, args, opts)
-      gone = true
-      return result
-    }
     if (gone && args.includes("config") && args.includes("--get")) return { status: 1, stdout: "", stderr: "" }
+    if (args.includes("--cherry-pick")) gone = true
     return failPending(cmd, args, opts)
   }
   const worker = await runPushWorker({ root: shared.root, clock: instantClock, spawnGit, fileProblem() {} })
@@ -203,10 +200,11 @@ test("an unreadable pending list keeps the recorded cause, paths and error, and 
 
   const worker = await runPushWorker({ root: shared.root, clock, retryDelaysMs: [7, 9], spawnGit: failPending, fileProblem() {} })
 
-  assert.deepEqual(worker, { result: "blocked", reason: "unreachable", unpushed: 1 })
+  assert.deepEqual(worker, { result: "blocked", reason: "unreachable", unpushed: null })
   assert.ok(waits.includes(7) && waits.includes(9), "the retry budget ran")
   const status = readSyncStatus({ root: shared.root, env: process.env })
   assert.equal(status.reason, "unreachable")
+  assert.equal(status.unpushed, null, "the old count is marked unknown, not kept as current")
   assert.deepEqual(status.paths, ["notes.txt"])
   assert.equal(status.error, "could not resolve host")
 })
@@ -226,7 +224,7 @@ test("a spawn that fails after scheduling is in the next reply, with the recover
   assert.match(next.desk_note, /Fix: run node .*sync-push\.js/u)
 })
 
-test("a start failure whose status write fails too is still in this process's next reply", { skip: process.platform === "win32" }, async () => {
+test("a start failure whose status write fails too stays in replies until something is delivered", { skip: process.platform === "win32" }, async () => {
   const shared = await fixture()
   const state = path.join(shared.outer, "state")
   const env = { ...process.env, XDG_STATE_HOME: state }
@@ -236,12 +234,30 @@ test("a start failure whose status write fails too is still in this process's ne
   try {
     const failing = (args) => schedulePush({ ...args, env, spawnWorker() { throw new Error("spawn EAGAIN") } })
     await update(shared.root, { note: "Both fail." }, { env, schedulePush: failing })
-    const reply = await update(shared.root, { note: "Next." }, { env })
+    // The next real write schedules again and its child starts; that is not delivery.
+    const started = (args) => schedulePush({ ...args, env, spawnWorker() {} })
+    const reply = await update(shared.root, { note: "Next." }, { env, schedulePush: started })
     assert.equal(reply.desk_push_blocked, "push_not_started")
-    schedulePush({ root: shared.root, env, spawnWorker() {} })
-    const after = await update(shared.root, { note: "Recovered." }, { env })
-    assert.equal("desk_push_blocked" in after, false, "a later successful start clears the in-process note")
+    const again = await update(shared.root, { note: "Again." }, { env, schedulePush: started })
+    assert.equal(again.desk_push_blocked, "push_not_started", "a new child without delivery does not erase it")
+
+    git(shared.root, ["push", "-q", "origin", "HEAD"])
+    const after = deskPushNote({ root: shared.root, env, note: "Delivered." })
+    assert.equal("desk_push_blocked" in after, false, "only a delivery clears it")
+    assert.equal("desk_push_blocked" in deskPushNote({ root: shared.root, env, note: "Later." }), false)
   } finally {
     chmodSync(folder, 0o700)
   }
+})
+
+test("a preflight that cannot read the counts is recorded by the worker and in the next reply, not skipped", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "a.txt"), "a\n")
+  git(shared.root, ["add", "a.txt"])
+  git(shared.root, ["commit", "-q", "-m", "a"])
+  const unreadable = (cmd, args, opts) => (args.includes("--cherry-pick") || args.includes("--left-right") ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(cmd, args, opts))
+  const worker = await runPushWorker({ root: shared.root, clock: instantClock, retryDelaysMs: [], spawnGit: unreadable, fileProblem() {} })
+  assert.equal(worker.reason, "pending_unreadable")
+  const reply = await update(shared.root, { note: "Next." }, { spawnGit: unreadable })
+  assert.equal(reply.desk_push_blocked, "pending_unreadable")
 })

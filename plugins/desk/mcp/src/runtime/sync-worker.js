@@ -792,7 +792,11 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
       const held = readSyncStatus({ root, env })
       // Keep the cause already recorded (and its retry class); only a desk with no block yet learns that the list was unreadable.
-      if (held?.blocked === true) return { result: "blocked", reason: held.reason ?? "pending_unreadable", unpushed: held.unpushed ?? null }
+      if (held?.blocked === true) {
+        // The earlier count no longer describes the checkout, so it is marked unknown rather than kept as a definite number.
+        try { updateSyncStatus(root, env, { unpushed: null }) } catch { /* the cause is kept either way */ }
+        return { result: "blocked", reason: held.reason ?? "pending_unreadable", unpushed: null }
+      }
       return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "pending_unreadable", paths: [], error: null })
     }
     if (pending.length === 0) {
@@ -879,7 +883,8 @@ async function pushRound({
   if (lock === null) return { result: { result: "busy" } }
   try {
     // A checkout on a feature branch publishes each commit, a log's included, to the default branch as it makes it.
-    const pushable = canPush(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
+    // An unreadable preflight is not a missing push target: only Git positively saying there is none skips the round.
+    const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
     await clock.sleep(debounceMs)
     // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
     await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
@@ -932,7 +937,6 @@ export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEB
   if (!logs && deliveryIsPublication(root)) return
   try {
     spawnWorker({ root, env, debounceMs })
-    unrecordedStartFailures.delete(root)
   } catch (error) {
     // Never a failure of the write tool that asked for the push, but the next reply must not keep saying one is under way.
     recordPushNotStarted({ root, env, error })
@@ -940,6 +944,7 @@ export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEB
 }
 
 // Start failures whose status write failed too, kept for the next reply of this same server process.
+// A new child process is not delivery, so an entry stays until a reply sees nothing left local or a push recorded after it.
 const unrecordedStartFailures = new Map()
 
 function recordPushNotStarted({ root, env, error }) {
@@ -952,8 +957,16 @@ function recordPushNotStarted({ root, env, error }) {
     } catch {
       // Falls through to the in-process note below.
     }
-    unrecordedStartFailures.set(root, failure)
-    process.stderr.write(`desk_push_not_started: Desk could not start the background push (${failure}) and could not record it, so the next write reply says so. Fix: run ${publicationRecovery(root)}\n`)
+    if (!unrecordedStartFailures.has(root)) unrecordedStartFailures.set(root, { error: failure, at: Date.now() })
+    const report = deskFailure({
+      code: "desk_push_not_started",
+      thing: "background push",
+      probably: `Desk could not start it (${failure}) and could not record that`,
+      look: "the next write reply, which reports it",
+      keepWorking: "Desk retries with every write, so keep working; until a push is confirmed, say this is saved locally, not pushed",
+      fix: `run ${publicationRecovery(root)}`,
+    })
+    process.stderr.write(`${report}\n`)
   } catch {
     // Scheduling a push must never surface as a failure of the write tool that asked for one.
   }
@@ -1080,21 +1093,30 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     const unrecorded = unrecordedStartFailures.get(root)
     let recorded = state === "present" ? readSyncStatus({ root, env }) : null
     if (state === "unreadable") recorded = { blocked: true, reason: "status_unreadable" }
-    else if (recorded?.blocked !== true && unrecorded !== undefined) recorded = { blocked: true, reason: "push_not_started", error: unrecorded }
-    if (recorded?.blocked !== true) return { desk_note: note }
+    else if (unrecorded !== undefined && recorded?.blocked !== true && !(Date.parse(recorded?.last_push_at ?? "") > unrecorded.at)) recorded = { blocked: true, reason: "push_not_started", error: unrecorded.error }
+    if (recorded?.blocked !== true) {
+      if (unrecorded !== undefined) unrecordedStartFailures.delete(root)
+      return { desk_note: note }
+    }
     const listed = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })
     // A desk with no push target has nothing to be blocked on; an unreadable list is not an empty one.
     if (listed === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
     const left = listed?.length ?? null
     // A stale record with nothing actually left local says nothing: the next push clears it.
-    if (left === 0) return { desk_note: note }
+    if (left === 0) {
+      unrecordedStartFailures.delete(root)
+      return { desk_note: note }
+    }
     const why = blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [])
     const publication = recorded.reason === "publication_blocked"
+    const unreadableStatus = recorded.reason === "status_unreadable"
     const desk_note = deskFailure({
       code: "desk_push_blocked",
       thing: "push",
       probably: publication
         ? `Desk committed this locally, but it has not merged into the shared upstream: ${recorded.error ?? why}`
+        : unreadableStatus
+          ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${left === null ? "the commits waiting could not be counted either" : `up to ${left} local Desk commit(s) may still be only on this machine`}`
         : left === null
           ? `Desk committed this, but it may not be on the remote yet: the last push failed because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
           : `Desk committed this, but it is not on the remote yet: the last push failed because ${why}, so ${left} local Desk commit(s) are only on this machine`,
@@ -1104,7 +1126,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     })
     return {
       desk_note,
-      ...(left === null ? {} : { desk_unpushed: left }),
+      ...(left === null || unreadableStatus ? {} : { desk_unpushed: left }),
       desk_push_blocked: recorded.reason ?? null,
       ...(publication ? { desk_publication: recorded.publication ?? null } : {}),
     }
