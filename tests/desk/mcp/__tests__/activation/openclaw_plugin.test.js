@@ -109,6 +109,16 @@ test("desk and crew openclaw.plugin.json manifests stay in lockstep with plugin.
     assert.equal(openclaw.description, canonical.description, `${name}: openclaw.plugin.json description must match plugin.json`)
     assert.equal(openclaw.entry, "openclaw.mjs")
     assert.ok(existsSync(path.join(pluginDir, openclaw.entry)), `${name}: declared entry file must exist`)
+
+    const pkg = readJson("plugins", name, "package.json")
+    assert.equal(pkg.private, true, `${name}: package.json must stay private`)
+    assert.deepEqual(
+      pkg.openclaw?.extensions,
+      [`./${openclaw.entry}`],
+      `${name}: package.json must declare openclaw.extensions so OpenClaw loads the native plugin entrypoint`,
+    )
+    assert.equal(pkg.type, undefined, `${name}: package.json must not override module type for sibling scripts`)
+    assert.equal(pkg.version, undefined, `${name}: package.json must not duplicate the manifest version`)
     assert.deepEqual(openclaw.skills, ["skills"], `${name}: must point straight to canonical ./skills`)
     assert.equal(openclaw.configSchema?.type, "object")
     assert.equal(openclaw.configSchema?.additionalProperties, false)
