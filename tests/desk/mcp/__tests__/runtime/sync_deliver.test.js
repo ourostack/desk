@@ -586,6 +586,19 @@ test("mergeDeskText with a common header never returns a repeated key, whichever
   assert.equal(mergeDeskText({ base: card("a: 1\nb: 1\n"), ours: card("a: 2\nb: 1\n"), theirs: card("a: 3\nb: 4\n"), oursIsNewer: true, union: (b, o) => o }), card("a: 2\nb: 4\n"))
 })
 
+test("mergeDeskText leaves a header that is not a plain mapping, or has text before its first key, unresolved", () => {
+  const union = (base, ours) => ours
+  const merge = (ours, theirs) => mergeDeskText({ base: "", ours, theirs, oursIsNewer: true, union })
+  const card = (fields) => `---\n${fields}---\nx\n`
+  assert.equal(merge(card("just a scalar\n"), card("just a scalar\n")), null)
+  assert.equal(merge(card("- a\n- b\n"), card("- a\n- b\n")), null)
+  // A complex key has no `key:` line, so its text before the first key cannot be carried.
+  assert.equal(merge(card("? title\n: v\n"), card("? title\n: v\n")), null)
+  // Blank lines and comments before the first key are carried, but two different ones are not guessed between.
+  assert.equal(merge(card("# note\n\ntitle: T\n"), card("# note\n\ntitle: T\nowner: ari\n")), card("# note\n\ntitle: T\nowner: ari\n"))
+  assert.equal(merge(card("# one\ntitle: T\n"), card("# two\nowner: ari\n")), null)
+})
+
 test("mergeDeskText only line-unions text with no header on all three inputs, and a byte-order-marked header is never unioned", () => {
   let unioned = 0
   const union = (base, ours, theirs) => { unioned += 1; return `${ours}${theirs}` }

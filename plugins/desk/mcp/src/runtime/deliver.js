@@ -238,8 +238,7 @@ function addFrontmatter(newer, older) {
     else if (merged.get(key) !== value || !isDeepStrictEqual(n.data[key], o.data[key])) return null
   }
   const text = (n.preface || o.preface) + [...merged.values()].join("")
-  const read = readMapping(`---\n${text}---\n`)
-  return read !== null && isDeepStrictEqual(read, { ...o.data, ...n.data }) ? text : null
+  return isDeepStrictEqual(readMapping(`---\n${text}---\n`), { ...o.data, ...n.data }) ? text : null
 }
 
 // With a common header the raw merge also needs every side's keys bound to its parsed keys (a quoted spelling of a key is another raw key), and its result is read back: whether a merged header still parses strictly (no repeated key, whatever the spelling) as a mapping.
