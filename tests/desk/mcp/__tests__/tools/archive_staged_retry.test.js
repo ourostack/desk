@@ -267,6 +267,35 @@ for (const code of ["EACCES", "EIO"]) test(`procfs retirement error model preser
   t.diagnostic(`Procfs ${code} error model owned PID ${child.pid}; exact error preserved.`)
 })
 
+// An existing receipt file can still be empty while writeFileSync publishes it, so wait for the complete exact PID.
+async function awaitPidReceipt(file, expected, message, budgetMs = 3000) {
+  const deadline = Date.now() + budgetMs
+  for (;;) {
+    const text = await fs.readFile(file, "utf8").catch(error => { if (error.code !== "ENOENT") throw error; return "" })
+    if (text === String(expected)) return expected
+    assert.ok(Date.now() < deadline, message)
+    await delay(10)
+  }
+}
+
+test("PID receipt waiting ignores an existing but unpublished PID and accepts only the exact PID", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "desk-pid-receipt-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const file = path.join(dir, "receipt")
+  const handle = await fs.open(file, "w")
+  t.after(() => handle.close().catch(() => {}))
+  let settled = false
+  const waiting = awaitPidReceipt(file, 10577, "receipt").then(() => { settled = true })
+  await delay(100)
+  assert.equal(settled, false, "an existing but empty receipt is not a PID")
+  await handle.write("1057")
+  await delay(100)
+  assert.equal(settled, false, "a partial PID is not the exact PID")
+  await handle.write("7")
+  await waiting
+  await assert.rejects(awaitPidReceipt(file, 10578, "receipt", 50), { code: "ERR_ASSERTION" })
+})
+
 async function closeHookFixture({ hook, entered, control, holdStartup, phase, t }) {
   let hookPid, controlPid, cleanupFailure
   try {
@@ -307,12 +336,7 @@ test("hook cleanup awaits retirement when a SIGTERM handler cannot run during ow
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
     await exited
   })
-  const deadline = Date.now() + 3000
-  while (!(await fs.stat(entered).then(() => true, error => { if (error.code !== "ENOENT") throw error; return false }))) {
-    assert.ok(Date.now() < deadline, "owned child must acknowledge its installed handler before the causal signal")
-    await delay(10)
-  }
-  const pid = Number(await fs.readFile(entered, "utf8"))
+  const pid = await awaitPidReceipt(entered, child.pid, "owned child must acknowledge its installed handler before the causal signal")
   assert.equal(pid, child.pid)
   process.kill(pid, "SIGTERM")
   const result = await closeHookFixture({ hook, entered, holdStartup: false, phase: "blocked-exit", t })
