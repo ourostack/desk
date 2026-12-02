@@ -4,8 +4,9 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs, chmodSync, mkdirSync } from "node:fs"
+import { promises as fs, mkdirSync } from "node:fs"
 import { EventEmitter } from "node:events"
+import * as os from "node:os"
 import { spawnSync } from "node:child_process"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { defaultSpawnWorker, deskPushNote, readSyncStatus, runPushWorker, schedulePush, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
@@ -170,6 +171,8 @@ test("an unreadable status record is reported while commits may be waiting, neve
   assert.equal("desk_unpushed" in reply, false, "a count taken without the delivered record is not stated as definite")
   assert.match(reply.desk_note, /could not confirm it reached the remote.*could not be read.*up to 1 local Desk commit/u)
   assert.doesNotMatch(reply.desk_note, /last push failed/u)
+  const uncounted = await update(shared.root, { note: "Neither readable." }, { spawnGit: failPending })
+  assert.match(uncounted.desk_note, /could not be counted either/u)
 })
 
 test("an unreadable pending list while the upstream has gone is skipped and keeps the earlier block", async () => {
@@ -187,6 +190,16 @@ test("an unreadable pending list while the upstream has gone is skipped and keep
   const worker = await runPushWorker({ root: shared.root, clock: instantClock, spawnGit, fileProblem() {} })
   assert.deepEqual(worker, { result: "skipped", reason: "upstream_gone" })
   assert.equal(readSyncStatus({ root: shared.root, env: process.env }).reason, "auth_failed")
+})
+
+test("an earlier block with no recorded reason is kept as unreadable when the pending list cannot be read", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "a.txt"), "a\n")
+  git(shared.root, ["add", "a.txt"])
+  git(shared.root, ["commit", "-q", "-m", "a"])
+  updateSyncStatus(shared.root, process.env, { blocked: true, paths: [] })
+  const worker = await runPushWorker({ root: shared.root, clock: instantClock, retryDelaysMs: [], spawnGit: failPending, fileProblem() {} })
+  assert.deepEqual(worker, { result: "blocked", reason: "pending_unreadable", unpushed: null })
 })
 
 test("an unreadable pending list keeps the recorded cause, paths and error, and a retryable cause is still retried", async () => {
@@ -224,30 +237,40 @@ test("a spawn that fails after scheduling is in the next reply, with the recover
   assert.match(next.desk_note, /Fix: run node .*sync-push\.js/u)
 })
 
-test("a start failure whose status write fails too stays in replies until something is delivered", { skip: process.platform === "win32" }, async () => {
-  const shared = await fixture()
-  const state = path.join(shared.outer, "state")
-  const env = { ...process.env, XDG_STATE_HOME: state }
-  const folder = path.join(state, "ouroboros-skills", "desk")
-  mkdirSync(folder, { recursive: true })
-  chmodSync(folder, 0o500)
-  try {
-    const failing = (args) => schedulePush({ ...args, env, spawnWorker() { throw new Error("spawn EAGAIN") } })
-    await update(shared.root, { note: "Both fail." }, { env, schedulePush: failing })
-    // The next real write schedules again and its child starts; that is not delivery.
-    const started = (args) => schedulePush({ ...args, env, spawnWorker() {} })
-    const reply = await update(shared.root, { note: "Next." }, { env, schedulePush: started })
-    assert.equal(reply.desk_push_blocked, "push_not_started")
-    const again = await update(shared.root, { note: "Again." }, { env, schedulePush: started })
-    assert.equal(again.desk_push_blocked, "push_not_started", "a new child without delivery does not erase it")
+// A state folder outside the temp directory is refused under node:test, so the write returns null without touching it.
+const REFUSED_STATE = { ...process.env, XDG_STATE_HOME: path.join(path.parse(os.tmpdir()).root, "desk-2187-refused-state") }
 
-    git(shared.root, ["push", "-q", "origin", "HEAD"])
-    const after = deskPushNote({ root: shared.root, env, note: "Delivered." })
-    assert.equal("desk_push_blocked" in after, false, "only a delivery clears it")
-    assert.equal("desk_push_blocked" in deskPushNote({ root: shared.root, env, note: "Later." }), false)
-  } finally {
-    chmodSync(folder, 0o700)
-  }
+test("a start failure whose status write is refused stays in replies until something is delivered", async () => {
+  const shared = await fixture()
+  const env = REFUSED_STATE
+  const failing = (args) => schedulePush({ ...args, env, spawnWorker() { throw new Error("spawn EAGAIN") } })
+  await update(shared.root, { note: "Both fail." }, { env, schedulePush: failing })
+  // A second failed start must not restart the age that decides whether a later push cleared it.
+  await update(shared.root, { note: "Fails again." }, { env, schedulePush: failing })
+  // The next real write schedules again and its child starts; that is not delivery.
+  const started = (args) => schedulePush({ ...args, env, spawnWorker() {} })
+  const reply = await update(shared.root, { note: "Next." }, { env, schedulePush: started })
+  assert.equal(reply.desk_push_blocked, "push_not_started")
+  const again = await update(shared.root, { note: "Again." }, { env, schedulePush: started })
+  assert.equal(again.desk_push_blocked, "push_not_started", "a new child without delivery does not erase it")
+
+  git(shared.root, ["push", "-q", "origin", "HEAD"])
+  const after = deskPushNote({ root: shared.root, env, note: "Delivered." })
+  assert.equal("desk_push_blocked" in after, false, "only a delivery clears it")
+  assert.equal("desk_push_blocked" in deskPushNote({ root: shared.root, env, note: "Later." }), false)
+})
+
+test("a push recorded after an unrecorded start failure clears it even while commits are waiting", async () => {
+  const shared = await fixture()
+  schedulePush({ root: shared.root, env: REFUSED_STATE, spawnWorker() { throw new Error("spawn EAGAIN") } })
+  await update(shared.root, { note: "Waiting." })
+  const stillThere = deskPushNote({ root: shared.root, env: REFUSED_STATE, note: "x" })
+  assert.equal(stillThere.desk_push_blocked, "push_not_started")
+
+  updateSyncStatus(shared.root, process.env, { blocked: false, last_push_at: new Date(Date.now() + 60000).toISOString() })
+  const reply = deskPushNote({ root: shared.root, env: process.env, note: "Pushed since." })
+  assert.equal("desk_push_blocked" in reply, false)
+  assert.equal("desk_push_blocked" in deskPushNote({ root: shared.root, env: REFUSED_STATE, note: "Gone." }), false, "the entry was dropped")
 })
 
 test("a preflight that cannot read the counts is recorded by the worker and in the next reply, not skipped", async () => {
@@ -262,4 +285,8 @@ test("a preflight that cannot read the counts is recorded by the worker and in t
   assert.equal(reply.desk_push_blocked, "pending_unreadable")
   assert.match(reply.desk_note, /could not confirm it reached the remote/u)
   assert.doesNotMatch(reply.desk_note, /last push failed/u, "only verification failed, not a push")
+  assert.match(reply.desk_note, /could not be counted/u)
+  const readable = await update(shared.root, { note: "Readable now." })
+  assert.equal(readable.desk_push_blocked, "pending_unreadable")
+  assert.match(readable.desk_note, /up to \d+ local Desk commit/u)
 })
