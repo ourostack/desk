@@ -23,6 +23,9 @@
 import { spawnSync } from "node:child_process"
 import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { isDeepStrictEqual } from "node:util"
+
+import { loadGrayMatter } from "../desk/organization.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
@@ -175,19 +178,99 @@ function updatedAt(frontmatter) {
   return Number.isNaN(at) ? null : at
 }
 
+const BOM = "\uFEFF"
+
+// Which kind of header a side has, read with the strict YAML parser (cache off, as in `util/fm.js`):
+// "empty" (no bytes), "plain" (no header), "headed" (a closing fence and a mapping that parses with no repeated key)
+// or "corrupt" (an opening fence with no closing one, YAML the parser refuses, a repeated key, a header that is not a mapping,
+// or a header behind a byte-order mark: the parser strips the mark, so such a side is refused rather than rewritten).
+// gray-matter is loaded on first use, not at import: session-boot.js imports this file from a plugin folder with no
+// node_modules, and only a merge of a headed card needs the strict parser. A load failure throws; it is never answered
+// with a weaker parser.
+let grayMatter = null
+function matter(text, options) {
+  grayMatter ??= loadGrayMatter()
+  return grayMatter(text, options)
+}
+
+function headerState(text) {
+  if (text === "") return "empty"
+  if (text.startsWith(BOM)) return /^---(?!-)/u.test(text.slice(1)) ? "corrupt" : "plain"
+  if (FRONTMATTER.exec(text) === null) return /^---(?!-)/u.test(text) ? "corrupt" : "plain"
+  grayMatter ??= loadGrayMatter()
+  return readMapping(text) === null ? "corrupt" : "headed"
+}
+
+// The parsed header when the strict parser accepts it as a mapping, else null.
+function readMapping(text) {
+  try {
+    const data = matter(text, {}).data
+    return data !== null && typeof data === "object" && !Array.isArray(data) ? data : null
+  } catch {
+    return null
+  }
+}
+
+// A header's top-level blocks keyed by raw spelling, only when every raw key is exactly a parsed key and the other way
+// round (so no quoted, flow, merge-key or other spelling whose identity differs from its text), and nothing but comments
+// precedes the first key; otherwise null.
+function plainBlocks(frontmatter, data) {
+  const blocks = frontmatterBlocks(frontmatter)
+  const preface = blocks.get("") ?? ""
+  if (preface.split(/\r?\n/u).some((line) => line.trim() !== "" && !line.trim().startsWith("#"))) return null
+  blocks.delete("")
+  const keys = Object.keys(data)
+  if (blocks.size !== keys.length || keys.some((key) => !blocks.has(key))) return null
+  return { preface, blocks }
+}
+
+// With no common base only what cannot disagree is merged: a key on both sides must be written the same and read the same (an alias can read differently from identical text), a key on one side is kept.
+// Each side's blocks must be bound to its parsed keys, and the result must read back as exactly those values (an alias
+// or anchor carried across sides could otherwise change one); anything else is unresolved.
+function addFrontmatter(newer, older) {
+  const [n, o] = [newer, older].map((side) => ({ ...plainBlocks(side.text, side.data), data: side.data }))
+  if (n.blocks === undefined || o.blocks === undefined) return null
+  // Comments before the first key are kept from whichever side has them; two different ones are unresolved.
+  if (n.preface !== "" && o.preface !== "" && n.preface !== o.preface) return null
+  const merged = new Map(n.blocks)
+  for (const [key, value] of o.blocks) {
+    if (!merged.has(key)) merged.set(key, value)
+    else if (merged.get(key) !== value || !isDeepStrictEqual(n.data[key], o.data[key])) return null
+  }
+  const text = (n.preface || o.preface) + [...merged.values()].join("")
+  return isDeepStrictEqual(readMapping(`---\n${text}---\n`), { ...o.data, ...n.data }) ? text : null
+}
+
+// With a common header the raw merge also needs every side's keys bound to its parsed keys (a quoted spelling of a key is another raw key), and its result is read back: whether a merged header still parses strictly (no repeated key, whatever the spelling) as a mapping.
+function readsAsMapping(frontmatter) {
+  return readMapping(`---\n${frontmatter}---\n`) !== null
+}
+
 /**
- * Merges a conflicted Desk text file. `union(base, ours, theirs)` is a line merge that keeps both sides' lines. A file
- * with frontmatter on every side merges its body that way and its frontmatter key by key, the newer side (by its
- * `updated:` field, else by `oursIsNewer`) winning a key both sides changed.
+ * Merges a conflicted Desk text file, or returns `null` when it cannot be merged safely (the caller leaves the conflict
+ * unresolved). `union(base, ours, theirs)` is a line merge that keeps both sides' lines; it is used for text with no header
+ * anywhere, and for bodies, never for a header (a union of two headers repeats every key). A file with a header on both sides
+ * merges its body that way and its header key by key: with a header on the common base too, the newer side (by its
+ * `updated:` field, else by `oursIsNewer`) winning a key both sides changed; with an empty base (both sides added the file),
+ * only keys that agree or that one side has, so a key whose value differs is unresolved rather than guessed. A corrupt header,
+ * a header on one side only, or a base with text but no header beside headed sides is unresolved.
  */
 export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
-  const split = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
-  if (split.some((match) => match === null)) return union(base, ours, theirs)
-  const [b, o, t] = split
+  const states = [base, ours, theirs].map(headerState)
+  if (states.includes("corrupt")) return null
+  const [baseState, oursState, theirsState] = states
+  if (oursState !== "headed" || theirsState !== "headed") {
+    // Only text with no header on any of the three is one line merge.
+    return [baseState, oursState, theirsState].includes("headed") ? null : union(base, ours, theirs)
+  }
+  if (baseState === "plain") return null
+  const [b, o, t] = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
   const newerIsOurs = oursAt !== null && theirsAt !== null ? oursAt > theirsAt : oursIsNewer
-  const frontmatter = newerIsOurs ? mergeFrontmatter(b[1], o[1], t[1]) : mergeFrontmatter(b[1], t[1], o[1])
-  const body = union(base.slice(b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
+  const [newer, older] = newerIsOurs ? [o, t] : [t, o]
+  const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }) : [b, o, t].every((m) => plainBlocks(m[1], matter(m[0], {}).data) !== null) ? mergeFrontmatter(b[1], newer[1], older[1]) : null
+  if (frontmatter === null || !readsAsMapping(frontmatter)) return null
+  const body = union(base.slice(b === null ? 0 : b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
   return `---\n${frontmatter}---\n${body}`
 }
 
@@ -222,6 +305,7 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit }) {
   const oursTime = Number(git(["log", "-1", "--format=%ct", "HEAD", "--", file]).stdout.trim())
   const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
   const merged = kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
+  if (merged === null) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
   writeFileSync(path.join(tree, file), merged)
   // `--sparse`: cherry-pick follows renames, so a conflict can land on a path outside the replay worktree's patterns.

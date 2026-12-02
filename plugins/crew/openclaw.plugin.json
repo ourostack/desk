@@ -1,0 +1,18 @@
+{
+  "id": "crew",
+  "name": "Crew",
+  "version": "0.2.31",
+  "entry": "openclaw.mjs",
+  "skills": [
+    "skills"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "description": "The multi-person shared-workspace layer on top of desk: starting a team workspace (monorepo or dual-repo), crew onboarding, read-across/write-own desks, the facts/perspectives/decisions attribution taxonomy, the conflict-safe write protocol, and perspective queries.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

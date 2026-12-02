@@ -246,3 +246,11 @@ test("the workflow has a single job named Windows suite that needs the shards an
     assert.match(step, /^      - name: .*\(retry\)$/mu, "only a retry step may overwrite an artifact")
   }
 })
+
+test("run-as-standard-user uses D:\\deskstd-tmp only when D: is NTFS and falls back to C:\\deskstd-tmp otherwise", () => {
+  const script = readFileSync(path.resolve(path.dirname(runner), "run-as-standard-user.ps1"), "utf8")
+  assert.match(script, /\[IO\.DriveInfo\]::new\(\$Letter\)/u)
+  assert.match(script, /\(Test-Path 'D:\\'\)\s+-and\s+\(\$dFormat\s+-ceq\s+'NTFS'\)/u)
+  assert.match(script, /'D:\\deskstd-tmp'\s*\}\s*else\s*\{\s*'C:\\deskstd-tmp'/u)
+  assert.match(script, /Write-Host "standard-user temp dir: \$TempDir \(C:=\$cFormat, D:=\$dFormat\)"/u)
+})

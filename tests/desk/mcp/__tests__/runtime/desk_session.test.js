@@ -694,10 +694,18 @@ test("head_sampler_withheld_callback_authoritative_transition", async (t) => {
   await session.start()
   assert.equal(session.admission.snapshot().state, "ready")
   let actionStarted
+  // The record is written asynchronously after a state change, so it can be absent when first read; only that is "not yet", any other error stays visible.
+  const recordedState = () => {
+    try { return JSON.parse(readFileSync(path.join(fixture.stateDir, "last-start.json"), "utf8")).state }
+    catch (error) {
+      if (error.code === "ENOENT") return null
+      throw error
+    }
+  }
   const waitRecorded = async (state) => {
     const started = actionStarted
     while (Date.now() - started < 10000) {
-      if (JSON.parse(readFileSync(path.join(fixture.stateDir, "last-start.json"), "utf8")).state === state) {
+      if (recordedState() === state) {
         assert.ok(Date.now() - started < 10000)
         t.diagnostic(JSON.stringify({ state, action_to_record_ms: Date.now() - started, native_callback_events: nativeCallbacks,
           session_native_delivery: "withheld_at_real_watch_boundary" }))

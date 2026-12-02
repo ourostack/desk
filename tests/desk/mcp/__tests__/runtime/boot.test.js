@@ -531,6 +531,64 @@ test("cardValidation: a crew-workspace (desk-set) card's problems are labeled wi
   assert.equal(results[0].desk, "alex")
 })
 
+// ── Repeated frontmatter keys ───────────────────────────────────────────
+
+const REPEATED_KEY_PROBLEM = /repeats a key.*unchanged.*no safe repair/su
+
+test("cardValidation: a card whose frontmatter repeats a key gets one repeated-key finding, never five false missing-field findings", async () => {
+  const root = await mkDeskWorkspace()
+  const dir = await writeCard(root, "track-a", "repeated", `${VALID_CARD}\ncreated: '2026-01-01T00:00:00Z'`)
+  const before = await fs.readFile(path.join(dir, "task.md"), "utf8")
+
+  const results = cardValidation(root)
+
+  assert.equal(results.length, 1)
+  assert.equal(results[0].problems.length, 1, JSON.stringify(results[0].problems))
+  assert.match(results[0].problems[0], REPEATED_KEY_PROBLEM)
+  assert.doesNotMatch(results[0].problems[0], /missing or not a string/u)
+  assert.match(results[0].handle, /^task-[0-9a-f]{10}$/u)
+  assert.equal(await fs.readFile(path.join(dir, "task.md"), "utf8"), before, "boot never changes the card")
+  assert.doesNotMatch(results[0].problems[0], /desk_save|task_update|--no-verify/u, "no repair that does not exist is offered")
+})
+
+test("cardValidation: repeated keys are found whatever their quoting or line endings, and the owner label comes from the path only", async () => {
+  const root = await mkDeskWorkspace()
+  const dir = await writeCard(root, "track-a", "crlf", `${VALID_CARD}\n"created": '2026-01-01T00:00:00Z'\nowner: bob`.replace(/\n/gu, "\r\n"), { desk: "alex" })
+  await fs.writeFile(path.join(dir, "task.md"), `---\r\n${VALID_CARD}\r\n"created": x\r\nowner: bob\r\n---\r\n\r\nBody.\r\n`)
+
+  const results = cardValidation(root)
+
+  assert.equal(results.length, 1)
+  assert.equal(results[0].desk, "alex", "the owner is the desk folder, not the card's own owner field")
+  assert.equal(results[0].problems.length, 1)
+  assert.match(results[0].problems[0], REPEATED_KEY_PROBLEM)
+})
+
+test("cardValidation: text that only looks like a repeated key, and other parse failures, keep their ordinary findings", async () => {
+  const root = await mkDeskWorkspace()
+  await writeCard(root, "track-a", "looks-repeated", `${VALID_CARD}\nnote: |\n  created: not a key\n  created: still text\nlist: [created, created]\nlist2:\n  - created: 1\n  - created: 2`)
+  await writeCard(root, "track-a", "garbled", "title: [oops")
+  // The parser's formatted message quotes the offending line; that text is not the cause.
+  await writeCard(root, "track-a", "quoted-phrase", "title: [oops] duplicated mapping key")
+  await writeCard(root, "track-a", "snippet-phrase", "title: [oops\nnote: duplicated mapping key")
+
+  const results = cardValidation(root)
+
+  assert.deepEqual(results.map((result) => result.slug).sort(), ["garbled", "quoted-phrase", "snippet-phrase"])
+  for (const result of results) {
+    assert.ok(result.problems.every((problem) => !REPEATED_KEY_PROBLEM.test(problem)), result.slug)
+    assert.ok(result.problems.some((problem) => /missing or not a string/u.test(problem)), "a card that fails for another reason is reported as before")
+  }
+})
+
+test("cardValidation: the dependency-free reader's duplicate error is reported as a repeated key too", () => {
+  const walk = () => [{ track: "t", slug: "s", desk: null, file: "/x/t/s/task.md", data: {}, parseError: "frontmatter: a duplicate key" }]
+  const results = cardValidation("/x", walk, { nested: false })
+  assert.equal(results.length, 1)
+  assert.equal(results[0].problems.length, 1)
+  assert.match(results[0].problems[0], REPEATED_KEY_PROBLEM)
+})
+
 // ── resolvePushAccounts ──────────────────────────────────────────────────
 
 const VERSION_OK = "gh version 2.54.0\n"
