@@ -198,11 +198,16 @@ function headerState(text) {
   if (text.startsWith(BOM)) return /^---(?!-)/u.test(text.slice(1)) ? "corrupt" : "plain"
   if (FRONTMATTER.exec(text) === null) return /^---(?!-)/u.test(text) ? "corrupt" : "plain"
   grayMatter ??= loadGrayMatter()
+  return readMapping(text) === null ? "corrupt" : "headed"
+}
+
+// The parsed header when the strict parser accepts it as a mapping, else null.
+function readMapping(text) {
   try {
     const data = matter(text, {}).data
-    return data !== null && typeof data === "object" && !Array.isArray(data) ? "headed" : "corrupt"
+    return data !== null && typeof data === "object" && !Array.isArray(data) ? data : null
   } catch {
-    return "corrupt"
+    return null
   }
 }
 
@@ -233,23 +238,13 @@ function addFrontmatter(newer, older) {
     else if (merged.get(key) !== value || !isDeepStrictEqual(n.data[key], o.data[key])) return null
   }
   const text = (n.preface || o.preface) + [...merged.values()].join("")
-  try {
-    const read = matter(`---\n${text}---\n`, {}).data
-    const expected = { ...o.data, ...n.data }
-    return isDeepStrictEqual(read, expected) ? text : null
-  } catch {
-    return null
-  }
+  const read = readMapping(`---\n${text}---\n`)
+  return read !== null && isDeepStrictEqual(read, { ...o.data, ...n.data }) ? text : null
 }
 
 // With a common header the raw merge also needs every side's keys bound to its parsed keys (a quoted spelling of a key is another raw key), and its result is read back: whether a merged header still parses strictly (no repeated key, whatever the spelling) as a mapping.
 function readsAsMapping(frontmatter) {
-  try {
-    const data = matter(`---\n${frontmatter}---\n`, {}).data
-    return data !== null && typeof data === "object" && !Array.isArray(data)
-  } catch {
-    return false
-  }
+  return readMapping(`---\n${frontmatter}---\n`) !== null
 }
 
 /**

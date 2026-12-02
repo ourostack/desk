@@ -458,8 +458,7 @@ function readCardText(filePath) {
 // Only the parser's own cause counts, never text from the card: js-yaml (gray-matter) sets `reason` apart from the formatted
 // message, which quotes the offending line; the dependency-free reader throws exactly this message and quotes nothing.
 function isRepeatedKeyError(error) {
-  if (error?.name === "YAMLException") return error.reason === "duplicated mapping key"
-  return error?.message === "frontmatter: a duplicate key"
+  return error?.reason === "duplicated mapping key" || error?.message === "frontmatter: a duplicate key"
 }
 
 const REPEATED_KEY_PROBLEM = "frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged and has no safe repair for it yet"
