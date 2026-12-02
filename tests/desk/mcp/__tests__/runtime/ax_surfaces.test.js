@@ -97,6 +97,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/runtime/newest-release.js#the-release-download-is-too": "an internal label caught by its caller",
   "plugins/desk/mcp/src/runtime/newest-release.js#the-release-is-larger-than": "an internal label caught by its caller",
   "plugins/desk/mcp/src/runtime/sync-worker.js#desk-mcp-sync-status-desk": "a log line",
+  "plugins/desk/mcp/src/runtime/sync-worker.js#desk-push-not-started-desk": "a log line",
   "plugins/desk/mcp/src/runtime/sync-worker.js#desk-sync-worker-refused-the": "a log line",
   "plugins/desk/mcp/src/runtime/workspace-tidy.js#ambiguous-delivery-push-endpoints": "a reason label the tidy report carries",
   "plugins/desk/mcp/src/runtime/workspace-tidy.js#delivery-endpoint-missing-or-changed": "a reason label the tidy report carries",

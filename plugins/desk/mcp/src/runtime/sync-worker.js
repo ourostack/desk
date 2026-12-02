@@ -300,6 +300,19 @@ export async function aheadBehindCountsAsync({ root, signal }) {
   return result.status === 0 ? parseAheadBehind(result.stdout) : null
 }
 
+/** True only when Git positively says this checkout has no push target (no remote, or no upstream configured for its branch); a read that failed is not absence. */
+export function upstreamAbsent(root, spawnGit) {
+  const remotes = run(spawnGit, root, ["remote"])
+  if (remotes.status === 0 && remotes.stdout.trim() === "") return true
+  const branch = run(spawnGit, root, ["symbolic-ref", "-q", "--short", "HEAD"])
+  // A detached HEAD has no upstream.
+  if (branch.status === 1) return true
+  if (branch.status !== 0) return false
+  const merge = run(spawnGit, root, ["config", "--get", `branch.${branch.stdout.trim()}.merge`])
+  // `git config --get` exits 1 for a key that is not set.
+  return merge.status === 1
+}
+
 function canPush(root, spawnGit) {
   return hasRemoteConfigured(root, spawnGit) && aheadBehindCounts({ root, spawnGit }) !== null
 }
@@ -776,7 +789,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const pending = undeliveredCommits({ root, spawnGit, delivered })
     // A pending list Git could not produce is unknown, never "nothing left": it must not clear a retained block.
     if (pending === null) {
-      if (!canPush(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
+      if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
+      const held = readSyncStatus({ root, env })
+      // Keep the cause already recorded (and its retry class); only a desk with no block yet learns that the list was unreadable.
+      if (held?.blocked === true) return { result: "blocked", reason: held.reason ?? "pending_unreadable", unpushed: held.unpushed ?? null }
       return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "pending_unreadable", paths: [], error: null })
     }
     if (pending.length === 0) {
@@ -894,7 +910,8 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn })
     windowsHide: true,
     env,
   })
-  child.on("error", () => {})
+  // A spawn that fails asynchronously (EAGAIN, a missing node) never reaches schedulePush's catch, so it is recorded here.
+  child.on("error", (error) => recordPushNotStarted({ root, env, error }))
   child.unref()
 }
 
@@ -915,18 +932,30 @@ export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEB
   if (!logs && deliveryIsPublication(root)) return
   try {
     spawnWorker({ root, env, debounceMs })
+    unrecordedStartFailures.delete(root)
   } catch (error) {
     // Never a failure of the write tool that asked for the push, but the next reply must not keep saying one is under way.
     recordPushNotStarted({ root, env, error })
   }
 }
 
+// Start failures whose status write failed too, kept for the next reply of this same server process.
+const unrecordedStartFailures = new Map()
+
 function recordPushNotStarted({ root, env, error }) {
   try {
-    if (!canPush(root, spawnSync)) return
-    updateSyncStatus(root, env, (current) => (current?.blocked === true ? {} : { blocked: true, reason: "push_not_started", paths: [], unpushed: null, error: redactCredentialLikeText(String(error)), at: new Date().toISOString() }))
+    if (upstreamAbsent(root, spawnSync)) return
+    const failure = redactCredentialLikeText(String(error))
+    try {
+      const wrote = updateSyncStatus(root, env, (current) => (current?.blocked === true ? {} : { blocked: true, reason: "push_not_started", paths: [], unpushed: null, error: failure, at: new Date().toISOString() }))
+      if (wrote !== null) return
+    } catch {
+      // Falls through to the in-process note below.
+    }
+    unrecordedStartFailures.set(root, failure)
+    process.stderr.write(`desk_push_not_started: Desk could not start the background push (${failure}) and could not record it, so the next write reply says so. Fix: run ${publicationRecovery(root)}\n`)
   } catch {
-    // The status record is a report; a write that cannot be persisted (an unwritable state folder) must not fail the write tool either.
+    // Scheduling a push must never surface as a failure of the write tool that asked for one.
   }
 }
 
@@ -1047,11 +1076,15 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
  */
 export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, note }) {
   try {
-    const recorded = readSyncStatus({ root, env })
+    const state = syncStatusState({ root, env })
+    const unrecorded = unrecordedStartFailures.get(root)
+    let recorded = state === "present" ? readSyncStatus({ root, env }) : null
+    if (state === "unreadable") recorded = { blocked: true, reason: "status_unreadable" }
+    else if (recorded?.blocked !== true && unrecorded !== undefined) recorded = { blocked: true, reason: "push_not_started", error: unrecorded }
     if (recorded?.blocked !== true) return { desk_note: note }
     const listed = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })
-    // A desk with no upstream has nothing to be blocked on; an unreadable list is not an empty one.
-    if (listed === null && !canPush(root, spawnGit)) return { desk_note: note }
+    // A desk with no push target has nothing to be blocked on; an unreadable list is not an empty one.
+    if (listed === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
     const left = listed?.length ?? null
     // A stale record with nothing actually left local says nothing: the next push clears it.
     if (left === 0) return { desk_note: note }
@@ -1067,6 +1100,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
           : `Desk committed this, but it is not on the remote yet: the last push failed because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
       keepWorking: "Desk retries with every write and at session start, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed, and run no git for it",
+      ...(publication ? {} : { fix: `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
     })
     return {
       desk_note,

@@ -115,6 +115,7 @@ const BLOCKED_WORDS = {
   conflict: "a conflict Desk could not resolve on its own",
   push_rejected: "the remote kept rejecting the push",
   pending_unreadable: "Desk could not read which commits are still local",
+  status_unreadable: "Desk could not read its push status record",
   push_not_started: "Desk could not start the background push",
   unpushed_at_session_end: "a session ended before its push finished",
   publication_blocked: "the workspace publication PR has not passed and merged",
