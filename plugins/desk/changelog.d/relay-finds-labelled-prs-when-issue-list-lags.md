@@ -1,1 +1,0 @@
-The merge-when-green relay now also finds labelled pull requests through the pull request list, so a green pull request is still merged when GitHub's label-filtered issue list lags, and the relay's history notes each pull request the issue list missed.
