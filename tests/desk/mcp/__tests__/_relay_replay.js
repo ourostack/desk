@@ -92,6 +92,7 @@ export async function replayMerge(fixture, pull, { at = 0, source = "all", relay
   const world = await relayWorld(relay)
   const sha = "a".repeat(40)
   const github = fakeGithub((route) => {
+    if (/\/pulls\?state=open&per_page=100$/u.test(route)) return []
     if (route.includes("/issues?state=open&labels=")) return [{ number: 1, pull_request: {} }]
     if (/\/pulls\/1$/u.test(route)) return { state: "open", draft: false, mergeable: true, mergeable_state: "clean", labels: [{ name: relay.label }], head: { sha, ref: "feature/x", repo: { full_name: relay.repo } }, base: { ref: "main", repo: { full_name: relay.repo } } }
     if (route.includes("/check-runs")) {

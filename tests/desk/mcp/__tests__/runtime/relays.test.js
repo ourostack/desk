@@ -45,7 +45,7 @@ const GREEN = [check("typecheck"), check("npm test (ubuntu-latest, 1/2)"), check
 
 /** A GitHub that answers by pattern, keeps If-None-Match semantics and records every read and write. */
 function github() {
-  const handlers = []
+  const handlers = [{ method: "GET", pattern: /\/pulls\?state=open&per_page=100$/u, answer: () => [] }]
   const world = {
     reads: [],
     writes: [],
@@ -528,6 +528,17 @@ test("merge-when-green: with every check green and main green it squash-merges a
   assert.equal(w.state("pages merge").lastMerge.number, 7)
   assert.match(relayStatusLines([MERGE], { "pages merge": w.state("pages merge") }, NOW)[0], /last merged #7/u)
   assert.equal(JSON.stringify(w.world.writes).match(/admin|bypass|auto_merge/iu), null, "no bypass of any kind is ever sent")
+})
+
+test("merge-when-green: a labelled pull request the label-filtered issue list misses is found through the pull request list and noted once", async () => {
+  const w = await setup([MERGE])
+  mergeWorld(w.world)
+  w.world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [])
+  w.world.on("GET", /\/pulls\?state=open&per_page=100$/u, () => [{ number: 7, labels: [{ name: "merge-when-green" }] }, { number: 9, labels: [{ name: "other" }] }, { number: 10 }])
+  const polled = await w.poll()
+  assert.deepEqual(polled.errors, [])
+  assert.deepEqual(prWrites(w.world).map((write) => write.route), ["/repos/o/pages/pulls/7/merge"])
+  assert.deepEqual(w.state("pages merge").history.filter((entry) => entry.event === "label-list-lag").map((entry) => entry.numbers), [[7]])
 })
 
 test("merge-when-green: a merge commit gets a title and the body without AI trailers, and a rebase sends no message", async () => {
@@ -1057,7 +1068,7 @@ test("merge-when-green: a pull request from a fork keeps its branch, and one tha
   idle.world.on("GET", /\/issues\?state=open&labels=/u, () => [{ number: 3 }])
   await idle.poll()
   assert.deepEqual(idle.world.writes, [])
-  assert.equal(idle.world.reads.length, 1)
+  assert.equal(idle.world.reads.length, 2, "the labelled issue list and the pull request list")
 })
 
 test("merge-when-green: more than one page of check runs is read in full every poll", async () => {
@@ -1361,11 +1372,11 @@ test("cost: an idle merge relay and an idle dispatch relay read once per poll an
   w.world.on("GET", runsRoute, () => ({ workflow_runs: [run(1)] }))
   w.world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [])
   const first = await w.poll(NOW)
-  assert.equal(first.spent, 2, "the first poll reads each list in full")
+  assert.equal(first.spent, 3, "the first poll reads each list in full")
   const before = reads(w)
   assert.equal(await countedSince(w, NOW + 30 * SECOND), 0)
-  assert.equal(reads(w) - before, 2, "one conditional read per relay")
-  assert.equal(w.state(MERGE.name).lastPoll.free, 1)
+  assert.equal(reads(w) - before, 3, "one conditional read per list")
+  assert.equal(w.state(MERGE.name).lastPoll.free, 2)
 })
 
 test("cost: an idle dispatch relay with a 15 s interval backs off to at least two minutes, and a new run brings it back", async () => {
@@ -1466,7 +1477,7 @@ test("cost: a merge relay with nothing labelled stretches its interval, and goes
   await w.poll(NOW + 22 * 30 * SECOND)
   assert.equal(reads(w), before, "a minute is too soon: an idle relay waits at least two minutes")
   await w.poll(NOW + 23 * 30 * SECOND)
-  assert.equal(reads(w) - before, 1, "two minutes is not")
+  assert.equal(reads(w) - before, 2, "two minutes is not")
   labelled = [{ number: 7, pull_request: {} }]
   await w.poll(NOW + 28 * 30 * SECOND)
   await w.poll(NOW + 29 * 30 * SECOND)

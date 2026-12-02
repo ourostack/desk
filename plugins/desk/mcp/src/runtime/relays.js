@@ -777,7 +777,16 @@ async function handlePull(relay, state, ctx, number) {
 
 /** Merges each labelled open pull request whose checks and statuses are all green, the required ones included (and the default branch's workflow, when named),, and keeps its status comment current. */
 async function runMerge(relay, state, ctx) {
-  const labelled = await cached(ctx, state, `/repos/${relay.repo}/issues?state=open&labels=${encodeURIComponent(relay.label)}&per_page=100`, (body) => body.filter((issue) => issue.pull_request).map((issue) => issue.number))
+  const listed = await cached(ctx, state, `/repos/${relay.repo}/issues?state=open&labels=${encodeURIComponent(relay.label)}&per_page=100`, (body) => body.filter((issue) => issue.pull_request).map((issue) => issue.number))
+  // GitHub's label-filtered issue list can lag by tens of minutes; the pull request list carries each pull request's labels, so a labelled one the first list misses is still found.
+  const direct = await cached(ctx, state, `/repos/${relay.repo}/pulls?state=open&per_page=100`, (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label)).map((pull) => pull.number))
+  const missed = direct.filter((number) => !listed.includes(number))
+  if (missed.length === 0) delete state.listLagNoted
+  else if (JSON.stringify(state.listLagNoted) !== JSON.stringify(missed)) {
+    note(state, ctx.now, { event: "label-list-lag", numbers: missed })
+    state.listLagNoted = missed
+  }
+  const labelled = [...new Set([...listed, ...direct])]
   for (const [number, record] of Object.entries(state.prs)) if (record.status !== "merged" && !labelled.includes(Number(number))) delete state.prs[number]
   state.idlePolls = labelled.length === 0 ? (state.idlePolls ?? 0) + 1 : 0
   const merged = Object.entries(state.prs).filter(([, record]) => record.status === "merged").sort((a, b) => b[1].at.localeCompare(a[1].at))
