@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.865 — 2026-12-02
+
+Desk's MCP server now vendors Ouro UI v1.3.823, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.864 — 2026-12-02
 
 The next `task_update` reply now reports a background push Desk could not start (`push_not_started`), a push status record it could not read (`status_unreadable`), and a push whose waiting commits Git could not count (`pending_unreadable`), instead of the optimistic "pushing in the background" wording. A retained block keeps its original cause, paths and retry behaviour when a later count is unreadable, the commit count is left out rather than guessed, and the reply names the existing recovery command. Only a delivery that really happened clears a block. Covered for the task_update reply; other write tools keep their existing wording. Relates to #2187.
