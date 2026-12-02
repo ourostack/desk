@@ -694,10 +694,18 @@ test("head_sampler_withheld_callback_authoritative_transition", async (t) => {
   await session.start()
   assert.equal(session.admission.snapshot().state, "ready")
   let actionStarted
+  // The record is written asynchronously and replaced atomically, so a reader can find it absent or briefly locked (Windows) and just looks again.
+  const recordedState = () => {
+    try { return JSON.parse(readFileSync(path.join(fixture.stateDir, "last-start.json"), "utf8")).state }
+    catch (error) {
+      if (["ENOENT", "EPERM", "EACCES", "EBUSY"].includes(error.code)) return null
+      throw error
+    }
+  }
   const waitRecorded = async (state) => {
     const started = actionStarted
     while (Date.now() - started < 10000) {
-      if (JSON.parse(readFileSync(path.join(fixture.stateDir, "last-start.json"), "utf8")).state === state) {
+      if (recordedState() === state) {
         assert.ok(Date.now() - started < 10000)
         t.diagnostic(JSON.stringify({ state, action_to_record_ms: Date.now() - started, native_callback_events: nativeCallbacks,
           session_native_delivery: "withheld_at_real_watch_boundary" }))
