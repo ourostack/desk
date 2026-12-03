@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.868 — 2026-12-03
+
+[`coordinating-lanes`](skills/coordinating-lanes/SKILL.md) and [`work-orchestration`](skills/work-orchestration/SKILL.md) now formalize **Safety nets, never watchdogs (Ain't no rest for the wicked)**: a coordinator's recurring schedule exists only to catch dropped, dead, or stalled work between live turns and launch straight back into active work on that same wake, never to peek at the board, log a status line, and sleep while authorized ready work sits waiting. Stale "watchdog" schedule labels in both skills are replaced with "safety net".
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.867 — 2026-12-03
 
 Desk's MCP server now vendors Ouro UI v1.3.825, moved by Ouro Current.
