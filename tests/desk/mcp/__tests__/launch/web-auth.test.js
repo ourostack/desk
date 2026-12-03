@@ -57,6 +57,21 @@ function overlappingValueSnapshot(values, label) {
   return packet
 }
 
+// The timed-out command's own work keeps running past its timeout and removes its staged file last. That removal is
+// made slower than the adapter's 20 ms bound, so the test must wait for it (`done`) before close(), which bounds its
+// wait for outstanding work by the command's timeout and otherwise truthfully reports cleanup uncertainty.
+function slowStageRemoval(root, delayMs) {
+  const original = fs.promises.unlink
+  let finished
+  const done = new Promise(resolve => { finished = resolve })
+  fs.promises.unlink = async (...args) => {
+    if (!String(args[0]).startsWith(root) || !String(args[0]).endsWith(".tmp")) return original.apply(fs.promises, args)
+    await new Promise(resolve => setTimeout(resolve, delayMs))
+    try { return await original.apply(fs.promises, args) } finally { finished() }
+  }
+  return { done, restore: () => { fs.promises.unlink = original } }
+}
+
 function hookStageWrites(root, afterWrite) {
   const original = fs.promises.open
   fs.promises.open = async (...args) => {
@@ -2232,6 +2247,7 @@ test("a timed-out command's evidence names the main document's status, failed ho
     if (args[0] === "DOMSnapshot.captureSnapshot") await new Promise(resolve => setTimeout(resolve, 80))
     return send(...args)
   }
+  const removal = slowStageRemoval(root, 60)
   const adapter = adapterFor(native, root, 20)
   const main = requestOn(native, native.page.url(), { type: "document", main: true })
   native.page.emit("request", main)
@@ -2239,9 +2255,12 @@ test("a timed-out command's evidence names the main document's status, failed ho
   const blocked = requestOn(native, "https://cdn.example.test/app.js", { type: "script", errorText: "net::ERR_BLOCKED_BY_CLIENT" })
   native.page.emit("request", blocked)
   native.page.emit("requestfailed", blocked)
-  await assert.rejects(adapter.call(["snapshot", "--save"]), error =>
-    error.message.includes("; main document status 200; failed requests cdn.example.test blocked; ") &&
-    error.message.includes("; sign-in redirect yes.") && !error.message.includes("SIGNIN_QUERY_849"))
+  try {
+    await assert.rejects(adapter.call(["snapshot", "--save"]), error =>
+      error.message.includes("; main document status 200; failed requests cdn.example.test blocked; ") &&
+      error.message.includes("; sign-in redirect yes.") && !error.message.includes("SIGNIN_QUERY_849"))
+    await removal.done
+  } finally { removal.restore() }
   await adapter.close()
 })
 
