@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.872 — 2026-12-03
+
+[`coordinating-lanes`](skills/coordinating-lanes/SKILL.md) and [`work-orchestration`](skills/work-orchestration/SKILL.md) clarify **Ain't no rest for the wicked** for autopilot and autonomous coordinator and worker runs: never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains; stay active, verify results, chase stalls, and keep driving until the work is truly landed or genuinely blocked.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.871 — 2026-12-03
 
 Desk's MCP server now vendors Ouro UI v1.3.828, moved by Ouro Current.
