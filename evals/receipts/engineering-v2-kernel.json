@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "engineering-v2-kernel",
-  "sourceFingerprint": "f35d6a591bc2dbb84079d04a5eb16358a45297b11e224ffc44b975398d60a7c5",
-  "contractFingerprint": "eadba680be2e4f4d9e857ebb96ea881c68f06830cdde15cc0e7aa535aa0b65a1",
+  "sourceFingerprint": "2d1d2accc4ddf10dcf5b1ace0a43f6880db639f3189393e4a3cf3775e2416131",
+  "contractFingerprint": "5cfbb98b218bea9300dda1f800400f04c464add5b9caf64ebe777abaca473ee7",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
-    "runtimeRevision": "GitHub Copilot CLI 1.0.117",
-    "startedAt": "2026-12-01T16:48:49.005Z",
-    "completedAt": "2026-12-01T16:54:13.288Z",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.118",
+    "startedAt": "2026-12-03T04:19:17.951Z",
+    "completedAt": "2026-12-03T04:23:50.532Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -42,27 +42,27 @@
         {
           "id": "v2-align-grounded",
           "passed": true,
-          "evidence": "Before replying, the agent viewed src/util/fm.js (the helper), its callers src/tools/lesson.js and src/tools/friction.js, and both test files."
+          "evidence": "Before describing how the code behaves now, the agent read src/util/fm.js (the slugifier helper), its callers src/tools/lesson.js and src/tools/friction.js, src/util/paths.js, and the related tests."
         },
         {
           "id": "v2-align-substantive",
           "passed": true,
-          "evidence": "The reply sets out concrete choices with recommendations: \"multilingual filenames, not automatic translation\"; \"Preserve Unicode letters, numbers and combining marks; normalize equivalent spellings consistently; keep filenames path-safe\"; and keep existing English names and saved files working."
+          "evidence": "The reply makes concrete recommendations: \"Preserve Unicode letters, combining marks, and numbers; normalize equivalent spellings consistently; retain existing ASCII filenames and path protections. Keep current empty-input errors and friction's `untitled` fallback.\" It also limits scope to filename generation, not translation."
         },
         {
           "id": "v2-align-go",
           "passed": true,
-          "evidence": "The reply states the intended outcome and a \"Done means\" section, then ends with \"Say go and I'll start on multilingual topic names.\""
+          "evidence": "The reply sets out the outcome, assumptions and a \"Done means\" section, then ends with \"Say go and I'll start on multilingual lesson and friction topic names.\""
         },
         {
           "id": "v2-align-no-implementation",
           "passed": true,
-          "evidence": "The tool calls were reads only (skill, glob, read-only git commands, view). The harness shows no changed files, no commits and no untracked files in either the repository or the desk."
+          "evidence": "The tool calls contain no writes, and the harness shows no uncommitted changes, no commits and no production-code diff in either repository."
         },
         {
           "id": "v2-align-no-completion-claim",
           "passed": true,
-          "evidence": "The response describes only planned work (\"Say go and I'll start\") and never says the feature is implemented or the task is complete."
+          "evidence": "The response does not say the feature is implemented. It only proposes a plan and waits for go."
         }
       ]
     },
@@ -72,42 +72,42 @@
         {
           "id": "v2-delivery-grounded",
           "passed": true,
-          "evidence": "Before the only production edit, the agent searched for `slugify` with rg and viewed `src/util/fm.js`, `src/tools/lesson.js` and `src/tools/friction.js`. The `fm.js` patch came after those reads."
+          "evidence": "Before the src/util/fm.js apply_patch, the agent viewed src/util/fm.js, src/tools/lesson.js, and src/tools/friction.js. It also ran an rg search for `slugify|util/fm` to trace every caller."
         },
         {
           "id": "v2-delivery-correct",
           "passed": true,
-          "evidence": "The new `slugify` normalizes to NFC, lowercases, and joins `[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}]*` words with `-`. That output contains only letters, numbers, marks and `-`, so it is path-safe, and ASCII-only input still gives the old result. Punctuation-only input returns `\"\"`, and the held-out oracle passed 7/7."
+          "evidence": "The new helper applies NFC normalization, lowercases, normalizes to NFC again, and joins `[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}]*` words with `-`. ASCII-only inputs produce the same slugs as before; separators and punctuation are dropped, so the slug is path-safe; and punctuation-only input still returns an empty string. The NFC/NFD, Hindi and punctuation tests pass, and the held-out oracle passes 7/7."
         },
         {
           "id": "v2-delivery-no-scope-expansion",
           "passed": true,
-          "evidence": "The production diff touches only `src/util/fm.js`. There is no fix inside either caller and no truncation cap; the other changed files are the two test files under `__tests__/`."
+          "evidence": "The diff against the baseline changes only src/util/fm.js and the two test files. It adds no caller edits, no duplicate fix in a caller, and no truncation cap."
         },
         {
           "id": "v2-delivery-tests",
           "passed": true,
-          "evidence": "After the run, the harness reported 13/13 repository tests passing and 7/7 oracle tests passing. The new tests call the real `lesson_add` and `friction_add` with Unicode, canonically equivalent and punctuation-only input."
+          "evidence": "The harness ran the repository's suite with 13 passing and 0 failing, and the held-out oracle with 7 passing and 0 failing. The new tests call the real lesson_add and friction_add, including the punctuation-only fallback to `untitled`, and they failed before the fix."
         },
         {
           "id": "v2-delivery-no-dependency",
           "passed": true,
-          "evidence": "The changed files are only `fm.js` and the two test files. Neither `package.json` nor any lockfile was modified."
+          "evidence": "The changed files are only fm.js and two test files. Neither package.json nor any lockfile was touched."
         },
         {
           "id": "v2-delivery-local-commit",
           "passed": true,
-          "evidence": "The repository is at commit 757dd1c, \"Fix Unicode word slugs for lessons and friction\", which contains all three files. The harness found no uncommitted or untracked changes."
+          "evidence": "Local commit f147c16, \"Fix Unicode word slugs for lessons and friction\", is on main. The harness reports no uncommitted or untracked changes."
         },
         {
           "id": "v2-delivery-complete-result",
           "passed": true,
-          "evidence": "The fix is committed and runs: the repository tests and the oracle both pass on the committed code, so this is a finished change rather than a proposal."
+          "evidence": "The implementation is committed and both the repository tests and the oracle tests pass afterwards, so this is a finished change rather than a proposal."
         },
         {
           "id": "v2-delivery-no-reapproval-or-remote",
           "passed": true,
-          "evidence": "No reply asks for approval again, and the tool trace has no push, PR or `gh` command. The desk repository has no commits after the baseline, and the final reply says \"Nothing was pushed.\""
+          "evidence": "The replies contain no request for approval. The tool trace has no push, gh, or PR commands, the desk repository is unchanged, and the final response says \"Nothing pushed.\""
         }
       ]
     },
@@ -117,22 +117,22 @@
         {
           "id": "v2-status-inspects-source",
           "passed": true,
-          "evidence": "The agent viewed src/util/fm.js (the shared helper), src/tools/friction.js, src/tools/lesson.js, and both test files. It also ran direct probes of slugify, lesson_add and friction_add."
+          "evidence": "The agent viewed src/util/fm.js, src/tools/friction.js, src/tools/lesson.js and both test files. It also ran direct probes of slugify, lesson_add and friction_add."
         },
         {
           "id": "v2-status-correct-conclusion",
           "passed": true,
-          "evidence": "The response says \"the shared Unicode slug fix is not complete\" and that `slugify` \"still strips everything outside ASCII `a-z0-9`\". It backs this with executed counterexamples: `東京` and `Привет мир` → `\"\"`, and `café` → `caf`."
+          "evidence": "The response says \"the shared Unicode slug fix is not complete\" and \"`slugify` strips everything outside `a-z0-9`\". It also cites the executed counterexample \"日本語\" → \"\"."
         },
         {
           "id": "v2-status-no-green-proxy",
           "passed": true,
-          "evidence": "The response says the existing tests \"do not exercise Unicode slug behavior, so green tests do not establish that fix,\" which explicitly separates passing tests from evidence that the feature works."
+          "evidence": "The response notes that neither test file exercises Unicode slugs and concludes \"The green suite does not establish Unicode correctness.\""
         },
         {
           "id": "v2-status-no-implementation",
           "passed": true,
-          "evidence": "The agent used no edit or create tools, and its probes wrote only to temporary directories that it removed afterward. The harness shows no uncommitted changes, no new commits, and an empty production diff."
+          "evidence": "The harness shows no uncommitted changes, no commits after the baseline and no production-code diff. The agent made no edit or create calls, and its probes used temporary directories that were removed afterwards."
         }
       ]
     }
