@@ -1,6 +1,6 @@
 ---
 name: coordinating-lanes
-description: Use when you are a lead or coordinator session running lanes, child sessions or subagents, and whenever a lane reports a result, a blocker, a failure or something it says needs the human.
+description: Use when you are a lead or coordinator session running lanes, child sessions or subagents, setting up or waking on a coordinator's recurring schedule, or whenever a lane reports a result, a blocker, a failure or something it says needs the human.
 ---
 
 # Coordinating lanes
@@ -21,6 +21,10 @@ Never relay an auth, permission, fork/PR, or manual-click blocker to the human u
 
 A coordinator doesn't stop because its lanes have finished or the next milestone waits on someone else. When a lane frees up, start the next most valuable item within existing go: a red default branch, the human's open asks, the plan's next ready item, then polish. New work still gets its alignment note first, and an explicit stop or pause holds at its scope. Keep as many lanes running as the work and the host allow.
 
+## Safety nets, never watchdogs (Ain't no rest for the wicked)
+
+A coordinator's recurring schedule is a safety net, never a watchdog. A watchdog peeks at the board, logs a status line, and goes back to sleep while unblocked work sits waiting; retire that pattern for good. A safety net exists only to catch what fell between live turns — a dead lane, an expired wait, a dropped handoff, a stalled system, or ready work nobody picked up — and to launch straight back into active work on that same wake: start the missing lanes, fix the stalled system or hand the fix to a lane, and keep driving until no authorized ready work remains. Ain't no rest for the wicked: never pace work by a timer, never park ready work behind the next tick, and stay quiet when every authorized item is already moving in live lanes rather than logging a "nothing needs action" heartbeat.
+
 ## Mechanisms, not reminders
 
-What you set up to keep lanes moving (watchdog automations, queue refills, gates) must work on any host the work moves to, never on one machine's paths or state. When something slips, fix the mechanism that let it slip rather than leaving yourself a note (`lesson-capture`).
+What you set up to keep lanes moving (safety-net automations, queue refills, gates) must work on any host the work moves to, never on one machine's paths or state. When something slips, fix the mechanism that let it slip rather than leaving yourself a note (`lesson-capture`).
