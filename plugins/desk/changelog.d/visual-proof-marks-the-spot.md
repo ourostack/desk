@@ -1,1 +1,0 @@
-The `visual-proof` skill now requires a drawn box, arrow or highlight on the exact spot each screenshot caption names, and says that when someone asks for something visual, an agent delivers real screenshots, recordings or primary artifacts with short scannable copy, never a generated explainer graphic.

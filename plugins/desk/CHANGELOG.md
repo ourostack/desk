@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.874 — 2026-12-03
+
+The `visual-proof` skill now requires a drawn box, arrow or highlight on the exact spot each screenshot caption names, and says that when someone asks for something visual, an agent delivers real screenshots, recordings or primary artifacts with short scannable copy, never a generated explainer graphic.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.873 — 2026-12-03
 
 Desk's MCP server now vendors Ouro UI v1.3.829, moved by Ouro Current.
