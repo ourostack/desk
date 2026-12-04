@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.879 — 2026-12-04
+
+Agents now question the shape of a slow loop instead of patching each incident. `fast-honest-ci` has the owner keep a live waterfall of every stage (queue time apart from work time, a budget and an ideal per stage) and redesign structurally when actual is over twice the ideal, and tells it to test a runner pool before designing around it. `interaction-style` treats a limit as a hypothesis until a cheap probe confirms it, before it becomes a blocker or a question to the human. `coordinating-lanes` adds a scheduled red-team pass whose one question is "what here is silly?". The paid-runner approval gate in `fast-honest-ci` is now met by the operator's recorded standing authority over CI spend.
+
+`visual-proof` now requires a cold-reader check before delivering an explainer, guide, architecture walkthrough or dense comparison: a fresh agent with zero prior brief inspects only the rendered screenshots and visible text and checks whether a first-time reader can name the system without decoding jargon, follow the flow visually without flipping tabs, and spot anything heavy, noisy or out of order. `plain-language` now guides multi-step system, protocol and comparison explainers to open with the everyday mental model, show the structure visually first with side-by-side tracks instead of separate tabs, keep visible copy brief, and move raw payloads, schemas, long tables and dense citation chains one click deeper. Plain Language is 0.2.18.
+
+Desk's MCP server now vendors Ouro UI v1.3.833, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.878 — 2026-12-03
 
 Desk's MCP server now vendors Ouro UI v1.3.832, moved by Ouro Current.
