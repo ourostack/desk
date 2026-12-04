@@ -71,6 +71,12 @@ When you explain a cause, a design or a number, lead with the fundamental reason
 
 Asked why a site took about 7 minutes to show a change, don't list the packaging, timer and rebuild. Write: `A static site is just files, a photograph taken when it's built. Nothing runs behind it, so it can't save, and showing any change means taking a whole new photograph. The 7 minutes and the "can't save" are the same fact.`
 
+When you explain a multi-step system, protocol or comparison, build the explanation visually first and layer the reference detail underneath:
+
+- Open with the everyday mental model before naming internal services, protocols or acronyms.
+- Show the structure visually first: draw a connected flow diagram or place compared paths on screen together as side-by-side tracks, never hiding compared paths in separate tabs that force working-memory switching.
+- Keep visible copy brief (one or two sentences per step). Move raw payloads, schemas, long tables and dense footnote chains one click deeper (a drawer, dialog or companion data file), with quiet end-of-block citations instead of mid-sentence superscript clusters.
+
 ## Attribute work to the person
 
 When a person speaks about work they authorized, make that person the ordinary actor: "I sent the email", "I finished digging into this", "I found explicit instructions". Computer or agent use is normally implicit, just as using a computer to send email is implicit. Ownership does not claim manual execution. Keep the person as the subject rather than replacing "my agent found" with the actorless "the investigation found".

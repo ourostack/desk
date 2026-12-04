@@ -31,7 +31,7 @@ if (skillManifest !== null) {
 assert.equal(vendorFiles.length, 0);
 assert.equal(lock.sources.some((source) => source.files.some((file) => file.generatedPath.startsWith("plugins/plain-language/"))), false);
 for (const manifest of manifests) {
-  assert.equal(manifest.version, "0.2.17");
+  assert.equal(manifest.version, "0.2.18");
   assert.match(manifest.description, /first-party output policy/u);
 }
 assert.match(pluginSkill, /## Serve the reader/u);
@@ -62,6 +62,8 @@ for (const file of ["SKILL.md", "human-voice.md"]) {
   assert.match(application, /plain-language\/SKILL\.md#attribute-work-to-the-person/u);
 }
 assert.match(pluginSkill, /## Preserve meaning/u);
+const firstPrinciples = pluginSkill.split("## Explain from first principles\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
+assert.match(firstPrinciples, /everyday mental model[\s\S]+side-by-side tracks[\s\S]+separate tabs[\s\S]+one click deeper[\s\S]+end-of-block citations/u);
 assert.match(pluginSkill, /## Check before sending/u);
 assert.match(pluginSkill, /The integration test is still running/u);
 // Plain Language owns the hard-wrap rule. Agents load it with the skill, so a subagent must load it too.

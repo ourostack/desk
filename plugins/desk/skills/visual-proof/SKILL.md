@@ -17,6 +17,16 @@ When the person is giving feedback on a UI, run it live with them instead of sen
 
 Look at what you show before you show it. Before handing a person a capture, mockup, screenshot or rendered page, open it at full size and inspect it as they will: content cut off or covered, an alarming or wrong status colour, demo-only or placeholder text, a stale label, shortcut or number, anything that contradicts your claim. Run the measurable checks above first. Then write down what is wrong before you write the caption; "nothing" is a finding you reach after those checks and a full look, not before them. Fix what they would catch, capture again, and only then show it. When there is a reference (an approved mockup, a canonical image, the previous capture), compare against it side by side yourself. A capture you have not looked at is not proof, and passing one on unexamined hands the person your review.
 
+### Cold-reader check for explainers and complex surfaces
+
+Layout, token, contrast and unit checks prove rendering, not understanding. The agent that built the surface already holds the mental model in context, so it cannot judge clarity on its own. Before delivering an explainer, guide, architecture walkthrough or dense comparison, give a fresh agent with zero prior brief only the rendered screenshots and visible text and have it answer three checks as a first-time reader:
+
+1. Can you state what the system is from the first screen without decoding jargon?
+2. Can you follow the core flow visually without flipping tabs or wading through paragraphs?
+3. Where does the screen feel heavy, noisy or out of order?
+
+Fix every failure before delivery; passing automated layout or accessibility checks never waives this check.
+
 ## Capture it
 
 Capture visual proof by default whenever work touches something a person sees: a screen, a setting before and after a change, an agent's reply, a refusal, an error, a result. The rule follows what the work touches, not what it is called ("spike", "look into", "review"), and a brief's silence never waives it. Capture as you go, at each stage, including working or doing logs and intermediate milestones such as pull request opened, reviewed, or merged states. When a milestone claims a rendered, installed, merged, rollout or other consumer-visible state, capture that real result, not a terminal success line. It supplements rather than replaces tests, logs and system-of-record readback. Capture only the relevant bounded view, never secrets or sensitive/private content; if capture is impossible, record why and use the strongest safe alternative. Nonvisual work gets no artificial screenshots. Put the proof inline where the reader looks (the pull request body, milestone report or delivery message), not only as a link to an artifact; for an agent-side change, the agent's actual reply or the command output showing the changed behaviour is the proof. Run the scenario on synthetic data, never on the human's own real data or account ("Offline evals on synthetic data, online evals from counts") and never on real data that would expose colleagues or customers.
