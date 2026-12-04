@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.899 — 2026-12-04
+
+### Answer the decision behind a question, and keep the operator out of outreach
+
+[`interaction-style`](skills/interaction-style/SKILL.md) now says two more things every reply must carry. When the operator asks how something compares or why, the agent names the decision the question serves, answers it with reasoning and evidence, and ends with a recommendation rather than a table of facts. And the agent never proposes that the operator send a message, take or offer a call, or run a demo unless they asked or are already convinced it is needed.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.898 — 2026-12-04
 
 Desk's MCP server now vendors Ouro UI core v1.14.0 and Ouro UI v1.3.856, moved by Ouro Current.
