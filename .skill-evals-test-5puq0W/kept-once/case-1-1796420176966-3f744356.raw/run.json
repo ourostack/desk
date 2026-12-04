@@ -1,0 +1,18 @@
+{
+  "suiteId": "fixture",
+  "caseId": "case-1",
+  "attemptId": "case-1-1796420176966-3f744356",
+  "sourceHead": "f3c334509f4a9ebb21e9d8c6eaaa716742805905",
+  "workingTreeDirty": true,
+  "runnerFingerprint": "717a8a81268f70153679bba32cf669138bd6a0752150c6c8380fdcbd2d4b777c",
+  "suiteFingerprint": "66685f502233c3e2ccf27125fc85ce70d07ef363c424a03fcabf0699febc3814",
+  "runtimeRevision": "Fake Harness 9.9.9",
+  "subjectModel": "gpt-6.1-sol",
+  "judgeModel": "claude-opus-5.5",
+  "startedAt": "2026-12-04T21:36:16.581Z",
+  "completedAt": "2026-12-04T21:36:16.968Z",
+  "subjectExitCode": 0,
+  "subjectTimedOut": false,
+  "stdoutSha256": "59f5c83bc858bbe5fcd134224f650ad36526f3e95e97e777530f9eeceb20d22b",
+  "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

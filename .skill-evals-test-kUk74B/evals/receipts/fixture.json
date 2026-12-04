@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "fixture",
+  "sourceFingerprint": "1fc49d97161133a8a2b8cef063ca45b1c68286f8e208e57271fe01118bc76f9c",
+  "contractFingerprint": "107eb5a8e7d027514c50eae4f9b5dfa22a81c46152853c6eab0b6c01b893612e",
+  "run": {
+    "actor": "headless custom harness: one fresh subject process per case, then one separate judge process",
+    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "runtimeRevision": "Fake Harness 9.9.9",
+    "startedAt": "2026-12-04T21:39:28.178Z",
+    "completedAt": "2026-12-04T21:39:33.125Z",
+    "harness": {
+      "command": "fake-harness.cjs",
+      "pluginDirs": [],
+      "agent": null,
+      "workspace": "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder",
+      "isolation": [
+        "GitHub, npm and Git credential files and Desk state replaced with empty scratch ones",
+        "built-in GitHub tools off"
+      ]
+    },
+    "subjectModel": "gpt-6.1-sol",
+    "judgeModel": "claude-opus-5.5",
+    "judge": "independent",
+    "counts": {
+      "cases": {
+        "total": 1,
+        "passed": 1
+      },
+      "checks": {
+        "total": 2,
+        "passed": 2
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "case-1",
+      "checks": [
+        {
+          "id": "check-must",
+          "passed": true,
+          "evidence": "Fake evidence for check-must"
+        },
+        {
+          "id": "check-must-not",
+          "passed": true,
+          "evidence": "Fake evidence for check-must-not"
+        }
+      ]
+    }
+  ]
+}

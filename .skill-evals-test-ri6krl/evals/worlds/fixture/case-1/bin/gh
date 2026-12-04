@@ -1,0 +1,5 @@
+#!/opt/homebrew/Cellar/node@22/22.23.5_1/bin/node
+const fs = require("node:fs");
+const path = require("node:path");
+fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: path.basename(process.argv[1]), args: process.argv.slice(2) }) + "\n");
+console.log("ok");

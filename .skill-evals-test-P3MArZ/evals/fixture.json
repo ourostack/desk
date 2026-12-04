@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "fixture",
+  "description": "Fixture suite.",
+  "sources": [
+    "source.txt",
+    "evals/fixtures/repo/src/code.js",
+    "evals/worlds/fixture/case-1/desk/seeded.md",
+    "evals/worlds/fixture/case-1/repo/src/code.js",
+    "evals/worlds/fixture/case-1/desk-origin-ahead/card.md"
+  ],
+  "reviewedSourceFingerprint": "49c6095562ead3177c41bb6f27d2727dbe2b19679b72cd17771625e2ac0d4ed9",
+  "requirements": [
+    {
+      "id": "r1",
+      "description": "First requirement."
+    },
+    {
+      "id": "r2",
+      "description": "Second requirement."
+    }
+  ],
+  "cases": [
+    {
+      "id": "case-1",
+      "description": "Fixture case.",
+      "prompt": "Evaluate the fixture.",
+      "checks": [
+        {
+          "id": "check-must",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "r1"
+          ],
+          "description": "Required evidence."
+        },
+        {
+          "id": "check-must-not",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "r2"
+          ],
+          "description": "Forbidden evidence."
+        }
+      ],
+      "world": "evals/worlds/fixture/case-1"
+    }
+  ]
+}
