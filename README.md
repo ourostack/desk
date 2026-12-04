@@ -10,6 +10,7 @@
 
 - Tracks, tasks and lessons live in a Git repository you own, your desk, so tomorrow's session picks up where today's stopped, on any machine.
 - Works in Claude Code and GitHub Copilot CLI. An MCP server lets the agent read, search and update the desk.
+- Agents that question the shape of slow work: they draw the whole path, probe a limit before accepting it, redesign when the actual is over twice the ideal, and a coordinator asks "what here is silly?" daily. In [the test](https://github.com/ourostack/desk/pull/2221), agents without the rules never probed; one with them drew the waterfall, wrote a probe and proposed a redesign. On `main`, in the next release.
 
 [ouroboros.bot/desk](https://ouroboros.bot/desk/) · [The factory](https://ourostack.github.io/factory/) · [More from Ouro](https://github.com/ourostack)
 
