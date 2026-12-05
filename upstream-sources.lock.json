@@ -361,7 +361,7 @@
     {
       "id": "ourostack-ouro-ui-ax",
       "repository": "ourostack/ouro-ui",
-      "commit": "e1774f56e88cf2d8ba98aca12b977a1426e87ebb",
+      "commit": "758ac9d17c2aa6da642601eb4d1e4c5d6bc12a37",
       "license": "MIT",
       "files": [
         {
@@ -489,7 +489,7 @@
     {
       "id": "ourostack-ouro-ui-census",
       "repository": "ourostack/ouro-ui",
-      "commit": "e1774f56e88cf2d8ba98aca12b977a1426e87ebb",
+      "commit": "758ac9d17c2aa6da642601eb4d1e4c5d6bc12a37",
       "license": "MIT",
       "files": [
         {
