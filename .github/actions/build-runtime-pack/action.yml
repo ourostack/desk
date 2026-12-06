@@ -1,25 +1,25 @@
-name: Build and verify a native runtime dependency pack
+name: Build and verify a runtime dependency pack
 description: >-
-  Builds the runtime dependency pack for the host this step runs on, verifies it, loads its native code under the
-  running Node, and uploads it. The caller checks out the repository and sets up the exact Node first. A pack embeds
-  its platform's real native binaries, so each target can only be produced honestly on its own OS and Node ABI.
+  Builds the runtime dependency pack for the target requested (universal pure-JS `any-any-node-any` or an explicit
+  platform target), verifies it, loads its pure-JS dependencies and built-in `node:sqlite` under the running Node, and
+  uploads it. The caller checks out the repository and sets up the exact Node first.
 
 inputs:
   target:
-    description: The pack target, such as darwin-arm64-node-127.
+    description: The pack target, such as any-any-node-any.
     required: true
   node:
     description: The exact Node version the caller set up.
     required: true
   platform:
     required: true
-    description: Expected process.platform.
+    description: Expected pack platform (`any` for the universal pure-JS pack, or process.platform).
   arch:
     required: true
-    description: Expected process.arch.
+    description: Expected pack arch (`any` for the universal pure-JS pack, or process.arch).
   node_abi:
     required: true
-    description: Expected process.versions.modules.
+    description: Expected pack Node ABI (`any` for the universal pure-JS pack, or process.versions.modules).
 
 runs:
   using: composite
@@ -46,16 +46,22 @@ runs:
             nodeAbi: process.env.EXPECTED_NODE_ABI,
             node: process.env.EXPECTED_NODE,
           };
-          for (const key of Object.keys(expected)) {
-            if (actual[key] !== expected[key]) {
-              throw new Error(`runtime ${key} mismatch: expected ${expected[key]}, found ${actual[key]}`);
+          if (actual.node !== expected.node) {
+            throw new Error(`runtime node mismatch: expected ${expected.node}, found ${actual.node}`);
+          }
+          const universal = expected.platform === "any" && expected.arch === "any" && expected.nodeAbi === "any";
+          if (!universal) {
+            for (const key of ["platform", "arch", "nodeAbi"]) {
+              if (actual[key] !== expected[key]) {
+                throw new Error(`runtime ${key} mismatch: expected ${expected[key]}, found ${actual[key]}`);
+              }
             }
           }
-          const target = `${actual.platform}-${actual.arch}-node-${actual.nodeAbi}`;
+          const target = `${expected.platform}-${expected.arch}-node-${expected.nodeAbi}`;
           if (target !== process.env.EXPECTED_TARGET) {
             throw new Error(`runtime target mismatch: expected ${process.env.EXPECTED_TARGET}, found ${target}`);
           }
-          console.log(`runtime identity confirmed: ${target} on Node ${actual.node}`);
+          console.log(`runtime identity confirmed: ${target} on ${actual.platform}-${actual.arch} Node ${actual.node}`);
         '
 
     - name: Install dependencies from the committed lock
@@ -64,14 +70,27 @@ runs:
       run: |
         npm ci
 
-    - name: Build the native runtime dependency pack
+    - name: Build the runtime dependency pack
       shell: bash
       working-directory: plugins/desk/mcp
-      run: npm run runtime:deps-pack:build -- --output-root "$RUNNER_TEMP/desk-runtime-deps"
+      env:
+        PACK_PLATFORM: ${{ inputs.platform }}
+        PACK_ARCH: ${{ inputs.arch }}
+        PACK_NODE_ABI: ${{ inputs.node_abi }}
+      run: >-
+        npm run runtime:deps-pack:build --
+        --output-root "$RUNNER_TEMP/desk-runtime-deps"
+        --platform "$PACK_PLATFORM"
+        --arch "$PACK_ARCH"
+        --node-abi "$PACK_NODE_ABI"
 
     - name: Resolve the produced pack directory
       shell: bash
       working-directory: plugins/desk/mcp
+      env:
+        PACK_PLATFORM: ${{ inputs.platform }}
+        PACK_ARCH: ${{ inputs.arch }}
+        PACK_NODE_ABI: ${{ inputs.node_abi }}
       # Path discovery uses the producer's own lock-hash logic instead of a directory search, so it behaves
       # identically on Linux and Windows and never depends on Unix-only tools.
       run: |
@@ -83,7 +102,7 @@ runs:
             const packageJson = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const packageLock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
             const lockHash = runtimeDeps.productionDependencyLockHash({ packageJson, packageLock });
-            const target = `${process.platform}-${process.arch}-node-${process.versions.modules}`;
+            const target = `${process.env.PACK_PLATFORM}-${process.env.PACK_ARCH}-node-${process.env.PACK_NODE_ABI}`;
             const packDir = path.join(
               process.env.RUNNER_TEMP,
               "desk-runtime-deps",
@@ -103,12 +122,21 @@ runs:
           });
         '
 
-    - name: Verify the native runtime dependency pack
+    - name: Verify the runtime dependency pack
       shell: bash
       working-directory: plugins/desk/mcp
-      run: npm run runtime:deps-pack:verify -- --pack-dir "$DESK_PACK_DIR"
+      env:
+        PACK_PLATFORM: ${{ inputs.platform }}
+        PACK_ARCH: ${{ inputs.arch }}
+        PACK_NODE_ABI: ${{ inputs.node_abi }}
+      run: >-
+        npm run runtime:deps-pack:verify --
+        --pack-dir "$DESK_PACK_DIR"
+        --platform "$PACK_PLATFORM"
+        --arch "$PACK_ARCH"
+        --node-abi "$PACK_NODE_ABI"
 
-    - name: Confirm the pack manifest claims this exact host
+    - name: Confirm the pack manifest claims this exact target
       shell: bash
       working-directory: plugins/desk/mcp
       env:
@@ -129,13 +157,11 @@ runs:
           console.log(`${target} archive sha256 ${manifest.archive.sha256}`);
         '
 
-    - name: Load the packed native code under this runtime
+    - name: Load the packed runtime and built-in SQLite under this runtime
       shell: bash
       working-directory: plugins/desk/mcp
-      # Static signatures cannot prove ABI compatibility, so the lane that produced the pack also loads it:
-      # the archive is unpacked into a scratch directory and its own native SQLite addon and vector extension
-      # are opened under the exact Node runtime the pack claims. The archive is copied in and extracted by its
-      # bare name, because a Windows drive-letter path handed to tar(1) is read as a remote host specification.
+      # The archive is copied in and extracted by its bare name, because a Windows drive-letter path handed to
+      # tar(1) is read as a remote host specification.
       run: |
         smoke="${RUNNER_TEMP//\\//}/desk-pack-smoke"
         rm -rf "$smoke"
@@ -153,13 +179,17 @@ runs:
         node -e '
           const path = require("node:path");
           const root = path.join(process.cwd(), "node_modules");
-          const Database = require(path.join(root, "better-sqlite3"));
-          const sqliteVec = require(path.join(root, "sqlite-vec"));
-          const db = new Database(":memory:");
-          sqliteVec.load(db);
-          const { version } = db.prepare("select vec_version() as version").get();
+          const matter = require(path.join(root, "gray-matter"));
+          const { DatabaseSync } = require("node:sqlite");
+          const parsed = matter("---\ntitle: smoke\n---\nhello");
+          if (parsed.data.title !== "smoke") throw new Error("gray-matter failed to parse frontmatter");
+          const db = new DatabaseSync(":memory:");
+          db.exec("CREATE VIRTUAL TABLE t USING fts5(body)");
+          db.prepare("INSERT INTO t VALUES (?)").run("universal pure js pack");
+          const { c } = db.prepare("SELECT count(*) AS c FROM t WHERE t MATCH ?").get("universal");
           db.close();
-          console.log(`packed native code loaded on ${process.platform}-${process.arch} node-${process.versions.modules}: sqlite-vec ${version}`);
+          if (c !== 1) throw new Error("node:sqlite FTS5 smoke failed");
+          console.log(`packed runtime and node:sqlite loaded on ${process.platform}-${process.arch} node-${process.versions.modules}`);
         '
 
     - name: Load the committed pack with current source and card persistence tools
@@ -169,7 +199,7 @@ runs:
         --test-name-pattern="current shipped pack loads"
         tests/desk/mcp/__tests__/runtime/production_runtime_pack.test.js
 
-    - name: Retain the verified native runtime dependency pack
+    - name: Retain the verified runtime dependency pack
       id: retain-runtime-pack
       continue-on-error: true
       uses: actions/upload-artifact@v4
@@ -178,7 +208,7 @@ runs:
         path: ${{ runner.temp }}/desk-runtime-deps
         if-no-files-found: error
         retention-days: 7
-    - name: Retain the verified native runtime dependency pack (retry)
+    - name: Retain the verified runtime dependency pack (retry)
       if: ${{ steps.retain-runtime-pack.outcome == 'failure' }}
       uses: actions/upload-artifact@v4
       with:

@@ -624,16 +624,9 @@ function optional(read) {
   }
 }
 
-// On a Node below the engines floor, inspect the shipped runtime packs so node selection can find a Node that matches one; if inspection is unavailable, selection still runs and falls back to diagnostic mode.
+// On a Node below the engines floor, inspect only the shipped support matrix so node selection can find a Node that matches one without hashing or unpacking the archive; if inspection is unavailable, selection still runs and falls back to diagnostic mode.
 function outdatedNodeInspection({ mcpRoot, runtimeInspector }) {
-  let inspection = null
-  if (runtimeInspector !== null) {
-    try {
-      inspection = runtimeInspector({ mcpRoot })
-    } catch {
-      inspection = null
-    }
-  }
+  const inspection = preflightInspection({ mcpRoot, runtimeInspector })
   return {
     ...(inspection ?? startupFailureInspection({ mcpRoot, reason: "node_below_engines_floor" })),
     ok: false,
@@ -660,6 +653,7 @@ async function handleUnavailableRuntime({
       candidates: nodeCandidateDiscoverer({ env, homeDir }),
       currentTarget: inspection.runtime?.current_target ?? inspection.current_target,
       env,
+      nodeFloor: resolveNodeFloor({ mcpRoot }),
       shippedTargets: inspection.runtime?.shipped_targets ?? inspection.shipped_targets ?? [],
     })
   } catch {

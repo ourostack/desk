@@ -12,13 +12,7 @@ const defaultRepoRoot = path.resolve(__dirname, "..");
 const defaultMcpRoot = path.join(defaultRepoRoot, "plugins", "desk", "mcp");
 const embeddedArchiveShaMarker = "<archive-sha256-recorded-in-sidecar>";
 const defaultPublishedRuntimePackTargets = Object.freeze([
-  Object.freeze({ platform: "darwin", arch: "arm64", nodeAbi: "127" }),
-  Object.freeze({ platform: "darwin", arch: "arm64", nodeAbi: "137" }),
-  Object.freeze({ platform: "linux", arch: "x64", nodeAbi: "127" }),
-  Object.freeze({ platform: "linux", arch: "x64", nodeAbi: "137" }),
-  Object.freeze({ platform: "linux", arch: "x64", nodeAbi: "147" }),
-  Object.freeze({ platform: "win32", arch: "x64", nodeAbi: "137" }),
-  Object.freeze({ platform: "win32", arch: "x64", nodeAbi: "147" }),
+  Object.freeze({ platform: "any", arch: "any", nodeAbi: "any" }),
 ]);
 
 function readJson(filePath) {

@@ -2,6 +2,20 @@ import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from "node:child_proce
 import { readdirSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { isUniversalRuntimeTarget } from "./runtime-deps.js"
+
+const DEFAULT_NODE_FLOOR = [22, 18, 0]
+
+function versionMeetsFloor(versionText, floor) {
+  if (typeof versionText !== "string") return false
+  const parts = versionText.replace(/^v/u, "").split(".")
+  for (let index = 0; index < 3; index += 1) {
+    const part = Number.parseInt(parts[index], 10)
+    if (Number.isNaN(part)) return false
+    if (part !== floor[index]) return part > floor[index]
+  }
+  return true
+}
 
 export const REEXEC_ATTEMPT_ENV = "DESK_MCP_REEXEC_ATTEMPT"
 
@@ -92,6 +106,7 @@ export function selectCompatibleNode({
   candidates = [],
   currentTarget,
   env = process.env,
+  nodeFloor = DEFAULT_NODE_FLOOR,
   probe = (executable) => probeNodeRuntime({ executable, env }),
   shippedTargets = [],
 } = {}) {
@@ -112,9 +127,16 @@ export function selectCompatibleNode({
     const target = shippedTargets.find((candidate) => (
       candidate !== null &&
       typeof candidate === "object" &&
-      candidate.platform === runtime.platform &&
-      candidate.arch === runtime.arch &&
-      String(candidate.node_abi) === String(runtime.node_abi)
+      (
+        (
+          candidate.platform === runtime.platform &&
+          candidate.arch === runtime.arch &&
+          String(candidate.node_abi) === String(runtime.node_abi)
+        ) || (
+          isUniversalRuntimeTarget(candidate) &&
+          versionMeetsFloor(runtime.node_version, nodeFloor)
+        )
+      )
     ))
     if (target !== undefined && target.id !== currentTarget?.id) {
       return {

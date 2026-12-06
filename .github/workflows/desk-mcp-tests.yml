@@ -459,8 +459,8 @@ jobs:
 
   # Every macOS check in one job on one runner. macOS runners are few (5 at once on a standard plan, shared with the whole account), and
   # five separate macOS jobs per pull request, each about a minute of work, spent up to 43 minutes waiting for a slot (2026-11-18). The
-  # checks run one after another here, and a failed step does not stop the rest. The Darwin runtime packs are built here too, on every
-  # change, as they always were (the other targets are in desk-runtime-packs); both use the local build-runtime-pack action. The test steps run only when the change can affect a result
+  # checks run one after another here, and a failed step does not stop the rest. Desk ships one universal pure-JS runtime pack built in
+  # desk-runtime-packs, so macOS checks only run native macOS tests. The test steps run only when the change can affect a result
   # (the scope step is the one Quick checks runs).
   macos-checks:
     name: macOS checks
@@ -486,7 +486,7 @@ jobs:
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Node (the version Desk ships a macOS runtime pack for)
+      - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "22.23.2"
@@ -526,34 +526,6 @@ jobs:
           ../../../tests/desk/mcp/__tests__/runtime/crew_member_end_to_end.test.js
           ../../../tests/desk/mcp/__tests__/crew/workspace_session.test.js
           ../../../tests/desk/mcp/__tests__/ci/windows_hide.test.js
-
-      - name: Build, verify and retain the darwin-arm64-node-127 pack
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/build-runtime-pack
-        with:
-          target: darwin-arm64-node-127
-          node: "22.23.2"
-          platform: darwin
-          arch: arm64
-          node_abi: "127"
-
-      - name: Set up the exact pack Node runtime for darwin-arm64-node-137
-        if: ${{ !cancelled() }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24.18.0"
-          cache: "npm"
-          cache-dependency-path: plugins/desk/mcp/package-lock.json
-
-      - name: Build, verify and retain the darwin-arm64-node-137 pack
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/build-runtime-pack
-        with:
-          target: darwin-arm64-node-137
-          node: "24.18.0"
-          platform: darwin
-          arch: arm64
-          node_abi: "137"
 
   desk-mcp-tests:
     name: desk MCP test suite
@@ -717,48 +689,22 @@ jobs:
     # It waits for no job, not even Quick checks (see below).
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
-    # A runtime dependency pack embeds its platform's real native binaries, so each target can only be produced
-    # honestly on its own operating system and Node ABI. This lane is deliberately independent: it declares no
-    # `needs`, so a failing coverage gate can never stop the repository from obtaining the host-bound artifacts
-    # the generated-artifact verifier requires. Public, read-only and credential-free; it uploads what it verified
-    # and never writes the repository.
+    # Desk's production runtime dependencies are pure JavaScript (SQLite uses Node's built-in `node:sqlite`), so one
+    # universal pack serves every OS, CPU architecture and Node version >= 22.18.0. This lane stays independent: it
+    # declares no `needs`, so a failing coverage gate never stops artifact production. Public, read-only and
+    # credential-free; it uploads what it verified and never writes the repository.
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: linux-x64-node-127
+          - target: any-any-node-any
             runner: ubuntu-latest
             node: "22.23.2"
-            platform: linux
-            arch: x64
-            node_abi: "127"
-          - target: linux-x64-node-137
-            runner: ubuntu-latest
-            node: "24.18.0"
-            platform: linux
-            arch: x64
-            node_abi: "137"
-          - target: linux-x64-node-147
-            runner: ubuntu-latest
-            node: "26.13.1"
-            platform: linux
-            arch: x64
-            node_abi: "147"
-          - target: win32-x64-node-137
-            runner: windows-latest
-            node: "24.18.0"
-            platform: win32
-            arch: x64
-            node_abi: "137"
-          - target: win32-x64-node-147
-            runner: windows-latest
-            node: "26.13.1"
-            platform: win32
-            arch: x64
-            node_abi: "147"
-          # The two darwin-arm64 targets are built by the macOS checks job, which takes one scarce macOS runner for all of them.
+            platform: any
+            arch: any
+            node_abi: "any"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4

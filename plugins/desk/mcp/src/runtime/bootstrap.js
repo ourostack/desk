@@ -19,6 +19,8 @@ import { gunzipSync } from "node:zlib"
 import {
   deriveRuntimeDependencyPackPaths,
   deriveRuntimeSupportMatrixPath,
+  isUniversalRuntimeTarget,
+  resolveRuntimeTarget,
 } from "./runtime-deps.js"
 
 const cacheMarkerFile = ".desk-runtime-cache.json"
@@ -115,6 +117,34 @@ export async function importRuntimeServer({
   }
 }
 
+function readSupportMatrixIfPresent({ mcpRoot, packageJson }) {
+  try {
+    return readJson(deriveRuntimeSupportMatrixPath({ mcpRoot, packageJson }))
+  } catch {
+    return null
+  }
+}
+
+function resolvePackTarget({ supportMatrix, target, platform, arch, nodeAbi }) {
+  const matched = resolveRuntimeTarget(supportMatrix?.targets, { target, platform, arch, nodeAbi })
+  if (matched !== null && isUniversalRuntimeTarget(matched)) {
+    return {
+      matched,
+      target: matched.id,
+      platform: matched.platform,
+      arch: matched.arch,
+      nodeAbi: String(matched.node_abi),
+    }
+  }
+  return {
+    matched,
+    target,
+    platform,
+    arch,
+    nodeAbi,
+  }
+}
+
 export function prepareRuntime({
   mcpRoot,
   env = process.env,
@@ -132,20 +162,27 @@ export function prepareRuntime({
   const packageJson = readJson(path.join(resolvedMcpRoot, "package.json"))
   const packageLockPath = path.join(resolvedMcpRoot, "package-lock.json")
   const packageLock = readJson(packageLockPath)
-  const target = `${platform}-${arch}-node-${nodeAbi}`
+  const supportMatrix = readSupportMatrixIfPresent({ mcpRoot: resolvedMcpRoot, packageJson })
+  const pack = resolvePackTarget({
+    supportMatrix,
+    target: `${platform}-${arch}-node-${nodeAbi}`,
+    platform,
+    arch,
+    nodeAbi,
+  })
   const packPaths = deriveRuntimeDependencyPackPaths({
     mcpRoot: resolvedMcpRoot,
     packageJson,
     packageLock,
-    platform,
-    arch,
-    nodeAbi,
+    platform: pack.platform,
+    arch: pack.arch,
+    nodeAbi: pack.nodeAbi,
   })
   const resolvedRuntimeCacheDir = resolveRuntimeCacheDir({
     configuredRuntimeCacheDir: runtimeCacheDir,
     env,
     packageJson,
-    target,
+    target: pack.target,
     prodDependencyLockHash: path.basename(packPaths.packDir),
   })
   onPhase("restoring_runtime_dependencies")
@@ -156,10 +193,11 @@ export function prepareRuntime({
     packageLockPath,
     packPaths,
     runtimeCacheDir: resolvedRuntimeCacheDir,
-    target,
-    platform,
-    arch,
-    nodeAbi,
+    target: pack.target,
+    platform: pack.platform,
+    arch: pack.arch,
+    nodeAbi: pack.nodeAbi,
+    supportMatrix: supportMatrix ?? undefined,
   })
   onPhase("mirroring_source")
   const sourceMirrorPath = resolveAdmittedSourceMirror({
@@ -174,7 +212,7 @@ export function prepareRuntime({
   return {
     runtimeCacheDir: resolvedRuntimeCacheDir,
     sourceMirrorPath,
-    target,
+    target: pack.target,
     packDir: packPaths.packDir,
   }
 }
@@ -250,13 +288,24 @@ export function inspectRuntimeDependencyPack({
       })
     }
   }
+  const invalidTargets = Array.isArray(resolvedSupportMatrix?.targets)
+    && resolvedSupportMatrix.targets.some((candidate) => !isRuntimeTarget(candidate))
+  const pack = invalidTargets
+    ? { matched: null, target: currentTarget, platform, arch, nodeAbi }
+    : resolvePackTarget({
+        supportMatrix: resolvedSupportMatrix,
+        target: currentTarget,
+        platform,
+        arch,
+        nodeAbi,
+      })
   const resolvedPackPaths = packPaths ?? deriveRuntimeDependencyPackPaths({
     mcpRoot,
     packageJson,
     packageLock,
-    platform,
-    arch,
-    nodeAbi,
+    platform: pack.platform,
+    arch: pack.arch,
+    nodeAbi: pack.nodeAbi,
   })
   const runtime = runtimeEvidence({
     target: currentTarget,
@@ -267,10 +316,7 @@ export function inspectRuntimeDependencyPack({
     supportMatrix: resolvedSupportMatrix,
     supportMatrixPath,
   })
-  if (
-    Array.isArray(resolvedSupportMatrix?.targets)
-    && resolvedSupportMatrix.targets.some((candidate) => !isRuntimeTarget(candidate))
-  ) {
+  if (invalidTargets) {
     return corruptPackInspection({
       failureKind: "manifest_mismatch",
       summary: `The runtime support matrix contains invalid targets for ${currentTarget}.`,
@@ -278,10 +324,7 @@ export function inspectRuntimeDependencyPack({
       errors: ["runtime support matrix targets must be objects with non-empty id fields"],
     })
   }
-  if (
-    !Array.isArray(resolvedSupportMatrix?.targets)
-    || !resolvedSupportMatrix.targets.some((candidate) => candidate.id === currentTarget)
-  ) {
+  if (pack.matched === null) {
     return {
       ok: false,
       mode: "diagnostic",
@@ -325,10 +368,10 @@ export function inspectRuntimeDependencyPack({
       packageJson,
       packageLockPath,
       packPaths: resolvedPackPaths,
-      target: currentTarget,
-      platform,
-      arch,
-      nodeAbi,
+      target: pack.target,
+      platform: pack.platform,
+      arch: pack.arch,
+      nodeAbi: pack.nodeAbi,
     })
   } catch (error) {
     return corruptPackInspection({

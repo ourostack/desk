@@ -183,14 +183,16 @@ test("the bootstrap reads engines.node and the runtime pack ABIs from the same f
   writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "9.9.9", engines: {} }))
   assert.deepEqual(bootstrap.readPackage(root), { range: ">=22.18.0", version: "9.9.9" })
 
-  for (const [platform, arch, abis] of [
-    ["darwin", "arm64", ["127", "137"]],
-    ["linux", "x64", ["127", "137", "147"]],
-    ["win32", "x64", ["137", "147"]],
+  for (const [platform, arch] of [
+    ["darwin", "arm64"],
+    ["darwin", "x64"],
+    ["linux", "x64"],
+    ["linux", "arm64"],
+    ["win32", "x64"],
+    ["win32", "arm64"],
   ]) {
-    assert.deepEqual(bootstrap.packAbis(mcpRoot, packageJson.version, platform, arch), abis)
+    assert.deepEqual(bootstrap.packAbis(mcpRoot, packageJson.version, platform, arch), ["any"])
   }
-  assert.deepEqual(bootstrap.packAbis(mcpRoot, packageJson.version, "sunos", "sparc"), [])
   assert.deepEqual(bootstrap.packAbis(mcpRoot, null, "darwin", "arm64"), [])
   assert.deepEqual(bootstrap.packAbis(root, "9.9.9", "darwin", "arm64"), [])
   mkdirSync(path.join(root, "artifacts", "runtime-deps", "9.9.9"), { recursive: true })
@@ -199,6 +201,10 @@ test("the bootstrap reads engines.node and the runtime pack ABIs from the same f
   // A corrupt matrix with null or foreign entries still yields the good ones.
   writeFileSync(path.join(root, "artifacts", "runtime-deps", "9.9.9", "support-matrix.json"), JSON.stringify({ targets: [null, 7, { platform: "darwin", arch: "arm64", node_abi: 127 }, { platform: "darwin", arch: "arm64", node_abi: "127" }] }))
   assert.deepEqual(bootstrap.packAbis(root, "9.9.9", "darwin", "arm64"), ["127"])
+  assert.deepEqual(bootstrap.packAbis(root, "9.9.9", "sunos", "sparc"), [])
+  // Duplicate universal targets collapse to a single "any".
+  writeFileSync(path.join(root, "artifacts", "runtime-deps", "9.9.9", "support-matrix.json"), JSON.stringify({ targets: [{ platform: "any", arch: "any", node_abi: "any" }, { platform: "any", arch: "any", node_abi: "any" }] }))
+  assert.deepEqual(bootstrap.packAbis(root, "9.9.9", "darwin", "x64"), ["any"])
 })
 
 // ---- discovery ----
@@ -304,13 +310,36 @@ test("Windows discovery covers PATH, nvm-windows, fnm, Volta, mise and Program F
   assert.deepEqual(bootstrap.candidatePaths({ env: {}, platform: "win32", homeDir: "" }).filter((file) => !file.startsWith("C:")), [])
 })
 
+function matrixMcpRoot(root, targets) {
+  const dir = path.join(root, "fixture-mcp")
+  mkdirSync(path.join(dir, "artifacts", "runtime-deps", packageJson.version), { recursive: true })
+  writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: packageJson.version, engines: packageJson.engines }))
+  writeFileSync(path.join(dir, "artifacts", "runtime-deps", packageJson.version, "support-matrix.json"), JSON.stringify({ targets }))
+  return dir
+}
+
 test("on a fake Windows layout the bootstrap picks the packed Node, not the newest one", async () => {
   const root = await mkTempRoot("desk-bootstrap-windows-pick-")
   const appData = path.join(root, "AppData", "Roaming")
-  fakeNode(path.join(appData, "nvm", "v25.1.0", "node.exe"), "25.1.0", "141")
+  const newest = fakeNode(path.join(appData, "nvm", "v25.1.0", "node.exe"), "25.1.0", "141")
   const packed = fakeNode(path.join(appData, "nvm", "v24.9.0", "node.exe"), "24.9.0", "137")
   fakeNode(path.join(appData, "nvm", "v22.18.0", "node.exe"), "22.18.0", "127")
+  // With the shipped universal pure-JS pack, every compatible Node is packed so the newest wins.
+  const universalSelection = bootstrap.selectNode(machine(root, {
+    platform: "win32",
+    arch: "x64",
+    env: { APPDATA: appData, PATH: "" },
+  }))
+  assert.deepEqual(universalSelection.packAbis, ["any"])
+  assert.equal(universalSelection.node.path, newest)
+  assert.equal(universalSelection.node.version, "25.1.0")
+  // With platform-specific packs only, the packed ABI still outranks an unpacked newer Node.
+  const pinnedMcp = matrixMcpRoot(root, [
+    { platform: "win32", arch: "x64", node_abi: "137" },
+    { platform: "win32", arch: "x64", node_abi: "147" },
+  ])
   const selection = bootstrap.selectNode(machine(root, {
+    mcpRoot: pinnedMcp,
     platform: "win32",
     arch: "x64",
     env: { APPDATA: appData, PATH: "" },
@@ -377,24 +406,37 @@ test("selection prefers the newest Node whose ABI has a runtime pack, then the n
   const root = await mkTempRoot("desk-bootstrap-select-")
   const home = path.join(root, "home")
   const nvm = (version) => path.join(home, ".nvm", "versions", "node", `v${version}`, "bin", "node")
-  fakeNode(nvm("25.1.0"), "25.1.0", "141")
+  const newest = fakeNode(nvm("25.1.0"), "25.1.0", "141")
   const packed = fakeNode(nvm("24.1.0"), "24.1.0", "137")
   fakeNode(nvm("24.2.0"), "24.2.0", "137", { broken: true })
   const olderPacked = fakeNode(nvm("22.18.0"), "22.18.0", "127")
   fakeNode(nvm("22.19.0"), "22.19.0", "127", { broken: true })
   fakeNode(nvm("20.11.1"), "20.11.1", "115")
-  let selection = bootstrap.selectNode(machine(root))
+
+  // Universal pack accepts any compatible Node on any architecture (including Intel Mac darwin-x64).
+  let selection = bootstrap.selectNode(machine(root, { platform: "darwin", arch: "x64" }))
+  assert.equal(selection.range, packageJson.engines.node)
+  assert.deepEqual(selection.packAbis, ["any"])
+  assert.equal(selection.node.path, newest)
+
+  // With platform-specific packs, packed ABIs outrank an unpacked newer Node.
+  const pinnedMcp = matrixMcpRoot(root, [
+    { platform: "darwin", arch: "arm64", node_abi: "127" },
+    { platform: "darwin", arch: "arm64", node_abi: "137" },
+  ])
+  selection = bootstrap.selectNode(machine(root, { mcpRoot: pinnedMcp }))
   assert.equal(selection.range, packageJson.engines.node)
   assert.deepEqual(selection.packAbis, ["127", "137"])
   assert.equal(selection.node.path, packed, "a broken 24.2.0 is skipped; 24.1.0 has a pack; 25.1.0 does not")
 
   selection = bootstrap.selectNode(machine(root, {
+    mcpRoot: pinnedMcp,
     probe: (file) => file === packed ? null : probeFixtureNode(file, {}, FAKE_PROBE_TIMEOUT_MS),
   }))
   assert.equal(selection.node.path, olderPacked, "Node 22 remains supported when packed Node 24 binaries cannot run")
 
   // No packed ABI installed: the newest compatible Node.
-  selection = bootstrap.selectNode(machine(root, { arch: "x64", platform: "sunos" }))
+  selection = bootstrap.selectNode(machine(root, { mcpRoot: pinnedMcp, arch: "x64", platform: "sunos" }))
   assert.equal(selection.node.path, nvm("25.1.0"))
 
   // A major the bootstrap has no ABI for, and a path with no version, are asked.
@@ -542,8 +584,8 @@ test("with no compatible Node the bootstrap serves the MCP handshake itself and 
   assert.equal(payload.code, "node_missing")
   assert.equal(payload.required_node, packageJson.engines.node)
   assert.equal(payload.running_node, "v16.20.2")
-  assert.equal(payload.recommended_node_major, "24")
-  assert.match(payload.fix, /nvm install 24|brew install node@24/u)
+  assert.equal(payload.recommended_node_major, null)
+  assert.match(payload.fix, /nvm install --lts|brew install node/u)
   assert.match(payload.fix, /^Run `.+` in a shell, then reconnect the Desk MCP server/u)
   assert.equal(gated.result.isError, true)
   assert.deepEqual(toolPayload(gated), payload)
@@ -551,6 +593,26 @@ test("with no compatible Node the bootstrap serves the MCP handshake itself and 
   assert.equal(unknown.error.code, -32601)
   assert.equal(lastInit.result.protocolVersion, "2025-06-18")
   assert.match(errors.join(""), /no Node satisfies/u)
+
+  // With a platform-specific matrix (not universal), node_missing names the recommended Node major.
+  const pinnedInput = new PassThrough()
+  const pinnedOutput = new PassThrough()
+  const pinnedRead = collect(pinnedOutput)
+  const pinnedMcp = matrixMcpRoot(root, [{ platform: "darwin", arch: "arm64", node_abi: "137" }])
+  const pinnedRun = bootstrap.run({
+    ...machine(root, { mcpRoot: pinnedMcp }),
+    args: [],
+    stdin: pinnedInput,
+    stdout: pinnedOutput,
+    stderr: { write: () => {} },
+  })
+  pinnedInput.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_status" } })}\n`)
+  await pinnedRun
+  const [pinnedStatus] = pinnedRead()
+  const pinnedPayload = toolPayload(pinnedStatus)
+  assert.equal(pinnedPayload.recommended_node_major, "24")
+  assert.match(pinnedPayload.summary, /ideally Node 24/u)
+  assert.match(pinnedPayload.fix, /nvm install 24|brew install node@24/u)
 })
 
 test("the degraded responder never crashes on a line that is valid JSON but not a request object: null, a boolean, a number, an array, a bare string", async () => {
@@ -797,7 +859,8 @@ test("native: the bootstrap completes the MCP handshake on this host", async (t)
   const hostPath = process.platform === "win32" ? `${path.dirname(process.execPath)};${process.env.PATH ?? process.env.Path ?? ""}` : `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}`
   const env = isolatedEnv(fixture, { PATH: hostPath })
   const result = await runHandshake({ command: process.execPath, args: [bootstrapPath], cwd: fixture.root, env, timeoutMs: 60000 })
-  const packed = bootstrap.packAbis(mcpRoot, packageJson.version, process.platform, process.arch).includes(process.versions.modules)
+  const abis = bootstrap.packAbis(mcpRoot, packageJson.version, process.platform, process.arch)
+  const packed = abis.includes("any") || abis.includes(process.versions.modules)
   recordHandshake(t, result, `${process.platform} ${process.version} (${packed ? "packed, in-process" : "no pack, re-exec"})`)
   assert.equal(result.initialize.result.serverInfo.name, "desk-mcp", result.stderr)
   assert.ok(result.handshakeMs < HANDSHAKE_BUDGET_MS, `handshake took ${result.handshakeMs} ms; stderr: ${result.stderr}`)

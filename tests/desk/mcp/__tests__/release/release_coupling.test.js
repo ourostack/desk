@@ -102,9 +102,9 @@ test("Desk 3.2.919 and MCP 1.4.0-alpha.6 candidate surfaces move together", asyn
       version: expectedMcpVersion,
     },
     packageLock,
-    platform: "darwin",
-    arch: "arm64",
-    nodeAbi: "127",
+    platform: "any",
+    arch: "any",
+    nodeAbi: "any",
   })
   for (const filePath of [
     releasePackPaths.archivePath,

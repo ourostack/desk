@@ -1,4 +1,4 @@
-import Database from "better-sqlite3"
+import Database from "../db/sqlite.js"
 import { discover } from "../indexer/discover.js"
 import { chunkBody } from "../indexer/chunk.js"
 import { isTombstoned, loadTombstoneLedger } from "../artifacts/tombstones.js"

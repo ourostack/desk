@@ -26,29 +26,38 @@ function clone(value) {
   return structuredClone(value)
 }
 
-test("Darwin Node 24 admits a verified shipped pack instead of requiring an older source mirror", async () => {
+test("universal pure-JS pack admits Darwin Intel (x64), Darwin ARM64, Linux ARM64, and Windows ARM64 across Node 22/24/26", async () => {
   const { inspectRuntimeDependencyPack } = await import("../../../../../plugins/desk/mcp/src/runtime/bootstrap.js")
-  const inspection = inspectRuntimeDependencyPack({
-    mcpRoot,
-    platform: "darwin",
-    arch: "arm64",
-    nodeAbi: "137",
-  })
-  assert.equal(inspection.ok, true, inspection.summary)
-  assert.equal(inspection.reason, "ready")
-  assert.equal(inspection.runtime.state, "ready")
-  assert.equal(inspection.target.id, "darwin-arm64-node-137")
-  assert.equal(inspection.manifest.plugin.version, loadJson(path.join(mcpRoot, "package.json")).version)
+  const expectedVersion = loadJson(path.join(mcpRoot, "package.json")).version
+  for (const [platform, arch, nodeAbi] of [
+    ["darwin", "x64", "127"],
+    ["darwin", "x64", "137"],
+    ["darwin", "x64", "147"],
+    ["darwin", "arm64", "127"],
+    ["darwin", "arm64", "137"],
+    ["darwin", "arm64", "147"],
+    ["linux", "arm64", "137"],
+    ["win32", "arm64", "147"],
+  ]) {
+    const inspection = inspectRuntimeDependencyPack({ mcpRoot, platform, arch, nodeAbi })
+    assert.equal(inspection.ok, true, `${platform}-${arch}-node-${nodeAbi}: ${inspection.summary}`)
+    assert.equal(inspection.reason, "ready")
+    assert.equal(inspection.runtime.state, "ready")
+    assert.equal(inspection.target.id, `${platform}-${arch}-node-${nodeAbi}`)
+    assert.equal(inspection.manifest.plugin.version, expectedVersion)
+    assert.equal(inspection.manifest.platform.os, "any")
+    assert.equal(inspection.manifest.platform.arch, "any")
+    assert.equal(inspection.manifest.platform.node_abi, "any")
+  }
 })
 
-test("Darwin release provenance identifies the installed production build", () => {
+test("universal release provenance identifies the installed production build", () => {
   const packageJson = loadJson(path.join(mcpRoot, "package.json"))
   const root = path.join(mcpRoot, "artifacts", "runtime-deps", packageJson.version)
   const matrix = loadJson(path.join(root, "support-matrix.json"))
-  const target = matrix.targets.find(entry => entry.id === "darwin-arm64-node-127")
+  const target = matrix.targets.find(entry => entry.id === "any-any-node-any")
   assert.ok(target)
   const manifest = loadJson(path.join(root, target.artifact_path, "runtime-deps.manifest.json"))
-  // The bytes are rebuilt on CI's own macOS runner, so the earlier curated repack claim no longer describes them.
   assert.deepEqual(manifest.provenance, {
     builder: "runtime:deps-pack:build",
     source: "runtime dependency pack build script",
@@ -81,7 +90,6 @@ test("committed runtime support matrix equals the physically shipped runtime pac
     }),
     [],
   )
-  // Repacked metadata retains the previously native-verified dependency payload for each target.
   assert.deepEqual(committed, {
     schema_version: 1,
     plugin: {
@@ -90,67 +98,13 @@ test("committed runtime support matrix equals the physically shipped runtime pac
     },
     targets: [
       {
-        id: "darwin-arm64-node-127",
-        platform: "darwin",
-        arch: "arm64",
-        node_abi: "127",
-        prod_dependency_lock_hash: "3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-        archive_sha256: "45a1c48c46ae0b24b8feba3c471aecd254587e5e39395d4fa2ee1adad8ca0019",
-        artifact_path: "darwin-arm64-node-127/3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-      },
-      {
-        id: "darwin-arm64-node-137",
-        platform: "darwin",
-        arch: "arm64",
-        node_abi: "137",
-        prod_dependency_lock_hash: "3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-        archive_sha256: "69bc056c13385c253a733b5fc72f300c2c6e6b656f880befbfe3cba154b4a278",
-        artifact_path: "darwin-arm64-node-137/3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-      },
-      {
-        id: "linux-x64-node-127",
-        platform: "linux",
-        arch: "x64",
-        node_abi: "127",
-        prod_dependency_lock_hash: "3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-        archive_sha256: "08a3a092e16e06044df8f3acf054e116b6b12d3e70e5bb3f172ebeb0b3d5a085",
-        artifact_path: "linux-x64-node-127/3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-      },
-      {
-        id: "linux-x64-node-137",
-        platform: "linux",
-        arch: "x64",
-        node_abi: "137",
-        prod_dependency_lock_hash: "3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-        archive_sha256: "ac3c3ccc7c17a0f7c8ffcc4193bb634974f736ae33eae1fdfd8bff19bb5586fb",
-        artifact_path: "linux-x64-node-137/3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-      },
-      {
-        id: "linux-x64-node-147",
-        platform: "linux",
-        arch: "x64",
-        node_abi: "147",
-        prod_dependency_lock_hash: "3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-        archive_sha256: "fb3552fc0557fe8fabebd3ed9f7d78f0539275682c2a0ff75229effb4a738304",
-        artifact_path: "linux-x64-node-147/3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-      },
-      {
-        id: "win32-x64-node-137",
-        platform: "win32",
-        arch: "x64",
-        node_abi: "137",
-        prod_dependency_lock_hash: "3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-        archive_sha256: "4c06671ce44de60be84b1943b46f8171940046889864c049a947b7bb8564d42f",
-        artifact_path: "win32-x64-node-137/3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-      },
-      {
-        id: "win32-x64-node-147",
-        platform: "win32",
-        arch: "x64",
-        node_abi: "147",
-        prod_dependency_lock_hash: "3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
-        archive_sha256: "d402ca53dbfcbbe769e2ce88f206c3c008e383f01215bda08cbfd5813c178d16",
-        artifact_path: "win32-x64-node-147/3b0cb8b1e7dd77a982b38375fe88a5278bd77974213e18be025d7dc8deea800f",
+        id: "any-any-node-any",
+        platform: "any",
+        arch: "any",
+        node_abi: "any",
+        prod_dependency_lock_hash: "86abccabaaa02c84288690a6ba017fa0197e2581d8ff0852c2724dd7d00c7426",
+        archive_sha256: "97c22ef1cba99655d4b9437deec90315d9956387061f51496fd05da70cc88a64",
+        artifact_path: "any-any-node-any/86abccabaaa02c84288690a6ba017fa0197e2581d8ff0852c2724dd7d00c7426",
       },
     ],
   })

@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { pathToFileURL } from "node:url"
 import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import nativeFs from "node:fs"
-import Database from "better-sqlite3"
+import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 

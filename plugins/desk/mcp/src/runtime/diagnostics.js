@@ -1,4 +1,5 @@
 import { terminalFailure } from "../activation/failures.js"
+import { isUniversalRuntimeTarget } from "./runtime-deps.js"
 
 const reasonDetails = {
   unsupported_target: {
@@ -64,6 +65,13 @@ function joinWords(words) {
 function useShippedNodeMessage({ currentTarget, shippedTargets }) {
   if (shippedTargets.length === 0) {
     return "Check Desk's runtime support matrix and install a supported local Node runtime, then reconnect the Desk MCP server (in Claude Code run /mcp and reconnect desk): Desk's launcher picks that Node itself."
+  }
+  if (shippedTargets.some(isUniversalRuntimeTarget)) {
+    const currentAbi = currentTarget?.node_abi
+    const opening = currentAbi === undefined || currentAbi === null
+      ? "Desk needs Node 22.18 or later."
+      : `This machine runs ${currentNodeName(currentAbi)}, and Desk needs Node 22.18 or later.`
+    return `${opening} Install Node 24 for your user: a per-user install is enough and needs no administrator rights (for example with fnm or nvm; on Windows, fnm with FNM_DIR under %LOCALAPPDATA% works). Then reconnect the Desk MCP server (in Claude Code run /mcp and reconnect desk): Desk's launcher finds that Node by itself.`
   }
   const platform = currentTarget?.platform
   const arch = currentTarget?.arch

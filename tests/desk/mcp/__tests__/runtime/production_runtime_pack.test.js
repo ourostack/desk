@@ -323,7 +323,7 @@ test("production runtime dependency pack is committed at the current canonical p
 
   assert.deepEqual(
     expectations.map((expectation) => expectation.target),
-    ["darwin-arm64-node-127", "darwin-arm64-node-137", "linux-x64-node-127", "linux-x64-node-137", "linux-x64-node-147", "win32-x64-node-137", "win32-x64-node-147"],
+    ["any-any-node-any"],
   )
   for (const expectation of expectations) {
     const expectedPackDir = path.join(
@@ -368,38 +368,48 @@ test("current shipped pack loads current source and the card persistence tools",
       mcpRoot,
       runtimeCacheDir: path.join(tempDir, "runtime"),
     })
-    assert.equal(server._deskRuntime.target, `${process.platform}-${process.arch}-node-${process.versions.modules}`)
+    assert.equal(server._deskRuntime.target, "any-any-node-any")
     assert.equal(server._deskRuntime.loaded_from_source_mirror, true)
     const mirroredPackage = loadJson(path.join(server._deskRuntime.source_mirror_path, "package.json"))
     assert.equal(mirroredPackage.version, loadJson(packageJsonPath).version)
-    const native = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const smoke = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { createRequire } from "node:module"
       import path from "node:path"
+      import { pathToFileURL } from "node:url"
       const require = createRequire(path.join(process.argv[1], "package.json"))
-      const Database = require("better-sqlite3")
-      const sqliteVec = require("sqlite-vec")
+      const matter = require("gray-matter")
+      const parsed = matter("---\\ntitle: ok\\n---\\nhello")
+      if (parsed.data.title !== "ok") throw new Error("committed pack did not load gray-matter")
+      const { default: Database } = await import(pathToFileURL(path.join(process.argv[2], "src", "db", "sqlite.js")).href)
       const db = new Database(":memory:")
       try {
-        sqliteVec.load(db)
-        const row = db.prepare("select vec_version() as version").get()
-        if (typeof row.version !== "string" || row.version.length === 0) {
-          throw new Error("committed pack did not load sqlite-vec")
-        }
-        console.log("committed native pack loaded on " + process.platform + "-" + process.arch + "-node-" + process.versions.modules)
+        db.exec("CREATE VIRTUAL TABLE t USING fts5(body); INSERT INTO t VALUES ('desk pure js')")
+        const row = db.prepare("SELECT count(*) AS count FROM t WHERE t MATCH ?").get("pure")
+        if (row.count !== 1) throw new Error("built-in node:sqlite FTS5 query failed")
+        console.log("committed universal pack loaded on " + process.platform + "-" + process.arch + "-node-" + process.versions.modules)
       } finally {
         db.close()
       }
-    `, server._deskRuntime.runtime_cache_dir], {
+    `, server._deskRuntime.runtime_cache_dir, server._deskRuntime.source_mirror_path], {
       cwd: tempDir,
       encoding: "utf8",
       timeout: 30_000,
     })
-    assert.equal(native.status, 0, native.stderr || native.error?.message)
-    assert.equal(native.stderr, "")
-    assert.match(native.stdout, /committed native pack loaded on/u)
+    assert.equal(smoke.status, 0, smoke.stderr || smoke.error?.message)
+    assert.equal(smoke.stderr, "")
+    assert.match(smoke.stdout, /committed universal pack loaded on/u)
     for (const name of ["desk_save", "task_focus", "task_signoff"]) {
       assert.equal(typeof server.TOOL_IMPLS[name], "function", `${name} must come from the current source`)
     }
+    // Also verify the universal pack resolves for Intel Mac (darwin-x64).
+    const intel = await importRuntimeServer({
+      mcpRoot,
+      runtimeCacheDir: path.join(tempDir, "runtime-intel"),
+      platform: "darwin",
+      arch: "x64",
+      nodeAbi: "137",
+    })
+    assert.equal(intel._deskRuntime.target, "any-any-node-any")
   } finally {
     removeTreeSync(tempDir)
   }
@@ -458,13 +468,7 @@ test("generated artifact freshness script verifies the production runtime depend
   assert.equal(result.status, 0)
   assert.equal(result.stderr, "")
   assert.match(result.stdout, /Desk generated artifacts verified for /u)
-  assert.match(result.stdout, /darwin-arm64-node-127/u)
-  assert.match(result.stdout, /darwin-arm64-node-137/u)
-  assert.match(result.stdout, /linux-x64-node-127/u)
-  assert.match(result.stdout, /linux-x64-node-137/u)
-  assert.match(result.stdout, /linux-x64-node-147/u)
-  assert.match(result.stdout, /win32-x64-node-137/u)
-  assert.match(result.stdout, /win32-x64-node-147/u)
+  assert.match(result.stdout, /any-any-node-any/u)
 })
 
 test("runtime archive extraction handles tar prefixes, blank sizes, and null file types", () => {
@@ -525,22 +529,10 @@ test("generated artifact verification uses explicit published targets instead of
   assert.deepEqual(
     generatedArtifacts.publishedRuntimePackTargets(),
     [
-      { platform: "darwin", arch: "arm64", nodeAbi: "127" },
-      { platform: "darwin", arch: "arm64", nodeAbi: "137" },
-      { platform: "linux", arch: "x64", nodeAbi: "127" },
-      { platform: "linux", arch: "x64", nodeAbi: "137" },
-      { platform: "linux", arch: "x64", nodeAbi: "147" },
-      { platform: "win32", arch: "x64", nodeAbi: "137" },
-      { platform: "win32", arch: "x64", nodeAbi: "147" },
+      { platform: "any", arch: "any", nodeAbi: "any" },
     ],
   )
-  assert.equal(expectations[0].target, "darwin-arm64-node-127")
-  assert.equal(expectations[1].target, "darwin-arm64-node-137")
-  assert.equal(expectations[2].target, "linux-x64-node-127")
-  assert.equal(expectations[3].target, "linux-x64-node-137")
-  assert.equal(expectations[4].target, "linux-x64-node-147")
-  assert.equal(expectations[5].target, "win32-x64-node-137")
-  assert.equal(expectations[6].target, "win32-x64-node-147")
+  assert.equal(expectations[0].target, "any-any-node-any")
   assert.deepEqual(platformOptionExpectations.map((expectation) => expectation.target), ["linux-arm64-node-127"])
   assert.equal(linuxHostExpectation.target, "linux-x64-node-127")
   assert.deepEqual(explicitTargetExpectations.map((expectation) => expectation.target), ["linux-x64-node-127"])
@@ -558,17 +550,11 @@ test("generated artifact verification uses explicit published targets instead of
   assert.equal(result.ok, true)
   assert.deepEqual(
     result.expectations.map((expectation) => expectation.target),
-    ["darwin-arm64-node-127", "darwin-arm64-node-137", "linux-x64-node-127", "linux-x64-node-137", "linux-x64-node-147", "win32-x64-node-137", "win32-x64-node-147"],
+    ["any-any-node-any"],
   )
   assert.deepEqual(result.errors, [])
   assert.match(stdout.join(""), /Desk generated artifacts verified for /u)
-  assert.match(stdout.join(""), /darwin-arm64-node-127/u)
-  assert.match(stdout.join(""), /darwin-arm64-node-137/u)
-  assert.match(stdout.join(""), /linux-x64-node-127/u)
-  assert.match(stdout.join(""), /linux-x64-node-137/u)
-  assert.match(stdout.join(""), /linux-x64-node-147/u)
-  assert.match(stdout.join(""), /win32-x64-node-137/u)
-  assert.match(stdout.join(""), /win32-x64-node-147/u)
+  assert.match(stdout.join(""), /any-any-node-any/u)
   assert.equal(stderr.join(""), "")
 })
 
@@ -804,65 +790,16 @@ test("CI checks committed generated artifacts before rebuilding runtime dependen
   })
 })
 
-// These host-bound artifacts need a native runner. Until CI produces them
-// independently of the main gate, a release can publish a version whose committed artifact set can
-// never be completed, which is exactly how 1.4.0-alpha.4 first shipped.
+// Desk's runtime pack is pure JavaScript, so one hosted CI lane produces the universal target independently
+// of the main gate without blocking on native runners.
 const hostedNativePackLanes = Object.freeze([
   Object.freeze({
-    target: "darwin-arm64-node-127",
-    runnerPrefix: "macos",
-    nodeVersion: "22.23.2",
-    platform: "darwin",
-    arch: "arm64",
-    nodeAbi: "127",
-  }),
-  Object.freeze({
-    target: "darwin-arm64-node-137",
-    runnerPrefix: "macos",
-    nodeVersion: "24.18.0",
-    platform: "darwin",
-    arch: "arm64",
-    nodeAbi: "137",
-  }),
-  Object.freeze({
-    target: "linux-x64-node-127",
+    target: "any-any-node-any",
     runnerPrefix: "ubuntu",
     nodeVersion: "22.23.2",
-    platform: "linux",
-    arch: "x64",
-    nodeAbi: "127",
-  }),
-  Object.freeze({
-    target: "linux-x64-node-137",
-    runnerPrefix: "ubuntu",
-    nodeVersion: "24.18.0",
-    platform: "linux",
-    arch: "x64",
-    nodeAbi: "137",
-  }),
-  Object.freeze({
-    target: "linux-x64-node-147",
-    runnerPrefix: "ubuntu",
-    nodeVersion: "26.13.1",
-    platform: "linux",
-    arch: "x64",
-    nodeAbi: "147",
-  }),
-  Object.freeze({
-    target: "win32-x64-node-137",
-    runnerPrefix: "windows",
-    nodeVersion: "24.18.0",
-    platform: "win32",
-    arch: "x64",
-    nodeAbi: "137",
-  }),
-  Object.freeze({
-    target: "win32-x64-node-147",
-    runnerPrefix: "windows",
-    nodeVersion: "26.13.1",
-    platform: "win32",
-    arch: "x64",
-    nodeAbi: "147",
+    platform: "any",
+    arch: "any",
+    nodeAbi: "any",
   }),
 ])
 
@@ -1069,68 +1006,7 @@ test("a hosted native lane produces every host-bound runtime pack target without
   }
 })
 
-// A pack's whole value is that it carries its own platform's real native code, so a committed pack must be
-// readable as a binary of the exact operating system AND machine architecture it claims. Reading the format's
-// own machine field — not just its leading magic — is what stops a relabelled or wrong-architecture payload.
-const nativeArchitectureFields = Object.freeze({
-  linux: Object.freeze({ x64: 0x3e, arm64: 0xb7 }),
-  win32: Object.freeze({ x64: 0x8664, arm64: 0xaa64 }),
-  darwin: Object.freeze({ x64: 0x01000007, arm64: 0x0100000c }),
-})
-
-function describeNativeBinary(bytes) {
-  if (bytes.length >= 20 && bytes.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) {
-    return { os: "linux", format: "ELF", machine: bytes.readUInt16LE(18) }
-  }
-  if (bytes.length >= 8 && bytes.subarray(0, 4).equals(Buffer.from([0xcf, 0xfa, 0xed, 0xfe]))) {
-    return { os: "darwin", format: "Mach-O", machine: bytes.readUInt32LE(4) }
-  }
-  if (bytes.length >= 0x40 && bytes.subarray(0, 2).equals(Buffer.from([0x4d, 0x5a]))) {
-    const headerOffset = bytes.readUInt32LE(0x3c)
-    if (bytes.length >= headerOffset + 6 && bytes.subarray(headerOffset, headerOffset + 4).equals(Buffer.from([0x50, 0x45, 0x00, 0x00]))) {
-      return { os: "win32", format: "PE/COFF", machine: bytes.readUInt16LE(headerOffset + 4) }
-    }
-  }
-  return null
-}
-
-function assertNativeBinaryMatchesTarget({ bytes, entryName, platform }) {
-  const described = describeNativeBinary(bytes)
-  assert.ok(described, `${entryName} is not a recognizable native binary`)
-  assert.equal(
-    described.os,
-    platform.os,
-    `${entryName} is a ${described.format} binary, which does not belong to a ${platform.os} pack`,
-  )
-  const expectedMachine = nativeArchitectureFields[platform.os]?.[platform.arch]
-  assert.ok(
-    expectedMachine !== undefined,
-    `${entryName} declares an unsupported ${platform.os}/${platform.arch} combination`,
-  )
-  assert.equal(
-    described.machine,
-    expectedMachine,
-    `${entryName} is built for ${described.format} machine 0x${described.machine.toString(16)}, not ${platform.arch}`,
-  )
-}
-
-function archiveEntryBytes(archivePath, entryName) {
-  const { gunzipSync } = require("node:zlib")
-  const tar = gunzipSync(readFileSync(archivePath))
-  for (let offset = 0; offset + 512 <= tar.length;) {
-    const name = tar.subarray(offset, offset + 100).toString("utf8").replace(/\0.*$/su, "")
-    const prefix = tar.subarray(offset + 345, offset + 500).toString("utf8").replace(/\0.*$/su, "")
-    const size = Number.parseInt(tar.subarray(offset + 124, offset + 136).toString("ascii").replace(/\0.*$/su, "").trim() || "0", 8)
-    const full = prefix ? `${prefix}/${name}` : name
-    if (!name) break
-    const body = offset + 512
-    if (full === entryName) return tar.subarray(body, body + size)
-    offset = body + Math.ceil(size / 512) * 512
-  }
-  return null
-}
-
-test("every committed runtime pack carries its own platform's native binaries", () => {
+test("every committed runtime pack is pure JavaScript with zero native binaries", () => {
   const packageJson = loadJson(packageJsonPath)
   const versionRoot = path.join(mcpRoot, "artifacts", "runtime-deps", packageJson.version)
   const matrix = loadJson(path.join(versionRoot, "support-matrix.json"))
@@ -1151,6 +1027,11 @@ test("every committed runtime pack carries its own platform's native binaries", 
       target.id,
       `${target.id} pack manifest must claim that exact target`,
     )
+    assert.equal(
+      manifest.production_dependencies.some((dep) => dep.native === true),
+      false,
+      `${target.id} pack must contain zero native dependencies`,
+    )
 
     const archivePath = path.join(packDir, "runtime-deps.tgz")
     assert.equal(
@@ -1159,20 +1040,16 @@ test("every committed runtime pack carries its own platform's native binaries", 
       `${target.id} archive bytes must match the support matrix hash`,
     )
 
-    const vectorExtension = {
-      linux: "node_modules/sqlite-vec-linux-x64/vec0.so",
-      win32: "node_modules/sqlite-vec-windows-x64/vec0.dll",
-      darwin: "node_modules/sqlite-vec-darwin-arm64/vec0.dylib",
-    }[manifest.platform.os]
-    assert.ok(vectorExtension, `${target.id} declares an unknown platform ${manifest.platform.os}`)
-
-    for (const entryName of [
-      "node_modules/better-sqlite3/build/Release/better_sqlite3.node",
-      vectorExtension,
+    const entries = [...generatedArtifacts.extractTarGzContents(archivePath).keys()]
+    const nativeEntries = entries.filter((entry) => /\.(?:node|dylib|so|dll)$/u.test(entry))
+    assert.deepEqual(nativeEntries, [], `${target.id} archive must contain no native binaries`)
+    for (const requiredEntry of [
+      "node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js",
+      "node_modules/gray-matter/index.js",
+      "node_modules/@adraffy/ens-normalize/dist/index.mjs",
+      "node_modules/unicode-case-folding/index.js",
     ]) {
-      const bytes = archiveEntryBytes(archivePath, entryName)
-      assert.ok(bytes && bytes.length > 0, `${target.id} pack must ship ${entryName}`)
-      assertNativeBinaryMatchesTarget({ bytes, entryName: `${target.id} ${entryName}`, platform: manifest.platform })
+      assert.ok(entries.includes(requiredEntry), `${target.id} pack must ship ${requiredEntry}`)
     }
   }
 })

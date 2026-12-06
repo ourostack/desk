@@ -31,9 +31,8 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   }
   const marker = path.join(base, "sql-entered.json")
   const seam = path.join(base, "sql-seam.mjs")
-  const from = new URL("../../../../../plugins/desk/mcp/package.json", import.meta.url).href
+  const sqliteModule = new URL("../../../../../plugins/desk/mcp/src/db/sqlite.js", import.meta.url).href
   writeFileSync(seam, `
-    import { createRequire } from "node:module";
     import { renameSync, writeFileSync } from "node:fs";
     // Written whole, by rename: a reader stopped mid-write must never leave an empty or partial marker behind.
     const record = (value) => {
@@ -43,7 +42,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     };
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
-    const Database = createRequire(${JSON.stringify(from)})("better-sqlite3");
+    import Database from ${JSON.stringify(sqliteModule)};
     const original = Database.prototype.prepare;
     let blocked = false;
     Database.prototype.prepare = function(...args) {

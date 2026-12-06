@@ -590,7 +590,13 @@ function sessions(copies) {
     if (copy.abis) {
       const dir = path.join(pluginRoot, "mcp", "artifacts", "runtime-deps", BASE_PACKAGE.version)
       mkdirSync(dir, { recursive: true })
-      writeFileSync(path.join(dir, "support-matrix.json"), JSON.stringify({ targets: copy.abis.map((abi) => ({ platform: process.platform, arch: process.arch, node_abi: abi })) }))
+      writeFileSync(path.join(dir, "support-matrix.json"), JSON.stringify({
+        targets: copy.abis.map((abi) => (
+          abi === "any"
+            ? { id: "any-any-node-any", platform: "any", arch: "any", node_abi: "any" }
+            : { platform: process.platform, arch: process.arch, node_abi: abi }
+        )),
+      }))
     }
   }
   return { scanRoot, mcp: (id) => path.join(scanRoot, id, "root-5", "desk", "mcp") }
@@ -624,6 +630,10 @@ test("a newer Desk is passed over when its tool protocol differs or is absent, i
   assert.equal(newest(s).version, "3.2.281")
   assert.equal(newest(sessions({ own: { version: "3.2.280", plugin: { name: "other" } } }), "missing"), null, "a copy with no manifest of its own")
   assert.equal(newest(sessions({ own: { version: "3.2.280" }, same: { version: "3.2.280" }, older: { version: "3.2.200" } })), null, "nothing newer keeps this copy")
+  // Universal pure-JS pack upgrades: ABI-specific -> universal, universal -> universal, and universal refuses an ABI-specific copy missing the running ABI.
+  assert.equal(newest(sessions({ own: { version: "3.2.280", abis: ["127"] }, uni: { version: "3.2.285", abis: ["any"] } })).version, "3.2.285")
+  assert.equal(newest(sessions({ own: { version: "3.2.285", abis: ["any"] }, uni2: { version: "3.2.290", abis: ["any"] } })).version, "3.2.290")
+  assert.equal(newest(sessions({ own: { version: "3.2.285", abis: ["any"] }, bad: { version: "3.2.290", abis: ["115"] } })), null)
 })
 
 test("this copy keeps running when it cannot tell: no protocol of its own, not in a sessions layout, or an unreadable scan folder", () => {

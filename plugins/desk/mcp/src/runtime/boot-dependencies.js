@@ -16,11 +16,24 @@ import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import * as path from "node:path"
 import { restoreRuntimeDependencies, resolveRuntimeCacheDir } from "./bootstrap.js"
-import { deriveRuntimeDependencyPackPaths } from "./runtime-deps.js"
+import {
+  deriveRuntimeDependencyPackPaths,
+  deriveRuntimeSupportMatrixPath,
+  isUniversalRuntimeTarget,
+  resolveRuntimeTarget,
+} from "./runtime-deps.js"
 import { setRuntimeResolver, setRuntimeResolverFailure } from "../desk/runtime-resolver.js"
 
 function readJson(file) {
   return JSON.parse(readFileSync(file, "utf8"))
+}
+
+function readSupportMatrix(mcpRoot, packageJson) {
+  try {
+    return readJson(deriveRuntimeSupportMatrixPath({ mcpRoot, packageJson }))
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -47,14 +60,20 @@ export function ensureBootDependencies({
   try {
     const packageJson = readJson(path.join(mcpRoot, "package.json"))
     const packageLockPath = path.join(mcpRoot, "package-lock.json")
-    const target = `${platform}-${arch}-node-${nodeAbi}`
+    const supportMatrix = readSupportMatrix(mcpRoot, packageJson)
+    const matched = resolveRuntimeTarget(supportMatrix?.targets, { platform, arch, nodeAbi })
+    const universal = matched !== null && isUniversalRuntimeTarget(matched)
+    const packPlatform = universal ? matched.platform : platform
+    const packArch = universal ? matched.arch : arch
+    const packNodeAbi = universal ? String(matched.node_abi) : nodeAbi
+    const target = `${packPlatform}-${packArch}-node-${packNodeAbi}`
     const packPaths = deriveRuntimeDependencyPackPaths({
       mcpRoot,
       packageJson,
       packageLock: readJson(packageLockPath),
-      platform,
-      arch,
-      nodeAbi,
+      platform: packPlatform,
+      arch: packArch,
+      nodeAbi: packNodeAbi,
     })
     const runtimeCacheDir = resolveRuntimeCacheDir({
       env,
@@ -62,7 +81,7 @@ export function ensureBootDependencies({
       target,
       prodDependencyLockHash: path.basename(packPaths.packDir),
     })
-    restore({ mcpRoot, packageJson, packageLockPath, packPaths, runtimeCacheDir, target, platform, arch, nodeAbi })
+    restore({ mcpRoot, packageJson, packageLockPath, packPaths, runtimeCacheDir, target, platform: packPlatform, arch: packArch, nodeAbi: packNodeAbi, supportMatrix: supportMatrix ?? undefined })
     const fromCache = requireFrom(path.join(runtimeCacheDir, "node_modules", "package.json"))
     fromCache.resolve("gray-matter")
     setRuntimeResolver((name) => fromCache(name))

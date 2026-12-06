@@ -28,11 +28,12 @@ const packageLockPath = path.join(mcpRoot, "package-lock.json")
 const targetNodeAbi = "127"
 const embeddedArchiveShaMarker = "<archive-sha256-recorded-in-sidecar>"
 const supportedTargets = [
-  { platform: "darwin", arch: "arm64", sqliteVecPackage: "sqlite-vec-darwin-arm64" },
-  { platform: "darwin", arch: "x64", sqliteVecPackage: "sqlite-vec-darwin-x64" },
-  { platform: "linux", arch: "arm64", sqliteVecPackage: "sqlite-vec-linux-arm64" },
-  { platform: "linux", arch: "x64", sqliteVecPackage: "sqlite-vec-linux-x64" },
-  { platform: "win32", arch: "x64", sqliteVecPackage: "sqlite-vec-windows-x64" },
+  { platform: "any", arch: "any" },
+  { platform: "darwin", arch: "arm64" },
+  { platform: "darwin", arch: "x64" },
+  { platform: "linux", arch: "arm64" },
+  { platform: "linux", arch: "x64" },
+  { platform: "win32", arch: "x64" },
 ]
 const target = supportedTargets.find((supportedTarget) => (
   supportedTarget.platform === process.platform && supportedTarget.arch === process.arch
@@ -47,11 +48,6 @@ const requiredRuntimeFilesByPackage = new Map([
     "dist/esm/server/stdio.js",
     "dist/esm/types.js",
   ]],
-  ["better-sqlite3", [
-    "lib/index.js",
-    "lib/database.js",
-    "build/Release/better_sqlite3.node",
-  ]],
   ["gray-matter", [
     "index.js",
     "lib/parse.js",
@@ -61,15 +57,6 @@ const requiredRuntimeFilesByPackage = new Map([
     "lib/js-yaml.js",
     "lib/js-yaml/loader.js",
   ]],
-  ["sqlite-vec", [
-    "index.cjs",
-    "index.mjs",
-  ]],
-  ["sqlite-vec-darwin-arm64", ["vec0.dylib"]],
-  ["sqlite-vec-darwin-x64", ["vec0.dylib"]],
-  ["sqlite-vec-linux-arm64", ["vec0.so"]],
-  ["sqlite-vec-linux-x64", ["vec0.so"]],
-  ["sqlite-vec-windows-x64", ["vec0.dll"]],
   ["unicode-case-folding", [
     "index.js",
     "LICENSE",
@@ -602,7 +589,6 @@ function archiveEntriesForProductionDependencies(dependencies) {
 function runtimeFilesForDependency(dependency) {
   const explicitFiles = requiredRuntimeFilesByPackage.get(dependency.name) ?? []
   const inferredFiles = inferRuntimeFilesForDependency(dependency)
-    .filter((file) => dependency.name !== "better-sqlite3" || !file.startsWith("build/"))
   const runtimeFiles = unique([...explicitFiles, ...inferredFiles])
   assert.ok(
     runtimeFiles.length > 0,
@@ -892,10 +878,10 @@ test("runtime dependency pack artifact paths are deterministic and repo-relative
     prodDependencyLockHash,
   )
 
-  const changedNativeLock = structuredClone(packageLock)
-  changedNativeLock.packages["node_modules/sqlite-vec-darwin-arm64"].version = "0.1.10"
+  const changedOptionalTransitiveLock = structuredClone(packageLock)
+  changedOptionalTransitiveLock.packages["node_modules/js-yaml"].version = "3.14.3"
   assert.notEqual(
-    productionDependencyLockHash({ packageJson, packageLock: changedNativeLock }),
+    productionDependencyLockHash({ packageJson, packageLock: changedOptionalTransitiveLock }),
     prodDependencyLockHash,
   )
 
@@ -918,7 +904,7 @@ test("runtime dependency pack artifact paths are deterministic and repo-relative
   )
 })
 
-test("production dependency closure includes native packages and non-native transitive packages", async () => {
+test("production dependency closure includes pure-JS direct and transitive packages with zero native packages", async () => {
   const { collectProductionDependencyClosure } = await loadRuntimeDeps()
   const packageJson = loadJson(packageJsonPath)
   const packageLock = loadJson(packageLockPath)
@@ -940,21 +926,15 @@ test("production dependency closure includes native packages and non-native tran
 
     assert.deepEqual(dependencies, expectedDependencies)
     assertIncludesAll(names, [
+      "@adraffy/ens-normalize",
       "@modelcontextprotocol/sdk",
-      "better-sqlite3",
       "gray-matter",
       "js-yaml",
-      "prebuild-install",
       "section-matter",
-      "sqlite-vec",
+      "unicode-case-folding",
       "zod",
-      supportedTarget.sqliteVecPackage,
     ], `production dependency closure for ${supportedTarget.platform}-${supportedTarget.arch}`)
-    for (const otherTarget of supportedTargets) {
-      if (otherTarget.sqliteVecPackage !== supportedTarget.sqliteVecPackage) {
-        assert.equal(names.includes(otherTarget.sqliteVecPackage), false)
-      }
-    }
+    assert.equal(dependencies.some((dependency) => dependency.native), false)
   }
 
   const dependencies = collectProductionDependencyClosure({
@@ -963,10 +943,6 @@ test("production dependency closure includes native packages and non-native tran
     platform: target.platform,
     arch: target.arch,
   })
-  const sqlite = dependencies.find((dependency) => dependency.name === "better-sqlite3")
-  assert.equal(sqlite.native, true)
-  assert.match(sqlite.lock_path, /^node_modules\/better-sqlite3$/u)
-
   const jsYaml = dependencies.find((dependency) => dependency.name === "js-yaml")
   assert.equal(jsYaml.native, false)
   assert.equal(jsYaml.version, "3.14.2")
@@ -980,6 +956,31 @@ test("production dependency closure includes native packages and non-native tran
       { lock_path: "node_modules/content-type", version: "1.0.5" },
       { lock_path: "node_modules/type-is/node_modules/content-type", version: "2.0.0" },
     ],
+  )
+
+  // Verify optionalDependencies and os/cpu target filtering on synthetic lock entries.
+  const syntheticPkg = { dependencies: { "opt-parent": "1.0.0" } }
+  const syntheticLock = {
+    packages: {
+      "": { dependencies: { "opt-parent": "1.0.0" } },
+      "node_modules/opt-parent": {
+        version: "1.0.0",
+        optionalDependencies: { "opt-darwin": "1.0.0", "opt-linux": "1.0.0", "opt-dev": "1.0.0" },
+      },
+      "node_modules/opt-darwin": { version: "1.0.0", os: ["darwin"], cpu: ["arm64"] },
+      "node_modules/opt-linux": { version: "1.0.0", os: ["linux"], cpu: ["x64"] },
+      "node_modules/opt-dev": { version: "1.0.0", dev: true },
+    },
+  }
+  assert.deepEqual(
+    collectProductionDependencyClosure({ packageJson: syntheticPkg, packageLock: syntheticLock, platform: "darwin", arch: "arm64" })
+      .map((dep) => dep.name),
+    ["opt-darwin", "opt-parent"],
+  )
+  assert.deepEqual(
+    collectProductionDependencyClosure({ packageJson: syntheticPkg, packageLock: syntheticLock, platform: "darwin", arch: "x64" })
+      .map((dep) => dep.name),
+    ["opt-parent"],
   )
 })
 
@@ -1339,10 +1340,10 @@ test("runtime dependency archive shape rejects server source and missing depende
   assert.deepEqual(
     validateRuntimeDependencyArchiveShape({
       entries: validEntries
-        .filter((entry) => entry !== "node_modules/sqlite-vec/index.cjs"),
+        .filter((entry) => entry !== "node_modules/gray-matter/lib/parse.js"),
       productionDependencies,
     }),
-    ["runtime dependency archive must include runtime file node_modules/sqlite-vec/index.cjs"],
+    ["runtime dependency archive must include runtime file node_modules/gray-matter/lib/parse.js"],
   )
 
   assert.deepEqual(
@@ -1426,77 +1427,6 @@ test("runtime dependency archive shape scans package runtime files defensively",
     removeTreeSync(emptyRuntime.root)
   }
 })
-
-for (const buildWithAuxiliaries of [false, true]) {
-  test(`native build auxiliaries do not change runtime-pack shape (${buildWithAuxiliaries ? "compiled" : "prebuilt"} input)`, async (t) => {
-    const {
-      buildRuntimeDependencyPack,
-      validateRuntimeDependencyArchiveShape,
-      verifyRuntimeDependencyPack,
-    } = await loadRuntimeDeps()
-    const runtimeFiles = [
-      "lib/index.js",
-      "lib/database.js",
-      "lib/methods/transaction.js",
-      "build/Release/better_sqlite3.node",
-    ]
-    const auxiliaryFiles = [
-      "build/Release/test_extension.node",
-      "build/Release/obj.target/better_sqlite3.node",
-      "build/config.json",
-    ]
-    const synthetic = writeSyntheticMcpRoot({
-      dependencyName: "better-sqlite3",
-      dependencyFiles: [...runtimeFiles, ...(buildWithAuxiliaries ? auxiliaryFiles : [])],
-    })
-    t.after(() => removeTreeSync(synthetic.root))
-    const built = buildRuntimeDependencyPack({
-      mcpRoot: synthetic.root,
-      outputRoot: path.join(synthetic.root, "packs"),
-      platform: target.platform,
-      arch: target.arch,
-      nodeAbi: targetNodeAbi,
-      createdAt: "2026-06-15T00:00:00.000Z",
-      provenanceSource: "native build-shape fixture",
-    })
-    const originalArchiveSha = sha256(readFileSync(built.archivePath))
-    for (const file of auxiliaryFiles) {
-      const targetPath = path.join(synthetic.root, synthetic.lockPath, file)
-      if (buildWithAuxiliaries) rmSync(targetPath)
-      else writeTextFile(targetPath, "build-only fixture\n")
-    }
-
-    const verified = verifyRuntimeDependencyPack({
-      packDir: built.packDir,
-      mcpRoot: synthetic.root,
-      platform: target.platform,
-      arch: target.arch,
-      nodeAbi: targetNodeAbi,
-    })
-    assert.deepEqual(verified.errors, [])
-    assert.equal(verified.ok, true)
-    assert.equal(sha256(readFileSync(built.archivePath)), originalArchiveSha)
-    const entries = listTarGzEntries(built.archivePath)
-    for (const file of runtimeFiles) assert.ok(entries.includes(`${synthetic.lockPath}/${file}`), file)
-    for (const file of auxiliaryFiles) assert.equal(entries.includes(`${synthetic.lockPath}/${file}`), false, file)
-
-    const shape = (selected) => validateRuntimeDependencyArchiveShape({
-      entries: selected,
-      productionDependencies: built.manifest.production_dependencies,
-      mcpRoot: synthetic.root,
-    })
-    for (const file of ["build/Release/better_sqlite3.node", "lib/methods/transaction.js"]) {
-      const requiredEntry = `${synthetic.lockPath}/${file}`
-      assert.ok(shape(entries.filter((entry) => entry !== requiredEntry)).includes(
-        `runtime dependency archive must include runtime file ${requiredEntry}`,
-      ))
-    }
-    assert.deepEqual(
-      shape([...entries, `${synthetic.lockPath}/build/Release/test_extension.node`]),
-      ["runtime dependency archive must not include non-production dependency better-sqlite3"],
-    )
-  })
-}
 
 test("runtime dependency pack verification checks checksums and unsupported platforms", async () => {
   const {
@@ -2248,7 +2178,7 @@ test("package declares CI/release scripts for runtime dependency packs", async (
     manifest: validManifest,
   })
   const invalidEntries = validEntries
-    .filter((entry) => entry !== "node_modules/sqlite-vec/index.cjs")
+    .filter((entry) => entry !== "node_modules/gray-matter/lib/parse.js")
   const invalidManifest = fixtureManifestForArchiveEntries({
     archiveEntries: invalidEntries,
     prodDependencyLockHash,
@@ -2285,7 +2215,7 @@ test("package declares CI/release scripts for runtime dependency packs", async (
     assert.notEqual(invalidRun.status, 0)
     assert.match(
       `${invalidRun.stdout}${invalidRun.stderr}`,
-      /runtime dependency archive must include runtime file node_modules\/sqlite-vec\/index\.cjs/u,
+      /runtime dependency archive must include runtime file node_modules\/gray-matter\/lib\/parse\.js/u,
     )
 
     const buildOutputRoot = makeTempDir()
@@ -2317,7 +2247,7 @@ test("package declares CI/release scripts for runtime dependency packs", async (
       assert.ok(builtEntries.includes("node_modules/@adraffy/ens-normalize/LICENSE"))
       assert.ok(builtEntries.includes("node_modules/section-matter/index.js"))
       assert.ok(builtEntries.includes("node_modules/@hono/node-server/dist/index.js"))
-      assert.ok(builtEntries.includes("node_modules/sqlite-vec/index.cjs"))
+      assert.ok(builtEntries.includes("node_modules/gray-matter/lib/parse.js"))
       assert.ok(builtEntries.includes("node_modules/unicode-case-folding/LICENSE"))
       assert.ok(builtEntries.includes("node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-compat.js"))
       assert.ok(builtEntries.includes("node_modules/express/lib/express.js"))
@@ -2481,6 +2411,17 @@ test("runtime dependency pack builder handles long paths and CLI argument edge c
 
     assert.equal(
       await runRuntimeDependencyPackBuildCli({
+        argv: ["--output-root", cliOutputRoot],
+        io,
+      }),
+      0,
+    )
+    assert.match(stdout.join(""), /runtime dependency pack built.*any-any-node-any/u)
+    assert.equal(stderr.join(""), "")
+    resetIo()
+
+    assert.equal(
+      await runRuntimeDependencyPackBuildCli({
         argv: [
           "--output-root",
           cliOutputRoot,
@@ -2508,20 +2449,15 @@ test("runtime dependency pack builder handles long paths and CLI argument edge c
       mcpRoot,
       packageJson,
       packageLock,
-      platform: process.platform,
-      arch: process.arch,
-      nodeAbi: process.versions.modules,
+      platform: "any",
+      arch: "any",
+      nodeAbi: "any",
     })
     const defaultVerifyStatus = await runRuntimeDependencyPackVerifyCli({ argv: [], io })
-    if (existsSync(defaultPackPaths.packDir)) {
-      assert.equal(defaultVerifyStatus, 0)
-      assert.match(stdout.join(""), /runtime dependency pack verified/u)
-      assert.equal(stderr.join(""), "")
-    } else {
-      assert.equal(defaultVerifyStatus, 1)
-      assert.equal(stdout.join(""), "")
-      assert.match(stderr.join(""), /runtime dependency pack manifest runtime-deps\.manifest\.json is missing/u)
-    }
+    assert.equal(existsSync(defaultPackPaths.packDir), true)
+    assert.equal(defaultVerifyStatus, 0)
+    assert.match(stdout.join(""), /runtime dependency pack verified/u)
+    assert.equal(stderr.join(""), "")
     resetIo()
 
     assert.equal(
