@@ -991,11 +991,12 @@ test("MCP entrypoint keeps a diagnostic MCP live when the current runtime pack i
   const fixture = makeFixture()
   try {
     const artifactsRoot = path.join(fixture.mcpRoot, "artifacts", "runtime-deps", packageJson.version)
-    const actualTargetDir = path.join(artifactsRoot, hostTarget)
+    const activeTarget = existsSync(path.join(artifactsRoot, hostTarget)) ? hostTarget : "any-any-node-any"
+    const actualTargetDir = path.join(artifactsRoot, activeTarget)
     const wrongTargetDir = path.join(artifactsRoot, `${process.platform}-${process.arch}-node-0`)
     let seedTargetDir
     if (existsSync(actualTargetDir)) {
-      seedTargetDir = path.join(artifactsRoot, `${hostTarget}.saved-for-test`)
+      seedTargetDir = path.join(artifactsRoot, `${activeTarget}.saved-for-test`)
       renameSync(actualTargetDir, seedTargetDir)
     } else {
       seedTargetDir = readdirSync(artifactsRoot)
@@ -1035,7 +1036,7 @@ test("MCP entrypoint keeps a diagnostic MCP live when the current runtime pack i
     )
     assert.ok(
       status.runtime.paths_checked.some((checked) =>
-        checked.startsWith(path.join(artifactsRoot, hostTarget) + path.sep)),
+        checked.startsWith(path.join(artifactsRoot, activeTarget) + path.sep)),
       "diagnostic evidence must include the checked runtime target path",
     )
     assert.equal(result.doctor.result.isError, undefined)

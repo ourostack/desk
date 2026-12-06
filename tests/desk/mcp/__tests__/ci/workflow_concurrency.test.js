@@ -14,22 +14,15 @@ const read = (name) => load(readFileSync(path.join(workflows, name), "utf8"))
 test("the runtime packs are built for every shipped target", () => {
   const jobs = read("desk-mcp-tests.yml").jobs
   assert.deepEqual(jobs["desk-runtime-packs"].strategy.matrix.include.map(item => item.target).sort(), [
-    "linux-x64-node-127",
-    "linux-x64-node-137",
-    "linux-x64-node-147",
-    "win32-x64-node-137",
-    "win32-x64-node-147",
+    "any-any-node-any",
   ])
 })
 
-test("both Darwin runtime packs are built in the macOS checks job, on a supported standard Apple-silicon image", () => {
+test("the macOS checks job runs on a supported standard Apple-silicon image and leaves universal pack building to desk-runtime-packs", () => {
   const mac = read("desk-mcp-tests.yml").jobs["macos-checks"]
   assert.ok(["macos-latest", "macos-15", "macos-26"].includes(mac["runs-on"]), `${mac["runs-on"]} must be a supported standard ARM64 image`)
   const packs = mac.steps.filter(step => step.uses === "./.github/actions/build-runtime-pack").map(step => step.with)
-  assert.deepEqual(packs, [
-    { target: "darwin-arm64-node-127", node: "22.23.2", platform: "darwin", arch: "arm64", node_abi: "127" },
-    { target: "darwin-arm64-node-137", node: "24.18.0", platform: "darwin", arch: "arm64", node_abi: "137" },
-  ])
+  assert.deepEqual(packs, [])
 })
 
 // Every leg runs on every event: a pull request runs everything main runs (AGENTS.md, "CI tiers"), so a matrix names its legs outright.

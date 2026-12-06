@@ -171,3 +171,20 @@ test("use_shipped_node shows a module ABI with no known Node major as an ABI", a
   assert.match(message, /^This machine runs Node with module ABI 153, and Desk ships runtime packs for Node 24 and Node with module ABI 153 on win32-x64\./u)
   assert.match(message, /Install Node with module ABI 153 for your user/u)
 })
+
+test("use_shipped_node handles the universal pure-JS pack with and without a current ABI", async () => {
+  const { createRuntimeDiagnostic } = await loadDiagnostics()
+  const universal = [{ id: "any-any-node-any", platform: "any", arch: "any", node_abi: "any" }]
+  const withAbi = createRuntimeDiagnostic({
+    reason: "no_compatible_node",
+    currentTarget: { id: "darwin-x64-node-115", platform: "darwin", arch: "x64", node_abi: "115" },
+    shippedTargets: universal,
+  })
+  assert.match(withAbi.remediation[0].message, /^This machine runs Node 20 \(module ABI 115\), and Desk needs Node 22\.18 or later\. Install Node 24 for your user/u)
+  const withoutAbi = createRuntimeDiagnostic({
+    reason: "no_compatible_node",
+    currentTarget: { id: "darwin-x64-node-unknown", platform: "darwin", arch: "x64" },
+    shippedTargets: universal,
+  })
+  assert.match(withoutAbi.remediation[0].message, /^Desk needs Node 22\.18 or later\. Install Node 24 for your user/u)
+})

@@ -608,7 +608,7 @@ test("root generated-artifact verifier covers defensive helper and CLI branches"
     )
 
     const defaultExpectation = await generatedArtifacts.productionRuntimePackExpectation()
-    assert.equal(defaultExpectation.target, "darwin-arm64-node-127")
+    assert.equal(defaultExpectation.target, "any-any-node-any")
     const processIoVerify = await generatedArtifacts.verifyGeneratedArtifacts()
     assert.equal(processIoVerify.ok, true, processIoVerify.errors.join("\n"))
     const defaultVerifyStdout = []

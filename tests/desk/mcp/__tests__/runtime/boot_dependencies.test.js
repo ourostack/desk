@@ -76,6 +76,33 @@ test("ensureBootDependencies leaves everything alone when gray-matter is already
   assert.equal(restored, false)
 })
 
+test("ensureBootDependencies resolves the universal pack when support-matrix.json ships any-any-node-any", async () => {
+  const mcpRoot = await fakePlugin()
+  const matrixDir = path.join(mcpRoot, "artifacts", "runtime-deps", "9.9.9")
+  await fs.mkdir(matrixDir, { recursive: true })
+  await fs.writeFile(path.join(matrixDir, "support-matrix.json"), JSON.stringify({
+    schema_version: 1,
+    plugin: { name: "x", version: "9.9.9" },
+    targets: [{ id: "any-any-node-any", platform: "any", arch: "any", node_abi: "any" }],
+  }))
+  const cache = await mkTempRoot("desk-boot-deps-universal-")
+  let restoreArgs = null
+  const result = ensureBootDependencies({
+    mcpRoot,
+    env: { DESK_RUNTIME_CACHE_DIR: cache },
+    platform: "darwin",
+    arch: "x64",
+    nodeAbi: "137",
+    requireFrom: fakeRequire({ resolves: (file) => file.startsWith(cache) }),
+    restore: (args) => { restoreArgs = args },
+  })
+  assert.deepEqual(result, { source: "runtime-cache", runtimeCacheDir: cache })
+  assert.equal(restoreArgs.target, "any-any-node-any")
+  assert.equal(restoreArgs.platform, "any")
+  assert.equal(restoreArgs.arch, "any")
+  assert.equal(restoreArgs.nodeAbi, "any")
+})
+
 test("ensureBootDependencies restores the runtime pack into the runtime cache folder and registers its gray-matter", async () => {
   const mcpRoot = await fakePlugin()
   const cache = await mkTempRoot("desk-boot-deps-cache-")
@@ -153,7 +180,12 @@ test("session-boot.js run from a plugin folder with no node_modules still parses
   const target = `${process.platform}-${process.arch}-node-${abi}`
   const packRoot = path.join(MCP_ROOT, "artifacts", "runtime-deps")
   const versions = await fs.readdir(packRoot)
-  const covered = (await Promise.all(versions.map((v) => fs.stat(path.join(packRoot, v, target)).then(() => true, () => false)))).some(Boolean)
+  const covered = (await Promise.all(versions.map(async (v) => {
+    for (const candidate of [target, "any-any-node-any"]) {
+      if (await fs.stat(path.join(packRoot, v, candidate)).then(() => true, () => false)) return true
+    }
+    return false
+  }))).some(Boolean)
   if (!covered) return t.skip(`no shipped runtime pack for ${target}`)
 
   const pluginCopy = await mkTempRoot("desk-boot-plugin-")

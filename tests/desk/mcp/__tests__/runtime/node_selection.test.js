@@ -131,6 +131,36 @@ test("Node probes execute candidates directly and selection requires an exact sh
     assert.deepEqual(call.args.slice(0, 2), ["--input-type=module", "--eval"])
     assert.match(call.args[2], /process\.versions\.modules/u)
   }
+
+  // Universal pack accepts any Node meeting the engines floor on any architecture (e.g., Intel Mac darwin-x64),
+  // while rejecting Nodes below the floor or with unreadable version strings.
+  const universalTargets = [{ id: "any-any-node-any", platform: "any", arch: "any", node_abi: "any" }]
+  const universalMatch = selectCompatibleNode({
+    candidates: ["/fixture/bad", "/fixture/node-20", "/fixture/node-22-17", "/fixture/node-22-18"],
+    currentTarget: { id: "darwin-x64-node-115", platform: "darwin", arch: "x64", node_abi: "115" },
+    env: {},
+    nodeFloor: [22, 18, 0],
+    probe: (executable) => {
+      if (executable.endsWith("bad")) return { ok: true, executable, platform: "darwin", arch: "x64", node_abi: "127", node_version: null }
+      if (executable.endsWith("node-20")) return { ok: true, executable, platform: "darwin", arch: "x64", node_abi: "115", node_version: "v20.19.5" }
+      if (executable.endsWith("node-22-17")) return { ok: true, executable, platform: "darwin", arch: "x64", node_abi: "127", node_version: "v22.17.9" }
+      return { ok: true, executable, platform: "darwin", arch: "x64", node_abi: "127", node_version: "v22.18.0" }
+    },
+    shippedTargets: universalTargets,
+  })
+  assert.equal(universalMatch.mode, "reexec")
+  assert.equal(universalMatch.executable, "/fixture/node-22-18")
+  assert.equal(universalMatch.target.id, "any-any-node-any")
+
+  const malformedVersion = selectCompatibleNode({
+    candidates: ["/fixture/nan"],
+    currentTarget: { id: "darwin-x64-node-115", platform: "darwin", arch: "x64", node_abi: "115" },
+    env: {},
+    probe: (executable) => ({ ok: true, executable, platform: "darwin", arch: "x64", node_abi: "127", node_version: "v22.x.0" }),
+    shippedTargets: universalTargets,
+  })
+  assert.equal(malformedVersion.mode, "diagnostic")
+  assert.equal(malformedVersion.reason, "no_compatible_node")
 })
 
 test("Node selection falls back diagnostically on no match and never probes after the re-exec guard", async () => {

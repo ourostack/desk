@@ -610,16 +610,20 @@ test("a session that never reaches ready never switches a deliberate git switch 
   assert.match(write.payload.fix, /desk_doctor with \{"repair":"switch_state_branch"\}/u)
 })
 
-// A Node that bootstrap.cjs does not run Desk in (no shipped pack for its ABI here), so it re-runs index.js as a child under this Node. It must understand --import in NODE_OPTIONS (Node 20 and later).
+// A Node that bootstrap.cjs does not run Desk in (below the engines floor, or no shipped pack for its ABI here), so it re-runs index.js as a child under a compatible Node. It must understand --import in NODE_OPTIONS (Node 20 and later).
 function reexecNode() {
-  const shipped = JSON.parse(readFileSync(path.join(mcpRoot, "artifacts", "runtime-deps", `${JSON.parse(readFileSync(path.join(mcpRoot, "package.json"), "utf8")).version}`, "support-matrix.json"), "utf8"))
+  const pkg = JSON.parse(readFileSync(path.join(mcpRoot, "package.json"), "utf8"))
+  const shipped = JSON.parse(readFileSync(path.join(mcpRoot, "artifacts", "runtime-deps", `${pkg.version}`, "support-matrix.json"), "utf8"))
+  const universal = shipped.targets.some((target) => target.platform === "any" && target.arch === "any" && String(target.node_abi) === "any")
   const abis = new Set(shipped.targets.filter((target) => target.platform === process.platform && target.arch === process.arch).map((target) => String(target.node_abi)))
   const candidates = [...installedNodesByMajor().values()].map((entry) => entry.executable)
   for (const executable of ["/usr/local/bin/node", "/usr/bin/node", "/opt/homebrew/bin/node"]) if (existsSync(executable)) candidates.push(executable)
   for (const executable of candidates) {
     const probe = spawnSync(executable, ["-p", "process.versions.modules + ' ' + process.versions.node"], { encoding: "utf8" })
     const [abi, version] = (probe.stdout ?? "").trim().split(" ")
-    if (probe.status === 0 && Number(version?.split(".")[0]) >= 20 && !abis.has(abi)) return executable
+    const major = Number(version?.split(".")[0])
+    if (probe.status !== 0 || !(major >= 20)) continue
+    if (universal ? major < 22 : !abis.has(abi)) return executable
   }
   return null
 }
