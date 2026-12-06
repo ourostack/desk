@@ -223,12 +223,12 @@ This path provides MCP tools only; there is no worker activation, default agent 
 ## Dependencies
 
 - `@modelcontextprotocol/sdk` — MCP server framework
-- `better-sqlite3` — local SQLite for the search index
 - `gray-matter` — YAML frontmatter parser
+- `node:sqlite` (Node built-in) — local SQLite for the search index and vector cache
 
-`better-sqlite3` is a native dependency. Healthy plugin activation restores the committed production runtime pack into a writable cache. The pack still carries `sqlite-vec`, which only the admission worker's warm-up loads; it goes with the next pack rebuild.
+All npm dependencies are pure JavaScript with no native addons. Healthy plugin activation restores the committed universal runtime pack (`any-any-node-any`) into a writable cache on any OS, CPU architecture, and Node version `>=22.18.0`.
 
-Desk validates the committed runtime support matrix before loading production dependencies. If the host's Node ABI is unsupported, Desk searches only bounded local Node locations (the active executable, `PATH`, and standard NVM, Volta, asdf, and mise locations) and performs at most one guarded stdio-preserving handoff to a compatible runtime. It never installs, downloads, or reaches the network during startup. If no healthy local path exists, a dependency-free diagnostic MCP remains live with `desk_status` and `desk_doctor`; all mutation tools fail closed with the same diagnosis and offline remediation instead of crashing the host. A missing or corrupt pack for a supported Node is found during admission instead, after the handshake, and is retried in place.
+Desk validates the committed runtime support matrix before loading production dependencies. If the host's Node version is below the engines floor (`>=22.18.0`) or unsupported, Desk searches only bounded local Node locations (the active executable, `PATH`, and standard NVM, Volta, asdf, and mise locations) and performs at most one guarded stdio-preserving handoff to a compatible runtime. It never installs, downloads, or reaches the network during startup. If no healthy local path exists, a dependency-free diagnostic MCP remains live with `desk_status` and `desk_doctor`; all mutation tools fail closed with the same diagnosis and offline remediation instead of crashing the host. A missing or corrupt pack for a supported Node is found during admission instead, after the handshake, and is retried in place.
 
 Diagnostic responses retain `status: "degraded"`, `mode: "diagnostic"`, the precise reason and runtime context, and a nonempty `remediation` list. The failed activation attempt remains visible as `activation_status: "terminal"` with its phase, code, expected/observed evidence, and `retryable: false`; this does not mean the diagnostic server has stopped. Remediation names the in-session step (call `desk_status` after the fix); only a different Node needs the host to reconnect the Desk MCP server. `automatic_actions` is empty when no further automatic recovery is performed.
 
