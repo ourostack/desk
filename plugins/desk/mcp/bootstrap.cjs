@@ -171,7 +171,12 @@ function packAbis(mcpRoot, version, platform, arch) {
   if (!matrix || !Array.isArray(matrix.targets)) return [];
   var abis = [];
   matrix.targets.forEach(function (target) {
-    if (!target || target.platform !== platform || target.arch !== arch) return;
+    if (!target) return;
+    if (target.platform === "any" && target.arch === "any" && String(target.node_abi) === "any") {
+      if (abis.indexOf("any") === -1) abis.push("any");
+      return;
+    }
+    if (target.platform !== platform || target.arch !== arch) return;
     var abi = String(target.node_abi);
     if (abis.indexOf(abi) === -1) abis.push(abi);
   });
@@ -354,7 +359,7 @@ function selectFrom(options) {
     return compareVersions(parseVersion(right.version), parseVersion(left.version)) || left.order - right.order;
   }
   function packed(candidate) {
-    return abis.indexOf(candidate.abi) !== -1;
+    return abis.indexOf("any") !== -1 || abis.indexOf(candidate.abi) !== -1;
   }
   var ordered = compatible.filter(packed).sort(newestFirst).concat(compatible.filter(function (candidate) {
     return !packed(candidate);
@@ -594,7 +599,9 @@ function newestDesk(options) {
     if (typeof engines.node === "string" && !satisfies(options.current.version, engines.node)) return;
     var abis = packAbis(candidateMcp, pkg.version, options.platform, options.arch);
     // A copy that ships a runtime pack must ship one for this Node's ABI when this copy does.
-    if (ownAbis.indexOf(String(options.current.abi)) !== -1 && abis.indexOf(String(options.current.abi)) === -1) return;
+    var ownPacked = ownAbis.indexOf("any") !== -1 || ownAbis.indexOf(String(options.current.abi)) !== -1;
+    var candidatePacked = abis.indexOf("any") !== -1 || abis.indexOf(String(options.current.abi)) !== -1;
+    if (ownPacked && !candidatePacked) return;
     best = { indexFile: path.join(candidateMcp, "index.js"), pluginRoot: pluginRoot, version: plugin.version };
     bestVersion = version;
   });

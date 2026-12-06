@@ -660,6 +660,7 @@ async function handleUnavailableRuntime({
       candidates: nodeCandidateDiscoverer({ env, homeDir }),
       currentTarget: inspection.runtime?.current_target ?? inspection.current_target,
       env,
+      nodeFloor: resolveNodeFloor({ mcpRoot }),
       shippedTargets: inspection.runtime?.shipped_targets ?? inspection.shipped_targets ?? [],
     })
   } catch {

@@ -16,12 +16,36 @@ const defaultMcpRoot = path.resolve(moduleDir, "..", "..")
 const packageLockRelativePath = "plugins/desk/mcp/package-lock.json"
 const embeddedArchiveShaMarker = "<archive-sha256-recorded-in-sidecar>"
 const supportedTargets = [
+  { platform: "any", arch: "any" },
   { platform: "darwin", arch: "arm64" },
   { platform: "darwin", arch: "x64" },
   { platform: "linux", arch: "arm64" },
   { platform: "linux", arch: "x64" },
   { platform: "win32", arch: "x64" },
 ]
+export const UNIVERSAL_TARGET = Object.freeze({
+  id: "any-any-node-any",
+  platform: "any",
+  arch: "any",
+  node_abi: "any",
+})
+
+export function isUniversalRuntimeTarget(target) {
+  return target !== null
+    && typeof target === "object"
+    && target.id === UNIVERSAL_TARGET.id
+    && target.platform === UNIVERSAL_TARGET.platform
+    && target.arch === UNIVERSAL_TARGET.arch
+    && String(target.node_abi) === UNIVERSAL_TARGET.node_abi
+}
+
+export function resolveRuntimeTarget(targets, { target, platform, arch, nodeAbi }) {
+  if (!Array.isArray(targets)) return null
+  const exactId = target ?? `${platform}-${arch}-node-${nodeAbi}`
+  return targets.find((candidate) => candidate?.id === exactId)
+    ?? targets.find((candidate) => isUniversalRuntimeTarget(candidate))
+    ?? null
+}
 const requiredRuntimeFilesByPackage = new Map([
   ["@adraffy/ens-normalize", [
     "dist/index.mjs",
@@ -32,11 +56,6 @@ const requiredRuntimeFilesByPackage = new Map([
     "dist/esm/server/stdio.js",
     "dist/esm/types.js",
   ]],
-  ["better-sqlite3", [
-    "lib/index.js",
-    "lib/database.js",
-    "build/Release/better_sqlite3.node",
-  ]],
   ["gray-matter", [
     "index.js",
     "lib/parse.js",
@@ -46,15 +65,6 @@ const requiredRuntimeFilesByPackage = new Map([
     "lib/js-yaml.js",
     "lib/js-yaml/loader.js",
   ]],
-  ["sqlite-vec", [
-    "index.cjs",
-    "index.mjs",
-  ]],
-  ["sqlite-vec-darwin-arm64", ["vec0.dylib"]],
-  ["sqlite-vec-darwin-x64", ["vec0.dylib"]],
-  ["sqlite-vec-linux-arm64", ["vec0.so"]],
-  ["sqlite-vec-linux-x64", ["vec0.so"]],
-  ["sqlite-vec-windows-x64", ["vec0.dll"]],
   ["unicode-case-folding", [
     "index.js",
     "LICENSE",
@@ -850,8 +860,7 @@ function runtimeFilesForDependency(dependency, { mcpRoot }) {
   const inferredFiles = runtimeFilesUnderPackageDir(
     path.join(mcpRoot, dependency.lock_path),
     path.join(mcpRoot, dependency.lock_path),
-  ).filter((file) => dependency.name !== "better-sqlite3" || !file.startsWith("build/"))
-  // The explicit addon is required; optional compiler outputs and test extensions are not runtime dependencies.
+  )
   const runtimeFiles = unique([...explicitFiles, ...inferredFiles])
   if (runtimeFiles.length === 0) {
     throw Object.assign(new Error(`Add a non-marker runtime file for the dependency: runtime dependency archive must require a non-marker runtime file for ${dependency.name}`), { code: "runtime_deps_add_a_non_marker_runtime" })
