@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
-import Database, { Database as NamedDatabase, normalizeSqliteError } from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
+import Database, { Database as NamedDatabase, loadNodeSqlite, normalizeSqliteError } from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 test("Database default and named exports are the same constructor and track open/close idempotently", () => {
@@ -148,4 +148,63 @@ test("normalizeSqliteError maps known primary and extended errcodes and leaves u
   assert.equal(normalizeSqliteError(plain), plain)
   assert.equal(plain.code, undefined)
   assert.equal(normalizeSqliteError(null), null)
+})
+
+test("loadNodeSqlite suppresses ExperimentalWarning during load and restores process.emitWarning", () => {
+  const original = process.emitWarning
+  const emitted = []
+  const loaded = loadNodeSqlite((specifier) => {
+    assert.equal(specifier, "node:sqlite")
+    process.emitWarning("SQLite is an experimental feature")
+    return { sentinel: true }
+  })
+  assert.deepStrictEqual(loaded, { sentinel: true })
+  assert.equal(process.emitWarning, original)
+  assert.equal(emitted.length, 0)
+})
+
+test("Statement.iterate normalizes SQLite errors thrown while stepping rows", () => {
+  const db = new Database(":memory:")
+  try {
+    db.exec(`
+      CREATE TABLE items (id INTEGER PRIMARY KEY);
+      CREATE TRIGGER forbid_two BEFORE INSERT ON items WHEN NEW.id = 2 BEGIN
+        SELECT RAISE(ABORT, 'two forbidden');
+      END;
+    `)
+    const stmt = db.prepare("INSERT INTO items (id) VALUES (?) RETURNING id")
+    assert.throws(() => [...stmt.iterate(2)], (err) => err?.code === "SQLITE_CONSTRAINT")
+  } finally {
+    db.close()
+  }
+})
+
+test("Database.transaction preserves the root SQLite error when SQLite auto-rolls back", () => {
+  const db = new Database(":memory:")
+  try {
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK)")
+    const ins = db.prepare("INSERT INTO items (id) VALUES (?)")
+    ins.run(1)
+
+    const outerAutoRollback = db.transaction(() => {
+      ins.run(2)
+      // ON CONFLICT ROLLBACK automatically rolls back the active transaction before throwing SQLITE_CONSTRAINT.
+      ins.run(1)
+    })
+    assert.throws(() => outerAutoRollback(), (err) => err?.code === "SQLITE_CONSTRAINT")
+    assert.deepStrictEqual(db.prepare("SELECT id FROM items ORDER BY id").pluck().all(), [1])
+
+    // Nested savepoint when SQLite auto-rolls back the outer transaction must also preserve the root error.
+    const nestedAutoRollback = db.transaction(() => {
+      ins.run(3)
+      const inner = db.transaction(() => {
+        ins.run(1)
+      })
+      inner()
+    })
+    assert.throws(() => nestedAutoRollback(), (err) => err?.code === "SQLITE_CONSTRAINT")
+    assert.deepStrictEqual(db.prepare("SELECT id FROM items ORDER BY id").pluck().all(), [1])
+  } finally {
+    db.close()
+  }
 })

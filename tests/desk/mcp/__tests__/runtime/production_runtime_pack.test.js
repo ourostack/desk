@@ -375,11 +375,12 @@ test("current shipped pack loads current source and the card persistence tools",
     const smoke = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { createRequire } from "node:module"
       import path from "node:path"
+      import { pathToFileURL } from "node:url"
       const require = createRequire(path.join(process.argv[1], "package.json"))
       const matter = require("gray-matter")
       const parsed = matter("---\\ntitle: ok\\n---\\nhello")
       if (parsed.data.title !== "ok") throw new Error("committed pack did not load gray-matter")
-      const { default: Database } = await import(path.join(process.argv[2], "src", "db", "sqlite.js"))
+      const { default: Database } = await import(pathToFileURL(path.join(process.argv[2], "src", "db", "sqlite.js")).href)
       const db = new Database(":memory:")
       try {
         db.exec("CREATE VIRTUAL TABLE t USING fts5(body); INSERT INTO t VALUES ('desk pure js')")

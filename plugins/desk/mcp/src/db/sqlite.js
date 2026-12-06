@@ -23,13 +23,14 @@ const SQLITE_ERROR_CODES = Object.freeze({
 
 let cachedSqlite = null
 
-function loadNodeSqlite() {
-  if (cachedSqlite !== null) return cachedSqlite
+export function loadNodeSqlite(load = nodeRequire) {
+  if (load === nodeRequire && cachedSqlite !== null) return cachedSqlite
   const emitWarning = process.emitWarning
   process.emitWarning = () => {}
   try {
-    cachedSqlite = nodeRequire("node:sqlite")
-    return cachedSqlite
+    const loaded = load("node:sqlite")
+    if (load === nodeRequire) cachedSqlite = loaded
+    return loaded
   } finally {
     process.emitWarning = emitWarning
   }
@@ -83,8 +84,12 @@ class Statement {
 
   *iterate(...params) {
     const iterator = runSqlite(() => this._stmt.iterate(...params))
-    for (const row of iterator) {
-      yield this._plucked ? firstValue(row) : Object.assign({}, row)
+    try {
+      for (const row of iterator) {
+        yield this._plucked ? firstValue(row) : Object.assign({}, row)
+      }
+    } catch (error) {
+      throw normalizeSqliteError(error)
     }
   }
 }
@@ -127,7 +132,11 @@ export class Database {
         return result
       } catch (error) {
         this._txDepth = depth
-        this.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}`)
+        try {
+          this.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}`)
+        } catch {
+          // SQLite may have already rolled back automatically (e.g., ON CONFLICT ROLLBACK, SQLITE_IOERR, SQLITE_CORRUPT).
+        }
         throw error
       }
     }

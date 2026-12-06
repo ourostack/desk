@@ -184,7 +184,8 @@ runs:
           const parsed = matter("---\ntitle: smoke\n---\nhello");
           if (parsed.data.title !== "smoke") throw new Error("gray-matter failed to parse frontmatter");
           const db = new DatabaseSync(":memory:");
-          db.exec("CREATE VIRTUAL TABLE t USING fts5(body); INSERT INTO t VALUES (\"universal pure js pack\")");
+          db.exec("CREATE VIRTUAL TABLE t USING fts5(body)");
+          db.prepare("INSERT INTO t VALUES (?)").run("universal pure js pack");
           const { c } = db.prepare("SELECT count(*) AS c FROM t WHERE t MATCH ?").get("universal");
           db.close();
           if (c !== 1) throw new Error("node:sqlite FTS5 smoke failed");
