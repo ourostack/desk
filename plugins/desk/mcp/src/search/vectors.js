@@ -1,7 +1,7 @@
 // Section vectors, kept in `.state/desk-vectors.sqlite` by section text hash and model, so a text is embedded once and
 // unchanged text is never embedded again. Several sessions on one desk may write it at once; a vector for a text is the
 // same whoever writes it, so the first write wins.
-import Database from "better-sqlite3"
+import Database from "../db/sqlite.js"
 import { existsSync, mkdirSync, renameSync } from "node:fs"
 import * as path from "node:path"
 

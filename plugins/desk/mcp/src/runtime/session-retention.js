@@ -120,7 +120,7 @@ const DEFAULT_DEPS = {
     return r.ok ? Number(r.stdout.split("\t")[0]) * 1024 : null
   },
   openAppDb: async (file) => {
-    const { default: Database } = await import("better-sqlite3")
+    const { default: Database } = await import("../db/sqlite.js")
     const db = new Database(file, { readonly: true, fileMustExist: true })
     return { all: (sql) => db.prepare(sql).all(), close: () => db.close() }
   },

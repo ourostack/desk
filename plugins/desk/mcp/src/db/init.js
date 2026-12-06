@@ -1,14 +1,14 @@
 // SQLite index init.
 //
 // Opens (or creates) the search index, applies schema.sql idempotently and
-// returns a better-sqlite3 Database handle. The search engine opens it in
+// returns a SQLite Database handle. The search engine opens it in
 // memory (`dbPath: ":memory:"`); without `dbPath` it is
 // `<deskRoot>/.state/desk-index.sqlite`.
 
 import { readFileSync, mkdirSync, existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as path from "node:path"
-import Database from "better-sqlite3"
+import Database from "./sqlite.js"
 import { ensureStateIgnored } from "../util/state-ignore.js"
 import { ensureCardGuard } from "../desk/card-commit-guard.js"
 
@@ -29,12 +29,12 @@ export function indexDbPath(deskRoot) {
 
 /**
  * Open (or create) the desk index DB. Applies the schema and returns a
- * ready-to-use better-sqlite3 handle.
+ * ready-to-use SQLite Database handle.
  *
  * @param {string} deskRoot — absolute path to the desk workspace.
  * @param {object} [opts]
  * @param {string} [opts.dbPath] — override the resolved DB path (used by tests).
- * @returns {import("better-sqlite3").Database}
+ * @returns {import("./sqlite.js").Database}
  */
 export function openDb(deskRoot, opts = {}) {
   const dbPath = opts.dbPath ?? indexDbPath(deskRoot)
