@@ -503,28 +503,31 @@ const NEWS_ITEMS = `pageInfo { hasNextPage } nodes { __typename
 const newsQuery = (items) => `query($owner: String!, $name: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { ${items.map(({ number, since }) => `i${number}: issue(number: ${number}) {
   comments(last: 100) { totalCount nodes { databaseId body createdAt updatedAt author ${ACTOR} } }
   timelineItems(since: ${JSON.stringify(since)}, first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) { ${NEWS_ITEMS} } }`).join(" ")} } }`
-/** A GraphQL actor as REST names it: an app's login carries `[bot]` there and its type is Bot. */
-const restUser = (who) => (who?.login ? { login: who.__typename === "Bot" ? `${who.login}[bot]` : who.login, type: who.__typename === "Bot" ? "Bot" : "User" } : null)
+/** A GraphQL actor as REST names it: an app's login carries `[bot]` there and its type is Bot. A deleted account is null in both. */
+const restUser = (who) => (who ? { login: who.__typename === "Bot" ? `${who.login}[bot]` : who.login, type: who.__typename === "Bot" ? "Bot" : "User" } : null)
 const EVENT_NAMES = { LabeledEvent: "labeled", UnlabeledEvent: "unlabeled", ReopenedEvent: "reopened", AssignedEvent: "assigned", UnassignedEvent: "unassigned" }
-/** One issue's news as REST would have answered it, and whether each part is whole: every comment, every event since `since`. */
+/**
+ * One issue's news as REST would have answered it, and whether each part is whole: every comment, every event since `since`.
+ * A cross-reference whose source the token can't read comes as an empty source and is left out, as REST's timeline leaves it.
+ */
 function restNews(found, since) {
-  const items = found.timelineItems?.nodes ?? []
-  const sources = items.filter((n) => n?.__typename === "CrossReferencedEvent" && n.source?.number)
+  const items = found.timelineItems.nodes
+  const sources = items.filter((n) => n.__typename === "CrossReferencedEvent" && n.source?.number)
   return {
     since,
-    comments: (found.comments?.nodes ?? []).map((n) => ({ id: n.databaseId, user: restUser(n.author), body: n.body, created_at: n.createdAt, updated_at: n.updatedAt })),
-    commentsWhole: (found.comments?.totalCount ?? Infinity) <= (found.comments?.nodes ?? []).length,
-    eventsWhole: found.timelineItems?.pageInfo?.hasNextPage === false,
+    comments: found.comments.nodes.map((n) => ({ id: n.databaseId, user: restUser(n.author), body: n.body, created_at: n.createdAt, updated_at: n.updatedAt })),
+    commentsWhole: found.comments.totalCount <= found.comments.nodes.length,
+    eventsWhole: !found.timelineItems.pageInfo.hasNextPage,
     // REST names an assignment's assignee as its actor and whoever made it as its assigner; GraphQL's actor is whoever made it.
-    events: items.filter((n) => EVENT_NAMES[n?.__typename]).map((n) => ({ event: EVENT_NAMES[n.__typename], created_at: n.createdAt, ...("assignee" in n ? { actor: restUser(n.assignee), assignee: restUser(n.assignee), assigner: restUser(n.actor) } : { actor: restUser(n.actor) }), ...(n.label ? { label: { name: n.label.name } } : {}) })),
-    references: sources.map((n) => ({ event: "cross-referenced", created_at: n.createdAt, source: { type: "issue", issue: { number: n.source.number, body: n.source.body, repository_url: `https://api.github.com/repos/${n.source.repository?.nameWithOwner}`, labels: (n.source.labels?.nodes ?? []).map((l) => ({ name: l.name })), ...(n.source.__typename === "PullRequest" ? { pull_request: {} } : {}) } } })),
-    heads: sources.filter((n) => n.source.__typename === "PullRequest").map((n) => [`${n.source.repository?.nameWithOwner}#${n.source.number}`, n.source.headRefName]),
+    events: items.filter((n) => n.__typename in EVENT_NAMES).map((n) => ({ event: EVENT_NAMES[n.__typename], created_at: n.createdAt, ...("assignee" in n ? { actor: restUser(n.assignee), assignee: restUser(n.assignee), assigner: restUser(n.actor) } : { actor: restUser(n.actor) }), ...(n.label ? { label: { name: n.label.name } } : {}) })),
+    references: sources.map((n) => ({ event: "cross-referenced", created_at: n.createdAt, source: { type: "issue", issue: { number: n.source.number, body: n.source.body, repository_url: `https://api.github.com/repos/${n.source.repository.nameWithOwner}`, labels: n.source.labels.nodes.map((l) => ({ name: l.name })), ...(n.source.__typename === "PullRequest" ? { pull_request: {} } : {}) } } })),
+    heads: sources.filter((n) => n.source.__typename === "PullRequest").map((n) => [`${n.source.repository.nameWithOwner}#${n.source.number}`, n.source.headRefName]),
   }
 }
 /**
  * The API as the judging of `repo`'s changed issues sees it: their comments, events and cross-references from one GraphQL read
- * (`api.newsOf`), each REST read it cannot answer whole (more comments than one page holds, more events than one page, another issue
- * or an earlier moment) asked over REST as before. A failed or unaffordable read leaves REST to answer everything.
+ * (`api.newsOf`, from a moment before the earliest any judging asks for), each REST read it cannot answer whole (more comments or
+ * events than one page holds, another issue) asked over REST as before. A failed or unaffordable read leaves REST to answer everything.
  */
 async function newsView(api, repo, items, affordable) {
   if (!api.newsOf || items.length === 0 || !affordable()) return api
@@ -536,11 +539,12 @@ async function newsView(api, repo, items, affordable) {
     ...api,
     comments: (r, n, since, stop) => {
       const x = of(r, n)
-      if (x && (x.commentsWhole || (stop && stop(x.comments)))) return Promise.resolve(stop ? x.comments : x.comments.filter((c) => c.updated_at >= since))
+      if (x?.commentsWhole) return Promise.resolve(stop ? x.comments : x.comments.filter((c) => c.updated_at >= since))
+      if (x && stop?.(x.comments)) return Promise.resolve(x.comments)
       return api.comments(r, n, since, stop)
     },
-    issueEvents: (r, n, since) => { const x = of(r, n); return x?.eventsWhole && since && since >= x.since ? Promise.resolve(x.events) : api.issueEvents(r, n, since) },
-    timeline: (r, n, since) => { const x = of(r, n); return x?.eventsWhole && since && since >= x.since ? Promise.resolve(x.references) : api.timeline(r, n, since) },
+    issueEvents: (r, n, since) => { const x = of(r, n); return x?.eventsWhole ? Promise.resolve(x.events) : api.issueEvents(r, n, since) },
+    timeline: (r, n, since) => { const x = of(r, n); return x?.eventsWhole ? Promise.resolve(x.references) : api.timeline(r, n, since) },
     pull: (r, n) => (heads.has(`${r}#${n}`) ? Promise.resolve({ head: { ref: heads.get(`${r}#${n}`) } }) : api.pull(r, n)),
   }
 }
@@ -1360,8 +1364,9 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
         const part = items.slice(at, at + NEWS_BATCH)
         const data = await graphql(newsQuery(part), { owner, name }).catch(() => null)
         if (!data) break
-        if (Number.isFinite(data.rateLimit?.cost)) meter.graphqlCost = data.rateLimit.cost
-        for (const { number, since } of part) if (data.repository?.[`i${number}`]) out.set(number, restNews(data.repository[`i${number}`], since))
+        if (Number.isFinite(data.rateLimit.cost)) meter.graphqlCost = data.rateLimit.cost
+        // An issue gone since the list was read has no answer: it is read over REST, which says so.
+        for (const { number, since } of part) if (data.repository[`i${number}`]) out.set(number, restNews(data.repository[`i${number}`], since))
       }
       return out
     },
