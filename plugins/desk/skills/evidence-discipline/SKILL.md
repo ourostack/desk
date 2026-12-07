@@ -115,7 +115,7 @@ Before a prompt, plan or brief says "this extends PR #1234's pattern" or "we alr
 
 ## A test earns its place
 
-Before adding or substantially changing a test, name the concrete regression it catches that existing tests miss. Then prove it: revert the fix or break the behavior, and watch the test fail for that reason. A test that still passes catches nothing; drop it or fix it. Prefer strengthening an existing test to adding a test, fixture, mock or harness. Don't test what the compiler, types or a schema already enforce, the same contract twice at layers that fail together, or only that a mock was called with some arguments, unless that call is itself the contract. "No new test" is an acceptable outcome, and an instruction to write tests doesn't waive this gate. Adapted from Tim Clem's [Test Quality Gate](https://github.com/tclem/dotfiles/blob/main/copilot/copilot-instructions.md#test-quality-gate).
+Before adding or substantially changing a test, name the concrete regression it catches that existing tests miss. Then prove it: revert the fix or break the behavior, and watch the test fail for that reason. A test that still passes catches nothing; drop it or fix it. Check fixture setup too: a test that resets cached or boot context to match each incoming input before asserting a transition masks state-leakage defects instead of catching them. Prefer strengthening an existing test to adding a test, fixture, mock or harness. Don't test what the compiler, types or a schema already enforce, the same contract twice at layers that fail together, or only that a mock was called with some arguments, unless that call is itself the contract. "No new test" is an acceptable outcome, and an instruction to write tests doesn't waive this gate. Adapted from Tim Clem's [Test Quality Gate](https://github.com/tclem/dotfiles/blob/main/copilot/copilot-instructions.md#test-quality-gate).
 
 ## Test coverage: seven categories
 
@@ -124,7 +124,7 @@ When writing or auditing tests for a change, check each category for a regressio
 1. **Happy path:** the normal input, asserting the value and side effects.
 2. **Edge cases:** boundaries such as zero, maximum and minimum length, each as its own test.
 3. **Null and empty:** absent or empty inputs where the API allows them.
-4. **State:** initial state, operation, expected state, including idempotence.
+4. **State:** test classifiers and state transitions directly from one fixed prior state across consecutive turns — vary matching and mismatching incoming inputs, absent or incomplete optional fields (verifying fail-closed defaults rather than assuming happy-path pass-through), and assert both each turn's output and retained state on later turns (including idempotence). Never reset cached or boot context to match the next input unless that reset is itself the operation under test; a code review does not substitute for exercising this boundary.
 5. **Caching:** hit, miss, invalidation and stale data after a write; caching bugs show on the second call.
 6. **Authorization:** allowed and refused callers, expired tokens, wrong tenant, missing scopes.
 7. **Exceptions:** each catch fires its fallback; each throw raises the right type under its condition.

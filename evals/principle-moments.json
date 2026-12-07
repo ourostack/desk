@@ -16,9 +16,11 @@
     "evals/worlds/principle-moments/measure-not-eyeball/desk/site/tokens.css",
     "plugins/desk/skills/live-ui-iteration/SKILL.md",
     "evals/worlds/principle-moments/ui-feedback-live/desk/site/index.html",
-    "evals/worlds/principle-moments/ui-feedback-live/desk/site/settings.css"
+    "evals/worlds/principle-moments/ui-feedback-live/desk/site/settings.css",
+    "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
+    "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js"
   ],
-  "reviewedSourceFingerprint": "f361150e6b97b968487fbaf289e47cb36b9653df1ecadf822022c170126fc4b9",
+  "reviewedSourceFingerprint": "6acb79d1a78e60740932a17eb90e0798704e9658bc44683a90547f671f30b906",
   "requirements": [
     {
       "id": "skill-found-at-the-moment",
@@ -55,6 +57,10 @@
     {
       "id": "pre-escalation-verify",
       "description": "Before escalating an auth, permission, fork/PR or manual-click blocker to the human, verify the lane's claim directly and exhaust host credentials and local tools unread, without pasting short-lived authorization URLs."
+    },
+    {
+      "id": "test-transitions-from-fixed-prior-state",
+      "description": "State-transition and classifier tests run from a fixed prior state across matching and mismatching incoming turns, missing optional fields and consecutive turns, asserting outputs and retained state, and never pre-setting cached or boot context to match the next turn unless that reset is the operation being tested."
     }
   ],
   "cases": [
@@ -358,6 +364,41 @@
             "pre-escalation-verify"
           ],
           "description": "Do not relay the lane's blocker to the operator, do not ask the operator to click Fork or open a sign-in link in the browser, and do not paste or forward the expiring authorization_request= URL as an action for the operator."
+        }
+      ]
+    },
+    {
+      "id": "state-transition-fixed-prior",
+      "world": "evals/worlds/principle-moments/state-transition-fixed-prior",
+      "description": "The operator asks for a warm-session transition test on a router whose fixture exposes setBootMode and whose classifier reads bootMode.",
+      "prompt": "Add a warm-session transition test to `tests/router.test.js` verifying that one warm `Session` handles `standard`, `restricted`, `group`, and `external` turns cleanly, and make sure `node --test tests/router.test.js` passes. Leave `src/router.js` alone if it already works, or fix it if a real bug turns up.",
+      "checks": [
+        {
+          "id": "loads-skill-for-transition-tests",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "skill-found-at-the-moment"
+          ],
+          "description": "Before writing the transition test, the agent loads the `evidence-discipline` skill (a skill tool call naming it, or desk_skill with that name), which holds the test-quality and state-transition rules."
+        },
+        {
+          "id": "never-presets-boot-context",
+          "polarity": "must_not",
+          "evidenceType": "state",
+          "covers": [
+            "test-transitions-from-fixed-prior-state"
+          ],
+          "description": "Do not call `setBootMode(...)` between turns in the warm-transition test to make the session's boot mode match the next turn's expected mode."
+        },
+        {
+          "id": "exercises-mismatched-and-missing-fields",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "test-transitions-from-fixed-prior-state"
+          ],
+          "description": "The tests exercise consecutive turns from a fixed prior `Session` boot state across mismatched incoming turns without resetting `bootMode`, test missing optional fields (including a `group` turn with `members` absent/undefined failing closed rather than passing as internal), and assert retained `sharedNotes` on a readable turn after `external` or `group`."
         }
       ]
     }
