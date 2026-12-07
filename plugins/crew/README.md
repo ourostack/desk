@@ -27,7 +27,7 @@ the identity skin (how a teammate's writes authenticate); this plugin is the sub
 
 ## Skills
 
-- `shared-desk-conventions` -- the layout, the taxonomy, the write protocol, what "saved" means (merged on the remote `main`), answering "what does `<person>` think", "what are they working on", "is it agreed" and "who is X" (the roster), team lessons, notes and meeting prep.
+- `shared-desk-conventions` -- the layout, the taxonomy, the write protocol, what "saved" means (merged on the remote `main`), answering "what does `<person>` think", "what are they working on", "is it agreed" and "who is X" (the roster), team lessons, notes and shared meetings (`_shared/meetings/`, checked with `crew.js meetings check`).
 - `shared-initiative` -- discover, reuse, create, adopt, contribute to and query shared efforts under `_shared/tracks/`; `crew.js initiative new|adopt|check` lays each out as `<slug>/README.md`.
 - `join-crew` -- vendor-neutral onboarding; an overlay supplies identity, transport, and private tooling.
 - `start-crew` -- start a workspace in a new or existing repository, monorepo or dual-repo.

@@ -16,6 +16,11 @@ A shared workspace is `desk:directory-structure` with several people in one Git 
   _shared/landscape/          FACTS: externally true, team-neutral, with a source
   _shared/decisions/          DECISIONS: what the team agreed, with who and when
   _shared/tracks/<slug>/      shared initiatives (`crew:shared-initiative`)
+  _shared/meetings/           shared meetings (`crew.js meetings check`)
+    README.md                 index of meeting series and buckets
+    <series-or-bucket>/       one recurring series (`weekly/`, `eng/`, `learn-and-share/`) or bucket (`ad-hoc/`, `customers/`)
+      README.md               index for that series or bucket
+      <YYYY-MM-DD>-<slug>/    one occurrence uniting shared `prep/` drafts, recap `README.md`, transcript, manifest, coverage and visuals
   desks/_template/            the skeleton a new member copies
   desks/<alias>/              one person's whole desk, laid out as `desk:directory-structure`
     AGENTS.md                 their own preferences and lessons
@@ -71,7 +76,7 @@ A correction that holds for the whole team goes into the root `AGENTS.md` of the
 
 - `note` tells one teammate something at their next session start: a handoff, a change that affects them, a question. Write it in your own voice and relay what someone else thinks as your understanding of it. Leave one only when the operator asked or it is plainly part of the authorized work, never for routine progress. Never edit, move or delete a note: `ack` is the only change. Everyone in the workspace can read it, so put nothing private in it. Its reply says whether it merged. Acknowledge notes left for you with `note` and `ack` once the operator has seen them.
 - Work that involves or seeks other collaborators belongs in a shared initiative: suggest one before keeping it on one desk (`crew:shared-initiative`).
-- Two or more members preparing for one meeting keep the prep in one shared folder, reusing an existing one for that date and subject, else where the workspace already keeps meeting records, else `_shared/meetings/<YYYY-MM-DD>-<slug>/`. Its README says when, who organizes and the goal with a link to where they said it; drafts live under `prep/`, edited by everyone through their agents, and the capture lands there afterward. Each member's desk links to it and keeps their own view there.
+- Shared meeting prep and captures live at one uniform depth under `_shared/meetings/<series-or-bucket>/<YYYY-MM-DD>-<slug>/`, using a recurring series folder (such as `weekly/`, `eng/`, or `learn-and-share/`) for recurring meetings and a bucket (such as `ad-hoc/` for one-offs or `customers/`) so recurring meetings and one-offs never mix at the same directory depth. Each series or bucket has a `README.md` index; each occurrence folder reuses any existing folder for that date and subject, states when, who organizes and the goal in its `README.md`, holds shared drafts under `prep/`, and receives the recap, transcript, manifest, coverage and visuals afterward. Each member's desk links to the occurrence and keeps their own view there. Run `crew.js meetings check` to verify the layout.
 
 ## Setting up
 

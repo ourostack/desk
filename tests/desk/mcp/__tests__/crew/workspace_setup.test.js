@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, teamRepo, toBare } from "./_fixtures.js"
 import { crewStatus, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
+import { checkMeetings } from "../../../../../plugins/desk/mcp/src/crew/meetings.js"
 import { crewWorkspace, readCrewRoster } from "../../../../../plugins/desk/mcp/src/desk/crew-roster.js"
 
 const NOW = () => 1767225600000
@@ -31,13 +32,14 @@ test("start on an existing team repository: the plan lists what it adds and the 
     { path: "_meta/desks.md", change: "add" },
     { path: "_shared/decisions/README.md", change: "add" },
     { path: "_shared/landscape/README.md", change: "add" },
+    { path: "_shared/meetings/README.md", change: "add" },
     { path: "desks/_template/AGENTS.md", change: "add" },
     { path: "desks/_template/README.md", change: "add" },
     { path: "desks/_template/_meta/friction.md", change: "add" },
   ])
   assert.deepEqual(plan.outside, ["context/", "guides/", "team/"])
   assert.equal(plan.declaration.shared_writes, undefined)
-  assert.equal(plan.message, "Plan only: nothing was written. Starting a dual-repo crew adds 7 files and appends a section to AGENTS.md. These top-level folders are outside Crew's shape, and nothing in them is moved: context/, guides/, team/. Move their content into the shape with the team afterwards. Run again with --apply to make the change.")
+  assert.equal(plan.message, "Plan only: nothing was written. Starting a dual-repo crew adds 8 files and appends a section to AGENTS.md. These top-level folders are outside Crew's shape, and nothing in them is moved: context/, guides/, team/. Move their content into the shape with the team afterwards. Run again with --apply to make the change.")
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
 })
@@ -62,6 +64,7 @@ test("start a CIT-shaped repository as a dual-repo workspace: a merged pull requ
   assert.match(section, /^\n## Crew workspace\n/u)
   assert.match(section, /\*\*Team facts\*\* go in `_shared\/landscape\/`/u)
   assert.match(section, /\*\*Agreed team decisions\*\* go in `_shared\/decisions\/`/u)
+  assert.match(section, /\*\*Shared meetings\*\* go in `_shared\/meetings\/`/u)
   assert.match(section, /separate \[acme\/team-tooling\]\(https:\/\/github\.com\/acme\/team-tooling\) repository/u)
   // Crew merges its own pull requests, so the team's workflow (which merges only copilot/ branches) is not named.
   assert.doesNotMatch(section, /merge-agent-prs|merge workflow/u)
@@ -69,7 +72,9 @@ test("start a CIT-shaped repository as a dual-repo workspace: a merged pull requ
   assert.match(section, /\*\*Not yet in Crew's shape\*\*: `context\/`, `guides\/`, `team\/`\./u)
   assert.match(section, /join-crew/u)
   const files = mainFiles(repo.bare)
-  for (const added of ["_shared/landscape/README.md", "_shared/decisions/README.md", "desks/_template/_meta/friction.md", "_meta/desks.md"]) assert.ok(files.includes(added), added)
+  for (const added of ["_shared/landscape/README.md", "_shared/decisions/README.md", "_shared/meetings/README.md", "desks/_template/_meta/friction.md", "_meta/desks.md"]) assert.ok(files.includes(added), added)
+  assert.match(onMain(repo.bare, "_shared/meetings/README.md"), /^# Team meetings\n/u)
+  assert.equal(checkMeetings({ repo: repo.clone }).state, "ok")
   assert.equal(files.some((file) => file.startsWith("plugins/")), false)
   assert.deepEqual(JSON.parse(onMain(repo.bare, "_meta/crew.json")), {
     schema_version: 1,
@@ -111,7 +116,7 @@ test("start a monorepo: its plugins/ folder is part of the shape, and the plugin
   const plan = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, now: NOW })
   assert.equal(plan.setup, "monorepo")
   assert.deepEqual(plan.outside, ["notes/"])
-  assert.match(plan.message, /^Plan only: nothing was written\. Starting a monorepo crew adds 8 files\./u)
+  assert.match(plan.message, /^Plan only: nothing was written\. Starting a monorepo crew adds 9 files\./u)
   const result = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh, wait: noWait, now: NOW, apply: true })
   assert.equal(result.state, "published", result.message)
   assert.match(result.message, /now a monorepo Crew workspace/u)
@@ -135,7 +140,7 @@ test("start: a new repository gets Crew's shape and a plain front page", async (
   const repo = await teamRepo({ "README.md": "# Fresh\n", ".gitignore": "node_modules\n" })
   const { gh } = fakeGh(repo.bare, { repos: { "acme/crew-tooling": { "plugins/crew-tools/.claude-plugin/plugin.json": "{}" } } })
   const plan = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, team: "Placeholder Crew", now: NOW })
-  assert.deepEqual(plan.changes.map((change) => change.path), ["AGENTS.md", "_meta/crew.json", "_meta/desks.md", "_shared/decisions/README.md", "_shared/landscape/README.md", "desks/_template/AGENTS.md", "desks/_template/README.md", "desks/_template/_meta/friction.md"])
+  assert.deepEqual(plan.changes.map((change) => change.path), ["AGENTS.md", "_meta/crew.json", "_meta/desks.md", "_shared/decisions/README.md", "_shared/landscape/README.md", "_shared/meetings/README.md", "desks/_template/AGENTS.md", "desks/_template/README.md", "desks/_template/_meta/friction.md"])
   assert.equal(plan.changes[0].change, "add")
   assert.deepEqual(plan.outside, [])
   const result = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh, wait: noWait, now: NOW, apply: true, tooling: { repo: "acme/crew-tooling", path: "plugins/crew-tools", plugin: "crew-tools" } })
@@ -169,7 +174,7 @@ test("start on a local repository with no origin: committed, and the push is lef
 })
 
 test("start refuses what it cannot honor before writing anything, and never overwrites a file", async () => {
-  const repo = await teamRepo({ ...CIT_SHAPED, "_shared/decisions/README.md": "Existing decisions index\n", "_shared/landscape/notes.md": "Existing facts\n" })
+  const repo = await teamRepo({ ...CIT_SHAPED, "_shared/decisions/README.md": "Existing decisions index\n", "_shared/landscape/notes.md": "Existing facts\n", "_shared/meetings/README.md": "Existing meetings index\n" })
   const cases = [
     [{ tooling: { repo: "not a repo" } }, /tooling\.repo: "not a repo" is not owner\/name/u],
     [{ founder: { alias: "Bad Alias", identity: "x" } }, /"Bad Alias" is not a valid alias/u],
@@ -180,9 +185,16 @@ test("start refuses what it cannot honor before writing anything, and never over
     assert.equal(result.state, "refused", JSON.stringify(extra))
     assert.match(result.message, reason)
   }
-  // Existing _shared/decisions/ and _shared/landscape/ folders are kept as they are: nothing is added to them.
+  // Existing _shared/decisions/, _shared/landscape/ and _shared/meetings/ folders are kept as they are: nothing is added to them.
   const kept = await startWorkspace(startCit(repo))
   assert.equal(kept.changes.some((change) => change.path.startsWith("_shared/")), false)
+  const applied = await startWorkspace(startCit(repo, { apply: true, gh: fakeGh(repo.bare).gh }))
+  assert.equal(applied.state, "published", applied.message)
+  assert.equal(onMain(repo.bare, "_shared/meetings/README.md"), "Existing meetings index\n")
+  // Running start again is idempotent and leaves the existing _shared/meetings/README.md untouched.
+  const rerun = await startWorkspace(startCit(repo, { apply: true, gh: fakeGh(repo.bare).gh }))
+  assert.equal(rerun.state, "already_crew")
+  assert.equal(onMain(repo.bare, "_shared/meetings/README.md"), "Existing meetings index\n")
   const taken = await teamRepo({ ...CIT_SHAPED, "_meta/crew.json": "{\"note\":\"someone else's\"}\n" })
   const refused = await startWorkspace(startCit(taken, { apply: true }))
   assert.equal(refused.state, "refused")

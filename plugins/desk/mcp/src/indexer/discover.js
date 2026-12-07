@@ -219,8 +219,9 @@ function shouldSkipDirectory(relPath, rules) {
  */
 export function isIndexable(relPath) {
   // Shared-workspace read-across: every `.md` under `_shared/` (the
-  // team-neutral facts in `_shared/landscape/` + agreed decisions in
-  // `_shared/decisions/`) is indexable regardless of filename. These docs
+  // team-neutral facts in `_shared/landscape/`, agreed decisions in
+  // `_shared/decisions/`, initiatives in `_shared/tracks/`, and shared
+  // meetings in `_shared/meetings/`) is indexable regardless of filename. These docs
   // have arbitrary names (`glossary.md`, `nova-and-twa.md`) that don't match
   // the task-doc vocabulary, but they're the shared brain every agent reads —
   // so `desk_search` must span them. Behavior-preserving: single-desk
