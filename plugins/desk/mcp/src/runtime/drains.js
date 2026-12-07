@@ -485,6 +485,66 @@ const ignoredComment = (comment, rules) => rules.some((rule) => comment.user?.lo
 const isBot = (item) => item.user?.type === "Bot" || (item.user?.login ?? "").toLowerCase().endsWith("[bot]")
 const isBotActor = (actor) => actor?.type === "Bot" || (actor?.login ?? "").toLowerCase().endsWith("[bot]")
 
+/**
+ * What a poll reads of its changed issues, all of them in one GraphQL query a batch: each issue's newest comments, and its label,
+ * reopen, assignment and cross-reference events since a moment before it was last seen. It stands in for the three REST reads an
+ * issue (comments, events, timeline) that spent about 240 of the work login's 5,000 calls an hour on teams-microsoft/tandem's drain
+ * (2026-12-07). Its answers take the REST shapes the judging reads; whatever it cannot answer whole is read over REST as before.
+ */
+const NEWS_BATCH = 20
+const ACTOR = "{ __typename login }"
+const SOURCE = "number body repository { nameWithOwner } labels(first: 100) { nodes { name } }"
+const NEWS_ITEMS = `pageInfo { hasNextPage } nodes { __typename
+  ... on LabeledEvent { createdAt actor ${ACTOR} label { name } } ... on UnlabeledEvent { createdAt actor ${ACTOR} label { name } }
+  ... on ReopenedEvent { createdAt actor ${ACTOR} }
+  ... on AssignedEvent { createdAt actor ${ACTOR} assignee { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } } }
+  ... on UnassignedEvent { createdAt actor ${ACTOR} assignee { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } } }
+  ... on CrossReferencedEvent { createdAt source { __typename ... on Issue { ${SOURCE} } ... on PullRequest { ${SOURCE} headRefName } } } }`
+const newsQuery = (items) => `query($owner: String!, $name: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { ${items.map(({ number, since }) => `i${number}: issue(number: ${number}) {
+  comments(last: 100) { totalCount nodes { databaseId body createdAt updatedAt author ${ACTOR} } }
+  timelineItems(since: ${JSON.stringify(since)}, first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) { ${NEWS_ITEMS} } }`).join(" ")} } }`
+/** A GraphQL actor as REST names it: an app's login carries `[bot]` there and its type is Bot. */
+const restUser = (who) => (who?.login ? { login: who.__typename === "Bot" ? `${who.login}[bot]` : who.login, type: who.__typename === "Bot" ? "Bot" : "User" } : null)
+const EVENT_NAMES = { LabeledEvent: "labeled", UnlabeledEvent: "unlabeled", ReopenedEvent: "reopened", AssignedEvent: "assigned", UnassignedEvent: "unassigned" }
+/** One issue's news as REST would have answered it, and whether each part is whole: every comment, every event since `since`. */
+function restNews(found, since) {
+  const items = found.timelineItems?.nodes ?? []
+  const sources = items.filter((n) => n?.__typename === "CrossReferencedEvent" && n.source?.number)
+  return {
+    since,
+    comments: (found.comments?.nodes ?? []).map((n) => ({ id: n.databaseId, user: restUser(n.author), body: n.body, created_at: n.createdAt, updated_at: n.updatedAt })),
+    commentsWhole: (found.comments?.totalCount ?? Infinity) <= (found.comments?.nodes ?? []).length,
+    eventsWhole: found.timelineItems?.pageInfo?.hasNextPage === false,
+    // REST names an assignment's assignee as its actor and whoever made it as its assigner; GraphQL's actor is whoever made it.
+    events: items.filter((n) => EVENT_NAMES[n?.__typename]).map((n) => ({ event: EVENT_NAMES[n.__typename], created_at: n.createdAt, ...("assignee" in n ? { actor: restUser(n.assignee), assignee: restUser(n.assignee), assigner: restUser(n.actor) } : { actor: restUser(n.actor) }), ...(n.label ? { label: { name: n.label.name } } : {}) })),
+    references: sources.map((n) => ({ event: "cross-referenced", created_at: n.createdAt, source: { type: "issue", issue: { number: n.source.number, body: n.source.body, repository_url: `https://api.github.com/repos/${n.source.repository?.nameWithOwner}`, labels: (n.source.labels?.nodes ?? []).map((l) => ({ name: l.name })), ...(n.source.__typename === "PullRequest" ? { pull_request: {} } : {}) } } })),
+    heads: sources.filter((n) => n.source.__typename === "PullRequest").map((n) => [`${n.source.repository?.nameWithOwner}#${n.source.number}`, n.source.headRefName]),
+  }
+}
+/**
+ * The API as the judging of `repo`'s changed issues sees it: their comments, events and cross-references from one GraphQL read
+ * (`api.newsOf`), each REST read it cannot answer whole (more comments than one page holds, more events than one page, another issue
+ * or an earlier moment) asked over REST as before. A failed or unaffordable read leaves REST to answer everything.
+ */
+async function newsView(api, repo, items, affordable) {
+  if (!api.newsOf || items.length === 0 || !affordable()) return api
+  const news = await api.newsOf(repo, items, affordable).catch(() => null)
+  if (!news?.size) return api
+  const heads = new Map([...news.values()].flatMap((x) => x.heads))
+  const of = (r, n) => (r === repo ? news.get(n) : undefined)
+  return {
+    ...api,
+    comments: (r, n, since, stop) => {
+      const x = of(r, n)
+      if (x && (x.commentsWhole || (stop && stop(x.comments)))) return Promise.resolve(stop ? x.comments : x.comments.filter((c) => c.updated_at >= since))
+      return api.comments(r, n, since, stop)
+    },
+    issueEvents: (r, n, since) => { const x = of(r, n); return x?.eventsWhole && since && since >= x.since ? Promise.resolve(x.events) : api.issueEvents(r, n, since) },
+    timeline: (r, n, since) => { const x = of(r, n); return x?.eventsWhole && since && since >= x.since ? Promise.resolve(x.references) : api.timeline(r, n, since) },
+    pull: (r, n) => (heads.has(`${r}#${n}`) ? Promise.resolve({ head: { ref: heads.get(`${r}#${n}`) } }) : api.pull(r, n)),
+  }
+}
+
 // ── Who edited an issue's body ──
 //
 // An issue whose body changed is news unless every edit made since it was last recorded was a bot's. The proof reads the issue's
@@ -681,7 +741,8 @@ const isDrainLabel = (event) => (event.event === "labeled" || event.event === "u
 /** A label or state change by the polling account while the drain was working: after a wake's delivery and before its turn ran out. The drain does its work through that account, whatever label it touches. */
 const duringTurn = (event, login, turns) => {
   const at = Date.parse(event.created_at)
-  return event.actor?.login?.toLowerCase() === login.toLowerCase() && turns.some((from) => at >= from - TURN_LEAD_MS && at <= from + TURN_MS)
+  // An assignment's maker is its assigner: REST names the assignee as its actor.
+  return (event.assigner ?? event.actor)?.login?.toLowerCase() === login.toLowerCase() && turns.some((from) => at >= from - TURN_LEAD_MS && at <= from + TURN_MS)
 }
 
 /** What made a reopen or a label change news, or null: a label outside the drain's namespace, ignored list and ignored patterns, a reopen that is not the drain claiming the issue, or an assignment change (assigned or unassigned) outside the drain's turn (its own `drain:` label change within a minute). A label or assignee applied within a minute of the issue being opened was part of filing it, and the "new issue" wake shows it. A label, reopen or assignment change by the polling account during the drain's turn is its own work. Closes and mentions are not news. */
@@ -859,13 +920,16 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk })
     todo.push({ issue, key, before, digest, edited, scan: bodyChanged && !edited })
   }
   const verdicts = await attribute(api, drain.repo, state, todo.filter((item) => item.scan), now)
+  const reads = todo.filter((item) => item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
+  // GraphQL's `since` leaves out an item at that very second, so the read starts one second before the reach the REST reads ask for.
+  const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before.updatedAt) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
   for (const item of todo) {
     const { issue, key, before, digest } = item
     const verdict = verdicts.get(issue.number)
     try {
       if (verdict?.kind === "deferred") throw Object.assign(new Error(verdict.message), { code: verdict.code })
       if (verdict?.kind === "news") item.edited = "title or body edited"
-      const why = await changedByOthers(api, drain.repo, issue, before, digest, ignored, rules, item.edited)
+      const why = await changedByOthers(view, drain.repo, issue, before, digest, ignored, rules, item.edited)
       if (verdict?.baseline) seen[key].edits = verdict.baseline
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
     } catch (error) {
@@ -1287,6 +1351,20 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     editPage,
     graphqlCost: () => meter.graphqlCost,
     calls: () => ({ total: meter.total, notModified: meter.notModified }),
+    // A batch is read only while `affordable()` (the GraphQL quota above its reserve); a batch that fails ends the read, and what
+    // the batches before it answered is kept: the rest are read over REST.
+    newsOf: async (repo, items, affordable = () => true) => {
+      const [owner, name] = repo.split("/")
+      const out = new Map()
+      for (let at = 0; at < items.length && affordable(); at += NEWS_BATCH) {
+        const part = items.slice(at, at + NEWS_BATCH)
+        const data = await graphql(newsQuery(part), { owner, name }).catch(() => null)
+        if (!data) break
+        if (Number.isFinite(data.rateLimit?.cost)) meter.graphqlCost = data.rateLimit.cost
+        for (const { number, since } of part) if (data.repository?.[`i${number}`]) out.set(number, restNews(data.repository[`i${number}`], since))
+      }
+      return out
+    },
     timeline: (repo, issue, since) => (since ? recent(`/repos/${repo}/issues/${issue}/timeline`, reachesBack(since)) : all(`/repos/${repo}/issues/${issue}/timeline`)),
     pull: async (repo, number) => (await get(`/repos/${repo}/pulls/${number}`)).body,
   }

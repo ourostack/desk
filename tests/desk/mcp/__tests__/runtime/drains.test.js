@@ -111,6 +111,46 @@ test("does not wake for the drain's own status comment, matched by marker, autho
   matches(w.state().seen["1"], seenAt(T(5)))
 })
 
+test("a poll reads its changed issues' comments, events and cross-references in one GraphQL read, and over REST only what that read can't answer whole", async () => {
+  const w = await world([1, 2, 3, 4, 5].map((n) => issue(n, T(0))))
+  await w.poll()
+  const rest = []
+  w.comments = async (_repo, n) => { rest.push(`comments ${n}`); return [] }
+  w.events = async (_repo, n) => { rest.push(`events ${n}`); return [] }
+  w.timeline = async (_repo, n) => { rest.push(`timeline ${n}`); return [] }
+  w.pull = async (_repo, n) => { rest.push(`pull ${n}`); return {} }
+  const asked = []
+  const reference = (number, extra = {}) => ({ event: "cross-referenced", created_at: T(5), source: { type: "issue", issue: { number, body: "", repository_url: `https://api.github.com/repos/${DRAIN.repo}`, labels: [], ...extra } } })
+  const whole = { since: "", commentsWhole: true, eventsWhole: true, events: [], references: [], heads: [] }
+  w.api.newsOf = async (repo, items) => {
+    asked.push([repo, items])
+    return new Map([
+      [1, { ...whole, since: items[0].since, comments: [{ id: 9, user: { login: "someone", type: "User" }, body: "Still broken.", created_at: T(5), updated_at: T(5) }] }],
+      [2, { ...whole, since: items[1].since, comments: [], events: [labelEvent(T(5), "bug")] }],
+      [3, { ...whole, since: items[2].since, comments: [], commentsWhole: false, eventsWhole: false }],
+      [4, { ...whole, since: items[3].since, comments: [], references: [reference(12, { pull_request: {} })], heads: [[`${DRAIN.repo}#12`, "drain/4"]] }],
+      [5, { ...whole, since: items[4].since, comments: [], references: [reference(40)] }],
+    ])
+  }
+  w.issues = [1, 2, 3, 4, 5].map((n) => issue(n, T(5)))
+  await w.poll()
+  assert.deepEqual(asked, [[DRAIN.repo, [1, 2, 3, 4, 5].map((number) => ({ number, since: "2026-11-13T00:58:59Z" }))]], "one read for every changed issue, from a minute (and a second: GraphQL's since leaves its own second out) before it was last seen")
+  assert.deepEqual(w.sent, [[DRAIN.session, "New or changed issues in acme/widgets: #1 Issue 1 (comment 9 by someone), #2 Issue 2 (labeled bug), #5 Issue 5 (cross-reference from acme/widgets#40). Drain them."]])
+  assert.deepEqual(rest, ["comments 3", "events 3", "timeline 3", "comments 40"], "over REST only the issue with more comments or events than one page, and the comments of another issue a cross-reference names; a drain pull request's branch comes from the read")
+  rest.length = 0
+  w.api.graphqlQuota = () => ({ remaining: 10, limit: 5000, reset: NOW / 1000 + 600 })
+  w.issues = [issue(1, T(9)), ...[2, 3, 4, 5].map((n) => issue(n, T(5)))]
+  asked.length = 0
+  await w.poll()
+  assert.deepEqual([asked, rest], [[], ["comments 1", "events 1", "timeline 1"]], "a GraphQL quota at its reserve reads nothing over GraphQL")
+  delete w.api.graphqlQuota
+  w.api.newsOf = async () => { throw new Error("refused") }
+  w.issues = [issue(1, T(12)), ...[2, 3, 4, 5].map((n) => issue(n, T(5)))]
+  rest.length = 0
+  await w.poll()
+  assert.deepEqual(rest, ["comments 1", "events 1", "timeline 1"], "a GraphQL read that fails leaves REST to answer, as before")
+})
+
 test("does not wake when the drain's label changes land after its status comment, nor when it edits that comment again", async () => {
   const w = await world([issue(1, T(0))])
   await w.poll()
@@ -1374,6 +1414,43 @@ test("conditional requests: a stored tag goes out as If-None-Match, a 304 is cou
   await assert.rejects(api.changedIssues("o/r", "2026-11-13T00:58:00Z"), (error) => error.code === "drains_github_refused" && /GitHub refused the request with HTTP 403 for \/repos\/o\/r\/issues/u.test(error.message) && !/gh auth/u.test(error.message))
   await assert.rejects(api.changedIssues("o/r", "2026-11-13T00:58:00Z"), /rate limited until the next window \(HTTP 429/u)
   await assert.rejects(api.changedIssues("o/r", "2026-11-13T00:58:00Z"), (error) => error.code === "drains_github_refused" && !error.rateLimited, "a refusal whose body cannot be read is not called a rate limit, nor a credential problem")
+})
+
+test("newsOf reads the changed issues in one GraphQL query and answers in REST's shapes: an app's login with [bot], label, assignment and cross-reference events, a pull request's head, and whether each part is whole", async () => {
+  const spawn = () => ({ status: 0, stdout: "tok" })
+  const bodies = []
+  const answer = { data: { rateLimit: { cost: 1 }, repository: {
+    i7: { comments: { totalCount: 1, nodes: [{ databaseId: 70, body: "Report.", createdAt: "a", updatedAt: "b", author: { __typename: "Bot", login: "github-actions" } }] },
+      timelineItems: { pageInfo: { hasNextPage: false }, nodes: [
+        { __typename: "LabeledEvent", createdAt: "c", actor: { __typename: "User", login: "ari" }, label: { name: "bug" } },
+        { __typename: "AssignedEvent", createdAt: "d", actor: { __typename: "User", login: "ari" }, assignee: { __typename: "User", login: "lee" } },
+        { __typename: "CrossReferencedEvent", createdAt: "e", source: { __typename: "PullRequest", number: 12, body: "Fixes #7", headRefName: "drain/7", repository: { nameWithOwner: "o/r" }, labels: { nodes: [{ name: "drain: fixing" }] } } },
+      ] } },
+    i8: { comments: { totalCount: 101, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: true }, nodes: [] } },
+  } } }
+  const fetchImpl = async (url, init) => { bodies.push([url, JSON.parse(init.body)]); return response(answer) }
+  const api = await connectGithub("work", { spawn, fetchImpl, login: "work" })
+  const news = await api.newsOf("o/r", [{ number: 7, since: "2026-12-07T10:00:00Z" }, { number: 8, since: "2026-12-07T10:01:00Z" }])
+  assert.equal(bodies.length, 1)
+  assert.equal(bodies[0][0], "https://api.github.com/graphql")
+  assert.deepEqual(bodies[0][1].variables, { owner: "o", name: "r" })
+  assert.match(bodies[0][1].query, /i7: issue\(number: 7\)[\s\S]*timelineItems\(since: "2026-12-07T10:00:00Z"[\s\S]*i8: issue\(number: 8\)/u)
+  assert.deepEqual(news.get(7), {
+    since: "2026-12-07T10:00:00Z", commentsWhole: true, eventsWhole: true,
+    comments: [{ id: 70, user: { login: "github-actions[bot]", type: "Bot" }, body: "Report.", created_at: "a", updated_at: "b" }],
+    events: [{ event: "labeled", created_at: "c", actor: { login: "ari", type: "User" }, label: { name: "bug" } }, { event: "assigned", created_at: "d", actor: { login: "lee", type: "User" }, assignee: { login: "lee", type: "User" }, assigner: { login: "ari", type: "User" } }],
+    references: [{ event: "cross-referenced", created_at: "e", source: { type: "issue", issue: { number: 12, body: "Fixes #7", repository_url: "https://api.github.com/repos/o/r", labels: [{ name: "drain: fixing" }], pull_request: {} } } }],
+    heads: [["o/r#12", "drain/7"]],
+  })
+  matches(news.get(8), { commentsWhole: false, eventsWhole: false })
+  assert.deepEqual(api.calls(), { total: 1, notModified: 0 })
+  // 21 issues are two batches: a second that fails keeps what the first answered, and none is read while the quota says no.
+  const many = Array.from({ length: 21 }, (_, i) => ({ number: 100 + i, since: "s" }))
+  const first = { data: { rateLimit: { cost: 1 }, repository: Object.fromEntries(many.slice(0, 20).map(({ number }) => [`i${number}`, { comments: { totalCount: 0, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] } }])) } }
+  const queue = [response(first), response({}, { status: 502 }), response({}, { status: 502 })]
+  const batched = await connectGithub("work", { spawn, fetchImpl: async () => queue.shift(), login: "work" })
+  assert.deepEqual([...(await batched.newsOf("o/r", many)).keys()], many.slice(0, 20).map(({ number }) => number))
+  assert.equal((await batched.newsOf("o/r", many, () => false)).size, 0)
 })
 
 test("asks GitHub who the active account is when none is configured", async () => {
