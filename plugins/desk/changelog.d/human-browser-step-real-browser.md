@@ -1,0 +1,3 @@
+### A human-only browser step goes to the person's real browser
+
+`interaction-style` now says where a browser step only the person can do (a bot check, a password, MFA) happens: in their real, signed-in browser through the harness's extension bridge (GitHub Copilot Browser on Copilot, Claude in Chrome on Claude Code, the equivalent elsewhere). It is never a headless agent copy they cannot see, and never OS-level screen control. Headless stays the default for work that needs no live session, and agents check the bridge is connected before a handoff and report it unavailable rather than ask the person to act in a window that does not exist.
