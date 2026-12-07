@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.957 — 2026-12-07
+
+Crew workspaces now treat `_shared/meetings/` as a first-class shared directory: `crew.js start --apply` scaffolds `_shared/meetings/README.md` when `_shared/meetings/` is absent, and `crew.js meetings check` verifies the `<series-or-bucket>/<YYYY-MM-DD>-<slug>/` layout with a concrete fix for each problem.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.956 — 2026-12-07
 
 Desk's MCP server now vendors Ouro UI v1.3.909, moved by Ouro Current.

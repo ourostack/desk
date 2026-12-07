@@ -1,1 +1,0 @@
-Crew workspaces now treat `_shared/meetings/` as a first-class shared directory: `crew.js start --apply` scaffolds `_shared/meetings/README.md` when `_shared/meetings/` is absent, and `crew.js meetings check` verifies the `<series-or-bucket>/<YYYY-MM-DD>-<slug>/` layout with a concrete fix for each problem.
