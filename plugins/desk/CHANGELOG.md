@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.952 — 2026-12-07
+
+Desk's MCP server now vendors Ouro UI v1.3.905, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.951 — 2026-12-07
 
 [`evidence-discipline`](skills/evidence-discipline/SKILL.md) now requires state-transition and classifier tests to run from one fixed prior state across matching and mismatching incoming turns, absent or incomplete optional fields, and retained state on later turns, without pre-setting cached or boot context to match the next input unless that reset is itself the operation under test.
