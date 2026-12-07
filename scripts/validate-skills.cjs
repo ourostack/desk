@@ -305,6 +305,60 @@ function listSkillFiles(dir, options, out) {
 // description non-empty + <=1024 chars. A description over 1024 chars fails to load
 // in the Copilot CLI and other Agent Skills runtimes. The authoring rubric for
 // writing tight descriptions lives in the skill-management skill.
+const skillFrontmatterKeys = new Set(["name", "description", "license", "compatibility", "metadata", "allowed-tools"]);
+const skillNamePattern = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u;
+const maxCompatibilityLength = 500;
+
+function frontmatterTopLevelKeys(frontmatter) {
+  return frontmatter
+    .split("\n")
+    .map((line) => /^([^\s#:][^:]*):(?:\s|$)/u.exec(line)?.[1].trim())
+    .filter(Boolean);
+}
+
+// Metadata must be a string-to-string map: indented "key: value" lines whose values are quoted or plain non-scalar text.
+function metadataProblem(frontmatter) {
+  const lines = frontmatter.split("\n");
+  const start = lines.findIndex((line) => /^metadata:/u.test(line));
+  if (start === -1) return null;
+  const inline = lines[start].replace(/^metadata:\s*/u, "").trim();
+  if (inline !== "") return "metadata must be a map of string keys to string values";
+  let entries = 0;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim() === "") continue;
+    if (!/^\s+/u.test(line)) break;
+    const match = /^\s+([^\s:][^:]*):\s*(.*)$/u.exec(line);
+    const value = match?.[2].trim() ?? "";
+    if (!match || value === "" || /^(true|false|null|~|-?\d+(\.\d+)?)$/iu.test(value) || /^[[{]/u.test(value)) {
+      return `metadata entry "${line.trim()}" must be a string-to-string pair`;
+    }
+    entries += 1;
+  }
+  return entries === 0 ? "metadata must not be empty" : null;
+}
+
+function validateSkillFrontmatterSpec(file, frontmatter, name) {
+  if (!skillNamePattern.test(name)) {
+    throw new Error(`${file}: frontmatter name "${name}" must be lowercase letters, digits and hyphens, not starting or ending with a hyphen`);
+  }
+  if (name.includes("--")) {
+    throw new Error(`${file}: frontmatter name "${name}" must not contain consecutive hyphens`);
+  }
+  const extra = [...new Set(frontmatterTopLevelKeys(frontmatter))].filter((key) => !skillFrontmatterKeys.has(key));
+  if (extra.length > 0) {
+    throw new Error(`${file}: frontmatter has keys outside the Agent Skills spec (${extra.join(", ")}); allowed: ${[...skillFrontmatterKeys].join(", ")}`);
+  }
+  const compatibility = frontmatterScalar(frontmatter, "compatibility");
+  if (compatibility !== null && (compatibility.length < 1 || compatibility.length > maxCompatibilityLength)) {
+    throw new Error(`${file}: frontmatter compatibility must be 1 to ${maxCompatibilityLength} characters (${compatibility.length})`);
+  }
+  const problem = metadataProblem(frontmatter);
+  if (problem) {
+    throw new Error(`${file}: frontmatter ${problem}`);
+  }
+}
+
 function validateSkillDescriptionLimits(options = {}) {
   const maxLen = maxSkillDescriptionLength;
   const maxNameLen = 64;
@@ -325,6 +379,7 @@ function validateSkillDescriptionLimits(options = {}) {
     if (!hasText(name)) {
       throw new Error(`${file}: frontmatter name is missing`);
     }
+    validateSkillFrontmatterSpec(file, frontmatter, name);
     if (name.length > maxNameLen) {
       throw new Error(`${file}: frontmatter name exceeds ${maxNameLen} characters (${name.length})`);
     }

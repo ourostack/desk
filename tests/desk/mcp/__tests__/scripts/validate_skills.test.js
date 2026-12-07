@@ -332,7 +332,7 @@ test("validateSkillDescriptionLimits accepts quoted and folded descriptions and 
     try { return fn() } finally { console.log = original }
   }
   for (const body of [
-    "---\nname: evidence-discipline\ndescription: >-\n  Folded trigger text that stays under the limit.\ntags:\n  - worker\n---\n# Evidence discipline\n",
+    "---\nname: evidence-discipline\ndescription: >-\n  Folded trigger text that stays under the limit.\nlicense: MIT\n---\n# Evidence discipline\n",
     "---\nname: evidence-discipline\ndescription: \"High-risk scenarios: wrappers and warnings\"\n---\n# Evidence discipline\n",
     "---\nname: evidence-discipline\ndescription: 'High-risk scenarios: wrappers and warnings'\n---\n# Evidence discipline\n",
   ]) {
@@ -354,6 +354,48 @@ test("validateSkillDescriptionLimits accepts quoted and folded descriptions and 
       expected,
     )
   }
+})
+
+test("validateSkillDescriptionLimits enforces the Agent Skills name, key and optional-field rules", async () => {
+  const skill = "plugins/desk/skills/evidence-discipline/SKILL.md"
+  const quiet = (fn) => {
+    const original = console.log
+    console.log = () => {}
+    try { return fn() } finally { console.log = original }
+  }
+  const head = "---\nname: evidence-discipline\ndescription: Use when checking claims.\n"
+  for (const extra of [
+    "license: MIT\n",
+    "compatibility: Needs Node 22 or later.\n",
+    "allowed-tools: Read Grep\n",
+    "metadata:\n  author: ourostack\n  version: \"1.0\"\n",
+  ]) {
+    await withFixtureRepo((root) => {
+      writeText(root, skill, `${head}${extra}---\n# Evidence\n`)
+      quiet(() => validator.validateSkillDescriptionLimits({ repoRoot: root }))
+    })
+  }
+  for (const [body, expected] of [
+    [`${head}tags:\n  - worker\n---\n`, /keys outside the Agent Skills spec \(tags\)/u],
+    [`${head}user-invocable: true\n---\n`, /outside the Agent Skills spec \(user-invocable\)/u],
+    [`${head}compatibility: ${"x".repeat(501)}\n---\n`, /compatibility must be 1 to 500/u],
+    [`${head}compatibility: ""\n---\n`, /compatibility must be 1 to 500/u],
+    [`${head}metadata:\n  count: 3\n---\n`, /string-to-string pair/u],
+    [`${head}metadata: nope\n---\n`, /metadata must be a map/u],
+    ["---\nname: Evidence-discipline\ndescription: x\n---\n", /must be lowercase/u],
+    ["---\nname: -evidence\ndescription: x\n---\n", /must be lowercase/u],
+  ]) {
+    await assertThrowsWith(
+      (root) => writeText(root, skill, body),
+      (root) => quiet(() => validator.validateSkillDescriptionLimits({ repoRoot: root })),
+      expected,
+    )
+  }
+  await assertThrowsWith(
+    (root) => writeText(root, "plugins/desk/skills/evidence--discipline/SKILL.md", "---\nname: evidence--discipline\ndescription: x\n---\n"),
+    (root) => quiet(() => validator.validateSkillDescriptionLimits({ repoRoot: root })),
+    /consecutive hyphens/u,
+  )
 })
 
 test("validateDeskMcpPackageScripts catches missing scripts, command drift, and missing targets", async () => {
