@@ -1,0 +1,44 @@
+name: Agent Plugins 1.1.0 watch
+
+# Once a day, checks whether Agent Plugins 1.1.0 has been published (scripts/check-agent-plugins-1-1.cjs). Until then
+# it exits cleanly and opens nothing. The first run that sees a signal opens one "Adopt Agent Plugins 1.1.0 (published)"
+# issue labeled enhancement, which `Drain: ourostack/desk` picks up. It disarms itself once plugins/desk/plugin.json
+# declares the 1.1.0 schema.
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: agent-plugins-1-1-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Watch for Agent Plugins 1.1.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Only to open the one adoption issue.
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check for Agent Plugins 1.1.0 publication
+        run: node scripts/check-agent-plugins-1-1.cjs

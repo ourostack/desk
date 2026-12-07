@@ -40,6 +40,9 @@ jobs:
       - name: Validate skill repository
         run: node scripts/validate-skills.cjs
 
+      - name: Check the portable Agent Plugins 1.0.0 preview of every plugin
+        run: node scripts/check-agent-plugins-preview.cjs
+
       - name: Check plugin dependencies track release channels
         run: node scripts/check-dependency-channels.cjs
 
