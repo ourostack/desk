@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.945 — 2026-12-07
+
+Issue drains read their changed issues' comments, events and cross-references in one GraphQL query a batch of 20, instead of three REST reads an issue: on teams-microsoft/tandem's drain those reads were about 240 of the work login's 5,000 REST calls an hour, a login shared with release publishing and merges. The answers take the REST shapes the drain already judges; an issue with more comments or events than one page, another issue's comments, a failed batch or a GraphQL quota at its reserve are read over REST as before ([issue drains](docs/issue-drains.md)). An assignment made during the drain's turn is now judged by its maker (REST names the assignee as the event's actor).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.944 — 2026-12-07
 
 Desk's MCP server now vendors Ouro UI v1.3.899, moved by Ouro Current.
