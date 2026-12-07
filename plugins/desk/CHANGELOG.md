@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.954 — 2026-12-07
+
+Desk's MCP server now vendors Ouro UI v1.3.906, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.953 — 2026-12-07
 
 ### A human-only browser step goes to the person's real browser
