@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
   "id": "desk",
-  "version": "3.2.939",
+  "version": "3.2.940",
   "dependencies": [
     {
       "id": "desk",
       "kind": "substrate",
-      "version": "3.2.939",
+      "version": "3.2.940",
       "provenance": {
         "source": "plugins/desk/.claude-plugin/plugin.json",
         "package": "ourostack/desk"
       },
       "lock": {
-        "version": "3.2.939",
+        "version": "3.2.940",
         "integrity": "sha256-desk-activation-manifest-v1"
       }
     },
