@@ -84,14 +84,15 @@ Desk's live manifests were held on the legacy root shape until now, so adopting 
 `;
 }
 
-function ghCli(args) {
-  const result = spawnSync("gh", args, { encoding: "utf8" });
+function ghCli(args, spawn = spawnSync) {
+  const result = spawn("gh", args, { encoding: "utf8" });
+  if (result.error) throw new Error(`gh ${args.slice(0, 2).join(" ")} could not run: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${result.stderr.trim()}`);
   return result.stdout;
 }
 
 // One issue ever: an existing issue with this title, open or closed, stops a second one.
-function ensureIssue({ repo, fired, gh = ghCli }) {
+function ensureIssue({ repo, fired, gh }) {
   const found = JSON.parse(gh(["issue", "list", "--repo", repo, "--state", "all", "--search", `"${ISSUE_TITLE}" in:title`, "--json", "number,title,state,url"]));
   const existing = found.find((issue) => issue.title === ISSUE_TITLE);
   if (existing) return { created: false, number: existing.number, url: existing.url, state: existing.state };
@@ -138,7 +139,7 @@ async function main({
   return finish(0);
 }
 
-module.exports = { ISSUE_LABEL, ISSUE_TITLE, SCHEMA_URL, SPEC_URL, detectSignals, ensureIssue, isDisarmed, issueBody, main, parseStatus };
+module.exports = { ISSUE_LABEL, ISSUE_TITLE, SCHEMA_URL, SPEC_URL, detectSignals, ensureIssue, ghCli, isDisarmed, issueBody, main, parseStatus };
 
 if (require.main === module) {
   main().then((code) => { process.exitCode = code; }, (error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
