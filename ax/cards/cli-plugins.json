@@ -71,6 +71,16 @@
       ]
     },
     {
+      "id": "cli:crew meetings check",
+      "group": "crew-workspace",
+      "when": "Auditing the team's _shared/meetings layout for stray files, missing series READMEs, or undated occurrence folders",
+      "effect": "read",
+      "errors": [
+        { "code": "layout-problems", "means": "Some entries under _shared/meetings do not follow the <series-or-bucket>/<YYYY-MM-DD>-<slug>/ layout or lack a series README.md.", "fix": "Apply the fix printed next to each entry, then rerun crew meetings check." },
+        { "code": "not-git", "means": "The folder checked is not inside a Git clone.", "fix": "Pass --repo with the team clone's path." }
+      ]
+    },
+    {
       "id": "cli:sessions whoami",
       "group": "desk-sessions",
       "when": "Finding this agent's own Copilot session id from its process tree, for example to give as a reply address",

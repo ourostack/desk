@@ -3,7 +3,7 @@
 // no member or shared files are written until `apply`; join may fetch missing Git history while previewing.
 //
 // Every Crew workspace has the same shape: the root AGENTS.md, `_meta/desks.md` (the roster), `desks/<alias>/`,
-// `desks/_template/`, `_shared/landscape/` and `_shared/decisions/`. It comes in two setups that differ only in where
+// `desks/_template/`, `_shared/landscape/`, `_shared/decisions/` and `_shared/meetings/`. It comes in two setups that differ only in where
 // the team's plugin lives: a monorepo keeps it in its own `plugins/<name>/`; a dual-repo workspace names a separate
 // tooling repository in `_meta/crew.json`. Starting adds whatever of the shape is missing and deletes, moves and
 // overwrites nothing: the root AGENTS.md gains one section, and a Crew file that already exists is refused. Folders
@@ -45,6 +45,7 @@ const STARTER = [/^README(\.md)?$/iu, /^LICEN[SC]E(\.\w+)?$/iu, /^\.gitignore$/u
 const ROSTER_COLUMNS = ["alias", "identity", "path", "repo", "worker_variant", "write_subtree"]
 const FACTS = "_shared/landscape/"
 const DECISIONS = "_shared/decisions/"
+const MEETINGS = "_shared/meetings/"
 // The top-level folders of Crew's shape; `plugins/` belongs to it only in a monorepo.
 const SHAPE = ["_meta/", "_shared/", "desks/"]
 // The line that records, in a desk's commit and a join's pull request, whose desk it is.
@@ -310,6 +311,7 @@ const TEMPLATE_FILES = {
 const HOME_README = {
   facts: "# Team facts\n\nExternally true, team-neutral facts, each with its source and the date it was checked. One person's view belongs in their own desk, attributed to them.\n",
   decisions: "# Team decisions\n\nWhat the team actually agreed, one file per decision, each naming who agreed it and when. Until the team agrees something, \"no team decision yet\" is the honest answer.\n",
+  meetings: "# Team meetings\n\nIndex of shared meeting series (such as `weekly/`, `eng/`, `learn-and-share/`) and buckets (`ad-hoc/`, `customers/`). Keep each occurrence in `_shared/meetings/<series-or-bucket>/<YYYY-MM-DD>-<slug>/` so shared prep, recaps, transcripts and visuals stay in one folder and recurring series never mix with one-offs.\n",
 }
 
 // The line ending a file already uses, so text added to it keeps that ending.
@@ -350,6 +352,7 @@ function crewSection({ tooling, outside }) {
     "",
     `- **Team facts** go in \`${FACTS}\`: externally true, team-neutral material, each with its source and the date it was checked.`,
     `- **Agreed team decisions** go in \`${DECISIONS}\`: only what the team actually agreed, with who agreed it and when. One person's view stays in their own desk, attributed to them.`,
+    `- **Shared meetings** go in \`${MEETINGS}\`: one folder per recurring series (such as \`weekly/\`) or bucket (\`ad-hoc/\`), each with a \`README.md\` and dated \`<YYYY-MM-DD>-<slug>/\` occurrence folders.`,
   ]
   if (tooling?.repo) lines.push(`- **Team tooling**: the team's plugin lives in the separate [${tooling.repo}](https://github.com/${tooling.repo}) repository, not in this one.`)
   else if (tooling?.path) lines.push(`- **Team tooling**: the team's plugin is in \`${tooling.path}/\`.`)
@@ -364,7 +367,7 @@ function startAgents() {
 }
 
 function startReadme(team) {
-  return `# ${team}\n\nThis repository is the team's shared workspace. Start with \`AGENTS.md\`. Team facts are in \`${FACTS}\`, agreed decisions in \`${DECISIONS}\`, and each teammate's own desk in \`desks/<alias>/\`.\n`
+  return `# ${team}\n\nThis repository is the team's shared workspace. Start with \`AGENTS.md\`. Team facts are in \`${FACTS}\`, agreed decisions in \`${DECISIONS}\`, shared meetings in \`${MEETINGS}\`, and each teammate's own desk in \`desks/<alias>/\`.\n`
 }
 
 const render = (text, { alias, identity }) => text.replaceAll("{{alias}}", alias).replaceAll("{{identity}}", identity)
@@ -907,6 +910,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const files = {}
   if (!exists(top, FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
   if (!exists(top, DECISIONS)) files[`${DECISIONS}README.md`] = HOME_README.decisions
+  if (!exists(top, MEETINGS)) files[`${MEETINGS}README.md`] = HOME_README.meetings
   if (rootName(top, "README.md") === null) files["README.md"] = startReadme(team ?? path.basename(top))
   files[CONFIG] = `${JSON.stringify(declaration, null, 2)}\n`
   for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${TEMPLATE}${rel}`] = content

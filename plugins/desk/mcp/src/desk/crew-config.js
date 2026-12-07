@@ -1,5 +1,5 @@
 // The crew declaration: `_meta/crew.json` at a Crew workspace's root, beside the roster in `_meta/desks.md`. Every Crew
-// workspace has the same shape (`desks/`, `_shared/landscape/`, `_shared/decisions/`, the root AGENTS.md); the
+// workspace has the same shape (`desks/`, `_shared/landscape/`, `_shared/decisions/`, `_shared/meetings/`, the root AGENTS.md); the
 // declaration says only where the team's plugin lives:
 //
 //   { "schema_version": 1,

@@ -20,7 +20,7 @@ async function run(argv, engine) {
 }
 
 test("usage errors: an unknown action, a flag the action does not take, and a flag with no value exit 2 with one line on stderr", async () => {
-  for (const argv of [[], ["rename"], ["status", "--apply"], ["join", "alias"], ["join", "--alias"], ["join", "--alias", "--apply"], ["initiative"], ["initiative", "new"]]) {
+  for (const argv of [[], ["rename"], ["status", "--apply"], ["join", "alias"], ["join", "--alias"], ["join", "--alias", "--apply"], ["initiative"], ["initiative", "new"], ["meetings"], ["meetings", "unknown"]]) {
     const { code, err, result } = await run(argv)
     assert.equal(code, 2, argv.join(" "))
     assert.equal(result, null)
@@ -34,9 +34,12 @@ test("main hands each action its options and exits by the result's state", async
     crewStatus: async (args) => (calls.push(["status", args]), { state: "not_crew" }),
     joinWorkspace: async (args) => (calls.push(["join", args]), { state: "refused" }),
     startWorkspace: async (args) => (calls.push(["start", args]), { state: "plan" }),
+    checkMeetings: (args) => (calls.push(["meetings", args]), { state: "ok" }),
   }
   assert.deepEqual(await run(["status"], engine), { code: 1, err: "", result: { state: "not_crew" } })
   assert.deepEqual(calls.pop(), ["status", { repo: "/work/team", identity: undefined, session: true }])
+  assert.deepEqual(await run(["meetings", "check"], engine), { code: 0, err: "", result: { state: "ok" } })
+  assert.deepEqual(calls.pop(), ["meetings", { repo: "/work/team" }])
   assert.equal((await run(["join", "--repo", "/r", "--identity", "me", "--alias", "me", "--apply"], engine)).code, 1)
   assert.deepEqual(calls.pop(), ["join", { repo: "/r", identity: "me", alias: "me", apply: true }])
   await run(["start", "--founder", "test-founder=placeholder_id", "--tooling-repo", "acme/tools", "--tooling-path", "plugins/t", "--tooling-plugin", "t", "--tooling-ref", "dev", "--tooling-marketplace", "acme"], engine)

@@ -41,8 +41,9 @@ test("isIndexable accepts arbitrary .md under _shared/landscape/", () => {
   assert.ok(isIndexable(path.join("_shared", "landscape", "nova-and-twa.md")))
 })
 
-test("isIndexable accepts .md under _shared/decisions/", () => {
+test("isIndexable accepts .md under _shared/decisions/ and _shared/meetings/", () => {
   assert.ok(isIndexable(path.join("_shared", "decisions", "README.md")))
+  assert.ok(isIndexable(path.join("_shared", "meetings", "weekly", "2026-10-14-sync", "README.md")))
 })
 
 test("isIndexable accepts nested .md under _shared/", () => {

@@ -13,6 +13,7 @@ import { realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { crewStatus, joinWorkspace, startWorkspace } from "../src/crew/workspace.js"
 import { adoptInitiative, checkTracks, newInitiative } from "../src/crew/initiative.js"
+import { checkMeetings } from "../src/crew/meetings.js"
 
 import { defineCli, defineCommand } from "../src/lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../src/lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -35,7 +36,10 @@ function crewCli({ cwd, engine, script }) {
   return defineCli({
     name: "crew",
     about: ["Crew workspace setup, one deterministic step at a time. Exits 1 when the result is refused, failed, has layout problems, or the folder is not a Git clone or not a Crew workspace."],
-    groups: { initiative: "A shared initiative, written to the working tree only; publish the result through the shared-path protocol." },
+    groups: {
+      initiative: "A shared initiative, written to the working tree only; publish the result through the shared-path protocol.",
+      meetings: "Shared meetings under _shared/meetings/, grouped by recurring series or bucket with dated occurrence folders.",
+    },
     commands: [
       // status also says what a Desk session started in the clone binds (`session`), the check a join runs before it delivers.
       command("status", { readOnly: true, summary: "Report the clone's Crew state, and what a Desk session started there binds.", flags: { repo: REPO, identity: str("The login to check.", "<login>") } }, (input) => engine.crewStatus({ repo: repoOf(input), identity: input.identity, session: true })),
@@ -66,11 +70,12 @@ function crewCli({ cwd, engine, script }) {
       command("initiative new", { summary: "Create a shared initiative: _shared/tracks/<slug>/README.md.", args: [{ name: "slug", required: true, description: "The initiative's slug." }], flags: { repo: REPO, title: str("The initiative's name.") } }, (input) => engine.newInitiative({ repo: repoOf(input), slug: input.slug, title: input.title })),
       command("initiative adopt", { summary: "Bring an existing file or folder in as a shared initiative.", args: [{ name: "source", required: true, description: "The file or folder to bring in." }], flags: { repo: REPO, slug: str("The slug to give it."), title: str("The initiative's name.") } }, (input) => engine.adoptInitiative({ repo: repoOf(input), source: input.source, slug: input.slug, title: input.title })),
       command("initiative check", { readOnly: true, summary: "Check that _shared/tracks/ is laid out right; exits 1 and names the fix when it is not.", flags: { repo: REPO } }, (input) => engine.checkTracks({ repo: repoOf(input), crewScript: script })),
+      command("meetings check", { readOnly: true, summary: "Check that _shared/meetings/ follows the <series-or-bucket>/<YYYY-MM-DD>-<slug>/ layout; exits 1 and names the fix when it does not.", flags: { repo: REPO } }, (input) => engine.checkMeetings({ repo: repoOf(input) })),
     ],
   })
 }
 
-export async function main({ argv = process.argv.slice(2), cwd = process.cwd(), write = (text) => process.stdout.write(text), stderr = process.stderr, engine = { crewStatus, startWorkspace, joinWorkspace, newInitiative, adoptInitiative, checkTracks }, script = fileURLToPath(import.meta.url) } = {}) {
+export async function main({ argv = process.argv.slice(2), cwd = process.cwd(), write = (text) => process.stdout.write(text), stderr = process.stderr, engine = { crewStatus, startWorkspace, joinWorkspace, newInitiative, adoptInitiative, checkTracks, checkMeetings }, script = fileURLToPath(import.meta.url) } = {}) {
   return runCli(crewCli({ cwd, engine, script }), argv, { stdout: { write }, stderr })
 }
 

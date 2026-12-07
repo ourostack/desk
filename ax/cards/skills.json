@@ -79,7 +79,7 @@
         { "code": "no-team-decision", "means": "Nothing in _shared/decisions/ records the team agreeing the point asked about.", "fix": "Answer that no team decision is recorded, and report each view attributed to its holder." },
         { "code": "no-recorded-view", "means": "Neither the teammate's desk nor initiative cards record a view from them on the question.", "fix": "Say the workspace records no view of theirs, and attribute no fact or unlabeled contribution to them." }
       ],
-      "uses": ["cli:crew status", "cli:crew join", "mcp:desk_status", "mcp:lesson_add", "mcp:note", "skill:crew:shared-initiative", "skill:crew:start-crew", "skill:crew:join-crew", "skill:desk:directory-structure", "skill:desk:content-routing", "host:Bash"]
+      "uses": ["cli:crew status", "cli:crew join", "cli:crew meetings check", "mcp:desk_status", "mcp:lesson_add", "mcp:note", "skill:crew:shared-initiative", "skill:crew:start-crew", "skill:crew:join-crew", "skill:desk:directory-structure", "skill:desk:content-routing", "host:Bash"]
     },
     {
       "id": "skill:crew:shared-initiative",
