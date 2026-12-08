@@ -25,6 +25,8 @@ async function envWith(config) {
   }
   const env = { ...process.env, XDG_STATE_HOME: root }
   delete env.DESK_LANE_MODEL
+  delete env.DESK_LANE_REASONING_EFFORT
+  delete env.DESK_LANE_CONTEXT_TIER
   return env
 }
 
@@ -51,6 +53,24 @@ test("an explicit model is never changed; an operator opt-in lane model fills on
   assert.equal(invoke(env, call("create_session", { kickoff: { prompt: "p" } })).modifiedArgs.kickoff.model, "claude-haiku-4.5")
   assert.equal(invoke({ ...env, DESK_LANE_MODEL: "gpt-5.3-codex" }, call("create_session", {})).modifiedArgs.kickoff.model, "gpt-5.3-codex")
   assert.equal(invoke({ ...(await envWith()), DESK_LANE_MODEL: "gpt-5.3-codex" }, call("create_session", {})).modifiedArgs.kickoff.model, "gpt-5.3-codex")
+})
+
+test("opt-in lane reasoning effort and context tier apply only when the default lane model is used", async () => {
+  const env = await envWith({ laneModel: "gemini-4-neon", laneReasoningEffort: "xhigh", laneContextTier: "long_context" })
+  assert.deepEqual(invoke(env, call("create_session", { kickoff: { prompt: "p" } })).modifiedArgs.kickoff, {
+    prompt: "p", model: "gemini-4-neon", reasoning_effort: "xhigh", context_tier: "long_context", mode: "autopilot",
+  })
+  assert.deepEqual(invoke(env, call("create_session", { kickoff: { prompt: "p", model: "gemini-4-neon", reasoning_effort: "medium" } })).modifiedArgs.kickoff, {
+    prompt: "p", model: "gemini-4-neon", reasoning_effort: "medium", context_tier: "long_context", mode: "autopilot",
+  })
+  assert.deepEqual(invoke(env, call("create_session", { kickoff: { prompt: "p", model: "claude-opus-5.5", mode: "autopilot" } })), {})
+  assert.deepEqual(invoke({
+    ...(await envWith()), DESK_LANE_MODEL: "gemini-4-neon", DESK_LANE_REASONING_EFFORT: "xhigh", DESK_LANE_CONTEXT_TIER: "long_context",
+  }, call("open_pr_session", { kickoff: { prompt: "p" } })).modifiedArgs.kickoff, {
+    prompt: "p", model: "gemini-4-neon", reasoning_effort: "xhigh", context_tier: "long_context", mode: "autopilot",
+  })
+  const noModelEnv = await envWith({ laneReasoningEffort: "xhigh", laneContextTier: "long_context" })
+  assert.deepEqual(invoke(noModelEnv, call("create_session", { kickoff: { prompt: "p", mode: "autopilot" } })), {})
 })
 
 test("an explicit mode is never changed, and a missing one becomes autopilot", async () => {
