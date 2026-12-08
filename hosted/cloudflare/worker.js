@@ -1,7 +1,9 @@
 // Cloudflare Worker + Durable Object Container router for Hosted Desk (`ouro-desk-hosted`).
-// Runs the exact `hosted/Dockerfile` gateway on scale-to-zero Cloudflare Containers (bills active seconds only)
+// Runs the exact `hosted/Dockerfile` gateway on scale-to-zero Cloudflare Containers (bills active seconds only),
+// serves the read-only public front door (`GET /`) directly at the Worker edge without waking the container,
 // and forwards SIGTERM on idle alarm so unpushed desk commits flush cleanly to Git before sleep.
 import { DurableObject } from "cloudflare:workers";
+import { landingPage } from "../src/auth/pages.js";
 
 const CONTAINER_PORT = 8080;
 const SLEEP_AFTER_MS = 10 * 60 * 1000;
@@ -109,8 +111,33 @@ export class DeskGatewayContainer extends DurableObject {
   }
 }
 
+export function frontDoorResponse(env) {
+  const issuer = (env.DESK_PUBLIC_URL || "https://desk.ouro.bot").replace(/\/+$/, "");
+  const resource = `${issuer}/mcp`;
+  const appReady = Boolean(env.DESK_APP_ID && (env.DESK_APP_KEY_PEM || env.DESK_APP_KEY_FILE) && env.DESK_APP_CLIENT_ID && env.DESK_APP_CLIENT_SECRET);
+  const { status, html } = landingPage({
+    issuer,
+    resource,
+    unavailable: appReady ? undefined : "Hosted Desk is not set up yet: its GitHub App is missing.",
+    entra: Boolean(env.DESK_ENTRA_TENANT_ID),
+  });
+  return new Response(html, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-frame-options": "DENY",
+      "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'",
+    },
+  });
+}
+
 export default {
   async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (request.method === "GET" && pathname === "/") {
+      return frontDoorResponse(env);
+    }
     const id = env.DESK_GATEWAY.idFromName("primary");
     const stub = env.DESK_GATEWAY.get(id);
     return stub.fetch(request);

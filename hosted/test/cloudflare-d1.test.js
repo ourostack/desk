@@ -2,7 +2,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { httpD1Client, sqliteD1Client, workerD1Client } from "../src/d1-client.js";
 import { createD1Store } from "../src/accounts/d1-store.js";
@@ -11,8 +10,7 @@ import { hashToken, issueInvite, seed } from "../src/accounts/invites.js";
 import { createHooksD1Store } from "../src/hooks/d1-store.js";
 import { Conflict as HooksConflict, EXPIRY_MS, MAX_BODY_BYTES, newEventId } from "../src/hooks/core.js";
 import { createHooksWorkerHandler } from "../cloudflare/hooks-worker.js";
-import { createProvider } from "../src/auth/provider.js";
-import { createApp } from "../src/server.js";
+import { landingPage } from "../src/auth/pages.js";
 import { readConfig } from "../src/main.js";
 import { readIdentity } from "../src/identity-config.js";
 import { hooksConfig } from "../src/hooks/main.js";
@@ -242,29 +240,17 @@ describe("Hooks Cloudflare Worker", () => {
 });
 
 describe("Public front door & Cloudflare config", () => {
-  test("GET / serves read-only Hosted Desk front door with MCP endpoint and OAuth metadata link", async (t) => {
-    const provider = createProvider({
-      key: "test-key-0123456789abcdef0123456789abcdef",
-      issuer: "https://desk.ouro.bot",
-      github: { clientId: "c", clientSecret: "s", fetch: () => assert.fail("no GitHub call") },
-      allowedLogins: ["arimendelow"],
-      resource: "https://desk.ouro.bot/mcp",
-      log: () => {},
-    });
-    const app = createApp({ provider, relay: { handle: () => assert.fail("no relay") }, githubCallback: provider.githubCallback, issuer: "https://desk.ouro.bot", resource: "https://desk.ouro.bot/mcp", log: () => {} });
-    const server = app.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    t.after(() => {
-      server.closeAllConnections();
-      server.close();
-    });
-    const res = await fetch(`http://127.0.0.1:${server.address().port}/`);
-    assert.equal(res.status, 200);
-    assert.equal(res.headers.get("x-frame-options"), "DENY");
-    const html = await res.text();
-    assert.match(html, /Hosted Desk/);
-    assert.match(html, /https:\/\/desk\.ouro\.bot\/mcp/);
-    assert.match(html, /\/\.well-known\/oauth-authorization-server/);
+  test("landingPage builds read-only Hosted Desk front door with MCP endpoint and OAuth metadata link", () => {
+    const ready = landingPage({ issuer: "https://desk.ouro.bot", resource: "https://desk.ouro.bot/mcp", entra: false });
+    assert.equal(ready.status, 200);
+    assert.match(ready.html, /Hosted Desk/);
+    assert.match(ready.html, /https:\/\/desk\.ouro\.bot\/mcp/);
+    assert.match(ready.html, /\/\.well-known\/oauth-authorization-server/);
+    assert.match(ready.html, /GitHub sign-in/);
+
+    const pending = landingPage({ issuer: "https://desk.ouro.bot", resource: "https://desk.ouro.bot/mcp", unavailable: "Not set up yet.", entra: true });
+    assert.equal(pending.status, 200);
+    assert.match(pending.html, /Not set up yet\./);
   });
 
   test("readConfig accepts DESK_APP_KEY_PEM and readIdentity/hooksConfig accept Cloudflare D1 settings", () => {

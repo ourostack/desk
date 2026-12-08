@@ -10,7 +10,7 @@ import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middlew
 import { githubCallbackHandler } from "./auth/github.js";
 import { entraCallbackHandler, inviteHandlers } from "./auth/entra.js";
 import { consentHandler } from "./auth/provider.js";
-import { landingPage, page, sendPage } from "./auth/pages.js";
+import { page, sendPage } from "./auth/pages.js";
 
 // How long one deep check's result is served before the next is run.
 export const DEEP_HEALTH_TTL_MS = 10_000;
@@ -72,7 +72,7 @@ export function createDeepHealth({ discovery, store, accountIds = [], ttlMs = DE
 
 // The routes that write nothing, which test/read-only-routes.test.js proves by serving each one with every store
 // recording its calls. The census reads this list as their read-only evidence.
-export const READ_ONLY_ROUTES = ["GET /", "USE /assets", "GET /favicon.svg", "GET /healthz", "GET /healthz/deep", "ALL /authorize", "ALL /oauth/consent"];
+export const READ_ONLY_ROUTES = ["USE /assets", "GET /favicon.svg", "GET /healthz", "GET /healthz/deep", "ALL /authorize", "ALL /oauth/consent"];
 
 // `unavailable`, when set, is the reason the gateway cannot sign anyone in
 // or start Desk yet: /authorize and /mcp answer 503 with it while the rest
@@ -112,7 +112,6 @@ export function createApp({ provider, relay, githubCallback, issuer, resource, u
     res.sendFile("favicon.svg", { root: PUBLIC_DIR, maxAge: "1h" });
   });
 
-  app.get("/", (_req, res) => sendPage(res, landingPage({ issuer, resource, unavailable, entra: Boolean(entra) })));
   app.get("/healthz", (_req, res) => res.type("text").send("ok"));
   app.get("/healthz/deep", async (_req, res) => {
     res.setHeader("cache-control", "no-store");
