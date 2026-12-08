@@ -192,7 +192,7 @@
       "errors": [
         {
           "code": "model-defaulted",
-          "means": "The call named no kickoff.model and the operator opted in with DESK_LANE_MODEL or config.json's laneModel, so the lane starts on that model. Without an opt-in nothing is added and the app's own choice stands.",
+          "means": "The call named no kickoff.model and the operator opted in with DESK_LANE_MODEL or config.json's laneModel, so the lane starts on that model instead of the app's choice.",
           "fix": "Name kickoff.model in the call, or unset DESK_LANE_MODEL and laneModel, to keep the app's choice."
         },
         {
