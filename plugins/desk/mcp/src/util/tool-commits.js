@@ -22,30 +22,13 @@ const SHA = /^[0-9a-f]{40,64}$/u
 // Callers name the checkout by whatever folder they work in (a task's folder, the desk's folder), so the list is kept per repository: its top level.
 const tops = new Map()
 
-// The nearest folder at or above `root` that holds a `.git` entry is the checkout's top, as Git decides it, and a read of the folders needs no Git process that a busy machine could cut off.
-function topByFolders(root) {
-  let dir = realpathSync(root)
-  for (;;) {
-    if (existsSync(path.join(dir, ".git"))) return dir
-    const parent = path.dirname(dir)
-    if (parent === dir) return null
-    dir = parent
-  }
-}
-
+// The nearest folder at or above `root` that holds a `.git` entry is the checkout's top, as Git decides it. It is read from the folders, because a Git process on a loaded machine can run past its time and then file the commit under the subfolder. A folder that is no checkout is its own top; one that does not exist throws, which both callers answer with an empty ledger.
 function topOf(root) {
   if (!tops.has(root)) {
-    let top = null
-    // With GIT_DIR or GIT_WORK_TREE set, the top is whatever Git says, not what the folders say.
-    if (!process.env.GIT_DIR && !process.env.GIT_WORK_TREE) {
-      try { top = topByFolders(root) } catch { /* Git is asked below. */ }
-    }
-    if (top === null) {
-      const asked = spawnSync("git", ["-C", root, "rev-parse", "--show-toplevel"], { encoding: "utf8", windowsHide: true, timeout: 5000 })
-      if (asked.status !== 0 || String(asked.stdout).trim() === "") return root
-      top = String(asked.stdout).trim()
-    }
-    tops.set(root, path.resolve(top))
+    const start = realpathSync(root)
+    let dir = start
+    while (!existsSync(path.join(dir, ".git")) && path.dirname(dir) !== dir) dir = path.dirname(dir)
+    tops.set(root, existsSync(path.join(dir, ".git")) ? dir : start)
   }
   return tops.get(root)
 }
