@@ -34,9 +34,12 @@ fi
 exit 0
 `
 
+// A second Desk copy reached through another tool's chain (a hook moved aside and chained back here) must not run or chain again.
 const header = (name) => `#!/bin/sh
 ${SESSION_MARKER} ${name} v${HOOK_VERSION}
 # Installed by Desk (and rewritten by it when it changes). A hook that was here before is kept as ${name}${CHAINED_SUFFIX} and runs after this one.
+[ -z "\${DESK_SESSION_TRAILER_ACTIVE_${name.replace(/-/gu, "_")}:-}" ] || exit 0
+export DESK_SESSION_TRAILER_ACTIVE_${name.replace(/-/gu, "_")}=1
 `
 
 /** The `prepare-commit-msg` hook text. */
