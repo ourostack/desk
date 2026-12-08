@@ -1,0 +1,3 @@
+- Document why Desk strips AI co-author trailers (`git-hygiene` and `copilot-commit-trailer.js`) in favour of operator accountability and neutral `Session: <id>` trailers.
+- Clean up public onboarding in `README.md` and `SETUP.md` for Claude Code, public GitHub Copilot CLI, OpenClaw and generic stdio MCP (reconciling Codex as experimental via stdio MCP and moving internal Agency setup to an enterprise footnote).
+- Add strict Agent Plugins 1.0.0 portable manifests and `com.github.copilot/` vendor isolation under `plugins/desk/com.github.copilot/`, validated in CI without disrupting live Copilot CLI, Agency, Claude Code or OpenClaw discovery.
