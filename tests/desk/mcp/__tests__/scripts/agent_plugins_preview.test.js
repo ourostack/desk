@@ -180,7 +180,7 @@ test("the CLI checks the checked-in plugins and exits 0", () => {
 })
 
 test("checkPortableArtifacts verifies Desk's com.github.copilot portable manifests and rejects drift or extensions/", () => {
-  assert.deepEqual(preview.checkPortableArtifacts("desk", { repoRoot }), [])
+  assert.deepEqual(preview.checkPortableArtifacts("desk"), [])
   assert.deepEqual(preview.checkPortableArtifacts("crew", { repoRoot }), [])
 
   withFixtureRepo(({ root, writePlugin }) => {
@@ -197,10 +197,10 @@ test("checkPortableArtifacts verifies Desk's com.github.copilot portable manifes
       $schema: PLUGIN_SCHEMA,
       name: "desk",
       version: "0.0.1",
-      extensions: { "com.github.copilot": { hooks: "./hooks/missing.json" } },
+      extensions: { "com.github.copilot": { hooks: "./hooks/missing.json", note: "not-a-path" } },
     }))
     writeFileSync(path.join(vendorDir, "mcp.portable.json"), JSON.stringify({
-      $schema: MCP_SCHEMA,
+      $schema: "https://agent-plugins.org/schemas/wrong/mcp.schema.json",
       mcpServers: { desk: { type: "stdio", command: "node", args: ["${PLUGIN_ROOT}/mcp/other.cjs"], cwd: "./" } },
     }))
     mkdirSync(path.join(vendorDir, "extensions"))
@@ -208,6 +208,16 @@ test("checkPortableArtifacts verifies Desk's com.github.copilot portable manifes
     assert.match(errors, /extensions\/ must not exist/u)
     assert.match(errors, /"version" drifted/u)
     assert.match(errors, /target "\.\/hooks\/missing\.json" does not exist/u)
+    assert.match(errors, /\$schema must be/u)
     assert.match(errors, /mcp\.portable\.json drifted/u)
+
+    // Plugin without MCP and with an invalid portable plugin missing extensions["com.github.copilot"].
+    writePlugin("plain", { name: "plain", version: "1.0.0" })
+    const plainVendor = path.join(root, "plugins", "plain", "com.github.copilot")
+    mkdirSync(plainVendor, { recursive: true })
+    writeFileSync(path.join(plainVendor, "plugin.portable.json"), JSON.stringify({ name: "plain", version: "1.0.0" }))
+    const plainErrors = preview.checkPortableArtifacts("plain", { repoRoot: root }).join("\n")
+    assert.match(plainErrors, /\$schema must be/u)
+    assert.match(plainErrors, /must declare extensions\["com\.github\.copilot"\]/u)
   })
 })
