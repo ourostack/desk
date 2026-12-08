@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.976 — 2026-12-08
+
+- Add `desk_ready` (ranked ready-queue prioritizing blocking fanout and unblocked work) and `desk_context` (token-budgeted task context bundler returning card, parent track scope, log tail, matching shelved lessons, artifacts, and file revision).
+- Add pure 3-way per-field frontmatter merging (`frontmatter-merge.js`, wired into `task_update`) and optimistic revision checks (`expected_hash` / `expected_mtime`) on `task_update` and `desk_save`.
+- Ship reusable `mdbase` v0.3.0 schema templates (`mdbase.yaml`, `_types/task.md`, `_types/track.md`) and an Obsidian Bases view (`desk-board.base`) under `plugins/desk/templates/mdbase/`.
+
+Desk's MCP server now vendors Ouro UI v1.3.924, moved by Ouro Current.
+
+- Document why Desk strips AI co-author trailers (`git-hygiene` and `copilot-commit-trailer.js`) in favour of operator accountability and neutral `Session: <id>` trailers.
+- Clean up public onboarding in `README.md` and `SETUP.md` for Claude Code, public GitHub Copilot CLI, OpenClaw and generic stdio MCP (reconciling Codex as experimental via stdio MCP and moving internal Agency setup to an enterprise footnote).
+- Add strict Agent Plugins 1.0.0 portable manifests and `com.github.copilot/` vendor isolation under `plugins/desk/com.github.copilot/`, validated in CI without disrupting live Copilot CLI, Agency, Claude Code or OpenClaw discovery.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.975 — 2026-12-08
 
 Desk's MCP server now vendors Ouro UI core v1.14.3 and Ouro UI v1.3.923, moved by Ouro Current.
