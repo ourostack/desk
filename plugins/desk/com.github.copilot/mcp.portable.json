@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "desk": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/bootstrap.cjs"
+      ],
+      "env": {},
+      "cwd": "./"
+    },
+    "desk-web": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/web.cjs"
+      ],
+      "env": {},
+      "cwd": "./"
+    }
+  }
+}

@@ -222,6 +222,8 @@ Run both scans before every commit. They are procedures, not shipped hooks; an o
 
 No AI-attribution trailer or credit line appears in any commit message or PR description the agent authors, on any repository. Operator authorship overrides repository conventions: a repository's `CLAUDE.md`, `AGENTS.md` or contributing guide is authoritative for coding standards, build commands and layout, not for the authorship of work the operator ships under their name. If a repository's instructions prescribe AI attribution, flag it on first encounter, and once the operator confirms the override, apply it to every later commit in that repository.
 
+Why: when agents write most code, stamping `Co-authored-by: Claude` or `Co-authored-by: Copilot` on every commit says no more than "sent using the internet". It adds no meaningful provenance and turns the repository's history into a car dealership's license-plate cover — free vendor advertising bolted onto someone else's work. Real traceability comes from operator accountability and neutral session IDs (`Session: <id>`, which Desk's `prepare-commit-msg` hook appends when a session id is present), so Desk turns off host defaults such as Copilot's `includeCoAuthoredBy` once when unset while leaving any explicit operator choice alone.
+
 ```bash
 git diff --cached --format=%B HEAD 2>/dev/null | \
   grep -niE "Co-Authored-By:|Co-authored with|Generated (with|by) |Built (by|with) |AI-assisted"

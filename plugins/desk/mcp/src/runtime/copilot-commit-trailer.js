@@ -1,7 +1,10 @@
 // Copilot CLI tells its agent to end every commit with a `Co-authored-by: Copilot` trailer unless the user setting
-// `includeCoAuthoredBy` is false (`copilot help config`). Desk's foundation forbids AI attribution, so Desk's Copilot session start
-// turns the setting off once, in the operator's own Copilot settings file, and never again: an explicit value, on or off, is the
-// operator's and is left alone.
+// `includeCoAuthoredBy` is false (`copilot help config`). When agents write most code, vendor co-author trailers say no
+// more than "sent using the internet" — they add no meaningful provenance and turn commit history into a car dealership's
+// license-plate cover (free vendor advertising). Real traceability belongs in neutral session IDs (`Session: <id>`, added
+// by runtime/session-trailer.js) and operator accountability. Desk's foundation therefore forbids AI attribution, so
+// Desk's Copilot session start turns `includeCoAuthoredBy` off once in the operator's own Copilot settings file when it
+// is unset, and never again: an explicit operator choice, on or off, is left alone.
 // The question form (`askUser`) is handled the same way: Desk's worker asks in plain chat, as Claude's worker does with
 // AskUserQuestion disallowed, so Desk turns the form off once when the operator has not chosen.
 // Native memory is different: Desk owns durable context, so every Desk startup forces memory off, including an explicit true.

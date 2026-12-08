@@ -9,28 +9,33 @@
 **Your coding agent's work survives the session.**
 
 - Tracks, tasks and lessons live in a Git repository you own, your desk, so tomorrow's session picks up where today's stopped, on any machine.
-- Works in Claude Code and GitHub Copilot CLI. An MCP server lets the agent read, search and update the desk.
+- Works in Claude Code, GitHub Copilot CLI, OpenClaw and any stdio MCP client (with Codex experimental via stdio MCP). An MCP server lets the agent read, search and update the desk.
 - Agents that question the shape of slow work: they draw the whole path, probe a limit before accepting it, redesign when the actual is over twice the ideal, and a coordinator asks "what here is silly?" daily. In an informal check noted in [#2221](https://github.com/ourostack/desk/pull/2221), agents without the rules never probed; one with them drew the waterfall, wrote a probe and proposed a redesign. On `main`, in the next release.
 
-[ouroboros.bot/desk](https://ouroboros.bot/desk/) · [The factory](https://ourostack.github.io/factory/) · [More from Ouro](https://github.com/ourostack)
+[desk.ouroboros.bot](https://desk.ouroboros.bot) · [ouroboros.bot/desk](https://ouroboros.bot/desk/) · [The factory](https://ourostack.github.io/factory/) · [More from Ouro](https://github.com/ourostack)
 
 **Status:** alpha. Desk ships through releases: the `release` branch holds the newest stable release, and installed copies of Desk update from it. `main` also carries merged changes that are not released yet.
 
 **To set up, give your agent the link to [SETUP.md](SETUP.md) and say "set this up".**
 
-**Or install it yourself.** Claude Code:
+**Or install it yourself.**
+
+Claude Code:
 
 ```sh
 claude plugin marketplace add ourostack/desk && claude plugin install desk@ourostack
 ```
 
-Copilot CLI, through [Agency](https://aka.ms/agency) (Microsoft-internal; then start Copilot with `agency copilot`):
+GitHub Copilot CLI or any stdio MCP client (including experimental Codex):
 
 ```sh
-agency plugin install github:ourostack/desk:plugins/desk@release --engine copilot --cache-policy auto --cache-ttl 0
+git clone --branch release https://github.com/ourostack/desk.git ~/.local/share/desk-plugin
+DESK=~/desk node ~/.local/share/desk-plugin/plugins/desk/mcp/bootstrap.cjs
 ```
 
-Desk brings Superpowers (an engineering method) and Plain Language (a prose policy) with it.
+Point your host's MCP config at `~/.local/share/desk-plugin/plugins/desk/mcp/bootstrap.cjs` with `DESK` set to your desk folder (or pass `--root <path>`). OpenClaw loads `plugins/desk` natively through [`openclaw.plugin.json`](plugins/desk/openclaw.plugin.json). See [SETUP.md](SETUP.md) for Copilot CLI, OpenClaw, Codex and generic MCP snippets.
+
+Desk brings Superpowers (an engineering method) and Plain Language (a prose policy) with it. Enterprise launchers that resolve plugins directly from Git (such as Microsoft's internal Agency CLI) can install `github:ourostack/desk:plugins/desk@release` directly; see [SETUP.md](SETUP.md#enterprise-git-plugin-launchers).
 
 A desk looks like this:
 
@@ -55,7 +60,7 @@ The `ourostack` marketplace in this repository ships four plugins:
 - **Plain Language** (`plain-language@ourostack`): the prose policy for human-readable agent output. Installing Desk pulls it in.
 - **[Crew](plugins/crew/README.md)** (`crew@ourostack`): the multi-person shared-workspace layer on top of Desk.
 
-Agency and other hosts that resolve plugins from Git use these coordinates:
+Hosts that resolve plugins directly from Git use these coordinates:
 
 ```text
 github:ourostack/desk:plugins/desk@release

@@ -1,0 +1,9 @@
+# Copilot vendor isolation and Agent Plugins 1.0.0
+
+This folder holds Desk's strict Agent Plugins 1.0.0 portable manifests and isolates Copilot-specific host metadata under the `com.github.copilot` reverse-domain namespace (following the [Workloom](https://github.com/sebastienlevert/workloom) namespace-isolation pattern).
+
+## What is live today vs. waiting on Agent Plugins 1.1.0
+
+- **Live today on root `../plugin.json`:** Copilot CLI and Agency still rely on legacy root discovery for `hooks/copilot-hooks.json`, `agents/`, `.mcp.copilot.json` and `activation.copilot`. Moving root `../plugin.json` directly to `"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"` today would switch Copilot CLI and VS Code off legacy discovery before portable hooks exist (and declaring root `extensions` prompts for approval in every session folder in the Copilot app, freezing unattended sessions).
+- **Live today in this folder:** [`plugin.portable.json`](./plugin.portable.json) and [`mcp.portable.json`](./mcp.portable.json) conform strictly to Agent Plugins 1.0.0 (`plugin.schema.json` and `mcp.schema.json`, using `${PLUGIN_ROOT}` and `"cwd": "./"`). CI checks both files and every shipped plugin's 1.0.0 projection on every pull request (`scripts/check-agent-plugins-preview.cjs`), keeps `plugin.portable.json` version-locked to Desk releases, and forbids `com.github.copilot/extensions/` so unattended Copilot sessions never stall on approval prompts.
+- **Waiting on Agent Plugins 1.1.0:** `.github/workflows/agent-plugins-1-1-watch.yml` runs `scripts/check-agent-plugins-1-1.cjs` daily to watch `agentplugins/agent-plugins-spec` for 1.1.0 publication (which standardizes the five portable hook events). When 1.1.0 ships, root `../plugin.json`, `mcp.json`, portable `hooks/hooks.json` and Copilot-only surfaces under `com.github.copilot/` cut over in one move.

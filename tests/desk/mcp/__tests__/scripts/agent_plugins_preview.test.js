@@ -91,6 +91,7 @@ test("validatePluginJson accepts the 1.0.0 shape and names each violation", () =
     [{ ...good, keywords: [1] }, /keywords/u],
     [{ ...good, keywords: "a" }, /keywords/u],
     [{ ...good, extensions: [] }, /extensions must be an object/u],
+    [{ ...good, extensions: { copilot: {} } }, /reverse-domain namespace/u],
     [{ ...good, extensions: { "com.github.copilot": "no" } }, /extensions\["com.github.copilot"\]/u],
     [{ name: "desk" }, /\$schema must be/u],
   ]) {
@@ -176,4 +177,47 @@ test("the CLI checks the checked-in plugins and exits 0", () => {
   const result = spawnSync(process.execPath, [scriptPath], { cwd: repoRoot, encoding: "utf8" })
   assert.equal(result.status, 0, result.stderr)
   for (const name of preview.PLUGINS) assert.match(result.stdout, new RegExp(`^${name}: ok `, "mu"))
+})
+
+test("checkPortableArtifacts verifies Desk's com.github.copilot portable manifests and rejects drift or extensions/", () => {
+  assert.deepEqual(preview.checkPortableArtifacts("desk"), [])
+  assert.deepEqual(preview.checkPortableArtifacts("crew", { repoRoot }), [])
+
+  withFixtureRepo(({ root, writePlugin }) => {
+    writePlugin("desk", { name: "desk", version: "1.0.0", mcpServers: "./.mcp.copilot.json" }, {
+      files: { ".mcp.copilot.json": { mcpServers: { desk: { type: "stdio", command: "node", args: ["${COPILOT_PLUGIN_ROOT}/mcp/bootstrap.cjs"] } } } },
+    })
+    assert.match(preview.checkPortableArtifacts("desk", { repoRoot: root }).join("\n"), /vendor directory is missing/u)
+
+    const vendorDir = path.join(root, "plugins", "desk", "com.github.copilot")
+    mkdirSync(vendorDir, { recursive: true })
+    assert.match(preview.checkPortableArtifacts("desk", { repoRoot: root }).join("\n"), /plugin\.portable\.json is missing[\s\S]*mcp\.portable\.json is missing/u)
+
+    writeFileSync(path.join(vendorDir, "plugin.portable.json"), JSON.stringify({
+      $schema: PLUGIN_SCHEMA,
+      name: "desk",
+      version: "0.0.1",
+      extensions: { "com.github.copilot": { hooks: "./hooks/missing.json", note: "not-a-path" } },
+    }))
+    writeFileSync(path.join(vendorDir, "mcp.portable.json"), JSON.stringify({
+      $schema: "https://agent-plugins.org/schemas/wrong/mcp.schema.json",
+      mcpServers: { desk: { type: "stdio", command: "node", args: ["${PLUGIN_ROOT}/mcp/other.cjs"], cwd: "./" } },
+    }))
+    mkdirSync(path.join(vendorDir, "extensions"))
+    const errors = preview.checkPortableArtifacts("desk", { repoRoot: root }).join("\n")
+    assert.match(errors, /extensions\/ must not exist/u)
+    assert.match(errors, /"version" drifted/u)
+    assert.match(errors, /target "\.\/hooks\/missing\.json" does not exist/u)
+    assert.match(errors, /\$schema must be/u)
+    assert.match(errors, /mcp\.portable\.json drifted/u)
+
+    // Plugin without MCP and with an invalid portable plugin missing extensions["com.github.copilot"].
+    writePlugin("plain", { name: "plain", version: "1.0.0" })
+    const plainVendor = path.join(root, "plugins", "plain", "com.github.copilot")
+    mkdirSync(plainVendor, { recursive: true })
+    writeFileSync(path.join(plainVendor, "plugin.portable.json"), JSON.stringify({ name: "plain", version: "1.0.0" }))
+    const plainErrors = preview.checkPortableArtifacts("plain", { repoRoot: root }).join("\n")
+    assert.match(plainErrors, /\$schema must be/u)
+    assert.match(plainErrors, /must declare extensions\["com\.github\.copilot"\]/u)
+  })
 })
