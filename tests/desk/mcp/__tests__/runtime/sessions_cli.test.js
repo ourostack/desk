@@ -72,13 +72,16 @@ test("whoami finds the session whose live process is an ancestor, and uses the h
   assert.equal(whoAmI(dir, "never said", self(900)).id, null)
 })
 
-test("the envelope names the sender and how to reply, and an anonymous one says there is no address", () => {
+test("the envelope names the sender and how to reply, over ssh when the sender is on another machine", () => {
   const text = envelope({ nonce: "ab12cd34", from: A, name: "Baby (sitter)", host: "mini", text: "hello", script: "/d/sessions.js" })
   assert.match(text, /^\[Message ab12cd34 from 0dc4f17b-.* \(Baby  sitter \) on mini, sent with sessions\.js send\.\]\n\nhello\n\n\[Reply only if it needs an answer/u)
   assert.match(text, /send_session_message with session_id 0dc4f17b/u)
   assert.match(text, /node "\/d\/sessions\.js" send 0dc4f17b-[0-9a-f-]+ "<your reply>"/u)
   assert.match(envelope({ nonce: "n", from: A, name: null, host: "mini", text: "hi", script: "s" }), /\(unnamed session\) on mini/u)
-  assert.match(envelope({ nonce: "n", from: null, name: null, host: "mini", text: "hi", script: "s" }), /no reply address/u)
+  const remote = envelope({ nonce: "n", from: A, name: null, host: "laptop", here: "mini", text: "hi", script: "/d/sessions.js" })
+  assert.match(remote, new RegExp(`^\\[Message n from ${A} on laptop, sent with`, "u"))
+  assert.match(remote, new RegExp(`run sessions\\.js send ${A} "<your reply>" --from <your full session id>@mini on laptop, for example over ssh laptop; node "/d/sessions\\.js" whoami`, "u"))
+  assert.doesNotMatch(remote, /send_session_message/u, "the app on this machine cannot reach a session on another")
 })
 
 test("the app's socket answer decides whether a send was accepted", async () => {
@@ -107,7 +110,7 @@ test("a missing socket file or a dead owner reads as the app not running", async
 })
 
 test("a mistake on the command line is one kit line with its fix and exits 2", async () => {
-  for (const bad of [["nope"], ["tail"], ["tail", "a", "0"], ["send", "a"], ["send", "a", "m", "--wait", "x"], ["whoami", "--from", "x"], ["send", "a", "m", "--from"], ["tail", "a", "--x"]]) {
+  for (const bad of [["nope"], ["tail"], ["tail", "a", "0"], ["send", "a"], ["send", "a", "m", "--wait", "x"], ["whoami", "--from", "x"], ["send", "a", "m", "--from"], ["tail", "a", "--x"], ["send", "a", "m", "--from", "none"], ["send", "a", "m", "--from", "None", "--as-user"], ["send", "a", "m", "--from", "0dc4f17b@laptop"], ["send", "a", "m", "--from", `${A}@`]]) {
     const { out, io } = capture()
     assert.equal(await runSessionsCli({ argv: bad, io }), 2, bad.join(" "))
     assert.match(out.stderr, /^sessions: .*Fix: .*\n$/u, bad.join(" "))
@@ -155,11 +158,10 @@ test("send is delivered only when the nonce shows in the target's history, and s
 
   const silent = app({ dir, deliver: false })
   const late = capture()
-  assert.equal(await runSessionsCli({ argv: ["send", B, "again", "--from", "none", "--wait", "3"], io: late.io, deps: sendDeps(dir, silent, { nonce: () => "00000000" }) }), 0)
+  assert.equal(await runSessionsCli({ argv: ["send", B, "again", "--from", A, "--wait", "3"], io: late.io, deps: sendDeps(dir, silent, { nonce: () => "00000000" }) }), 0)
   const pending = JSON.parse(late.out.stdout)
-  assert.deepEqual([pending.accepted, pending.delivered, pending.from], [true, false, null])
+  assert.deepEqual([pending.accepted, pending.delivered, pending.from], [true, false, A])
   assert.match(pending.note, /Read it with sessions\.js tail .* before sending again/u)
-  assert.match(silent.calls[0].prompt, /no reply address/u)
 })
 
 test("--as-user sends the words alone and is delivered when exactly that text is a new user message", async () => {
@@ -176,14 +178,14 @@ test("--as-user sends the words alone and is delivered when exactly that text is
 test("a refused or unreachable send is a failure with the code that files a bug", async () => {
   const { dir } = await state()
   const refused = capture()
-  assert.equal(await runSessionsCli({ argv: ["send", B, "hi", "--from", "none"], io: refused.io, deps: sendDeps(dir, app({ dir, deliver: false, reply: { accepted: false, reply: "error", error: "session archived" } })) }), 1)
+  assert.equal(await runSessionsCli({ argv: ["send", B, "hi", "--from", A], io: refused.io, deps: sendDeps(dir, app({ dir, deliver: false, reply: { accepted: false, reply: "error", error: "session archived" } })) }), 1)
   assert.match(refused.out.stderr, /session archived.*sessions-send-refused/u)
   const noApp = capture()
   const deps = sendDeps(dir, app({ dir, deliver: false }), { socket: () => ({ reason: "the app has not written its local socket files, so it is not running" }) })
-  assert.equal(await runSessionsCli({ argv: ["send", B, "hi", "--from", "none"], io: noApp.io, deps }), 1)
+  assert.equal(await runSessionsCli({ argv: ["send", B, "hi", "--from", A], io: noApp.io, deps }), 1)
   assert.match(noApp.out.stderr, /so it is not running.*sessions-app-socket/u)
   const nobody = capture()
-  assert.equal(await runSessionsCli({ argv: ["send", "nobody", "hi"], io: nobody.io, deps: sendDeps(dir, app({ dir, deliver: false })) }), 1)
+  assert.equal(await runSessionsCli({ argv: ["send", "nobody", "hi", "--from", A], io: nobody.io, deps: sendDeps(dir, app({ dir, deliver: false })) }), 1)
   assert.match(nobody.out.stderr, /sessions-target/u)
 })
 
@@ -240,7 +242,7 @@ test("send goes through the real defaults: the app socket files, the WebSocket a
   try {
     const run = capture()
     // The fake app does not write the history, so the message is accepted but never seen; the default clock and sleep run out the wait.
-    const code = await runSessionsCli({ argv: ["send", B, "hello there friend", "--from", "none", "--wait", "1"], io: run.io, env: { COPILOT_HOME: root } })
+    const code = await runSessionsCli({ argv: ["send", B, "hello there friend", "--from", A, "--wait", "1"], io: run.io, env: { COPILOT_HOME: root } })
     assert.equal(code, 0, run.out.stderr)
     const result = JSON.parse(run.out.stdout)
     assert.deepEqual([result.to, result.accepted, result.delivered], [B, true, false])
@@ -272,7 +274,7 @@ test("a missing session-state folder is named, and the sessions.js script runs e
   assert.match(run("--help").stdout, /^ {2}send {5}Deliver/mu)
   assert.equal(JSON.parse(run("tail", "0dc4f17b-1").stdout).messages[0].text, "from the script")
   assert.equal(run("whoami", "--hint", "nothing like it").status, process.platform === "win32" ? 1 : 0)
-  const send = run("send", A, "hello there friend", "--from", "none")
+  const send = run("send", A, "hello there friend", "--from", B)
   assert.equal(send.status, 1)
   assert.match(send.stderr, /sessions-app-socket/u)
 })
@@ -314,10 +316,10 @@ test("a refusal without a reason from the app, and a target with no history yet,
   const { dir } = await state()
   const orphan = "44444444-1111-4222-8333-444455556666"
   const refused = capture()
-  assert.equal(await runSessionsCli({ argv: ["send", orphan, "hi there", "--from", "none"], io: refused.io, deps: sendDeps(dir, { send: async () => ({ accepted: false, reply: "error", error: null }) }) }), 1)
+  assert.equal(await runSessionsCli({ argv: ["send", orphan, "hi there", "--from", A], io: refused.io, deps: sendDeps(dir, { send: async () => ({ accepted: false, reply: "error", error: null }) }) }), 1)
   assert.match(refused.out.stderr, /the app answered error; the session may be archived/u)
   const quiet = capture()
-  assert.equal(await runSessionsCli({ argv: ["send", orphan, "hi there", "--from", "none", "--wait", "0"], io: quiet.io, deps: sendDeps(dir, { send: async () => ({ accepted: true, reply: "session_message_queued", error: null }) }) }), 0)
+  assert.equal(await runSessionsCli({ argv: ["send", orphan, "hi there", "--from", A, "--wait", "0"], io: quiet.io, deps: sendDeps(dir, { send: async () => ({ accepted: true, reply: "session_message_queued", error: null }) }) }), 0)
   assert.equal(JSON.parse(quiet.out.stdout).delivered, false)
   const home = capture()
   assert.equal(await runSessionsCli({ argv: ["tail", "nobody"], env: {}, io: home.io }), 1)
@@ -333,4 +335,46 @@ test("without --from the sender is the session this process runs in, and whoami 
   const who = capture()
   assert.equal(await runSessionsCli({ argv: ["whoami"], io: who.io, deps: sendDeps(dir, fake, { platform: "linux" }) }), 0)
   assert.deepEqual(JSON.parse(who.out.stdout), { ids: [A], id: A })
+})
+
+test("a send that cannot tell who sends is refused and sends nothing, as when it runs over ssh from another machine", async () => {
+  const { dir } = await state()
+  const fake = app({ dir, deliver: true })
+  const run = capture()
+  assert.equal(await runSessionsCli({ argv: ["send", B, "an update from afar"], io: run.io, deps: sendDeps(dir, fake, { platform: "linux" }) }), 1)
+  assert.match(run.out.stderr, /cannot tell which session is sending, so nothing was sent: no Copilot session is among this command's parent processes, as when it runs over ssh .*sessions-sender.* Fix: pass --from <your session id>; from another machine pass --from <your full session id>@<your host>\.\n$/u)
+  const win = capture()
+  assert.equal(await runSessionsCli({ argv: ["send", B, "an update from afar"], io: win.io, deps: sendDeps(dir, fake, { platform: "win32" }) }), 1)
+  assert.match(win.out.stderr, /which Windows does not have.*sessions-sender/u)
+  writeFileSync(path.join(dir, A, "inuse.5.lock"), "")
+  writeFileSync(path.join(dir, C, "inuse.5.lock"), "")
+  const two = capture()
+  assert.equal(await runSessionsCli({ argv: ["send", B, "an update from afar"], io: two.io, deps: sendDeps(dir, fake) }), 1)
+  assert.match(two.out.stderr, /2 sessions share this command's process tree/u)
+  assert.equal(fake.calls.length, 0)
+})
+
+test("--from <id>@<host> names a sender on another machine, and the reply goes back over ssh", async () => {
+  const { dir } = await state()
+  const remote = "ec236ff3-7990-4b17-828f-32dd0db6dbf9"
+  const fake = app({ dir, deliver: true })
+  const run = capture()
+  assert.equal(await runSessionsCli({ argv: ["send", B, "status update", "--from", `${remote}@laptop`], script: "/d/sessions.js", io: run.io, deps: sendDeps(dir, fake) }), 0)
+  const result = JSON.parse(run.out.stdout)
+  assert.deepEqual([result.from, result.from_host, result.delivered], [remote, "laptop", true])
+  assert.match(fake.calls[0].prompt, new RegExp(`^\\[Message feedbeef from ${remote} on laptop, sent with sessions\\.js send\\.\\]\\n\\nstatus update\\n\\n\\[Reply only if it needs an answer.*run sessions\\.js send ${remote} "<your reply>" --from <your full session id>@mini on laptop, for example over ssh laptop`, "u"))
+  const here = capture()
+  assert.equal(await runSessionsCli({ argv: ["send", B, "status update", "--from", `${A}@Mini.tailnet.example`], io: here.io, deps: sendDeps(dir, fake) }), 0)
+  assert.match(fake.calls[1].prompt, /^\[Message feedbeef from 0dc4f17b-1111-.* \(Babysitter\) on mini,/u, "a sender that names this machine is read here, name and all")
+})
+
+test("a local --from must name exactly one session on this machine, or nothing is sent", async () => {
+  const { dir } = await state()
+  const fake = app({ dir, deliver: true })
+  for (const from of ["nobody", "Babysitter", "ec236ff3-7990-4b17-828f-32dd0db6dbf9"]) {
+    const run = capture()
+    assert.equal(await runSessionsCli({ argv: ["send", B, "hello", "--from", from], io: run.io, deps: sendDeps(dir, fake) }), 1, from)
+    assert.match(run.out.stderr, /sessions-sender.*if the sender is on another machine, pass --from <its full session id>@<its host>\.\n$/u, from)
+  }
+  assert.equal(fake.calls.length, 0)
 })

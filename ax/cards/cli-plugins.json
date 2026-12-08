@@ -106,6 +106,8 @@
       "effect": "write",
       "errors": [
         { "code": "sessions-target", "means": "The reference names no session here, or matches several.", "fix": "Pass the full session id; tail shows which session is which." },
+        { "code": "sessions-from", "means": "--from is none, which is no longer accepted, or has an @ without a full session id before it and a host after it.", "fix": "Pass --from <your session id>; from another machine pass --from <your full session id>@<your host>." },
+        { "code": "sessions-sender", "means": "Nothing was sent because the sender is unknown: no --from and no single session among this command's parent processes (as over ssh), or a --from that names no single session on this machine.", "fix": "Pass --from <your session id>; from another machine pass --from <your full session id>@<your host>." },
         { "code": "sessions-app-socket", "means": "The Copilot app's local socket files are missing or their owner process has exited.", "fix": "Open the app, then run the same send again." },
         { "code": "sessions-send-refused", "means": "The app answered but did not accept the message, perhaps because the session is archived.", "fix": "Pass the id of a session open in the app." }
       ]
