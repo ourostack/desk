@@ -2,10 +2,11 @@
 
 // Copilot preToolUse for the app's session-starting tools (create_session, open_issue_session, open_pr_session). Without
 // `kickoff.model` the app starts the new session on its creator's model or the app's Auto choice, and that stands: Desk adds a
-// model only when the operator opted in with `DESK_LANE_MODEL` or `laneModel` in Desk's config.json. The app also starts a
-// kickoff in plan mode when `kickoff.mode` is absent, which leaves a lane waiting on a plan approval nobody sees, so a missing
-// mode becomes autopilot. A model, mode or `execution_location` the caller named is never touched. Fail-open: any problem
-// leaves the call as it was.
+// model (and, when that model is used, optional reasoning effort and context tier) only when the operator opted in with
+// `DESK_LANE_MODEL` / `DESK_LANE_REASONING_EFFORT` / `DESK_LANE_CONTEXT_TIER` or `laneModel` / `laneReasoningEffort` /
+// `laneContextTier` in Desk's config.json. The app also starts a kickoff in plan mode when `kickoff.mode` is absent, which
+// leaves a lane waiting on a plan approval nobody sees, so a missing mode becomes autopilot. A model, reasoning effort, context
+// tier, mode or `execution_location` the caller named is never touched. Fail-open: any problem leaves the call as it was.
 
 const fs = require("node:fs");
 const os = require("node:os");
@@ -29,16 +30,20 @@ function configFile({ env = process.env, homeDir = os.homedir() } = {}) {
   return path.join(stateHome, "ouroboros-skills", "desk", "config.json");
 }
 
-/** The operator's opt-in lane model: `DESK_LANE_MODEL`, else `laneModel` in Desk's `config.json`, else none. */
-function laneModel({ env = process.env, homeDir = os.homedir() } = {}) {
-  const fromEnv = text(env.DESK_LANE_MODEL);
-  if (fromEnv !== null) return fromEnv;
+/** The operator's opt-in lane defaults: env overrides, else Desk's `config.json`, else none. */
+function laneDefaults({ env = process.env, homeDir = os.homedir() } = {}) {
+  let config = null;
   try {
-    const config = JSON.parse(fs.readFileSync(configFile({ env, homeDir }), "utf8"));
-    return (isRecord(config) && text(config.laneModel)) || null;
+    const parsed = JSON.parse(fs.readFileSync(configFile({ env, homeDir }), "utf8"));
+    if (isRecord(parsed)) config = parsed;
   } catch {
-    return null;
+    config = null;
   }
+  return {
+    model: text(env.DESK_LANE_MODEL) ?? (config && text(config.laneModel)) ?? null,
+    reasoningEffort: text(env.DESK_LANE_REASONING_EFFORT) ?? (config && text(config.laneReasoningEffort)) ?? null,
+    contextTier: text(env.DESK_LANE_CONTEXT_TIER) ?? (config && text(config.laneContextTier)) ?? null,
+  };
 }
 
 /** The hook's answer for one payload: `{}` to leave the call alone, or an allow with the kickoff's defaults filled in. */
@@ -50,12 +55,23 @@ function decide(payload, options = {}) {
     if (!isRecord(args)) return {};
     if (args.kickoff !== undefined && !isRecord(args.kickoff)) return {};
     const kickoff = { ...(args.kickoff ?? {}) };
-    if (text(kickoff.model) === null) {
-      const model = laneModel(options);
-      if (model !== null) kickoff.model = model;
+    const explicitModel = text(kickoff.model);
+    const defaults = laneDefaults(options);
+    if (explicitModel === null && defaults.model !== null) kickoff.model = defaults.model;
+    // Effort and context tier belong to the model they were chosen for, so never attach them to a different caller-specified model.
+    const useDefaultExtras = defaults.model !== null && (explicitModel === null || explicitModel === defaults.model);
+    if (useDefaultExtras) {
+      if (text(kickoff.reasoning_effort) === null && defaults.reasoningEffort !== null) kickoff.reasoning_effort = defaults.reasoningEffort;
+      if (text(kickoff.context_tier) === null && defaults.contextTier !== null) kickoff.context_tier = defaults.contextTier;
     }
     if (text(kickoff.mode) === null) kickoff.mode = DEFAULT_LANE_MODE;
-    if (isRecord(args.kickoff) && kickoff.model === args.kickoff.model && kickoff.mode === args.kickoff.mode) return {};
+    if (
+      isRecord(args.kickoff) &&
+      kickoff.model === args.kickoff.model &&
+      kickoff.reasoning_effort === args.kickoff.reasoning_effort &&
+      kickoff.context_tier === args.kickoff.context_tier &&
+      kickoff.mode === args.kickoff.mode
+    ) return {};
     return { permissionDecision: "allow", modifiedArgs: { ...args, kickoff } };
   } catch {
     return {};
