@@ -1,5 +1,23 @@
 # desk plugin — changelog
 
+## 3.2.959 — 2026-12-08
+
+### A lane keeps the model and location its creator chose
+
+Desk's lane hook, [`hooks/lib/lane-model.cjs`](hooks/lib/lane-model.cjs), no longer changes the sessions an agent starts. A `create_session`, `open_issue_session` or `open_pr_session` call that names no `kickoff.model` used to get `claude-sonnet-5.5`, which moved 370 sessions in 48 hours onto Sonnet, including lanes started by Opus and Neon coordinators. Now nothing is added, so the session runs on its creator's model or the app's Auto choice. `DESK_LANE_MODEL` and `laneModel` in Desk's `config.json` still set a lane model, but only when the operator opts in. The hook also used to drop `execution_location: "cloud"`, so every cloud session ran locally and repositories that exist only remotely failed to start; a cloud session now starts in the cloud as asked, and `DESK_ALLOW_CLOUD_SESSIONS` is gone. A kickoff with no `mode` still starts in autopilot. ([#2336](https://github.com/ourostack/desk/issues/2336))
+
+Desk's MCP server now vendors Ouro UI v1.3.910, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.911, moved by Ouro Current.
+
+### A checkout whose commits are already on the remote accepts writes again
+
+Desk refused writes with `content_home_unpublished_base` for minutes at a time in a busy crew checkout, although everything the checkout held was already on the remote. The guard compared what HEAD held only with the base read when the session was admitted, and on a fast-moving `main` that base is old within the hour. It now also accepts a checkout whose every changed file already has the same bytes on the current published tip, provided that tip carries the same purpose policy, and moves it onto that tip. A checkout holding bytes the remote lacks, a merge or a changed policy is still refused.
+
+A Desk tool commit made from a folder inside the repository (a lesson saved under a person's folder, for instance) is now recorded in the repository's one list of Desk's own commits. The repository's top is read from the folders rather than from a Git process, which on a loaded machine could run past its time and file the commit under the subfolder, where the guard never looked.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.958 — 2026-12-08
 
 Desk now ships two more skills. `dragon-hunt` runs an adversarial end-to-end bug hunt (find, prove, fix, test and log every reachable defect before calling a system ready), and `product-cloner` matches the look and behavior of an existing application by reading its shipped source as ground truth instead of guessing.
