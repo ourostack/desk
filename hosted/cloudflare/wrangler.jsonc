@@ -1,0 +1,44 @@
+// Cloudflare Worker + Container deployment for Hosted Desk (`ouro-desk-hosted`).
+// Reuses `hosted/Dockerfile` with scale-to-zero billing (only active container seconds are billed).
+// Secrets (set with `wrangler secret put`):
+//   DESK_SIGNING_KEY, DESK_CLIENT_KEY, DESK_APP_ID, DESK_APP_KEY_PEM,
+//   DESK_APP_CLIENT_ID, DESK_APP_CLIENT_SECRET, CLOUDFLARE_API_TOKEN (when D1 accounts are enabled).
+{
+  "name": "ouro-desk-hosted",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "vars": {
+    "DESK_PUBLIC_URL": "https://ouro-desk-hosted.mendelow-studio.workers.dev",
+    "DESK_REPO": "arimendelow/desk",
+    "DESK_ALLOWED_LOGINS": "arimendelow",
+    "DESK_D1_DATABASE_ID": "eda54708-ec25-4735-974f-ffd9f4c76658",
+    "CLOUDFLARE_ACCOUNT_ID": "4b157323bc7b08c0f6b0dc9c23b1e2b1"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DESK_GATEWAY",
+        "class_name": "DeskGatewayContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DeskGatewayContainer"]
+    }
+  ],
+  "containers": [
+    {
+      "name": "ouro-desk-hosted",
+      "class_name": "DeskGatewayContainer",
+      "image": "../Dockerfile",
+      "image_build_context": "../..",
+      "instance_type": "standard-1",
+      "max_instances": 2
+    }
+  ]
+}
