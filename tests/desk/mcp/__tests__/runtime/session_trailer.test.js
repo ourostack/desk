@@ -264,3 +264,15 @@ test("a commit is refused, with a reason, when the chained hook cannot be read b
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /grep failed/u)
 })
+
+test("a pre-push hook chained back to its own Desk copy by another tool ends instead of recursing", async () => {
+  const dir = await repo()
+  const hooks = path.join(dir, ".git", "hooks")
+  const desk = readFileSync(path.join(hooks, "pre-push"), "utf8")
+  writeFileSync(path.join(hooks, "pre-push.before-cit"), desk)
+  writeFileSync(path.join(hooks, "pre-push.desk-chained"), `#!/bin/sh\nexec "\${0%/*}/pre-push.before-cit" "$@"\n`)
+  chmodSync(path.join(hooks, "pre-push.before-cit"), 0o755)
+  chmodSync(path.join(hooks, "pre-push.desk-chained"), 0o755)
+  const result = spawnSync(path.join(hooks, "pre-push"), ["origin", "url"], { input: "", encoding: "utf8", env: baseEnv, timeout: 10000 })
+  assert.equal(result.status, 0, result.stderr)
+})
