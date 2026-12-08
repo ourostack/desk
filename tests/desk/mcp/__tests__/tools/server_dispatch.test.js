@@ -444,9 +444,10 @@ test("the live server advertises neither retired private tool", async () => {
     assert.equal(listed.tools.some((tool) => tool.name === "desk_feedback"), false)
     assert.equal(listed.tools.some((tool) => tool.name === "desk_work_ledger"), false)
     const kept = SURFACE_BEFORE_FEEDBACK_RETIREMENT.filter((name) => !RETIRED_PRIVATE_TOOLS.includes(name))
-    // The teammate-note tools sit with the other writes, after desk_save.
+    // The teammate-note tools sit with the other writes, after desk_save; desk_ready and desk_context follow desk_recall.
     const afterSave = kept.indexOf("desk_save") + 1
-    const expected = [...kept.slice(0, afterSave), "note", ...kept.slice(afterSave), "desk_skill", "improvement_open", "improvement_next", "improvement_update"]
+    const afterRecall = kept.indexOf("desk_recall") + 1
+    const expected = [...kept.slice(0, afterSave), "note", ...kept.slice(afterSave, afterRecall), "desk_ready", "desk_context", ...kept.slice(afterRecall), "desk_skill", "improvement_open", "improvement_next", "improvement_update"]
     assert.equal(
       listed.tools.length,
       expected.length,

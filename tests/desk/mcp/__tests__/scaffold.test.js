@@ -29,9 +29,11 @@ const EXPECTED_TOOLS = [
   "desk_save",
   // Teammate notes (Crew)
   "note",
-  // Search (Units 4-6)
+  // Search & context (Units 4-6)
   "desk_search",
   "desk_recall",
+  "desk_ready",
+  "desk_context",
   // Health/status
   "desk_status",
   "desk_doctor",
