@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.972 — 2026-12-08
+
+Desk's Copilot lane-model hook (`hooks/lib/lane-model.cjs`) now also reads optional `laneReasoningEffort` (`DESK_LANE_REASONING_EFFORT`) and `laneContextTier` (`DESK_LANE_CONTEXT_TIER`) alongside `laneModel` (`DESK_LANE_MODEL`) from Desk's `config.json`. When `laneModel` is configured and a `create_session`, `open_issue_session`, or `open_pr_session` call uses that model (either by omitting `kickoff.model` or naming the same model), missing `kickoff.reasoning_effort` and `kickoff.context_tier` are filled in automatically; calls naming a different explicit model are never given the default model's effort or context tier.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.971 — 2026-12-08
 
 Desk's MCP server now vendors Ouro UI v1.3.921, moved by Ouro Current.
