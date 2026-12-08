@@ -273,6 +273,36 @@ test("commits that change nothing net are moved onto a base that has moved on", 
   assert.equal(git(root, ["rev-parse", "HEAD"]), newer)
 })
 
+// Another writer's squash puts HEAD's bytes, and newer ones, on the upstream, which then moves past the base the session was admitted at.
+function publishElsewhere(root, files) {
+  const held = git(root, ["rev-parse", "HEAD"])
+  git(root, ["checkout", "-q", "--detach", "HEAD~1"])
+  for (const [name, text] of Object.entries(files)) {
+    writeFileSync(path.join(root, name), text)
+    git(root, ["add", "--", name])
+  }
+  git(root, ["commit", "-qm", "Squashed elsewhere"])
+  git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  git(root, ["checkout", "-q", "-B", "main", held])
+  return git(root, ["rev-parse", "refs/remotes/origin/main"])
+}
+
+test("commits whose bytes the current upstream holds are accepted though the admission base is older, and a differing byte or policy still refuses", async (t) => {
+  const { root, base } = await aheadOfBase(t)
+  const held = git(root, ["rev-parse", "HEAD"])
+  const tip = publishElsewhere(root, { "held.md": "Held.\n", "newer.md": "Newer.\n" })
+  assertPublishedContentBase(root, { policy_commit: base, policy_sha256: policySha(root) }, "task_update")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), tip)
+
+  git(root, ["checkout", "-q", "-B", "main", held])
+  publishElsewhere(root, { "held.md": "Held, then edited.\n" })
+  assert.throws(() => assertPublishedContentBase(root, { policy_commit: base, policy_sha256: policySha(root) }, "task_update"), /content_home_unpublished_base/u)
+
+  git(root, ["checkout", "-q", "-B", "main", held])
+  publishElsewhere(root, { "held.md": "Held.\n", ".desk/content-home.json": JSON.stringify({ ...POLICY, repository: "sample/other" }) })
+  assert.throws(() => assertPublishedContentBase(root, { policy_commit: base, policy_sha256: policySha(root) }, "task_update"), /content_home_unpublished_base/u)
+})
+
 test("a base that cannot be read at all is named, and no admission means no check", async (t) => {
   const root = await fixture(t)
   assert.equal(assertPublishedContentBase(root, null, "task_update"), undefined)

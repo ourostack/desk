@@ -1,0 +1,5 @@
+### A checkout whose commits are already on the remote accepts writes again
+
+Desk refused writes with `content_home_unpublished_base` for minutes at a time in a busy crew checkout, although everything the checkout held was already on the remote. The guard compared what HEAD held only with the base read when the session was admitted, and on a fast-moving `main` that base is old within the hour. It now also accepts a checkout whose every changed file already has the same bytes on the current published tip, provided that tip carries the same purpose policy, and moves it onto that tip. A checkout holding bytes the remote lacks, a merge or a changed policy is still refused.
+
+A Desk tool commit made from a folder inside the repository (a lesson saved under a person's folder, for instance) is now recorded in the repository's one list of Desk's own commits. The repository's top is read from the folders rather than from a Git process, which on a loaded machine could run past its time and file the commit under the subfolder, where the guard never looked.

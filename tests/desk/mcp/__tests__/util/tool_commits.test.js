@@ -50,3 +50,25 @@ test("a ledger past twice its keep is cut back to the newest ids", async (t) => 
   assert.equal(kept.length, 2000)
   assert.equal(kept.at(-1), git(root, ["rev-parse", "HEAD"]))
 })
+
+test("a commit made from a folder inside the repository goes to the repository's one ledger even when Git cannot answer the top-level question", async (t) => {
+  const { base, root, env } = await fixture(t)
+  const sub = path.join(root, "desks", "ari")
+  mkdirSync(sub, { recursive: true })
+  writeFileSync(path.join(sub, "lessons.md"), "lesson\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Lesson"])
+  const bin = path.join(base, "bin")
+  mkdirSync(bin)
+  const shim = path.join(bin, "git")
+  // Git is answered by the real one, found with this folder left off the path so a wrapper that calls `git` by name cannot loop back to it.
+  writeFileSync(shim, `#!/bin/sh\ncase "$*" in *--show-toplevel*) exit 1;; esac\nPATH="\${PATH#${bin}:}"\nexec git "$@"\n`, { mode: 0o755 })
+  const before = process.env.PATH
+  process.env.PATH = `${bin}${path.delimiter}${before}`
+  try {
+    recordToolCommit(sub, env)
+  } finally {
+    process.env.PATH = before
+  }
+  assert.deepEqual([...readToolCommits(root, env)], [git(root, ["rev-parse", "HEAD"])])
+})

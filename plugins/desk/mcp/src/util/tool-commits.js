@@ -8,7 +8,7 @@
 // Best effort: a state folder that cannot be written only leaves a commit unrecorded, which is the old, stricter answer.
 
 import { spawnSync } from "node:child_process"
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../runtime/last-start.js"
@@ -22,13 +22,30 @@ const SHA = /^[0-9a-f]{40,64}$/u
 // Callers name the checkout by whatever folder they work in (a task's folder, the desk's folder), so the list is kept per repository: its top level.
 const tops = new Map()
 
+// The nearest folder at or above `root` that holds a `.git` entry is the checkout's top, as Git decides it, and a read of the folders needs no Git process that a busy machine could cut off.
+function topByFolders(root) {
+  let dir = realpathSync(root)
+  for (;;) {
+    if (existsSync(path.join(dir, ".git"))) return dir
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+}
+
 function topOf(root) {
   if (!tops.has(root)) {
-    // A plain checkout's top is `root` itself, as Git's own answer spells it (links resolved).
-    const quick = fastGitAnswer(root, ["rev-parse", "--show-toplevel"])
-    const top = quick === null ? spawnSync("git", ["-C", root, "rev-parse", "--show-toplevel"], { encoding: "utf8", windowsHide: true, timeout: 5000 }) : { status: 0, stdout: realpathSync(root) }
-    if (top.status !== 0 || top.stdout.trim() === "") return root
-    tops.set(root, path.resolve(top.stdout.trim()))
+    let top = null
+    // With GIT_DIR or GIT_WORK_TREE set, the top is whatever Git says, not what the folders say.
+    if (!process.env.GIT_DIR && !process.env.GIT_WORK_TREE) {
+      try { top = topByFolders(root) } catch { /* Git is asked below. */ }
+    }
+    if (top === null) {
+      const asked = spawnSync("git", ["-C", root, "rev-parse", "--show-toplevel"], { encoding: "utf8", windowsHide: true, timeout: 5000 })
+      if (asked.status !== 0 || String(asked.stdout).trim() === "") return root
+      top = String(asked.stdout).trim()
+    }
+    tops.set(root, path.resolve(top))
   }
   return tops.get(root)
 }
