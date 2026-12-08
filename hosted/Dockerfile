@@ -4,6 +4,16 @@
 #   docker build -f hosted/Dockerfile .
 #   az acr build -r <registry> -f hosted/Dockerfile -t ouro-desk-hosted:<sha> .
 # The root .dockerignore sends only plugins/desk and hosted, without node_modules.
+FROM --platform=$BUILDPLATFORM node:22-slim AS deps
+WORKDIR /app
+ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org
+# Both packages are pure JavaScript (zero native addons), so installing on BUILDPLATFORM
+# avoids slow/flaky cross-arch emulation while producing identical node_modules layers.
+COPY plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json plugins/desk/mcp/
+RUN npm ci --omit=dev --prefix plugins/desk/mcp --registry="$NPM_CONFIG_REGISTRY"
+COPY hosted/package.json hosted/package-lock.json hosted/
+RUN npm ci --omit=dev --prefix hosted --registry="$NPM_CONFIG_REGISTRY"
+
 FROM node:22-slim
 
 # Git for the desk clone, tini as PID 1, and the real GitHub CLI from GitHub's
@@ -22,11 +32,8 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# Dependencies first, so a source-only change reuses these layers.
-COPY plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json plugins/desk/mcp/
-RUN npm ci --omit=dev --prefix plugins/desk/mcp
-COPY hosted/package.json hosted/package-lock.json hosted/
-RUN npm ci --omit=dev --prefix hosted
+COPY --from=deps /app/plugins/desk/mcp/node_modules plugins/desk/mcp/node_modules
+COPY --from=deps /app/hosted/node_modules hosted/node_modules
 
 COPY plugins/desk plugins/desk
 COPY hosted hosted
