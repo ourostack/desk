@@ -172,6 +172,8 @@ const MCP_TOOL_NAMES = Object.freeze([
   "desk_save",
   "desk_search",
   "desk_recall",
+  "desk_ready",
+  "desk_context",
 ]);
 
 function readRepoFile(relativePath, {

@@ -9,6 +9,8 @@ export const componentAx = {
     { id: "desk-search", summary: "Find documents on the desk by their exact words.", effect: "private", agent: true },
     { id: "desk-recall", summary: "Recall what the desk says about a topic.", effect: "private", agent: true },
     { id: "desk-skill", summary: "Read one of Desk's skills, or list them.", effect: "private", agent: true },
+    { id: "desk-ready", summary: "List active tasks ranked by readiness.", effect: "private", agent: true },
+    { id: "desk-context", summary: "Bundle one task's context inside a token budget.", effect: "private", agent: true },
     { id: "desk-status", summary: "Check that Desk is ready for this session.", effect: "private", agent: true },
     { id: "desk-doctor", summary: "Check Desk's runtime, and repair or reindex it when asked.", effect: "private", agent: true },
     { id: "improvement-next", summary: "Take the next improvement card to work on.", effect: "private", agent: true },
@@ -21,6 +23,8 @@ export const twins = {
     "desk-search": "desk desk-search",
     "desk-recall": "desk desk-recall",
     "desk-skill": "desk desk-skill",
+    "desk-ready": "desk desk-ready",
+    "desk-context": "desk desk-context",
     "desk-status": "desk desk-status",
     "desk-doctor": "desk desk-doctor",
     "improvement-next": "desk improvement-next",
@@ -34,6 +38,8 @@ export const controls = {
   "desk-search": { label: "Search the desk", description: "Find documents on the desk by their exact words.", consent: "read", props: { "data-ax-action": "desk-search" } },
   "desk-recall": { label: "Recall", description: "Recall what the desk says about a topic.", consent: "read", props: { "data-ax-action": "desk-recall" } },
   "desk-skill": { label: "Read a skill", description: "Read one of Desk's skills, or list them.", consent: "read", props: { "data-ax-action": "desk-skill" } },
+  "desk-ready": { label: "Ready queue", description: "List active tasks ranked by readiness.", consent: "read", props: { "data-ax-action": "desk-ready" } },
+  "desk-context": { label: "Task context bundle", description: "Bundle one task's context inside a token budget.", consent: "read", props: { "data-ax-action": "desk-context" } },
   "desk-status": { label: "Desk status", description: "Check that Desk is ready for this session.", consent: "read", props: { "data-ax-action": "desk-status" } },
   "desk-doctor": { label: "Desk doctor", description: "Check Desk's runtime, and repair or reindex it when asked.", consent: "write", props: { "data-ax-action": "desk-doctor" } },
   "improvement-next": { label: "Next improvement", description: "Take the next improvement card to work on.", consent: "write", props: { "data-ax-action": "improvement-next" } },
@@ -43,6 +49,8 @@ export const controls = {
 // Web's CLI hands run() its flags by name, which are kebab-case (--can-edit); every other door uses the field's
 // name (canEdit). fromCli renames them, so a command's run() calls the same handler as MCP, WebMCP and Apple.
 export const cliInput: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "desk-ready": { "include-paused": "includePaused" },
+  "desk-context": { "token-budget": "tokenBudget" },
   "desk-status": { "has-instructions": "hasInstructions" },
   "desk-doctor": { "factory-consent": "factoryConsent" },
   "task-focus": { "display-label": "displayLabel" },

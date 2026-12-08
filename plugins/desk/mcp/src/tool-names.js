@@ -20,9 +20,11 @@ export const TOOL_NAMES = [
   "desk_save",
   // Teammate notes (Crew)
   "note",
-  // Search
+  // Search & context
   "desk_search",
   "desk_recall",
+  "desk_ready",
+  "desk_context",
   // Health/status
   "desk_status",
   "desk_doctor",

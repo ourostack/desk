@@ -1,0 +1,3 @@
+- Add `desk_ready` (ranked ready-queue prioritizing blocking fanout and unblocked work) and `desk_context` (token-budgeted task context bundler returning card, parent track scope, log tail, matching shelved lessons, artifacts, and file revision).
+- Add pure 3-way per-field frontmatter merging (`frontmatter-merge.js`, wired into `task_update`) and optimistic revision checks (`expected_hash` / `expected_mtime`) on `task_update` and `desk_save`.
+- Ship reusable `mdbase` v0.3.0 schema templates (`mdbase.yaml`, `_types/task.md`, `_types/track.md`) and an Obsidian Bases view (`desk-board.base`) under `plugins/desk/templates/mdbase/`.

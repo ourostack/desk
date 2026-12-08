@@ -1,0 +1,30 @@
+spec_version: "0.3.0"
+name: desk
+description: Desk workspace schema pack for task.md and track.md cards.
+types_folder: _types
+settings:
+  exclude:
+    - "**/_archive/**"
+    - ".state/**"
+    - ".git/**"
+  concurrency:
+    default: conflict
+    fields:
+      schema_version: max
+      created: min
+      adopted_at: min
+      updated: max
+      status: conflict
+      title: conflict
+      track: conflict
+      scope: conflict
+      category: conflict
+      cadence: conflict
+      scheduledAt: conflict
+      requester: conflict
+      validator: conflict
+      active_bridge: conflict
+      planning_complete: conflict
+      artifacts: union
+      bridge_sessions: union
+      operating_files: union

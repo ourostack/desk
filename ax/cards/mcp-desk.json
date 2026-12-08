@@ -413,6 +413,57 @@
       ]
     },
     {
+      "id": "mcp:desk_ready",
+      "group": "desk-mcp-reads",
+      "when": "Choosing what to work on next: lists active non-terminal tasks ranked by readiness and blocking fanout",
+      "effect": "read",
+      "errors": [
+        {
+          "code": "desk-ready-invalid-track",
+          "means": "track was empty or not a valid track folder name.",
+          "fix": "Pass a valid track folder slug, or omit track to inspect every track."
+        },
+        {
+          "code": "desk-ready-invalid-limit",
+          "means": "limit was outside the 1 to 100 integer range.",
+          "fix": "Pass an integer limit between 1 and 100, or omit it for the default 20."
+        },
+        {
+          "code": "admitting",
+          "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
+          "fix": "Call desk_status, then repeat the call once it reports ready."
+        }
+      ]
+    },
+    {
+      "id": "mcp:desk_context",
+      "group": "desk-mcp-reads",
+      "when": "Reading one task's card, parent track scope, log tail, matching lessons, artifacts and file revision inside a token budget",
+      "effect": "read",
+      "errors": [
+        {
+          "code": "desk-context-card-not-found",
+          "means": "No live or archived task card exists at the given track and slug.",
+          "fix": "Check the track and slug with desk_search, then call again."
+        },
+        {
+          "code": "desk-context-invalid-budget",
+          "means": "token_budget was outside the 200 to 32000 integer range.",
+          "fix": "Pass an integer token_budget between 200 and 32000, or omit it for the default 4000."
+        },
+        {
+          "code": "desk-context-invalid-segment",
+          "means": "track or slug was missing or not a valid folder name.",
+          "fix": "Pass both track and slug as valid folder names."
+        },
+        {
+          "code": "admitting",
+          "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
+          "fix": "Call desk_status, then repeat the call once it reports ready."
+        }
+      ]
+    },
+    {
       "id": "mcp:desk_status",
       "group": "desk-mcp-health",
       "when": "First call of a session, or whenever Desk seems off, to learn readiness, the bound location, sync and active work",

@@ -51,6 +51,8 @@ import {
   desk_search,
   desk_recall,
 } from "./tools/search.js"
+import { desk_ready } from "./tools/ready.js"
+import { desk_context } from "./tools/context.js"
 import { deskSkill } from "./runtime/skills.js"
 import { desk_status } from "./tools/status.js"
 export { waitForStatusInspection } from "./tools/status.js"
@@ -92,6 +94,8 @@ export const TOOL_IMPLS = {
   note,
   desk_search,
   desk_recall,
+  desk_ready,
+  desk_context,
   desk_status,
   desk_doctor: doctorRuntime,
   desk_skill: ({ input }) => deskSkill(input),

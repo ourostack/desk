@@ -77,6 +77,50 @@
       }
     },
     {
+      "name": "desk-ready",
+      "summary": "Use when choosing what to work on next: returns active non-terminal tasks ranked by readiness, prioritizing tasks that unblock other tasks, have ready steps, or are actively moving, while skipping blocked, waiting and paused tasks (unless `include_paused: true`). Read-only.",
+      "effect": "private",
+      "readOnly": true,
+      "flags": {
+        "track": {
+          "type": "string",
+          "description": "Optional track folder name to filter the queue."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Maximum number of tasks to return (1-100, default 20).",
+          "min": 1
+        },
+        "include-paused": {
+          "type": "boolean",
+          "description": "Pass true to include paused tasks at the bottom of the queue."
+        }
+      }
+    },
+    {
+      "name": "desk-context",
+      "summary": "Use before starting or resuming a task when you want one bounded read: returns `task.md`, parent `track.md` scope, tail of `log.md`, matching shelved lessons from `LESSONS.md`, artifact/evidence paths, and the card's file revision (`hash`, `mtime_ms`) for conflict-safe updates, all capped to `token_budget` (default 4000 tokens). Read-only.",
+      "effect": "private",
+      "readOnly": true,
+      "flags": {
+        "track": {
+          "type": "string",
+          "description": "The track folder the task lives in.",
+          "required": true
+        },
+        "slug": {
+          "type": "string",
+          "description": "The task folder name.",
+          "required": true
+        },
+        "token-budget": {
+          "type": "number",
+          "description": "Approximate token ceiling for the bundle (200-32000, default 4000).",
+          "min": 200
+        }
+      }
+    },
+    {
       "name": "desk-status",
       "summary": "Session-start health check for the resolved desk root. The compact answer has `state` (ready, degraded, admitting or setup_required), `degraded` (why), `fix` (what to do in this session), `search`, `notes`, where the desk is and `machine_desks` (every desk registered on this machine, with path, owner and remote). Retries admission when Desk is not ready. `detail: true` returns the full payload. A hosted Desk (claude.ai, ChatGPT) also returns its instructions, unless `has_instructions: true`; follow them and read the skills they name with desk_skill.",
       "effect": "private",

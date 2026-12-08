@@ -25,6 +25,8 @@
       "note",
       "desk_search",
       "desk_recall",
+      "desk_ready",
+      "desk_context",
       "desk_status",
       "desk_doctor",
       "desk_skill",
