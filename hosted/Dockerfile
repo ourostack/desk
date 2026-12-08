@@ -4,11 +4,10 @@
 #   docker build -f hosted/Dockerfile .
 #   az acr build -r <registry> -f hosted/Dockerfile -t ouro-desk-hosted:<sha> .
 # The root .dockerignore sends only plugins/desk and hosted, without node_modules.
-FROM --platform=$BUILDPLATFORM node:22-slim AS deps
+FROM node:22-slim AS deps
 WORKDIR /app
 ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org
-# Both packages are pure JavaScript (zero native addons), so installing on BUILDPLATFORM
-# avoids slow/flaky cross-arch emulation while producing identical node_modules layers.
+# Both packages are pure JavaScript (zero native addons). No --platform flag: az acr build's dependency scanner cannot read it.
 COPY plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json plugins/desk/mcp/
 RUN npm ci --omit=dev --prefix plugins/desk/mcp --registry="$NPM_CONFIG_REGISTRY"
 COPY hosted/package.json hosted/package-lock.json hosted/
