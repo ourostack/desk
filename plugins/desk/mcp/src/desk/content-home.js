@@ -157,6 +157,17 @@ function holdsNothingUnpublished(root, head, base) {
   return git(root, ["diff", "--quiet", head, base, "--", ...paths]).status === 0
 }
 
+// The admission's base, or else the published tip when it carries the same policy, whichever already holds every byte HEAD changed; null when neither does.
+function publishedBaseHolding(root, head, admission) {
+  if (holdsNothingUnpublished(root, head, admission.policy_commit)) return admission.policy_commit
+  const upstream = upstreamCommit(root)
+  if (upstream.status !== 0 || typeof admission.policy_sha256 !== "string") return null
+  const tip = upstream.stdout.trim()
+  const policy = git(root, ["show", `${tip}:${POLICY}`])
+  if (policy.status !== 0 || sha256(policy.stdout) !== admission.policy_sha256) return null
+  return holdsNothingUnpublished(root, head, tip) ? tip : null
+}
+
 // The policy file's digest at a commit never changes.
 const headPolicies = new Map()
 
@@ -181,9 +192,11 @@ export function assertPublishedContentBase(root, admission, tool) {
     return
   }
   if (holdsOnlyDeskWrites(root, tip, admission)) return
-  if (holdsNothingUnpublished(root, tip, admission.policy_commit)) {
+  // The bytes HEAD holds may be on the published tip now rather than on the base read at admission, which a fast-moving main leaves behind within the hour.
+  const base = publishedBaseHolding(root, tip, admission)
+  if (base !== null) {
     // A squash or rebase merge published these commits as new ones, so the checkout never became an ancestor of the base: it holds no bytes the base lacks, and is moved onto the base, keeping any local edits.
-    git(root, ["reset", "--keep", "-q", admission.policy_commit])
+    git(root, ["reset", "--keep", "-q", base])
     return
   }
   throw new Error(deskFailure({

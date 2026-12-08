@@ -8,7 +8,7 @@
 // Best effort: a state folder that cannot be written only leaves a commit unrecorded, which is the old, stricter answer.
 
 import { spawnSync } from "node:child_process"
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../runtime/last-start.js"
@@ -22,13 +22,13 @@ const SHA = /^[0-9a-f]{40,64}$/u
 // Callers name the checkout by whatever folder they work in (a task's folder, the desk's folder), so the list is kept per repository: its top level.
 const tops = new Map()
 
+// The nearest folder at or above `root` that holds a `.git` entry is the checkout's top, as Git decides it. It is read from the folders, because a Git process on a loaded machine can run past its time and then file the commit under the subfolder. A folder that is no checkout is its own top; one that does not exist throws, which both callers answer with an empty ledger.
 function topOf(root) {
   if (!tops.has(root)) {
-    // A plain checkout's top is `root` itself, as Git's own answer spells it (links resolved).
-    const quick = fastGitAnswer(root, ["rev-parse", "--show-toplevel"])
-    const top = quick === null ? spawnSync("git", ["-C", root, "rev-parse", "--show-toplevel"], { encoding: "utf8", windowsHide: true, timeout: 5000 }) : { status: 0, stdout: realpathSync(root) }
-    if (top.status !== 0 || top.stdout.trim() === "") return root
-    tops.set(root, path.resolve(top.stdout.trim()))
+    const start = realpathSync(root)
+    let dir = start
+    while (!existsSync(path.join(dir, ".git")) && path.dirname(dir) !== dir) dir = path.dirname(dir)
+    tops.set(root, existsSync(path.join(dir, ".git")) ? dir : start)
   }
   return tops.get(root)
 }
