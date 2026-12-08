@@ -73,6 +73,26 @@ export const invitePage = ({ issuer } = {}) => ({
   ),
 });
 
+// Public read-only front door served at GET /. Explains how to connect an MCP
+// client to this gateway and exposes OAuth discovery links without leaking
+// account data or writing any state.
+export const landingPage = ({ issuer, resource, unavailable, entra = false } = {}) => {
+  const mcpUrl = resource || (issuer ? new URL("/mcp", issuer).href : "/mcp");
+  const statusLine = unavailable
+    ? `<p><strong>Status:</strong> ${escapeHtml(unavailable)}</p>`
+    : `<p><strong>Status:</strong> Ready for MCP connections (${entra ? "Ouro account or GitHub sign-in" : "GitHub sign-in"}).</p>`;
+  return {
+    status: 200,
+    html: document(
+      "Hosted Desk",
+      `<p>Remote MCP gateway for Desk. Connect Claude, ChatGPT, or any OAuth 2.1 MCP client to keep tracks, tasks, and lessons in Git.</p>` +
+        `<p><strong>MCP endpoint:</strong> <code>${escapeHtml(mcpUrl)}</code></p>` +
+        statusLine +
+        `<p><a href="/.well-known/oauth-authorization-server">OAuth metadata</a> · <a href="/healthz">Health</a></p>`,
+    ),
+  };
+};
+
 // Sends a page with headers that keep it out of frames and caches, plus any
 // `headers` the page carries.
 export function sendPage(res, { status, html, code, headers = {} }) {

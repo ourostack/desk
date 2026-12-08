@@ -14,6 +14,8 @@ const COPILOT_NAMESPACE = "com.github.copilot";
 const PLUGINS = ["desk", "crew", "plain-language", "superpowers"];
 const PORTABLE_KEYS = ["name", "version", "description", "author", "homepage", "repository", "license", "keywords"];
 const PLUGIN_NAME_PATTERN = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u;
+const DOMAIN_LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
+const REVERSE_DOMAIN_PATTERN = new RegExp(`^${DOMAIN_LABEL}(?:\\.${DOMAIN_LABEL})+$`, "iu");
 const CWD_PATTERN = /^(?:\.\/|\$\{PLUGIN_ROOT\}(?:\/|$)|\$\{PLUGIN_DATA\}(?:\/|$))/u;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -68,7 +70,10 @@ function validatePluginJson(plugin) {
   }
   if ("extensions" in plugin) {
     if (!isObject(plugin.extensions)) errors.push("plugin.json: extensions must be an object");
-    else for (const [key, value] of Object.entries(plugin.extensions)) if (!isObject(value)) errors.push(`plugin.json: extensions["${key}"] must be an object`);
+    else for (const [key, value] of Object.entries(plugin.extensions)) {
+      if (!REVERSE_DOMAIN_PATTERN.test(key)) errors.push(`plugin.json: extensions["${key}"] must use a reverse-domain namespace`);
+      if (!isObject(value)) errors.push(`plugin.json: extensions["${key}"] must be an object`);
+    }
   }
   return errors;
 }
@@ -132,18 +137,72 @@ function checkPlugin(name, { repoRoot = path.resolve(__dirname, "..") } = {}) {
   return { plugin, mcp, errors: errors.map((message) => `${name}: ${message}`) };
 }
 
+function sameJson(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function checkPortableArtifacts(name, { repoRoot = path.resolve(__dirname, "..") } = {}) {
+  const dir = path.join(repoRoot, "plugins", name);
+  const vendorDir = path.join(dir, COPILOT_NAMESPACE);
+  const pluginFile = path.join(vendorDir, "plugin.portable.json");
+  const mcpFile = path.join(vendorDir, "mcp.portable.json");
+  if (!fs.existsSync(vendorDir)) {
+    return name === "desk" ? [`${name}: ${COPILOT_NAMESPACE}/ vendor directory is missing`] : [];
+  }
+  const errors = [];
+  if (fs.existsSync(path.join(vendorDir, "extensions"))) {
+    errors.push(`${name}: ${COPILOT_NAMESPACE}/extensions/ must not exist (triggers interactive approval prompts in Copilot app)`);
+  }
+  const { plugin: projectedPlugin, mcp: projectedMcp } = checkPlugin(name, { repoRoot });
+  if (!fs.existsSync(pluginFile)) {
+    errors.push(`${name}: ${COPILOT_NAMESPACE}/plugin.portable.json is missing`);
+  } else {
+    const portablePlugin = JSON.parse(fs.readFileSync(pluginFile, "utf8"));
+    for (const message of validatePluginJson(portablePlugin)) errors.push(`${name}: ${COPILOT_NAMESPACE}/plugin.portable.json: ${message}`);
+    for (const key of PORTABLE_KEYS) {
+      if (!sameJson(portablePlugin[key], projectedPlugin[key])) {
+        errors.push(`${name}: ${COPILOT_NAMESPACE}/plugin.portable.json: "${key}" drifted from plugin.json`);
+      }
+    }
+    const copilotExt = portablePlugin.extensions?.[COPILOT_NAMESPACE];
+    if (!isObject(copilotExt)) {
+      errors.push(`${name}: ${COPILOT_NAMESPACE}/plugin.portable.json must declare extensions["${COPILOT_NAMESPACE}"]`);
+    } else {
+      for (const [key, target] of Object.entries(copilotExt)) {
+        if (typeof target === "string" && target.startsWith("./") && !fs.existsSync(path.join(dir, target))) {
+          errors.push(`${name}: ${COPILOT_NAMESPACE}/plugin.portable.json: extensions["${COPILOT_NAMESPACE}"].${key} target "${target}" does not exist`);
+        }
+      }
+    }
+  }
+  if (projectedMcp !== null) {
+    if (!fs.existsSync(mcpFile)) {
+      errors.push(`${name}: ${COPILOT_NAMESPACE}/mcp.portable.json is missing`);
+    } else {
+      const portableMcp = JSON.parse(fs.readFileSync(mcpFile, "utf8"));
+      for (const message of validateMcpJson(portableMcp)) errors.push(`${name}: ${COPILOT_NAMESPACE}/mcp.portable.json: ${message}`);
+      if (!sameJson(portableMcp, projectedMcp)) {
+        errors.push(`${name}: ${COPILOT_NAMESPACE}/mcp.portable.json drifted from projected .mcp.copilot.json`);
+      }
+    }
+  }
+  return errors;
+}
+
 function run({ repoRoot, plugins = PLUGINS, stdout = process.stdout, stderr = process.stderr } = {}) {
   const failures = [];
   for (const name of plugins) {
     const { plugin, mcp, errors } = checkPlugin(name, { repoRoot });
-    failures.push(...errors);
+    const artifactErrors = checkPortableArtifacts(name, { repoRoot });
+    const allErrors = [...errors, ...artifactErrors];
+    failures.push(...allErrors);
     const extensionKeys = Object.keys(plugin.extensions?.[COPILOT_NAMESPACE] ?? {});
-    stdout.write(`${name}: ${errors.length === 0 ? "ok" : "FAILED"} (Agent Plugins 1.0.0 preview; ${Object.keys(mcp?.mcpServers ?? {}).length} MCP servers; ${extensionKeys.length} host fields under extensions)\n`);
+    stdout.write(`${name}: ${allErrors.length === 0 ? "ok" : "FAILED"} (Agent Plugins 1.0.0 preview; ${Object.keys(mcp?.mcpServers ?? {}).length} MCP servers; ${extensionKeys.length} host fields under extensions)\n`);
   }
   for (const failure of failures) stderr.write(`${failure}\n`);
   return failures.length === 0 ? 0 : 1;
 }
 
-module.exports = { PLUGINS, checkPlugin, projectManifest, run, validateMcpJson, validatePluginJson };
+module.exports = { PLUGINS, checkPlugin, checkPortableArtifacts, projectManifest, run, validateMcpJson, validatePluginJson };
 
 if (require.main === module) process.exitCode = run();

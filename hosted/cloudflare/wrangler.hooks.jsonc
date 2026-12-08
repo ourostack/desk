@@ -1,0 +1,24 @@
+// Cloudflare Worker + D1 deployment for the Hosted Desk webhook receiver (`ouro-desk-hooks`).
+// Secrets (set with `wrangler secret put`): DESK_CLIENT_KEY.
+{
+  "name": "ouro-desk-hooks",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "hooks-worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DESK_DB",
+      "database_name": "ouro-desk-hosted",
+      "database_id": "eda54708-ec25-4735-974f-ffd9f4c76658",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "DESK_HOOKS_PUBLIC_URL": "https://ouro-desk-hooks.mendelow-studio.workers.dev",
+    "DESK_GITHUB_ACCOUNTS": "16390116=arimendelow",
+    "DESK_GITHUB_LOGINS": "16390116=arimendelow"
+  }
+}

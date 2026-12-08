@@ -55,7 +55,11 @@ export function readGithubAccounts(env) {
 export function readIdentity(env, publicUrl) {
   const present = [...IDENTITY_REQUIRED, ...IDENTITY_OPTIONAL].filter((name) => isSet(env[name]));
   if (present.length === 0) return null;
-  const missing = IDENTITY_REQUIRED.filter((name) => !isSet(env[name]));
+  const hasD1 = isSet(env.DESK_D1_DATABASE_ID) && isSet(env.CLOUDFLARE_ACCOUNT_ID) && isSet(env.CLOUDFLARE_API_TOKEN);
+  const missing = IDENTITY_REQUIRED.filter((name) => {
+    if (name === "DESK_ACCOUNTS_ENDPOINT" && hasD1) return false;
+    return !isSet(env[name]);
+  });
   if (missing.length) throw new Error(`Ouro sign-in is partly configured (${present.join(", ")} set); also set ${missing.join(", ")}.`);
   if (!GUID.test(env.DESK_ENTRA_TENANT_ID)) throw new Error("DESK_ENTRA_TENANT_ID must be the tenant's id, a GUID.");
   if (!GUID.test(env.DESK_ENTRA_CLIENT_ID)) throw new Error("DESK_ENTRA_CLIENT_ID must be the gateway app's client id, a GUID.");
@@ -80,7 +84,15 @@ export function readIdentity(env, publicUrl) {
     clientId: env.DESK_ENTRA_CLIENT_ID,
     clientSecret,
     callbackUrl: `${publicUrl}/oauth/entra/callback`,
-    accountsEndpoint: env.DESK_ACCOUNTS_ENDPOINT,
+    accountsEndpoint: isSet(env.DESK_ACCOUNTS_ENDPOINT) ? env.DESK_ACCOUNTS_ENDPOINT : undefined,
+    d1: hasD1
+      ? {
+          accountId: env.CLOUDFLARE_ACCOUNT_ID.trim(),
+          databaseId: env.DESK_D1_DATABASE_ID.trim(),
+          apiToken: env.CLOUDFLARE_API_TOKEN.trim(),
+          endpoint: isSet(env.DESK_D1_ENDPOINT) ? env.DESK_D1_ENDPOINT.trim() : undefined,
+        }
+      : undefined,
     azureClientId: isSet(env.AZURE_CLIENT_ID) ? env.AZURE_CLIENT_ID : undefined,
     githubSignIn: signIn === "on",
     legacy: { byUserId, cutoff },

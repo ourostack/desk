@@ -4,7 +4,7 @@
 
 **Agent:** follow these steps in order on the operator's machine. Run the commands yourself. Stop to ask only where a step says **Ask**. Report each step's result in one line.
 
-Desk supports two hosts, Claude Code and Copilot CLI. Follow the section for the operator's host, or both. The setup installs three plugins from this repository, `ourostack/desk`: Desk (durable work state and authority), Superpowers (the engineering method) and Plain Language (prose policy). It binds the operator's desk, a Git repository that holds their durable context. On Claude Code it also leaves Claude's own config directory as a thin pointer to that desk; Copilot needs no pointer, because Desk's session-start hook applies its host settings.
+Desk works on Claude Code, GitHub Copilot CLI, OpenClaw and any stdio MCP client (with Codex experimental via stdio MCP). Follow the section for the operator's host, or whichever hosts they use. More on Desk at [desk.ouroboros.bot](https://desk.ouroboros.bot) and [ouroboros.bot/desk](https://ouroboros.bot/desk/). The full plugin setup installs three plugins from `ourostack/desk`: Desk (durable work state and authority), Superpowers (the engineering method) and Plain Language (prose policy). It binds the operator's desk, a Git repository that holds their durable context. On Claude Code it also leaves Claude's own config directory as a thin pointer to that desk; Copilot needs no pointer when running with Desk's session-start hook, which applies its host settings.
 
 **Claude config directory:** every Claude Code step below reads and writes the directory Claude Code itself uses: `$CLAUDE_CONFIG_DIR` when that variable is set, otherwise `~/.claude`. Resolve it once and use it in every step, so a throwaway or alternate profile never touches the operator's real `~/.claude`:
 
@@ -122,44 +122,93 @@ Claude Code keys its plugin cache on the version string, so a change reaches ins
 
 ## Copilot CLI
 
-Copilot CLI runs Desk through [Agency](https://aka.ms/agency). The steps match the Claude Code ones; Desk's own session-start hook does the host settings, so there is no settings step.
-
 ### 1. Check prerequisites
 
 ```bash
-agency --version && node --version && git --version && gh --version
+copilot --version && node --version && git --version && gh --version
 ```
 
-Node, the browser and `gh` need what the Claude Code step 1 lists.
+Node, Edge or Chrome (for Desk's browser) and `gh` need what Claude Code step 1 lists.
 
-### 2. Install the plugins
+### 2. Clone the release channel and register Desk MCP
 
 ```bash
-agency plugin install github:ourostack/desk:plugins/desk@release --cache-policy auto --cache-ttl 0
-agency plugin list
+git clone --branch release https://github.com/ourostack/desk.git ~/.local/share/desk-plugin
 ```
 
-Installing Desk pulls in Superpowers and Plain Language (`plugins/desk/agency.json`). `--cache-policy auto --cache-ttl 0` makes each new session start from the copy already downloaded and fetch the latest release in the background, so an update loads at the next session with no further step. Leave out `--fetch-mode foreground`: it downloads every plugin before the session starts, which slows each start and makes the GitHub Copilot app in Agency mode fail with "Agency startup timed out" (the app gives Agency 30 seconds).
+Add `desk` (and optionally `desk-web`) to `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`), replacing `<absolute desk path>` with the desk chosen in step 4:
+
+```json
+{
+  "mcpServers": {
+    "desk": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["<home>/.local/share/desk-plugin/plugins/desk/mcp/bootstrap.cjs", "--root", "<absolute desk path>"]
+    },
+    "desk-web": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["<home>/.local/share/desk-plugin/plugins/desk/mcp/web.cjs"]
+    }
+  }
+}
+```
+
+To update later, run `git -C ~/.local/share/desk-plugin pull --ff-only origin release`.
 
 ### 3. Host settings
 
-Nothing to do by hand. Each Desk session start sets `memory: false` in Copilot's settings (`~/.copilot/settings.json`, or `$COPILOT_HOME/settings.json`), and sets `includeCoAuthoredBy: false` and `askUser: false` once when the operator has not chosen a value: no native memory, no AI co-author trailer and no question form, as Claude Code's step 3 and its worker agent arrange. Each change applies from the next session, and the first session says so in its startup text.
+Turn off Copilot's machine-local memory and AI co-author trailers once so durable context lives in the desk and commits carry no vendor attribution trailers:
+
+```bash
+copilot config memory false
+copilot config includeCoAuthoredBy false
+```
+
+When Copilot runs Desk as a loaded plugin, Desk's session-start hook sets `memory: false` on every start and sets `includeCoAuthoredBy: false` and `askUser: false` once when unset, leaving any explicit operator choice alone. Each change applies from the next session.
 
 ### 4. Find or create the desk
 
-Follow Claude Code step 5's Entrance A and its **Ask**. Copilot has no saved binding file, so bind the chosen desk in one of these ways, most robust first: set `DESK=<absolute desk path>` in the operator's shell profile (Desk then never falls back to another folder), start Copilot from the desk folder, or put the desk at `~/desk`. Desk skips `~/desk` when an overlay such as MS Desk or PWF is loaded, so use `DESK` there. `desk_status` reports which one bound it.
+Follow Claude Code step 5's Entrance A and its **Ask**. Bind the chosen desk by setting `DESK=<absolute desk path>` in the operator's shell profile (most robust: Desk then never falls back to another folder), passing `--root <absolute desk path>` in `mcp-config.json`, starting Copilot from the desk folder, or putting the desk at `~/desk`. `desk_status` reports which one bound it.
 
 ### 5. Start a new session and verify
 
+Start a new Copilot CLI session and check that `desk-desk_status` reports the bound desk root and its source (Copilot names Desk's tools `desk-<name>`, for example `desk-desk_status`). If Desk is loaded as a plugin, start with `--agent desk:worker` to select the worker agent directly.
+
+### Enterprise Git-plugin launchers
+
+Enterprise environments that manage plugins from Git through a company launcher such as Microsoft's internal Agency CLI install the Desk plugin directly (which pulls in Superpowers and Plain Language from `plugins/desk/agency.json`):
+
 ```bash
+agency plugin install github:ourostack/desk:plugins/desk@release --cache-policy auto --cache-ttl 0
 agency copilot --agent desk:worker
 ```
 
-Copilot has no setting that picks a default agent for every session, so start with `--agent desk:worker`; a session started without it still gets the Desk foundation and a startup line telling it to read the worker's instructions, but not the worker agent itself. Then check the same list as Claude Code step 6. Copilot names Desk's tools `desk-<name>`, for example `desk-desk_status`.
+Leave out `--fetch-mode foreground` with Agency: fetching in the foreground slows startup and can trip the GitHub Copilot app's 30-second Agency startup timeout. Desk skips `~/desk` when an enterprise overlay is loaded, so set `DESK` explicitly there.
+
+## OpenClaw
+
+Desk ships a native OpenClaw plugin entry at `plugins/desk/openclaw.plugin.json` and `plugins/desk/openclaw.mjs` (plus `plugins/crew/openclaw.plugin.json` for shared team workspaces). It reuses the canonical `plugins/desk/skills/` tree and dispatches every Desk tool through `plugins/desk/mcp/src/server.js`.
+
+1. Clone `ourostack/desk` on the `release` branch (`git clone --branch release https://github.com/ourostack/desk.git ~/.local/share/desk-plugin`).
+2. Register `~/.local/share/desk-plugin/plugins/desk` in your OpenClaw plugin config with `{ "workspaceDir": "<absolute desk path>" }` (optional keys: `"person"` for a Crew alias, `"readOnly": true` to expose only read tools).
+3. Start a new OpenClaw session and call `desk_status` to confirm the bound desk root.
+
+## Generic stdio MCP and Codex (experimental)
+
+Any stdio MCP client (Cursor, Windsurf, Codex CLI or Codex App, custom harnesses) can connect to Desk by launching `bootstrap.cjs` with Node 22.18+:
+
+```bash
+node ~/.local/share/desk-plugin/plugins/desk/mcp/bootstrap.cjs --root <absolute desk path>
+```
+
+Or set `DESK=<absolute desk path>` in the server's environment. Generic stdio exposes all Desk MCP tools, lexical and semantic search, and `desk_skill` (for reading Desk's skills when the host cannot load plugin skills natively), without native host hooks or default-agent activation.
+
+- **Codex (experimental):** Connect Codex to Desk through the generic stdio MCP server above (or register `desk` in Codex's MCP configuration pointing at `plugins/desk/mcp/bootstrap.cjs` with `DESK` set). Native `.codex-plugin/` manifests, hooks and default-agent activation are not shipped yet; see the [hosts roadmap](docs/roadmap/hosts.md).
 
 ## Other hosts
 
-- **Codex:** Desk does not support Codex and ships no Codex manifests ([RFC section 8](plugins/desk/docs/agentic-engineering-v2-rfc.md#8-limits)).
 - **Ouroboros:** see `plugins/desk/README.md` ("Under Ouroboros").
 - **Orca:** [Orca](https://orca.dev) runs Claude Code in its terminals and its chat view, and Desk loads there from the Claude Code install above, so follow the Claude Code section; Orca needs no setup of its own. Checked with Orca 1.4.268: Desk booted and `desk_status` answered in both a terminal and a chat session.
 

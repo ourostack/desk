@@ -12,6 +12,7 @@ on:
       - "plugins/desk/mcp/**"
       - ".github/workflows/hosted-tests.yml"
       - ".github/workflows/hosted-deploy.yml"
+      - ".github/workflows/hosted-deploy-cloudflare.yml"
       - ".github/workflows/identity-checks.yml"
   push:
     branches:
@@ -22,6 +23,7 @@ on:
       - "plugins/desk/mcp/**"
       - ".github/workflows/hosted-tests.yml"
       - ".github/workflows/hosted-deploy.yml"
+      - ".github/workflows/hosted-deploy-cloudflare.yml"
       - ".github/workflows/identity-checks.yml"
   workflow_dispatch:
 

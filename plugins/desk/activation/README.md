@@ -96,3 +96,8 @@ The bundle owns the agent, skills, and MCP surfaces together. Desk still reads a
 Disposition: `degraded-mcp-only`.
 
 Generic stdio hosts start Desk MCP but provide neither agent-defaults nor plugin-dependency-resolution. Use explicit --root or DESK and no worker activation. A separate host owns any agent identity and selected engineering provider closure.
+
+## Agent Plugins 1.0.0 and Copilot vendor isolation
+
+Desk keeps its live root `plugins/desk/plugin.json` on the legacy Copilot discovery shape until Agent Plugins 1.1.0 finalizes portable hooks (tracked daily by `.github/workflows/agent-plugins-1-1-watch.yml` and `scripts/check-agent-plugins-1-1.cjs`), because declaring the 1.0.0 `$schema` at root disables Copilot CLI legacy hook discovery and declaring root `extensions` triggers per-folder approval prompts in the Copilot app. Strict Agent Plugins 1.0.0 artifacts (`plugin.portable.json` and `mcp.portable.json`) live under [`plugins/desk/com.github.copilot/`](../com.github.copilot/README.md) and are validated against the live manifests in CI (`scripts/check-agent-plugins-preview.cjs`).
+

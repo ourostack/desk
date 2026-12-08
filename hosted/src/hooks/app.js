@@ -6,15 +6,14 @@
 // Logs carry a hook's name, the status and the body's size only, never a body, a header value, an id or a secret.
 import express from "express";
 import { randomBytes } from "node:crypto";
-import { Conflict, EVENT_ID, MAX_BODY_BYTES, HooksStoreError, newEventId } from "./core.js";
+import { Conflict, EVENT_ID, KEPT_HEADERS, MAX_BODY_BYTES, HooksStoreError, newEventId } from "./core.js";
+export { KEPT_HEADERS };
 import { newServerSecret, newStandardSecret, openSecret, sealSecret } from "./seal.js";
 import { resolveVerify, verify } from "./verify.js";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const HOOK_ID = /^[A-Za-z0-9_-]{22}$/;
 const MAX_LIMIT = 100;
-// What an event keeps of its request's headers: what tells an agent what the event is, never credentials or cookies.
-export const KEPT_HEADERS = ["content-type", "user-agent", "webhook-id", "webhook-timestamp", "x-github-delivery", "x-github-event", "request-id", "sentry-hook-resource", "linear-delivery", "linear-event", "x-event-type"];
 const HEADER_VALUE_MAX = 1024;
 
 const NOT_FOUND = { code: "hook-not-found", error: "not found" };

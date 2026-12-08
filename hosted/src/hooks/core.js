@@ -47,6 +47,7 @@ export const CHUNK_BYTES = 64 * 1024;
 export const MAX_CHUNKS = 8;
 export const MAX_BODY_BYTES = CHUNK_BYTES * MAX_CHUNKS;
 export const EXPIRY_MS = 7 * 24 * 3600 * 1000;
+export const KEPT_HEADERS = ["content-type", "user-agent", "webhook-id", "webhook-timestamp", "x-github-delivery", "x-github-event", "request-id", "sentry-hook-resource", "linear-delivery", "linear-event", "x-event-type"];
 
 const EVENTS_END = "a";
 const DELIVERY_FROM = "d:";

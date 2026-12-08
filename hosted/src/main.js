@@ -12,7 +12,9 @@ import { fingerprint } from "./auth/seal.js";
 import { createRedirectPolicy } from "./auth/redirects.js";
 import { createDiscovery, createEntraSignIn, createInvites, DISCOVERY_TIMEOUT_MS } from "./auth/entra.js";
 import { createTableStore } from "./accounts/store.js";
+import { createD1Store } from "./accounts/d1-store.js";
 import { createAccountCache } from "./accounts/cache.js";
+import { httpD1Client } from "./d1-client.js";
 import { ensureClone, runGit } from "./clone.js";
 import { installationToken } from "./github-app.js";
 import { createRelay } from "./relay.js";
@@ -88,7 +90,8 @@ export function identityStartupLines({ identity }) {
 export function readConfig(env) {
   const { signingKeys, clientKey, clientKeyFrom } = readKeys(env);
   const publicUrl = (env.DESK_PUBLIC_URL || "https://desk.ouro.bot").replace(/\/+$/, "");
-  const appReady = APP_SETTINGS.every((name) => isSet(env[name]));
+  const hasAppKey = isSet(env.DESK_APP_KEY_FILE) || isSet(env.DESK_APP_KEY_PEM);
+  const appReady = isSet(env.DESK_APP_ID) && hasAppKey && isSet(env.DESK_APP_CLIENT_ID) && isSet(env.DESK_APP_CLIENT_SECRET);
   const config = {
     port: Number(env.PORT || 8080),
     issuer: publicUrl,
@@ -101,6 +104,7 @@ export function readConfig(env) {
     appReady,
     appId: env.DESK_APP_ID,
     appKeyFile: env.DESK_APP_KEY_FILE,
+    appKeyPem: isSet(env.DESK_APP_KEY_PEM) ? env.DESK_APP_KEY_PEM.replace(/\\n/g, "\n") : undefined,
     appClientId: env.DESK_APP_CLIENT_ID,
     appClientSecret: env.DESK_APP_CLIENT_SECRET,
     repo: env.DESK_REPO || "arimendelow/desk",
@@ -112,6 +116,8 @@ export function readConfig(env) {
     redirects: createRedirectPolicy(isSet(env.DESK_REDIRECTS) ? env.DESK_REDIRECTS : undefined),
     cloneDir: env.DESK_CLONE_DIR,
     pluginDir: env.DESK_PLUGIN_DIR,
+    multiTenant: env.DESK_MULTI_TENANT === "1" || env.DESK_MULTI_TENANT === "true",
+    shadowDeskDir: isSet(env.DESK_SHADOW_DESK_DIR) ? env.DESK_SHADOW_DESK_DIR.trim() : undefined,
     identity: readIdentity(env, publicUrl),
   };
   if (appReady) {
@@ -228,7 +234,11 @@ export function startAccountSweep({ relay, accounts, intervalMs = 60_000, retryM
 export async function startIdentity(config, deps = {}) {
   const { identity } = config;
   const fetch = deps.fetch ?? globalThis.fetch;
-  const store = deps.store ?? createTableStore({ endpoint: identity.accountsEndpoint, clientId: identity.azureClientId });
+  const store =
+    deps.store ??
+    (identity.d1
+      ? createD1Store({ client: httpD1Client({ ...identity.d1, fetch }) })
+      : createTableStore({ endpoint: identity.accountsEndpoint, clientId: identity.azureClientId }));
   const accounts = createAccountCache({ store });
   const discovery = createDiscovery({ subdomain: identity.subdomain, tenantId: identity.tenantId, fetch });
   await startDiscovery(discovery, deps.discoveryBoundMs ? { boundMs: deps.discoveryBoundMs } : {});
@@ -378,7 +388,7 @@ export async function main(env = process.env, deps = {}) {
   if (config.appReady) {
     const runtimeDir = mkdtempSync(join(tmpdir(), "desk-hosted-")); // mode 0700
     const socketPath = join(runtimeDir, "git-token.sock");
-    const privateKeyPem = readFileSync(config.appKeyFile, "utf8");
+    const privateKeyPem = config.appKeyPem ?? readFileSync(config.appKeyFile, "utf8");
     const mint = () => installationToken({ appId: config.appId, privateKeyPem, repo: config.repo });
     const tokenServer = serveTokens({ socketPath, mint });
     await once(tokenServer, "listening");
