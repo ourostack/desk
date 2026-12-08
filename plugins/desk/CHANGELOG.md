@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.958 — 2026-12-08
+
+Desk now ships two more skills. `dragon-hunt` runs an adversarial end-to-end bug hunt (find, prove, fix, test and log every reachable defect before calling a system ready), and `product-cloner` matches the look and behavior of an existing application by reading its shipped source as ground truth instead of guessing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.957 — 2026-12-07
 
 Crew workspaces now treat `_shared/meetings/` as a first-class shared directory: `crew.js start --apply` scaffolds `_shared/meetings/README.md` when `_shared/meetings/` is absent, and `crew.js meetings check` verifies the `<series-or-bucket>/<YYYY-MM-DD>-<slug>/` layout with a concrete fix for each problem.

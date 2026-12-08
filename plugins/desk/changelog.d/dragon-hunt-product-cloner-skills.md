@@ -1,1 +1,0 @@
-Desk now ships two more skills. `dragon-hunt` runs an adversarial end-to-end bug hunt (find, prove, fix, test and log every reachable defect before calling a system ready), and `product-cloner` matches the look and behavior of an existing application by reading its shipped source as ground truth instead of guessing.
