@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.960 — 2026-12-08
+
+`sessions.js send` no longer delivers a message from "an unidentified session". A send over SSH from another machine found no session among its parent processes and went out anyway, with no reply address and with the receiving machine named as the sender's. Now a send that cannot tell who sends is refused with nothing sent, `--from none` is a usage error, and a sender on another machine passes `--from <full session id>@<host>`, so the header names its real machine and tells the reader to reply by running `sessions.js send` there over SSH ([sessions](docs/sessions.md)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.959 — 2026-12-08
 
 ### A lane keeps the model and location its creator chose
