@@ -305,6 +305,31 @@
       "uses": ["skill:desk:evidence-discipline"]
     },
     {
+      "id": "skill:desk:dragon-hunt",
+      "group": "desk-skills-evidence-and-review",
+      "when": "Hunting every reachable defect in a product before calling it ready: reproducing each one, fixing it, testing it and logging what was found",
+      "effect": "read",
+      "errors": [
+        { "code": "happy-path-only", "means": "The hunt covered only the journeys that already work.", "fix": "Work through every surface in the hunt map, including auth, data ownership, inputs, agent surfaces and deployment assumptions." },
+        { "code": "unproven-finding", "means": "A suspected bug has no reproduction, test or source-level invariant behind it.", "fix": "Reproduce it with the smallest reliable path before fixing or reporting it." },
+        { "code": "open-backlog", "means": "A discovered item is neither fixed nor marked deferred, superseded or handed off.", "fix": "Close it, or defer it with a real path, before saying the hunt is done." }
+      ],
+      "uses": ["skill:desk:evidence-discipline"]
+    },
+    {
+      "id": "skill:desk:product-cloner",
+      "group": "desk-skills-evidence-and-review",
+      "when": "Making one application look or behave like another by reading the original's shipped source for exact values, instead of guessing from screenshots",
+      "effect": "read",
+      "errors": [
+        { "code": "guess-and-nudge", "means": "Values are being approximated and tuned against screenshots while the shipped source is readable.", "fix": "Locate the source of truth first and read the exact values from it." },
+        { "code": "wrong-variant", "means": "The work matches the app in general, not the theme or settings the person actually uses.", "fix": "Read the active configuration and match that variant." },
+        { "code": "no-spec", "means": "Implementation started before a source-grounded spec existed.", "fix": "Write the spec from the source across visuals, structure, behavior and keys, then build against it." },
+        { "code": "verbatim-copy", "means": "Proprietary code or assets are about to be copied as they are.", "fix": "Extract facts only and reimplement originally; bundle permissively licensed parts with attribution." }
+      ],
+      "uses": ["skill:desk:prior-art"]
+    },
+    {
       "id": "skill:desk:visual-proof",
       "group": "desk-skills-evidence-and-review",
       "when": "Taking, attaching or showing a screenshot, capture, mockup or rendered page, and whenever work changes something a person sees",
