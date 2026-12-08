@@ -187,23 +187,18 @@
     {
       "id": "hook:desk copilot preToolUse copilot-lane-model.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot's create_session, open_issue_session or open_pr_session runs: fills in a missing lane model and mode, and keeps cloud lanes local",
+      "when": "Before Copilot's create_session, open_issue_session or open_pr_session runs: starts a lane with no mode in autopilot, and applies the operator's opt-in lane model when the call names none",
       "effect": "write",
       "errors": [
         {
           "code": "model-defaulted",
-          "means": "The call named no kickoff.model, so the lane starts on DESK_LANE_MODEL, config.json's laneModel, or claude-sonnet-5.5.",
-          "fix": "Name kickoff.model in the call, or set laneModel in Desk's config.json, for a different lane model."
+          "means": "The call named no kickoff.model and the operator opted in with DESK_LANE_MODEL or config.json's laneModel, so the lane starts on that model. Without an opt-in nothing is added and the app's own choice stands.",
+          "fix": "Name kickoff.model in the call, or unset DESK_LANE_MODEL and laneModel, to keep the app's choice."
         },
         {
           "code": "mode-defaulted",
           "means": "The call named no kickoff.mode, so the lane starts in autopilot instead of the app's plan mode.",
           "fix": "Name kickoff.mode in the call when the lane needs plan mode."
-        },
-        {
-          "code": "cloud-dropped",
-          "means": "execution_location cloud was removed, because the cloud sandbox loads no Desk plugins, so the lane runs locally.",
-          "fix": "Set DESK_ALLOW_CLOUD_SESSIONS=1 for a lane that has to run in the cloud."
         },
         {
           "code": "kickoff-not-object",
