@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.974 — 2026-12-08
+
+### Fixed
+
+- Desk's session-trailer hooks stop when another tool's hook chains back to an older Desk copy, so `git push` no longer loops forever in a repository with a second chaining pre-push hook.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.973 — 2026-12-08
 
 Desk's MCP server now vendors Ouro UI v1.3.922, moved by Ouro Current.
