@@ -273,6 +273,6 @@ test("a pre-push hook chained back to its own Desk copy by another tool ends ins
   writeFileSync(path.join(hooks, "pre-push.desk-chained"), `#!/bin/sh\nexec "\${0%/*}/pre-push.before-cit" "$@"\n`)
   chmodSync(path.join(hooks, "pre-push.before-cit"), 0o755)
   chmodSync(path.join(hooks, "pre-push.desk-chained"), 0o755)
-  const result = spawnSync(path.join(hooks, "pre-push"), ["origin", "url"], { input: "", encoding: "utf8", env: baseEnv, timeout: 10000 })
+  const result = spawnSync("sh", [path.join(hooks, "pre-push"), "origin", "url"], { input: "", encoding: "utf8", env: baseEnv, timeout: 10000 })
   assert.equal(result.status, 0, result.stderr)
 })
