@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.977 — 2026-12-08
+
+### Hosted Desk deploys build again
+
+The hosted image's install stage no longer pins `--platform=$BUILDPLATFORM`. Azure's registry build could not read that line, so every Hosted Desk deploy since the Cloudflare port stopped before building. The image is the same: the install stage is pure JavaScript.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.976 — 2026-12-08
 
 - Add `desk_ready` (ranked ready-queue prioritizing blocking fanout and unblocked work) and `desk_context` (token-budgeted task context bundler returning card, parent track scope, log tail, matching shelved lessons, artifacts, and file revision).
