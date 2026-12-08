@@ -186,6 +186,14 @@ test("mergeFrontmatterThreeWay handles Date values, identical edits, one-sided f
   })
   assert.equal(eqSort.ok, true)
   assert.equal(eqSort.merged.s, 1)
+
+  // Theirs deletes an item from base while ours keeps it and adds a new item -> hits false branch on oursList check.
+  const theirsDel = mergeFrontmatterThreeWay({
+    base: { artifacts: ["a", "b"] },
+    ours: { artifacts: ["a", "b", "c"] },
+    theirs: { artifacts: ["b", "d"] },
+  })
+  assert.deepEqual(theirsDel.merged.artifacts, ["b", "d", "c"])
 })
 
 test("task_update uses 3-way frontmatter merge across its refresh window: unions artifacts and fails loudly on conflicting status", async () => {

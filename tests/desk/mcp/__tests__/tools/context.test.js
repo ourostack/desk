@@ -156,6 +156,11 @@ test("desk_context handles archived tracks, minimal/missing metadata, hidden fil
     "utf8",
   )
   await fs.writeFile(path.join(taskDir, ".hidden"), "ignore\n", "utf8")
+  try {
+    await fs.symlink(path.join(taskDir, "task.md"), path.join(taskDir, "link-to-card"))
+  } catch {
+    // Windows runners without symlink privileges skip symlink creation.
+  }
   for (let i = 0; i < 42; i += 1) {
     await fs.writeFile(path.join(taskDir, "sub", `artifact-${String(i).padStart(2, "0")}.txt`), "a\n", "utf8")
   }
