@@ -149,6 +149,11 @@ const TASK_ARCHIVE_OUTCOME = {
   description: 'Pass "cancelled" to archive a task not already `done` or `cancelled` as abandoned work, with no `evidence`. Omit otherwise.',
 }
 
+const REVISION_GUARD = {
+  expected_hash: text("Optional optimistic concurrency guard: 7-64 hex character SHA-256 hash of the file you last read; refuses the write with a conflict code if the file changed on disk."),
+  expected_mtime: { type: "number", description: "Optional optimistic concurrency guard: expected file modification time in epoch milliseconds (from desk_context); refuses the write with a conflict code if the file changed on disk." },
+}
+
 const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
   task_create: schema({ desk: SIBLING_DESK,
     ...TASK_TARGET,
@@ -209,7 +214,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     origin_note: text("When the agent started the task: one line on what it noticed."),
     steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. A new step needs `id`, `repo` and `depends_on`." },
   }, ["track", "slug", "title"]),
-  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...TASK_MOVE }, []),
+  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({ ...TASK_TARGET, desk: SIBLING_DESK, evidence: TASK_DONE_EVIDENCE, outcome: TASK_ARCHIVE_OUTCOME }, ["track", "slug"]),
   task_signoff: schema({
     desk: SIBLING_DESK,
@@ -288,12 +293,14 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
         properties: {
           path: text("Where to write the file, relative to the desk root. To pass an artifact to another session, write it under the task's `handoffs/` folder: the reply gives the repository URL to hand over, never a path in a session or temp folder."),
           content: text("The file's full content, as UTF-8 text (at most 1 MiB)."),
+          ...REVISION_GUARD,
         },
         required: ["path", "content"],
         additionalProperties: false,
       },
       description: "For a client with no filesystem: files to write, then commit with `paths`. A refused entry (outside the desk or write prefix, in .git, .state/ or .github/workflows/, a task card or link) refuses the call before anything is written. Not with `tidy: true`. Required unless `paths` is given.",
     },
+    ...REVISION_GUARD,
     message: text("The commit message."),
     tidy: flag("Pass true to commit a desk tidy or its undo: moved or renamed task cards already staged by task_update, track_update or git mv, plus _meta/organization.json."),
   }, ["message"]),

@@ -32,12 +32,13 @@ import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sy
 import { admitContent, assertCleanContentTarget } from "../desk/content-home.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { handoffReference, isHandoffPath } from "../desk/handoff-reference.js"
+import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
 // Every field desk_save reads off `input`, kept next to the handler so a
 // field added to its reads is a field added here in the same diff.
 // __tests__/tool_schema_parity.test.js checks this against the tool's
 // declared schema in tool-schemas.js.
-export const DESK_SAVE_FIELDS = ["paths", "files", "message", "tidy", "content_home"]
+export const DESK_SAVE_FIELDS = ["paths", "files", "message", "tidy", "content_home", "expected_hash", "expected_mtime"]
 
 const TIDY_TRAILER = "Desk-Tidy: true"
 
@@ -280,6 +281,34 @@ async function saveDesk({ deskRoot, input, person = null, env = process.env, spa
     }
   }
   const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files) : []
+  const expectedRevision = parseExpectedRevision({ tool: "desk_save", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
+  if (expectedRevision.hash !== undefined || expectedRevision.mtime_ms !== undefined) {
+    const targets = [...new Set([...paths, ...files.map((file) => file.path)])]
+    if (targets.length !== 1) {
+      throw Object.assign(new Error("desk_save: Pass top-level `expected_hash` or `expected_mtime` with a single target path, or set them per entry in `files`: multiple paths cannot share one expected revision, so nothing was written or committed."), { code: "desk_save_expected_revision_single_path" })
+    }
+    assertExpectedRevision({
+      tool: "desk_save",
+      target: targets[0],
+      expected: expectedRevision,
+      actual: await fileRevision(path.resolve(deskRoot, targets[0])),
+    })
+  }
+  for (let i = 0; i < files.length; i += 1) {
+    const entryExpected = parseExpectedRevision({
+      tool: "desk_save",
+      expectedHash: files[i].expected_hash,
+      expectedMtime: files[i].expected_mtime,
+    })
+    if (entryExpected.hash !== undefined || entryExpected.mtime_ms !== undefined) {
+      assertExpectedRevision({
+        tool: "desk_save",
+        target: files[i].path,
+        expected: entryExpected,
+        actual: await fileRevision(checked[i].absolute),
+      })
+    }
+  }
   const contentAdmission = admitContent({
     deskRoot,
     tool: "desk_save",

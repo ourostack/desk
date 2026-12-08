@@ -118,6 +118,7 @@ a furnished room, ready to settle into. the layout, the lifecycle, the small cer
 - `track.md` and `task.md` cards as canonical state (frontmatter + body)
 - `$DESK/_meta/`, `$DESK/_archive/`, `$DESK/_friction/`, `$DESK/_planning/` system directories
 - per-iteration planning, doing, and feedback documents when the work needs them
+- optional [`templates/mdbase/`](templates/mdbase/README.md) schema pack (`mdbase.yaml`, `_types/task.md`, `_types/track.md`, `desk-board.base`) to open any desk directly in Obsidian Bases or `mdbase` / `specgit` clients
 
 ### lifecycle
 - 8-state machine: drafting → processing → validating → collaborating → paused → blocked → done → cancelled. every task moves; some pause along the way

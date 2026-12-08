@@ -71,3 +71,31 @@ export const deskSkill = defineAction({
   },
   output: {},
 });
+
+export const deskReady = defineAction({
+  id: "desk_ready",
+  consent: "read",
+  label: "Ready queue",
+  description: "List active tasks ranked by readiness.",
+  agent: "Use when choosing what to work on next: returns active non-terminal tasks ranked by readiness, prioritizing tasks that unblock other tasks, have ready steps, or are actively moving, while skipping blocked, waiting and paused tasks (unless `include_paused: true`). Read-only.",
+  input: {
+    track: field.string({ label: "Track", description: "Optional track folder name to filter the queue.", optional: true }),
+    limit: field.integer({ label: "Limit", description: "Maximum number of tasks to return (1-100, default 20).", optional: true, min: 1 }),
+    includePaused: field.boolean({ label: "Include paused", description: "Pass true to include paused tasks at the bottom of the queue.", optional: true, wire: "include_paused" }),
+  },
+  output: {},
+});
+
+export const deskContext = defineAction({
+  id: "desk_context",
+  consent: "read",
+  label: "Task context bundle",
+  description: "Bundle one task's context inside a token budget.",
+  agent: "Use before starting or resuming a task when you want one bounded read: returns `task.md`, parent `track.md` scope, tail of `log.md`, matching shelved lessons from `LESSONS.md`, artifact/evidence paths, and the card's file revision (`hash`, `mtime_ms`) for conflict-safe updates, all capped to `token_budget` (default 4000 tokens). Read-only.",
+  input: {
+    track: field.string({ label: "Track", description: "The track folder the task lives in." }),
+    slug: field.string({ label: "Slug", description: "The task folder name." }),
+    tokenBudget: field.integer({ label: "Token budget", description: "Approximate token ceiling for the bundle (200-32000, default 4000).", optional: true, min: 200, wire: "token_budget" }),
+  },
+  output: {},
+});

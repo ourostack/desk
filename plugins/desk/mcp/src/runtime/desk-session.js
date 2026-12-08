@@ -37,7 +37,7 @@ import { TOOL_NAMES } from "../tool-names.js"
 import { unknownToolMessage } from "../tool-refusal.cjs"
 import { EXACT } from "../util/file-identity.js"
 
-const READ_TOOLS = new Set(["desk_search", "desk_recall"])
+const READ_TOOLS = new Set(["desk_search", "desk_recall", "desk_ready", "desk_context"])
 // Resolver sources, weakest first, in the shared resolver's order (util/paths.js). The host's project folder, when it is a desk,
 // outranks the saved binding and $DESK; a bare launch folder (`hint`, reported as "host-project" too) stays below them, so losing an
 // association never reselects it. Neither kind of folder replaces another of its kind.

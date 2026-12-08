@@ -56,7 +56,7 @@ test("the lists name real tools, repairs and skills", () => {
 test("TOOL_ANNOTATIONS covers every tool: read-only follows the declarations in actions/ (desk_status, the session-start health check, declares itself read-only); destructive is the two overwriting tools", () => {
   assert.deepEqual(Object.keys(TOOL_ANNOTATIONS), TOOL_NAMES)
   const readOnly = TOOL_NAMES.filter((name) => TOOL_ANNOTATIONS[name].readOnlyHint)
-  assert.deepEqual(readOnly.sort(), ["desk_recall", "desk_search", "desk_skill", "desk_status", "task_focus"])
+  assert.deepEqual(readOnly.sort(), ["desk_context", "desk_ready", "desk_recall", "desk_search", "desk_skill", "desk_status", "task_focus"])
   const destructive = TOOL_NAMES.filter((name) => TOOL_ANNOTATIONS[name].destructiveHint)
   assert.deepEqual(destructive.sort(), ["desk_save", "task_archive"])
   assert.equal(TOOL_ANNOTATIONS.desk_doctor.readOnlyHint, false)

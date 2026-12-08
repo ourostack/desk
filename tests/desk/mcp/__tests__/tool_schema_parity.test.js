@@ -51,6 +51,8 @@ import {
   DESK_SEARCH_FIELDS,
   DESK_RECALL_FIELDS,
 } from "../../../../plugins/desk/mcp/src/tools/search.js"
+import { DESK_READY_FIELDS } from "../../../../plugins/desk/mcp/src/tools/ready.js"
+import { DESK_CONTEXT_FIELDS } from "../../../../plugins/desk/mcp/src/tools/context.js"
 import { DESK_STATUS_FIELDS } from "../../../../plugins/desk/mcp/src/tools/status.js"
 import { DESK_DOCTOR_FIELDS } from "../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 
@@ -70,6 +72,8 @@ const HANDLER_FIELDS = {
   note: NOTE_FIELDS,
   desk_search: DESK_SEARCH_FIELDS,
   desk_recall: DESK_RECALL_FIELDS,
+  desk_ready: DESK_READY_FIELDS,
+  desk_context: DESK_CONTEXT_FIELDS,
   desk_status: DESK_STATUS_FIELDS,
   desk_skill: DESK_SKILL_FIELDS,
   desk_doctor: DESK_DOCTOR_FIELDS,

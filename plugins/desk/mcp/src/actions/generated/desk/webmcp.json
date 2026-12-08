@@ -155,6 +155,67 @@
       }
     },
     {
+      "name": "desk_ready",
+      "title": "Ready queue",
+      "description": "Use when choosing what to work on next: returns active non-terminal tasks ranked by readiness, prioritizing tasks that unblock other tasks, have ready steps, or are actively moving, while skipping blocked, waiting and paused tasks (unless `include_paused: true`). Read-only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "Optional track folder name to filter the queue."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of tasks to return (1-100, default 20).",
+            "minimum": 1
+          },
+          "include_paused": {
+            "type": "boolean",
+            "description": "Pass true to include paused tasks at the bottom of the queue."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "consequentialHint": false
+      }
+    },
+    {
+      "name": "desk_context",
+      "title": "Task context bundle",
+      "description": "Use before starting or resuming a task when you want one bounded read: returns `task.md`, parent `track.md` scope, tail of `log.md`, matching shelved lessons from `LESSONS.md`, artifact/evidence paths, and the card's file revision (`hash`, `mtime_ms`) for conflict-safe updates, all capped to `token_budget` (default 4000 tokens). Read-only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "The track folder the task lives in."
+          },
+          "slug": {
+            "type": "string",
+            "description": "The task folder name."
+          },
+          "token_budget": {
+            "type": "integer",
+            "description": "Approximate token ceiling for the bundle (200-32000, default 4000).",
+            "minimum": 200
+          }
+        },
+        "required": [
+          "track",
+          "slug"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "consequentialHint": false
+      }
+    },
+    {
       "name": "desk_status",
       "title": "Desk status",
       "description": "Session-start health check for the resolved desk root. The compact answer has `state` (ready, degraded, admitting or setup_required), `degraded` (why), `fix` (what to do in this session), `search`, `notes`, where the desk is and `machine_desks` (every desk registered on this machine, with path, owner and remote). Retries admission when Desk is not ready. `detail: true` returns the full payload. A hosted Desk (claude.ai, ChatGPT) also returns its instructions, unless `has_instructions: true`; follow them and read the skills they name with desk_skill.",

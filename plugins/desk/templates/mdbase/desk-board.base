@@ -1,0 +1,70 @@
+filters:
+  and:
+    - file.name == "task"
+    - '!file.path.contains("/_archive/")'
+    - '!file.path.startsWith("_archive/")'
+properties:
+  title:
+    displayName: Task
+  status:
+    displayName: Status
+  track:
+    displayName: Track
+  updated:
+    displayName: Updated
+  requester:
+    displayName: Requester
+  category:
+    displayName: Category
+views:
+  - type: table
+    name: Active board (by status)
+    filters:
+      and:
+        - status != "done"
+        - status != "cancelled"
+    groupBy:
+      property: status
+      direction: ASC
+    order:
+      - title
+      - track
+      - status
+      - updated
+      - requester
+      - category
+    sort:
+      - property: track
+        direction: ASC
+      - property: updated
+        direction: DESC
+  - type: table
+    name: Active by track
+    filters:
+      and:
+        - status != "done"
+        - status != "cancelled"
+    groupBy:
+      property: track
+      direction: ASC
+    order:
+      - title
+      - status
+      - updated
+      - requester
+    sort:
+      - property: status
+        direction: ASC
+      - property: updated
+        direction: DESC
+  - type: table
+    name: All tasks
+    order:
+      - title
+      - track
+      - status
+      - updated
+      - requester
+    sort:
+      - property: updated
+        direction: DESC

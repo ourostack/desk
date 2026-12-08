@@ -29,7 +29,7 @@ var KNOWN_ABIS = { "16": "93", "17": "102", "18": "108", "19": "111", "20": "115
 // Keep in step with src/tool-names.js; a test checks it.
 var TOOL_NAMES = [
   "task_create", "task_update", "task_archive", "task_focus", "task_signoff", "track_create", "track_update", "friction_add", "lesson_add", "desk_save", "note",
-  "desk_search", "desk_recall",
+  "desk_search", "desk_recall", "desk_ready", "desk_context",
   "desk_status", "desk_doctor", "desk_skill",
   "improvement_open", "improvement_next", "improvement_update"
 ];

@@ -62,6 +62,8 @@ import { admitContent, assertCleanContentTarget, assertPublishedContentBase } fr
 import { appendCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
+import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
+import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
 // Said in the first lines of the response and in plain imperatives: an agent that has just made a change expects to publish it, and one that read only the tail of the response ran `git push` on the desk after this call.
 // It is also about the card only: three Copilot boot-acceptance runs (rounds P, V and W) read "pushing it in the background" as their own project commit having been pushed and reported "commit 4c90a44 pushed to the branch" with no push of the project's code run. The harness reads the phrase "is pushing it in the background" (evals/boot-acceptance/claims.mjs), so it stays.
@@ -347,7 +349,7 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // __tests__/tool_schema_parity.test.js checks these against the tool's
 // declared schema in tool-schemas.js.
 export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
-export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "replace_section", "content_home", "log", "child_session", "resources", "desk"]
+export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
 export const TASK_ARCHIVE_FIELDS = ["track", "slug", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
@@ -1123,6 +1125,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const section = objectInput(values.replace_section, REPLACE_SECTION_INPUT)
   const nextStep = nextStepValue === undefined ? undefined : requiredText(nextStepValue, nextStepKey)
   const note = values.note === undefined ? undefined : requiredText(values.note, "note")
+  const expectedRevision = parseExpectedRevision({ tool: "task_update", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
+  const hasRevisionExpectation = expectedRevision.hash !== undefined || expectedRevision.mtime_ms !== undefined
   const evidence = objectInput(values.evidence, {
     tool: "task_update",
     field: "evidence",
@@ -1155,6 +1159,14 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       `task_update: Check the track and slug, then try again: task does not exist at ${relPath(deskRoot, filePath)}`), { code: "task_update_task_does_not_exist_at" })
   }
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
+  if (hasRevisionExpectation) {
+    assertExpectedRevision({
+      tool: "task_update",
+      target: relPath(deskRoot, filePath),
+      expected: expectedRevision,
+      actual: await fileRevision(filePath),
+    })
+  }
 
   // The steps are refreshed from GitHub first, from this read of the card. The card is then read again, whole, and everything this call writes
   // (its frontmatter, its step, the refreshed cells, the done check) is built from that second read, so nothing another session wrote during the wait is overwritten.
@@ -1165,9 +1177,28 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const delivery = frontmatter?.status === "done" && seen.data.status !== "done" && evidence?.kind === "pr" && typeof evidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ toolName: "task_update", evidence, env, fetchFn }) : null
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
+  if (hasRevisionExpectation) {
+    assertExpectedRevision({
+      tool: "task_update",
+      target: relPath(deskRoot, filePath),
+      expected: expectedRevision,
+      actual: await fileRevision(filePath),
+    })
+  }
   const existing = await readMarkdown(filePath)
   assertLocalOnlyUnchanged(frontmatter?.repos, existing.data.repos)
-  const merged = { ...existing.data, ...(frontmatter ?? {}) }
+  const oursFrontmatter = { ...seen.data, ...(frontmatter ?? {}) }
+  const mergeOutcome = mergeFrontmatterThreeWay({
+    base: seen.data,
+    ours: oursFrontmatter,
+    theirs: existing.data,
+    strategies: DESK_FRONTMATTER_MERGE_STRATEGIES,
+  })
+  if (!mergeOutcome.ok) {
+    const names = mergeOutcome.conflicts.map((item) => item.field).join(", ")
+    throw Object.assign(new Error(`task_update: Read ${relPath(deskRoot, filePath)} again and retry: concurrent edit conflicted on frontmatter field(s) ${names}, so nothing was written.`), { code: "task_update_frontmatter_conflict", conflicts: mergeOutcome.conflicts })
+  }
+  const merged = { ...mergeOutcome.merged }
 
   // Preserve immutable fields even if the caller passed them.
   if (existing.data.schema_version !== undefined) {

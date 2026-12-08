@@ -16,6 +16,14 @@ extension DeskSkillInput: ReinsInput {
     public static var reinsSchema: ReinsSchema { .object(properties: ["name": .string], required: []) }
 }
 
+extension DeskReadyInput: ReinsInput {
+    public static var reinsSchema: ReinsSchema { .object(properties: ["track": .string, "limit": .integer, "includePaused": .boolean], required: []) }
+}
+
+extension DeskContextInput: ReinsInput {
+    public static var reinsSchema: ReinsSchema { .object(properties: ["track": .string, "slug": .string, "tokenBudget": .integer], required: ["track", "slug"]) }
+}
+
 extension DeskStatusInput: ReinsInput {
     public static var reinsSchema: ReinsSchema { .object(properties: ["detail": .boolean, "desk": .string, "hasInstructions": .boolean], required: []) }
 }
@@ -46,6 +54,16 @@ extension ReinsAction {
     /// Read a skill: Read one of Desk's skills, or list them.
     public static func deskSkill() -> ReinsAction {
         ReinsAction("deskSkill", "Read a skill", input: DeskSkillInput.self) { input in _ = try await DeskSkillAction.run(input) }
+    }
+
+    /// Ready queue: List active tasks ranked by readiness.
+    public static func deskReady() -> ReinsAction {
+        ReinsAction("deskReady", "Ready queue", input: DeskReadyInput.self) { input in _ = try await DeskReadyAction.run(input) }
+    }
+
+    /// Task context bundle: Bundle one task's context inside a token budget.
+    public static func deskContext() -> ReinsAction {
+        ReinsAction("deskContext", "Task context bundle", input: DeskContextInput.self) { input in _ = try await DeskContextAction.run(input) }
     }
 
     /// Desk status: Check that Desk is ready for this session.

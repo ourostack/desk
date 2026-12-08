@@ -34,6 +34,8 @@ public enum OuroActions {
         "desk_search": .read,
         "desk_recall": .read,
         "desk_skill": .read,
+        "desk_ready": .read,
+        "desk_context": .read,
         "desk_status": .read,
         "desk_doctor": .write,
         "improvement_next": .write,
@@ -344,6 +346,192 @@ public struct DeskSkillButton<Label: View>: View {
 extension DeskSkillButton where Label == Text {
     public init(_ input: DeskSkillInput) {
         self.init(input) { Text(verbatim: "Read a skill") }
+    }
+}
+
+// MARK: desk_ready (read)
+
+public struct DeskReadyInput: Codable, Sendable, Hashable {
+    public var track: String?
+    public var limit: Int?
+    public var includePaused: Bool?
+    public init(track: String? = nil, limit: Int? = nil, includePaused: Bool? = nil) {
+        self.track = track
+        self.limit = limit
+        self.includePaused = includePaused
+    }
+}
+
+public struct DeskReadyOutput: Codable, Sendable, Hashable {
+    public init() {
+    }
+}
+
+/// Ready queue: List active tasks ranked by readiness.
+@MainActor
+public enum DeskReadyAction {
+    public static let id = "desk_ready"
+    /// The app's handler; every door calls it.
+    public static var perform: (@MainActor @Sendable (DeskReadyInput) async throws -> DeskReadyOutput)?
+    /// What Siri and Shortcuts say when the App Intent finishes or fails: the result in words, or an error turned into
+    /// words (rethrow to let the system show it). Unset, the intent says "Done." and a failure throws.
+    public static var dialog: (@MainActor @Sendable (DeskReadyInput, Result<DeskReadyOutput, any Error>) async throws -> IntentDialog)?
+
+    public static func run(_ input: DeskReadyInput) async throws -> DeskReadyOutput {
+        guard let perform else { throw OuroActionNotBound(action: id) }
+        return try await perform(input)
+    }
+}
+
+public struct DeskReadyIntent: AppIntent {
+    public static let title: LocalizedStringResource = "Ready queue"
+    public static let description = IntentDescription("List active tasks ranked by readiness.")
+
+    @Parameter(title: "Track", description: "Optional track folder name to filter the queue.")
+    public var track: String?
+    @Parameter(title: "Limit", description: "Maximum number of tasks to return (1-100, default 20).")
+    public var limit: Int?
+    @Parameter(title: "Include paused", description: "Pass true to include paused tasks at the bottom of the queue.")
+    public var includePaused: Bool?
+
+    public init() {}
+
+    public init(_ input: DeskReadyInput) {
+        self.init()
+        self.track = input.track
+        self.limit = input.limit
+        self.includePaused = input.includePaused
+    }
+
+    public var input: DeskReadyInput {
+        DeskReadyInput(track: track, limit: limit, includePaused: includePaused)
+    }
+
+    @MainActor
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let input = self.input
+        let result: Result<DeskReadyOutput, any Error>
+        do { result = .success(try await DeskReadyAction.run(input)) } catch { result = .failure(error) }
+        if let dialog = DeskReadyAction.dialog { return .result(dialog: try await dialog(input, result)) }
+        _ = try result.get()
+        return .result(dialog: "Done.")
+    }
+}
+
+/// The control for desk_ready: Button(_:intent:), the same intent Siri and Shortcuts run.
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+public struct DeskReadyButton<Label: View>: View {
+    public let input: DeskReadyInput
+    let label: Label
+
+    public init(_ input: DeskReadyInput, @ViewBuilder label: () -> Label) {
+        self.input = input
+        self.label = label()
+    }
+
+    public var body: some View {
+        Button(intent: DeskReadyIntent(input)) { label }
+            .accessibilityHint(Text(verbatim: "List active tasks ranked by readiness."))
+    }
+}
+
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+extension DeskReadyButton where Label == Text {
+    public init(_ input: DeskReadyInput) {
+        self.init(input) { Text(verbatim: "Ready queue") }
+    }
+}
+
+// MARK: desk_context (read)
+
+public struct DeskContextInput: Codable, Sendable, Hashable {
+    public var track: String
+    public var slug: String
+    public var tokenBudget: Int?
+    public init(track: String, slug: String, tokenBudget: Int? = nil) {
+        self.track = track
+        self.slug = slug
+        self.tokenBudget = tokenBudget
+    }
+}
+
+public struct DeskContextOutput: Codable, Sendable, Hashable {
+    public init() {
+    }
+}
+
+/// Task context bundle: Bundle one task's context inside a token budget.
+@MainActor
+public enum DeskContextAction {
+    public static let id = "desk_context"
+    /// The app's handler; every door calls it.
+    public static var perform: (@MainActor @Sendable (DeskContextInput) async throws -> DeskContextOutput)?
+    /// What Siri and Shortcuts say when the App Intent finishes or fails: the result in words, or an error turned into
+    /// words (rethrow to let the system show it). Unset, the intent says "Done." and a failure throws.
+    public static var dialog: (@MainActor @Sendable (DeskContextInput, Result<DeskContextOutput, any Error>) async throws -> IntentDialog)?
+
+    public static func run(_ input: DeskContextInput) async throws -> DeskContextOutput {
+        guard let perform else { throw OuroActionNotBound(action: id) }
+        return try await perform(input)
+    }
+}
+
+public struct DeskContextIntent: AppIntent {
+    public static let title: LocalizedStringResource = "Task context bundle"
+    public static let description = IntentDescription("Bundle one task's context inside a token budget.")
+
+    @Parameter(title: "Track", description: "The track folder the task lives in.")
+    public var track: String
+    @Parameter(title: "Slug", description: "The task folder name.")
+    public var slug: String
+    @Parameter(title: "Token budget", description: "Approximate token ceiling for the bundle (200-32000, default 4000).")
+    public var tokenBudget: Int?
+
+    public init() {}
+
+    public init(_ input: DeskContextInput) {
+        self.init()
+        self.track = input.track
+        self.slug = input.slug
+        self.tokenBudget = input.tokenBudget
+    }
+
+    public var input: DeskContextInput {
+        DeskContextInput(track: track, slug: slug, tokenBudget: tokenBudget)
+    }
+
+    @MainActor
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let input = self.input
+        let result: Result<DeskContextOutput, any Error>
+        do { result = .success(try await DeskContextAction.run(input)) } catch { result = .failure(error) }
+        if let dialog = DeskContextAction.dialog { return .result(dialog: try await dialog(input, result)) }
+        _ = try result.get()
+        return .result(dialog: "Done.")
+    }
+}
+
+/// The control for desk_context: Button(_:intent:), the same intent Siri and Shortcuts run.
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+public struct DeskContextButton<Label: View>: View {
+    public let input: DeskContextInput
+    let label: Label
+
+    public init(_ input: DeskContextInput, @ViewBuilder label: () -> Label) {
+        self.input = input
+        self.label = label()
+    }
+
+    public var body: some View {
+        Button(intent: DeskContextIntent(input)) { label }
+            .accessibilityHint(Text(verbatim: "Bundle one task's context inside a token budget."))
+    }
+}
+
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+extension DeskContextButton where Label == Text {
+    public init(_ input: DeskContextInput) {
+        self.init(input) { Text(verbatim: "Task context bundle") }
     }
 }
 
