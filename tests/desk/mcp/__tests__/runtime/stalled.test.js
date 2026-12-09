@@ -332,3 +332,31 @@ test("drains.js stalled takes poll, status and ack, and refuses the rest", async
   const broken = await run(["stalled", "poll", "--config", w.root])
   assert.equal(broken.code, 1)
 })
+
+test("a validating card waiting solely on human sign-off rests and is not nudged; active validating work still nudges (#2006)", async () => {
+  const byNextStep = await world({
+    card: { status: "validating" },
+    body: "## Outcome\n\nShipped.\n\n**Next step:** Delivered for acceptance — waiting on Ari's accept or send back.\n",
+  })
+  assert.match((await byNextStep.status()).checked[0].reason, /validating and waits for a person's sign-off/u)
+  assert.deepEqual((await byNextStep.poll()).wakes, [])
+
+  const byBlocker = await world({
+    card: { status: "validating" },
+    body: "## Blocker\n\nWaiting on operator task_signoff.\n\n**Next step:**\n",
+  })
+  assert.match((await byBlocker.status()).checked[0].reason, /validating and waits for a person's sign-off/u)
+  assert.deepEqual((await byBlocker.poll()).wakes, [])
+
+  const realWork = await world({
+    card: { status: "validating" },
+    body: "## Outcome\n\nVerify canary metrics.\n\n**Next step:** Check production canary dashboards.\n",
+  })
+  assert.equal((await realWork.poll()).wakes.length, 1, "validating card with real unfinished validation work still nudges")
+
+  const stillProcessing = await world({
+    card: { status: "processing" },
+    body: "**Next step:** Wait for sign-off after implementing.\n",
+  })
+  assert.equal((await stillProcessing.poll()).wakes.length, 1, "only validating cards rest for human sign-off")
+})

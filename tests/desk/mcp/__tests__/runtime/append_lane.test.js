@@ -82,3 +82,22 @@ test("the worker waits until the newest waiting log has been quiet, but never lo
   await settleLogs(root, { sleep, now: () => clock, quietMs: 5000, maxWaitMs: 300 })
   assert.deepEqual(waits, [300])
 })
+
+test("a timed-out waiting-log commit that actually landed still records its commit in tool-commits (#2332)", async (t) => {
+  const { readToolCommits } = await import("../../../../../plugins/desk/mcp/src/util/tool-commits.js")
+  const root = await fixture(t)
+  await fs.writeFile(path.join(root, "a/log.md"), "logged\n")
+  let committed = false
+  const landedThenFailsReadback = (cmd, args, opts) => {
+    if (args.includes("commit") && !args.includes("rev-parse")) {
+      const actual = spawnSync(cmd, args, opts)
+      assert.equal(actual.status, 0, actual.stderr)
+      committed = true
+      return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) }
+    }
+    if (committed && args.includes("rev-list")) return { status: 128, stdout: "", stderr: "unreadable" }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(commitWaitingLogs(root, landedThenFailsReadback), "committed")
+  assert.equal(readToolCommits(root).has(git(root, ["rev-parse", "HEAD"])), true)
+})

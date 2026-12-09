@@ -705,21 +705,41 @@ test("an index.js that cannot load is served as a degraded state, never a crash"
 
 function fakeChild() {
   const child = new EventEmitter()
+  child.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} })
+  child.stdout = new PassThrough()
   child.killed = []
   child.kill = (signal) => { child.killed.push(signal) }
   return child
 }
 
-test("another Node runs index.js as a child with inherited stdio, forwarded signals and its exit code", async () => {
+test("another Node runs index.js under the idle proxy by default, and directly with inherited stdio when DESK_MCP_IDLE_MS=0", async () => {
   const root = await mkTempRoot("desk-bootstrap-reexec-")
   const chosen = fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v22.18.0", "bin", "node"), "22.18.0", "127")
+  const proxySpawns = []
+  const proxyChild = fakeChild()
+  const proxyStdin = new PassThrough()
+  bootstrap.run({
+    ...machine(root),
+    args: ["--root", "/desk"],
+    stdin: proxyStdin,
+    stdout: new PassThrough(),
+    stderr: { write() {} },
+    spawn: (file, argv, options) => { proxySpawns.push([file, argv, options.stdio]); return proxyChild },
+    signals: new EventEmitter(),
+    setTimer: () => 1,
+    clearTimer() {},
+    exit() {},
+    kill() {},
+  })
+  assert.deepEqual(proxySpawns, [[chosen, [indexPath, "--root", "/desk"], ["pipe", "pipe", "inherit", "ipc"]]])
+
   const signals = new EventEmitter()
   const exits = []
   const kills = []
   const spawns = []
   const child = fakeChild()
   bootstrap.run({
-    ...machine(root),
+    ...machine(root, { env: { PATH: "", DESK_MCP_IDLE_MS: "0" } }),
     args: ["--root", "/desk"],
     spawn: (file, argv, options) => { spawns.push([file, argv, options.stdio]); return child },
     signals,
@@ -736,7 +756,7 @@ test("another Node runs index.js as a child with inherited stdio, forwarded sign
 
   const second = fakeChild()
   bootstrap.run({
-    ...machine(root),
+    ...machine(root, { env: { PATH: "", DESK_MCP_IDLE_MS: "0" } }),
     args: [],
     spawn: () => second,
     signals,
@@ -747,29 +767,39 @@ test("another Node runs index.js as a child with inherited stdio, forwarded sign
   assert.deepEqual(kills, [[process.pid, "SIGKILL"]])
 })
 
-test("a Node that cannot be spawned falls back to the degraded responder", async () => {
+test("a Node that cannot be spawned falls back to the degraded responder under both idle-proxy and idle-off paths", async () => {
   const root = await mkTempRoot("desk-bootstrap-spawn-fail-")
   fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v22.18.0", "bin", "node"), "22.18.0", "127")
-  const child = fakeChild()
-  const input = new PassThrough()
-  const output = new PassThrough()
-  const read = collect(output)
-  const errors = []
-  const running = bootstrap.run({
-    ...machine(root),
-    args: [],
-    spawn: () => child,
-    signals: new EventEmitter(),
-    stdin: input,
-    stdout: output,
-    stderr: { write: (text) => errors.push(text) },
-  })
-  child.emit("error", new Error("spawn EACCES"))
-  input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_status", arguments: { detail: true } } })}\n`)
-  await running
-  const payload = toolPayload(read()[0])
-  assert.equal(payload.state, "degraded:node_spawn_failed")
-  assert.match(payload.summary, /spawn EACCES/u)
+  for (const env of [{ PATH: "" }, { PATH: "", DESK_MCP_IDLE_MS: "0" }]) {
+    const child = fakeChild()
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const read = collect(output)
+    const errors = []
+    const signals = new EventEmitter()
+    const running = bootstrap.run({
+      ...machine(root, { env }),
+      args: [],
+      spawn: () => child,
+      signals,
+      setTimer: () => 1,
+      clearTimer() {},
+      stdin: input,
+      stdout: output,
+      stderr: { write: (text) => errors.push(text) },
+    })
+    // A line written before the async spawn error arrives is still answered by the degraded responder.
+    if (!env.DESK_MCP_IDLE_MS) input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 0, method: "ping" })}\n`)
+    child.emit("error", new Error("spawn EACCES"))
+    assert.equal(signals.listenerCount("SIGTERM"), 0)
+    input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_status", arguments: { detail: true } } })}\n`)
+    await running
+    const responses = read()
+    if (!env.DESK_MCP_IDLE_MS) assert.deepEqual(responses[0], { jsonrpc: "2.0", id: 0, result: {} })
+    const payload = toolPayload(responses.at(-1))
+    assert.equal(payload.state, "degraded:node_spawn_failed")
+    assert.match(payload.summary, /spawn EACCES/u)
+  }
 })
 
 test("run() fills every option from the real process when none are given", async () => {
@@ -842,11 +872,12 @@ test("the bootstrap passes the chosen Node's exit code through", {
   const mcp = path.join(root, "mcp")
   mkdirSync(mcp)
   copyFileSync(bootstrapPath, path.join(mcp, "bootstrap.cjs"))
+  copyFileSync(path.join(mcpRoot, "idle-proxy.cjs"), path.join(mcp, "idle-proxy.cjs"))
   writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ version: "0.0.0", engines: { node: ">=30" } }))
   fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v30.1.0", "bin", "node"), "30.1.0", "999", { label: "nvm-v30", exitCode: 7 })
   const result = spawnSync(process.execPath, [path.join(mcp, "bootstrap.cjs"), "--root", "a b"], {
     encoding: "utf8",
-    env: { HOME: path.join(root, "home"), PATH: "/usr/bin:/bin", DESK_NODE_SYSTEM_PREFIX: path.join(root, "none"), NODE_OPTIONS: "" },
+    env: { HOME: path.join(root, "home"), PATH: "/usr/bin:/bin", DESK_NODE_SYSTEM_PREFIX: path.join(root, "none"), DESK_MCP_IDLE_MS: "0", NODE_OPTIONS: "" },
   })
   assert.equal(result.status, 7, result.stderr)
   assert.equal(result.stdout, `ran nvm-v30 [${path.join(mcp, "index.js")}] [--root] [a b]\n`)
@@ -892,9 +923,10 @@ test("the Claude inline launcher finds the plugin through DESK_PLUGIN_ROOT or th
   const plugin = path.join(root, "plugin")
   mkdirSync(path.join(plugin, "mcp"), { recursive: true })
   copyFileSync(bootstrapPath, path.join(plugin, "mcp", "bootstrap.cjs"))
+  copyFileSync(path.join(mcpRoot, "idle-proxy.cjs"), path.join(plugin, "mcp", "idle-proxy.cjs"))
   writeFileSync(path.join(plugin, "mcp", "package.json"), JSON.stringify({ version: "0.0.0", engines: { node: ">=30" } }))
   fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v30.1.0", "bin", "node"), "30.1.0", "999", { label: "nvm-v30" })
-  const env = { HOME: path.join(root, "home"), PATH: "/usr/bin:/bin", DESK_NODE_SYSTEM_PREFIX: path.join(root, "none"), NODE_OPTIONS: "" }
+  const env = { HOME: path.join(root, "home"), PATH: "/usr/bin:/bin", DESK_NODE_SYSTEM_PREFIX: path.join(root, "none"), DESK_MCP_IDLE_MS: "0", NODE_OPTIONS: "" }
   const expected = `ran nvm-v30 [${path.join(plugin, "mcp", "index.js")}]\n`
   const viaEnv = spawnSync(process.execPath, claude.args, { cwd: root, encoding: "utf8", env: { ...env, DESK_PLUGIN_ROOT: plugin } })
   assert.equal(viaEnv.stdout, expected, viaEnv.stderr)
@@ -942,24 +974,26 @@ test("the bootstrap's tool list matches the server's", () => {
 
 // ---- degrade, never die: failures inside the bootstrap ----
 
-test("a spawn that throws synchronously is served as node_spawn_failed", async () => {
+test("a spawn that throws synchronously is served as node_spawn_failed under both idle-proxy and idle-off paths", async () => {
   const root = await mkTempRoot("desk-bootstrap-spawn-throw-")
   fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v22.18.0", "bin", "node"), "22.18.0", "127")
-  const input = new PassThrough()
-  const output = new PassThrough()
-  const read = collect(output)
-  const running = bootstrap.run({
-    ...machine(root),
-    args: [],
-    spawn: () => { throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" }) },
-    signals: new EventEmitter(),
-    stdin: input,
-    stdout: output,
-    stderr: { write() {} },
-  })
-  input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_status", arguments: { detail: true } } })}\n`)
-  await running
-  assert.equal(toolPayload(read()[0]).state, "degraded:node_spawn_failed")
+  for (const env of [{ PATH: "" }, { PATH: "", DESK_MCP_IDLE_MS: "0" }]) {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const read = collect(output)
+    const running = bootstrap.run({
+      ...machine(root, { env }),
+      args: [],
+      spawn: () => { throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" }) },
+      signals: new EventEmitter(),
+      stdin: input,
+      stdout: output,
+      stderr: { write() {} },
+    })
+    input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_status", arguments: { detail: true } } })}\n`)
+    await running
+    assert.equal(toolPayload(read()[0]).state, "degraded:node_spawn_failed")
+  }
 })
 
 test("anything that throws while picking a Node is served as bootstrap_failed", { skip: posixBranchOnly }, async () => {
@@ -988,24 +1022,37 @@ test("anything that throws while picking a Node is served as bootstrap_failed", 
 test("an error event from a child that did start never starts a second responder", async () => {
   const root = await mkTempRoot("desk-bootstrap-late-error-")
   fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v22.18.0", "bin", "node"), "22.18.0", "127")
-  const child = fakeChild()
-  child.pid = 4242
-  const errors = []
-  const exits = []
-  const running = bootstrap.run({
-    ...machine(root),
-    args: [],
-    spawn: () => child,
-    signals: new EventEmitter(),
-    stdout: { write: () => { throw new Error("the bootstrap must not write while the child serves") } },
-    stderr: { write: (text) => errors.push(text) },
-    exit: (code) => exits.push(code),
-  })
-  child.emit("error", new Error("kill EPERM"))
-  child.emit("exit", 0, null)
-  await running
-  assert.match(errors.join(""), /kill EPERM/u)
-  assert.deepEqual(exits, [0])
+  for (const env of [{ PATH: "" }, { PATH: "", DESK_MCP_IDLE_MS: "0" }]) {
+    const child = fakeChild()
+    child.pid = 4242
+    const errors = []
+    const exits = []
+    const stdin = new PassThrough()
+    const running = bootstrap.run({
+      ...machine(root, { env }),
+      args: [],
+      spawn: () => child,
+      signals: new EventEmitter(),
+      setTimer: () => 1,
+      clearTimer() {},
+      stdin,
+      stdout: { write: () => { throw new Error("the bootstrap must not write while the child serves") } },
+      stderr: { write: (text) => errors.push(text) },
+      exit: (code) => exits.push(code),
+    })
+    child.emit("error", new Error("kill EPERM"))
+    if (env.DESK_MCP_IDLE_MS === "0") {
+      child.emit("exit", 0, null)
+      await running
+      assert.deepEqual(exits, [0])
+    } else {
+      stdin.end()
+      await new Promise((resolve) => setImmediate(resolve))
+      child.emit("exit", 0, null)
+      assert.deepEqual(exits, [0])
+    }
+    assert.match(errors.join(""), /kill EPERM/u)
+  }
 })
 
 test("probes share a 3 s budget and version-manager shims on PATH are never run", { skip: posixBranchOnly }, async () => {

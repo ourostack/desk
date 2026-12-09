@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events"
 import { createRequire } from "node:module"
 import { PassThrough } from "node:stream"
 import * as path from "node:path"
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { bootstrapPath } from "./_mcp_handshake.js"
@@ -1399,3 +1399,85 @@ test("a host that ends its stream while a server is being ended does not cancel 
   await h.advance(1)
   assert.deepEqual(retiring.killed, ["SIGKILL"], "the total 5000 ms retirement deadline survives the host's end")
 })
+
+test("selecting a non-current Node runs under the idle proxy and checks newestDesk against the selected Node (#2311)", () => {
+  const s = sessions({
+    own: { version: "3.2.280", abis: ["127", "137"] },
+    newer: { version: "3.2.290", abis: ["137"], package: { engines: { node: ">=24" } } },
+  })
+  const fakeBin = path.join(s.scanRoot, "bin")
+  mkdirSync(fakeBin, { recursive: true })
+  const fakeSelected = path.join(fakeBin, process.platform === "win32" ? "node.exe" : "node")
+  writeFileSync(fakeSelected, "")
+  if (process.platform !== "win32") chmodSync(fakeSelected, 0o755)
+  const spawns = []
+  const logs = []
+  const child = Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+  bootstrap.run({
+    mcpRoot: s.mcp("own"),
+    scanRoot: s.scanRoot,
+    env: { PATH: fakeBin, HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" },
+    platform: process.platform,
+    arch: process.arch,
+    current: { path: path.join(s.scanRoot, "old-current-node"), version: "v22.18.0", abi: "127" },
+    probe: () => ({ version: "24.5.0", abi: "137" }),
+    args: ["--root", "/d"],
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: { write: (t) => logs.push(t) },
+    signals: new EventEmitter(),
+    setTimer: () => 1,
+    clearTimer() {},
+    exit() {},
+    kill() {},
+    spawn: (...call) => { spawns.push(call); return child },
+  })
+  assert.equal(spawns.length, 1)
+  assert.equal(spawns[0][0], fakeSelected, "the proxy spawns the selected non-current Node")
+  assert.equal(spawns[0][1][0], path.join(s.mcp("newer"), "index.js"), "newestDesk checks engines and ABI against the selected Node (24/137), not current (22/127)")
+  assert.match(logs.join(""), /running Desk 3\.2\.290/u)
+})
+
+test("onSpawnError detaches listeners with a plain stdout object and ignores errors from later children", () => {
+  const spawnErrors = []
+  const child1 = Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+  const stdin1 = new PassThrough()
+  const signals1 = new EventEmitter()
+  const p1 = runIdleProxy({
+    node: "/node", indexFile: "/mcp/index.js", args: [], idleMs: IDLE, env: {},
+    stdin: stdin1, stdout: { write() {} }, stderr: { write() {} },
+    exit() {}, signals: signals1, kill() {}, setTimer: () => 1, clearTimer() {},
+    spawn: () => child1,
+    onSpawnError: (error, lines) => spawnErrors.push([error.message, lines]),
+  })
+  assert.equal(p1.error, null)
+  child1.emit("error", new Error("ENOENT"))
+  assert.deepEqual(spawnErrors, [["ENOENT", []]])
+  assert.equal(signals1.listenerCount("SIGTERM"), 0)
+
+  // A second child emitting error without pid does not trigger onSpawnError (only the initial spawn does).
+  const laterErrors = []
+  const logs = []
+  const children = []
+  const stdin2 = new PassThrough()
+  const p2 = runIdleProxy({
+    node: "/node", indexFile: "/mcp/index.js", args: [], idleMs: IDLE, env: {},
+    stdin: stdin2, stdout: new PassThrough(), stderr: { write: (t) => logs.push(t) },
+    exit() {}, signals: new EventEmitter(), kill() {}, now: () => 0, setTimer: () => 1, clearTimer() {},
+    spawn: () => {
+      const c = Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+      if (children.length === 0) c.pid = 100
+      children.push(c)
+      return c
+    },
+    onSpawnError: (error) => laterErrors.push(error),
+  })
+  assert.equal(p2.error, null)
+  children[0].emit("exit", 1, null)
+  stdin2.write(`${JSON.stringify(CALL(1))}\n`)
+  assert.equal(children.length, 2)
+  children[1].emit("error", new Error("later EACCES"))
+  assert.deepEqual(laterErrors, [])
+  assert.match(logs.join(""), /later EACCES/u)
+})
+

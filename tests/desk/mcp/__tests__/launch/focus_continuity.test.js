@@ -9,6 +9,8 @@ import * as path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { git, makeGitDesk, startDesk, settled } from "../runtime/_admission_fixtures.js"
+import { bootstrapPath, isolatedEnv } from "./_mcp_handshake.js"
+import { openSession } from "./_mcp_session.js"
 
 const preload = fileURLToPath(new URL("./focus_continuity_preload.cjs", import.meta.url))
 const NO_FOCUS = "no task in focus"
@@ -139,3 +141,43 @@ test("with the idle proxy off there is no handoff channel", async (t) => {
   const log = h.processes().filter((entry) => String(entry.argv1).endsWith("index.js"))
   assert.ok(log.every((entry) => entry.ipc === false))
 })
+
+test("selecting a non-current Node still retires idle servers and restarts with focus handoff (#2311)", async (t) => {
+  const fixture = await makeGitDesk("desk-noncurrent-idle-")
+  const log = path.join(fixture.root, "processes.jsonl")
+  writeFileSync(log, "")
+  const session = await openSession({
+    command: process.execPath,
+    args: [
+      "-e",
+      "require(process.env.DESK_TEST_BOOTSTRAP).run({ current: { path: process.env.DESK_TEST_OLD_NODE, version: 'v16.20.2', abi: '93' }, args: ['--root', process.env.DESK_TEST_DESK] })",
+    ],
+    cwd: fixture.root,
+    env: isolatedEnv(fixture, {
+      DESK: undefined,
+      ...(process.platform === "win32" ? {} : { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` }),
+      DESK_MCP_IDLE_MS: String(IDLE_MS),
+      NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
+      DESK_TEST_PROCESS_LOG: log,
+      DESK_TEST_BOOTSTRAP: bootstrapPath,
+      DESK_TEST_OLD_NODE: path.join(fixture.root, "old-host-node"),
+      DESK_TEST_DESK: fixture.desk,
+    }),
+  })
+  t.after(() => session.close())
+  const servers = () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => String(entry.argv1).endsWith("index.js"))
+  await session.statusUntil(settled)
+  const focused = await session.call("task_focus", { action: "focus", ...harbor })
+  assert.equal(focused.isError, false, JSON.stringify(focused.payload))
+  const first = servers()[0]
+  assert.equal(first.ipc, true, "non-current Node selection still starts index.js with the idle proxy IPC channel")
+  await waitFor(() => !alive(first.pid), "the non-current idle child to retire")
+  await resume(session)
+  const after = await waitFor(() => (servers().length > 1 ? servers() : null), "a restarted non-current child")
+  assert.notEqual(after.at(-1).pid, first.pid)
+  const result = await update(session)
+  assert.equal(result.isError, false, JSON.stringify(result.payload))
+  assert.doesNotMatch(JSON.stringify(result.payload), new RegExp(NO_FOCUS, "u"))
+  assert.match(session.stderr(), /focus handoff restored/u)
+})
+

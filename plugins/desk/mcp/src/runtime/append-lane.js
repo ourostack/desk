@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { commitPaths, hasUnstagedWork, stagePaths, stagedChanges } from "../util/git-stage.js"
+import { recordToolCommit } from "../util/tool-commits.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -60,7 +61,10 @@ export function commitWaitingLogs(root, spawnGit = spawnSync) {
     if (!stagePaths(root, rels, spawnGit).ok) return "stage_failed"
     const committed = commitPaths(root, rels, commitMessage(rels), spawnGit)
     // A commit reported as failed or unknown may have landed (a timeout on a slow machine): when nothing at these paths is left to commit, it did.
-    if (!committed.ok && (hasUnstagedWork(root, rels, spawnGit) || stagedChanges(root, rels, spawnGit)?.length !== 0)) return "commit_failed"
+    if (!committed.ok) {
+      if (hasUnstagedWork(root, rels, spawnGit) || stagedChanges(root, rels, spawnGit)?.length !== 0) return "commit_failed"
+      recordToolCommit(root)
+    }
     return "committed"
   } catch {
     return "commit_failed"

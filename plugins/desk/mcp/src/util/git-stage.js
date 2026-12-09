@@ -226,7 +226,7 @@ const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * - `unknown` otherwise (including more than 50 new commits touching those paths, or a merge that itself changed them), and whenever Git cannot answer. When our commit landed but HEAD no longer holds it, `landed` names both
  *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. Reads only.
  */
-export function readBackCommit(root, relPaths, message, before, expected, spawnGit) {
+function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   const unknown = { readback: "unknown" }
   if (before === null) return unknown
   const after = headOf(root, spawnGit)
@@ -254,9 +254,14 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
     if (!sameEntries(held, expected)) continue
     const now = commit === after ? held : treeEntries(root, after, relPaths, spawnGit)
     if (now === null) return unknown
-    return sameEntries(now, expected) ? { readback: "committed" } : { readback: "unknown", landed: { commit, head: after } }
+    return sameEntries(now, expected) ? { readback: "committed", commit } : { readback: "unknown", landed: { commit, head: after } }
   }
   return commits.length === 0 ? { readback: "absent" } : unknown
+}
+
+export function readBackCommit(root, relPaths, message, before, expected, spawnGit) {
+  const { readback, landed } = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
+  return landed ? { readback, landed } : { readback }
 }
 
 // A failed commit call's answer: `ok` when the read-back finds it landed and in effect (`readback: "committed"`), so every caller schedules its push; otherwise the failure with its read-back.
@@ -268,11 +273,11 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
 const patiently = (spawnGit) => (command, args, options) => spawnGit(command, args, { windowsHide: true, ...options, timeout: options.timeout * 3 })
 
 function afterFailedCommit(stderr, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
-  let answer = readBackCommit(root, relPaths, message, before, expected, spawnGit)
-  if (answer.readback === "unknown" && answer.landed === undefined) answer = readBackCommit(root, relPaths, message, before, expected, patiently(spawnGit))
-  const { readback, landed } = answer
+  let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
+  if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit))
+  const { readback, landed, commit } = answer
   if (readback === "committed") {
-    recordToolCommit(root)
+    recordToolCommit(root, process.env, commit)
     return { ok: true, stderr, readback }
   }
   const capture = before !== null && expected !== null && branch ? { before, branch, expected } : null
@@ -298,8 +303,8 @@ function branchOf(root, spawnGit) {
  * and a later edit to a file in the working tree can never ride along. Returns `{ ok, stderr }`, and on a failure the read-back and capture
  * (`afterFailedCommit`); never throws on a Git failure.
  */
-export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch) {
-  const deadline = { at: Date.now() + GIT_TIMEOUT_MS }
+export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS } = {}) {
+  const deadline = { at: Date.now() + budgetMs }
   const step = budgeted(spawnGit, deadline)
   const refusal = commitBranchRefusal(root, step, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
@@ -325,7 +330,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
   }
   if (answer.state === "finished") {
-    recordToolCommit(root)
+    recordToolCommit(root, process.env, answer.commit)
     return { ok: true, stderr: "" }
   }
   return failed(answer.reason, answer.commit !== undefined)
@@ -451,7 +456,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
-    if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) return commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch)
+    if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) return commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) refuses a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
