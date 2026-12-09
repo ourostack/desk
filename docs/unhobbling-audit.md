@@ -66,7 +66,7 @@ Because `plugins/superpowers/` is tracked in `upstream-sources.lock.json` under 
 - Edited files under `plugins/superpowers/skills/` retain their upstream `sha256` at `obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7` and record `"localSha256"` with the verified SHA-256 of the shipped unhobbled file (24 files).
 - `scripts/check-upstream-sources.cjs` preserves `localSha256` files untouched when upstream has not changed them, and refuses to silently overwrite them when upstream changes a locally maintained file (requiring deliberate reconciliation).
 - `scripts/refresh-superpowers.cjs`, `scripts/test-upstream-sources.cjs`, `tests/desk/mcp/__tests__/activation/superpowers_provider.test.js`, and `tests/desk/mcp/__tests__/activation/superpowers_callers.test.js` verify disk bytes against `file.localSha256 ?? file.sha256`, and `scripts/test-refresh-superpowers.cjs` now asserts both preservation on unrelated upstream refreshes and refusal on upstream edits to maintained files.
-- Superpowers bumped `7.0.2` → `7.0.3` across all `SUPERPOWERS_VERSION_FILES`, and Desk gained `plugins/desk/changelog.d/unhobble-skills.md` (keeping Desk's version unchanged for fragment-based release).
+- Superpowers took its next patch release across all `SUPERPOWERS_VERSION_FILES`, and Desk gained `plugins/desk/changelog.d/unhobble-skills.md` (keeping Desk's version unchanged for fragment-based release).
 
 ## Preserved Safety, Evidence, and Workflow Invariants
 
