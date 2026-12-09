@@ -330,7 +330,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     }
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
-      queryRouter: searchRouter(target.search), signal,
+      queryRouter: searchRouter(target.search), signal, env,
     })
     let stageStore = null
     let result = name === "task_archive" && nativeStageTraceEnabled(env)
