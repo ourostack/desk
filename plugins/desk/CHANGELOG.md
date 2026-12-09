@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.984 — 2026-12-09
+
+Desk's MCP server now vendors Ouro UI v1.3.930, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.983 — 2026-12-09
 
 The Copilot lane-model hook ([`hooks/lib/lane-model.cjs`](hooks/lib/lane-model.cjs)) now rewrites explicit `claude-sonnet-*` and `auto` kickoff models to the configured `laneModel` with its reasoning effort and context tier (and drops stale `auto_tier`), unless `laneModel` itself matches that family. Schedule `when` gates ([`mcp/src/runtime/schedules.js`](mcp/src/runtime/schedules.js)) now skip on exit code 1 only when stderr is empty, so an exit 1 with stderr (such as a missing module) is reported as a gate failure instead of silently skipped.
