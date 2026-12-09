@@ -21,7 +21,7 @@ const FRICTION_LOCK_NAME = ".friction.lock"
 
 const HOUR_MS = 60 * 60 * 1000
 const DEFAULT_MAX_FILES = 500
-const DEFAULT_MAX_FILE_BYTES = 256 * 1024
+const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024
 const DEFAULT_CLUSTER_LIMIT = 50
 const DEFAULT_GRAPHQL_BATCH = 50
 const PREFIX_SEGMENT = /^[A-Za-z0-9._-]+$/u
@@ -298,8 +298,8 @@ export async function scanOpenFriction({
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
 }) {
   const base = safeBaseDir(deskRoot, personPrefix)
-  if (base === null) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped: {} }
-  if (signal?.aborted) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped: {} }
+  if (base === null) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped: {}, too_large_files: [] }
+  if (signal?.aborted) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped: {}, too_large_files: [] }
 
   const cardsRead = await readCards({ deskRoot, personPrefix, limit: MAX_CARD_FILES })
   const openCards = cardsRead.cards.filter((card) => card.state === "open" || card.state === "claimed")
@@ -350,12 +350,16 @@ export async function scanOpenFriction({
   }
 
   const entries = []
+  const tooLargeFiles = []
   for (const target of fileTargets) {
     /* istanbul ignore next -- mid-loop abort tested at entry and track loop */
-    if (signal?.aborted) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped }
+    if (signal?.aborted) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped, too_large_files: tooLargeFiles }
     const read = await readRegularFileBounded(target.abs, maxFileBytes)
     if (!read.ok) {
-      if (read.kind !== "missing") noteSkip(read.kind)
+      if (read.kind !== "missing") {
+        noteSkip(read.kind)
+        if (read.kind === "too_large") tooLargeFiles.push(posixRel(deskRoot, target.abs))
+      }
       continue
     }
     const rel = posixRel(deskRoot, target.abs)
@@ -372,6 +376,7 @@ export async function scanOpenFriction({
     unreadable,
     truncated,
     skipped,
+    too_large_files: tooLargeFiles,
   }
 }
 
@@ -871,7 +876,7 @@ export async function archiveFrictionEntries({
     const archiveBuckets = new Map()
 
     for (const { rel, abs } of absFilesToTouch) {
-      const read = await readRegularFileBounded(abs, 4 * 1024 * 1024)
+      const read = await readRegularFileBounded(abs, DEFAULT_MAX_FILE_BYTES)
       if (!read.ok) continue
       const parsed = parseFrictionMarkdown(read.text, { filePath: rel, fileMtimeIso: read.mtimeIso })
       const wanted = byFile.get(rel)
@@ -902,7 +907,7 @@ export async function archiveFrictionEntries({
 
     for (const [destAbs, bucket] of archiveBuckets.entries()) {
       await fs.mkdir(path.dirname(destAbs), { recursive: true })
-      const existing = await readRegularFileBounded(destAbs, 4 * 1024 * 1024)
+      const existing = await readRegularFileBounded(destAbs, DEFAULT_MAX_FILE_BYTES)
       const heading = `# Friction archive — ${dateStr}${archiveTheme ? ` (${archiveTheme})` : ""}\n\nEntries moved verbatim from \`${bucket.sourceRel}\` after resolution.\n\n---\n\n`
       const joined = bucket.entries.join("\n\n---\n\n")
       if (existing.ok) {
@@ -952,6 +957,7 @@ export async function rollupFriction({
   maxAgeHours,
   limit = DEFAULT_CLUSTER_LIMIT,
   maxFiles = DEFAULT_MAX_FILES,
+  maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   env = process.env,
   now = new Date(),
   signal,
@@ -975,10 +981,14 @@ export async function rollupFriction({
     max_age_hours: maxAgeHours ?? config.thresholds.max_age_hours,
   }
 
-  const scanned = await scanOpenFriction({ deskRoot, personPrefix, signal, maxFiles })
+  const scanned = await scanOpenFriction({ deskRoot, personPrefix, signal, maxFiles, maxFileBytes })
   if (scanned.unreadable) {
     return { status: "refused", code: "unreadable_folder", message: "Check the desk's _meta/improvement and friction folders, then call friction_rollup again." }
   }
+  const warnings = scanned.too_large_files.length > 0
+    ? [`Skipped ${scanned.too_large_files.length} friction file(s) exceeding ${maxFileBytes} bytes (${scanned.too_large_files.join(", ")}); archive resolved entries so friction_rollup can scan them.`]
+    : []
+  const warningFields = warnings.length > 0 ? { warnings, skipped: scanned.skipped } : {}
 
   let reconciledStates = null
   let reconcileErrors = []
@@ -1050,6 +1060,7 @@ export async function rollupFriction({
       summary: `Archived ${archived.archived_count} entry-only friction item(s) from cluster ${cluster.cluster_id}.`,
       archived_cluster: { cluster_id: cluster.cluster_id, archived_entries: archived.archived_count, commit: archived.commit },
       ...clustered,
+      ...warningFields,
     }
   }
 
@@ -1132,17 +1143,19 @@ export async function rollupFriction({
     }
   }
 
-  const nextHint = clustered.drain_due
+  const baseSummary = clustered.drain_due
     ? `Drain due: ${clustered.totals.clusters_ready} ready cluster(s) across ${clustered.totals.total_open} open item(s); top cluster is ${clustered.ready_clusters[0].cluster_id}.`
     : clustered.totals.already_resolved > 0 && !apply
       ? `Found ${clustered.totals.already_resolved} already-resolved item(s); call friction_rollup with reconcile: true and apply: true to clear them.`
       : `No drain due (${clustered.totals.total_open} open item(s) across ${clustered.totals.clusters_total} cluster(s)).`
+  const summary = warnings.length > 0 ? `${baseSummary} Warning: ${warnings.join(" ")}` : baseSummary
 
   return {
     status: "ok",
-    summary: nextHint,
+    summary,
     ...clustered,
     ...(scanned.truncated ? { scan_truncated: true } : {}),
+    ...warningFields,
     ...(reconcile ? { reconcile: { queries_run: queriesRun, errors: reconcileErrors } } : {}),
     ...(applied !== null ? { applied } : {}),
   }

@@ -1209,3 +1209,104 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   assert.equal(cleanShipNoArch.state, "shipped")
   assert.equal("skipped_keys" in cleanShipNoArch, false)
 })
+
+test("scans and reconciles >256 KiB _meta/friction.md by default and warns without failing when a friction file exceeds maxFileBytes", async (t) => {
+  const { deskRoot, git } = await mkGitDesk("desk-large-friction-")
+  t.after(() => removeTree(deskRoot))
+
+  const keyClosed = cardKey("desk_problem", "ourostack/desk#901")
+  await openImprovement({
+    deskRoot,
+    personPrefix: "",
+    key: keyClosed,
+    source: "desk_problem",
+    evidence: ["issue:ourostack/desk#901"],
+    plugin: "desk",
+    signal: null,
+    now: RECENT,
+  })
+
+  // Build a >340 KiB _meta/friction.md (exceeding the previous 256 KiB cap) with resolved + still-open entries.
+  const paddingEntry = [
+    "## 2026-11-15 — Historical landed backlog entry",
+    `**What happened**: ${"accumulated dogfood friction detail ".repeat(120)}`,
+    "**Status**: landed in ourostack/desk PR #100.",
+  ].join("\n")
+  const sections = ["# Friction log"]
+  for (let i = 0; i < 85; i += 1) sections.push(paddingEntry)
+  sections.push([
+    "## 2026-12-08 — Closed issue awaiting reconciliation",
+    `Improvement card key: \`${keyClosed}\`.`,
+    "See https://github.com/ourostack/desk/issues/901.",
+    "**Status**: open.",
+  ].join("\n"))
+  sections.push([
+    "## 2026-12-09 — Still open issue",
+    "See https://github.com/ourostack/desk/issues/902.",
+    "**Status**: open.",
+  ].join("\n"))
+  const largeMarkdown = `${sections.join("\n\n---\n\n")}\n`
+  assert.ok(Buffer.byteLength(largeMarkdown, "utf8") > 340 * 1024, "fixture exceeds the old 256 KiB cap")
+
+  const frictionPath = path.join(deskRoot, "_meta", "friction.md")
+  await fs.writeFile(frictionPath, largeMarkdown, "utf8")
+  git("add", "_meta")
+  git("commit", "-q", "-m", "seed large friction backlog")
+
+  const graphqlRunner = async ({ numbers }) => ({
+    ok: true,
+    data: {
+      repository: Object.fromEntries(numbers.map((num, index) => [
+        `i${index}`,
+        num === 901
+          ? {
+              __typename: "Issue",
+              number: 901,
+              state: "CLOSED",
+              stateReason: "COMPLETED",
+              url: "https://github.com/ourostack/desk/issues/901",
+              closedAt: NOW.toISOString(),
+              closedByPullRequestsReferences: { nodes: [{ url: PR_URL, merged: true, mergedAt: NOW.toISOString() }] },
+            }
+          : {
+              __typename: "Issue",
+              number: num,
+              state: "OPEN",
+              stateReason: null,
+              url: `https://github.com/ourostack/desk/issues/${num}`,
+              closedAt: null,
+              closedByPullRequestsReferences: { nodes: [] },
+            },
+      ])),
+    },
+  })
+
+  const reconciled = await rollupFriction({
+    deskRoot,
+    reconcile: true,
+    apply: true,
+    now: NOW,
+    graphqlRunner,
+    schedulePush: () => {},
+  })
+  assert.equal(reconciled.status, "ok")
+  assert.equal(reconciled.warnings, undefined)
+  assert.equal(reconciled.skipped, undefined)
+  assert.deepEqual(reconciled.applied.shipped_cards, [keyClosed])
+  assert.equal(reconciled.applied.archived_entries, 1)
+  assert.equal(reconciled.applied.commit, "committed")
+  assert.equal(reconciled.totals.open_entries, 1)
+
+  const liveAfter = await fs.readFile(frictionPath, "utf8")
+  assert.equal(liveAfter.includes("ourostack/desk/issues/901"), false)
+  assert.equal(liveAfter.includes("ourostack/desk/issues/902"), true)
+
+  // When a friction file exceeds the configured byte limit, rollupFriction succeeds with a non-fatal warning.
+  const warned = await rollupFriction({ deskRoot, maxFileBytes: 1024, now: NOW })
+  assert.equal(warned.status, "ok")
+  assert.equal(warned.skipped.too_large, 1)
+  assert.equal(warned.warnings.length, 1)
+  assert.match(warned.warnings[0], /_meta\/friction\.md/u)
+  assert.match(warned.warnings[0], /1024 bytes/u)
+  assert.match(warned.summary, /Warning:.*_meta\/friction\.md/u)
+})

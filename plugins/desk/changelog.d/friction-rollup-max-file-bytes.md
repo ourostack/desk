@@ -1,0 +1,1 @@
+Raised `DEFAULT_MAX_FILE_BYTES` in [`friction-rollup.js`](mcp/src/desk/friction-rollup.js) from 256 KiB to 4 MiB so `friction_rollup` scans and reconciles desks whose `_meta/friction.md` has grown past 256 KiB, and surfaced a non-fatal warning with `skipped` counts whenever any friction file exceeds the scan limit.
