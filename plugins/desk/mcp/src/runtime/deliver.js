@@ -280,19 +280,39 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
 // Only Desk's own Markdown and line logs under the desk folder are merged automatically; anything else is a real conflict.
 const MERGEABLE = /\.(?:md|jsonl|ndjson|log)$/iu
 
-function stageBlobs(git, file) {
+function stageEntries(git, file) {
   const stages = {}
   for (const entry of git(["ls-files", "-u", "-z", "--", file]).stdout.split("\0")) {
-    const match = /^\d+ ([0-9a-f]+) ([123])\t/u.exec(entry)
-    if (match !== null) stages[match[2]] = match[1]
+    const match = /^(\d+) ([0-9a-f]+) ([123])\t/u.exec(entry)
+    if (match !== null) stages[match[3]] = { mode: match[1], sha: match[2] }
   }
   return stages
 }
 
+// True when an add/add conflict's incoming `(mode, sha)` already landed in HEAD's current history for `file`
+// (for example via an earlier merged publication PR, after which newer commits edited `file` on origin).
+// Scans newest-first and stops at any deletion so a file recreated after deletion never drops unpublished work.
+function alreadyAddedOnHead(git, file, theirs) {
+  const history = git(["log", "--raw", "-m", "--no-renames", "--no-abbrev", "--format=", "HEAD", "--", file])
+  if (history.status !== 0) return false
+  for (const line of history.stdout.split("\n")) {
+    const match = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) ([ADMT])\t/u.exec(line)
+    if (match === null) continue
+    const [, newMode, newSha, status] = match
+    if (status === "D") return false
+    if (newMode === theirs.mode && newSha === theirs.sha) return true
+  }
+  return false
+}
+
 function resolveConflict({ git, tree, scratch, file, prefix, commit }) {
-  if (!file.startsWith(prefix) || !MERGEABLE.test(file)) return false
-  const stages = stageBlobs(git, file)
-  const read = (sha) => (sha === undefined ? null : git(["cat-file", "blob", sha]).stdout)
+  if (!file.startsWith(prefix)) return false
+  const stages = stageEntries(git, file)
+  if (stages[1] === undefined && stages[2] !== undefined && stages[3] !== undefined && alreadyAddedOnHead(git, file, stages[3])) {
+    return git(["checkout", "--ours", "--", file]).status === 0 && git(["add", "--sparse", "--", file]).status === 0
+  }
+  if (!MERGEABLE.test(file)) return false
+  const read = (entry) => (entry === undefined ? null : git(["cat-file", "blob", entry.sha]).stdout)
   const [base, ours, theirs] = [read(stages[1]) ?? "", read(stages[2]), read(stages[3])]
   // One side deleted or moved the file and the other changed it: keep the changed copy, so no line is lost.
   const kept = ours === null || theirs === null ? (ours ?? theirs) : null

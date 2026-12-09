@@ -72,3 +72,15 @@ test("a commit made from a folder inside the repository goes to the repository's
   }
   assert.deepEqual([...readToolCommits(root, env)], [git(root, ["rev-parse", "HEAD"])])
 })
+
+test("recordToolCommit records an explicit commit SHA even when HEAD has moved ahead (#2332)", async (t) => {
+  const { root, env } = await fixture(t)
+  const first = git(root, ["rev-parse", "HEAD"])
+  writeFileSync(path.join(root, "second.md"), "second\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Second"])
+  const second = git(root, ["rev-parse", "HEAD"])
+  assert.notEqual(first, second)
+  recordToolCommit(root, env, first)
+  assert.deepEqual([...readToolCommits(root, env)], [first])
+})

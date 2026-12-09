@@ -1447,3 +1447,23 @@ test("a commit that landed and was cut off is read back as committed when the re
   assert.equal(commitCount(root), 2, "the commit was made once")
   assert.equal(lastCommitMessage(root), "save")
 })
+
+test("#2223: failed post-hook write-tree and failed stripspace report their own Git failures instead of claiming hook mutations or empty messages", async () => {
+  const root = await stagedChange()
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  let writes = 0
+  const failSecondWriteTree = (command, args, options) => {
+    if (args[2] === "write-tree" && ++writes === 2) return cutOff()
+    return spawnSync(command, args, options)
+  }
+  const writeTreeFailed = commitIndexPaths(root, ["a.txt"], entries, "save", failSecondWriteTree)
+  assert.equal(writeTreeFailed.ok, false)
+  assert.match(writeTreeFailed.stderr, /git write-tree after pre-commit failed: ETIMEDOUT/u)
+  assert.doesNotMatch(writeTreeFailed.stderr, /pre-commit hook changed/u)
+
+  const failStripspace = (command, args, options) => (args[2] === "stripspace" ? cutOff() : spawnSync(command, args, options))
+  const stripspaceFailed = commitIndexPaths(root, ["a.txt"], entries, "save", failStripspace)
+  assert.equal(stripspaceFailed.ok, false)
+  assert.match(stripspaceFailed.stderr, /git stripspace failed: ETIMEDOUT/u)
+  assert.doesNotMatch(stripspaceFailed.stderr, /message is empty/u)
+})

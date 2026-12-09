@@ -1,4 +1,4 @@
-// Desk MCP idle proxy: what bootstrap.cjs runs when this process's Node is the right one.
+// Desk MCP idle proxy: what bootstrap.cjs runs to supervise index.js under the selected Node.
 //
 // A Desk server holds about 200 MB once it has loaded its runtime, its tools and its search index, and a host keeps one per hosted session for days. This proxy is the process the host talks to: it holds none of that. It starts the real server (index.js) as a child, passes the MCP stream through line by line, and when nothing has crossed it for DESK_MCP_IDLE_MS (3 minutes by default) and no call is waiting for an answer, it ends the child, which gives all of that memory back. The next message from the host starts a new child first: the proxy replays the `initialize` handshake the host already sent (the child's answer to that replay is dropped, so the host never sees a second handshake) and then delivers the message.
 //
@@ -81,6 +81,9 @@ function createIdleProxy(options) {
   var startedAt = 0;
   var quickCrashes = 0;
   var signalled = false;
+  var launches = 0;
+  var initialLines = [];
+  var detachListeners;
 
   function touch() {
     lastTraffic = options.now();
@@ -243,6 +246,8 @@ function createIdleProxy(options) {
     } catch (error) {
       return error;
     }
+    launches += 1;
+    var first = launches === 1;
     child = started;
     var g = {
       child: started,
@@ -276,6 +281,15 @@ function createIdleProxy(options) {
       // A child that is gone: its exit event says so.
     });
     started.on("error", function (error) {
+      if (first && started.pid === undefined && options.onSpawnError) {
+        child = null;
+        gen = null;
+        finished = { code: 1 };
+        clearTimer();
+        detachListeners();
+        options.onSpawnError(error, initialLines);
+        return;
+      }
       options.stderr.write("[desk-mcp] idle proxy: " + String(error) + "\n");
     });
     started.on("exit", function (code, signal) {
@@ -492,6 +506,7 @@ function createIdleProxy(options) {
 
   function fromClient(line) {
     if (line === "") return;
+    if (launches === 1 && options.onSpawnError && child !== null && child.pid === undefined) initialLines.push(line);
     touch();
     var message = parse(line);
     if (message !== null) {
@@ -540,9 +555,10 @@ function createIdleProxy(options) {
   }
 
   function begin() {
+    var initialError = start();
+    if (initialError !== null) return initialError;
     var buffered = "";
-    options.stdin.setEncoding("utf8");
-    options.stdin.on("data", function (chunk) {
+    function onData(chunk) {
       buffered += chunk;
       var newline = buffered.indexOf("\n");
       while (newline !== -1) {
@@ -550,12 +566,15 @@ function createIdleProxy(options) {
         buffered = buffered.slice(newline + 1);
         newline = buffered.indexOf("\n");
       }
-    });
-    options.stdin.on("end", function () {
+    }
+    function onEnd() {
       fromClient(buffered);
       buffered = "";
       onClientEnd();
-    });
+    }
+    options.stdin.setEncoding("utf8");
+    options.stdin.on("data", onData);
+    options.stdin.on("end", onEnd);
     options.stdin.on("error", onClientEnd);
     // A host that is gone cannot be answered: end like a closed stdin rather than keep a server alive with no client.
     if (options.stdout.on) options.stdout.on("error", onClientEnd);
@@ -574,8 +593,17 @@ function createIdleProxy(options) {
       };
       options.signals.on(signal, signalHandlers[signal]);
     });
+    detachListeners = function () {
+      options.stdin.removeListener("data", onData);
+      options.stdin.removeListener("end", onEnd);
+      options.stdin.removeListener("error", onClientEnd);
+      if (options.stdout.removeListener) options.stdout.removeListener("error", onClientEnd);
+      FORWARDED_SIGNALS.forEach(function (name) {
+        options.signals.removeListener(name, signalHandlers[name]);
+      });
+    };
     options.stdin.resume();
-    return start();
+    return null;
   }
 
   return {
@@ -676,7 +704,8 @@ function runIdleProxy(o) {
     signals: pick("signals"),
     kill: pick("kill"),
     compact: pick("compact"),
-    watchParent: pick("watchParent")
+    watchParent: pick("watchParent"),
+    onSpawnError: o.onSpawnError
   });
   return { proxy: proxy, error: proxy.begin() };
 }

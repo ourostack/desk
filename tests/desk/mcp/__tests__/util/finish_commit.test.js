@@ -947,6 +947,8 @@ test("a recorded card change is finished by its id: the record supplies the chan
   assert.equal(git(root, ["show", "--name-only", "--format=", "HEAD"]).trim(), "greenhouse/watering-api/task.md")
   assert.equal(git(root, ["status", "--porcelain"]), "")
   assert.deepEqual(readdirSync(recorded.records), [], "the record is removed once its commit landed")
+  const { readToolCommits } = await import("../../../../../plugins/desk/mcp/src/util/tool-commits.js")
+  assert.equal(readToolCommits(root, recorded.recorded).has(done.answer.commit), true, "a recorded finish records its commit as a Desk tool commit (#2332)")
 })
 
 test("a recorded finish is held for another checkout, other paths, another message, or an id Desk did not issue, and changes nothing", async () => {

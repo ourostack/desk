@@ -33,7 +33,11 @@ extension DeskDoctorInput: ReinsInput {
 }
 
 extension ImprovementNextInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["session": .string], required: []) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["session": .string, "autonomous": .boolean, "clusterId": .string], required: []) }
+}
+
+extension FrictionRollupInput: ReinsInput {
+    public static var reinsSchema: ReinsSchema { .object(properties: ["reconcile": .boolean, "apply": .boolean, "archiveCluster": .string, "resolution": .string, "minClusterSize": .integer, "maxOpenItems": .integer, "maxAgeHours": .integer, "limit": .integer], required: []) }
 }
 
 extension TaskFocusInput: ReinsInput {
@@ -79,6 +83,11 @@ extension ReinsAction {
     /// Next improvement: Take the next improvement card to work on.
     public static func improvementNext() -> ReinsAction {
         ReinsAction("improvementNext", "Next improvement", input: ImprovementNextInput.self) { input in _ = try await ImprovementNextAction.run(input) }
+    }
+
+    /// Roll up friction: Cluster open friction by root cause and optionally reconcile closed GitHub issues.
+    public static func frictionRollup() -> ReinsAction {
+        ReinsAction("frictionRollup", "Roll up friction", input: FrictionRollupInput.self) { input in _ = try await FrictionRollupAction.run(input) }
     }
 
     /// Task focus: Declare the task this session is working on.

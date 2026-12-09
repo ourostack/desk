@@ -37,11 +37,14 @@ function ledgerPath(root, env) {
   return path.join(resolveDeskStateDir({ env }), FOLDER, `${lastStartRootKey(topOf(root))}.txt`)
 }
 
-/** Records the commit now at HEAD of `root` as one Desk's tools made. Never throws. */
-export function recordToolCommit(root, env = process.env) {
+/** Records `commitSha` (or the commit now at HEAD of `root` when omitted) as one Desk's tools made. Never throws. */
+export function recordToolCommit(root, env = process.env, commitSha = null) {
   try {
-    const head = fastGitAnswer(root, ["rev-parse", "--verify", "HEAD^{commit}"]) ?? spawnSync("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], { encoding: "utf8", windowsHide: true, timeout: 5000 })
-    const sha = head.status === 0 ? head.stdout.trim() : ""
+    let sha = typeof commitSha === "string" ? commitSha.trim() : ""
+    if (!SHA.test(sha)) {
+      const head = fastGitAnswer(root, ["rev-parse", "--verify", "HEAD^{commit}"]) ?? spawnSync("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], { encoding: "utf8", windowsHide: true, timeout: 5000 })
+      sha = head.status === 0 ? head.stdout.trim() : ""
+    }
     if (!SHA.test(sha)) return
     const file = ledgerPath(root, env)
     assertNotRealStateUnderTest(path.dirname(file), { env })

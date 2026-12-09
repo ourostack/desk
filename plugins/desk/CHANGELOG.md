@@ -1,5 +1,32 @@
 # desk plugin — changelog
 
+## 3.2.1000 — 2026-12-09
+
+Closed the Desk friction self-reporting loop with clustered rollups, batched GitHub GraphQL reconciliation, atomic cluster batch-shipping, offline `desk_status` backlog signaling, and authorized autonomous drains.
+
+Added the `friction_rollup` MCP tool and reusable [`friction-rollup.js`](mcp/src/desk/friction-rollup.js) module to scan open entries across `_meta/friction.md`, `<track>/_friction/*.md` (excluding `_archive/`), and open `_meta/improvement/*.md` cards, group related snags into root-cause clusters with configurable `drain_due` thresholds, reconcile linked GitHub issues and PRs using one batched GraphQL query per repository (`reconcile: true`, and `apply: true` to close/ship resolved cards and archive entries in one atomic commit), and archive entry-only clusters.
+
+Extended `improvement_update` with `card_keys`, `archive_friction`, and the `reconciled` close reason so a curator can ship or close an entire cluster against one countermeasure PR and archive matching friction entries in one atomic commit. Extended `improvement_next` with `cluster_id` exclusion and trusted opt-in autonomous maintenance authorization (`DESK_AUTONOMOUS_DRAIN=1` or `_meta/friction-drain.json` with `autonomous: true`), surfaced cheap offline `friction_backlog` status in `desk_status`, and updated the [`curator`](skills/curator/SKILL.md) and [`friction-management`](skills/friction-management/SKILL.md) skills to drive clustered autonomous drains.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.999 — 2026-12-09
+
+### Fixed
+
+- **Idle proxy preserved when bootstrap selects a non-current Node (#2311):** `bootstrap.cjs` now supervises `index.js` through `idle-proxy.cjs` for non-current Node selections whenever `DESK_MCP_IDLE_MS > 0`, evaluates `newestDesk()` against the selected Node's version and ABI, and preserves `degraded:node_spawn_failed` fallback on initial spawn errors as well as direct re-exec when `DESK_MCP_IDLE_MS=0`.
+- **Bounded Desk MCP per-session memory footprint (#2308, #2370):** `openVectorStore()` now reads embeddings on demand from SQLite instead of eagerly loading every stored vector into memory; `engine.js` opens the in-memory lexical index lazily, skips loading the embedding model when zero sections need embedding, drops cached markdown bodies after indexing, and evicts the model and in-memory index after idle while preserving `searchStatus()`; `embedder.js` reuses aligned safetensors weight buffers without duplicating them.
+- **Busy-desk commits, tool-commit provenance, and delivery conflicts (#1734, #2223, #2258, #2275, #2332):** `fast-refs.js` now resolves nested subfolders to avoid spawning Git for read-only repo metadata on card writes; `cas-commit.js` reports failed post-hook `write-tree` and `stripspace` honestly instead of misattributing them; `commitPaths()` grants `commitIndexPaths()` its 60 s slow-machine budget; Desk records exact committed SHAs across `git-stage.js`, `finish-commit.js`, and `append-lane.js` and checks repo-root `delivered` lists plus `:(top)` pathspecs in `content-home.js`; and `deliver.js` resolves add/add conflicts when the incoming `(mode, blob)` already landed in `HEAD`'s current-file history without dropping unpublished additions.
+- **Validating cards awaiting human sign-off (#2006):** `focused-card.js` treats `validating` cards whose blocker or next step awaits human sign-off or operator acceptance as resting so stalled-card nudges and keepers do not respawn agents for them while continuing to revive unfinished validation work.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.998 — 2026-12-09
+
+Desk's MCP server now vendors Ouro UI v1.3.944, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.997 — 2026-12-09
 
 Desk's MCP server now vendors Ouro UI v1.3.943, moved by Ouro Current.

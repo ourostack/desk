@@ -14,7 +14,7 @@ export const RECOMMENDATION_SCHEMA = "desk.factory.context/2"
 export const CONTEXT_PATH = /^context\/([0-9a-f]{32})\.json$/u
 export const CONTEXT_MAX_BYTES = 128 * 1024
 const SHA256 = /^[0-9a-f]{64}$/u
-const VERSION = /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-(?:alpha|beta|rc)\.[0-9]{1,4})?$/u
+const VERSION = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)\.[0-9]{1,4})?$/u
 const hash = (value) => createHash("sha256").update(stableStringify(value)).digest("hex")
 const answer = (errors) => ({ ok: errors.length === 0, errors })
 

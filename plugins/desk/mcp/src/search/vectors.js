@@ -25,7 +25,11 @@ function openDatabase(file) {
   }
 }
 
-/** Opens the store and reads every vector of `model` into memory. A damaged file is moved aside and the vectors are made again. */
+function toFloat32(bytes) {
+  return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+}
+
+/** Opens the SQLite-backed store for `model` without eagerly loading all vectors into RAM. A damaged file is moved aside and a fresh store is started. */
 export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
   mkdirSync(stateDir, { recursive: true })
   const file = vectorsDbPath(stateDir)
@@ -38,20 +42,34 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
     for (const suffix of ["", "-wal", "-shm"]) if (existsSync(file + suffix)) renameSync(file + suffix, aside + suffix)
     db = openDatabase(file)
   }
-  const vectors = new Map()
-  for (const row of db.prepare("SELECT text_hash, embedding FROM vectors WHERE model = ?").iterate(model)) {
-    vectors.set(row.text_hash, new Float32Array(row.embedding.buffer.slice(row.embedding.byteOffset, row.embedding.byteOffset + row.embedding.byteLength)))
-  }
+  const hasStmt = db.prepare("SELECT 1 FROM vectors WHERE model = ? AND text_hash = ?")
+  const getStmt = db.prepare("SELECT embedding FROM vectors WHERE model = ? AND text_hash = ?")
+  const keysStmt = db.prepare("SELECT text_hash FROM vectors WHERE model = ?").pluck()
+  const countStmt = db.prepare("SELECT COUNT(*) FROM vectors WHERE model = ?").pluck()
   const insert = db.prepare("INSERT OR IGNORE INTO vectors (model, text_hash, embedding) VALUES (?, ?, ?)")
   const save = db.transaction((entries) => {
     for (const [hash, vector] of entries) insert.run(model, hash, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength))
   })
+  const vectors = {
+    has(hash) {
+      return hasStmt.get(model, hash) !== undefined
+    },
+    get(hash) {
+      const row = getStmt.get(model, hash)
+      return row === undefined ? undefined : toFloat32(row.embedding)
+    },
+    keys() {
+      return keysStmt.iterate(model)
+    },
+    get size() {
+      return countStmt.get(model)
+    },
+  }
   return {
     vectors,
-    /** Saves `[textHash, Float32Array]` pairs and keeps them in memory. */
+    /** Saves `[textHash, Float32Array]` pairs directly to SQLite. */
     save(entries) {
       save(entries)
-      for (const [hash, vector] of entries) vectors.set(hash, vector)
     },
     close() {
       db.close()

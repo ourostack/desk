@@ -34,9 +34,30 @@ export const improvementNext = defineAction({
   consent: "write",
   label: "Next improvement",
   description: "Take the next improvement card to work on.",
-  agent: "Use when you take on improvement work: take the next improvement card, the open card that waited longest. It claims the card for a limited time and returns it with the `claim_id` and the authority statement. A refusal comes back as `status` (claim_held, none_open, too_many_cards, machine_key_unavailable or noninteractive) with a one-line `meaning`. Optional `session` is the session's UUID.",
+  agent: "Use when you take on improvement work: take the next improvement card, the open card that waited longest, or the lead card of a cluster (`cluster_id`) from `friction_rollup`. Claims the card for a limited time and returns it with `claim_id` and the authority statement. In an authorized unattended maintenance session (opted-in desk or `DESK_AUTONOMOUS_DRAIN=1`), pass `autonomous: true`. A refusal comes back as `status` (claim_held, none_open, too_many_cards, machine_key_unavailable or noninteractive) with a one-line `meaning`. Optional `session` is the session's UUID.",
   input: {
     session: field.string({ label: "Session", description: "The session's UUID, when known.", optional: true }),
+    autonomous: field.boolean({ label: "Autonomous", description: "Pass true in an authorized unattended maintenance session on an opted-in desk.", optional: true }),
+    clusterId: field.string({ label: "Cluster ID", description: "Optional cluster_id from friction_rollup to claim that cluster's oldest open card and block duplicate drains on the same cluster.", optional: true, wire: "cluster_id" }),
+  },
+  output: {},
+});
+
+export const frictionRollup = defineAction({
+  id: "friction_rollup",
+  consent: "write",
+  label: "Roll up friction",
+  description: "Cluster open friction by root cause and optionally reconcile closed GitHub issues.",
+  agent: "Use to audit or drain the friction backlog: scans open friction logs and open improvement cards, clusters them by root cause, and reports `drain_due` with ranked `ready_clusters`. Pass `reconcile: true` to check linked GitHub issues and PRs in one batched GraphQL query per repo; add `apply: true` to close or ship resolved cards and archive their entries in one commit, or pass `apply: true` with `archive_cluster` and `resolution` to archive an entry-only cluster.",
+  input: {
+    reconcile: field.boolean({ label: "Reconcile GitHub", description: "Check linked GitHub issues and PRs using one batched GraphQL query per repo (default false).", optional: true }),
+    apply: field.boolean({ label: "Apply changes", description: "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive an entry-only cluster in one commit.", optional: true }),
+    archiveCluster: field.string({ label: "Archive cluster", description: "With apply: true, archive all entries in an entry-only cluster_id that has zero open improvement cards.", optional: true, wire: "archive_cluster" }),
+    resolution: field.string({ label: "Resolution", description: "With archive_cluster and apply: true, the PR URL or one-line disposition written to each archived entry's Status line.", optional: true }),
+    minClusterSize: field.integer({ label: "Min cluster size", description: "Cluster item count threshold for drain_due (default 3).", optional: true, min: 1, wire: "min_cluster_size" }),
+    maxOpenItems: field.integer({ label: "Max open items", description: "Total open items threshold for drain_due (default 8).", optional: true, min: 1, wire: "max_open_items" }),
+    maxAgeHours: field.integer({ label: "Max age hours", description: "Oldest open item age in hours threshold for drain_due (default 72).", optional: true, min: 1, wire: "max_age_hours" }),
+    limit: field.integer({ label: "Cluster limit", description: "Maximum number of clusters to return (1-200, default 50).", optional: true, min: 1 }),
   },
   output: {},
 });

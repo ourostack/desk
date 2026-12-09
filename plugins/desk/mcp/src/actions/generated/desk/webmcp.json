@@ -289,13 +289,73 @@
     {
       "name": "improvement_next",
       "title": "Next improvement",
-      "description": "Use when you take on improvement work: take the next improvement card, the open card that waited longest. It claims the card for a limited time and returns it with the `claim_id` and the authority statement. A refusal comes back as `status` (claim_held, none_open, too_many_cards, machine_key_unavailable or noninteractive) with a one-line `meaning`. Optional `session` is the session's UUID.",
+      "description": "Use when you take on improvement work: take the next improvement card, the open card that waited longest, or the lead card of a cluster (`cluster_id`) from `friction_rollup`. Claims the card for a limited time and returns it with `claim_id` and the authority statement. In an authorized unattended maintenance session (opted-in desk or `DESK_AUTONOMOUS_DRAIN=1`), pass `autonomous: true`. A refusal comes back as `status` (claim_held, none_open, too_many_cards, machine_key_unavailable or noninteractive) with a one-line `meaning`. Optional `session` is the session's UUID.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "session": {
             "type": "string",
             "description": "The session's UUID, when known."
+          },
+          "autonomous": {
+            "type": "boolean",
+            "description": "Pass true in an authorized unattended maintenance session on an opted-in desk."
+          },
+          "cluster_id": {
+            "type": "string",
+            "description": "Optional cluster_id from friction_rollup to claim that cluster's oldest open card and block duplicate drains on the same cluster."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "consequentialHint": false
+      }
+    },
+    {
+      "name": "friction_rollup",
+      "title": "Roll up friction",
+      "description": "Use to audit or drain the friction backlog: scans open friction logs and open improvement cards, clusters them by root cause, and reports `drain_due` with ranked `ready_clusters`. Pass `reconcile: true` to check linked GitHub issues and PRs in one batched GraphQL query per repo; add `apply: true` to close or ship resolved cards and archive their entries in one commit, or pass `apply: true` with `archive_cluster` and `resolution` to archive an entry-only cluster.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reconcile": {
+            "type": "boolean",
+            "description": "Check linked GitHub issues and PRs using one batched GraphQL query per repo (default false)."
+          },
+          "apply": {
+            "type": "boolean",
+            "description": "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive an entry-only cluster in one commit."
+          },
+          "archive_cluster": {
+            "type": "string",
+            "description": "With apply: true, archive all entries in an entry-only cluster_id that has zero open improvement cards."
+          },
+          "resolution": {
+            "type": "string",
+            "description": "With archive_cluster and apply: true, the PR URL or one-line disposition written to each archived entry's Status line."
+          },
+          "min_cluster_size": {
+            "type": "integer",
+            "description": "Cluster item count threshold for drain_due (default 3).",
+            "minimum": 1
+          },
+          "max_open_items": {
+            "type": "integer",
+            "description": "Total open items threshold for drain_due (default 8).",
+            "minimum": 1
+          },
+          "max_age_hours": {
+            "type": "integer",
+            "description": "Oldest open item age in hours threshold for drain_due (default 72).",
+            "minimum": 1
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of clusters to return (1-200, default 50).",
+            "minimum": 1
           }
         },
         "required": [],

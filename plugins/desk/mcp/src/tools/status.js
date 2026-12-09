@@ -1,8 +1,9 @@
 import * as path from "node:path"
-import { personPrefix } from "../util/paths.js"
+import { deskRelativePath, personPrefix } from "../util/paths.js"
 import { memberMessage } from "../desk/crew-member.js"
 import { deskVersion } from "../package-metadata.js"
 import { activeTasks } from "../desk/active-tasks.js"
+import { frictionBacklogSummary } from "../desk/friction-rollup.js"
 import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads } from "../runtime/sync-worker.js"
@@ -109,6 +110,7 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
     const activation = activationStatus(statusContext.activation)
     const search = await (stage ? stage("search_status", () => searchStatus(statusContext.search)) : searchStatus(statusContext.search))
     const factoryOptions = { env, deskRoot: root.valid ? root.path : null, signal }
+    const backlogPrefix = root.valid ? deskRelativePath(root.path, personPrefix(root.path, person)) : ""
 
     return {
       status: root.valid ? "ok" : "error",
@@ -119,6 +121,7 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
       write_scope: writeScope,
       // The redacted active-task listing session start and status render (./desk/active-tasks.js).
       active_tasks: root.valid ? await (stage ? stage("active_tasks", () => activeTasks(root.path)) : activeTasks(root.path)) : null,
+      friction_backlog: root.valid ? await (stage ? stage("friction_backlog", () => frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : null,
       factory: await (stage ? stage("factory_status", () => factoryStatusAsync(factoryOptions)) : factoryStatusAsync(factoryOptions)),
       sync: root.valid ? await (stage ? stage("sync_status", () => syncStatus({ deskRoot: root.path, env, signal })) : syncStatus({ deskRoot: root.path, env, signal })) : null,
       summary: summaryFor({ root, activation, search }),

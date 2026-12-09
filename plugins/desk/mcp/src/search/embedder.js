@@ -45,7 +45,10 @@ export async function loadEmbedder(options) {
   const { embeddings } = JSON.parse(weights.subarray(8, 8 + headerLength).toString("utf8"))
   const [rows, dimension] = embeddings.shape
   const start = 8 + headerLength + embeddings.data_offsets[0]
-  const table = new Float32Array(weights.buffer.slice(weights.byteOffset + start, weights.byteOffset + start + rows * dimension * 4))
+  const offset = weights.byteOffset + start
+  const table = offset % 4 === 0
+    ? new Float32Array(weights.buffer, offset, rows * dimension)
+    : new Float32Array(weights.buffer.slice(offset, offset + rows * dimension * 4))
   const vocab = new Map(Object.entries(tokenizer.model.vocab))
   return { id: model.id, dimension, embed: (text) => embedWith(text, { vocab, table, dimension }) }
 }

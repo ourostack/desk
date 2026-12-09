@@ -28,7 +28,7 @@ var PROBE_SCRIPT = "process.stdout.write(process.version + \" \" + process.versi
 var KNOWN_ABIS = { "16": "93", "17": "102", "18": "108", "19": "111", "20": "115", "21": "120", "22": "127", "23": "131", "24": "137", "26": "147" };
 // Keep in step with src/tool-names.js; a test checks it.
 var TOOL_NAMES = [
-  "task_create", "task_update", "task_archive", "task_focus", "task_signoff", "track_create", "track_update", "friction_add", "lesson_add", "desk_save", "note",
+  "task_create", "task_update", "task_archive", "task_focus", "task_signoff", "track_create", "track_update", "friction_add", "friction_rollup", "lesson_add", "desk_save", "note",
   "desk_search", "desk_recall", "desk_ready", "desk_context",
   "desk_status", "desk_doctor", "desk_skill",
   "improvement_open", "improvement_next", "improvement_update"
@@ -517,6 +517,9 @@ function serveDegraded(options) {
       stdin.removeListener("error", finish);
       resolve();
     }
+    either(options.initialLines, []).forEach(function (line) {
+      answer(options.stdout, options.payload, line);
+    });
     stdin.setEncoding("utf8");
     stdin.on("data", onData);
     stdin.on("end", finish);
@@ -706,19 +709,59 @@ function start(o, stderr, serve) {
     ));
   }
 
+  var arch = either(o.arch, process.arch);
+  var idle = require("./idle-proxy.cjs");
+  var idleMs = idle.idleMs(env);
+  function onSpawnError(error, initialLines) {
+    var message = describeError(error);
+    stderr.write("[desk-mcp] bootstrap: could not start Node " + selection.node.path + ": " + message + "\n");
+    return serve(degraded(
+      "node_spawn_failed",
+      "Desk found Node " + selection.node.version + " at " + selection.node.path + " but could not start it: " + message,
+      reconnectFix("Check that this Node runs, or reinstall it"),
+      {}
+    ), initialLines);
+  }
+
+  // A host keeps one server per session for days, so this process stays small: it starts the real server on demand under the selected Node and ends it when idle (idle-proxy.cjs). An injected importIndex (for the current Node) or DESK_MCP_IDLE_MS=0 runs index.js directly instead.
+  var proxy = idleMs > 0 && (!selection.node.current || o.importIndex === undefined);
+  if (proxy) {
+    return new Promise(function (resolve) {
+      // Read while this copy's folder is still there: a host may remove it later, and the copy that replaces it must be the same Desk.
+      var ownCopy = readOwn(mcpRoot, platform, arch);
+      var chosen = selection.node;
+      var proxied = idle.runIdleProxy({
+        node: chosen.path,
+        indexFile: indexFile,
+        chooseIndex: function () {
+          return newestDesk({ mcpRoot: mcpRoot, current: chosen, platform: platform, arch: arch, scanRoot: o.scanRoot, own: ownCopy });
+        },
+        exists: fs.existsSync,
+        args: args,
+        env: env,
+        idleMs: idleMs,
+        spawn: o.spawn,
+        stdin: o.stdin,
+        stdout: o.stdout,
+        stderr: stderr,
+        exit: o.exit,
+        signals: o.signals,
+        kill: o.kill,
+        now: o.now,
+        setTimer: o.setTimer,
+        clearTimer: o.clearTimer,
+        onSpawnError: chosen.current ? undefined : function (error, initialLines) {
+          resolve(onSpawnError(error, initialLines));
+        }
+      });
+      if (proxied.error !== null) {
+        resolve(chosen.current ? bootstrapFailed(serve, stderr, "could not start index.js", proxied.error) : onSpawnError(proxied.error));
+      }
+    });
+  }
+
   if (selection.node.current) {
     return Promise.resolve().then(function () {
-      var idle = require("./idle-proxy.cjs");
-      var idleMs = idle.idleMs(env);
-      // A host keeps one server per session for days, so this process stays small: it starts the real server on demand and ends it when idle (idle-proxy.cjs). An injected importIndex, or DESK_MCP_IDLE_MS=0, runs index.js in this process instead.
-      var proxy = idleMs > 0 && o.importIndex === undefined;
-      if (proxy) {
-        // Read while this copy's folder is still there: a host may remove it later, and the copy that replaces it must be the same Desk.
-        var ownCopy = readOwn(mcpRoot, platform, either(o.arch, process.arch));
-        var proxied = idle.runIdleProxy({ node: current.path, indexFile: indexFile, chooseIndex: function () { return newestDesk({ mcpRoot: mcpRoot, current: current, platform: platform, arch: either(o.arch, process.arch), scanRoot: o.scanRoot, own: ownCopy }); }, exists: fs.existsSync, args: args, env: env, idleMs: idleMs, spawn: o.spawn, stdin: o.stdin, stdout: o.stdout, stderr: stderr, exit: o.exit, signals: o.signals, kill: o.kill, now: o.now, setTimer: o.setTimer, clearTimer: o.clearTimer });
-        if (proxied.error !== null) throw proxied.error;
-        return new Promise(function () {});
-      }
       return either(o.importIndex, importIndex)(indexFile, args);
     }).catch(function (error) {
       return bootstrapFailed(serve, stderr, "could not start index.js", error);
@@ -735,16 +778,7 @@ function start(o, stderr, serve) {
     signals: either(o.signals, process),
     exit: either(o.exit, process.exit),
     kill: either(o.kill, process.kill),
-    onSpawnError: function (error) {
-      var message = describeError(error);
-      stderr.write("[desk-mcp] bootstrap: could not start Node " + selection.node.path + ": " + message + "\n");
-      return serve(degraded(
-        "node_spawn_failed",
-        "Desk found Node " + selection.node.version + " at " + selection.node.path + " but could not start it: " + message,
-        reconnectFix("Check that this Node runs, or reinstall it"),
-        {}
-      ));
-    }
+    onSpawnError: onSpawnError
   });
 }
 
@@ -752,8 +786,8 @@ function start(o, stderr, serve) {
 function run(options) {
   var o = either(options, {});
   var stderr = either(o.stderr, process.stderr);
-  function serve(payload) {
-    return serveDegraded({ stdin: either(o.stdin, process.stdin), stdout: either(o.stdout, process.stdout), payload: payload });
+  function serve(payload, initialLines) {
+    return serveDegraded({ stdin: either(o.stdin, process.stdin), stdout: either(o.stdout, process.stdout), payload: payload, initialLines: initialLines });
   }
   try {
     return start(o, stderr, serve);

@@ -558,3 +558,24 @@ test("task_update with only a log defaults content_home to coordination and curr
   assert.match(await fs.readFile(path.join(root, "track/existing/log.md"), "utf8"), /Recorded progress\./u)
   await assert.rejects(update(root, { note: "Not just a log.", log: "x" }), /content_home_required/u)
 })
+
+test("a nested desk write sees delivered commits recorded on the repository root sync status (#2332)", async (t) => {
+  const { updateSyncStatus } = await import("../../../../plugins/desk/mcp/src/runtime/sync-worker.js")
+  const root = await fixture(t)
+  const nested = path.join(root, "member")
+  await fs.mkdir(path.join(nested, "track/existing"), { recursive: true })
+  await fs.writeFile(path.join(nested, cardPath), CARD)
+  git(root, ["add", "member"])
+  git(root, ["commit", "-qm", "Published nested desk"])
+  git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  // Simulate a prior commit recorded as delivered on the repo root's sync status (not in tool-commits).
+  await fs.writeFile(path.join(root, "other.md"), "already delivered via publish PR\n")
+  git(root, ["add", "other.md"])
+  git(root, ["commit", "-qm", "Prior delivered commit"])
+  const prior = git(root, ["rev-parse", "HEAD"])
+  // Before the repo root records it as delivered, the nested desk refuses the unrecorded commit.
+  await assert.rejects(update(nested, { note: "Refused before delivered record.", content_home: context() }), /content_home_unpublished_base/u)
+  updateSyncStatus(root, process.env, { delivered: [prior] })
+  const result = await update(nested, { note: "Follow-up while prior commit awaits catch-up.", content_home: context() })
+  assert.equal(result.status, "updated")
+})

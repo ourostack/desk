@@ -1080,3 +1080,94 @@ test("when the full checkout of the rebuilt tree cannot be made, the hook's refu
     assert.equal(deliver({ root: desk, spawnGit: broken }).reason, "push_rejected", step)
   }
 })
+
+test("an add-commit whose exact files already landed on origin and were later edited counts as delivered (#2275, #2258)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const initialCard = card({ status: "processing", updated: "2026-12-04T10:00:00Z", progress: ["created"] })
+  // Local add-commit adding .sh (executable), .tsv, and task.md.
+  await write(desk, "lane/ship.sh", "#!/bin/sh\necho v1\n")
+  await fs.chmod(path.join(desk, "lane/ship.sh"), 0o755)
+  await write(desk, "lane/prs.tsv", "pr\tstate\n1\topen\n")
+  await write(desk, "lane/task.md", initialCard)
+  git(desk, ["add", "--", "lane/ship.sh", "lane/prs.tsv", "lane/task.md"])
+  git(desk, ["commit", "-q", "-m", "add lane files"])
+  // Plus an unrelated subsequent save that must not be stranded.
+  await commit(desk, "tasks/unrelated.md", "unrelated save\n", "desk: unrelated save")
+
+  // Simulate those exact files reaching origin via an earlier merged publish PR and then getting edited on origin.
+  git(elsewhere, ["checkout", "-q", "-b", "desk/publish/pr-1"])
+  await write(elsewhere, "lane/ship.sh", "#!/bin/sh\necho v1\n")
+  await fs.chmod(path.join(elsewhere, "lane/ship.sh"), 0o755)
+  await write(elsewhere, "lane/prs.tsv", "pr\tstate\n1\topen\n")
+  await write(elsewhere, "lane/task.md", initialCard)
+  git(elsewhere, ["add", "--", "lane/ship.sh", "lane/prs.tsv", "lane/task.md"])
+  git(elsewhere, ["commit", "-q", "-m", "publish lane files"])
+  git(elsewhere, ["checkout", "-q", "main"])
+  git(elsewhere, ["merge", "-q", "--no-ff", "-m", "Merge publish PR #7151", "desk/publish/pr-1"])
+  await commit(elsewhere, "lane/ship.sh", "#!/bin/sh\necho v2\n", "later edit ship.sh")
+  await commit(elsewhere, "lane/prs.tsv", "pr\tstate\n1\tmerged\n", "later edit prs.tsv")
+  await commit(elsewhere, "lane/task.md", card({ status: "done", updated: "2026-12-05T10:00:00Z", progress: ["created", "done"] }), "later edit task.md")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+
+  const result = await runPushWorker({ root: desk, env: process.env, clock: instantClock, fileProblem: () => {} })
+
+  assert.equal(result.result, "ok", JSON.stringify(result))
+  assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+  assert.equal(bare(origin, ["show", "main:lane/ship.sh"]), "#!/bin/sh\necho v2\n", "newer remote content is preserved")
+  assert.equal(bare(origin, ["show", "main:lane/prs.tsv"]), "pr\tstate\n1\tmerged\n")
+  assert.match(bare(origin, ["show", "main:lane/task.md"]), /^status: done$/mu)
+  assert.equal(bare(origin, ["show", "main:tasks/unrelated.md"]), "unrelated save\n", "unrelated save landed")
+})
+
+test("a mixed add-commit preserves newer remote content for already-landed files while still delivering new files (#2275)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await write(desk, "lane/already.sh", "#!/bin/sh\necho v1\n")
+  await write(desk, "lane/brand-new.sh", "#!/bin/sh\necho new\n")
+  git(desk, ["add", "--", "lane/already.sh", "lane/brand-new.sh"])
+  git(desk, ["commit", "-q", "-m", "mixed add"])
+
+  await commit(elsewhere, "lane/already.sh", "#!/bin/sh\necho v1\n", "publish already.sh")
+  await commit(elsewhere, "lane/already.sh", "#!/bin/sh\necho v2\n", "edit already.sh")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+
+  const outcome = deliver({ root: desk })
+  assert.equal(outcome.state, "delivered")
+  assert.deepEqual(outcome.skipped, [])
+  assert.equal(bare(origin, ["show", "main:lane/already.sh"]), "#!/bin/sh\necho v2\n")
+  assert.equal(bare(origin, ["show", "main:lane/brand-new.sh"]), "#!/bin/sh\necho new\n")
+})
+
+test("add/add conflicts never drop unpublished additions, mode changes, recreated files, or unreadable history (#2275)", async () => {
+  // 1. Unrelated same-path addition (different content never on origin).
+  const unrelated = await mkShared()
+  await commit(unrelated.elsewhere, "lane/script.sh", "#!/bin/sh\necho remote\n", "remote script")
+  git(unrelated.elsewhere, ["push", "-q", "origin", "main"])
+  await commit(unrelated.desk, "lane/script.sh", "#!/bin/sh\necho local-unpublished\n", "local script")
+  assert.deepEqual(deliver({ root: unrelated.desk }).skipped.map((s) => s.paths), [["lane/script.sh"]])
+
+  // 2. Deleted and recreated on origin after earlier match: stops at D and refuses to drop local add.
+  // Include a companion file in the earlier origin commit so cherry-pick patch-id doesn't skip the local commit before replay().
+  const recreated = await mkShared()
+  await write(recreated.elsewhere, "lane/script.sh", "#!/bin/sh\necho v1\n")
+  await write(recreated.elsewhere, "lane/companion.txt", "companion\n")
+  git(recreated.elsewhere, ["add", "--", "lane/script.sh", "lane/companion.txt"])
+  git(recreated.elsewhere, ["commit", "-q", "-m", "add v1 with companion"])
+  git(recreated.elsewhere, ["rm", "-q", "lane/script.sh"])
+  git(recreated.elsewhere, ["commit", "-q", "-m", "delete script"])
+  await commit(recreated.elsewhere, "lane/script.sh", "#!/bin/sh\necho recreated\n", "recreate script")
+  git(recreated.elsewhere, ["push", "-q", "origin", "main"])
+  await commit(recreated.desk, "lane/script.sh", "#!/bin/sh\necho v1\n", "local add v1")
+  assert.deepEqual(deliver({ root: recreated.desk }).skipped.map((s) => s.paths), [["lane/script.sh"]])
+
+  // 3. Unreadable git log fails safe and keeps the conflict unresolved.
+  const unreadable = await mkShared()
+  await write(unreadable.elsewhere, "lane/script.sh", "#!/bin/sh\necho v1\n")
+  await write(unreadable.elsewhere, "lane/companion.txt", "companion\n")
+  git(unreadable.elsewhere, ["add", "--", "lane/script.sh", "lane/companion.txt"])
+  git(unreadable.elsewhere, ["commit", "-q", "-m", "add v1 with companion"])
+  await commit(unreadable.elsewhere, "lane/script.sh", "#!/bin/sh\necho v2\n", "edit v2")
+  git(unreadable.elsewhere, ["push", "-q", "origin", "main"])
+  await commit(unreadable.desk, "lane/script.sh", "#!/bin/sh\necho v1\n", "local add v1")
+  const failLog = intercept((args) => args.includes("log") && args.includes("--raw"), () => ({ status: 128, stdout: "", stderr: "fatal: unreadable\n" }))
+  assert.deepEqual(deliver({ root: unreadable.desk, spawnGit: failLog }).skipped.map((s) => s.paths), [["lane/script.sh"]])
+})

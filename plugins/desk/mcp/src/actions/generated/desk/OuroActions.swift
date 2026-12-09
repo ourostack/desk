@@ -39,6 +39,7 @@ public enum OuroActions {
         "desk_status": .read,
         "desk_doctor": .write,
         "improvement_next": .write,
+        "friction_rollup": .write,
         "task_focus": .read,
     ]
 
@@ -758,8 +759,12 @@ extension DeskDoctorButton where Label == Text {
 
 public struct ImprovementNextInput: Codable, Sendable, Hashable {
     public var session: String?
-    public init(session: String? = nil) {
+    public var autonomous: Bool?
+    public var clusterId: String?
+    public init(session: String? = nil, autonomous: Bool? = nil, clusterId: String? = nil) {
         self.session = session
+        self.autonomous = autonomous
+        self.clusterId = clusterId
     }
 }
 
@@ -790,16 +795,22 @@ public struct ImprovementNextIntent: AppIntent {
 
     @Parameter(title: "Session", description: "The session's UUID, when known.")
     public var session: String?
+    @Parameter(title: "Autonomous", description: "Pass true in an authorized unattended maintenance session on an opted-in desk.")
+    public var autonomous: Bool?
+    @Parameter(title: "Cluster ID", description: "Optional cluster_id from friction_rollup to claim that cluster's oldest open card and block duplicate drains on the same cluster.")
+    public var clusterId: String?
 
     public init() {}
 
     public init(_ input: ImprovementNextInput) {
         self.init()
         self.session = input.session
+        self.autonomous = input.autonomous
+        self.clusterId = input.clusterId
     }
 
     public var input: ImprovementNextInput {
-        ImprovementNextInput(session: session)
+        ImprovementNextInput(session: session, autonomous: autonomous, clusterId: clusterId)
     }
 
     @MainActor
@@ -834,6 +845,124 @@ public struct ImprovementNextButton<Label: View>: View {
 extension ImprovementNextButton where Label == Text {
     public init(_ input: ImprovementNextInput) {
         self.init(input) { Text(verbatim: "Next improvement") }
+    }
+}
+
+// MARK: friction_rollup (write)
+
+public struct FrictionRollupInput: Codable, Sendable, Hashable {
+    public var reconcile: Bool?
+    public var apply: Bool?
+    public var archiveCluster: String?
+    public var resolution: String?
+    public var minClusterSize: Int?
+    public var maxOpenItems: Int?
+    public var maxAgeHours: Int?
+    public var limit: Int?
+    public init(reconcile: Bool? = nil, apply: Bool? = nil, archiveCluster: String? = nil, resolution: String? = nil, minClusterSize: Int? = nil, maxOpenItems: Int? = nil, maxAgeHours: Int? = nil, limit: Int? = nil) {
+        self.reconcile = reconcile
+        self.apply = apply
+        self.archiveCluster = archiveCluster
+        self.resolution = resolution
+        self.minClusterSize = minClusterSize
+        self.maxOpenItems = maxOpenItems
+        self.maxAgeHours = maxAgeHours
+        self.limit = limit
+    }
+}
+
+public struct FrictionRollupOutput: Codable, Sendable, Hashable {
+    public init() {
+    }
+}
+
+/// Roll up friction: Cluster open friction by root cause and optionally reconcile closed GitHub issues.
+@MainActor
+public enum FrictionRollupAction {
+    public static let id = "friction_rollup"
+    /// The app's handler; every door calls it.
+    public static var perform: (@MainActor @Sendable (FrictionRollupInput) async throws -> FrictionRollupOutput)?
+    /// What Siri and Shortcuts say when the App Intent finishes or fails: the result in words, or an error turned into
+    /// words (rethrow to let the system show it). Unset, the intent says "Done." and a failure throws.
+    public static var dialog: (@MainActor @Sendable (FrictionRollupInput, Result<FrictionRollupOutput, any Error>) async throws -> IntentDialog)?
+
+    public static func run(_ input: FrictionRollupInput) async throws -> FrictionRollupOutput {
+        guard let perform else { throw OuroActionNotBound(action: id) }
+        return try await perform(input)
+    }
+}
+
+public struct FrictionRollupIntent: AppIntent {
+    public static let title: LocalizedStringResource = "Roll up friction"
+    public static let description = IntentDescription("Cluster open friction by root cause and optionally reconcile closed GitHub issues.")
+
+    @Parameter(title: "Reconcile GitHub", description: "Check linked GitHub issues and PRs using one batched GraphQL query per repo (default false).")
+    public var reconcile: Bool?
+    @Parameter(title: "Apply changes", description: "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive an entry-only cluster in one commit.")
+    public var apply: Bool?
+    @Parameter(title: "Archive cluster", description: "With apply: true, archive all entries in an entry-only cluster_id that has zero open improvement cards.")
+    public var archiveCluster: String?
+    @Parameter(title: "Resolution", description: "With archive_cluster and apply: true, the PR URL or one-line disposition written to each archived entry's Status line.")
+    public var resolution: String?
+    @Parameter(title: "Min cluster size", description: "Cluster item count threshold for drain_due (default 3).")
+    public var minClusterSize: Int?
+    @Parameter(title: "Max open items", description: "Total open items threshold for drain_due (default 8).")
+    public var maxOpenItems: Int?
+    @Parameter(title: "Max age hours", description: "Oldest open item age in hours threshold for drain_due (default 72).")
+    public var maxAgeHours: Int?
+    @Parameter(title: "Cluster limit", description: "Maximum number of clusters to return (1-200, default 50).")
+    public var limit: Int?
+
+    public init() {}
+
+    public init(_ input: FrictionRollupInput) {
+        self.init()
+        self.reconcile = input.reconcile
+        self.apply = input.apply
+        self.archiveCluster = input.archiveCluster
+        self.resolution = input.resolution
+        self.minClusterSize = input.minClusterSize
+        self.maxOpenItems = input.maxOpenItems
+        self.maxAgeHours = input.maxAgeHours
+        self.limit = input.limit
+    }
+
+    public var input: FrictionRollupInput {
+        FrictionRollupInput(reconcile: reconcile, apply: apply, archiveCluster: archiveCluster, resolution: resolution, minClusterSize: minClusterSize, maxOpenItems: maxOpenItems, maxAgeHours: maxAgeHours, limit: limit)
+    }
+
+    @MainActor
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let input = self.input
+        let result: Result<FrictionRollupOutput, any Error>
+        do { result = .success(try await FrictionRollupAction.run(input)) } catch { result = .failure(error) }
+        if let dialog = FrictionRollupAction.dialog { return .result(dialog: try await dialog(input, result)) }
+        _ = try result.get()
+        return .result(dialog: "Done.")
+    }
+}
+
+/// The control for friction_rollup: Button(_:intent:), the same intent Siri and Shortcuts run.
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+public struct FrictionRollupButton<Label: View>: View {
+    public let input: FrictionRollupInput
+    let label: Label
+
+    public init(_ input: FrictionRollupInput, @ViewBuilder label: () -> Label) {
+        self.input = input
+        self.label = label()
+    }
+
+    public var body: some View {
+        Button(intent: FrictionRollupIntent(input)) { label }
+            .accessibilityHint(Text(verbatim: "Cluster open friction by root cause and optionally reconcile closed GitHub issues."))
+    }
+}
+
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+extension FrictionRollupButton where Label == Text {
+    public init(_ input: FrictionRollupInput) {
+        self.init(input) { Text(verbatim: "Roll up friction") }
     }
 }
 

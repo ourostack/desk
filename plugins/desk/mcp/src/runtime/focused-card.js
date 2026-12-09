@@ -82,6 +82,18 @@ function parseCard(raw) {
 const BLOCKER_HEADING = /^#{1,6}[ \t]+(?:blockers?|waiting on|blocked on|blocked by)[ \t]*:?[ \t]*$/iu
 const BLOCKER_LINE = /^(?:[-*+][ \t]+)?(?:>[ \t]*)?(?:\*\*(?:blockers?|waiting on|blocked on|blocked by):?\*\*:?|(?:blockers?|waiting on|blocked on|blocked by):)[ \t]*(.*)$/iu
 const NO_BLOCKER = /^(?:none|n\/a|na|nil|no blockers?|nothing|-|—)\.?$/iu
+const NEXT_STEP_LINE = /^(?:[-*+][ \t]+)?(?:>[ \t]*)?(?:\*\*next step:?\*\*:?|next step:)[ \t]*(.*)$/iu
+const SIGNOFF_WAIT = /\b(?:task_signoff|sign-?off|accept(?:ance)?\s+or\s+send[- ]?back|(?:wait(?:ing)?|await(?:ing)?)\s+(?:on\s+|for\s+)?(?:(?:the|a)\s+)?(?:human|operator|user|owner|requester)?(?:'s)?\s*(?:sign-?off|acceptance)|delivered\s+for\s+(?:human\s+|operator\s+)?acceptance)\b/iu
+
+function nextStepOf(content) {
+  for (const line of content.split(/\r?\n/u)) {
+    const match = NEXT_STEP_LINE.exec(line.trim())
+    if (match === null) continue
+    const clean = match[1].replace(/\s+/gu, " ").trim()
+    if (clean !== "") return clean
+  }
+  return null
+}
 
 /** The card's recorded blocker as one line (a `## Blocker`, `## Blockers` or `## Waiting on` section, or a `Blocker:` line), or null. */
 function blockerOf(content) {
@@ -125,6 +137,9 @@ export function cardRestReason(card, now) {
   if (status === "collaborating") return "the card is collaborating: it waits for a person's approval"
   const blocker = blockerOf(card.content)
   if (namesHumanGate(blocker, now)) return `the card's blocker names a person's decision and a date: ${blocker.slice(0, 120)}`
+  if (status === "validating" && [blocker, nextStepOf(card.content)].some((text) => text !== null && SIGNOFF_WAIT.test(text))) {
+    return "the card is validating and waits for a person's sign-off"
+  }
   return null
 }
 
