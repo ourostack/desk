@@ -194,8 +194,10 @@ test("a gate that exits 1 skips quietly, records it and rechecks one interval la
   assert.equal(later.wakes[0].message, WATCHDOG.prompt)
 })
 
-test("a gate that exits 2, times out or cannot start still delivers the prompt, with a note saying why", async () => {
+test("a gate that exits 1 with stderr, exits 2, times out or cannot start still delivers the prompt, with a note saying why", async () => {
   const cases = [
+    [gateOf(1, { err: "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/missing/gate.mjs'\n" }), undefined, /^Note: .*gate failed \(exited 1: Error \[ERR_MODULE_NOT_FOUND\]: Cannot find module '\/missing\/gate\.mjs'\), so the prompt is delivered anyway\.$/u],
+    [[process.execPath, path.join(path.dirname(SCRIPT), "definitely-missing-gate.mjs")], undefined, /^Note: .*gate failed \(exited 1: .+\), so the prompt is delivered anyway\.$/u],
     [gateOf(2, { err: "gh: rate limited\nmore" }), undefined, /^Note: .*gate failed \(exited 2: gh: rate limited\), so the prompt is delivered anyway\.$/u],
     [gateOf(0, { sleep: 20_000 }), 1, /gate failed \(timed out after 1s\)/u],
     [["definitely-not-a-program-desk"], undefined, /gate failed \(could not start \(ENOENT\)\)/u],

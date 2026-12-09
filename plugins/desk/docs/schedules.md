@@ -45,8 +45,8 @@ A watchdog that wakes a session every N minutes spends a full model turn even wh
 | Exit | The poll |
 | --- | --- |
 | 0 | Delivers the prompt with the command's stdout, trimmed and cut at 2048 characters, appended as `Why now: …`. Empty output adds nothing. |
-| 1 | Skips quietly: nothing is sent, status records `skipped (when: nothing to do)` and the time, and the gate runs again one interval on. |
-| Anything else, a timeout, or a command that cannot start | Delivers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a watchdog. |
+| 1 (with empty stderr) | Skips quietly: nothing is sent, status records `skipped (when: nothing to do)` and the time, and the gate runs again one interval on. |
+| 1 with stderr, anything else, a timeout, or a command that cannot start | Delivers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a watchdog. |
 
 `schedule status` shows the gate's last result on the schedule's line, such as `last gate: skipped (when: nothing to do) 3m ago`.
 
