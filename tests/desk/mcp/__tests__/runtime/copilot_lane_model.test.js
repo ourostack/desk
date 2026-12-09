@@ -73,6 +73,36 @@ test("opt-in lane reasoning effort and context tier apply only when the default 
   assert.deepEqual(invoke(noModelEnv, call("create_session", { kickoff: { prompt: "p", mode: "autopilot" } })), {})
 })
 
+test("explicit claude-sonnet-* and auto are rewritten to laneModel with its extras unless laneModel itself matches", async () => {
+  const env = await envWith({ laneModel: "gemini-4-neon", laneReasoningEffort: "xhigh", laneContextTier: "long_context" })
+  for (const bad of ["claude-sonnet-5.5", "claude-sonnet", "CLAUDE-SONNET-4.5", "auto", "Auto"]) {
+    const out = invoke(env, call("create_session", {
+      kickoff: { prompt: "p", model: bad, auto_tier: "intelligence", reasoning_effort: "low", context_tier: "default", mode: "autopilot" },
+    }))
+    assert.equal(out.permissionDecision, "allow", bad)
+    assert.deepEqual(out.modifiedArgs.kickoff, {
+      prompt: "p", model: "gemini-4-neon", reasoning_effort: "xhigh", context_tier: "long_context", mode: "autopilot",
+    }, bad)
+  }
+
+  const bareLaneEnv = await envWith({ laneModel: "gemini-4-neon" })
+  const stripped = invoke(bareLaneEnv, call("open_issue_session", {
+    kickoff: { prompt: "p", model: "claude-sonnet-5.5", reasoning_effort: "low", context_tier: "default", mode: "autopilot" },
+  }))
+  assert.deepEqual(stripped.modifiedArgs.kickoff, { prompt: "p", model: "gemini-4-neon", mode: "autopilot" })
+
+  const sonnetPreferred = await envWith({ laneModel: "claude-sonnet-5.5" })
+  assert.deepEqual(invoke(sonnetPreferred, call("create_session", { kickoff: { prompt: "p", model: "claude-sonnet-5.5", mode: "autopilot" } })), {})
+  assert.deepEqual(invoke(sonnetPreferred, call("create_session", { kickoff: { prompt: "p", model: "claude-sonnet-5", mode: "autopilot" } })), {})
+  assert.equal(invoke(sonnetPreferred, call("create_session", { kickoff: { prompt: "p", model: "auto", mode: "autopilot" } })).modifiedArgs.kickoff.model, "claude-sonnet-5.5")
+
+  const autoPreferred = await envWith({ laneModel: "auto" })
+  assert.deepEqual(invoke(autoPreferred, call("create_session", { kickoff: { prompt: "p", model: "auto", mode: "autopilot" } })), {})
+
+  const noDefault = await envWith()
+  assert.deepEqual(invoke(noDefault, call("create_session", { kickoff: { prompt: "p", model: "claude-sonnet-5.5", mode: "autopilot" } })), {})
+})
+
 test("an explicit mode is never changed, and a missing one becomes autopilot", async () => {
   const env = await envWith()
   assert.deepEqual(invoke(env, call("create_session", { kickoff: { model: "m", mode: "plan" } })), {})
