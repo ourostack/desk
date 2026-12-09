@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1004 — 2026-12-09
+
+Unhobble Desk and Superpowers plugin skills following Anthropic's prompt-audit and harness-audit patterns: removed ALL-CAPS pressure boosters and defensive red-flag/rationalization tables across Superpowers skills and references, replaced blanket coordinator delegation mandates in `coordinating-lanes` and `work-orchestration` with judgment-based delegation for tiny inline edits, removed obsolete `"1% chance"` over-triggering references in `using-superpowers-with-desk`, stripped dated chat transcripts and incident fossils, and tightened bloated frontmatter descriptions while preserving every safety, authority, verification, and visual-proof invariant. Superpowers ships as 7.0.3 with `localSha256` downstream-maintained lock tracking in [upstream-sources.lock.json](../../upstream-sources.lock.json) so scheduled upstream refreshes cannot silently overwrite local skill improvements. See [docs/unhobbling-audit.md](../../docs/unhobbling-audit.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1003 — 2026-12-09
 
 Added the generic Home Repo mental model across Desk and Crew documentation (`README.md`, `SETUP.md`, `plugins/desk/README.md`, `skills/session-start/SKILL.md`, and Crew's README/skills) and a gentle, non-blocking `sessionStart` nudge in `mcp/src/util/startup-direction.js` when a session opens inside a non-desk Git repository while a registered desk exists on the machine.
