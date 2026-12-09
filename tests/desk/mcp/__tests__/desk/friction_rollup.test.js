@@ -13,6 +13,7 @@ import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
+import { removeTree } from "../_remove_tree.js"
 import { osEnv } from "../_os_env.js"
 import {
   archiveFrictionEntries,
@@ -681,7 +682,7 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
       { code: "friction_add_lock_busy" },
     )
   } finally {
-    await fs.rm(lockDir, { recursive: true, force: true })
+    await removeTree(lockDir)
   }
 
   // 4. updateCardsBatch edge cases (systemReconcile and curator batch mode)
@@ -1093,7 +1094,7 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   const symDesk = await mkTempRoot("desk-meta-sym-")
   await fs.mkdir(path.join(symDesk, "_meta", "friction.md"), { recursive: true })
   assert.equal((await scanOpenFriction({ deskRoot: symDesk })).skipped.not_regular, 1)
-  await fs.rm(path.join(symDesk, "_meta", "friction.md"), { recursive: true })
+  await removeTree(path.join(symDesk, "_meta", "friction.md"))
   await fs.writeFile(path.join(symDesk, "_meta", "real.md"), "real", "utf8")
   try {
     await fs.symlink(path.join(symDesk, "_meta", "real.md"), path.join(symDesk, "_meta", "friction.md"))
