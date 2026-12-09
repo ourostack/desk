@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1002 — 2026-12-09
+
+Raised `DEFAULT_MAX_FILE_BYTES` in [`friction-rollup.js`](mcp/src/desk/friction-rollup.js) from 256 KiB to 4 MiB so `friction_rollup` scans and reconciles desks whose `_meta/friction.md` has grown past 256 KiB, and surfaced a non-fatal warning with `skipped` counts whenever any friction file exceeds the scan limit.
+
+Desk's MCP server now vendors Ouro UI v1.3.948, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1001 — 2026-12-09
 
 Desk recognizes its own version again once a version part reaches four digits. The factory's version patterns allowed at most three digits per part, so the first such release failed them: quarantine records lost their `desk_version`, and context and label records naming this Desk were refused. Each part may now have up to six digits, in [`context-schema.js`](mcp/src/factory/context-schema.js), [`evaluate-run.js`](mcp/src/factory/evaluate-run.js) and [`label-schema.js`](mcp/src/factory/label-schema.js).
