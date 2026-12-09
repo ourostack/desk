@@ -1,6 +1,6 @@
 ---
 name: outside-approval
-description: Use when work requires approval, sign-off, registration, or review from someone outside the operator's own authority (another team, admin, or partner).
+description: Use when work would need approval, sign-off, a registration, an exception or a review from someone outside the operator's own authority, such as another team, an admin, a policy owner or a partner, before you start, propose or ask about it.
 ---
 
 # Work that waits on outside approval
