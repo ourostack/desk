@@ -51,6 +51,14 @@ my-desk/
 
 Desk is the product; **[Agentic Engineering Epoch 2](AGENTIC-ENGINEERING-V2.md)** is the way of working it carries, and this repository is its home.
 
+## Start from your home repo
+
+Treat your desk (or your team's Crew workspace) as your **home repo**: start everyday agent sessions from there rather than inside a target code repository.
+
+- **From your home repo:** your host automatically loads your `AGENTS.md` / `CLAUDE.md`, personal preferences, skills, and durable task state, and one session can work across any number of code repositories (cloning, opening isolated worktrees, running checks, and opening pull requests) without losing continuity.
+- **From a code repository directly:** your host loads only that code repository's instructions and pins the session to one branch, so you lose home-repo context and cross-repo continuity.
+- **Self-correcting nudge:** when a session opens inside a non-desk Git repository while you already have a desk or Crew workspace on the machine, Desk adds one gentle startup note pointing back to your home repo (without blocking intentional single-repo work; silence it with `DESK_HOME_REPO_NUDGE=0` or `{"home_repo_nudge": false}` in `_meta/desk.json`).
+
 ## Plugins
 
 The `ourostack` marketplace in this repository ships four plugins:

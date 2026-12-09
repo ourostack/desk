@@ -81,3 +81,5 @@ A correction that holds for the whole team goes into the root `AGENTS.md` of the
 ## Setting up
 
 `crew:start-crew` makes a repository a Crew workspace; `crew:join-crew` adds a member.
+
+**Start everyday sessions from the Crew workspace (your home repo).** Open sessions in the Crew clone rather than inside a target code repository so the team's root `AGENTS.md`, your `desks/<alias>/AGENTS.md`, skills, and shared context stay loaded automatically across every repository your agent works in. Your agent visits target code repositories from home using isolated worktrees.

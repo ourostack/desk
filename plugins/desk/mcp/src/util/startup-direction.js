@@ -10,6 +10,8 @@
 // `--root` can bind a different root, which the closing sentence of the line
 // covers.
 
+import { existsSync, readFileSync, realpathSync } from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -18,10 +20,12 @@ import {
   DESK_ROOT_UNAVAILABLE,
   HOME_FALLBACK,
   OVERLAY_HOME_FALLBACK,
-  resolveActivationConfigPath,
   REPO_OWNER_DESK,
+  isDeskWorkspace,
+  resolveActivationConfigPath,
   resolveDeskRootWithSource,
 } from "./paths.js"
+import { readMachineDesks } from "../desk/machine-desks.js"
 import { redactCredentialLikeText } from "./redact.js"
 
 // The plugin's own folder, for the skills that name a script inside it (crew's join and start commands): this module lives at `<plugin>/mcp/src/util`, so the hooks (which load it from the plugin they run from) give the agent a path that works from any folder.
@@ -101,24 +105,137 @@ function composeStartupDirection(bound) {
   return `Desk startup: $DESK is ${root} (${sourceLabel(bound.source)}). ${START} An overlay that launches Desk with its own root binds that root instead; desk_status reports the root Desk actually bound; use it if they differ.`
 }
 
+function gitTopLevel(dir) {
+  let current = path.resolve(dir)
+  while (!existsSync(path.join(current, ".git"))) {
+    const parent = path.dirname(current)
+    if (parent === current) return null
+    current = parent
+  }
+  return current
+}
+
+function isInsideDesk(dir) {
+  let current = path.resolve(dir)
+  while (!isDeskWorkspace(current)) {
+    if (existsSync(path.join(current, ".git"))) return false
+    current = path.dirname(current)
+  }
+  return true
+}
+
+function isFlagSet(value) {
+  const text = String(value ?? "")
+  return text !== "" && text !== "0"
+}
+
+function isHomeRepoNudgeMuted(env, desks) {
+  if (String(env.DESK_HOME_REPO_NUDGE ?? "").trim() === "0") return true
+  if (isFlagSet(env.DESK_FACTORY_HEADLESS) || isFlagSet(env.DESK_READ_ONLY_CHILD)) return true
+  for (const desk of desks) {
+    try {
+      const config = JSON.parse(readFileSync(path.join(desk.path, "_meta", "desk.json"), "utf8"))
+      if (config && config.home_repo_nudge === false) return true
+    } catch {
+      // Missing or unreadable _meta/desk.json does not silence the nudge.
+    }
+  }
+  return false
+}
+
+function collectPresentDesks(boundRoot, env, homeDir) {
+  const registered = readMachineDesks({ homeDir, root: boundRoot, env }).filter((desk) => desk.present)
+  const seen = new Set()
+  const desks = []
+  const add = (entry) => {
+    const key = realpathSync(entry.path).toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    desks.push(entry)
+  }
+  if (boundRoot !== null) {
+    const boundKey = realpathSync(boundRoot).toLowerCase()
+    const match = registered.find((desk) => realpathSync(desk.path).toLowerCase() === boundKey)
+    add(match ?? { name: path.basename(boundRoot), path: boundRoot, kind: "solo" })
+  }
+  for (const desk of registered) add(desk)
+  return desks
+}
+
+function shortHomePath(targetPath, homeDir) {
+  const resolvedHome = existsSync(homeDir) ? realpathSync(homeDir) : path.resolve(homeDir)
+  const resolvedTarget = realpathSync(targetPath)
+  if (resolvedTarget === resolvedHome) return "~"
+  if (resolvedTarget.startsWith(resolvedHome + path.sep)) {
+    return `~${resolvedTarget.slice(resolvedHome.length).split(path.sep).join("/")}`
+  }
+  return targetPath
+}
+
+function formatDeskList(desks, homeDir) {
+  const shown = desks.slice(0, 4).map((desk) => `${desk.name} (${shortHomePath(desk.path, homeDir)})`)
+  if (desks.length > 4) shown.push(`+${desks.length - 4} more`)
+  return shown.join(", ")
+}
+
+function homeRepoDirection(bound, sessionFolder, env, homeDir) {
+  if (typeof sessionFolder !== "string" || sessionFolder.trim() === "") return null
+  if (bound.error || bound.unavailable || bound.source === "host-project") return null
+  const gitRoot = gitTopLevel(sessionFolder)
+  if (gitRoot === null) return null
+  if (isInsideDesk(sessionFolder)) return null
+  const desks = collectPresentDesks(bound.root, env, homeDir)
+  if (desks.length === 0) return null
+  const muted = isHomeRepoNudgeMuted(env, desks)
+  const repoName = path.basename(gitRoot)
+  const deskList = formatDeskList(desks, homeDir)
+  if (bound.root !== null) {
+    if (muted) return null
+    return {
+      replace: false,
+      text: redactCredentialLikeText(
+        `Desk home repo: this session opened in code repository ${repoName}, not your home desk (${deskList}). Your desk is still bound here, but starting everyday sessions from your home desk keeps its AGENTS.md, skills, and cross-repo context loaded automatically (your agent visits code repos from there). Mention this once gently if the operator appears to have opened the code repo by mistake; skip it for child agents, bounded briefs, or intentional single-repo sessions (set DESK_HOME_REPO_NUDGE=0 or {"home_repo_nudge": false} in _meta/desk.json to silence).`,
+      ),
+    }
+  }
+  if (muted) {
+    return {
+      replace: true,
+      text: redactCredentialLikeText(
+        `Desk startup: no desk is bound in code repository ${repoName} (registered home desk on this machine: ${deskList}); do not run desk:first-run-bootstrap. Continue without Desk or pass --root <desk path>. ${BOOT_STAND_DOWN}`,
+      ),
+    }
+  }
+  return {
+    replace: true,
+    text: redactCredentialLikeText(
+      `Desk startup: this session opened in code repository ${repoName}, so no desk bound automatically, but you already have a registered home desk on this machine (${deskList}). Start everyday sessions from your home desk so its AGENTS.md, skills, and Desk tools load automatically — do not run desk:first-run-bootstrap to create another desk. Mention this once gently if the operator appears to have opened the code repo by mistake; for an intentional single-repo session here, continue without Desk or pass --root <desk path>. ${BOOT_STAND_DOWN}`,
+    ),
+  }
+}
+
+function composeForSession({ env, sessionFolder, homeDir }) {
+  const effectiveHome = homeDir ?? (env.HOME || env.USERPROFILE || os.homedir())
+  const bound = resolveStartupRoot({
+    activationConfigPath: resolveActivationConfigPath({ env }),
+    env,
+    homeDir: effectiveHome,
+    hostProjectRoot: sessionFolder,
+  })
+  const homeRepo = homeRepoDirection(bound, sessionFolder, env, effectiveHome)
+  if (homeRepo && homeRepo.replace) return homeRepo.text
+  const base = deskStartupDirection(bound)
+  return homeRepo ? `${base}\n\n${homeRepo.text}` : base
+}
+
 // Claude: the server takes CLAUDE_PROJECT_DIR as the project folder, so one
 // resolution with it is the root the server binds.
 export function claudeStartupDirection({ env, homeDir }) {
-  return deskStartupDirection(resolveStartupRoot({
-    activationConfigPath: resolveActivationConfigPath({ env }),
-    env,
-    homeDir,
-    hostProjectRoot: env.CLAUDE_PROJECT_DIR,
-  }))
+  return composeForSession({ env, sessionFolder: env.CLAUDE_PROJECT_DIR, homeDir })
 }
 
 // Copilot: the server takes the session folder the `sessionStart` hook recorded
 // as its project folder, so one resolution with it is the root the server binds.
 export function copilotStartupDirection({ env, sessionFolder, homeDir }) {
-  return deskStartupDirection(resolveStartupRoot({
-    activationConfigPath: resolveActivationConfigPath({ env }),
-    env,
-    homeDir,
-    hostProjectRoot: sessionFolder,
-  }))
+  return composeForSession({ env, sessionFolder, homeDir })
 }

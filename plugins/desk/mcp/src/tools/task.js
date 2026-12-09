@@ -1083,7 +1083,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_update: Pass `log` with `child_session`: the child's session id is recorded in the log entry that says what was delegated; nothing was changed. Example: {\"track\": \"t\", \"slug\": \"s\", \"child_session\": \"<its session id>\", \"log\": \"Delegated S2 to S4\"}."), { code: "task_update_child_session_needs_log" })
   }
   const logText = values.log === undefined ? undefined : requiredText(values.log, "log")
-  const appendLog = () => appendCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush })
+  const appendLog = () => appendCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = await appendLog()
     if (contentAdmission !== null) logged.content_admission = contentAdmission
@@ -1342,7 +1342,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
   const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
   if (contentAdmission !== null) result.content_admission = contentAdmission
-  if (logged !== null) result.log = { path: logged.path, commit: logged.commit }
+  if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
   if (scratch !== undefined) result.scratch_paths = scratch
   if (commit) result.commit = commit
