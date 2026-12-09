@@ -1,6 +1,6 @@
 ---
 name: content-routing
-description: Use before encoding product behavior, interfaces, installation contracts, defaults, compatibility promises, release rules, a lesson or a new skill, to decide where durable content belongs. Not for placement inside a desk.
+description: Use before encoding product behavior, interfaces, installation contracts, defaults, compatibility promises, release rules, lessons, or new skills.
 ---
 
 # Content routing — where does this belong?

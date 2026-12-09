@@ -17,9 +17,9 @@ Copilot's post-skill hook reinforces this same intake contract for its qualified
 
 This is conditional Desk guidance, not per-call provider attestation: the qualified Copilot tool name is `brainstorming`; `superpowers:brainstorming` is its slash-command name and is not accepted by the qualified native skill tool. The supported installation's unique Superpowers provider must be qualified separately. A successful result string cannot establish which plugin supplied it, so the hook never grants authority or claims provider identity from that string. Other hosts retain their existing adapter entry; this Copilot transport does not qualify them.
 
-## This entry satisfies Superpowers' "1% chance" rule
+## Adapter-first routing
 
-`superpowers:using-superpowers` requires invoking a skill the moment there is even a 1% chance it applies; for engineering work on a Desk task, this adapter is that skill, so invoking it at the start of engineering work, a reconciled resume or a material redesign is how that rule gets satisfied, not a workaround to weigh against it. Invoke this adapter first rather than reasoning about which raw `superpowers:*` skill might apply instead; its own Boundary below then selects and hands off to the specific one (brainstorming, writing-plans, subagent-driven-development, or the executing-plans fallback), which is the next required invocation the same rule already covers, not a redundant second decision.
+For engineering work on a Desk task, invoke this adapter before selecting a raw `superpowers:*` skill. Its Boundary table below reads the task's recorded state and routes directly to the single matching Superpowers skill (`brainstorming`, `writing-plans`, `subagent-driven-development`, or `executing-plans`) without redundant skill checks or duplicate lifecycle tracking.
 
 ## Boundary
 

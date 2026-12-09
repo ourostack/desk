@@ -1,6 +1,6 @@
 ---
 name: prior-art
-description: Use when work draws on something that already exists, such as another app, a competitor, a prototype, a Figma or other design file, or a screenshot or example someone shares, before building a method, benchmark, explainer or tool that someone may already have published, and before you create a component, module, helper or file that resembles one the codebase already has.
+description: Use when drawing on existing apps, designs, or published work, or before creating a component, helper, or tool that may duplicate an existing one.
 ---
 
 # Prior art: steal, don't copy
@@ -11,4 +11,4 @@ For example, someone shares a competitor's dense, borderless list and asks for "
 
 ## Extend what exists; don't duplicate it
 
-Before you create a component, module, helper or file, search the codebase for one that does the same job or nearly so. If one does, make it more flexible (a prop, slot, variant or option) and use it; a copy is a second thing to keep in step, and copies drift. Ari Mendelow, the owner: "generally, when we can reuse a component, we MUST", and "otherwise, we get crazy drift. always opt for making a component more flexible over making a duplicate component". Build a new one only when no existing one can take the difference without breaking its other users, and say in the pull request what you searched and why nothing fit. For an Ouro UI screen, the same rule is step 13 of the [Ouro design-craft guide](https://ui.ouroboros.bot/docs/design-craft/).
+Before you create a component, module, helper or file, search the codebase for one that does the same job or nearly so. If one does, make it more flexible (a prop, slot, variant or option) and use it instead of duplicating it, because copies drift. Build a new one only when no existing one can take the difference without breaking its other users, and say in the pull request what you searched and why nothing fit. For an Ouro UI screen, the same rule is step 13 of the [Ouro design-craft guide](https://ui.ouroboros.bot/docs/design-craft/).

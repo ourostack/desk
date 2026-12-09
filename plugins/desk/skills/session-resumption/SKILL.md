@@ -1,6 +1,6 @@
 ---
 name: session-resumption
-description: Use to checkpoint and resume a non-terminal task after interruption or resource pressure, to replace a stuck session with a new one, and to decide where private operational evidence (transcripts, credentials, customer data) is kept.
+description: Use to checkpoint and resume a non-terminal task after interruption or resource pressure, replace a stuck session like-for-like, or store private evidence safely.
 ---
 
 # Session resumption
@@ -66,7 +66,7 @@ When a session can't continue (its replies keep failing, it was set up wrong, or
 - **One session for one session.** Two sessions that need replacing get two replacements, unless the operator asks to merge them.
 - **It takes over completely.** Its kickoff names the session it replaces and every session that reported to it, tells each of them where to report now, and has any stopgap that ran in between log its state to the task and stand down.
 
-Then watch the replacement like any other session. Ari, 2026-11-28 22:37 ET, after a stuck Opus lead was replaced by a Sonnet child in a worktree: "when replacing a session, you MUST actually replace it".
+Then watch the replacement like any other session.
 
 ## Bounded execution and recovery
 

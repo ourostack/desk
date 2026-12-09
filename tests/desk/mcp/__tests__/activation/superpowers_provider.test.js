@@ -28,7 +28,7 @@ test("Superpowers provider is pinned, licensed, and byte-bound through the exist
   for (const file of source.files) {
     assert.equal(
       createHash("sha256").update(readFileSync(path.join(repoRoot, file.upstreamPath ?? file.generatedPath))).digest("hex"),
-      file.sha256,
+      file.localSha256 ?? file.sha256,
       file.generatedPath,
     )
   }

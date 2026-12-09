@@ -422,7 +422,7 @@ function selectedUpstreamPaths(source, upstream) {
 
 function formatFileEntry(file, compact) {
   if (compact) {
-    return `{"sourcePath": ${JSON.stringify(file.sourcePath)}, "generatedPath": ${JSON.stringify(file.generatedPath)}, "sha256": ${JSON.stringify(file.sha256)}${file.upstreamPath === undefined ? "" : `, "upstreamPath": ${JSON.stringify(file.upstreamPath)}`}}`;
+    return `{"sourcePath": ${JSON.stringify(file.sourcePath)}, "generatedPath": ${JSON.stringify(file.generatedPath)}, "sha256": ${JSON.stringify(file.sha256)}${file.upstreamPath === undefined ? "" : `, "upstreamPath": ${JSON.stringify(file.upstreamPath)}`}${file.localSha256 === undefined ? "" : `, "localSha256": ${JSON.stringify(file.localSha256)}`}}`;
   }
   return JSON.stringify(file, null, 2).replace(/\n/gu, "\n        ");
 }
@@ -525,15 +525,23 @@ function updateSource({ lockPath, sourceId, upstream, fsOps = defaultFsOps }) {
   const files = [];
   const writes = [];
   for (const sourcePath of selected) {
+    const prev = locked.get(sourcePath);
     const content = upstream.read(sourcePath);
     const file = { sourcePath, generatedPath: `${prefix}${sourcePath}`, sha256: sha256(content) };
-    if (locked.get(sourcePath)?.upstreamPath !== undefined) file.upstreamPath = locked.get(sourcePath).upstreamPath;
+    if (prev?.upstreamPath !== undefined) file.upstreamPath = prev.upstreamPath;
+    if (prev?.localSha256 !== undefined) {
+      if (prev.sha256 !== file.sha256) {
+        throw new Error(`upstream changed locally maintained file ${sourcePath}; reconcile downstream edits manually before refreshing`);
+      }
+      file.localSha256 = prev.localSha256;
+    }
     files.push(file);
     const target = path.join(root, file.upstreamPath ?? file.generatedPath);
+    const expectedDiskSha = file.localSha256 ?? file.sha256;
     const mode = REGULAR_FILE_MODES.get(upstream.entries.get(sourcePath).mode);
     const present = fsOps.exists(target);
     if (!locked.has(sourcePath)) report.added_paths.push(sourcePath);
-    else if (locked.get(sourcePath).sha256 !== file.sha256 || !present || sha256(fsOps.read(target)) !== file.sha256) {
+    else if (prev.sha256 !== file.sha256 || !present || sha256(fsOps.read(target)) !== expectedDiskSha) {
       report.updated_paths.push(sourcePath);
     } else if ((fsOps.mode(target) & 0o111) !== (mode & 0o111)) {
       report.mode_changed_paths.push(sourcePath);

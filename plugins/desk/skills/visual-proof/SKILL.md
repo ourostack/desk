@@ -1,6 +1,6 @@
 ---
 name: visual-proof
-description: Use before you send, show, attach or caption any screenshot, capture, image, mockup, recording or rendered page (in chat, a pull request, a report or an update), including one someone else made, before checking or reviewing how output looks (alignment, spacing, clipping, contrast, counts), and whenever work changes something a person sees.
+description: Use before sending, attaching, or captioning any screenshot, mockup, or rendered page, before checking visual output (layout, contrast, counts), or whenever work changes something a person sees.
 ---
 
 # Visual proof

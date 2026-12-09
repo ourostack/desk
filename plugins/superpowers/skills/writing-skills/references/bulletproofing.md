@@ -1,80 +1,12 @@
-# Bulletproofing Skills Against Rationalization
+# Hardening Real Invariants
 
-Part of superpowers:writing-skills. Use it when the baseline failure is a
-discipline failure: the agent knows the rule and skips it under pressure.
+Part of `superpowers:writing-skills`. Use when baseline tests show an agent skipping a genuine safety, evidence, or correctness invariant under competing goals.
 
-## Bulletproofing Skills Against Rationalization
+**Scope:** For output-shaping or omitted-field failures, use a positive recipe or template slot instead (see "Match the Form to the Failure" in `SKILL.md`). Reserve strict boundaries for real invariants where skipping causes silent defects.
 
-Skills that enforce discipline (like TDD) need to resist rationalization. Agents are smart and will find loopholes when under pressure.
+## How to State an Invariant Clearly
 
-**Scope:** this toolkit is for discipline failures — an agent that knows the rule and skips it under pressure. For wrong-shaped output or omitted elements, prohibition-based bulletproofing backfires; use the forms in Match the Form to the Failure instead.
-
-**Psychology note:** Understanding WHY persuasion techniques work helps you apply them systematically. See persuasion-principles.md in this directory for research foundation (Cialdini, 2021; Meincke et al., 2025) on authority, commitment, scarcity, social proof, and unity principles.
-
-### Close Every Loophole Explicitly
-
-Don't just state the rule - forbid specific workarounds:
-
-<Bad>
-```markdown
-Write code before test? Delete it.
-```
-</Bad>
-
-<Good>
-```markdown
-Write code before test? Delete it. Start over.
-
-**No exceptions:**
-- Don't keep it as "reference"
-- Don't "adapt" it while writing tests
-- Don't look at it
-- Delete means delete
-```
-</Good>
-
-### Address "Spirit vs Letter" Arguments
-
-Add foundational principle early:
-
-```markdown
-**Violating the letter of the rules is violating the spirit of the rules.**
-```
-
-This cuts off entire class of "I'm following the spirit" rationalizations.
-
-### Build Rationalization Table
-
-Capture rationalizations from baseline testing (see Testing section below). Every excuse agents make goes in the table:
-
-```markdown
-| Excuse | Reality |
-|--------|---------|
-| "Too simple to test" | Simple code breaks. Test takes 30 seconds. |
-| "I'll test after" | Tests passing immediately prove nothing. |
-| "Tests after achieve same goals" | Tests-after = "what does this do?" Tests-first = "what should this do?" |
-```
-
-### Create Red Flags List
-
-Make it easy for agents to self-check when rationalizing:
-
-```markdown
-## Red Flags - STOP and Start Over
-
-- Code before test
-- "I already manually tested it"
-- "Tests after achieve the same purpose"
-- "It's about spirit not ritual"
-- "This is different because..."
-
-**All of these mean: Delete code. Start over with TDD.**
-```
-
-### Update SDO for Violation Symptoms
-
-Add to description: symptoms of when you're ABOUT to violate the rule:
-
-```yaml
-description: use when implementing any feature or bugfix, before writing implementation code
-```
+1. **Name the exact boundary and observable check.** Say what must hold before moving on (e.g., "run the full test command on the current tree and confirm exit 0 before reporting pass").
+2. **Close only observed failure modes.** If baseline testing shows a specific shortcut (such as treating a passing linter as a passing build), name that exact gap briefly in a table or bullet rather than adding a wall of hypothetical excuses.
+3. **Keep tone calm and direct.** Plain, concrete criteria at normal volume outperform ALL-CAPS shouting, scolding tables, and "spirit vs. letter" rhetoric, which inflate context and trigger false positives.
+4. **Match the frontmatter trigger to the decision point.** Trigger when the agent is about to take the risky action (e.g., `description: Use before claiming work is complete, fixed, or passing`).

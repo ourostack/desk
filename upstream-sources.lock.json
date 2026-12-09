@@ -31,7 +31,8 @@
         {
           "sourcePath": "skills/brainstorming/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/brainstorming/SKILL.md",
-          "sha256": "2c9ca71f94886f9ca9f4aef055f7cafb3e1a9bdf3aeebf8f4cb547c69405d207"
+          "sha256": "2c9ca71f94886f9ca9f4aef055f7cafb3e1a9bdf3aeebf8f4cb547c69405d207",
+          "localSha256": "73d0cdfd535c2756c1c64a19ae7b456f52a4fe5415449867f10b78ebc87ed1e8"
         },
         {
           "sourcePath": "skills/brainstorming/builder-check-prompt.md",
@@ -71,12 +72,14 @@
         {
           "sourcePath": "skills/dispatching-parallel-agents/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/dispatching-parallel-agents/SKILL.md",
-          "sha256": "1968923066f3b707eb01d1992cdf4c42284c3855f70253b9cd5000ff45fca13c"
+          "sha256": "1968923066f3b707eb01d1992cdf4c42284c3855f70253b9cd5000ff45fca13c",
+          "localSha256": "4c0e027ba2b02d32ccbae2d62f28244afc1c0aac8f958f865c999e50b1ac57c3"
         },
         {
           "sourcePath": "skills/executing-plans/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/executing-plans/SKILL.md",
-          "sha256": "deaf176fa179827e80f2ea3101db3ea90fdf562ebef340eba761e4687940f5f5"
+          "sha256": "deaf176fa179827e80f2ea3101db3ea90fdf562ebef340eba761e4687940f5f5",
+          "localSha256": "667b4717d77dc0825e8949437f12a97214cd82ac28c06f0292aba0e64819dc11"
         },
         {
           "sourcePath": "skills/executing-plans/scripts/task-done",
@@ -91,32 +94,38 @@
         {
           "sourcePath": "skills/finishing-a-development-branch/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/finishing-a-development-branch/SKILL.md",
-          "sha256": "8db5a922b242dd4e1bf824cb91c13b3e8d8e8a86d6ceaf7f0774eb9cce909d65"
+          "sha256": "8db5a922b242dd4e1bf824cb91c13b3e8d8e8a86d6ceaf7f0774eb9cce909d65",
+          "localSha256": "25bc9dfd99846e800705c84b277bf1c3cc8efdbbba9239a2e1183a538292fb4d"
         },
         {
           "sourcePath": "skills/receiving-code-review/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/receiving-code-review/SKILL.md",
-          "sha256": "091df1629510af1b92fc4abd6f96732ebedb4cb2c0f3457e8f2740b0504a2438"
+          "sha256": "091df1629510af1b92fc4abd6f96732ebedb4cb2c0f3457e8f2740b0504a2438",
+          "localSha256": "030a26666d855b97f40ceaa394c819797794a13d83f44591a8b941b70bddeda0"
         },
         {
           "sourcePath": "skills/requesting-code-review/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/requesting-code-review/SKILL.md",
-          "sha256": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc"
+          "sha256": "2180e14a448e9410bec88e6646a2d1f0ce7fdd58de27388c1e052e929679d2bc",
+          "localSha256": "a26010b02f149475c6d3afaab59a3c32ab051869105b4ca738ac414fcf3b83ae"
         },
         {
           "sourcePath": "skills/requesting-code-review/code-reviewer.md",
           "generatedPath": "plugins/superpowers/skills/requesting-code-review/code-reviewer.md",
-          "sha256": "82e370be6b3447523816286195571e4216ba56ba1ad6ad0e87862294c4c78dcb"
+          "sha256": "82e370be6b3447523816286195571e4216ba56ba1ad6ad0e87862294c4c78dcb",
+          "localSha256": "705d91c3a6fa039c1808d827796cc46386bbb01c0e644212151a28114555c730"
         },
         {
           "sourcePath": "skills/subagent-driven-development/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/subagent-driven-development/SKILL.md",
-          "sha256": "1baf70e307bde682c462513c86116333f1f066168c6710f45145bf5f0b00828d"
+          "sha256": "1baf70e307bde682c462513c86116333f1f066168c6710f45145bf5f0b00828d",
+          "localSha256": "83f651da44b994ffb65be849b79d965f81203e5b6f55a7991705de73aff69861"
         },
         {
           "sourcePath": "skills/subagent-driven-development/implementer-prompt.md",
           "generatedPath": "plugins/superpowers/skills/subagent-driven-development/implementer-prompt.md",
-          "sha256": "81dd9d5a3fb0b09b96b5829f03b9796842f3199ef7591d1ba1c2db2a515f64d0"
+          "sha256": "81dd9d5a3fb0b09b96b5829f03b9796842f3199ef7591d1ba1c2db2a515f64d0",
+          "localSha256": "d9b02a181ff510165b546d17607a3c371031d28d3c5a7793667b0c577fe7353b"
         },
         {
           "sourcePath": "skills/subagent-driven-development/re-review-prompt.md",
@@ -136,7 +145,8 @@
         {
           "sourcePath": "skills/subagent-driven-development/references/final-review.md",
           "generatedPath": "plugins/superpowers/skills/subagent-driven-development/references/final-review.md",
-          "sha256": "6c9e12093e46c4ad0a203bc07709c17e3470f855f1b78e55c5e7b722a012a32c"
+          "sha256": "6c9e12093e46c4ad0a203bc07709c17e3470f855f1b78e55c5e7b722a012a32c",
+          "localSha256": "2f517adf5b3d08eba27b8749f567cf9ed6f2b92b014e3786d3c4e65ab466d3dd"
         },
         {
           "sourcePath": "skills/subagent-driven-development/references/fix-loop.md",
@@ -186,7 +196,8 @@
         {
           "sourcePath": "skills/systematic-debugging/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/systematic-debugging/SKILL.md",
-          "sha256": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202"
+          "sha256": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202",
+          "localSha256": "77b38085bea6eec87fcc0da8100cd306b9887a7d4c014401f00725ce9b9f4c02"
         },
         {
           "sourcePath": "skills/systematic-debugging/condition-based-waiting-example.ts",
@@ -196,7 +207,8 @@
         {
           "sourcePath": "skills/systematic-debugging/condition-based-waiting.md",
           "generatedPath": "plugins/superpowers/skills/systematic-debugging/condition-based-waiting.md",
-          "sha256": "e89fec8400d6cd50f43407cec9fab50976ba4d55d0ec2eb51c0bd68036b54c26"
+          "sha256": "e89fec8400d6cd50f43407cec9fab50976ba4d55d0ec2eb51c0bd68036b54c26",
+          "localSha256": "45e66fe6d45ac3fc1cb36b21bbff1a0ac26b10e3cfc27a9e819aac28cd2fb295"
         },
         {
           "sourcePath": "skills/systematic-debugging/defense-in-depth.md",
@@ -211,12 +223,14 @@
         {
           "sourcePath": "skills/systematic-debugging/root-cause-tracing.md",
           "generatedPath": "plugins/superpowers/skills/systematic-debugging/root-cause-tracing.md",
-          "sha256": "75b933b6a8c40bdb2031b10f21654395b56ec6ab6bc7b018c18d3fe57aeb7fb8"
+          "sha256": "75b933b6a8c40bdb2031b10f21654395b56ec6ab6bc7b018c18d3fe57aeb7fb8",
+          "localSha256": "530e78eedc44231c3fe9933e4a61f177cce0446ff66257418a65a3c2c75b9e60"
         },
         {
           "sourcePath": "skills/test-driven-development/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/test-driven-development/SKILL.md",
-          "sha256": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d"
+          "sha256": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d",
+          "localSha256": "37b2763ec45a293f3b2f52901abbfde5103863dd8ad5f12bcac0ae5f1fc8bfbf"
         },
         {
           "sourcePath": "skills/test-driven-development/writing-good-tests.md",
@@ -226,12 +240,14 @@
         {
           "sourcePath": "skills/using-git-worktrees/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/using-git-worktrees/SKILL.md",
-          "sha256": "8cfb86f121269e8f7f12361e6795c4f6738828340e28964c9229d365666c9edd"
+          "sha256": "8cfb86f121269e8f7f12361e6795c4f6738828340e28964c9229d365666c9edd",
+          "localSha256": "b78e8a6a0b47eba58dd80afe6c6cbffd37d4998c7ee6a3a269f2eca7baa4e8ae"
         },
         {
           "sourcePath": "skills/using-superpowers/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/using-superpowers/SKILL.md",
-          "sha256": "82c5c8866ad7f5dd4440ce66bd7806ba48a2f13771beae5cf112e53f08fe36ba"
+          "sha256": "82c5c8866ad7f5dd4440ce66bd7806ba48a2f13771beae5cf112e53f08fe36ba",
+          "localSha256": "b1c2e3972d36ed70fcd11ba11bb11ba639d1b25b1b017d17675474dd79603425"
         },
         {
           "sourcePath": "skills/using-superpowers/references/antigravity-tools.md",
@@ -271,17 +287,20 @@
         {
           "sourcePath": "skills/verification-before-completion/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/verification-before-completion/SKILL.md",
-          "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3"
+          "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3",
+          "localSha256": "3687bed10152f18db7e6dd2252c3487640ba1ac11f0229d5d314ef9b8f16e56b"
         },
         {
           "sourcePath": "skills/writing-plans/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/writing-plans/SKILL.md",
-          "sha256": "a6c67c1900064347c2a329990dd3c555657c51c3ec53b259a08aa01a2c26139a"
+          "sha256": "a6c67c1900064347c2a329990dd3c555657c51c3ec53b259a08aa01a2c26139a",
+          "localSha256": "c5b9439ce918023d7985ddad40445da0f2ce50ce934d2b4a6c5ace030f9a1225"
         },
         {
           "sourcePath": "skills/writing-skills/SKILL.md",
           "generatedPath": "plugins/superpowers/skills/writing-skills/SKILL.md",
-          "sha256": "8cb3ac68c6d8c4bb46886b998b09af7989643cab8bd0e46ee86dd62e64546bbe"
+          "sha256": "8cb3ac68c6d8c4bb46886b998b09af7989643cab8bd0e46ee86dd62e64546bbe",
+          "localSha256": "c2d019e688f3226206eeb7678d41405d889c1cff5547f071e82ee4c0000a2c7a"
         },
         {
           "sourcePath": "skills/writing-skills/references/CLAUDE_MD_TESTING.md",
@@ -291,17 +310,20 @@
         {
           "sourcePath": "skills/writing-skills/references/anthropic-best-practices.md",
           "generatedPath": "plugins/superpowers/skills/writing-skills/references/anthropic-best-practices.md",
-          "sha256": "217629b356c09c9bd11017c9788e8fc654ca1b32c92d4a51cd490e16dd65e59a"
+          "sha256": "217629b356c09c9bd11017c9788e8fc654ca1b32c92d4a51cd490e16dd65e59a",
+          "localSha256": "e315f64ab9228c56ea9907d4443520ab9474197f90b54b0a4650ce2cbcecc491"
         },
         {
           "sourcePath": "skills/writing-skills/references/bulletproofing.md",
           "generatedPath": "plugins/superpowers/skills/writing-skills/references/bulletproofing.md",
-          "sha256": "9397023e6bc85b556a57f3097371363bf03e28e755c57f403f470bcda90e0a23"
+          "sha256": "9397023e6bc85b556a57f3097371363bf03e28e755c57f403f470bcda90e0a23",
+          "localSha256": "9f30e9bed95e8a2608912b83f91f059bbc0cb0b96adac12ce676479dec9e3a56"
         },
         {
           "sourcePath": "skills/writing-skills/references/discovery.md",
           "generatedPath": "plugins/superpowers/skills/writing-skills/references/discovery.md",
-          "sha256": "c6bbc74af3be90f693f7cbc986af6fa94e8df75f65109b52e96032587f5b92af"
+          "sha256": "c6bbc74af3be90f693f7cbc986af6fa94e8df75f65109b52e96032587f5b92af",
+          "localSha256": "0577946ed99661467e3860c5a4788e6f1ca0cac4c8f4da3daedd74d148b278cc"
         },
         {
           "sourcePath": "skills/writing-skills/references/flowcharts.md",
@@ -316,12 +338,14 @@
         {
           "sourcePath": "skills/writing-skills/references/persuasion-principles.md",
           "generatedPath": "plugins/superpowers/skills/writing-skills/references/persuasion-principles.md",
-          "sha256": "a51bc9bf75189ea73a27b3fb504a2fdfdb966fb1f7f1cdf03203230a216ccc03"
+          "sha256": "a51bc9bf75189ea73a27b3fb504a2fdfdb966fb1f7f1cdf03203230a216ccc03",
+          "localSha256": "4d9539cbb99ac10f853e64d8a9869656b4b0a2b5c88b2f7105e3ffb3bd350836"
         },
         {
           "sourcePath": "skills/writing-skills/references/testing-skills-with-subagents.md",
           "generatedPath": "plugins/superpowers/skills/writing-skills/references/testing-skills-with-subagents.md",
-          "sha256": "ed8a6862c085900135962390530d9dc7637ad6d650b4324ce3b051287a5c3f22"
+          "sha256": "ed8a6862c085900135962390530d9dc7637ad6d650b4324ce3b051287a5c3f22",
+          "localSha256": "e0582cd0ed60dc8ecaf97a75fbe6fcf1d25ad12c73f3ca77b707f32df6495b49"
         },
         {
           "sourcePath": "skills/writing-skills/render-graphs.js",

@@ -1,6 +1,6 @@
 ---
 name: rnd-lab
-description: Use when asked to stand up an R&D lab, run a bunch of spikes, do R&D on an engineering problem, prototype a few approaches before committing, or try several routes to see which one works. Not for experiments that test a customer hunch, which have their own owner and records.
+description: Use when running parallel engineering spikes or prototypes to test approaches before committing. Not for customer-hunch experiments.
 ---
 
 # R&D lab
