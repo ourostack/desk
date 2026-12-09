@@ -164,7 +164,7 @@ export function carriesStopFacts(receipts, name) {
   return Number.isSafeInteger(receipts?.[name]?.binding_version) && receipts[name].binding_version >= STOP_FACTS_BINDING_VERSION
 }
 
-const DESK_VERSION = /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-(?:alpha|beta|rc)\.[0-9]{1,4})?$/u
+const DESK_VERSION = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)\.[0-9]{1,4})?$/u
 // The session ID an outbox file name (`<host>-<session_id>.json`) carries.
 const SESSION_OF = /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/u
 
