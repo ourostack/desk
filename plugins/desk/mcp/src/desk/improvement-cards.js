@@ -781,10 +781,16 @@ export async function updateCardsBatch({
   for (const key of allKeys) if (keyParts(key) === null) return { result: "invalid_source" }
   if (patch.state !== "shipped" && patch.state !== "closed_unverified") return { result: "invalid_patch", field: "state" }
   return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
-    const leadFound = await inspect(path.join(folder, cardFileName(leadKey)))
-    if (leadFound.kind === "missing") return { result: "not_found", key: leadKey }
-    if (leadFound.card === undefined || leadFound.card.key !== leadKey) return { result: "too_many_cards" }
-    const lead = leadFound.card
+    const readValidCard = async (key) => {
+      const found = await inspect(path.join(folder, cardFileName(key)))
+      if (found.kind === "missing") return { error: { result: "not_found", key } }
+      /* istanbul ignore next -- withLock moves invalid cards aside unless the folder exceeded MAX_CARD_FILES */
+      if (found.card === undefined || found.card.key !== key) return { error: { result: "too_many_cards" } }
+      return { card: found.card }
+    }
+    const leadRead = await readValidCard(leadKey)
+    if (leadRead.error) return leadRead.error
+    const lead = leadRead.card
     if (lead.state !== "claimed" || lead.claim.claim_id !== claimId) return { result: "not_your_claim" }
     const leadRefused = checkPatch(patch, lead)
     if (leadRefused !== null) return leadRefused
@@ -794,9 +800,8 @@ export async function updateCardsBatch({
     if (builtLead.error) return builtLead.error
     planned.push(builtLead.card)
     for (const key of allKeys.slice(1)) {
-      const found = await inspect(path.join(folder, cardFileName(key)))
-      if (found.kind === "missing") return { result: "not_found", key }
-      if (found.card === undefined || found.card.key !== key) return { result: "too_many_cards" }
+      const found = await readValidCard(key)
+      if (found.error) return found.error
       const old = found.card
       if (old.state === "claimed" && isClaimLive(old, date) && old.claim.claim_id !== claimId) {
         return { result: "claim_held_by_other", key }
