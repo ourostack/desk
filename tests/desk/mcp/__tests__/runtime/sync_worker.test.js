@@ -39,6 +39,7 @@ import {
   runSyncPushCli,
   schedulePush,
   syncStatusPath,
+  upstreamAbsent,
 } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 const instantClock = { sleep: () => Promise.resolve() }
@@ -921,4 +922,23 @@ test("under a node:test run, finalUnpushedCheck still reports unpushed even thou
   assert.match(result.diagnostic, /Desk problem: desk-sync/)
   assert.match(result.diagnostic, /unpushed_at_session_end/)
   assert.equal(existsSync(path.join(fakeReal, ".local")), false, "the guard refuses before creating anything under the fake real home; the status write is best-effort only")
+})
+
+test("a non-Git folder has no upstream, skips the push worker cleanly, and never spawns the detached filer", async () => {
+  const root = await mkTempRoot("desk-sync-worker-nongit-")
+  let filed = null
+  const result = await runPushWorker({
+    root,
+    env: process.env,
+    debounceMs: 0,
+    clock: instantClock,
+    fileProblem: (args) => { filed = args },
+  })
+  assert.deepEqual(result, { result: "skipped" })
+  assert.equal(filed, null)
+  assert.equal(readSyncStatus({ root, env: process.env }), null)
+  assert.equal(upstreamAbsent(root, spawnSync), true)
+  // Another status 128 error (not "not a git repository") is still treated as unreadable, not absent.
+  const unreadable = () => ({ status: 128, stdout: "", stderr: "fatal: unreadable config" })
+  assert.equal(upstreamAbsent(root, unreadable), false)
 })
