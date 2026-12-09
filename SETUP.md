@@ -109,6 +109,8 @@ If `mine` fails, do not use computer control, attach to the operator's running b
 
 If any of these fail, `desk_doctor` explains why. Desk never ends setup by being unavailable: with no desk bound it runs in setup mode and routes back to step 5.
 
+**Daily habit — start from your home repo:** open everyday sessions in your desk (or team Crew workspace) rather than inside a target code repository, so your `AGENTS.md`/`CLAUDE.md`, skills, and cross-repo continuity load automatically while your agent visits target code repositories in isolated worktrees. If you open a session inside a code repository by mistake, Desk adds one gentle startup note pointing back to your home repo.
+
 ### Updating
 
 With `autoUpdate` on, Claude Code picks up new versions at startup. To update now:
@@ -175,6 +177,8 @@ Follow Claude Code step 5's Entrance A and its **Ask**. Bind the chosen desk by 
 ### 5. Start a new session and verify
 
 Start a new Copilot CLI session and check that `desk-desk_status` reports the bound desk root and its source (Copilot names Desk's tools `desk-<name>`, for example `desk-desk_status`). If Desk is loaded as a plugin, start with `--agent desk:worker` to select the worker agent directly.
+
+**Daily habit — start from your home repo:** start everyday sessions from your desk or Crew workspace folder rather than inside a target code repository so your instructions, skills, and task state stay loaded across repositories. Desk emits one gentle startup nudge if a session opens in a non-desk Git repository while a registered desk exists on the machine.
 
 ### Enterprise Git-plugin launchers
 
