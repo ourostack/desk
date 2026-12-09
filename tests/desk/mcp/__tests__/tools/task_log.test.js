@@ -257,3 +257,32 @@ test("a delegation log names the child's session, and a bad or lone child sessio
   await assert.rejects(call(root, { log: "x", child_session: "no spaces allowed" }), { code: "task_update_child_session_is_not_a_session_id" })
   await assert.rejects(call(root, { log: "x", child_session: 7 }), { code: "task_update_child_session_is_not_a_session_id" })
 })
+
+test("a log entry on a non-Git desk writes log.md without scheduling a push worker or queueing a commit", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desk-task-log-nongit-"))
+  t.after(() => removeTree(root))
+  await task_create({ deskRoot: root, input: { track: "track", slug: "work", title: "Work" } })
+  const pushes = []
+  const logged = await task_update({
+    deskRoot: root,
+    input: { track: "track", slug: "work", log: "Ruling: local only." },
+    schedulePush: (options) => pushes.push(options),
+  })
+  assert.equal(logged.status, "logged")
+  assert.equal(logged.path, "track/work/log.md")
+  assert.equal("commit" in logged, false)
+  assert.equal("desk_note" in logged, false)
+  assert.deepEqual(pushes, [])
+
+  const mixed = await task_update({
+    deskRoot: root,
+    input: { track: "track", slug: "work", log: "Ruling: mixed.", note: "Also noted." },
+    schedulePush: (options) => pushes.push(options),
+  })
+  assert.equal(mixed.status, "updated")
+  assert.deepEqual(mixed.log, { path: "track/work/log.md" })
+  assert.deepEqual(pushes, [])
+  const text = await fs.readFile(path.join(root, "track/work/log.md"), "utf8")
+  assert.match(text, /Ruling: local only\./u)
+  assert.match(text, /Ruling: mixed\./u)
+})
