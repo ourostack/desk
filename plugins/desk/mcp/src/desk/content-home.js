@@ -142,6 +142,10 @@ function holdsOnlyDeskWrites(root, head, admission) {
   const listed = git(root, ["rev-list", "--right-only", "--cherry-pick", "--parents", `${admission.policy_commit}...HEAD`])
   if (listed.status !== 0) return false
   const delivered = new Set(readSyncStatus({ root, env: process.env })?.delivered ?? [])
+  const repoTop = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim()
+  if (repoTop !== "" && path.resolve(repoTop) !== path.resolve(root)) {
+    for (const sha of readSyncStatus({ root: repoTop, env: process.env })?.delivered ?? []) delivered.add(sha)
+  }
   const made = readToolCommits(root)
   return listed.stdout.split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/u)).every(([sha, ...parents]) => delivered.has(sha) || (parents.length === 1 && made.has(sha)))
 }
@@ -154,7 +158,7 @@ function holdsNothingUnpublished(root, head, base) {
   const paths = changed.stdout.split("\0").filter(Boolean)
   // Merges of the base into HEAD leave no net change: with no path to compare, an empty pathspec would compare whole trees.
   if (paths.length === 0) return true
-  return git(root, ["diff", "--quiet", head, base, "--", ...paths]).status === 0
+  return git(root, ["diff", "--quiet", head, base, "--", ...paths.map((p) => `:(top)${p}`)]).status === 0
 }
 
 // The admission's base, or else the published tip when it carries the same policy, whichever already holds every byte HEAD changed; null when neither does.

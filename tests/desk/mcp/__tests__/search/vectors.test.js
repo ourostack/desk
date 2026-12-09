@@ -13,12 +13,38 @@ test("vectors are kept by text hash and model, survive reopening, and the first 
   store.save([["hash-1", new Float32Array([5, 5])]])
   store.close()
   const reopened = openVectorStore(stateDir, "model-a")
+  assert.equal(reopened.vectors.size, 2)
+  assert.equal(reopened.vectors.has("hash-1"), true)
+  assert.equal(reopened.vectors.has("missing"), false)
+  assert.equal(reopened.vectors.get("missing"), undefined)
   assert.deepEqual([...reopened.vectors.keys()].sort(), ["hash-1", "hash-2"])
   assert.deepEqual([...reopened.vectors.get("hash-1")], [1, 0])
   reopened.close()
   const other = openVectorStore(stateDir, "model-b")
   assert.equal(other.vectors.size, 0)
   other.close()
+})
+
+test("opening a large vector store does not eagerly load all embeddings into JS ArrayBuffers (#2308)", async () => {
+  const stateDir = path.join(await mkTempRoot("desk-vectors-bounded-"), ".state")
+  const seed = openVectorStore(stateDir, "model-a")
+  const batch = []
+  for (let i = 0; i < 4000; i += 1) {
+    const v = new Float32Array(256)
+    v[i % 256] = 1
+    batch.push([`hash-${i}`, v])
+  }
+  seed.save(batch)
+  seed.close()
+  const before = process.memoryUsage().arrayBuffers
+  const reopened = openVectorStore(stateDir, "model-a")
+  const delta = process.memoryUsage().arrayBuffers - before
+  assert.equal(reopened.vectors.size, 4000)
+  assert.equal(reopened.vectors.has("hash-3999"), true)
+  assert.equal(reopened.vectors.get("hash-3999").length, 256)
+  // 4000 * 1024 bytes would be ~4 MB if eagerly copied into JS; SQLite-backed open allocates ~0 bytes in ArrayBuffers.
+  assert.ok(delta < 1_000_000, `expected bounded ArrayBuffer growth on open, got ${delta} bytes`)
+  reopened.close()
 })
 
 test("a damaged vectors file is moved aside and a fresh one is started; other open failures are thrown", async () => {

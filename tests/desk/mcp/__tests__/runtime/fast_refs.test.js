@@ -318,3 +318,19 @@ test("a pull whose waiting task log cannot be committed leaves the log for the n
     assert.equal(run(root, ["status", "--porcelain", "--", "t/log.md"]).length > 0, true)
   })
 })
+
+test("fastGitAnswer and readUpstreamRefs work from nested subfolders and decline inside .git or missing paths (#2223)", async () => {
+  await quiet(() => {
+    const { root, git } = checkout()
+    const sub = path.join(root, "track", "slug")
+    mkdirSync(sub, { recursive: true })
+    assert.equal(fastGitAnswer(sub, ["rev-parse", "--show-toplevel"]).stdout, `${root.replaceAll("\\", "/")}\n`)
+    assert.equal(fastGitAnswer(sub, ["rev-parse", "--show-prefix"]).stdout, "track/slug/\n")
+    assert.equal(fastGitAnswer(sub, ["rev-parse", "HEAD"]).stdout, `${A}\n`)
+    assert.equal(fastGitAnswer(sub, ["symbolic-ref", "--short", "-q", "HEAD"]).stdout, "main\n")
+    assert.equal(readUpstreamRefs(sub).head, A)
+    // Inside .git or a missing path must hand back to Git (never misreport as inside work tree).
+    assert.equal(fastGitAnswer(git, ["rev-parse", "--is-inside-work-tree"]), null)
+    assert.equal(fastGitAnswer(path.join(root, "missing-sub"), ["rev-parse", "HEAD"]), null)
+  })
+})

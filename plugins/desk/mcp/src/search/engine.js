@@ -79,6 +79,9 @@ const MODEL_RETRY_MS = 60_000
 // How long a search waits for the model to load. Loading a downloaded model takes well under a second, so a new
 // session's first search on a desk whose vectors are already stored answers by meaning.
 const MODEL_WAIT_MS = 3000
+// Drop the 30 MB embedding model and the in-memory lexical index when a session stops searching, so active non-searching sessions stay small.
+const MODEL_IDLE_MS = 60_000
+const INDEX_IDLE_MS = 180_000
 
 export const SEARCH_WORDING = Object.freeze({
   ready: "Search is ready.",
@@ -91,7 +94,7 @@ export const SEARCH_WORDING = Object.freeze({
 })
 
 export function createSearchEngine(options) {
-  const { deskRoot, stateDir, semantic, loadModel, watch, batchSize, pauseMs, now, cleanup, modelWaitMs } = {
+  const { deskRoot, stateDir, semantic, loadModel, watch, batchSize, pauseMs, now, cleanup, modelWaitMs, modelIdleMs, indexIdleMs } = {
     stateDir: path.join(options.deskRoot, ".state"),
     semantic: "background",
     loadModel: loadEmbedder,
@@ -101,12 +104,14 @@ export function createSearchEngine(options) {
     now: Date.now,
     cleanup: removeOldIndex,
     modelWaitMs: MODEL_WAIT_MS,
+    modelIdleMs: MODEL_IDLE_MS,
+    indexIdleMs: INDEX_IDLE_MS,
     ...options,
   }
   // The index lives in memory, so opening it does not keep `.state/` out of Git or install the card guard. Both run git
   // several times, which takes hundreds of milliseconds on Windows, so a worker does them off the server's event loop.
   const tidying = tidyRepository(deskRoot)
-  const db = openDb(deskRoot, { dbPath: ":memory:" })
+  let db = null
   const store = semantic === "unsupported" ? null : openVectorStore(stateDir, MODEL.id)
   let oldIndex = { removed: false, bytes: 0 }
   // removeOldIndex never rejects: every failure leaves the files for the next start.
@@ -123,6 +128,9 @@ export function createSearchEngine(options) {
   let indexFailure = null
   let directFiles = false
   let recoveryGeneration = 0
+  let lastCounts = null
+  let modelTimer = null
+  let indexTimer = null
   // Without a watcher every search reads the desk again first.
   let watcherFailed = false
   const watcher = startWatcher()
@@ -132,6 +140,46 @@ export function createSearchEngine(options) {
   let fullScan = true
   let changedFiles = new Set()
   let otherPaths = new Set()
+
+  function ensureDb() {
+    db ??= openDb(deskRoot, { dbPath: ":memory:" })
+    return db
+  }
+
+  function clearIdleTimers() {
+    if (modelTimer !== null) { clearTimeout(modelTimer); modelTimer = null }
+    if (indexTimer !== null) { clearTimeout(indexTimer); indexTimer = null }
+  }
+
+  function scheduleModelUnload() {
+    if (modelTimer !== null) { clearTimeout(modelTimer); modelTimer = null }
+    if (closed || model === null || modelIdleMs <= 0) return
+    modelTimer = setTimeout(() => {
+      modelTimer = null
+      model = null
+    }, modelIdleMs)
+    modelTimer.unref?.()
+  }
+
+  function scheduleIndexUnload() {
+    if (indexTimer !== null) { clearTimeout(indexTimer); indexTimer = null }
+    if (closed || db === null || indexIdleMs <= 0) return
+    indexTimer = setTimeout(() => {
+      indexTimer = null
+      if (refreshing || embedding || modelLoading) return
+      lastCounts = sectionCounts()
+      closeDb(db)
+      db = null
+      built = false
+      dirty = true
+      fullScan = true
+      discoverCache.docs.clear()
+      discoverCache.rules = null
+      model = null
+      clearIdleTimers()
+    }, indexIdleMs)
+    indexTimer.unref?.()
+  }
 
   function startWatcher() {
     try {
@@ -190,10 +238,13 @@ export function createSearchEngine(options) {
         const restoring = indexFailure !== null
         const generation = recoveryGeneration
         useForNextDiscover(deskRoot, discoverCache, scanAll ? null : files, { strict: restoring })
-        const run = rebuildIndex(deskRoot, { db, tombstones: { pluginRoot: deskPluginRoot() } })
+        const run = rebuildIndex(deskRoot, { db: ensureDb(), tombstones: { pluginRoot: deskPluginRoot() } })
         useForNextDiscover(null)
         await run
+        // Chunks are already stored in SQLite keyed by hash, so unchanged docs never need their raw body retained in V8 heap.
+        for (const entry of discoverCache.docs.values()) entry.desc.body = ""
         built = true
+        lastCounts = sectionCounts()
         if (generation === recoveryGeneration) {
           indexFailure = null
           directFiles = false
@@ -214,12 +265,14 @@ export function createSearchEngine(options) {
       // A failure arriving during a tolerant refresh requires a strict read before any caller can use that index.
       if (dirty && indexFailure !== null) return refresh()
       embedInBackground()
+      scheduleIndexUnload()
     })()
     return refreshing
   }
 
   async function current() {
-    if (!built || dirty || watcherFailed) await refresh()
+    if (!built || dirty || watcherFailed || db === null) await refresh()
+    scheduleIndexUnload()
   }
 
   function ensureModel() {
@@ -260,6 +313,8 @@ export function createSearchEngine(options) {
   }
 
   function embedInBackground() {
+    if (store === null || closed || db === null || pendingTexts().size === 0) return null
+    if (modelTimer !== null) { clearTimeout(modelTimer); modelTimer = null }
     embedding ??= (async () => {
       await null
       try {
@@ -277,6 +332,9 @@ export function createSearchEngine(options) {
         // A vector that could not be saved is embedded again at the next desk change.
       } finally {
         embedding = null
+        lastCounts = sectionCounts()
+        scheduleModelUnload()
+        scheduleIndexUnload()
       }
     })()
     return embedding
@@ -308,9 +366,15 @@ export function createSearchEngine(options) {
   // The best-scoring section per document, best documents first.
   function rankByMeaning(vector, rows, scope, limit) {
     const best = new Map()
+    const seen = new Map()
     for (const row of rows) {
-      const section = store.vectors.get(row.text_hash)
-      if (section === undefined || !passesScope(row, scope, "all")) continue
+      if (!passesScope(row, scope, "all")) continue
+      let section = seen.get(row.text_hash)
+      if (section === undefined && !seen.has(row.text_hash)) {
+        section = store.vectors.get(row.text_hash)
+        seen.set(row.text_hash, section)
+      }
+      if (section === undefined) continue
       let score = 0
       for (let i = 0; i < vector.length; i++) score += vector[i] * section[i]
       if (!(best.get(row.doc_id)?.score >= score)) {
@@ -339,6 +403,7 @@ export function createSearchEngine(options) {
     if (model === null) {
       return { topic, results: await exactWords(topic, request.scope, limit), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
     }
+    scheduleModelUnload()
     // The rankings, fused by reciprocal rank: a document strong on meaning, on exact words and in its file name rises
     // above one strong on only one of them, and exact words also cover sections that have no vector yet.
     const pool = Math.max(limit * 5, 50)
@@ -357,12 +422,14 @@ export function createSearchEngine(options) {
           : "The search index is unavailable; file-based recovery has not succeeded.",
       }
     }
-    const counts = built ? sectionCounts() : { total: 0, ready: 0, pending: 0 }
+    const counts = db !== null && built ? sectionCounts() : (lastCounts ?? { total: 0, ready: 0, pending: 0 })
     const removed = oldIndex.removed ? { old_index_removed: SEARCH_WORDING.oldIndexRemoved(oldIndex.bytes) } : {}
     if (store === null) return { state: "exact_words_only", message: "Meaning-based search is off for this desk; exact-word search is ready.", ...removed }
+    const readyOnDisk = (built || lastCounts !== null) && counts.pending === 0
     const state = modelError !== null && model === null ? "model_unavailable"
-      : model === null || !built ? "getting_ready"
-        : counts.pending > 0 ? "preparing" : "ready"
+      : readyOnDisk ? "ready"
+        : model === null || !built ? "getting_ready"
+          : "preparing"
     const message = state === "model_unavailable" ? SEARCH_WORDING.modelFailed(modelError)
       : state === "getting_ready" ? SEARCH_WORDING.gettingReady
         : state === "preparing" ? SEARCH_WORDING.preparing(counts.pending, counts.total) : SEARCH_WORDING.ready
@@ -397,9 +464,12 @@ export function createSearchEngine(options) {
     },
     async close() {
       closed = true
+      clearIdleTimers()
       watcher?.close()
       await this.settled()
-      closeDb(db)
+      if (db !== null) { closeDb(db); db = null }
+      model = null
+      discoverCache.docs.clear()
       store?.close()
     },
   }

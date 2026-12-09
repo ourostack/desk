@@ -309,10 +309,80 @@ test("a new server on a desk whose vectors are stored answers its first recall b
   await first.settled()
   await first.close()
   const second = countingModel()
-  const engine = engineFor(t, deskRoot, second)
+  let loads = 0
+  const engine = engineFor(t, deskRoot, {
+    loadModel: async (opts) => { loads += 1; return second.loadModel(opts) },
+  })
+  // Warming when all vectors are already stored does not load the 30 MB embedding model (#2308).
+  engine.warm()
+  await engine.settled()
+  assert.equal(loads, 0, "no model load when 0 sections need embedding")
+  assert.equal(engine.searchStatus().state, "ready")
   const recall = await engine.semantic({ kind: "recall", topic: "automobile" })
+  assert.equal(loads, 1)
   assert.equal(recall.search_mode, "meaning")
   assert.equal(recall.results[0].path, "cars/task-a/task.md")
   // Only the query was embedded: the sections' vectors came from the file the first server wrote.
   assert.deepEqual(second.calls, ["automobile"])
+})
+
+test("model and in-memory index evict when idle, preserve searchStatus, and rebuild transparently on next search (#2308, #2370)", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const counter = countingModel()
+  let loads = 0
+  const engine = engineFor(t, deskRoot, {
+    modelIdleMs: 25,
+    indexIdleMs: 60,
+    watch: () => ({ close() {} }),
+    loadModel: async (opts) => { loads += 1; return counter.loadModel(opts) },
+  })
+  await engine.reindex()
+  await engine.settled()
+  assert.equal(loads, 1)
+  assert.equal(engine.searchStatus().state, "ready")
+
+  // Wait for model eviction first, then full index eviction.
+  await new Promise((resolve) => setTimeout(resolve, 110))
+  // Status still reports ready from cached counts without waking the index or reloading the model.
+  assert.deepEqual(engine.searchStatus(), {
+    state: "ready",
+    message: SEARCH_WORDING.ready,
+    sections_total: 2,
+    sections_ready: 2,
+    model: "minishlab/potion-base-8M@bf8b0566",
+  })
+  assert.equal(loads, 1)
+
+  // A subsequent lexical search rebuilds the index without reloading the model.
+  const lex = await engine.lexical({ query: "soup" })
+  assert.deepEqual(lex.results.map((r) => r.path), ["food/task-b/task.md"])
+  await engine.settled()
+  assert.equal(loads, 1, "lexical search after eviction does not reload the embedding model")
+
+  // A subsequent semantic recall reloads the model on demand and ranks by meaning.
+  const rec = await engine.semantic({ kind: "recall", topic: "automobile" })
+  assert.equal(loads, 2)
+  assert.equal(rec.search_mode, "meaning")
+  assert.equal(rec.results[0].path, "cars/task-a/task.md")
+
+  // Idle timers disabled when <= 0; closing an engine whose DB was never opened or already evicted succeeds cleanly.
+  const disabled = engineFor(t, deskRoot, { semantic: "unsupported", modelIdleMs: 0, indexIdleMs: 0, watch: () => ({ close() {} }) })
+  await disabled.lexical({ query: "car" })
+  const unopened = createSearchEngine({ deskRoot, semantic: "unsupported", watch: () => ({ close() {} }), cleanup: () => ({ removed: false, bytes: 0 }) })
+  await unopened.close()
+
+  // Eviction timer skips if work is still running when it fires.
+  let releaseLoad
+  const busy = engineFor(t, deskRoot, {
+    modelIdleMs: 10,
+    indexIdleMs: 15,
+    watch: () => ({ close() {} }),
+    loadModel: () => new Promise((resolve) => { releaseLoad = () => resolve(counter.loadModel({ stateDir: path.join(deskRoot, ".state") })) }),
+  })
+  await writeFile(deskRoot, "garden/task-c/task.md", GARDEN)
+  await busy.reindex()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  releaseLoad()
+  await busy.settled()
+  assert.equal(busy.searchStatus().state, "ready")
 })

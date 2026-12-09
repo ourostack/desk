@@ -57,3 +57,34 @@ test("a failed or tampered download is refused", async () => {
   await assert.rejects(loadEmbedder({ stateDir, model: fixture.model, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }) }),
     /does not match its pinned hash/)
 })
+
+test("loadEmbedder supports both 4-byte aligned and unaligned safetensors embedding offsets", async () => {
+  const { createHash } = await import("node:crypto")
+  const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
+  const base = fixtureModel()
+  const tokBytes = base.files["tokenizer.json"]
+  const raw = base.files["model.safetensors"]
+  const headerLen = Number(raw.readBigUInt64LE(0))
+  const headerText = raw.subarray(8, 8 + headerLen).toString("utf8")
+  const payload = raw.subarray(8 + headerLen)
+  for (const pad of [0, 1]) {
+    let paddedHeader = headerText
+    while ((8 + Buffer.byteLength(paddedHeader, "utf8")) % 4 !== pad) paddedHeader += " "
+    const headerBuf = Buffer.from(paddedHeader, "utf8")
+    const lenBuf = Buffer.alloc(8)
+    lenBuf.writeBigUInt64LE(BigInt(headerBuf.length))
+    const weights = Buffer.concat([lenBuf, headerBuf, payload])
+    const model = {
+      id: `fixture/align-${pad}@1`,
+      url: "https://example.invalid/align",
+      files: { "tokenizer.json": sha(tokBytes), "model.safetensors": sha(weights) },
+    }
+    const stateDir = await mkTempRoot(`desk-embedder-align-${pad}-`)
+    const loaded = await loadEmbedder({
+      stateDir,
+      model,
+      fetch: async (url) => ({ ok: true, arrayBuffer: async () => (url.endsWith("tokenizer.json") ? tokBytes : weights) }),
+    })
+    assert.ok(Math.abs(dot(loaded.embed("car"), loaded.embed("car")) - 1) < 1e-6)
+  }
+})

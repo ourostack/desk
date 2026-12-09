@@ -3,7 +3,7 @@
 // only what it cannot read from a file. Anything unusual (a detached HEAD, a branch with no upstream, an unreadable file)
 // answers null and the caller asks Git instead.
 
-import { readFileSync, statSync } from "node:fs"
+import { lstatSync, readFileSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
@@ -18,16 +18,26 @@ function readText(file) {
 }
 
 // The directory holding this checkout's HEAD, and the one holding refs and config (the same unless this is a linked worktree).
+// Walks up from subfolders (such as `<deskRoot>/<track>/<slug>`) so card commits from nested directories avoid spawning Git too.
 function gitDirs(root) {
-  const dot = path.join(root, ".git")
-  const stats = statSync(dot, { throwIfNoEntry: false })
-  if (stats === undefined) return null
-  if (stats.isDirectory()) return { gitDir: dot, commonDir: dot }
-  const pointer = /^gitdir:\s*(.+?)\s*$/mu.exec(readText(dot))
-  if (pointer === null) return null
-  const gitDir = path.resolve(root, pointer[1])
-  const common = readText(path.join(gitDir, "commondir")).trim()
-  return { gitDir, commonDir: common ? path.resolve(gitDir, common) : gitDir }
+  let dir = path.resolve(root)
+  for (;;) {
+    const entry = lstatSync(dir, { throwIfNoEntry: false })
+    if (!entry?.isDirectory() || path.basename(dir) === ".git") return null
+    const dot = path.join(dir, ".git")
+    const stats = statSync(dot, { throwIfNoEntry: false })
+    if (stats !== undefined) {
+      if (stats.isDirectory()) return { top: dir, gitDir: dot, commonDir: dot }
+      const pointer = /^gitdir:\s*(.+?)\s*$/mu.exec(readText(dot))
+      if (pointer === null) return null
+      const gitDir = path.resolve(dir, pointer[1])
+      const common = readText(path.join(gitDir, "commondir")).trim()
+      return { top: dir, gitDir, commonDir: common ? path.resolve(gitDir, common) : gitDir }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
 }
 
 function branchSettings(config, branch) {
@@ -186,8 +196,11 @@ export function fastGitAnswer(root, args, input) {
       return present || !configSilentOn(dirs, "hookspath") ? null : { ...answer(""), stdout: "", skipped: true }
     }
     if (same(args, "rev-parse", "--is-inside-work-tree")) return answer("true")
-    if (same(args, "rev-parse", "--show-toplevel")) return answer(root.replaceAll("\\", "/"))
-    if (same(args, "rev-parse", "--show-prefix")) return { ...answer(""), stdout: "\n" }
+    if (same(args, "rev-parse", "--show-toplevel")) return answer(dirs.top.replaceAll("\\", "/"))
+    if (same(args, "rev-parse", "--show-prefix")) {
+      const rel = path.relative(dirs.top, path.resolve(root)).replaceAll("\\", "/")
+      return { ...answer(""), stdout: rel === "" ? "\n" : `${rel}/\n` }
+    }
     if (args[0] === "rev-parse" && args[1] === "--git-path" && args.length === 3) return answer(gitPath(dirs, args[2]))
     if (args[0] === "rev-parse" && args[1] === "--path-format=absolute" && args.length > 2 && args.slice(2).every((arg, i) => i % 2 === 0 ? arg === "--git-path" : !arg.startsWith("-")))
       return answer(args.slice(2).filter((_, i) => i % 2 === 1).map((name) => gitPath(dirs, name)).join("\n"))

@@ -32,6 +32,7 @@
 import { spawnSync } from "node:child_process"
 
 import { indexEntries, readBackCommit } from "./git-stage.js"
+import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 import { commitCaptured, git, headOf, held, operationAnswer, same, treeLines } from "./cas-commit.js"
 import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
@@ -77,7 +78,9 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   if (!same(staged, wanted)) return held("the shared index holds something other than the captured change at these paths (another session's staged work, or a later edit); it is left exactly as it is")
   if (!commit) return { state: "ready", reason: "the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths", head }
   // A recorded change (Desk's own record, see capture-record.js) is committed the way Desk's tool commits are: with the card guard's marker, for this commit only.
-  return commitCaptured({ root, paths, wanted, head, branch, message, spawnGit, env: recorded ? { ...env, [TOOL_COMMIT_ENV]: "1" } : env, toolCommit: recorded })
+  const answer = commitCaptured({ root, paths, wanted, head, branch, message, spawnGit, env: recorded ? { ...env, [TOOL_COMMIT_ENV]: "1" } : env, toolCommit: recorded })
+  if (recorded && answer.state === "finished") recordToolCommit(root, env, answer.commit)
+  return answer
 }
 
 /** Exit codes the route's steps branch on: done is 0 (committed or finished), ready (read-only run, nothing changed), held, unknown, and 2 for bad usage. */
