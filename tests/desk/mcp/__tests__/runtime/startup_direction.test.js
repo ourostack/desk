@@ -243,3 +243,78 @@ test("the stand-down rule keeps a child with a bounded brief out of the boot's i
   assert.match(BOOT_STAND_DOWN, STAND_DOWN)
   assert.equal(START.endsWith(BOOT_STAND_DOWN) || START.includes(BOOT_STAND_DOWN), true)
 })
+
+test("starting a session inside a non-desk Git repository emits a gentle home-repo nudge, and stays silent in home desks, non-repos, headless/child sessions, or opt-out", () => {
+  withSandbox(({ env, home, fallback, solo, crew, codeRepo }) => {
+    // Turn codeRepo into a real Git repository (normal clone) plus a nested subfolder.
+    mkdirSync(path.join(codeRepo, ".git"), { recursive: true })
+    const nested = path.join(codeRepo, "packages", "app")
+    mkdirSync(nested, { recursive: true })
+
+    // Case A: bound via fallback / env:DESK / activation-config while opened in a non-desk Git repo -> gentle nudge.
+    const fromFallback = copilotStartupDirection({ env, sessionFolder: codeRepo, homeDir: home })
+    assert.match(fromFallback, /^Desk startup: \$DESK is .* \(a home-folder fallback\)\./u)
+    assert.match(fromFallback, /Desk home repo: this session opened in code repository code-repo, not your home desk \(desk \(~\/desk\)\)\./u)
+    assert.match(fromFallback, /starting everyday sessions from your home desk keeps its AGENTS\.md, skills, and cross-repo context loaded automatically/u)
+    assert.match(fromFallback, /DESK_HOME_REPO_NUDGE=0/u)
+
+    // Nested directory inside the code repo still resolves the repo name from its Git root.
+    const fromNested = copilotStartupDirection({ env, sessionFolder: nested, homeDir: home })
+    assert.match(fromNested, /code repository code-repo/u)
+
+    // Claude gets the exact same nudge via CLAUDE_PROJECT_DIR.
+    const fromClaude = execFileSync(process.execPath, [script, "--startup-line"], {
+      encoding: "utf8",
+      env: { ...env, CLAUDE_PROJECT_DIR: codeRepo },
+    })
+    assert.equal(fromClaude, fromFallback)
+
+    // Happy path: opening inside the solo desk, Crew workspace, a Crew subfolder, or a desk worktree emits ZERO nudge.
+    mkdirSync(path.join(solo, ".git"), { recursive: true })
+    mkdirSync(path.join(crew, ".git"), { recursive: true })
+    const crewSub = path.join(crew, "desks", "alex")
+    mkdirSync(crewSub, { recursive: true })
+    const deskWorktree = path.join(home, "desk-wt")
+    mkdirSync(path.join(deskWorktree, "_meta"), { recursive: true })
+    mkdirSync(path.join(deskWorktree, "_archive"), { recursive: true })
+    writeFileSync(path.join(deskWorktree, ".git"), `gitdir: ${path.join(solo, ".git", "worktrees", "desk-wt")}\n`)
+    for (const homeDirCase of [fallback, solo, crew, crewSub, deskWorktree]) {
+      assert.doesNotMatch(copilotStartupDirection({ env, sessionFolder: homeDirCase, homeDir: home }), /Desk home repo:/u)
+    }
+
+    // Ordinary non-Git directory emits ZERO nudge.
+    const scratchDir = path.join(home, "scratch")
+    mkdirSync(scratchDir, { recursive: true })
+    assert.doesNotMatch(copilotStartupDirection({ env, sessionFolder: scratchDir, homeDir: home }), /Desk home repo:/u)
+
+    // Opt-out via env var, headless/read-only child flags, or _meta/desk.json.
+    for (const mutedEnv of [
+      { ...env, DESK_HOME_REPO_NUDGE: "0" },
+      { ...env, DESK_FACTORY_HEADLESS: "1" },
+      { ...env, DESK_READ_ONLY_CHILD: "1" },
+    ]) {
+      assert.doesNotMatch(copilotStartupDirection({ env: mutedEnv, sessionFolder: codeRepo, homeDir: home }), /Desk home repo:/u)
+    }
+    writeFileSync(path.join(fallback, "_meta", "desk.json"), JSON.stringify({ home_repo_nudge: false }))
+    assert.doesNotMatch(copilotStartupDirection({ env, sessionFolder: codeRepo, homeDir: home }), /Desk home repo:/u)
+  })
+})
+
+test("a Crew-only operator opening a code repository is pointed to their registered home desk instead of setup mode", () => {
+  withSandbox(({ env, home, fallback, crew, codeRepo }) => {
+    removeTreeSync(fallback)
+    mkdirSync(path.join(codeRepo, ".git"), { recursive: true })
+
+    // Truly brand-new user with zero registered desks still gets DESK_SETUP_DIRECTION.
+    assert.equal(copilotStartupDirection({ env, sessionFolder: codeRepo, homeDir: home }), DESK_SETUP_DIRECTION)
+
+    // Once a Crew workspace is registered in the machine registry, opening a code repo points home instead of setup mode.
+    const registry = path.join(home, "registry.md")
+    writeFileSync(registry, `# Desks\n\n| crew | local path | repo |\n|---|---|---|\n| **team-home** | \`${crew}\` | \`acme/team-home\` |\n`)
+    const withCrew = copilotStartupDirection({ env: { ...env, DESK_REGISTRY: registry }, sessionFolder: codeRepo, homeDir: home })
+    assert.match(withCrew, /^Desk startup: this session opened in code repository code-repo, so no desk bound automatically, but you already have a registered home desk on this machine \(team-home \(/u)
+    assert.match(withCrew, /do not run desk:first-run-bootstrap to create another desk/u)
+    assert.match(withCrew, STAND_DOWN)
+    assert.doesNotMatch(withCrew, /no desk is bound yet/u)
+  })
+})
