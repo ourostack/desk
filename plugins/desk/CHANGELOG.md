@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1000 — 2026-12-09
+
+Closed the Desk friction self-reporting loop with clustered rollups, batched GitHub GraphQL reconciliation, atomic cluster batch-shipping, offline `desk_status` backlog signaling, and authorized autonomous drains.
+
+Added the `friction_rollup` MCP tool and reusable [`friction-rollup.js`](mcp/src/desk/friction-rollup.js) module to scan open entries across `_meta/friction.md`, `<track>/_friction/*.md` (excluding `_archive/`), and open `_meta/improvement/*.md` cards, group related snags into root-cause clusters with configurable `drain_due` thresholds, reconcile linked GitHub issues and PRs using one batched GraphQL query per repository (`reconcile: true`, and `apply: true` to close/ship resolved cards and archive entries in one atomic commit), and archive entry-only clusters.
+
+Extended `improvement_update` with `card_keys`, `archive_friction`, and the `reconciled` close reason so a curator can ship or close an entire cluster against one countermeasure PR and archive matching friction entries in one atomic commit. Extended `improvement_next` with `cluster_id` exclusion and trusted opt-in autonomous maintenance authorization (`DESK_AUTONOMOUS_DRAIN=1` or `_meta/friction-drain.json` with `autonomous: true`), surfaced cheap offline `friction_backlog` status in `desk_status`, and updated the [`curator`](skills/curator/SKILL.md) and [`friction-management`](skills/friction-management/SKILL.md) skills to drive clustered autonomous drains.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.999 — 2026-12-09
 
 ### Fixed
