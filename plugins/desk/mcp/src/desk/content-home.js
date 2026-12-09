@@ -142,8 +142,8 @@ function holdsOnlyDeskWrites(root, head, admission) {
   const listed = git(root, ["rev-list", "--right-only", "--cherry-pick", "--parents", `${admission.policy_commit}...HEAD`])
   if (listed.status !== 0) return false
   const delivered = new Set(readSyncStatus({ root, env: process.env })?.delivered ?? [])
-  const repoTop = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim()
-  if (repoTop !== "" && path.resolve(repoTop) !== path.resolve(root)) {
+  const repoTop = path.resolve(git(root, ["rev-parse", "--show-toplevel"]).stdout.trim())
+  if (repoTop !== path.resolve(root)) {
     for (const sha of readSyncStatus({ root: repoTop, env: process.env })?.delivered ?? []) delivered.add(sha)
   }
   const made = readToolCommits(root)
