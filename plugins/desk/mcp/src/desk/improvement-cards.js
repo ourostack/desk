@@ -59,7 +59,7 @@ export { RECONCILE_REASONS, MEASURE_IDS }
 export const CLOSE_REASONS = Object.freeze([
   "confirmed", "thin_data_after_14_checks", "merged_without_signal", "version_unavailable", "andon_closed", "desk_problem_quiet",
   "reconcile_zero_twice", "store_build_closed", "condition_cleared", "wont_fix", "duplicate", "not_reproducible",
-  "source_recovered",
+  "source_recovered", "reconciled",
 ])
 export const CHECK_RESULTS = Object.freeze([
   "version_set", "confirmed", "not_confirmed", "thin_data", "version_unavailable", "countermeasure_not_merged", "recovered", "still_recurring", "waiting", "checks_not_green",
@@ -615,17 +615,28 @@ export async function machineKey(env) {
  * live claim is not offered). One live claim per machine (`MAX_LIVE_CLAIMS`) and a `CLAIM_TTL_HOURS` expiry; there is no daily cap. It reads up to `MAX_CARD_FILES` card files
  * and answers `too_many_cards`, never `none_open` or a claim, when the folder holds more.
  */
-export async function claimNext({ env, deskRoot, personPrefix, now, session, lockWaitMs, lockHooks }) {
+export async function claimNext({ env, deskRoot, personPrefix, now, session, candidateKeys, excludeKeys, lockWaitMs, lockHooks }) {
   const date = toDate(now)
   const machine = await machineKey(env)
   if (machine === null) return { result: "machine_key_unavailable" }
   if (session !== undefined && session !== null && !PATTERNS.sessionId.test(String(session))) return { result: "invalid_session" }
+  const allowedSet = Array.isArray(candidateKeys) ? new Set(candidateKeys) : null
+  const excludedSet = excludeKeys ? new Set(excludeKeys) : null
   return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta, cards, truncated }) => {
     if (truncated) return { result: "too_many_cards" }
     const live = cards.filter((card) => isClaimLive(card, date) && card.claim.machine === machine)
     if (live.length >= MAX_LIVE_CLAIMS) return { result: "claim_held", key: live[0].key }
-    const candidates = cards.filter((card) => card.state === "open" || (card.state === "claimed" && !isClaimLive(card, date)))
-      .sort((a, b) => a.last_opened_at.localeCompare(b.last_opened_at) || a.key.localeCompare(b.key))
+    // When targeting a specific cluster, refuse if ANY card in that cluster already holds a live claim (even on another machine).
+    if (allowedSet !== null) {
+      const clusterLive = cards.find((card) => allowedSet.has(card.key) && isClaimLive(card, date))
+      if (clusterLive !== undefined) return { result: "claim_held", key: clusterLive.key }
+    }
+    const open = cards.filter((card) => card.state === "open" || (card.state === "claimed" && !isClaimLive(card, date)))
+    let candidates = allowedSet !== null ? open.filter((card) => allowedSet.has(card.key)) : open
+    if (allowedSet === null && excludedSet !== null && excludedSet.size > 0) {
+      candidates = candidates.filter((card) => !excludedSet.has(card.key))
+    }
+    candidates.sort((a, b) => a.last_opened_at.localeCompare(b.last_opened_at) || a.key.localeCompare(b.key))
     if (candidates.length === 0) return { result: "none_open" }
     const claim = {
       claim_id: randomUUID(), claimed_at: date.toISOString(), expires_at: new Date(date.getTime() + CLAIM_TTL_HOURS * HOUR_MS).toISOString(), machine, session: session ?? null,
@@ -700,5 +711,133 @@ export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimI
     if (closed && card.close_reason === null) return { result: "missing_close_reason" }
     if (!closed && card.close_reason !== null) return { result: "invalid_patch", field: "close_reason" }
     return { result: "updated", file: await writeCard(card, folder, meta), card }
+  })
+}
+
+export const MAX_BATCH_KEYS = 50
+
+// Applies one validated ship or close transition to an individual card object without breaking MOVES/isCard invariants.
+function buildBatchCard(old, patch, date, leadClaim) {
+  const card = { ...old, ...patch }
+  if (patch.evidence !== undefined) card.evidence = unique(patch.evidence)
+  if (old.state === "claimed") {
+    card.claim = { ...old.claim, expires_at: null }
+  } else if (card.state === "shipped" && leadClaim !== null) {
+    // Open sibling shipped alongside a claimed lead card records the lead's ended claim for lifecycle provenance.
+    card.claim = { ...leadClaim, expires_at: null }
+    card.claim_log = [...old.claim_log, { at: date.toISOString(), machine: leadClaim.machine }].slice(-MAX_CLAIM_LOG)
+  }
+  if (card.state.startsWith("closed_")) card.closed_at = date.toISOString()
+  if ((card.state === "shipped" || card.state === "verifying") && card.countermeasure === null) return { error: { result: "missing_countermeasure" } }
+  const closed = card.state.startsWith("closed_")
+  if (closed && card.close_reason === null) return { error: { result: "missing_close_reason" } }
+  if (!closed && card.close_reason !== null) return { error: { result: "invalid_patch", field: "close_reason" } }
+  if (!readsBack(card)) return { error: { result: "invalid_patch", field: "card" } }
+  return { card }
+}
+
+/**
+ * `updateCardsBatch({ deskRoot, personPrefix, leadKey, claim_id, keys, patch, entries, systemReconcile, now, lockWaitMs?, lockHooks? })`
+ * Updates multiple improvement cards under ONE `_meta/.improvement.lock` hold so a cluster ships/closes or reconciles
+ * atomically.
+ *
+ * - Curator cluster mode (`!systemReconcile`): requires `leadKey` + `claim_id` matching a claimed lead card, `keys` (deduped,
+ *   up to MAX_BATCH_KEYS), and `patch` (`shipped` with `countermeasure`, or `closed_unverified` with `close_reason`).
+ *   Validates every key before writing a single file: refuses `claim_held_by_other` if any sibling holds another live claim,
+ *   `not_found` if a key is missing, and skips sibling cards already shipped/verifying/closed (idempotent).
+ * - System reconcile mode (`systemReconcile: true`): takes `entries: Array<{ key, patch }>` (shipped with verified merged PR
+ *   or closed_unverified with `close_reason: "reconciled"`). Skips missing, already resolved, or live-claimed cards.
+ */
+export async function updateCardsBatch({
+  deskRoot, personPrefix, leadKey, claim_id: claimId, keys, patch, entries, systemReconcile = false, now, lockWaitMs, lockHooks,
+}) {
+  const date = toDate(now)
+  if (locationFolder(deskRoot, personPrefix) === null) return { result: "invalid_location" }
+  if (systemReconcile) {
+    if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "entries" }
+    for (const item of entries) {
+      if (item === null || typeof item !== "object" || keyParts(item.key) === null) return { result: "invalid_source" }
+    }
+    return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
+      const planned = []
+      const skipped = []
+      for (const item of entries) {
+        const found = await inspect(path.join(folder, cardFileName(item.key)))
+        if (found.kind === "missing" || found.card === undefined || found.card.key !== item.key) {
+          skipped.push({ key: item.key, reason: "not_found" })
+          continue
+        }
+        const old = found.card
+        if (old.state !== "open" && old.state !== "claimed") {
+          skipped.push({ key: item.key, reason: `already_${old.state}` })
+          continue
+        }
+        if (old.state === "claimed" && isClaimLive(old, date)) {
+          skipped.push({ key: item.key, reason: "live_claim" })
+          continue
+        }
+        const refused = checkPatch(item.patch, old)
+        if (refused !== null) return refused
+        if (item.patch.state !== "shipped" && item.patch.state !== "closed_unverified") return { result: "invalid_patch", field: "state" }
+        const built = buildBatchCard(old, item.patch, date, null)
+        if (built.error) return built.error
+        planned.push(built.card)
+      }
+      if (planned.length === 0) return { result: "no_change", files: [], cards: [], updated_keys: [], skipped }
+      const files = []
+      for (const card of planned) files.push(await writeCard(card, folder, meta))
+      return { result: "updated", file: files[0], files, cards: planned, updated_keys: planned.map((c) => c.key), skipped }
+    })
+  }
+
+  if (typeof leadKey !== "string" || keyParts(leadKey) === null) return { result: "invalid_source" }
+  if (typeof claimId !== "string" || claimId === "") return { result: "not_your_claim" }
+  const allKeys = unique([leadKey, ...(Array.isArray(keys) ? keys : [])])
+  if (allKeys.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "card_keys" }
+  for (const key of allKeys) if (keyParts(key) === null) return { result: "invalid_source" }
+  if (patch === null || typeof patch !== "object" || (patch.state !== "shipped" && patch.state !== "closed_unverified")) {
+    return { result: "invalid_patch", field: "state" }
+  }
+  return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
+    const leadFound = await inspect(path.join(folder, cardFileName(leadKey)))
+    if (leadFound.kind === "missing") return { result: "not_found", key: leadKey }
+    if (leadFound.card === undefined || leadFound.card.key !== leadKey) return { result: "too_many_cards" }
+    const lead = leadFound.card
+    if (lead.state !== "claimed" || lead.claim?.claim_id !== claimId) return { result: "not_your_claim" }
+    const leadRefused = checkPatch(patch, lead)
+    if (leadRefused !== null) return leadRefused
+    const planned = []
+    const skipped = []
+    const builtLead = buildBatchCard(lead, patch, date, lead.claim)
+    if (builtLead.error) return builtLead.error
+    planned.push(builtLead.card)
+    for (const key of allKeys.slice(1)) {
+      const found = await inspect(path.join(folder, cardFileName(key)))
+      if (found.kind === "missing") return { result: "not_found", key }
+      if (found.card === undefined || found.card.key !== key) return { result: "too_many_cards" }
+      const old = found.card
+      if (old.state === "claimed" && isClaimLive(old, date) && old.claim.claim_id !== claimId) {
+        return { result: "claim_held_by_other", key }
+      }
+      if (old.state !== "open" && old.state !== "claimed") {
+        skipped.push({ key, reason: `already_${old.state}` })
+        continue
+      }
+      const refused = checkPatch(patch, old)
+      if (refused !== null) return refused
+      const built = buildBatchCard(old, patch, date, lead.claim)
+      if (built.error) return built.error
+      planned.push(built.card)
+    }
+    const files = []
+    for (const card of planned) files.push(await writeCard(card, folder, meta))
+    return {
+      result: "updated",
+      file: files[0],
+      files,
+      cards: planned,
+      updated_keys: planned.map((c) => c.key),
+      skipped,
+    }
   })
 }

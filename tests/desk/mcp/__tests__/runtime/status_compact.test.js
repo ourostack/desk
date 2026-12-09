@@ -89,6 +89,10 @@ test("a ready desk answers in one word with nothing to fix and pointers to the r
   assert.match(compact.detail, /detail: true/u)
   assert.ok(!("fix" in compact) && !("code" in compact) && !("status_detail" in compact))
   assert.ok(JSON.stringify(compact).length < 800)
+  const withBacklog = compactStatus({ ...ready, friction_backlog: { open_cards: 4, open_entries: 6, clusters_ready: 1, drain_due: true } })
+  assert.deepEqual(withBacklog.friction_backlog, { open_cards: 4, clusters_ready: 1, drain_due: true })
+  assert.ok(JSON.stringify(withBacklog).length < 800)
+  assert.deepEqual(compactStatus({ ...ready, friction_backlog: { status: "unavailable" } }).friction_backlog, { status: "unavailable" })
 })
 
 test("the compact answer carries who is serving, and only the pending fields it shows", () => {

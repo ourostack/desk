@@ -317,7 +317,9 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     claim_id: text("The claim_id improvement_next returned."),
     state: { type: "string", enum: ["shipped", "open", "closed_unverified"], description: "shipped (with countermeasure; may be omitted then), open (release the claim) or closed_unverified (with close_reason)." },
     countermeasure: text("The pull request URL that ships the fix: https://github.com/<owner>/<repo>/pull/<n>."),
-    close_reason: { type: "string", enum: ["wont_fix", "duplicate", "not_reproducible"], description: "Why you close the card; required with state closed_unverified." },
+    close_reason: { type: "string", enum: ["wont_fix", "duplicate", "not_reproducible", "reconciled"], description: "Why you close the card; required with state closed_unverified." },
+    card_keys: list("Optional sibling card keys in the same cluster to ship or close alongside `key` in one atomic commit (up to 50)."),
+    archive_friction: flag("Pass true to also mark and archive matching open friction log entries in the same atomic commit."),
   }, ["key", "claim_id"]),
 })
 

@@ -31,6 +31,7 @@ import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { stagingAllowed, stageAndCommitFile, writeCardCommitted, cardCommitMessage } from "./_card-commit.js"
 import { unfinishedNext } from "../util/route-around.js"
 import { cardKey, openImprovement } from "../desk/improvement-cards.js"
+import { withFrictionLock } from "../desk/friction-rollup.js"
 import { FRICTION_CLASSES, fileKaizenCard, fingerprintOf, rewritePrivate } from "../factory/kaizen-file.js"
 import { PATTERNS } from "../factory/schema.js"
 import { OWNED_TOOLS, fileToolIssue, ownedToolFor } from "../factory/tool-issue-file.js"
@@ -301,18 +302,25 @@ export async function friction_add({ deskRoot, input, person = null, search, env
   // The card's key carries the fingerprint, so the note names it: the agent that picks the card up finds the note by it.
   if (fingerprint !== null) entry = `${entry.trimEnd()}\n\nImprovement card key: \`friction_candidate:${fingerprint}\`.`
   const trimmedBody = entry.endsWith("\n") ? entry : `${entry}\n`
-  if (await pathExists(filePath)) {
-    // Append with a separator so each entry is visually distinct.
-    const existing = await fs.readFile(filePath, "utf8")
-    const sep = existing.endsWith("\n") ? "" : "\n"
-    await fs.writeFile(
-      filePath,
-      `${existing}${sep}\n---\n\n${trimmedBody}`,
-      "utf8",
-    )
-  } else {
-    const initial = identity ? `${identity}\n\n${trimmedBody}` : trimmedBody
-    await fs.writeFile(filePath, initial, "utf8")
+  const prefix = deskRelativePath(deskRoot, personPrefix(deskRoot, person))
+  const writeOutcome = await withFrictionLock({ deskRoot, personPrefix: prefix }, async () => {
+    if (await pathExists(filePath)) {
+      // Append with a separator so each entry is visually distinct.
+      const existing = await fs.readFile(filePath, "utf8")
+      const sep = existing.endsWith("\n") ? "" : "\n"
+      await fs.writeFile(
+        filePath,
+        `${existing}${sep}\n---\n\n${trimmedBody}`,
+        "utf8",
+      )
+    } else {
+      const initial = identity ? `${identity}\n\n${trimmedBody}` : trimmedBody
+      await fs.writeFile(filePath, initial, "utf8")
+    }
+    return { result: "written" }
+  })
+  if (writeOutcome?.result === "lock_busy") {
+    throw Object.assign(new Error("friction_add: Retry friction_add in a moment: another friction write held the lock"), { code: "friction_add_lock_busy" })
   }
 
   const commit = stage

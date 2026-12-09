@@ -25,6 +25,7 @@ const EXPECTED_TOOLS = [
   "track_create",
   "track_update",
   "friction_add",
+  "friction_rollup",
   "lesson_add",
   "desk_save",
   // Teammate notes (Crew)
