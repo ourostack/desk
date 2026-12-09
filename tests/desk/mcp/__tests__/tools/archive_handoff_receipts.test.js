@@ -23,16 +23,19 @@ after(async () => {
 })
 fs.writeFileSync(target, JSON.stringify({ variants: [{ ownedControl: true }] }) + "\n")
 
-test("actor receipts retain early capture refusal through actual IPC and parent persistence", { timeout: 35000 }, async () => {
-  const f = await fixture("receipt-early-capture", { status: "done" })
-  const original = await io.readFile(f.card)
-  const preload = new URL("./archive_handoff_receipt_capture.mjs", import.meta.url).href
+function spawnWithPreload(f, preloadFile) {
+  const preload = new URL(preloadFile, import.meta.url).href
   const previous = process.execArgv.length
-  let actor
   try {
     process.execArgv.push("--import", preload)
-    actor = spawnActor("archive", f)
+    return spawnActor("archive", f)
   } finally { process.execArgv.length = previous }
+}
+
+test("actor receipts retain early capture refusal through actual IPC and parent persistence", { timeout: 35000 }, async () => {
+  const f = await fixture("receipt-early-capture", { status: "done", factory: false })
+  const original = await io.readFile(f.card)
+  const actor = spawnWithPreload(f, "./archive_handoff_receipt_capture.mjs")
   try {
     await actor.ready
     send(actor, { cmd: "start" })
@@ -66,8 +69,10 @@ test("actor receipts retain early capture refusal through actual IPC and parent 
 })
 
 test("actor receipts preserve successful production attempts without replacing the move observation", { timeout: 35000 }, async () => {
-  const f = await fixture("receipt-success", { status: "done" })
-  const actor = spawnActor("archive", f)
+  // Control IPC receipt retention without spawning Windows PowerShell (native move or outbox ACL) inside the 6 s wait (#1973).
+  const f = await fixture("receipt-success", { status: "done", factory: false })
+  const original = await io.readFile(f.card)
+  const actor = spawnWithPreload(f, "./archive_handoff_receipt_success.mjs")
   try {
     await actor.ready
     send(actor, { cmd: "start" })
@@ -75,12 +80,18 @@ test("actor receipts preserve successful production attempts without replacing t
     assert.equal(outcome.error, null)
     assert.equal(outcome.result.status, "archived")
     assert.equal(outcome.renameReturned, true)
+    assert.equal(exists(f.src), false)
+    assert.equal((await io.readFile(f.archived)).equals(original), true)
+    assert.equal(f.factory, null)
+    assert.equal(exists(path.join(f.base, "state")), false)
     persistedActorChecks.push(artifact => {
       const retained = artifact.actorReceipts.find(row => row.actorPid === actor.pid)
       assert.equal(retained.receiptReceived, true)
       assert.deepEqual(retained.receipt, outcome.moveObservation)
       assert.equal(retained.productionAttempts.length, 1)
       assert.equal(retained.productionAttempts[0].sourceCapture, "captured_before_corresponding_preparation")
+      assert.equal(retained.productionAttempts[0].native.scope, "synthetic_capture_success")
+      assert.ok(retained.missingNativeStages.includes("native_spawn"))
       assert.deepEqual(retained.productionAttempts, outcome.productionAttempts)
       const timing = retained.phaseTimings
       for (const key of ["spawnToHelloMs", "startToResultMs", "actorImportMs"]) assert.equal(Number.isFinite(timing[key]), true, key)
@@ -92,7 +103,7 @@ test("actor receipts preserve successful production attempts without replacing t
 })
 
 test("actor receipts keep absent observations unknown after abort before action", { timeout: 35000 }, async () => {
-  const f = await fixture("receipt-absent", { status: "done" })
+  const f = await fixture("receipt-absent", { status: "done", factory: false })
   const actor = spawnActor("archive", f)
   try { await actor.ready } finally { await finishActor(actor) }
   const outcome = actor.messages.find(message => message.type === "result")
@@ -115,7 +126,7 @@ test("actor receipts keep absent observations unknown after abort before action"
 })
 
 test("partial phase timings from a result wait that times out reach the persisted receipt", async () => {
-  const f = await fixture("receipt-timeout", { status: "done" })
+  const f = await fixture("receipt-timeout", { status: "done", factory: false })
   const actor = spawnActor("archive", f)
   try {
     await actor.ready

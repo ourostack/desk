@@ -561,7 +561,7 @@ export async function openReadiness(fixture, name) {
     },
   }
 }
-export async function fixture(name, { onGit = false, person = null, status = "processing", resource = false } = {}) {
+export async function fixture(name, { onGit = false, person = null, status = "processing", resource = false, factory = true } = {}) {
   const base = path.join(RUN, "archive-cases", name)
   await io.mkdir(base, { recursive: true })
   const root = path.join(base, "desk")
@@ -579,7 +579,7 @@ export async function fixture(name, { onGit = false, person = null, status = "pr
   await io.writeFile(path.join(out.src, "companion.txt"), "OWNED_TRACKED_BASE\n")
   if (resource) await task_update(options(out, { input: { track: "t", slug: SLUG, resource: { identity: RESOURCE, intended: "retain until qualification review" } } }))
   // Test-owned state only: no consent/config records are created or changed.
-  out.factory = await factoryStateRoot(out.env, { deskRoot: root })
+  out.factory = factory ? await factoryStateRoot(out.env, { deskRoot: root }) : null
   if (onGit) {
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.name", "Owned archive fixture")
