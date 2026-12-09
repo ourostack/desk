@@ -1780,3 +1780,10 @@ test("allOutboxNames lists every store's facts names across the outbox, the retr
 test("allOutboxNames returns nothing when no store has a folder yet", () => scratch(async (env) => {
   assert.deepEqual(await allOutboxNames(env), { copies: [], quarantined: [] })
 }))
+
+test("a Desk version with a four-digit part is still a Desk version (3.2.1000 was the first)", () => {
+  for (const version of ["3.2.1000", "3.1000.0", "1000.0.0-rc.12"]) {
+    assert.equal(ownDeskVersion(() => JSON.stringify({ version })), version)
+  }
+  assert.equal(ownDeskVersion(() => JSON.stringify({ version: "3.2.1000000" })), null)
+})

@@ -245,7 +245,7 @@ const FIELD_CASES = [
   { keys: ["evaluator", "plugin_version"], value: "3.2.0-20260927.0830", code: "pattern" },
   { keys: ["evaluator", "plugin_version"], value: "3.2.0-alpha", code: "pattern" },
   { keys: ["evaluator", "plugin_version"], value: "3.2.0-alpha.12345", code: "pattern" },
-  { keys: ["evaluator", "plugin_version"], value: "1000.0.0", code: "pattern" },
+  { keys: ["evaluator", "plugin_version"], value: "1000000.0.0", code: "pattern" },
   { keys: ["evaluator", "plugin_version"], value: `3.2.0-${SENTINEL}`, code: "pattern" },
   { keys: ["evaluator", "model"], value: SENTINEL.replace("_", " "), code: "pattern" },
   { keys: ["evaluator", "model"], value: "claude opus", code: "pattern" },

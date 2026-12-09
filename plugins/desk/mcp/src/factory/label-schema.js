@@ -175,7 +175,7 @@ export const LABEL_LIMITS = Object.freeze({
 export const LABEL_CHECK_CODES = Object.freeze(new Set(["invalid", "type", "missing", "unknown_key", "enum", "pattern", "integer", "range", "order", "overlap", "duplicate", "empty", "too_many", "inconsistent"]))
 
 const LABELS_SCHEMA_PATTERN = /^desk\.factory\.labels\/[123]$/u
-export const DESK_VERSION = /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(?:-(alpha|beta|rc)\.([0-9]{1,4}))?$/u
+export const DESK_VERSION = /^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:-(alpha|beta|rc)\.([0-9]{1,4}))?$/u
 const RUBRIC = /^[1-9][0-9]{0,2}$/u
 const STAGES = Object.freeze(["alpha", "beta", "rc"])
 
