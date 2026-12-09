@@ -132,9 +132,10 @@ function judgeGate(run, now) {
     const why = clip(run.stdout, GATE_OUTPUT_CAP)
     return { send: true, addition: why ? `Why now: ${why}` : "", record: { at, result: "delivered (when: exit 0)", ...(why ? { why: clip(why.split("\n")[0], GATE_STDERR_CAP) } : {}) } }
   }
-  if (run.exit === 1 && String(run.stderr ?? "").trim() === "") return { send: false, record: { at, result: GATE_SKIPPED } }
+  const stderr = run.stderr.trim()
+  if (run.exit === 1 && !stderr) return { send: false, record: { at, result: GATE_SKIPPED } }
   const how = run.timedOut ? `timed out after ${run.timedOut}s` : run.startError ? `could not start (${run.startError})` : run.signal ? `ended by signal ${run.signal}` : `exited ${run.exit}`
-  const detail = clip(String(run.stderr ?? "").trim().split("\n")[0], GATE_STDERR_CAP)
+  const detail = clip(stderr.split("\n")[0], GATE_STDERR_CAP)
   const reason = `${how}${detail ? `: ${detail}` : ""}`
   return { send: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason}), prompt delivered anyway` } }
 }
