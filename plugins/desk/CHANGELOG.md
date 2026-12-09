@@ -1,5 +1,33 @@
 # desk plugin — changelog
 
+## 3.2.1003 — 2026-12-09
+
+Added the generic Home Repo mental model across Desk and Crew documentation (`README.md`, `SETUP.md`, `plugins/desk/README.md`, `skills/session-start/SKILL.md`, and Crew's README/skills) and a gentle, non-blocking `sessionStart` nudge in `mcp/src/util/startup-direction.js` when a session opens inside a non-desk Git repository while a registered desk exists on the machine.
+
+When a Crew-only operator (no solo fallback desk) opens a session inside a target code repository, Desk now detects their registered home desk from the machine registry and points them home instead of dropping into `first-run-bootstrap` setup mode. The nudge adds zero bytes when starting from a desk, its subdirectories, or its worktrees, skips headless and read-only child sessions, respects `BOOT_STAND_DOWN`, and can be silenced with `DESK_HOME_REPO_NUDGE=0` or `{"home_repo_nudge": false}` in `_meta/desk.json`.
+
+`task_update` with `log` no longer schedules a background push worker or reports `commit: "queued"` on a non-Git desk, and the background push worker now treats a non-Git folder as having no upstream so it skips cleanly instead of recording `pending_unreadable` and launching the detached problem filer with that folder as its working directory ([#2403](https://github.com/ourostack/desk/issues/2403)).
+
+Desk's MCP server now vendors Ouro UI v1.3.949, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1002 — 2026-12-09
+
+Raised `DEFAULT_MAX_FILE_BYTES` in [`friction-rollup.js`](mcp/src/desk/friction-rollup.js) from 256 KiB to 4 MiB so `friction_rollup` scans and reconciles desks whose `_meta/friction.md` has grown past 256 KiB, and surfaced a non-fatal warning with `skipped` counts whenever any friction file exceeds the scan limit.
+
+Desk's MCP server now vendors Ouro UI v1.3.948, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1001 — 2026-12-09
+
+Desk recognizes its own version again once a version part reaches four digits. The factory's version patterns allowed at most three digits per part, so the first such release failed them: quarantine records lost their `desk_version`, and context and label records naming this Desk were refused. Each part may now have up to six digits, in [`context-schema.js`](mcp/src/factory/context-schema.js), [`evaluate-run.js`](mcp/src/factory/evaluate-run.js) and [`label-schema.js`](mcp/src/factory/label-schema.js).
+
+Desk's MCP server now vendors Ouro UI v1.3.947, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1000 — 2026-12-09
 
 Closed the Desk friction self-reporting loop with clustered rollups, batched GitHub GraphQL reconciliation, atomic cluster batch-shipping, offline `desk_status` backlog signaling, and authorized autonomous drains.

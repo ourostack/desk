@@ -300,10 +300,11 @@ export async function aheadBehindCountsAsync({ root, signal }) {
   return result.status === 0 ? parseAheadBehind(result.stdout) : null
 }
 
-/** True only when Git positively says this checkout has no push target (no remote, or no upstream configured for its branch); a read that failed is not absence. */
+/** True only when Git positively says this checkout has no push target (not a Git repository, no remote, or no upstream configured for its branch); a read that failed is not absence. */
 export function upstreamAbsent(root, spawnGit) {
   const remotes = run(spawnGit, root, ["remote"])
   if (remotes.status === 0 && remotes.stdout.trim() === "") return true
+  if (remotes.status === 128 && /not a git repository/iu.test(String(remotes.stderr))) return true
   const branch = run(spawnGit, root, ["symbolic-ref", "-q", "--short", "HEAD"])
   // A detached HEAD has no upstream.
   if (branch.status === 1) return true

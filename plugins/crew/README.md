@@ -21,6 +21,11 @@ operator's workspace, `crew` is what turns one git repo into a shared workspace 
 - **start a crew** -- give a new or existing repository the workspace layout without deleting or moving
   anything, as a dual-repo workspace (the team's plugin in a separate tooling repository) or a monorepo
   (the plugin in its own `plugins/`). Desk's `crew.js` script does each step.
+- **your Crew workspace is your home repo** -- teammates start everyday agent sessions from the Crew
+  workspace rather than inside a target code repository, so the team's `AGENTS.md`, personal
+  `desks/<alias>/AGENTS.md`, skills, and shared context load automatically while the agent visits code
+  repositories in isolated worktrees. When a session opens inside a code repository instead, Desk adds
+  one gentle startup note pointing back to the registered home desk.
 
 Vendor-neutral. Layers on top of `desk`. A corporate overlay supplies
 the identity skin (how a teammate's writes authenticate); this plugin is the substrate-neutral core.

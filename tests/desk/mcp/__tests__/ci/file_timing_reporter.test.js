@@ -88,8 +88,37 @@ const delayed = async function* (source) {
 export default (source, options) => fileTimingReporter(delayed(source), options)
 `
 
+const readBlockedPid = (pidPath) => {
+  let raw
+  try {
+    raw = readFileSync(pidPath, "utf8").trim()
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  }
+  return /^[1-9]\d*$/u.test(raw) ? Number(raw) : undefined
+}
+
+const atomicPidScript = (pidPath) => `import { renameSync, writeFileSync } from "node:fs";
+const tmp = ${JSON.stringify(`${pidPath}.tmp`)};
+writeFileSync(tmp, String(process.pid));
+renameSync(tmp, ${JSON.stringify(pidPath)});
+setTimeout(() => process.exit(2), 30000);
+`
+
+const delayedEmptyPidScript = (pidPath) => `import { closeSync, openSync, writeFileSync } from "node:fs";
+closeSync(openSync(${JSON.stringify(pidPath)}, "w"));
+setTimeout(() => writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)), 60);
+setTimeout(() => process.exit(2), 30000);
+`
+
 // The blocked fixture starts when the runner spawns it; the reporter learns of it from a separate event stream, so the snapshot is read only once it names the file.
-for (const [label, reporterLag] of [["a prompt reporter", 0], ["a reporter that lags behind the spawned file", 600]]) {
+// The fixture publishes its PID atomically and the reader accepts only a positive integer, so an empty newly-created pid file never parses as 0 and kills the test runner itself (process.kill(0, "SIGTERM")).
+for (const [label, reporterLag, blockedScript] of [
+  ["a prompt reporter", 0, atomicPidScript],
+  ["a reporter that lags behind the spawned file", 600, atomicPidScript],
+  ["a pid file created empty before its digits are flushed", 0, delayedEmptyPidScript],
+]) {
   test(`an interrupted real test runner leaves valid timings naming the blocked file, with ${label}`, async () => {
     const root = await mkTempRoot("file-timing-interrupted-")
     const first = path.join(root, "first.test.mjs")
@@ -103,10 +132,7 @@ for (const [label, reporterLag] of [["a prompt reporter", 0], ["a reporter that 
       reporterUrl = pathToFileURL(lagPath).href
     }
     writeFileSync(first, 'import { test } from "node:test"; test("completed", () => {});\n')
-    writeFileSync(second, `import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
-setTimeout(() => process.exit(2), 30000);
-`)
+    writeFileSync(second, blockedScript(pidPath))
     // These synthetic files contain no measured code; do not multiply the coverage loader's startup in them.
     const env = { ...process.env, NODE_OPTIONS: "", DESK_COVERAGE_TIMINGS_PATH: timingsPath }
     delete env.NODE_TEST_CONTEXT
@@ -122,12 +148,11 @@ setTimeout(() => process.exit(2), 30000);
     let blockedPid
     try {
       const deadline = Date.now() + 15000
-      while (!existsSync(pidPath)) {
+      while ((blockedPid = readBlockedPid(pidPath)) === undefined) {
         assert.equal(child.exitCode, null, stderr)
         assert.ok(Date.now() < deadline, `blocked fixture did not start: ${stderr}`)
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
-      blockedPid = Number(readFileSync(pidPath, "utf8"))
       let before
       while (true) {
         assert.ok(existsSync(timingsPath), `no snapshot while the real file is blocked: ${stderr}`)
@@ -144,8 +169,9 @@ setTimeout(() => process.exit(2), 30000);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")
       await closed
-      if (blockedPid === undefined && existsSync(pidPath)) blockedPid = Number(readFileSync(pidPath, "utf8"))
+      if (blockedPid === undefined) blockedPid = readBlockedPid(pidPath)
       if (blockedPid !== undefined) {
+        assert.ok(Number.isInteger(blockedPid) && blockedPid > 0, `invalid blocked fixture pid: ${blockedPid}`)
         try {
           process.kill(blockedPid, "SIGTERM")
         } catch (error) {
