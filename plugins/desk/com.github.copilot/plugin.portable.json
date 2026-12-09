@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "desk",
-  "version": "3.2.989",
+  "version": "3.2.990",
   "author": {
     "name": "ourostack",
     "url": "https://github.com/ourostack/desk"
