@@ -117,6 +117,18 @@ const identityOf = ({ plugin, plugin_root, source_mirror_path, source_mirror_has
 // The fields of the compact answer that stay empty while the runtime's status is pending.
 const COMPACT_PENDING = ["activation", "write_scope", "sync"]
 
+function compactBacklog(backlog) {
+  if (backlog === null || typeof backlog !== "object") return undefined
+  if (backlog.status === "unavailable") return { status: "unavailable" }
+  if (typeof backlog.open_cards !== "number" || typeof backlog.clusters_ready !== "number" || typeof backlog.drain_due !== "boolean") return undefined
+  return {
+    open_cards: backlog.open_cards,
+    clusters_ready: backlog.clusters_ready,
+    drain_due: backlog.drain_due,
+    ...(backlog.truncated === true ? { truncated: true } : {}),
+  }
+}
+
 /** The compact answer for a full desk_status payload (already merged with the admission fields). */
 export function compactStatus(payload) {
   const syncProblem = syncDegradation(payload.sync?.last_pull)
@@ -154,6 +166,7 @@ export function compactStatus(payload) {
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
     sync: syncLine(payload.sync),
+    ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     plugin_version: payload.runtime?.plugin?.version ?? null,
     ...(typeof payload.plugin_update?.line === "string" ? { plugin_update: { line: payload.plugin_update.line, relay: payload.plugin_update.relay } } : {}),
     ...(payload.runtime?.plugin_root === undefined ? {} : { runtime: identityOf(payload.runtime) }),

@@ -44,6 +44,7 @@ import { TASK_UPDATE_MOVE_FIELDS, TRACK_UPDATE_RENAME_FIELDS } from "../../../..
 import { TRACK_CREATE_FIELDS, TRACK_UPDATE_FIELDS } from "../../../../plugins/desk/mcp/src/tools/track.js"
 import { IMPROVEMENT_OPEN_FIELDS, IMPROVEMENT_NEXT_FIELDS, IMPROVEMENT_UPDATE_FIELDS } from "../../../../plugins/desk/mcp/src/tools/improvement.js"
 import { FRICTION_ADD_FIELDS } from "../../../../plugins/desk/mcp/src/tools/friction.js"
+import { FRICTION_ROLLUP_FIELDS } from "../../../../plugins/desk/mcp/src/tools/friction-rollup.js"
 import { LESSON_ADD_FIELDS } from "../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { NOTE_FIELDS } from "../../../../plugins/desk/mcp/src/tools/note.js"
 import { DESK_SAVE_FIELDS } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
@@ -67,6 +68,7 @@ const HANDLER_FIELDS = {
   track_create: TRACK_CREATE_FIELDS,
   track_update: [...TRACK_UPDATE_FIELDS, ...TRACK_UPDATE_RENAME_FIELDS],
   friction_add: FRICTION_ADD_FIELDS,
+  friction_rollup: FRICTION_ROLLUP_FIELDS,
   lesson_add: LESSON_ADD_FIELDS,
   desk_save: DESK_SAVE_FIELDS,
   note: NOTE_FIELDS,

@@ -178,18 +178,18 @@
     {
       "id": "skill:desk:curator",
       "group": "desk-skills-setup-and-layout",
-      "when": "Claiming the oldest kaizen card and shipping its countermeasure pull request, or giving every pinned corkboard entry a disposition",
+      "when": "Running clustered friction rollups and drains: reconciling closed issues, claiming root-cause clusters, and shipping fixes",
       "effect": "read",
       "errors": [
-        { "code": "claim-held", "means": "improvement_next refuses with claim_held: this machine already holds its one live claim.", "fix": "Leave the card files alone; the refusal says why, and a machine's one live claim lasts 4 hours." },
-        { "code": "none-open", "means": "improvement_next refuses with none_open: no card is available.", "fix": "Take no card; there is nothing to work." },
-        { "code": "headless-session", "means": "improvement_next refuses in a noninteractive or headless session.", "fix": "Take cards from an interactive session with tooling maintenance in its authorized scope." },
+        { "code": "claim-held", "means": "improvement_next refuses with claim_held: this machine or another drain already holds a live claim on the cluster.", "fix": "Leave the card files alone; finish or release the live claim, or pick another cluster." },
+        { "code": "none-open", "means": "improvement_next refuses with none_open: no card is available in that cluster or desk.", "fix": "Take no card; there is nothing to work." },
+        { "code": "headless-session", "means": "improvement_next refuses in a headless evaluator or non-opted-in unattended session.", "fix": "Run from an interactive session or an authorized autonomous maintenance session on an opted-in desk." },
         { "code": "scope-not-authorized", "means": "Tooling maintenance is outside this task's scope, or a helper merely failed during other work.", "fix": "Leave the card and any existing repair owner alone and carry on with the ordinary task." },
         { "code": "human-approval-required", "means": "The owning repository enforces a human approval on the countermeasure pull request.", "fix": "Request it with the exact reviewed head and status, and resume after it." },
         { "code": "cannot-finish", "means": "The claimed card cannot be finished in this session.", "fix": "Call improvement_update with state open and the claim id so the next agent can take it." },
         { "code": "deferral-disposition", "means": "A friction entry's proposed disposition is a deferral such as 'wait and see'.", "fix": "Reject it and encode the entry, or record an explicit no-op with a one-line rationale." }
       ],
-      "uses": ["mcp:improvement_next", "mcp:improvement_update", "mcp:friction_add", "skill:desk:factory-work", "skill:desk:friction-management", "skill:desk:content-routing", "skill:desk:repo-handling", "skill:desk:interaction-style", "skill:desk:using-superpowers-with-desk", "skill:desk:using-desk", "host:Bash"]
+      "uses": ["mcp:desk_status", "mcp:friction_rollup", "mcp:improvement_next", "mcp:improvement_update", "mcp:friction_add", "skill:desk:factory-work", "skill:desk:friction-management", "skill:desk:content-routing", "skill:desk:repo-handling", "skill:desk:using-superpowers-with-desk", "skill:desk:using-desk", "host:Bash"]
     },
     {
       "id": "skill:desk:delightful-decks",
@@ -439,7 +439,7 @@
         { "code": "card-not-filed", "means": "The store issue could not be filed: not opted in, no account, gh unavailable or route unknown.", "fix": "Leave the candidate on the desk with its reason; the loop's mirror step tries the issue again." },
         { "code": "write-prohibited", "means": "The operator gave an explicit no-write instruction for this run.", "fix": "Skip pinning the card; that instruction outranks the capture habit." }
       ],
-      "uses": ["mcp:friction_add", "skill:desk:desk-problem", "skill:desk:content-routing", "skill:desk:curator", "host:Bash"]
+      "uses": ["mcp:friction_add", "mcp:friction_rollup", "mcp:improvement_update", "skill:desk:desk-problem", "skill:desk:content-routing", "skill:desk:curator", "host:Bash"]
     },
     {
       "id": "skill:desk:git-hygiene",

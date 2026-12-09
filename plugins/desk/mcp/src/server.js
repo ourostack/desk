@@ -43,6 +43,7 @@ import { taskSignoff } from "./tools/task-signoff.js"
 import { track_create, track_update } from "./tools/track.js"
 import { taskMoveRequested, moveTaskAlone, trackRenameRequested, renameTrackAlone } from "./tools/move.js"
 import { friction_add } from "./tools/friction.js"
+import { friction_rollup } from "./tools/friction-rollup.js"
 import { improvement_open, improvement_next, improvement_update } from "./tools/improvement.js"
 import { lesson_add } from "./tools/lesson.js"
 import { desk_save } from "./tools/desk-save.js"
@@ -89,6 +90,7 @@ export const TOOL_IMPLS = {
   track_create,
   track_update: (args) => (trackRenameRequested(args.input) ? renameTrackAlone(args) : track_update(args)),
   friction_add,
+  friction_rollup,
   lesson_add,
   desk_save,
   note,
@@ -328,7 +330,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     }
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
-      queryRouter: searchRouter(target.search), signal,
+      queryRouter: searchRouter(target.search), signal, env,
     })
     let stageStore = null
     let result = name === "task_archive" && nativeStageTraceEnabled(env)

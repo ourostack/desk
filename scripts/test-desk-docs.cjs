@@ -164,6 +164,7 @@ const MCP_TOOL_NAMES = Object.freeze([
   "track_create",
   "track_update",
   "friction_add",
+  "friction_rollup",
   "lesson_add",
   "note",
   "improvement_open",

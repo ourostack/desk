@@ -1458,8 +1458,8 @@ contract("every improvement tool named in a skill or doc is registered, and the 
 });
 requires(
   "plugins/desk/skills/curator/SKILL.md",
-  "curator requires authorized maintenance scope and keeps the friction pass operator-asked",
-  /^description: [^\n]*improvement_next[^\n]*\n[\s\S]+## The improvement-card routine[\s\S]+this task's authorized scope[\s\S]+improvement_next[\s\S]+money on a human's payment method[\s\S]+passkey, password or MFA code only a human holds[\s\S]+irreversible destructive action[\s\S]+every ruling[\s\S]+countermeasure pull request[\s\S]+andon first[\s\S]+andon-dismissed[\s\S]+improvement_update[\s\S]+claim_id[\s\S]+`wont_fix`[\s\S]+`duplicate`[\s\S]+`not_reproducible`[\s\S]+## The friction backlog pass[\s\S]+only when the operator asks[\s\S]+## Process/mu,
+  "curator requires authorized maintenance scope and drains clustered friction autonomously",
+  /^description: [^\n]*improvement_next[^\n]*\n[\s\S]+## The improvement-card routine[\s\S]+this task's authorized scope[\s\S]+friction_rollup[\s\S]+improvement_next[\s\S]+money on a human's payment method[\s\S]+passkey, password or MFA code only a human holds[\s\S]+irreversible destructive action[\s\S]+every ruling[\s\S]+countermeasure pull request[\s\S]+andon first[\s\S]+andon-dismissed[\s\S]+improvement_update[\s\S]+claim_id[\s\S]+`wont_fix`[\s\S]+`duplicate`[\s\S]+`not_reproducible`[\s\S]+`reconciled`[\s\S]+## The friction backlog pass[\s\S]+friction_rollup[\s\S]+drain_due[\s\S]+## Process/mu,
 );
 requires(
   "plugins/desk/skills/curator/SKILL.md",
@@ -1568,8 +1568,8 @@ contract("the improvement-loop bounds in the doc are the constants in the code",
 });
 requires(
   "plugins/desk/mcp/README.md",
-  "the MCP readme lists the three improvement tools",
-  /## Tools exposed \(21\)[\s\S]+`improvement_open`[\s\S]+`improvement_next`[\s\S]+`improvement_update`[\s\S]+All 21 tools are wired/u,
+  "the MCP readme lists the improvement and friction rollup tools",
+  /## Tools exposed \(22\)[\s\S]+`improvement_open`[\s\S]+`improvement_next`[\s\S]+`improvement_update`[\s\S]+`friction_rollup`[\s\S]+All 22 tools are wired/u,
 );
 contract("the changelog text for the loop has no heading and says what changed for the reader", () => {
   // Before a release the text is the fragment. The release folds the fragment into the changelog and deletes it, and

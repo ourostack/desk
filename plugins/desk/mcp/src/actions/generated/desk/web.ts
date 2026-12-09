@@ -14,6 +14,7 @@ export const componentAx = {
     { id: "desk-status", summary: "Check that Desk is ready for this session.", effect: "private", agent: true },
     { id: "desk-doctor", summary: "Check Desk's runtime, and repair or reindex it when asked.", effect: "private", agent: true },
     { id: "improvement-next", summary: "Take the next improvement card to work on.", effect: "private", agent: true },
+    { id: "friction-rollup", summary: "Cluster open friction by root cause and optionally reconcile closed GitHub issues.", effect: "private", agent: true },
     { id: "task-focus", summary: "Declare the task this session is working on.", effect: "private", agent: true },
   ],
 } as const;
@@ -28,6 +29,7 @@ export const twins = {
     "desk-status": "desk desk-status",
     "desk-doctor": "desk desk-doctor",
     "improvement-next": "desk improvement-next",
+    "friction-rollup": "desk friction-rollup",
     "task-focus": "desk task-focus",
   },
   refuseAs: {
@@ -43,6 +45,7 @@ export const controls = {
   "desk-status": { label: "Desk status", description: "Check that Desk is ready for this session.", consent: "read", props: { "data-ax-action": "desk-status" } },
   "desk-doctor": { label: "Desk doctor", description: "Check Desk's runtime, and repair or reindex it when asked.", consent: "write", props: { "data-ax-action": "desk-doctor" } },
   "improvement-next": { label: "Next improvement", description: "Take the next improvement card to work on.", consent: "write", props: { "data-ax-action": "improvement-next" } },
+  "friction-rollup": { label: "Roll up friction", description: "Cluster open friction by root cause and optionally reconcile closed GitHub issues.", consent: "write", props: { "data-ax-action": "friction-rollup" } },
   "task-focus": { label: "Task focus", description: "Declare the task this session is working on.", consent: "read", props: { "data-ax-action": "task-focus" } },
 } as const;
 
@@ -53,6 +56,8 @@ export const cliInput: Readonly<Record<string, Readonly<Record<string, string>>>
   "desk-context": { "token-budget": "tokenBudget" },
   "desk-status": { "has-instructions": "hasInstructions" },
   "desk-doctor": { "factory-consent": "factoryConsent" },
+  "improvement-next": { "cluster-id": "clusterId" },
+  "friction-rollup": { "archive-cluster": "archiveCluster", "min-cluster-size": "minClusterSize", "max-open-items": "maxOpenItems", "max-age-hours": "maxAgeHours" },
   "task-focus": { "display-label": "displayLabel" },
 };
 

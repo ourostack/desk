@@ -16,6 +16,7 @@ export const TOOL_NAMES = [
   "track_create",
   "track_update",
   "friction_add",
+  "friction_rollup",
   "lesson_add",
   "desk_save",
   // Teammate notes (Crew)
@@ -60,7 +61,7 @@ const HAND_WRITTEN_DESCRIPTIONS = {
   improvement_open:
     "Use when a case needs an improvement card: open one on the desk, find it already open, or reopen a closed one. `source` and `id` name the case (the card key is <source>:<id>). Desk builds every title, and a passed `title` is refused as `title_not_allowed`.",
   improvement_update:
-    "Use when you ship, release or close a card you hold the claim on, with its `key` and `claim_id`: ship it (`countermeasure` is the pull request URL; `state` \"shipped\" or omitted), release it (`state` \"open\") or close it (`state` \"closed_unverified\" with `close_reason`).",
+    "Use when you ship, release or close a card you hold the claim on, with its `key` and `claim_id`: ship it (`countermeasure` is the pull request URL; `state` \"shipped\" or omitted), release it (`state` \"open\") or close it (`state` \"closed_unverified\" with `close_reason`). Pass `card_keys` to ship or close a whole cluster in one commit, and `archive_friction: true` to archive matching friction entries together.",
 }
 
 export const TOOL_DESCRIPTIONS = Object.freeze({

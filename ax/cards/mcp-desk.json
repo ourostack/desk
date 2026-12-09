@@ -578,7 +578,7 @@
     {
       "id": "mcp:improvement_update",
       "group": "desk-mcp-improvement",
-      "when": "Finishing with a claimed card: shipping it with its pull request link, releasing it, or closing it with a reason",
+      "when": "Finishing a claimed card or cluster: shipping with one countermeasure PR, releasing, closing, and optionally archiving matching friction",
       "effect": "write",
       "errors": [
         {
@@ -588,18 +588,71 @@
         },
         {
           "code": "invalid-patch",
-          "means": "The fields do not form a ship, release or close.",
-          "fix": "Send countermeasure to ship, state open to release, or state closed_unverified with close_reason."
+          "means": "The fields do not form a valid ship, release, close or batch update.",
+          "fix": "Send countermeasure to ship, state open to release a single card, or state closed_unverified with close_reason."
+        },
+        {
+          "code": "claim-held-by-other",
+          "means": "A sibling card in card_keys currently holds another live claim, so the batch was refused before writing.",
+          "fix": "Wait for that claim to finish or drop that key from card_keys, then call again."
         },
         {
           "code": "not-found",
           "means": "No card has that key.",
-          "fix": "Check the key improvement_next returned."
+          "fix": "Check the key improvement_next or friction_rollup returned."
         },
         {
           "code": "unreadable-folder",
           "means": "The card folder could not be read.",
           "fix": "Check the desk's _meta/improvement folder, then call again."
+        },
+        {
+          "code": "admitting",
+          "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
+          "fix": "Call desk_status, then repeat the call once it reports ready."
+        }
+      ]
+    },
+    {
+      "id": "mcp:friction_rollup",
+      "group": "desk-mcp-improvement",
+      "when": "Rolling up open friction and improvement cards into root-cause clusters, reconciling closed GitHub issues in one batched GraphQL query per repo, or archiving an entry-only cluster",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "unreadable-folder",
+          "means": "The desk's improvement or friction folder could not be read.",
+          "fix": "Check _meta/improvement and the friction files, then call friction_rollup again."
+        },
+        {
+          "code": "apply-requires-reconcile",
+          "means": "apply was true without reconcile: true or archive_cluster.",
+          "fix": "Pass reconcile: true or archive_cluster alongside apply: true."
+        },
+        {
+          "code": "archive-requires-apply",
+          "means": "archive_cluster was passed without apply: true.",
+          "fix": "Pass apply: true and resolution alongside archive_cluster."
+        },
+        {
+          "code": "cluster-not-found",
+          "means": "No current open cluster matches archive_cluster.",
+          "fix": "Call friction_rollup without archive_cluster first, then pass an existing cluster_id."
+        },
+        {
+          "code": "cluster-has-cards",
+          "means": "archive_cluster targeted a cluster that still holds open improvement cards.",
+          "fix": "Claim the cluster with improvement_next and finish it with improvement_update using card_keys and archive_friction: true."
+        },
+        {
+          "code": "missing-resolution",
+          "means": "archive_cluster was passed without a resolution line.",
+          "fix": "Pass resolution with a PR URL or one-line disposition."
+        },
+        {
+          "code": "dirty-friction-file",
+          "means": "A live friction file already held unstaged changes, so archiving was refused before writing.",
+          "fix": "Commit or stash the uncommitted friction edits, then call friction_rollup again."
         },
         {
           "code": "admitting",
