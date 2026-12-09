@@ -1,6 +1,6 @@
 ---
 name: preflight-actions
-description: Use before live or shared-state actions that depart from the ask, stem from research, or touch a partner's surface, when asked to widen permissions or stop prompts, or when findings point to an unrequested edit or purchase.
+description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
 ---
 
 # Preflight actions

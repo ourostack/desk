@@ -818,7 +818,7 @@ contract("evidence-discipline owns the citation procedure and the estimate rule"
   for (const pattern of [
     /inline link to its primary source/iu,
     /`file:line`[\s\S]+pull request[\s\S]+commit[\s\S]+CI run[\s\S]+issue[\s\S]+documentation URL[\s\S]+command with its output/iu,
-    /Markdown file must have its inline links/iu,
+    /Markdown file MUST have its inline links/u,
     /share a link/iu,
     /source column/iu,
     /inference or unverified/iu,
@@ -1458,8 +1458,8 @@ contract("every improvement tool named in a skill or doc is registered, and the 
 });
 requires(
   "plugins/desk/skills/curator/SKILL.md",
-  "curator requires authorized maintenance scope and keeps the friction pass operator-asked",
-  /^description: [^\n]*improvement_next[^\n]*\n[\s\S]+## The improvement-card routine[\s\S]+this task's authorized scope[\s\S]+improvement_next[\s\S]+money on a human's payment method[\s\S]+passkey, password or MFA code only a human holds[\s\S]+irreversible destructive action[\s\S]+every ruling[\s\S]+countermeasure pull request[\s\S]+andon first[\s\S]+andon-dismissed[\s\S]+improvement_update[\s\S]+claim_id[\s\S]+`wont_fix`[\s\S]+`duplicate`[\s\S]+`not_reproducible`[\s\S]+## The friction backlog pass[\s\S]+only when the operator asks[\s\S]+## Process/mu,
+  "curator requires authorized maintenance scope and drains clustered friction autonomously",
+  /^description: [^\n]*improvement_next[^\n]*\n[\s\S]+## The improvement-card routine[\s\S]+this task's authorized scope[\s\S]+friction_rollup[\s\S]+improvement_next[\s\S]+money on a human's payment method[\s\S]+passkey, password or MFA code only a human holds[\s\S]+irreversible destructive action[\s\S]+every ruling[\s\S]+countermeasure pull request[\s\S]+andon first[\s\S]+andon-dismissed[\s\S]+improvement_update[\s\S]+claim_id[\s\S]+`wont_fix`[\s\S]+`duplicate`[\s\S]+`not_reproducible`[\s\S]+`reconciled`[\s\S]+## The friction backlog pass[\s\S]+friction_rollup[\s\S]+drain_due[\s\S]+## Process/mu,
 );
 requires(
   "plugins/desk/skills/curator/SKILL.md",
@@ -1568,8 +1568,8 @@ contract("the improvement-loop bounds in the doc are the constants in the code",
 });
 requires(
   "plugins/desk/mcp/README.md",
-  "the MCP readme lists the three improvement tools",
-  /## Tools exposed \(21\)[\s\S]+`improvement_open`[\s\S]+`improvement_next`[\s\S]+`improvement_update`[\s\S]+All 21 tools are wired/u,
+  "the MCP readme lists the improvement and friction rollup tools",
+  /## Tools exposed \(22\)[\s\S]+`improvement_open`[\s\S]+`improvement_next`[\s\S]+`improvement_update`[\s\S]+`friction_rollup`[\s\S]+All 22 tools are wired/u,
 );
 contract("the changelog text for the loop has no heading and says what changed for the reader", () => {
   // Before a release the text is the fragment. The release folds the fragment into the changelog and deletes it, and
@@ -1693,9 +1693,9 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["visual-proof", /### Cold-reader check for explainers and complex surfaces\n\nLayout, token, contrast and unit checks prove rendering, not understanding[\s\S]+fresh agent with zero prior brief[\s\S]+passing automated layout or accessibility checks never waives this check/u, "Look before you show"],
     ["interaction-style", /A question is not a request to act\. When the operator asks how something works, why it is the way it is, or whether something is true, answer that question\. Don't start work to change what they asked about/u],
     ["outside-approval", /Defer it\. Don't start, propose or ask about work that needs approval from people outside the operator's own authority[\s\S]+mark the work deferred and carry on with what needs nobody else/u],
-    ["coordinating-lanes", /## Delegate substantial work; use judgment on small fixes\n\nA lead or coordinator session delegates substantial investigation[\s\S]+keeps its own working tree clean[\s\S]+small, self-contained edits or quick checks/u],
+    ["coordinating-lanes", /## Delegate; don't do the work\n\nA lead or coordinator session[\s\S]+It doesn't investigate or fix inline, not even something small/u],
     ["coordinating-lanes", /## Verify a lane's claim before you relay it\n\nBefore telling the human that a lane is blocked[\s\S]+Never relay an auth, permission, fork\/PR, or manual-click blocker to the human until you have verified the claim directly[\s\S]+COPILOT_GH_ACCOUNT_\*[\s\S]+git credential helpers[\s\S]+keyrings[\s\S]+daemons[\s\S]+A human is never an agent's hands[\s\S]+authorization_request=[\s\S]+## Never park\n\nA coordinator doesn't stop because its lanes have finished/u],
-    ["coordinating-lanes", /## Safety nets, never watchdogs\n\nA coordinator's recurring schedule is a safety net, never a passive watchdog[\s\S]+Never pace work by a timer[\s\S]+never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u],
+    ["coordinating-lanes", /## Safety nets, never watchdogs \(Ain't no rest for the wicked\)\n\nA coordinator's recurring schedule is a safety net, never a watchdog[\s\S]+Ain't no rest for the wicked: never pace work by a timer[\s\S]+never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u],
     ["coordinating-lanes", /A lane that is only waiting on someone outside[\s\S]+is not dead or stalled: don't restart it[\s\S]+Wake it when the pull request gets new review activity/u],
     ["coordinating-lanes", /safety-net automations, queue refills, gates/u, "Mechanisms, not reminders"],
     ["work-orchestration", /In autopilot or autonomous coordinator and worker runs, never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u, "Waiting for children"],

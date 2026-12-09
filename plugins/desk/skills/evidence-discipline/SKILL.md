@@ -1,6 +1,6 @@
 ---
 name: evidence-discipline
-description: Use before a recommendation or claim resting on external, mutable or unverified facts, quoting estimates, when the answer you have arrived at is complex, writing factual claims, tests, or polls, or when desk and live state disagree. Not needed for a routine status read.
+description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, and when desk records disagree with a live source. Not needed for a routine status read from its source.
 ---
 
 # Evidence discipline
@@ -15,7 +15,7 @@ The rules are siblings, not steps. Each is short, has a clear trigger, and appli
 
 **What to do.**
 
-- **Link the source inline, next to the claim.** A source is a `file:line`, a pull request, commit, CI run or issue URL, a documentation URL, or a command with its output. Anything written to a Markdown file must have its inline links, because the reader of a file cannot ask where a claim came from.
+- **Link the source inline, next to the claim.** A source is a `file:line`, a pull request, commit, CI run or issue URL, a documentation URL, or a command with its output. Anything written to a Markdown file MUST have its inline links, because the reader of a file cannot ask where a claim came from.
 - **Share a link across consecutive claims from one source**, and give a table a source column instead of a link per cell.
 - **Label what you cannot source.** Write "inference:" or "unverified:" in front of it; a plausible claim with no source is not a fact.
 - **Your own actions link to the artifact.** "Merged", "tests pass" and "PR opened" link to the merge, the CI run or test output, and the pull request. Because the link must exist, no action is announced before it has happened.

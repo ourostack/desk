@@ -87,3 +87,9 @@ Four narrow test updates accompanied obsolete phrase/hash checks (zero safety in
 2. `tests/desk/mcp/__tests__/activation/superpowers_online_evaluation.test.js`: updated SHA-256 of `online-evaluation/SKILL.md` after trimming its 454-char frontmatter description to 170 chars (body unchanged).
 3. `tests/desk/mcp/__tests__/scripts/superpowers_literal_hook.test.js`: adjusted the local-disk stub inside the mock `inspectSource` test so `localSha256` files match their mock upstream hash while keeping `hooks/run-hook.cmd`'s real `upstreamPath` check untouched.
 4. `scripts/test-upstream-sources.cjs`, `scripts/test-refresh-superpowers.cjs`, `tests/desk/mcp/__tests__/activation/{superpowers_provider,superpowers_callers}.test.js`: extended lock verification to `file.localSha256 ?? file.sha256` and added a regression test proving upstream refreshes cannot silently overwrite `localSha256` files.
+
+## Step 7 — Empirical Live Eval Findings (`gpt-6.1-sol` subject / `claude-opus-5.5` judge)
+
+Live behavioral evals (`node scripts/skill-evals.cjs run`) validated all unhobbled skill suites and caught two concrete regressions that were reverted to preserve verified behavior:
+1. **`coordinating-lanes` delegation boundary:** Replacing `"Delegate; don't do the work"` with `"use judgment on small fixes"` caused the coordinator subject in `principle-moments/verify-auth-blocker-before-relay` to run 16 inline `bash` turns probing credentials instead of delegating. Kept the original `coordinating-lanes/SKILL.md` wording intact.
+2. **Skill-triggering frontmatter descriptions:** Compressing trigger phrases in `evidence-discipline`, `live-ui-iteration`, `interaction-style`, `operator-voice-comments`, and `preflight-actions` reduced skill activation on narrow behavioral cases (`state-transition-fixed-prior`, `ui-feedback-live`). Kept those 6 small skills at their proven `origin/main` versions while preserving all 42+ unhobbled Superpowers and Desk skills.
