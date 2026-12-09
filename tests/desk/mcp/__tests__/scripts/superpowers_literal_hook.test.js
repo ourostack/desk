@@ -34,7 +34,11 @@ test("the actual vendored run-hook.cmd has no heredoc and preserves distinct ups
   assert.equal(hash(Buffer.from(actual)), provenance.outputs[0].sha256)
   const text = readFileSync(path.join(repo, "upstream-sources.lock.json"), "utf8")
   assert.equal(formatLock(lock, compactSources(text, lock)), text)
-  const inspected = inspectSource(source, {
+  const mockSource = {
+    ...source,
+    files: source.files.map((entry) => (entry.localSha256 !== undefined ? { ...entry, sha256: entry.localSha256 } : entry)),
+  }
+  const inspected = inspectSource(mockSource, {
     repository: () => ({ full_name: source.repository, default_branch: "main", html_url: "https://github.com/obra/superpowers", license: { spdx_id: "MIT" } }),
     latestRelease: () => null,
     commit: () => ({ sha: source.commit }),

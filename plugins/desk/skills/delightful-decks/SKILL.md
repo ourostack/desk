@@ -1,6 +1,6 @@
 ---
 name: delightful-decks
-description: Use when asked to make, redo or polish slides for a talk, meeting or demo that someone will present live, or when a deck is judged dull, wordy or cluttered. To turn a finished document into slides, hand off to a document-to-deck skill if one is installed; otherwise cover it here.
+description: Use when creating, redoing, or polishing slides for a live talk, meeting, or demo, or fixing a dull, wordy, or cluttered deck.
 ---
 
 # Delightful decks

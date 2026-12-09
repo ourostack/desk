@@ -214,10 +214,17 @@ function buildFixture(tempRoot, deskVersion = currentDesk) {
   git(upstreamDir, "config", "user.email", "fixture@example.invalid");
   git(upstreamDir, "config", "core.autocrlf", "false");
   git(upstreamDir, "config", "commit.gpgsign", "false");
+  const syntheticUpstreamHashes = new Map();
   for (const file of superpowersSource.files) {
     const target = path.join(upstreamDir, file.sourcePath);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(repoRoot, file.upstreamPath ?? file.generatedPath), target);
+    if (file.localSha256 !== undefined) {
+      const baseline = Buffer.from(`upstream baseline for ${file.sourcePath}\n`);
+      fs.writeFileSync(target, baseline);
+      syntheticUpstreamHashes.set(file.sourcePath, hash(baseline));
+    } else {
+      fs.copyFileSync(path.join(repoRoot, file.upstreamPath ?? file.generatedPath), target);
+    }
   }
   const writeManifest = (version) => {
     fs.mkdirSync(path.join(upstreamDir, ".claude-plugin"), { recursive: true });
@@ -233,7 +240,14 @@ function buildFixture(tempRoot, deskVersion = currentDesk) {
   git(upstreamDir, "commit", "--quiet", "--message", "locked payload");
   const base = git(upstreamDir, "rev-parse", "HEAD");
   const lockPath = path.join(root, "upstream-sources.lock.json");
-  fs.writeFileSync(lockPath, fs.readFileSync(lockPath, "utf8").replace(superpowersSource.commit, base));
+  const fixtureLock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  const fixtureSource = fixtureLock.sources.find((source) => source.id === "obra-superpowers");
+  fixtureSource.commit = base;
+  for (const file of fixtureSource.files) {
+    if (syntheticUpstreamHashes.has(file.sourcePath)) file.sha256 = syntheticUpstreamHashes.get(file.sourcePath);
+  }
+  const { formatLock, compactSources } = require("./check-upstream-sources.cjs");
+  fs.writeFileSync(lockPath, formatLock(fixtureLock, compactSources(fs.readFileSync(lockPath, "utf8"), fixtureLock)));
   hookCompat.generate({ root });
   return { root, upstreamDir, base, writeManifest };
 }
@@ -267,7 +281,7 @@ function readFixture(root, file) {
   return fs.readFileSync(path.join(root, file), "utf8");
 }
 
-const skillFile = superpowersSource.files.find((file) => file.sourcePath === "skills/using-superpowers/SKILL.md");
+const skillFile = superpowersSource.files.find((file) => file.sourcePath === "skills/brainstorming/visual-companion.md");
 const [major, minor] = currentSuperpowers.split(".").map(Number);
 const newerUpstream = `${major}.${minor + 1}.0`;
 
@@ -313,13 +327,18 @@ for (const fixtureDeskVersion of new Set([currentDesk, "3.2.0-alpha.9", "3.2.0-r
       notes: [],
     });
 
-    // The payload is byte-identical to upstream and the lock records it.
+    // Unmodified upstream files are copied byte-for-byte; locally maintained files (localSha256) stay intact.
     const fixtureLock = JSON.parse(readFixture(root, "upstream-sources.lock.json"));
     const refreshed = fixtureLock.sources.find((source) => source.id === "obra-superpowers");
     assert.equal(refreshed.commit, executableHead);
     for (const file of refreshed.files) {
       const blob = execFileSync("git", ["-C", upstreamDir, "cat-file", "blob", `HEAD:${file.sourcePath}`]);
-      assert.equal(Buffer.compare(fs.readFileSync(path.join(root, file.upstreamPath ?? file.generatedPath)), blob), 0, file.sourcePath);
+      const onDisk = fs.readFileSync(path.join(root, file.upstreamPath ?? file.generatedPath));
+      if (file.localSha256 !== undefined) {
+        assert.equal(hash(onDisk), file.localSha256, `${file.sourcePath} downstream edit must stay intact`);
+      } else {
+        assert.equal(Buffer.compare(onDisk, blob), 0, file.sourcePath);
+      }
       assert.equal(file.sha256, hash(blob));
     }
     assert.deepEqual(fixtureLock.sources.filter((source) => source.id !== "obra-superpowers"), lock.sources.filter((source) => source.id !== "obra-superpowers"));
@@ -834,6 +853,19 @@ for (const changedPath of [
     const success = spawnSync(process.execPath, [path.join(__dirname, "refresh-superpowers.cjs"), "--upstream-dir", upstreamDir, "--root", root], { encoding: "utf8" });
     assert.equal(success.status, 0, success.stderr);
     assert.equal(JSON.parse(success.stdout).changed, false);
+
+    // An upstream change to a locally maintained file (localSha256) refuses silent overwrite so downstream edits are reconciled deliberately.
+    const maintained = superpowersSource.files.find((file) => file.localSha256 !== undefined);
+    if (maintained) {
+      const beforeDisk = fs.readFileSync(path.join(root, maintained.generatedPath), "utf8");
+      fs.appendFileSync(path.join(upstreamDir, maintained.sourcePath), "\nUpstream edit to maintained skill.\n");
+      commitChange(upstreamDir, "upstream change on maintained file");
+      assert.throws(
+        () => refresh({ root, upstream: require("./check-upstream-sources.cjs").createGitTreeReader({ dir: upstreamDir }) }),
+        new RegExp(`upstream changed locally maintained file ${maintained.sourcePath.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u"),
+      );
+      assert.equal(fs.readFileSync(path.join(root, maintained.generatedPath), "utf8"), beforeDisk, "downstream edits must stay untouched on refusal");
+    }
   } finally {
     removeFixture(tempRoot);
   }

@@ -1,6 +1,6 @@
 ---
 name: dragon-hunt
-description: Run an adversarial end-to-end bug hunt across product, backend, auth, data, integrations, MCP/agent surfaces, and deployment assumptions. Use when the user wants the agent to find, prove, fix, test, and log every reachable defect before declaring a system ready.
+description: Use when asked to run an adversarial end-to-end bug hunt across product, backend, auth, data, integrations, and deployment surfaces before declaring a system ready.
 ---
 
 # Dragon Hunt

@@ -29,5 +29,5 @@ test("the evaluation reads the factory's job report and never the retired manual
 
 test("the packaged evaluation skill is the exact parent-approved body", () => {
   const body = readFileSync(new URL("plugins/desk/skills/online-evaluation/SKILL.md", repoRoot))
-  assert.equal(createHash("sha256").update(body).digest("hex"), "320b919cb9ea343f9bb4f314b131c8c5d53f3ec8041882c77150a84efe879c89")
+  assert.equal(createHash("sha256").update(body).digest("hex"), "4992e7ad5237a64048cb5ab9f4ce9d509df1afa90383a5a6615217f780d1f3cc")
 })

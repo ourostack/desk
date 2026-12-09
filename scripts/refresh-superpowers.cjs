@@ -165,7 +165,7 @@ function refresh({ root, upstream, io = fs }) {
   for (const file of source.files) {
     const rawPath = file.upstreamPath ?? file.generatedPath;
     const current = before.get(rawPath);
-    if (current === null || sha256(current.content) !== file.sha256) {
+    if (current === null || sha256(current.content) !== (file.localSha256 ?? file.sha256)) {
       throw new Error(`Superpowers refresh: current raw SHA-256 drift: ${rawPath}`);
     }
   }

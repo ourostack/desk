@@ -1,6 +1,6 @@
 ---
 name: pr-feedback-on-own-pr
-description: Work through requested review feedback on the operator's own pull request and route fixes to the implementation owner. Use also before accepting, dismissing, replying to or resolving any review item on it. Not for another author's PR.
+description: Use when addressing review feedback on the operator's own PR, or before accepting, dismissing, replying to, or resolving review threads. Not for another author's PR.
 ---
 
 # pr-feedback-on-own-pr

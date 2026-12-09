@@ -1,6 +1,6 @@
 ---
 name: pr-surface-hygiene
-description: Rules for writing and auditing PR descriptions and comments, and the Tim check every PR passes before it reaches GitHub or a reviewer. Use before drafting or opening a PR, changing its body, marking it ready or requesting review, and before publishing comments.
+description: Use before drafting, opening, or editing a PR description, marking a PR ready or requesting review, or publishing top-level PR comments.
 ---
 
 # PR surface hygiene

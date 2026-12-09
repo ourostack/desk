@@ -1,6 +1,6 @@
 ---
 name: runtime-symptom-investigation
-description: Use when the operator reports a runtime symptom (error, regression, unexpected output, slowdown), to investigate the running system before reading source, and before writing any bug fix, to fix the one place it broke.
+description: Use when investigating a runtime symptom (error, regression, unexpected output, slowdown) before reading source or writing a bug fix.
 ---
 
 # Runtime-symptom investigation
@@ -36,7 +36,7 @@ Code analysis builds models of MECHANISM. Many mechanisms produce similar sympto
 
 5. **Update the hypothesis space.** Repeat step 4 until one hypothesis remains.
 
-6. **Only THEN go deep on code mechanism.** Use code analysis to confirm and explain the surviving hypothesis, not to discover it. Trace the code path from the entry point the evidence names instead of searching blind (Ari, 2026-11-11 17:59 PT: "dont just blindly search, trace the code! ... work smart, not hard"). When an approach is not working or is taking far too long, change lanes (Ari, 2026-11-09 10:49 PT: "none of these are things that should take DAYS ... work smart, not hard ... if an approach isn't working or is taking far too long, we need to change lanes").
+6. **Only then go deep on code mechanism.** Use code analysis to confirm and explain the surviving hypothesis, not to discover it. Trace the code path from the entry point the evidence names instead of searching blind. When an approach is not working or is taking far too long, change lanes.
 
 ### Prove the cause before changing behavior
 
@@ -92,8 +92,6 @@ The "narrow hypothesis space" principle has a specific runtime corollary that's 
 **What to do.** Stop polling. Inspect, in this order, whichever applies: (1) the supervisor's last-result code (`Get-ScheduledTask | Get-ScheduledTaskInfo`, `systemctl status`, `kubectl describe cronjob`); (2) the most recent iter log file's tail; (3) any orphan process list; (4) `ls -lt` on the artifact directory to see if anything wrote in the last N minutes. The question shifts from "what's the count?" to "what is the runtime ACTUALLY doing?"
 
 **Anti-pattern.** Polling `iter-count=0` for 90 minutes while assuming "any minute now." Polling is for change-detection on a known-healthy runtime, not for diagnosis of a maybe-stuck one.
-
-**Why this rule lives here.** This skill's core principle is "narrow the hypothesis space; pick cheap discriminators." Continued polling on a stuck metric narrows nothing — every subsequent poll gives the same zero-information observation. The runtime-state inspect is a different observation type (state of supervisor, freshness of artifacts, presence of orphans) and discriminates between hypotheses ("is the supervisor firing iterations at all?" / "are iterations firing but failing silently?" / "did the runtime exit and not get restarted?").
 
 **Cross-link.** Pairs with `../evidence-discipline/SKILL.md` "smoke before infinity" — if the smoke gate caught the per-iter failure, the polled metric would never be reading zero in the first place.
 

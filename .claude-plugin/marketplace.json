@@ -28,7 +28,7 @@
       "name": "superpowers",
       "source": "./plugins/superpowers",
       "description": "Superpowers 6.4.2, vendored from upstream as Epoch 2's engineering method.",
-      "version": "7.0.2",
+      "version": "7.0.3",
       "category": "workflow",
       "tags": [
         "engineering",
