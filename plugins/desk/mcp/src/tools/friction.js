@@ -203,7 +203,7 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  * { status: "added", path, kaizen: <code>, commit? } when the card was not
  * filed.
  */
-export async function friction_add({ deskRoot, input, person = null, search, env = process.env, now, fileCard = fileKaizenCard, fileIssue = fileToolIssue, commitCard = writeCardCommitted, spawnGit = spawnSync, schedulePush = schedulePushDefault, lesson }) {
+export async function friction_add({ deskRoot, input, person = null, search, env = process.env, now, fileCard = fileKaizenCard, fileIssue = fileToolIssue, commitCard = writeCardCommitted, spawnGit = spawnSync, schedulePush = schedulePushDefault, lesson, lockWaitMs }) {
   const values = input ?? {}
   const { track, theme } = values
   const errorCode = values.error_code
@@ -303,7 +303,7 @@ export async function friction_add({ deskRoot, input, person = null, search, env
   if (fingerprint !== null) entry = `${entry.trimEnd()}\n\nImprovement card key: \`friction_candidate:${fingerprint}\`.`
   const trimmedBody = entry.endsWith("\n") ? entry : `${entry}\n`
   const prefix = deskRelativePath(deskRoot, personPrefix(deskRoot, person))
-  const writeOutcome = await withFrictionLock({ deskRoot, personPrefix: prefix }, async () => {
+  const writeOutcome = await withFrictionLock({ deskRoot, personPrefix: prefix, lockWaitMs }, async () => {
     if (await pathExists(filePath)) {
       // Append with a separator so each entry is visually distinct.
       const existing = await fs.readFile(filePath, "utf8")

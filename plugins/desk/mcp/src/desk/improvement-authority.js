@@ -15,7 +15,7 @@ export const DEFAULT_DRAIN_THRESHOLDS = Object.freeze({
 
 const PREFIX_SEGMENT = /^[A-Za-z0-9._-]+$/u
 
-function metaDirFor(deskRoot, personPrefix = "") {
+function metaDirFor(deskRoot, personPrefix) {
   if (typeof deskRoot !== "string" || !path.isAbsolute(deskRoot)) return null
   const segments = personPrefix === "" ? [] : String(personPrefix).split("/")
   if (!segments.every((segment) => PREFIX_SEGMENT.test(segment) && segment !== "." && segment !== "..")) return null
@@ -31,7 +31,7 @@ function readJsonSafe(file) {
   }
 }
 
-const positiveInt = (value, fallback, max = 10000) => (
+const positiveInt = (value, fallback, max) => (
   Number.isInteger(value) && value >= 1 && value <= max ? value : fallback
 )
 
@@ -39,7 +39,7 @@ const positiveInt = (value, fallback, max = 10000) => (
  * Reads optional desk-level drain config from `_meta/friction-drain.json` (falling back to `autonomous_drain` in
  * `_meta/factory.json`). Missing or unreadable files yield safe defaults (`autonomous_drain: null`).
  */
-export function readDrainConfig({ deskRoot, personPrefix = "" } = {}) {
+export function readDrainConfig({ deskRoot, personPrefix = "" }) {
   const meta = metaDirFor(deskRoot, personPrefix)
   const drain = meta === null ? null : readJsonSafe(path.join(meta, "friction-drain.json"))
   const factory = meta === null ? null : readJsonSafe(path.join(meta, "factory.json"))
@@ -68,11 +68,10 @@ const isTruthyFlag = (value) => /^(1|true|yes)$/iu.test(String(value ?? "").trim
  * - Desk opt-in (`autonomous_drain: true`) authorizes autonomous claims when the caller also passes `autonomous: true`.
  * - Headless factory evaluator sessions (`DESK_FACTORY_HEADLESS`) are always refused by the caller/headless guard.
  */
-export function isAutonomousDrainAuthorized({ deskRoot, personPrefix = "", env = process.env, autonomous = false } = {}) {
+export function isAutonomousDrainAuthorized({ deskRoot, personPrefix = "", env, autonomous }) {
   const config = readDrainConfig({ deskRoot, personPrefix })
   if (config.autonomous_drain === false) return false
   if (isTruthyFlag(env?.DESK_AUTONOMOUS_DRAIN)) return true
-  if (config.autonomous_drain === true && autonomous === true) return true
-  return false
+  return config.autonomous_drain === true && autonomous === true
 }
 

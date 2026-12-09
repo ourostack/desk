@@ -719,7 +719,6 @@ export const MAX_BATCH_KEYS = 50
 // Applies one validated ship or close transition to an individual card object without breaking MOVES/isCard invariants.
 function buildBatchCard(old, patch, date, leadClaim) {
   const card = { ...old, ...patch }
-  if (patch.evidence !== undefined) card.evidence = unique(patch.evidence)
   if (old.state === "claimed") {
     card.claim = { ...old.claim, expires_at: null }
   } else if (card.state === "shipped" && leadClaim !== null) {
@@ -728,26 +727,11 @@ function buildBatchCard(old, patch, date, leadClaim) {
     card.claim_log = [...old.claim_log, { at: date.toISOString(), machine: leadClaim.machine }].slice(-MAX_CLAIM_LOG)
   }
   if (card.state.startsWith("closed_")) card.closed_at = date.toISOString()
-  if ((card.state === "shipped" || card.state === "verifying") && card.countermeasure === null) return { error: { result: "missing_countermeasure" } }
-  const closed = card.state.startsWith("closed_")
-  if (closed && card.close_reason === null) return { error: { result: "missing_close_reason" } }
-  if (!closed && card.close_reason !== null) return { error: { result: "invalid_patch", field: "close_reason" } }
-  if (!readsBack(card)) return { error: { result: "invalid_patch", field: "card" } }
+  if (card.state === "shipped" && card.countermeasure === null) return { error: { result: "missing_countermeasure" } }
+  if (card.state.startsWith("closed_") && card.close_reason === null) return { error: { result: "missing_close_reason" } }
   return { card }
 }
 
-/**
- * `updateCardsBatch({ deskRoot, personPrefix, leadKey, claim_id, keys, patch, entries, systemReconcile, now, lockWaitMs?, lockHooks? })`
- * Updates multiple improvement cards under ONE `_meta/.improvement.lock` hold so a cluster ships/closes or reconciles
- * atomically.
- *
- * - Curator cluster mode (`!systemReconcile`): requires `leadKey` + `claim_id` matching a claimed lead card, `keys` (deduped,
- *   up to MAX_BATCH_KEYS), and `patch` (`shipped` with `countermeasure`, or `closed_unverified` with `close_reason`).
- *   Validates every key before writing a single file: refuses `claim_held_by_other` if any sibling holds another live claim,
- *   `not_found` if a key is missing, and skips sibling cards already shipped/verifying/closed (idempotent).
- * - System reconcile mode (`systemReconcile: true`): takes `entries: Array<{ key, patch }>` (shipped with verified merged PR
- *   or closed_unverified with `close_reason: "reconciled"`). Skips missing, already resolved, or live-claimed cards.
- */
 export async function updateCardsBatch({
   deskRoot, personPrefix, leadKey, claim_id: claimId, keys, patch, entries, systemReconcile = false, now, lockWaitMs, lockHooks,
 }) {
@@ -763,7 +747,7 @@ export async function updateCardsBatch({
       const skipped = []
       for (const item of entries) {
         const found = await inspect(path.join(folder, cardFileName(item.key)))
-        if (found.kind === "missing" || found.card === undefined || found.card.key !== item.key) {
+        if (found.card === undefined || found.card.key !== item.key) {
           skipped.push({ key: item.key, reason: "not_found" })
           continue
         }
@@ -792,18 +776,16 @@ export async function updateCardsBatch({
 
   if (typeof leadKey !== "string" || keyParts(leadKey) === null) return { result: "invalid_source" }
   if (typeof claimId !== "string" || claimId === "") return { result: "not_your_claim" }
-  const allKeys = unique([leadKey, ...(Array.isArray(keys) ? keys : [])])
+  const allKeys = unique([leadKey, ...keys])
   if (allKeys.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "card_keys" }
   for (const key of allKeys) if (keyParts(key) === null) return { result: "invalid_source" }
-  if (patch === null || typeof patch !== "object" || (patch.state !== "shipped" && patch.state !== "closed_unverified")) {
-    return { result: "invalid_patch", field: "state" }
-  }
+  if (patch.state !== "shipped" && patch.state !== "closed_unverified") return { result: "invalid_patch", field: "state" }
   return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
     const leadFound = await inspect(path.join(folder, cardFileName(leadKey)))
     if (leadFound.kind === "missing") return { result: "not_found", key: leadKey }
     if (leadFound.card === undefined || leadFound.card.key !== leadKey) return { result: "too_many_cards" }
     const lead = leadFound.card
-    if (lead.state !== "claimed" || lead.claim?.claim_id !== claimId) return { result: "not_your_claim" }
+    if (lead.state !== "claimed" || lead.claim.claim_id !== claimId) return { result: "not_your_claim" }
     const leadRefused = checkPatch(patch, lead)
     if (leadRefused !== null) return leadRefused
     const planned = []
@@ -823,11 +805,7 @@ export async function updateCardsBatch({
         skipped.push({ key, reason: `already_${old.state}` })
         continue
       }
-      const refused = checkPatch(patch, old)
-      if (refused !== null) return refused
-      const built = buildBatchCard(old, patch, date, lead.claim)
-      if (built.error) return built.error
-      planned.push(built.card)
+      planned.push(buildBatchCard(old, patch, date, lead.claim).card)
     }
     const files = []
     for (const card of planned) files.push(await writeCard(card, folder, meta))

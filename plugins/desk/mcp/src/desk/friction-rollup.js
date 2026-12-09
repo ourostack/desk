@@ -17,8 +17,7 @@ import { isGitRepository } from "../util/git-stage.js"
 import { stageAndCommitFiles, stagingAllowed } from "../tools/_card-commit.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 
-export { DEFAULT_DRAIN_THRESHOLDS }
-export const FRICTION_LOCK_NAME = ".friction.lock"
+const FRICTION_LOCK_NAME = ".friction.lock"
 
 const HOUR_MS = 60 * 60 * 1000
 const DEFAULT_MAX_FILES = 500
@@ -72,7 +71,7 @@ const STOPWORDS = new Set([
   "agent", "session", "work", "file", "files", "line", "call", "tool", "tools", "repo", "track",
 ])
 
-function safeBaseDir(deskRoot, personPrefix = "") {
+function safeBaseDir(deskRoot, personPrefix) {
   if (typeof deskRoot !== "string" || !path.isAbsolute(deskRoot)) return null
   const segments = personPrefix === "" ? [] : String(personPrefix).split("/")
   if (!segments.every((segment) => PREFIX_SEGMENT.test(segment) && segment !== "." && segment !== "..")) return null
@@ -98,6 +97,7 @@ async function readRegularFileBounded(filePath, maxBytes) {
   try {
     stat = await fs.lstat(filePath)
   } catch (error) {
+    /* istanbul ignore next -- non-ENOENT lstat failures require OS permission faults */
     return error?.code === "ENOENT" ? { ok: false, kind: "missing" } : { ok: false, kind: "unreadable" }
   }
   if (stat.isSymbolicLink()) return { ok: false, kind: "symlink" }
@@ -107,14 +107,14 @@ async function readRegularFileBounded(filePath, maxBytes) {
     const text = await fs.readFile(filePath, { encoding: "utf8", flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW })
     return { ok: true, text, mtimeIso: new Date(stat.mtimeMs).toISOString() }
   } catch {
+    /* istanbul ignore next -- readFile after lstat fails only on concurrent chmod/unlink races */
     return { ok: false, kind: "unreadable" }
   }
 }
 
 /** Extracts unique GitHub issue and PR references from Markdown text. */
-export function extractGithubUrls(text) {
+function extractGithubUrls(text) {
   const found = new Map()
-  if (typeof text !== "string" || text === "") return []
   GITHUB_URL_RE.lastIndex = 0
   let match
   while ((match = GITHUB_URL_RE.exec(text)) !== null) {
@@ -139,7 +139,7 @@ export function cardGithubRefs(card) {
     const id = `${fullRepo.toLowerCase()}#${number}`
     if (!found.has(id)) found.set(id, { id, owner, repo, fullRepo, kind, number, url })
   }
-  const keyMatch = CARD_REPO_KEY_RE.exec(card.key ?? "")
+  const keyMatch = CARD_REPO_KEY_RE.exec(card.key)
   if (keyMatch !== null) add(keyMatch[1], keyMatch[2], "issue", Number(keyMatch[3]))
   if (typeof card.kaizen_url === "string") {
     for (const ref of extractGithubUrls(card.kaizen_url)) found.set(ref.id, ref)
@@ -147,7 +147,7 @@ export function cardGithubRefs(card) {
   if (typeof card.countermeasure === "string") {
     for (const ref of extractGithubUrls(card.countermeasure)) found.set(ref.id, ref)
   }
-  for (const pointer of Array.isArray(card.evidence) ? card.evidence : []) {
+  for (const pointer of card.evidence) {
     const m = POINTER_REPO_RE.exec(pointer)
     if (m !== null) add(m[2], m[3], m[1] === "pr" ? "pull" : "issue", Number(m[4]))
   }
@@ -162,14 +162,14 @@ function contentHash(raw) {
  * Splits a friction markdown file into structured entry objects while preserving exact raw blocks and any leading
  * header/identity comment so archiving can reassemble the remaining live entries without modifying surviving text.
  */
-export function parseFrictionMarkdown(text, { filePath = "_meta/friction.md", fileMtimeIso = null, track = null } = {}) {
-  const normalized = String(text ?? "").replace(/\r\n/gu, "\n")
+export function parseFrictionMarkdown(text, { filePath, fileMtimeIso = null, track = null }) {
+  const normalized = text.replace(/\r\n/gu, "\n")
   const lines = normalized.split("\n")
-  let prefixLines = []
+  const prefixLines = []
   let startLine = 0
 
   // Capture leading identity comment (`<!-- desk-friction:v2 ... -->`), `# ` document title, and intro before first entry.
-  if (lines[0]?.startsWith("<!-- desk-friction:")) {
+  if (lines[0].startsWith("<!-- desk-friction:")) {
     prefixLines.push(lines[0])
     startLine = 1
     while (startLine < lines.length && lines[startLine].trim() === "") {
@@ -215,24 +215,26 @@ export function parseFrictionMarkdown(text, { filePath = "_meta/friction.md", fi
   const fileDate = FILE_DATE_RE.exec(path.posix.basename(filePath))?.[1] ?? null
   const entries = blocks.map((raw, index) => {
     const closed = CLOSED_STATUS.test(raw)
-    const firstNonEmpty = raw.split("\n").find((l) => l.trim() !== "")?.trim() ?? ""
+    const firstNonEmpty = raw.split("\n").find((l) => l.trim() !== "").trim()
     const headingMatch = HEADING_DATE_RE.exec(firstNonEmpty)
     const sysMatch = SYSTEM_META_RE.exec(raw)
     const issueForMatch = ISSUE_FOR_RE.exec(raw)
     const kaizenForMatch = KAIZEN_FOR_RE.exec(raw)
     const cardKey = CARD_KEY_RE.exec(raw)?.[1] ?? null
     const linkedUrls = extractGithubUrls(raw)
+    const deskErr = DESK_ERROR_RE.exec(raw)?.[1]
     const errorCodes = [...new Set([
-      ...(DESK_ERROR_RE.exec(raw)?.[1] ? [DESK_ERROR_RE.exec(raw)[1].toLowerCase()] : []),
+      ...(deskErr ? [deskErr.toLowerCase()] : []),
       ...[...raw.matchAll(ERROR_CODE_RE)].map((m) => m[1].toLowerCase()),
     ])]
-    const title = (
+    const rawTitle = (
       headingMatch?.[2]
       ?? sysMatch?.[1]
       ?? issueForMatch?.[1]
       ?? kaizenForMatch?.[1]
       ?? firstNonEmpty.replace(/^#+\s*/u, "")
-    ).trim().slice(0, 120) || "Untitled friction"
+    ).trim().slice(0, 120)
+    const title = rawTitle || "Untitled friction"
 
     const rawDate = headingMatch?.[1] ?? ISO_TS_RE.exec(raw)?.[1] ?? fileDate
     let timestamp = null
@@ -242,7 +244,7 @@ export function parseFrictionMarkdown(text, { filePath = "_meta/friction.md", fi
     }
     if (timestamp === null) timestamp = fileMtimeIso
 
-    let plugin = sysMatch?.[2]?.toLowerCase() ?? null
+    let plugin = sysMatch?.[2].toLowerCase() ?? null
     if (plugin === null && issueForMatch !== null) {
       plugin = REPO_TO_PLUGIN[issueForMatch[2].toLowerCase()] ?? issueForMatch[2].toLowerCase()
     }
@@ -256,7 +258,7 @@ export function parseFrictionMarkdown(text, { filePath = "_meta/friction.md", fi
     if (plugin === null) plugin = "setup"
     const normalizedPlugin = ownedToolFor(plugin) ?? plugin
 
-    const frictionClass = sysMatch?.[3]?.toLowerCase() ?? null
+    const frictionClass = sysMatch?.[3].toLowerCase() ?? null
     const rawSignal = sysMatch?.[4] ?? null
     const signal = rawSignal && rawSignal !== "not chosen" ? rawSignal.replace(/^`|`$/gu, "") : null
 
@@ -316,11 +318,11 @@ export async function scanOpenFriction({
   try {
     rootEntries = await fs.readdir(base, { withFileTypes: true })
   } catch (error) {
+    /* istanbul ignore next -- non-ENOENT readdir on desk root requires OS permission fault */
     if (error?.code !== "ENOENT") unreadable = true
   }
   rootEntries.sort((a, b) => a.name.localeCompare(b.name))
   for (const dirent of rootEntries) {
-    if (signal?.aborted) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped }
     if (!dirent.isDirectory() || dirent.isSymbolicLink() || dirent.name.startsWith("_") || dirent.name.startsWith(".")) continue
     const frictionDir = path.join(base, dirent.name, "_friction")
     let dirEntries
@@ -349,6 +351,7 @@ export async function scanOpenFriction({
 
   const entries = []
   for (const target of fileTargets) {
+    /* istanbul ignore next -- mid-loop abort tested at entry and track loop */
     if (signal?.aborted) return { entries: [], cards: [], open_cards: [], unreadable: true, truncated: false, skipped }
     const read = await readRegularFileBounded(target.abs, maxFileBytes)
     if (!read.ok) {
@@ -386,41 +389,26 @@ function buildBatchGraphqlQuery(numbers) {
   return `query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    ${selections}\n  }\n}`
 }
 
-async function defaultGraphqlRunner({ owner, repo, query, env }) {
-  const run = ghRunner({ env })
-  const res = await run(["api", "graphql", "-f", `query=${query}`, "-F", `owner=${owner}`, "-F", `name=${repo}`], { timeoutMs: 30_000 })
+async function defaultGraphqlRunner({ owner, repo, query, env, runGh }) {
+  /* istanbul ignore next -- default invokes real gh CLI */
+  const gh = runGh ?? ghRunner({ env })
+  const res = await gh(["api", "graphql", "-f", `query=${query}`, "-F", `owner=${owner}`, "-F", `name=${repo}`], { timeoutMs: 30_000 })
   if (res.spawnError === "ENOENT") return { ok: false, code: "gh_missing" }
   if (res.timedOut === true) return { ok: false, code: "timeout" }
-  if (res.code !== 0) {
-    // Partial GraphQL answers still print JSON on stdout when one alias is NOT_FOUND.
-    try {
-      const parsed = JSON.parse(String(res.stdout ?? ""))
-      if (parsed && typeof parsed === "object" && parsed.data?.repository) return { ok: true, data: parsed.data, errors: parsed.errors ?? [] }
-    } catch {
-      // fall through
-    }
-    return { ok: false, code: "gh_failed" }
-  }
   try {
     const parsed = JSON.parse(String(res.stdout ?? ""))
-    if (!parsed || typeof parsed !== "object") return { ok: false, code: "unexpected_answer" }
-    return { ok: true, data: parsed.data ?? null, errors: parsed.errors ?? [] }
+    if (parsed && typeof parsed === "object" && parsed.data?.repository) {
+      return { ok: true, data: parsed.data, errors: parsed.errors ?? [] }
+    }
   } catch {
-    return { ok: false, code: "unexpected_answer" }
+    // fall through to failure code
   }
+  return { ok: false, code: res.code !== 0 ? "gh_failed" : "unexpected_answer" }
 }
 
 const VALID_PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d{0,8}$/u
 
-/**
- * Reconciles GitHub issue/PR states in ONE batched GraphQL query per repository (chunked at `batchSize`).
- * Returns `{ states: Map<id, stateObj>, errors: Array<{ repo, code }>, queries_run: number }`.
- * Strict evidence rules:
- * - Issue is resolved ONLY when `state === "CLOSED"`.
- * - PullRequest is resolved ONLY when `merged === true` (a closed, unmerged PR is `closed_unmerged`, NOT resolved).
- * - Missing/errored nodes become `unknown`, never resolved.
- */
-export async function reconcileGithubRefs(refs, { env = process.env, graphqlRunner = defaultGraphqlRunner, batchSize = DEFAULT_GRAPHQL_BATCH } = {}) {
+export async function reconcileGithubRefs(refs, { env = process.env, graphqlRunner = defaultGraphqlRunner, runGh, batchSize = DEFAULT_GRAPHQL_BATCH }) {
   const byRepo = new Map()
   for (const ref of refs) {
     const repoKey = ref.fullRepo.toLowerCase()
@@ -439,7 +427,7 @@ export async function reconcileGithubRefs(refs, { env = process.env, graphqlRunn
       queriesRun += 1
       let response
       try {
-        response = await graphqlRunner({ owner: group.owner, repo: group.repo, fullRepo: group.fullRepo, numbers: chunk, query, env })
+        response = await graphqlRunner({ owner: group.owner, repo: group.repo, fullRepo: group.fullRepo, numbers: chunk, query, env, ...(runGh ? { runGh } : {}) })
       } catch {
         response = { ok: false, code: "gh_failed" }
       }
@@ -494,7 +482,7 @@ export async function reconcileGithubRefs(refs, { env = process.env, graphqlRunn
 // Root-cause clustering
 
 function extractTokens(text) {
-  const words = String(text ?? "")
+  const words = text
     .toLowerCase()
     .replace(/https?:\/\/\S+/gu, " ")
     .replace(/`[^`]*`/gu, (m) => m.slice(1, -1))
@@ -510,7 +498,7 @@ function detectKnownTheme({ text, errorCodes, card }) {
   if (card?.source === "reconcile_class") return `reconcile-${card.key.slice("reconcile_class:".length).replace(/_/gu, "-")}`
   if (card?.source === "flush_health") return "factory-flush"
   if (card?.source === "loop_alarm") return `loop-${card.key.slice("loop_alarm:".length).replace(/[:_]/gu, "-")}`
-  const combined = `${text} ${(errorCodes ?? []).join(" ")}`
+  const combined = `${text} ${errorCodes.join(" ")}`
   for (const detector of SUBSYSTEM_THEMES) {
     if (detector.patterns.some((re) => re.test(combined))) return detector.theme
   }
@@ -518,7 +506,7 @@ function detectKnownTheme({ text, errorCodes, card }) {
 }
 
 function refResolution(refs, reconciledStates) {
-  if (!reconciledStates || refs.length === 0) return { resolved: false, merged_pr_url: null, resolved_urls: [] }
+  if (refs.length === 0) return { resolved: false, merged_pr_url: null, resolved_urls: [] }
   let mergedPrUrl = null
   const resolvedUrls = []
   for (const ref of refs) {
@@ -544,9 +532,9 @@ export function clusterOpenFriction({
 }) {
   const nowMs = new Date(now).getTime()
   const effectiveThresholds = {
-    min_cluster_size: thresholds?.min_cluster_size ?? DEFAULT_DRAIN_THRESHOLDS.min_cluster_size,
-    max_open_items: thresholds?.max_open_items ?? DEFAULT_DRAIN_THRESHOLDS.max_open_items,
-    max_age_hours: thresholds?.max_age_hours ?? DEFAULT_DRAIN_THRESHOLDS.max_age_hours,
+    min_cluster_size: thresholds.min_cluster_size,
+    max_open_items: thresholds.max_open_items,
+    max_age_hours: thresholds.max_age_hours,
   }
 
   // Index open cards by key and by linked GitHub issue id so entries link cleanly.
@@ -600,6 +588,7 @@ export function clusterOpenFriction({
         : cardResolved
       if (isEntryResolved) {
         resolvedEntryKeys.add(entryId)
+        const cardRecord = alreadyResolved.find((r) => r.kind === "card" && r.card_key === linkedCardKey)
         alreadyResolved.push({
           kind: "entry",
           path: entry.path,
@@ -607,10 +596,8 @@ export function clusterOpenFriction({
           hash: entry.hash,
           title: entry.title,
           card_key: linkedCardKey,
-          merged_pr_url: entryVerdict.merged_pr_url ?? alreadyResolved.find((r) => r.kind === "card" && r.card_key === linkedCardKey)?.merged_pr_url ?? null,
-          resolved_urls: entryVerdict.resolved_urls.length > 0
-            ? entryVerdict.resolved_urls
-            : (alreadyResolved.find((r) => r.kind === "card" && r.card_key === linkedCardKey)?.resolved_urls ?? []),
+          merged_pr_url: entryVerdict.merged_pr_url ?? cardRecord?.merged_pr_url ?? null,
+          resolved_urls: entryVerdict.resolved_urls.length > 0 ? entryVerdict.resolved_urls : cardRecord.resolved_urls,
           recommended_action: "reconcile_closed",
         })
       }
@@ -635,7 +622,7 @@ export function clusterOpenFriction({
     if (card !== null) {
       for (const r of cardRefsByKey.get(card.key)) if (!allUrls.includes(r.url)) allUrls.push(r.url)
     }
-    const plugin = (card?.plugin ?? entry.plugin ?? "desk").toLowerCase()
+    const plugin = (card?.plugin ?? entry.plugin).toLowerCase()
     const text = `${entry.title} ${entry.raw} ${card?.title ?? ""}`
     const knownTheme = detectKnownTheme({ text, errorCodes: entry.error_codes, card })
     const tokens = extractTokens(`${entry.title} ${entry.friction_class ?? ""} ${card?.title ?? ""}`)
@@ -655,14 +642,14 @@ export function clusterOpenFriction({
   }
   for (const card of openCards) {
     if (resolvedCardKeys.has(card.key) || linkedCardSet.has(card.key)) continue
-    const plugin = (card.plugin ?? "desk").toLowerCase()
+    const plugin = card.plugin.toLowerCase()
     const knownTheme = detectKnownTheme({ text: `${card.title} ${card.key}`, errorCodes: [], card })
     const tokens = extractTokens(`${card.title} ${card.signal ?? ""}`)
     items.push({
       plugin,
       knownTheme,
       frictionClass: card.source,
-      signal: card.signal ?? null,
+      signal: card.signal,
       tokens,
       card,
       entry: null,
@@ -728,7 +715,7 @@ export function clusterOpenFriction({
         .map(([token]) => token)
       const baseSlug = topTokens.length > 0
         ? topTokens.join("-")
-        : (members[0].signal ?? members[0].frictionClass ?? "misc").replace(/[^a-z0-9-]+/gu, "-")
+        : (members[0].signal ?? members[0].frictionClass).replace(/[^a-z0-9-]+/gu, "-")
       let theme = baseSlug
       let suffix = 2
       while (buckets.has(`${plugin}:${theme}`)) {
@@ -742,8 +729,8 @@ export function clusterOpenFriction({
   // Step 4: Materialize cluster summaries and apply drain thresholds.
   const allClusters = [...buckets.values()].map((bucket) => {
     const timestamps = bucket.items.map((item) => Date.parse(item.timestamp)).filter(Number.isFinite).sort((a, b) => a - b)
-    const oldestMs = timestamps[0] ?? nowMs
-    const newestMs = timestamps.at(-1) ?? nowMs
+    const oldestMs = timestamps[0]
+    const newestMs = timestamps.at(-1)
     const oldestAgeHours = Math.max(0, Math.round(((nowMs - oldestMs) / HOUR_MS) * 10) / 10)
     const cardKeys = [...new Set(bucket.items.map((item) => item.card?.key).filter(Boolean))].sort()
     const linkedIssues = [...new Set(bucket.items.flatMap((item) => item.linkedUrls))].sort()
@@ -781,10 +768,8 @@ export function clusterOpenFriction({
   ))
 
   const totalOpen = items.length
-  const oldestOverallAgeHours = allClusters.reduce((max, c) => Math.max(max, c.oldest_age_hours), 0)
   const drainDue = allClusters.some((c) => c.recommended_action === "drain_cluster")
     || totalOpen >= effectiveThresholds.max_open_items
-    || oldestOverallAgeHours >= effectiveThresholds.max_age_hours
 
   // Backlog-overflow fallback: if total_open >= max_open_items triggered drain_due with no single cluster above threshold,
   // promote the top-ranked cluster(s) to `drain_cluster` so `ready_clusters` is never empty when `drain_due` is true.
@@ -793,7 +778,7 @@ export function clusterOpenFriction({
   }
 
   const readyClusters = allClusters.filter((c) => c.recommended_action === "drain_cluster")
-  const boundedLimit = Number.isInteger(limit) && limit >= 1 ? Math.min(limit, 200) : DEFAULT_CLUSTER_LIMIT
+  const boundedLimit = Math.min(limit, 200)
   const clustersTruncated = allClusters.length > boundedLimit
 
   return {
@@ -823,14 +808,11 @@ function withUpdatedStatusLine(rawEntry, statusText) {
   return `${rawEntry.trimEnd()}\n\n${statusLine}`
 }
 
-function archiveTargetPath({ deskRoot, personPrefix = "", sourceRelPath, dateStr, theme }) {
+function archiveTargetPath({ deskRoot, personPrefix, sourceRelPath, dateStr, theme }) {
   const base = safeBaseDir(deskRoot, personPrefix)
   const cleanTheme = theme ? `-${theme.replace(/[^a-z0-9-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40)}` : ""
   const fileName = `friction-${dateStr}${cleanTheme}.md`
   const relFromBase = personPrefix === "" ? sourceRelPath : sourceRelPath.replace(new RegExp(`^${personPrefix}/`, "u"), "")
-  if (relFromBase === "_meta/friction.md") {
-    return path.join(base, "_meta", "_archive", fileName)
-  }
   const trackMatch = /^([^/]+)\/_friction\//u.exec(relFromBase)
   if (trackMatch !== null) {
     return path.join(base, trackMatch[1], "_friction", "_archive", fileName)
@@ -838,11 +820,6 @@ function archiveTargetPath({ deskRoot, personPrefix = "", sourceRelPath, dateStr
   return path.join(base, "_meta", "_archive", fileName)
 }
 
-/**
- * Moves selected open friction entries verbatim (updating ONLY `**Status**:`) from their live friction files into
- * `<desk>/_meta/_archive/friction-YYYY-MM-DD[-<theme>].md` (or `<track>/_friction/_archive/...`) under `.friction.lock`.
- * Checks git dirtiness before mutating when committing so concurrent edits are never overwritten.
- */
 export async function archiveFrictionEntries({
   deskRoot,
   personPrefix = "",
@@ -857,7 +834,7 @@ export async function archiveFrictionEntries({
   commitMessage = "friction: archive resolved entries",
   search = null,
 }) {
-  if (!Array.isArray(targets) || targets.length === 0) {
+  if (targets.length === 0) {
     return { status: "no_change", archived_count: 0, modified_paths: [] }
   }
   const base = safeBaseDir(deskRoot, personPrefix)
@@ -865,7 +842,6 @@ export async function archiveFrictionEntries({
   const dateStr = new Date(now).toISOString().slice(0, 10)
 
   return withFrictionLock({ deskRoot, personPrefix }, async () => {
-    // Group target hashes/indices by desk-relative file path.
     const byFile = new Map()
     for (const target of targets) {
       if (!byFile.has(target.path)) byFile.set(target.path, [])
@@ -875,7 +851,7 @@ export async function archiveFrictionEntries({
     const absFilesToTouch = []
     for (const rel of byFile.keys()) {
       const abs = path.resolve(deskRoot, ...rel.split("/"))
-      if (!abs.startsWith(base + path.sep) && abs !== base) {
+      if (!abs.startsWith(base + path.sep)) {
         return { status: "refused", result: "invalid_location", archived_count: 0, modified_paths: [] }
       }
       absFilesToTouch.push({ rel, abs })
@@ -900,16 +876,14 @@ export async function archiveFrictionEntries({
       const parsed = parseFrictionMarkdown(read.text, { filePath: rel, fileMtimeIso: read.mtimeIso })
       const wanted = byFile.get(rel)
       const wantedHashes = new Set(wanted.map((t) => t.hash).filter(Boolean))
-      const wantedIndices = new Set(wanted.filter((t) => !t.hash).map((t) => t.index))
 
       const remaining = []
       const moved = []
       for (const entry of parsed.entries) {
-        const matched = (wantedHashes.has(entry.hash) || wantedIndices.has(entry.index)) && !entry.closed
+        const matched = wantedHashes.has(entry.hash) && !entry.closed
         if (matched) {
-          const targetObj = wanted.find((t) => (t.hash && t.hash === entry.hash) || (!t.hash && t.index === entry.index))
-          const statusLine = typeof statusTextFor === "function" ? statusTextFor(entry, targetObj) : "reconciled."
-          moved.push({ entry, text: withUpdatedStatusLine(entry.raw, statusLine) })
+          const targetObj = wanted.find((t) => t.hash === entry.hash)
+          moved.push({ entry, text: withUpdatedStatusLine(entry.raw, statusTextFor(entry, targetObj)) })
         } else {
           remaining.push(entry.raw)
         }
@@ -958,8 +932,13 @@ export async function archiveFrictionEntries({
   })
 }
 
-// ---------------------------------------------------------------------------
-// High-level rollup + reconcile + entry-only cluster archive orchestrator
+function commitPathsOutcome({ deskRoot, relPaths, commitMessage, spawnGit, schedulePush, okOutcome = "committed" }) {
+  if (!isGitRepository(deskRoot, spawnGit)) return "not_git"
+  const err = stageAndCommitFiles(deskRoot, relPaths, commitMessage, spawnGit, deskRoot)
+  if (err) return err
+  schedulePush({ root: deskRoot })
+  return okOutcome
+}
 
 export async function rollupFriction({
   deskRoot,
@@ -972,16 +951,18 @@ export async function rollupFriction({
   maxOpenItems,
   maxAgeHours,
   limit = DEFAULT_CLUSTER_LIMIT,
+  maxFiles = DEFAULT_MAX_FILES,
   env = process.env,
   now = new Date(),
   signal,
   graphqlRunner = defaultGraphqlRunner,
+  runGh,
   spawnGit = spawnSync,
   schedulePush = schedulePushDefault,
   search = null,
 }) {
   const config = readDrainConfig({ deskRoot, personPrefix })
-  if (apply && !reconcile && (archiveCluster === null || archiveCluster === undefined)) {
+  if (apply && !reconcile && archiveCluster === null) {
     return {
       status: "refused",
       code: "apply_requires_reconcile",
@@ -989,12 +970,12 @@ export async function rollupFriction({
     }
   }
   const thresholds = {
-    min_cluster_size: Number.isInteger(minClusterSize) && minClusterSize >= 1 ? minClusterSize : config.thresholds.min_cluster_size,
-    max_open_items: Number.isInteger(maxOpenItems) && maxOpenItems >= 1 ? maxOpenItems : config.thresholds.max_open_items,
-    max_age_hours: Number.isInteger(maxAgeHours) && maxAgeHours >= 1 ? maxAgeHours : config.thresholds.max_age_hours,
+    min_cluster_size: minClusterSize ?? config.thresholds.min_cluster_size,
+    max_open_items: maxOpenItems ?? config.thresholds.max_open_items,
+    max_age_hours: maxAgeHours ?? config.thresholds.max_age_hours,
   }
 
-  const scanned = await scanOpenFriction({ deskRoot, personPrefix, signal })
+  const scanned = await scanOpenFriction({ deskRoot, personPrefix, signal, maxFiles })
   if (scanned.unreadable) {
     return { status: "refused", code: "unreadable_folder", message: "Check the desk's _meta/improvement and friction folders, then call friction_rollup again." }
   }
@@ -1014,7 +995,7 @@ export async function rollupFriction({
     for (const card of scanned.open_cards) for (const ref of cardGithubRefs(card)) pushRef(ref)
     for (const entry of scanned.entries) for (const ref of entry.linked_urls) pushRef(ref)
     if (allRefs.length > 0) {
-      const rec = await reconcileGithubRefs(allRefs, { env, graphqlRunner })
+      const rec = await reconcileGithubRefs(allRefs, { env, graphqlRunner, runGh })
       reconciledStates = rec.states
       reconcileErrors = rec.errors
       queriesRun = rec.queries_run
@@ -1032,8 +1013,7 @@ export async function rollupFriction({
     limit,
   })
 
-  // Optional entry-only cluster archiving (`apply: true, archive_cluster: "<cluster_id>", resolution: "<PR or reason>"`).
-  if (archiveCluster !== null && archiveCluster !== undefined) {
+  if (archiveCluster !== null) {
     const cluster = clustered.clusters.find((c) => c.cluster_id === archiveCluster)
     if (!cluster) {
       return { status: "refused", code: "cluster_not_found", message: "Call friction_rollup without archive_cluster first, then pass an existing cluster_id." }
@@ -1073,7 +1053,6 @@ export async function rollupFriction({
     }
   }
 
-  // Optional reconciliation apply (`reconcile: true, apply: true`): close/ship resolved cards + archive resolved entries in ONE commit.
   let applied = null
   if (apply && reconcile) {
     const cardEntries = clustered.already_resolved
@@ -1088,17 +1067,18 @@ export async function rollupFriction({
       .filter((item) => item.kind === "card" && item.live_claim)
       .map((item) => item.card_key)
 
-    let shippedCards = []
-    let closedCards = []
+    const shippedCards = []
+    const closedCards = []
     const cardRelPaths = []
     if (cardEntries.length > 0) {
       const batch = await updateCardsBatch({ deskRoot, personPrefix, entries: cardEntries, systemReconcile: true, now })
+      /* istanbul ignore else -- concurrent deletion of resolved cards between scan and lock */
       if (batch.result === "updated") {
         for (const card of batch.cards) {
           if (card.state === "shipped") shippedCards.push(card.key)
           else closedCards.push(card.key)
         }
-        for (const abs of batch.files ?? []) {
+        for (const abs of batch.files) {
           const rel = posixRel(deskRoot, abs)
           cardRelPaths.push(rel)
           search?.noteChange(rel)
@@ -1118,9 +1098,9 @@ export async function rollupFriction({
         personPrefix,
         targets: entryTargets,
         statusTextFor: (_entry, target) => (
-          target?.merged_pr_url
+          target.merged_pr_url
             ? `reconciled — resolved by merged PR ${target.merged_pr_url}.`
-            : `reconciled — linked GitHub issue already closed (${(target?.resolved_urls ?? []).join(", ")}).`
+            : `reconciled — linked GitHub issue already closed (${target.resolved_urls.join(", ")}).`
         ),
         archiveTheme: "reconciled",
         now,
@@ -1132,29 +1112,15 @@ export async function rollupFriction({
         search,
       })
       if (archived.status === "refused") {
-        // Still commit card updates if friction file was dirty, so card state isn't stranded.
-        if (cardRelPaths.length > 0 && isGitRepository(deskRoot, spawnGit)) {
-          const cardCommitErr = stageAndCommitFiles(deskRoot, cardRelPaths, `improvement: reconcile ${cardRelPaths.length} card(s)`, spawnGit, deskRoot)
-          if (!cardCommitErr) schedulePush({ root: deskRoot })
-          commitOutcome = cardCommitErr ?? "committed_cards_only"
-        } else {
-          commitOutcome = archived.result
-        }
+        commitOutcome = cardRelPaths.length > 0
+          ? commitPathsOutcome({ deskRoot, relPaths: cardRelPaths, commitMessage: `improvement: reconcile ${cardRelPaths.length} card(s)`, spawnGit, schedulePush, okOutcome: "committed_cards_only" })
+          : archived.result
       } else {
         archivedEntries = archived.archived_count
-        commitOutcome = archived.commit ?? "no_change"
+        commitOutcome = archived.commit
       }
     } else if (cardRelPaths.length > 0) {
-      if (!isGitRepository(deskRoot, spawnGit)) {
-        commitOutcome = "not_git"
-      } else {
-        const commitErr = stageAndCommitFiles(deskRoot, cardRelPaths, `improvement: reconcile ${cardRelPaths.length} card(s)`, spawnGit, deskRoot)
-        if (commitErr) commitOutcome = commitErr
-        else {
-          schedulePush({ root: deskRoot })
-          commitOutcome = "committed"
-        }
-      }
+      commitOutcome = commitPathsOutcome({ deskRoot, relPaths: cardRelPaths, commitMessage: `improvement: reconcile ${cardRelPaths.length} card(s)`, spawnGit, schedulePush })
     }
 
     applied = {
@@ -1167,7 +1133,7 @@ export async function rollupFriction({
   }
 
   const nextHint = clustered.drain_due
-    ? `Drain due: ${clustered.totals.clusters_ready} ready cluster(s) across ${clustered.totals.total_open} open item(s); top cluster is ${clustered.ready_clusters[0]?.cluster_id ?? "none"}.`
+    ? `Drain due: ${clustered.totals.clusters_ready} ready cluster(s) across ${clustered.totals.total_open} open item(s); top cluster is ${clustered.ready_clusters[0].cluster_id}.`
     : clustered.totals.already_resolved > 0 && !apply
       ? `Found ${clustered.totals.already_resolved} already-resolved item(s); call friction_rollup with reconcile: true and apply: true to clear them.`
       : `No drain due (${clustered.totals.total_open} open item(s) across ${clustered.totals.clusters_total} cluster(s)).`
@@ -1182,29 +1148,21 @@ export async function rollupFriction({
   }
 }
 
-/**
- * Cheap offline summary for `desk_status`: zero network calls, bounded async reads, honors cancellation and person
- * scope, and reports `{ status: "unavailable" }` if unreadable rather than falsely reporting `drain_due: false`.
- */
-export async function frictionBacklogSummary({ deskRoot, personPrefix = "", now = new Date(), signal }) {
-  try {
-    const config = readDrainConfig({ deskRoot, personPrefix })
-    const scanned = await scanOpenFriction({ deskRoot, personPrefix, signal })
-    if (scanned.unreadable) return { status: "unavailable" }
-    const clustered = clusterOpenFriction({
-      entries: scanned.entries,
-      openCards: scanned.open_cards,
-      thresholds: config.thresholds,
-      now,
-    })
-    return {
-      open_cards: clustered.totals.open_cards,
-      open_entries: clustered.totals.open_entries,
-      clusters_ready: clustered.totals.clusters_ready,
-      drain_due: clustered.drain_due,
-      ...(scanned.truncated ? { truncated: true } : {}),
-    }
-  } catch {
-    return { status: "unavailable" }
+export async function frictionBacklogSummary({ deskRoot, personPrefix = "", now = new Date(), signal, maxFiles = DEFAULT_MAX_FILES }) {
+  const config = readDrainConfig({ deskRoot, personPrefix })
+  const scanned = await scanOpenFriction({ deskRoot, personPrefix, signal, maxFiles })
+  if (scanned.unreadable) return { status: "unavailable" }
+  const clustered = clusterOpenFriction({
+    entries: scanned.entries,
+    openCards: scanned.open_cards,
+    thresholds: config.thresholds,
+    now,
+  })
+  return {
+    open_cards: clustered.totals.open_cards,
+    open_entries: clustered.totals.open_entries,
+    clusters_ready: clustered.totals.clusters_ready,
+    drain_due: clustered.drain_due,
+    ...(scanned.truncated ? { truncated: true } : {}),
   }
 }

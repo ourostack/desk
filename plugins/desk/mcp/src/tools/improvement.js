@@ -183,6 +183,14 @@ function holderPatch(values) {
  * Pass `card_keys` to ship or close an entire cluster of related cards in ONE atomic desk commit alongside the claimed
  * lead `key`; pass `archive_friction: true` to also mark & archive matching open friction entries in the same commit.
  */
+function commitCardsOnly({ deskRoot, cardRelPaths, commitMessage, spawnGit, schedulePush }) {
+  if (!isGitRepository(deskRoot, spawnGit)) return { commitOutcome: "not_git", routeAround: null }
+  const err = stageAndCommitFiles(deskRoot, cardRelPaths, commitMessage, spawnGit, deskRoot)
+  if (err) return { commitOutcome: "commit_failed", routeAround: err.route_around }
+  schedulePush({ root: deskRoot })
+  return { commitOutcome: "committed", routeAround: null }
+}
+
 export async function improvement_update({ deskRoot, input, person = null, search, now, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   const prefix = prefixOf(deskRoot, person)
@@ -207,7 +215,7 @@ export async function improvement_update({ deskRoot, input, person = null, searc
   if (held.unreadable) return { status: "refused", result: "unreadable_folder" }
   const card = held.cards.find((candidate) => candidate.key === values.key)
   if (!card) return { status: "refused", result: "not_found" }
-  if (card.state !== "claimed" || card.claim?.claim_id !== values.claim_id) return { status: "refused", result: "not_your_claim" }
+  if (card.state !== "claimed" || card.claim.claim_id !== values.claim_id) return { status: "refused", result: "not_your_claim" }
 
   // Ordinary single-card path without cluster batching or friction archiving (preserves exact existing response shape).
   if ((!hasClusterKeys || values.card_keys.length === 0) && !archiveFriction) {
@@ -228,11 +236,12 @@ export async function improvement_update({ deskRoot, input, person = null, searc
 
   // Cluster batch / friction-archiving path: update all target cards atomically under `_meta/.improvement.lock`.
   const batchKeys = hasClusterKeys ? values.card_keys : [values.key]
+  const verb = patch.state === "shipped" ? "ship" : "close"
   if (!archiveFriction) {
     const { result, commit, left_alone: leftAlone, route_around: routeAround } = await writeCardCommitted({
       deskRoot,
       personPrefix: prefix,
-      message: (written) => `improvement: batch ${patch.state === "shipped" ? "ship" : "close"} ${(written.updated_keys ?? []).length} card(s)`,
+      message: (written) => `improvement: batch ${verb} ${written.updated_keys.length} card(s)`,
       spawnGit,
       schedulePush,
       write: () => updateCardsBatch({ deskRoot, personPrefix: prefix, leadKey: values.key, claim_id: values.claim_id, keys: batchKeys, patch, now }),
@@ -242,9 +251,9 @@ export async function improvement_update({ deskRoot, input, person = null, searc
       if (result.key) refused.key = result.key
       return withCommit(refused, commit, result.set_aside, leftAlone, routeAround)
     }
-    for (const file of result.files ?? []) search?.noteChange(deskRelativePath(deskRoot, file))
+    for (const file of result.files) search?.noteChange(deskRelativePath(deskRoot, file))
     const answer = { status: "updated", state: patch.state, updated_keys: result.updated_keys }
-    if (Array.isArray(result.skipped) && result.skipped.length > 0) answer.skipped_keys = result.skipped
+    if (result.skipped.length > 0) answer.skipped_keys = result.skipped
     return withCommit(answer, commit, result.set_aside, leftAlone, routeAround)
   }
 
@@ -253,13 +262,9 @@ export async function improvement_update({ deskRoot, input, person = null, searc
   if (written.result !== "updated") {
     const refused = { status: "refused", result: written.result }
     if (written.key) refused.key = written.key
-    if (written.set_aside) refused.set_aside = written.set_aside
     return refused
   }
-  const cardRelPaths = [
-    ...(written.files ?? []),
-    ...(written.set_aside_files ?? []),
-  ].map((abs) => deskRelativePath(deskRoot, abs))
+  const cardRelPaths = written.files.map((abs) => deskRelativePath(deskRoot, abs))
   for (const rel of cardRelPaths) search?.noteChange(rel)
 
   const updatedKeySet = new Set(written.updated_keys)
@@ -268,16 +273,13 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     for (const ref of cardGithubRefs(updatedCard)) linkedIssueIds.add(ref.id)
   }
   const scanned = await scanOpenFriction({ deskRoot, personPrefix: prefix })
-  const matchingRefs = scanned.unreadable
-    ? []
-    : scanned.entries
-      .filter((entry) => (
-        (entry.card_key !== null && updatedKeySet.has(entry.card_key))
-        || entry.linked_urls.some((ref) => linkedIssueIds.has(ref.id))
-      ))
-      .map((entry) => ({ path: entry.path, index: entry.index, hash: entry.hash }))
+  const matchingRefs = scanned.entries
+    .filter((entry) => (
+      (entry.card_key !== null && updatedKeySet.has(entry.card_key))
+      || entry.linked_urls.some((ref) => linkedIssueIds.has(ref.id))
+    ))
+    .map((entry) => ({ path: entry.path, index: entry.index, hash: entry.hash }))
 
-  const verb = patch.state === "shipped" ? "ship" : "close"
   const commitMsg = `improvement: ${verb} ${written.updated_keys.length} card(s)${matchingRefs.length > 0 ? ` and archive ${matchingRefs.length} friction entry/entries` : ""}`
   const statusLine = patch.state === "shipped"
     ? `shipped in ${patch.countermeasure} (awaiting verification).`
@@ -294,7 +296,7 @@ export async function improvement_update({ deskRoot, input, person = null, searc
       personPrefix: prefix,
       targets: matchingRefs,
       statusTextFor: () => statusLine,
-      archiveTheme: written.cards[0]?.plugin ?? "cluster",
+      archiveTheme: written.cards[0].plugin,
       now,
       spawnGit,
       schedulePush,
@@ -305,36 +307,24 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     })
     if (archived.status === "refused") {
       frictionArchiveNote = archived.result
-      if (isGitRepository(deskRoot, spawnGit)) {
-        const err = stageAndCommitFiles(deskRoot, cardRelPaths, `improvement: ${verb} ${written.updated_keys.length} card(s)`, spawnGit, deskRoot)
-        if (err) {
-          commitOutcome = err.status === "failed" ? "commit_failed" : "commit_unknown"
-          routeAround = err.route_around ?? null
-        } else {
-          schedulePush({ root: deskRoot })
-        }
-      } else {
-        commitOutcome = "not_git"
-      }
+      ;({ commitOutcome, routeAround } = commitCardsOnly({
+        deskRoot,
+        cardRelPaths,
+        commitMessage: `improvement: ${verb} ${written.updated_keys.length} card(s)`,
+        spawnGit,
+        schedulePush,
+      }))
     } else {
       archivedCount = archived.archived_count
-      if (archived.commit && typeof archived.commit === "object") {
+      if (typeof archived.commit === "object") {
         commitOutcome = "commit_failed"
-        routeAround = archived.commit.route_around ?? null
+        routeAround = archived.commit.route_around
       } else {
-        commitOutcome = archived.commit ?? "committed"
+        commitOutcome = archived.commit
       }
     }
-  } else if (!isGitRepository(deskRoot, spawnGit)) {
-    commitOutcome = "not_git"
   } else {
-    const err = stageAndCommitFiles(deskRoot, cardRelPaths, commitMsg, spawnGit, deskRoot)
-    if (err) {
-      commitOutcome = "commit_failed"
-      routeAround = err.route_around ?? null
-    } else {
-      schedulePush({ root: deskRoot })
-    }
+    ;({ commitOutcome, routeAround } = commitCardsOnly({ deskRoot, cardRelPaths, commitMessage: commitMsg, spawnGit, schedulePush }))
   }
 
   const answer = {
@@ -343,7 +333,7 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     updated_keys: written.updated_keys,
     archived_entries: archivedCount,
   }
-  if (Array.isArray(written.skipped) && written.skipped.length > 0) answer.skipped_keys = written.skipped
+  if (written.skipped.length > 0) answer.skipped_keys = written.skipped
   if (frictionArchiveNote !== null) answer.friction_archive = frictionArchiveNote
   return withCommit(answer, commitOutcome, written.set_aside, 0, routeAround)
 }
