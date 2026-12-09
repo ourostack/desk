@@ -422,7 +422,7 @@ function selectedUpstreamPaths(source, upstream) {
 
 function formatFileEntry(file, compact) {
   if (compact) {
-    return `{"sourcePath": ${JSON.stringify(file.sourcePath)}, "generatedPath": ${JSON.stringify(file.generatedPath)}, "sha256": ${JSON.stringify(file.sha256)}${file.upstreamPath === undefined ? "" : `, "upstreamPath": ${JSON.stringify(file.upstreamPath)}`}${file.localSha256 === undefined ? "" : `, "localSha256": ${JSON.stringify(file.localSha256)}`}}`;
+    return `{${Object.entries(file).filter(([, value]) => value !== undefined).map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(", ")}}`;
   }
   return JSON.stringify(file, null, 2).replace(/\n/gu, "\n        ");
 }
