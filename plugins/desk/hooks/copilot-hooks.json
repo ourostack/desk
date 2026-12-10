@@ -15,6 +15,13 @@
         "bash": "node \"${PLUGIN_ROOT}/hooks/copilot-skill-current.cjs\"",
         "powershell": "node \"${PLUGIN_ROOT}/hooks/copilot-skill-current.cjs\"",
         "timeoutSec": 5
+      },
+      {
+        "type": "command",
+        "matcher": "task|create_session|open_issue_session|open_pr_session|read_agent|get_session|get_sessions_status|save_session_automation|get_session_automation",
+        "bash": "node \"${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs\"",
+        "powershell": "node \"${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs\"",
+        "timeoutSec": 5
       }
     ],
     "preToolUse": [

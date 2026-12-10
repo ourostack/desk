@@ -16,7 +16,7 @@ import {
 } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
 import { recentProgress } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
+import { moveTask, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { createFocusHolder, toolRequirement, requirementMet } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { mkTempDeskRoot } from "./_helpers.js"
@@ -37,7 +37,7 @@ function ctx() {
 test("hint strings are the brief's, worded for the main agent", () => {
   assert.equal(NO_FOCUS_HINT, MAIN_NONE)
   assert.equal(focusedHint({ track: "a", slug: "b-c" }), MAIN_FOCUSED("a/b-c"))
-  assert.deepEqual(TASK_FOCUS_FIELDS, ["track", "slug", "clear", "display_label"])
+  assert.deepEqual(TASK_FOCUS_FIELDS, ["track", "slug", "clear", "display_label", "turn_end"])
 })
 
 test("context observation reflects only an actual planning-complete card flag, never invented agreement", async () => {
@@ -213,7 +213,7 @@ test("input must be exactly track and slug, or clear true, naming the accepted s
     await assert.rejects(taskFocus({ deskRoot: root, input, statusContext }), /task_focus: .*(`track` and `slug`|accepted|`clear`)|task_focus:.*pass `track` and `slug`/u, JSON.stringify(input))
     assert.equal(focus.get(), null, `${JSON.stringify(input)} changed the focus`)
   }
-  await assert.rejects(taskFocus({ deskRoot: root, input: { track: "tr" } }), /pass `track` and `slug` to focus a task, or `clear: true`/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { track: "tr" } }), /pass `track` and `slug` to focus a task, `turn_end` to record a turn closure on the focused task, or `clear: true`/u)
 })
 
 test("task_create focus:true sets focus; without it (or on a failed create) focus is unchanged", async () => {
@@ -404,4 +404,48 @@ test("focusNote says what is unknown after an idle restart that could not carry 
   assert.equal(focusNote(statusContext), undefined)
   const bare = { focus: { get: () => null, declared: () => false } }
   assert.equal(focusNote(bare), NO_FOCUS_HINT)
+})
+
+test("task_focus accepts structured turn_end closures on the focused card or with explicit track and slug (#2260)", async () => {
+  const root = await mkTempDeskRoot()
+  await card(root, "tr", "alpha-work")
+  const { focus, statusContext } = ctx()
+  // Shorthand turn_end without an active focus is refused.
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "no_ready_work", checked: "roadmap" } }, statusContext }), /no task is currently in focus/u)
+  // Explicit track + slug + turn_end focuses and records closure together.
+  const first = await taskFocus({ deskRoot: root, input: { track: "tr", slug: "alpha-work", turn_end: { kind: "blocked", on: "Ari", resume: "Confirm rollout window" } }, statusContext })
+  assert.equal(first.status, "focused")
+  assert.deepEqual(first.turn_end, { kind: "blocked", on: "Ari", resume: "Confirm rollout window" })
+  assert.deepEqual(focus.get(), { track: "tr", slug: "alpha-work" })
+  // Shorthand turn_end uses the currently focused card without clearing focus.
+  const second = await taskFocus({ deskRoot: root, input: { turn_end: { kind: "no_ready_work", checked: "  ready queue  " } }, statusContext })
+  assert.equal(second.status, "focused")
+  assert.deepEqual([second.track, second.slug], ["tr", "alpha-work"])
+  assert.deepEqual(second.turn_end, { kind: "no_ready_work", checked: "ready queue" })
+  assert.deepEqual(focus.get(), { track: "tr", slug: "alpha-work" })
+  // Invalid turn_end shapes and clear combinations are refused.
+  await assert.rejects(taskFocus({ deskRoot: root, input: { clear: true, turn_end: { kind: "no_ready_work", checked: "roadmap" } }, statusContext }), /`clear` cannot be combined with `turn_end`/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: "blocked" }, statusContext }), /must be a JSON object/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: null }, statusContext }), /must be a JSON object/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: [] }, statusContext }), /must be a JSON object/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: 123 } }, statusContext }), /unsupported `turn_end\.kind`/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "paused" } }, statusContext }), /unsupported `turn_end\.kind`/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "blocked", on: "Ari", resume: "go", extra: "bad" } }, statusContext }), /unexpected `turn_end` fields/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "blocked", on: "Ari", resume: "   " } }, statusContext }), /requires `resume`/u)
+})
+
+test("renaming the focused task's track carries the focus along (#1811)", async () => {
+  const root = await mkTempDeskRoot()
+  await card(root, "tr", "alpha-work")
+  await card(root, "other-track", "beta-work")
+  await fs.writeFile(path.join(root, "tr", "track.md"), "---\ntitle: old\n---\n")
+  await fs.writeFile(path.join(root, "other-track", "track.md"), "---\ntitle: other\n---\n")
+  const { focus, statusContext } = ctx()
+  await taskFocus({ deskRoot: root, input: { track: "tr", slug: "alpha-work" }, statusContext })
+  await renameTrack({ deskRoot: root, statusContext, input: { track: "other-track", to: "other-renamed" } })
+  assert.deepEqual(focus.get(), { track: "tr", slug: "alpha-work" })
+  await renameTrack({ deskRoot: root, statusContext, input: { track: "tr", to: "tr-renamed" } })
+  assert.deepEqual(focus.get(), { track: "tr-renamed", slug: "alpha-work" })
+  const updated = await task_update({ deskRoot: root, statusContext, input: { track: "tr-renamed", slug: "alpha-work", note: "still focused" } })
+  assert.equal(updated.focus_note, undefined)
 })

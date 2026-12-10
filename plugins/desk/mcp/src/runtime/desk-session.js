@@ -202,8 +202,18 @@ export function createDeskSession(deps) {
   } = deps
   const context = { pendingRepairs: [], exceptions: [], launcher, phase: null, search: null }
   // The scope a focus was declared in, so a later change of person or authority cannot relabel it as the new owner's.
+  // When focus is declared before authority settles (task_focus only needs a readable root and runtime), record the
+  // pending binding so it settles only if authority admits that exact same root, policy and person.
   let declaredScope = null
-  const focus = createFocusHolder({ onDeclare: () => { declaredScope = focusScope() } })
+  let declaredPending = null
+  const focus = createFocusHolder({
+    onDeclare: () => {
+      declaredScope = focusScope()
+      declaredPending = declaredScope === null && focus.get() !== null
+        ? { root: context.root.root, policyKey: context.policyKey, personInput: context.personInput, person: context.person ?? null }
+        : null
+    },
+  })
   const staleCard = createStaleCardLead({ env, focus, context })
   let headWatch = null
   let headTimer = null
@@ -535,6 +545,14 @@ export function createDeskSession(deps) {
         // A Crew workspace session with no member still reads, so its search starts.
         if (refused.code === MEMBER_UNKNOWN && !context.search) startSearch(deskRoot, policy)
         return { ...refused, repair: repairs.at(-1) }
+      }
+      if (declaredPending !== null) {
+        const pending = declaredPending
+        declaredPending = null
+        if (pending.root === context.root.root && pending.policyKey === context.policyKey &&
+            pending.personInput === context.personInput && pending.person === (context.person ?? null)) {
+          declaredScope = focusScope()
+        }
       }
     }
     const searchProblem = context.search ? null : startSearch(deskRoot, policy)

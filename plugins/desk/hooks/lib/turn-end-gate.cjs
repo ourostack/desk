@@ -1,24 +1,26 @@
 "use strict";
 
-// The turn-end gate for "keep the work moving": a session whose focused card is open may end its turn only one of four ways,
-// each stated as a last `Ending:` line the hook checks against the session's own transcript (see docs/keep-the-work-moving.md).
-// It blocks at most once per turn, so it can neither loop nor push an agent to invent work: "no ready work" is a valid ending.
+// The turn-end gate for "keep the work moving": a session whose focused card is open ends its turn by recording a
+// structured `turn_end` closure through `task_focus` (keeping machine lines out of operator replies; see
+// docs/keep-the-work-moving.md). Legacy `Ending:` lines are still accepted when no structured closure was recorded,
+// and headless lanes (which have no MCP tools) still use `Ending:` lines in their output file.
+// It blocks at most once per turn, so it can neither loop nor push an agent to invent work: "no_ready_work" is a valid ending.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
+const { MAX_WAIT_MS, UUID, createWakeTracker, nextWakeSeq, recordWakeTool, activeWakesForCard, renameWakeCard } = require("./wake-state.cjs");
 const TAG = "[DESK_TURN_END_GATE]";
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_LINE = 2 * 1024 * 1024;
-const MAX_WAIT_MS = 7 * 24 * 3600 * 1000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_update|task_archive|task_signoff)$/u;
-// A wake exists only if a supported registrar returned a confirmed registration (see wakeFrom). Any other tool that looks like one is reported as unsupported.
+const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_update|task_archive|task_signoff|track_update)$/u;
+// A wake exists only if a supported registrar returned a confirmed registration (see wake-state.cjs). Any other tool that looks like one is reported as unsupported.
 const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
 const SHELL = new Set(["bash", "Bash"]);
 const PR_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+$/u;
 const MENTIONS_MUTATOR = /\bgh\s+(?:pr\s+create|ouro-pr)\b|\bgit\s+commit\b/u;
 const CLOSED = new Set(["done", "cancelled", "archived", "drafting"]);
+const STRUCTURED_KINDS = new Set(["done", "waiting", "blocked", "no_ready_work"]);
 const NOT_A_PERSON = /^(?:me|myself|i|us|nobody|no one|none|n\/a|na|the user|user|agent|an agent|the agent|a session|session|ci|the system|system|tbd|unknown|someone|anyone)$/iu;
 // Chores a deterministic tool can do; a person is never the step that restarts them.
 const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
@@ -35,6 +37,10 @@ const FORM = `Ending: done; shipped: <PR or run URL or commit sha this session p
 Ending: waiting; on: <named event>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
 Ending: blocked; on: <named person>; resume: <exact step that restarts the work>
 Ending: no ready work; checked: <where you looked for ready work>`;
+const TURN_END_FORM = `task_focus({ turn_end: { kind: "done", shipped: "<PR or run URL or commit sha this session produced>" } })
+task_focus({ turn_end: { kind: "waiting", on: "<named event>", wake: "<automation id from save_session_automation or get_session_automation>", expires: "<ISO time within 7 days>", blocks: "<what cannot move>" } })
+task_focus({ turn_end: { kind: "blocked", on: "<named person>", resume: "<exact step that restarts the work>" } })
+task_focus({ turn_end: { kind: "no_ready_work", checked: "<where you looked for ready work>" } })`;
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const failure = diagnostic => ({ status: "unavailable", diagnostic });
@@ -59,9 +65,18 @@ function endingOf(reply) {
   return null;
 }
 
+function structuredEnding(raw) {
+  if (!plain(raw) || !text(raw.kind) || !STRUCTURED_KINDS.has(raw.kind)) return null;
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key !== "kind" && text(value) && value.trim()) out[key.toLowerCase()] = value.trim();
+  }
+  return { kind: raw.kind === "no_ready_work" ? "no ready work" : raw.kind, fields: out };
+}
+
 // Judges an ending against evidence taken from the transcript. Returns { ok: true, record } or { ok: false, why }.
-function judge(ending, evidence, now) {
-  if (!ending) return { ok: false, why: "no `Ending:` line closes the reply" };
+function judge(ending, evidence, now, structured = false) {
+  if (!ending) return { ok: false, why: structured ? "no valid `turn_end` closure was recorded via `task_focus`" : "no `Ending:` line closes the reply" };
   const f = ending.fields;
   if (ending.kind === "done") {
     const ref = f.shipped ?? "";
@@ -99,9 +114,9 @@ function parse(value) {
   try { const v = JSON.parse(t); return plain(v) ? v : null; } catch { return null; }
 }
 
-function state() {
-  return { calls: new Map(), target: null, status: null, session: null, produced: [], wakes: new Map(), unsupported: new Set(), unrecognized: false,
-    human: null, interrupted: false, corrected: false, final: null, envelope: false };
+function state(sessionId) {
+  return { calls: new Map(), target: null, status: null, session: sessionId, produced: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false,
+    human: null, interrupted: false, corrected: false, final: null, turnEnd: null, turnEndAttempted: false, envelope: false };
 }
 
 // The words of a shell command when it is ONE simple command: no operators, substitutions, redirection, escapes or newlines outside quotes.
@@ -144,41 +159,65 @@ function producedBy(command, raw) {
   return null;
 }
 
-// The Copilot app's save_session_automation is the one supported registrar. A create returns { sessionId, automation: { id, sessionId, nextRunAt, ... } } with no
-// enabled or status field; a clear returns { sessionId } alone. The id is taken only from automation.id, never from the arguments or the prompt.
-function wakeFrom(s, call, value) {
-  if (call.clear) { if (value && !value.automation && value.sessionId === s.session) s.wakes.clear(); return; }
-  const a = value?.automation;
-  if (!plain(a) || !text(a.id) || !UUID.test(a.id) || a.sessionId !== s.session || value.sessionId !== s.session) return;
-  const at = Date.parse(a.nextRunAt);
-  if (!Number.isFinite(at)) return;
-  s.wakes.clear();
-  if (!call.card) return;
-  s.wakes.set(a.id.toLowerCase(), { at, card: call.card });
+function migrateCard(s, fromCard, toCard) {
+  s.target = toCard;
+  for (const item of s.produced) if (item.card === fromCard) item.card = toCard;
+  renameWakeCard(s.wake, fromCard, toCard);
 }
 
-function toolDone(s, call, failed, content) {
+function toolDone(s, call, failed, content, eventTime) {
   if (!call || failed) return;
   const raw = resultText(content);
   if (SHELL.has(call.name)) {
     const ref = producedBy(call.command, raw);
     if (ref && call.card) s.produced.push({ ref, card: call.card });
     else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
-  } else if (call.name === "save_session_automation") wakeFrom(s, call, parse(content));
-  else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) s.unsupported.add(call.name);
+  } else if (call.name === "save_session_automation" || call.name === "get_session_automation") {
+    recordWakeTool(s.wake, { name: call.name, clear: call.clear, card: call.card, seq: call.seq, eventTime, value: parse(content) });
+  } else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) s.unsupported.add(call.name);
   if (!call.kind) return;
   const value = parse(content);
   if (call.kind === "task_focus") {
-    if (call.clear) { s.target = null; s.status = null; return; }
-    if (value?.status === "focused") { s.target = call.target; s.status = value.task_status ?? null; }
+    if (call.clear) { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; return; }
+    if (value?.status !== "focused") return;
+    const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
+    if (call.target) {
+      if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; }
+      s.target = call.target;
+      s.status = value.task_status ?? null;
+      if (Object.hasOwn(value, "turn_end") && (resultCard === null || resultCard === call.target)) {
+        s.turnEndAttempted = true;
+        s.turnEnd = structuredEnding(value.turn_end);
+      }
+      return;
+    }
+    if (!resultCard || call.card !== resultCard || s.target !== resultCard) return;
+    s.status = value.task_status ?? null;
+    if (Object.hasOwn(value, "turn_end")) {
+      s.turnEndAttempted = true;
+      s.turnEnd = structuredEnding(value.turn_end);
+    }
+    return;
+  }
+  if (call.kind === "track_update") {
+    if (call.renameTrack && s.target && s.target.startsWith(`${call.renameTrack.from}/`)) {
+      migrateCard(s, s.target, `${call.renameTrack.to}/${s.target.slice(call.renameTrack.from.length + 1)}`);
+    }
     return;
   }
   if (!call.target) return;
-  if (call.kind === "task_create" && call.focus && value?.status === "created") { s.target = call.target; s.status = call.status ?? "drafting"; return; }
+  if (call.kind === "task_create" && call.focus && value?.status === "created") {
+    if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; }
+    s.target = call.target; s.status = call.status ?? "drafting";
+    return;
+  }
   if (call.target !== s.target) return;
   if (call.kind === "task_archive") { s.status = "archived"; return; }
   if (call.kind === "task_signoff") { s.status = value?.signoff?.state === "refused" ? "processing" : "done"; return; }
-  if (call.kind === "task_update" && call.status) s.status = call.status;
+  if (call.kind === "task_update") {
+    if (call.moveTo) { migrateCard(s, call.target, call.moveTo); return; }
+    if (call.status) s.status = call.status;
+  }
 }
 
 function callOf(name, args) {
@@ -188,33 +227,43 @@ function callOf(name, args) {
   const raw = plain(args) ? JSON.stringify(args) : "";
   if (!match) return { kind: null, name, args: raw, command: plain(args) && text(args.command) ? args.command : null, clear: plain(args) && args.clear === true };
   if (match[1] === "task_focus" && plain(args) && args.clear === true) return { kind: "task_focus", clear: true, name, args: raw };
-  return { kind: match[1], target, name, args: raw, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true };
+  const moveTo = match[1] === "task_update" && target && plain(args) && (text(args.to_track) || text(args.to_slug) || text(args.into_task))
+    ? `${text(args.to_track) ? args.to_track : args.track}/${text(args.into_task) ? args.into_task : text(args.to_slug) ? args.to_slug : args.slug}` : null;
+  const renameTrack = match[1] === "track_update" && plain(args) && text(args.slug) && text(args.rename_to) ? { from: args.slug, to: args.rename_to } : null;
+  return { kind: match[1], target, name, args: raw, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true, moveTo, renameTrack };
 }
 
 // A call belongs to the card focused when it was invoked, so a result that lands after focus moved is never credited to the new card.
-function started(s, call) { return call && { ...call, card: s.target }; }
+function started(s, call) {
+  if (!call) return null;
+  const seq = call.name === "save_session_automation" || call.name === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
+  return { ...call, card: s.target, seq };
+}
 
-function copilot(s, e, payload) {
+function copilot(s, e, payload, eventTime) {
   const d = e.data ?? {};
   if (e.agentId || d.agentId || d.parentToolCallId) return;
   if (e.type === "session.start" || e.type === "session.resume") s.envelope = d.sessionId === payload.sessionId && d.context?.cwd === payload.cwd;
   if (e.type === "user.message") {
     if (text(d.content) && d.content.includes(TAG)) s.corrected = true;
-    else if (!d.source && !d.isAutopilotContinuation && text(d.content) && text(d.interactionId)) {
-      s.human = d.interactionId; s.interrupted = false; s.corrected = false; s.final = null;
+    else if (d.isAutopilotContinuation === true) {
+      s.turnEnd = null; s.turnEndAttempted = false;
+      if (text(d.interactionId)) { s.human = d.interactionId; s.interrupted = false; s.corrected = false; s.final = null; }
+    } else if ((!d.source || /^(?:schedule|automation)/iu.test(d.source)) && text(d.content) && text(d.interactionId)) {
+      s.human = d.interactionId; s.interrupted = false; s.corrected = false; s.final = null; s.turnEnd = null; s.turnEndAttempted = false;
     }
   }
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
   if (e.type === "tool.execution_start") s.calls.set(d.toolCallId, started(s, callOf(d.toolName, d.arguments)));
   if (e.type === "tool.execution_complete") {
     const call = s.calls.get(d.toolCallId); s.calls.delete(d.toolCallId);
-    toolDone(s, call, d.success === false || d.result?.isError === true, d.result?.content);
+    toolDone(s, call, d.success === false || d.result?.isError === true, d.result?.content, eventTime);
   }
   if (e.type === "assistant.message" && d.interactionId === s.human && !d.toolRequests?.length && text(d.content) && d.content.trim()) s.final = d.content;
   if (e.type === "hook.end" && d.hookType === "agentStop" && d.output?.decision === "block" && text(d.output.reason) && d.output.reason.includes(TAG)) s.corrected = true;
 }
 
-function claude(s, e, payload) {
+function claude(s, e, payload, eventTime) {
   if (e.isSidechain || e.agentId) return;
   if (e.sessionId && e.sessionId !== payload.session_id) return;
   if (e.cwd === payload.cwd && e.sessionId === payload.session_id) s.envelope = true;
@@ -224,7 +273,7 @@ function claude(s, e, payload) {
     if (content.includes(TAG) && (e.isMeta || e.promptSource === "system" || e.origin?.kind === "system")) s.corrected = true;
     else if (!e.isMeta && !e.isCompactSummary && !["system", "sdk"].includes(e.promptSource) && e.origin?.kind === "human"
       && (text(blocks) || Array.isArray(blocks) && blocks.some(x => ["text", "image"].includes(x?.type)))) {
-      s.human = "human"; s.interrupted = false; s.corrected = false; s.final = null;
+      s.human = "human"; s.interrupted = false; s.corrected = false; s.final = null; s.turnEnd = null; s.turnEndAttempted = false;
     }
     if (content.startsWith("[Request interrupted by user")) s.interrupted = true;
   }
@@ -236,7 +285,7 @@ function claude(s, e, payload) {
     if (b.type === "text" && text(b.text) && b.text.includes(TAG)) s.corrected = true;
     if (b.type !== "tool_result") continue;
     const call = s.calls.get(b.tool_use_id); s.calls.delete(b.tool_use_id);
-    toolDone(s, call, b.is_error === true, b.content);
+    toolDone(s, call, b.is_error === true, b.content, eventTime);
   }
 }
 
@@ -269,8 +318,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   if (expected ? path.resolve(log) !== path.resolve(expected) : !path.resolve(log).startsWith(path.resolve(home) + path.sep) || path.basename(log) !== `${id}.jsonl`) return failure("foreign_transcript");
   const until = host === "copilot" ? payload.timestamp : Date.now();
   if (!Number.isSafeInteger(until) || until < 0) return failure("invalid_timestamp");
-  const s = state();
-  s.session = id;
+  const s = state(id);
   let bytes = 0;
   try {
     const stat = await fs.promises.lstat(log);
@@ -288,7 +336,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
         const time = Date.parse(e.timestamp);
         if (!Number.isFinite(time)) return failure("transcript_timestamp");
         if (time > until) continue;
-        if (host === "copilot") copilot(s, e, payload); else claude(s, e, payload);
+        if (host === "copilot") copilot(s, e, payload, time); else claude(s, e, payload, time);
       }
     } finally { lines.close(); stream.destroy(); }
   } catch { return failure("transcript_unreadable"); }
@@ -299,9 +347,9 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const at = now();
   // Only what was produced or registered under the card now focused counts: another card's output, or output before any focus, is not this job's proof.
   const evidence = { tools: s.produced.filter(x => x.card === s.target).map(x => x.ref),
-    wakes: [...s.wakes].filter(([, w]) => w.card === s.target && w.at > at).map(([id]) => id) };
-  const ending = endingOf(final);
-  const verdict = judge(ending, evidence, at);
+    wakes: activeWakesForCard(s.wake, s.target, at) };
+  const ending = s.turnEndAttempted ? s.turnEnd : endingOf(final);
+  const verdict = judge(ending, evidence, at, true);
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
   if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
@@ -310,7 +358,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
     return record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } }) ? { status: "unverified", diagnostic: "turn_end_gate_exhausted" } : failure("ledger_unwritable");
   }
   return { status: "correction", output: { decision: "block", reason:
-    `Keep working the card, or end the reply with one Ending line. ${TAG} Your focused card ${s.target} is ${s.status}, and ${verdict.why}. If ready work remains, do it. If not, end with exactly one of these lines, filled in with facts you can show:\n${FORM}\n"No ready work" is a valid ending: say it, never invent work to avoid it. This is the only correction; do not repeat finished steps.` } };
+    `Keep working the card, or record a structured turn_end closure with task_focus before replying. ${TAG} Your focused card ${s.target} is ${s.status}, and ${verdict.why}. If ready work remains, do it. If not, never add an Ending: line to your reply to the operator — call task_focus with one of these turn_end objects filled in with facts you can show, then send a normal reply:\n${TURN_END_FORM}\n"no_ready_work" is a valid ending: record it, never invent work to avoid it. This is the only correction; do not repeat finished steps.` } };
 }
 
 // Headless lanes (no transcript, no hooks): `check` reads the lane's output file and judges its last `Ending:` line.

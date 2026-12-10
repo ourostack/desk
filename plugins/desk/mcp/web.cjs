@@ -296,17 +296,21 @@ function transcodeCookies(file, key) {
     var db = new (require("node:sqlite").DatabaseSync)(file);
     try {
       var rows = db.prepare("SELECT rowid AS id, host_key AS host, encrypted_value AS value FROM cookies WHERE length(encrypted_value) > 0").all();
-      var update = db.prepare("UPDATE cookies SET value = ?, encrypted_value = x'' WHERE rowid = ?");
       var summary = { encrypted: rows.length, readable: 0 };
-      db.exec("BEGIN");
-      rows.forEach(function (row) {
-        var plain = key ? decryptCookie(key, row.host, row.value) : null;
-        if (plain !== null) {
-          update.run(plain, row.id);
-          summary.readable++;
-        }
-      });
-      db.exec("COMMIT");
+      if (key) {
+        var update = db.prepare("UPDATE cookies SET value = ?, encrypted_value = x'' WHERE rowid = ?");
+        db.exec("BEGIN");
+        rows.forEach(function (row) {
+          var plain = decryptCookie(key, row.host, row.value);
+          if (plain !== null) {
+            update.run(plain, row.id);
+            summary.readable++;
+          }
+        });
+        db.exec("COMMIT");
+        // Fold WAL-resident cookies (including transcoded updates) into the main Cookies file and remove companion WAL/SHM files.
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;");
+      }
       return summary;
     } finally {
       db.close();
@@ -317,11 +321,59 @@ function transcodeCookies(file, key) {
   }
 }
 
+var COOKIE_GROUP_SUFFIXES = ["", "-wal", "-shm", "-journal"];
+var COOKIE_GROUP_FILE = /^(?:Network\/)?Cookies(?:-(?:wal|shm|journal))?$/;
+
+function cookieGroupStamp(dir, base) {
+  return COOKIE_GROUP_SUFFIXES.map(function (suffix) {
+    try {
+      var st = fs.lstatSync(path.join(dir, base + suffix), { bigint: true });
+      return suffix + ":" + st.dev + ":" + st.ino + ":" + st.size + ":" + st.mtimeNs;
+    } catch (error) {
+      return suffix + ":missing";
+    }
+  }).join("|");
+}
+
+function copyProfileFile(src, dst, app, required) {
+  var bytes;
+  try { bytes = readProfileFile(src); } catch (error) {
+    if (!required) return false;
+    throw error && error.permissionDenied ? copyPermissionError(app) : copyPolicyError();
+  }
+  try { fs.writeFileSync(dst, bytes, { mode: 384 }); }
+  catch (error) { throw copyDestinationError(); }
+  finally { bytes.fill(0); }
+  return true;
+}
+
+// Copies Cookies and its SQLite companion files (-wal, -shm, -journal) as one coherent snapshot, retrying if the running browser writes mid-copy.
+function copyCookieGroup(from, to, app, statGroup) {
+  for (var attempt = 0; attempt < 3; attempt++) {
+    var before = statGroup(from, "Cookies");
+    var hasMain = false;
+    for (var i = 0; i < COOKIE_GROUP_SUFFIXES.length; i++) {
+      var name = "Cookies" + COOKIE_GROUP_SUFFIXES[i];
+      var src = path.join(from, name);
+      var dst = path.join(to, name);
+      if (!fs.existsSync(src)) {
+        fs.rmSync(dst, { force: true });
+        continue;
+      }
+      copyProfileFile(src, dst, app, true);
+      if (i === 0) hasMain = true;
+    }
+    if (before === statGroup(from, "Cookies")) return { coherent: true, hasMain: hasMain };
+  }
+  return { coherent: false, hasMain: fs.existsSync(path.join(to, "Cookies")) };
+}
+
 // Admission precedes both parsing and copying. The opened descriptor supplies the bytes;
 // a later pathname copy would undo identity/link qualification.
 function copyProfile(source, dest, app, options) {
   var keyReport = {};
   var cookieKey = options && "cookieKey" in options ? options.cookieKey : keychainCookieKey(app, process.platform, options && options.run || childProcess.execFileSync, keyReport);
+  var statGroup = options && options.statGroup || cookieGroupStamp;
   var cookies = { encrypted: 0, readable: 0, uninspected: 0 };
   var state;
   try { state = readProfileFile(path.join(source, "Local State")); } catch (error) {
@@ -342,6 +394,8 @@ function copyProfile(source, dest, app, options) {
     throw copyDestinationError();
   } finally { state.fill(0); }
   var skipped = [];
+  var cookieDirs = [];
+  var seenCookieDirs = {};
   function copy(from, to, relative) {
     try {
       if (!fs.lstatSync(from).isDirectory()) throw copyPolicyError();
@@ -365,25 +419,32 @@ function copyProfile(source, dest, app, options) {
         skipped.push(inner);
         return;
       }
-      var bytes;
-      try { bytes = readProfileFile(path.join(from, entry.name)); } catch (error) {
-        if (/^(?:Network\/)?Cookies(?:$|[-.])/.test(inner)) throw error && error.permissionDenied ? copyPermissionError(app) : copyPolicyError();
-        skipped.push(inner);
+      if (COOKIE_GROUP_FILE.test(inner)) {
+        if (!seenCookieDirs[to]) {
+          seenCookieDirs[to] = true;
+          cookieDirs.push({ from: from, to: to });
+        }
         return;
       }
-      try { fs.writeFileSync(path.join(to, entry.name), bytes, { mode: 384 }); }
-      catch (error) { throw copyDestinationError(); }
-      finally { bytes.fill(0); }
-      if ((cookieKey || process.platform === "darwin" && SAFE_STORAGE[app]) && /^(?:Network\/)?Cookies$/.test(inner)) {
-        var counted = transcodeCookies(path.join(to, entry.name), cookieKey);
+      if (!copyProfileFile(path.join(from, entry.name), path.join(to, entry.name), app, /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner))) {
+        skipped.push(inner);
+      }
+    });
+  }
+  copy(path.join(source, name), path.join(dest, name), "");
+  cookieDirs.forEach(function (group) {
+    var copiedGroup = copyCookieGroup(group.from, group.to, app, statGroup);
+    if ((cookieKey || process.platform === "darwin" && SAFE_STORAGE[app]) && copiedGroup.hasMain) {
+      if (!copiedGroup.coherent) cookies.uninspected++;
+      else {
+        var counted = transcodeCookies(path.join(group.to, "Cookies"), cookieKey);
         if (counted) {
           cookies.encrypted += counted.encrypted;
           cookies.readable += counted.readable;
         } else cookies.uninspected++;
       }
-    });
-  }
-  copy(path.join(source, name), path.join(dest, name), "");
+    }
+  });
   var result = { name: name, skipped: skipped };
   if (cookies.encrypted > cookies.readable) result.unreadableCookies = { encrypted: cookies.encrypted, unreadable: cookies.encrypted - cookies.readable, keychain: cookieKey ? "key read" : keyReport.reason || "no key" };
   if (cookies.uninspected) result.uninspectedCookies = cookies.uninspected;
