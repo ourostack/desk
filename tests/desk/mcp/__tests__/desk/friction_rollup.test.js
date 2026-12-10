@@ -187,6 +187,37 @@ test("clustering groups duplicate and related entries into unified root-cause cl
   assert.deepEqual(rollup.ready_clusters.map((c) => c.cluster_id), ["desk:git-sync", "desk:waiting-state", "desk:mcp-footprint"])
 })
 
+test("clustering never chains loosely similar entries into one catch-all, and a passing word in the body doesn't pick the subsystem", () => {
+  const nowIso = NOW.toISOString()
+  const entry = (index, title, raw = title) => ({ path: "_meta/friction.md", index, hash: `k${index}`, raw, title, timestamp: nowIso, card_key: null, plugin: "setup", friction_class: "other", signal: null, error_codes: [], linked_urls: [] })
+  // Each neighbour shares two tokens, but the ends share none: single linkage would chain all five together.
+  const chain = clusterOpenFriction({
+    entries: [
+      entry(0, "keychain prompt popped dialog"),
+      entry(1, "dialog popped lantern widget"),
+      entry(2, "lantern widget quartz rudder"),
+      entry(3, "quartz rudder pelican anvil"),
+      entry(4, "pelican anvil orchid cauldron"),
+      entry(5, "orchid cauldron velvet prism"),
+      entry(6, "orchid cauldron velvet prism again"),
+    ],
+    openCards: [],
+    now: NOW,
+  })
+  const sizes = chain.clusters.map((c) => c.count).sort((a, b) => b - a)
+  assert.ok(sizes[0] <= 3, `no catch-all cluster: got sizes ${sizes.join(",")}`)
+  const twins = chain.clusters.find((c) => c.friction_refs.some((r) => r.index === 6))
+  assert.ok(twins.friction_refs.some((r) => r.index === 5), "near-duplicate entries still cluster together")
+
+  // "hook" only in the narrative body: the title decides the subsystem, so it is not misfiled under hook-session.
+  const body = clusterOpenFriction({
+    entries: [entry(0, "Calendar pagination cursor truncated", "Calendar pagination cursor truncated. The post-merge hook fired too.")],
+    openCards: [],
+    now: NOW,
+  })
+  assert.notEqual(body.clusters[0].theme, "hook-session")
+})
+
 test("threshold fallbacks: backlog overflow promotes top cluster, age >= 72h triggers drain_due, and andon ranks first", async () => {
   const deskRoot = await mkTempRoot("desk-thresholds-")
   await fs.mkdir(path.join(deskRoot, "_meta"), { recursive: true })
