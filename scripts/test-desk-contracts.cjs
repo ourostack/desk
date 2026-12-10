@@ -67,6 +67,12 @@ contract("a human-only browser step happens in the real browser through the exte
   const style = text("plugins/desk/skills/interaction-style/SKILL.md");
   assert.match(style, /real, signed-in browser through the harness's extension bridge[\s\S]+GitHub Copilot Browser[\s\S]+Claude in Chrome[\s\S]+never in a headless agent copy[\s\S]+never through OS-level screen control[\s\S]+Headless stays the default[\s\S]+check the bridge is connected[\s\S]+bridge is unavailable/u);
 });
+contract("visual proof is a real capture, never a fabricated card, fake window chrome or text-in-box slide", () => {
+  const proof = text("plugins/desk/skills/visual-proof/SKILL.md");
+  assert.match(proof, /HTML or SVG card that puts text in boxes[\s\S]+fake window chrome[\s\S]+live screenshot or recording[\s\S]+design mockup is a different deliverable[\s\S]+do not fabricate a substitute/u);
+  const brief = text("plugins/desk/skills/work-orchestration/SKILL.md");
+  assert.match(brief, /Capture the real running surface; never fabricate an HTML or SVG card, fake window chrome or a text-in-box slide/u);
+});
 contract("desk-web is the default browser on every harness and an unexpected block is a Desk bug", () => {
   const style = text("plugins/desk/skills/interaction-style/SKILL.md");
   assert.match(style, /poll the tab until the gate clears[\s\S]+`desk-web`\) is the default on every harness, ahead of a host browser skill[\s\S]+signed-in session cookies[\s\S]+extension is for the human-only tap alone[\s\S]+unexpected[\s\S]+is a Desk bug: file it with `friction_add`/u);
