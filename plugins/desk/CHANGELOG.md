@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1016 — 2026-12-10
+
+### Visual proof is a real capture, never a fabricated visual
+
+`visual-proof` now names the fakes agents still produced (an HTML or SVG card that puts text in boxes, fake window chrome with macOS traffic lights, a drawn terminal frame, a stylized mockup slide), says a design mockup is a separate deliverable that is never proof, and says to report the blocker when no real capture is possible. The child-brief visual-proof sentence in `work-orchestration` carries the same rule, so subagents know it too.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1015 — 2026-12-10
 
 Desk's MCP server now vendors Ouro UI v1.3.960, moved by Ouro Current.
