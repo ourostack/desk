@@ -2920,3 +2920,48 @@ test("a restore that was aborted or whose session was disposed before it started
   }
   assert.equal(third.session.focusSnapshot().unknownPrior, undefined)
 })
+
+test("a task_focus declared before authority settles keeps its focus once the same binding admits, and stays unknown if the admitted person differs (#1811)", async (t) => {
+  const declare = async ({ statusContext }) => { statusContext.focus.set(harbor); return { content: [{ type: "text", text: "{}" }] } }
+  const base = await mkTempRoot("desk-session-preauth-")
+  const root = path.join(base, "desk")
+  mkdirSync(root, { recursive: true })
+  let allowAuth = false
+  let resolvedPerson = null
+  const runtime = fakeRuntime({
+    callTool: declare,
+    checkFocusCard: async () => ({ found: true }),
+    verifyAuthority: async () => {
+      if (!allowAuth) throw Object.assign(new Error("authority pending"), { code: "authority_invalid" })
+      return resolvedPerson === null ? { mode: "workspace", person: null } : { mode: "person", person: resolvedPerson }
+    },
+  })
+  // Case 1: task_focus runs while authority is degraded (person: null), then workspace authority (person: null) admits.
+  const first = await makeSession(t, {
+    runtime,
+    resolveInputs: async () => inputs({ root, policy: { ...unsupported, write_authority: resolvedPerson === null ? "workspace" : "person" } }),
+  })
+  await first.session.admission.refresh()
+  const focused = await first.session.callTool({ name: "task_focus", input: harbor })
+  assert.equal(focused.isError, undefined)
+  assert.deepEqual(first.session.focusSnapshot(), { declared: false, unknownPrior: true }, "not snapshotted before authority settles")
+  allowAuth = true
+  await first.session.admission.refresh()
+  const settledSnap = first.session.focusSnapshot()
+  assert.equal(settledSnap.declared, true, "same root, policy and person settles declaredScope")
+  assert.deepEqual(settledSnap.task, harbor)
+
+  // Case 2: task_focus runs while authority is degraded (person: null), then a different person admits.
+  allowAuth = false
+  resolvedPerson = "ari"
+  const second = await makeSession(t, {
+    args: { person: "ari" },
+    runtime,
+    resolveInputs: async () => inputs({ root, policy: { ...unsupported, write_authority: "person" } }),
+  })
+  await second.session.admission.refresh()
+  await second.session.callTool({ name: "task_focus", input: harbor })
+  allowAuth = true
+  await second.session.admission.refresh()
+  assert.deepEqual(second.session.focusSnapshot(), { declared: false, unknownPrior: true }, "never relabels a pre-authority focus when admitted person differs")
+})

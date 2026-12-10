@@ -751,7 +751,7 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
  *
  * Returns: { from, to, updated_files, mentions, commit? }
  */
-export async function renameTrack({ deskRoot, input, person = null, search, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   if (!Object.hasOwn(values, "to")) {
     throw Object.assign(new Error("track_update: Pass `rename_to`, with `slug` or `handle`: `rename_to` is required, with `slug` or `handle`"), { code: "track_update_rename_to_is_required_with_track" })
@@ -826,5 +826,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, spaw
     mentions: mentions.map(shownPath),
   }
   if (commit) result.commit = commit
+  const current = statusContext.focus?.get() ?? null
+  if (current !== null && current.track === track) statusContext.focus.set({ track: to, slug: current.slug })
   return withNext(result)
 }

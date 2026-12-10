@@ -418,7 +418,7 @@
       "consent": "read",
       "label": "Task focus",
       "description": "Declare the task this session is working on.",
-      "agent": "Declare the task this session is working on, so its time is credited to it. Pass `track` and `slug` of an existing card (live or archived), or `clear: true` for a side conversation. A subagent shares this session's server, so its call would move the main agent's focus: only the main agent calls it. Writes nothing: the focus is held in memory. Returns `task_status`, `recent_progress`, `next_step`, any `shelved_lessons` to read before you act, and `archive_due` for a done/cancelled card. `task_create` with `focus: true` does the same for a new task.",
+      "agent": "Use when declaring the task this session is working on, or recording a structured `turn_end` closure for the focused card so operator replies need no machine Ending line. Pass `track` and `slug` of an existing card (live or archived), `turn_end` (using the focused card or with `track` and `slug`), or `clear: true` alone for a side conversation. Only the main agent calls it. Writes nothing to disk.",
       "input": {
         "track": {
           "label": "Track",
@@ -444,6 +444,69 @@
           "optional": true,
           "wire": "display_label",
           "kind": "string"
+        },
+        "turnEnd": {
+          "label": "Turn end",
+          "description": "Structured turn-end closure for the focused card (done, waiting, blocked, or no_ready_work), keeping machine bookkeeping out of operator replies.",
+          "optional": true,
+          "protocolOnly": true,
+          "wire": "turn_end",
+          "fields": {
+            "kind": {
+              "label": "Kind",
+              "description": "Turn ending kind: done, waiting, blocked, or no_ready_work.",
+              "values": [
+                "done",
+                "waiting",
+                "blocked",
+                "no_ready_work"
+              ],
+              "kind": "enum"
+            },
+            "shipped": {
+              "label": "Shipped",
+              "description": "For done: PR or CI run URL or commit sha this session produced.",
+              "optional": true,
+              "kind": "string"
+            },
+            "on": {
+              "label": "On",
+              "description": "For waiting (named event) or blocked (named person).",
+              "optional": true,
+              "kind": "string"
+            },
+            "wake": {
+              "label": "Wake",
+              "description": "For waiting: automation id returned by save_session_automation or get_session_automation.",
+              "optional": true,
+              "kind": "string"
+            },
+            "expires": {
+              "label": "Expires",
+              "description": "For waiting: ISO 8601 timestamp within 7 days.",
+              "optional": true,
+              "kind": "string"
+            },
+            "blocks": {
+              "label": "Blocks",
+              "description": "For waiting: what cannot move until the event.",
+              "optional": true,
+              "kind": "string"
+            },
+            "resume": {
+              "label": "Resume",
+              "description": "For blocked: exact step that restarts the work.",
+              "optional": true,
+              "kind": "string"
+            },
+            "checked": {
+              "label": "Checked",
+              "description": "For no_ready_work: where you looked for ready work.",
+              "optional": true,
+              "kind": "string"
+            }
+          },
+          "kind": "group"
         }
       },
       "output": {}
