@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1035 — 2026-12-10
+
+`friction_rollup` now forms cohesive clusters instead of one chained catch-all. Entries used to merge whenever any two shared a couple of words, so similarity chained transitively, and a passing subsystem word anywhere in an entry's body chose its theme. On a real desk that produced a single cluster of 136 unrelated entries. Clustering is now complete-linkage (two groups merge only if every pair across them matches; a shared card or linked issue still merges outright), themes come from titles rather than bodies, and date tokens no longer count as shared words.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1034 — 2026-12-10
 
 Desk's MCP server now vendors Ouro UI v1.3.977, moved by Ouro Current.
