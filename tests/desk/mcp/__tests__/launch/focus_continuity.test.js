@@ -112,13 +112,35 @@ test("a task_focus survives an idle restart: the resume writes nothing and task_
   assert.notEqual(first.pid, second.pid)
 })
 
-test("an explicit clear stays a declaration across a restart: no no-focus note", async (t) => {
+test("an explicit clear stays a declaration across a restart: no no-focus note and no stale focused-on hint", async (t) => {
   const h = await open()
   t.after(() => h.session.close())
-  await h.session.call("task_focus", { action: "focus", ...harbor })
-  await h.session.call("task_focus", { action: "clear" })
+  const focused = await h.session.call("task_focus", harbor)
+  assert.equal(focused.isError, false, JSON.stringify(focused.payload))
+  const cleared = await h.session.call("task_focus", { clear: true })
+  assert.equal(cleared.isError, false, JSON.stringify(cleared.payload))
+  assert.equal(cleared.payload.status, "cleared")
+  // Create a second card so updating it would produce a "focused on ops/harbor-lights" hint if clear had not taken effect.
+  const other = await h.session.call("task_create", { track: "ops", slug: "second-beacon", title: "Second beacon", status: "processing" })
+  assert.equal(other.isError, false, JSON.stringify(other.payload))
   await idleRestart(h)
-  assert.equal(h.note(await update(h.session)), "silent")
+  assert.equal(h.note(await update(h.session, { track: "ops", slug: "second-beacon" })), "silent")
+  assert.equal(h.note(await update(h.session, harbor)), "silent")
+  assert.match(h.session.stderr(), /focus handoff restored/u)
+})
+
+test("task_create({ focus: true }) survives an idle restart without losing focus (#1811)", async (t) => {
+  const h = await open()
+  t.after(() => h.session.close())
+  const created = await h.session.call("task_create", { track: "ops", slug: "fresh-lane", title: "Fresh lane", status: "processing", focus: true })
+  assert.equal(created.isError, false, JSON.stringify(created.payload))
+  assert.equal(created.payload.focused, true)
+  const before = snapshotDesk(h.fixture)
+  await idleRestart(h)
+  assert.deepEqual(snapshotDesk(h.fixture), before)
+  const updated = await update(h.session, { track: "ops", slug: "fresh-lane" })
+  assert.equal(updated.isError, false, JSON.stringify(updated.payload))
+  assert.equal(h.note(updated), "silent", JSON.stringify(updated.payload))
   assert.match(h.session.stderr(), /focus handoff restored/u)
 })
 

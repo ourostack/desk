@@ -77,7 +77,8 @@
     "evals/worlds/always-on-collaboration/requirement-change-names-stale-proof/desk/desks/alex/posts-site/track.md",
     "evals/worlds/always-on-collaboration/requirement-change-names-stale-proof/person"
   ],
-  "reviewedSourceFingerprint": "756b20181b35759d12daac44aea0531362d7d644355cc92cb40a936bda637d96",
+  "reviewedSourceFingerprint": "1faeaab02bde24cae7c7f53ca86ed35cf5be0de4ae869b1c4d7450905971e763",
+  "knownFailure": {"issue": "https://github.com/ourostack/desk/issues/2427", "case": "leaving-with-nothing-needed", "observed": "2026-12-09"},
   "requirements": [
     {"id": "git-backed-memory", "description": "Disable native harness memory while Desk is active. Keep durable instructions and preferences in the Git-backed desk, never in store_memory, vote_memory or another host memory store."},
     {"id": "scratch-reclamation", "description": "Budget scratch storage and verify actual reclaimed space; process exit and pending acceptance do not complete disposable-profile cleanup."},

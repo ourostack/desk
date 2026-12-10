@@ -73,6 +73,10 @@ contract("visual proof is a real capture, never a fabricated card, fake window c
   const brief = text("plugins/desk/skills/work-orchestration/SKILL.md");
   assert.match(brief, /Capture the real running surface; never fabricate an HTML or SVG card, fake window chrome or a text-in-box slide/u);
 });
+contract("desk-web is the default browser on every harness and an unexpected block is a Desk bug", () => {
+  const style = text("plugins/desk/skills/interaction-style/SKILL.md");
+  assert.match(style, /poll the tab until the gate clears[\s\S]+`desk-web`\) is the default on every harness, ahead of a host browser skill[\s\S]+signed-in session cookies[\s\S]+extension is for the human-only tap alone[\s\S]+unexpected[\s\S]+is a Desk bug: file it with `friction_add`/u);
+});
 contract("a changed requirement names the previous check and its missing coverage", () => {
   const reply = text("plugins/desk/skills/interaction-style/SKILL.md");
   assert.match(reply, /\*\*A requirement changes mid-task:\*\* the next message names each earlier test run, review and by-eye check the change no longer proves, or says none is affected\./u);

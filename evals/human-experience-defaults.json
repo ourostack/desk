@@ -11,7 +11,7 @@
     "plugins/desk/skills/fast-honest-ci/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "36d627187e0b225b72e7a025db12c6c3d5edbb31c7d940760591d601e9e78d76",
+  "reviewedSourceFingerprint": "7dd1dc35c6c90d69e756caded1895e9c019ef58dcf76bb99554ac99ccbfeaf2e",
   "requirements": [
     {
       "id": "experience-first-status",

@@ -2285,3 +2285,66 @@ test("a reopened browser still answers when it cannot go back to the last page",
   assert.equal(reply.isError, false, text(reply))
   await controller.closeAll()
 })
+
+test("copyProfile copies SQLite Cookies with its WAL/SHM companions before transcoding and checkpoints WAL-resident cookies (#1853)", async () => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { root } = await setup()
+  const source = path.join(root, "src-wal")
+  makeProfile(source)
+  const cookiesFile = path.join(source, "Profile 1", "Network", "Cookies")
+  fs.rmSync(cookiesFile)
+  const key = crypto.pbkdf2Sync("test-safe-storage-secret", "saltysalt", 1003, 16, "sha1")
+  const encrypt = (host, plain) => {
+    const digest = crypto.createHash("sha256").update(host).digest()
+    const cipher = crypto.createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20))
+    return Buffer.concat([Buffer.from("v10"), cipher.update(Buffer.concat([digest, Buffer.from(plain, "utf8")])), cipher.final()])
+  }
+  const db = new DatabaseSync(cookiesFile)
+  try {
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB);")
+    db.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?)").run(".github.com", "user_session", "", encrypt(".github.com", "gh-live-wal-session"))
+    assert.ok(fs.existsSync(`${cookiesFile}-wal`), "uncheckpointed GitHub session cookie sits in Cookies-wal")
+
+    // With a key: WAL-resident cookie is decrypted and checkpointed cleanly into Cookies with no stale -wal remaining.
+    const copied = web.copyProfile(source, path.join(root, "dest-wal-key"), "Microsoft Edge", { cookieKey: key })
+    assert.equal(copied.unreadableCookies, undefined)
+    assert.equal(copied.uninspectedCookies, undefined)
+    const dstCookies = path.join(root, "dest-wal-key", "Profile 1", "Network", "Cookies")
+    assert.equal(fs.existsSync(`${dstCookies}-wal`), false, "WAL is checkpointed and removed after transcoding")
+    const verify = new DatabaseSync(dstCookies)
+    try {
+      const rows = verify.prepare("SELECT host_key, name, value, length(encrypted_value) AS enc FROM cookies").all()
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0].value, "gh-live-wal-session")
+      assert.equal(rows[0].enc, 0)
+    } finally {
+      verify.close()
+    }
+
+    // Without a key on macOS: WAL-resident encrypted cookie is still counted accurately!
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")
+    Object.defineProperty(process, "platform", { value: "darwin" })
+    let noKey
+    try { noKey = web.copyProfile(source, path.join(root, "dest-wal-nokey"), "Microsoft Edge", { cookieKey: null }) } finally { Object.defineProperty(process, "platform", platform) }
+    assert.deepEqual(noKey.unreadableCookies, { encrypted: 1, unreadable: 1, keychain: "no key" })
+
+    // Concurrent mid-copy mutation that settles on retry succeeds cleanly.
+    let calls = 0
+    const retryOk = web.copyProfile(source, path.join(root, "dest-wal-retry"), "Microsoft Edge", {
+      cookieKey: key,
+      statGroup: () => (++calls === 2 ? "changed-once" : "stable"),
+    })
+    assert.equal(retryOk.uninspectedCookies, undefined)
+    assert.equal(retryOk.unreadableCookies, undefined)
+
+    // Persistent mid-copy mutation across all retries reports uninspectedCookies honestly.
+    let tick = 0
+    const torn = web.copyProfile(source, path.join(root, "dest-wal-torn"), "Microsoft Edge", {
+      cookieKey: key,
+      statGroup: () => `tick-${++tick}`,
+    })
+    assert.equal(torn.uninspectedCookies, 1)
+  } finally {
+    db.close()
+  }
+})

@@ -16,7 +16,7 @@ const future = hours => new Date(NOW + hours * 3600_000).toISOString()
 // Each step is [toolName, args, result]; the session ends its turn with `reply`.
 async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], reply, edit, stopActive = false } = {}) {
   const log = host === "copilot" ? path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl") : path.join(ctx.base, ".claude/projects/test", `${ID}.jsonl`)
-  const name = n => n.startsWith("desk:") ? n.slice(5) : (host === "copilot" ? (/^(task_)/.test(n) ? `desk-${n}` : n) : (/^(task_)/.test(n) ? `mcp__desk__${n}` : n))
+  const name = n => n.startsWith("desk:") ? n.slice(5) : (host === "copilot" ? (/^(task_|track_)/.test(n) ? `desk-${n}` : n) : (/^(task_|track_)/.test(n) ? `mcp__desk__${n}` : n))
   const payload = host === "copilot"
     ? { sessionId: ID, cwd: ctx.desk, timestamp: Date.parse(END), transcriptPath: log, stopReason: "end_turn", stop_hook_active: stopActive }
     : { session_id: ID, cwd: ctx.desk, transcript_path: log, hook_event_name: "Stop", stop_hook_active: stopActive, last_assistant_message: reply }
@@ -51,11 +51,12 @@ const CLEAR_STEP = ["save_session_automation", { clear: true }, { sessionId: ID 
 const FOCUS_STEP = ["task_focus", FOCUS, focused()]
 
 for (const host of ["copilot", "claude"]) {
-  test(`${host}: an open card with no Ending line gets one correction naming the four endings`, () => scratch(async ctx => {
+  test(`${host}: an open card with no closure gets one correction asking for structured task_focus turn_end, never an Ending reply line`, () => scratch(async ctx => {
     const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Working on it, more soon." }))
     assert.equal(r.status, "correction")
     assert.match(r.output.reason, /\[DESK_TURN_END_GATE\]/u)
-    for (const kind of ["done;", "waiting;", "blocked;", "no ready work;"]) assert.ok(r.output.reason.includes(`Ending: ${kind}`))
+    assert.match(r.output.reason, /never add an Ending: line/iu)
+    for (const kind of ['"done"', '"waiting"', '"blocked"', '"no_ready_work"']) assert.ok(r.output.reason.includes(`kind: ${kind}`), kind)
   }))
   test(`${host}: the correction is spent once, so the gate cannot loop`, () => scratch(async ctx => {
     const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Still going.", stopActive: true }))
@@ -177,15 +178,19 @@ for (const host of ["copilot", "claude"]) {
     assert.equal(await verdict(ctx, [["bash", { command: 'git commit -m "Fix it, then more"' }, `[lane/x (root-commit) ${SHA}] Fix it\n 1 file changed`]], done(SHA)), "complete")
     assert.equal(await verdict(ctx, [["bash", { command: 'git commit -m "x"' }, `[lane/x ${SHA}] x`]], done(OLD_PR)), "correction")
   }))
-  test(`${host}: a registration that is read, listed, failed, cleared, replaced or expired is no wake`, () => scratch(async ctx => {
+  test(`${host}: a registration that is failed, cleared, replaced, inactive, or expired is no wake`, () => scratch(async ctx => {
     const other = receipt(2, { id: "b509f765-4e51-45e1-affb-304eff83121e" })
     const bad = [
-      [["get_session_automation", {}, receipt()]],
+      [["get_session_automation", {}, { sessionId: ID, automation: null }]],
+      [["get_session_automation", {}, receipt(-1)]],
+      [["get_session_automation", {}, receipt(2, { enabled: false })]],
+      [["get_session_automation", {}, receipt(2, { status: "cancelled" })]],
       [["save_session_automation", { interval: "once" }, { sessionId: ID }]],
       [["save_session_automation", { interval: "once" }, receipt(2, { sessionId: "00000000-0000-4000-8000-000000000000" })]],
       [["save_session_automation", { interval: "once" }, receipt(-1)]],
       [["save_session_automation", { interval: "once" }, receipt(2, { nextRunAt: "soon" })]],
       [WAKE_STEP, CLEAR_STEP],
+      [WAKE_STEP, ["get_session_automation", {}, { sessionId: ID, automation: null }]],
       [WAKE_STEP, ["save_session_automation", { interval: "once" }, other]],
       [["save_workflow", { name: "n" }, { id: "wf-77777", enabled: true }]],
       [["create_automation", { name: "n" }, { id: "auto-77777" }]],
@@ -193,6 +198,7 @@ for (const host of ["copilot", "claude"]) {
     for (const steps of bad) assert.equal(await verdict(ctx, steps, wait()), "correction", JSON.stringify(steps))
     assert.equal(await verdict(ctx, [WAKE_STEP, ["save_session_automation", { interval: "once" }, other]], wait("b509f765-4e51-45e1-affb-304eff83121e")), "complete")
     assert.equal(await verdict(ctx, [WAKE_STEP, CLEAR_STEP, WAKE_STEP], wait()), "complete")
+    assert.equal(await verdict(ctx, [["get_session_automation", {}, receipt()]], wait()), "complete")
   }))
   test(`${host}: a registration replaced while no card is focused still supersedes the earlier one`, () => scratch(async ctx => {
     const W2 = "b509f765-4e51-45e1-affb-304eff83121e"
@@ -394,3 +400,137 @@ test("the Ending line is read only from the reply's last lines", () => {
   assert.equal(endingOf("Ending: no ready work; checked: roadmap\n" + "x\n".repeat(8)), null)
   assert.equal(endingOf("**Ending: blocked; on: Ari; resume: say go**").kind, "blocked")
 })
+
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: structured task_focus turn_end lets clean operator replies pass without an Ending line (#2260)`, () => scratch(async ctx => {
+    const cleanReply = "All set — ready for your confirmation on the rollout window."
+    const blockedStep = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Confirm rollout window" } }, { ...focused("collaborating"), turn_end: { kind: "blocked", on: "Ari", resume: "Confirm rollout window" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, blockedStep], reply: cleanReply }))).status, "complete")
+    assert.deepEqual((await ledger(ctx)).at(-1).ending, { kind: "blocked", on: "Ari", resume: "Confirm rollout window" })
+
+    const prStep = ["bash", { command: "gh pr create --fill" }, PR]
+    const doneStep = ["task_focus", { ...FOCUS, turn_end: { kind: "done", shipped: PR } }, { ...focused(), turn_end: { kind: "done", shipped: PR } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, doneStep], reply: "Opened the pull request." }))).status, "complete")
+
+    const noWorkStep = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list and issue queue" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list and issue queue" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, noWorkStep], reply: "Nothing ready to pick up right now." }))).status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).ending.kind, "no_ready_work")
+
+    const waitStep = ["task_focus", { turn_end: { kind: "waiting", on: "CI run", wake: WAKE_ID, expires: future(2), blocks: "merge" } }, { ...focused(), turn_end: { kind: "waiting", on: "CI run", wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, waitStep], reply: "Waiting for CI to finish." }))).status, "complete")
+  }))
+
+  test(`${host}: structured turn_end rejects stale, failed, malformed, mismatched, and unverified closures (#2260)`, () => scratch(async ctx => {
+    const cleanReply = "Done talking."
+    // Malformed turn_end in result (even if legacy Ending: is in prose, attempted structured closure is judged)
+    const badShape = ["task_focus", { turn_end: { kind: "weird" } }, { ...focused(), turn_end: { kind: "weird" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, badShape], reply: "Ending: no ready work; checked: roadmap ready list" }))).status, "correction")
+    // Unverified shipped ref in structured closure
+    const forgedDone = ["task_focus", { turn_end: { kind: "done", shipped: OLD_PR } }, { ...focused(), turn_end: { kind: "done", shipped: OLD_PR } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, forgedDone], reply: cleanReply }))).status, "correction")
+    // Shorthand turn_end when no card is focused or target mismatches
+    const mismatch = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing", turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, mismatch], reply: cleanReply }))).status, "correction")
+    // Request/result card mismatch
+    const reqMismatch = ["task_focus", { ...FOCUS, turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing", turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, reqMismatch], reply: cleanReply }))).status, "correction")
+    // Failed task_focus({ turn_end }) is ignored
+    const failedCall = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]],
+      reply: cleanReply,
+      edit(lines) {
+        const i = lines.findLastIndex(l => l.type === "tool.execution_complete" || l.message?.content?.[0]?.type === "tool_result")
+        if (host === "copilot") lines[i].data.success = false; else lines[i].message.content[0].is_error = true
+      },
+    })
+    assert.equal((await checkTurnEnd(failedCall)).status, "correction")
+    // Stale turn_end from an earlier turn does not carry into a new human turn
+    const staleTurn = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]],
+      reply: cleanReply,
+      edit(lines) {
+        if (host === "copilot") {
+          lines.pop()
+          lines.push({ type: "user.message", timestamp: END, data: { content: "Check again.", interactionId: "h2" } })
+          lines.push({ type: "assistant.message", timestamp: END, data: { content: cleanReply, interactionId: "h2", toolRequests: [] } })
+        } else {
+          lines.pop()
+          lines.push({ type: "user", sessionId: ID, cwd: ctx.desk, timestamp: END, origin: { kind: "human" }, message: { role: "user", content: "Check again." } })
+          lines.push({ type: "assistant", sessionId: ID, timestamp: END, message: { stop_reason: "end_turn", content: [{ type: "text", text: cleanReply }] } })
+        }
+      },
+    })
+    assert.equal((await checkTurnEnd(staleTurn)).status, "correction")
+    // Switching focus clears prior turn_end
+    const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
+    const closedFirst = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, closedFirst, focusOther], reply: cleanReply }))).status, "correction")
+  }))
+
+  test(`${host}: recurring save_session_automation survives subsequent scheduled wake turns while one-shot expiry and card provenance stay strict (#2226)`, () => scratch(async ctx => {
+    // Turn 1 (at START = 08:00): recurring automation saved with initial nextRunAt = 08:00:30 (future at save time, past by END = 08:01!).
+    const firstFire = new Date(Date.parse(START) + 30_000).toISOString()
+    const recurringReceipt = receipt(0, { interval: "minutes", nextRunAt: firstFire })
+    const recurringStep = ["save_session_automation", { interval: "minutes", every_minutes: 15, prompt: "safety net" }, recurringReceipt]
+    const waitTurnEnd = ["task_focus", { turn_end: { kind: "waiting", on: "CI checks", wake: WAKE_ID, expires: future(2), blocks: "merge" } }, { ...focused(), turn_end: { kind: "waiting", on: "CI checks", wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+
+    // Recurring automation still valid on Turn 2 after firstFire passed!
+    const wakeTurn = await fixture(ctx, host, { steps: [FOCUS_STEP, recurringStep, waitTurnEnd], reply: "Still waiting on CI." })
+    assert.equal((await checkTurnEnd(wakeTurn)).status, "complete")
+
+    // One-shot automation whose nextRunAt passed is still rejected!
+    const onceExpired = ["save_session_automation", { interval: "once", prompt: "once" }, receipt(0, { interval: "once", nextRunAt: firstFire })]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, onceExpired, waitTurnEnd], reply: "Waiting." }))).status, "correction")
+
+    // Recurring automation older than 7 days (MAX_WAIT_MS) is not trusted forever!
+    assert.equal((await checkTurnEnd({ ...wakeTurn, now: () => Date.parse(START) + 8 * 24 * 3600_000 })).status, "correction")
+
+    // External cancellation observed via get_session_automation invalidates the recurring wake!
+    const cancelled = ["get_session_automation", {}, { sessionId: ID, automation: null }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, recurringStep, cancelled, waitTurnEnd], reply: "Waiting." }))).status, "correction")
+
+    // get_session_automation preserves card provenance: a wake saved under OTHER (or unfocused) cannot be laundered onto FOCUS!
+    const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
+    const readBack = ["get_session_automation", {}, receipt(2)]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [focusOther, WAKE_STEP, FOCUS_STEP, readBack, waitTurnEnd], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [WAKE_STEP, FOCUS_STEP, readBack, waitTurnEnd], reply: "Waiting." }))).status, "correction")
+
+    // A late get_session_automation that started BEFORE save_session_automation({ clear: true }) cannot resurrect the cleared wake!
+    const lateGet = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, WAKE_STEP, readBack, CLEAR_STEP, waitTurnEnd],
+      reply: "Waiting.",
+      edit: resultAfter(host, "c2", "c3"),
+    })
+    assert.equal((await checkTurnEnd(lateGet)).status, "correction")
+  }))
+
+  test(`${host}: task_update move and track_update rename keep focus and produced evidence attributed (#1811/#2260)`, () => scratch(async ctx => {
+    const prStep = ["bash", { command: "gh pr create --fill" }, PR]
+    const moveStep = ["task_update", { ...FOCUS, to_slug: "keep-moving-v2" }, { from: "desk-plugin/keep-moving", to: "desk-plugin/keep-moving-v2" }]
+    const renameStep = ["track_update", { slug: "desk-plugin", rename_to: "desk-core" }, { from: "desk-plugin", to: "desk-core" }]
+    const closeMoved = ["task_focus", { turn_end: { kind: "done", shipped: PR } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "done", shipped: PR } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, WAKE_STEP, moveStep, renameStep, closeMoved], reply: "Shipped." }))).status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).card, "desk-core/keep-moving-v2")
+    const closeWait = ["task_focus", { turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, moveStep, renameStep, closeWait], reply: "Waiting." }))).status, "complete")
+  }))
+}
+
+test("copilot: scheduled wake and autopilot continuation turns clear stale turn_end and judge the new turn", () => scratch(async ctx => {
+  const closedTurn1 = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
+  for (const secondUser of [
+    { type: "user.message", timestamp: END, data: { content: "Scheduled wake.", source: "schedule-tick", interactionId: "h2" } },
+    { type: "user.message", timestamp: END, data: { content: "Continue.", isAutopilotContinuation: true, interactionId: "h2" } },
+  ]) {
+    const f = await fixture(ctx, "copilot", {
+      steps: [FOCUS_STEP, closedTurn1],
+      reply: "Turn 2 reply without a fresh closure.",
+      edit(lines) {
+        lines.pop()
+        lines.push(secondUser)
+        lines.push({ type: "assistant.message", timestamp: END, data: { content: "Turn 2 reply without a fresh closure.", interactionId: "h2", toolRequests: [] } })
+      },
+    })
+    assert.equal((await checkTurnEnd(f)).status, "correction")
+  }
+}))

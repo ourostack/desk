@@ -56,6 +56,7 @@
         "copilot-boot-prompt.cjs",
         "copilot-intake-context.cjs",
         "copilot-skill-current.cjs",
+        "copilot-safety-net.cjs",
         "copilot-lane-model.cjs",
         "copilot-durable-files.cjs",
         // Started by path, never imported: boot-checks.cjs as a command (--repair, --compatible, --fast-forward, --ack, --revoke) by the hooks, the docs and the doctor.

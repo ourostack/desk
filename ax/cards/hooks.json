@@ -185,6 +185,30 @@
       "uses": []
     },
     {
+      "id": "hook:desk copilot postToolUse copilot-safety-net.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "After Copilot spawns parallel lanes or checks lane/automation state: prompts an unattended coordinator once to attach a safety-net automation and reconciles terminal cleanup",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "safety-net-missing",
+          "means": "Two or more parallel lanes are running in autopilot or unattended mode with no active session automation.",
+          "fix": "Call save_session_automation once to attach a safety net, then clear it with save_session_automation({ clear: true }) when all lanes finish."
+        },
+        {
+          "code": "safety-net-cleanup-due",
+          "means": "All tracked lanes finished while the safety-net automation attached for this wave is still active.",
+          "fix": "Call save_session_automation({ clear: true }) once no ready work remains."
+        },
+        {
+          "code": "capability-unavailable",
+          "means": "This host or session lacks save_session_automation or an automation call failed, so the hook stays silent.",
+          "fix": "Expected on hosts without session automations; supervise lanes directly."
+        }
+      ],
+      "uses": []
+    },
+    {
       "id": "hook:desk copilot preToolUse copilot-lane-model.cjs",
       "group": "desk-tool-call-hooks",
       "when": "Before Copilot's create_session, open_issue_session or open_pr_session runs: starts a lane with no mode in autopilot, and applies the operator's opt-in lane model when the call names none",

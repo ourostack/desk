@@ -23,13 +23,43 @@ import { logSummary } from "./task-log.js"
 import { otherDeskHoldingCard } from "../util/desk-owner.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
-export const TASK_FOCUS_FIELDS = ["track", "slug", "clear", "display_label"]
+export const TASK_FOCUS_FIELDS = ["track", "slug", "clear", "display_label", "turn_end"]
 
 /** How many progress entries a focus answer carries, and the longest an entry may be (longer ones end in an ellipsis). */
 export const PROGRESS_ENTRIES = 5
 export const PROGRESS_ENTRY_CHARS = 300
 
-const ACCEPTED = "pass `track` and `slug` to focus a task, or `clear: true` alone to declare no task; `display_label` is optional only with a task"
+const ACCEPTED = "pass `track` and `slug` to focus a task, `turn_end` to record a turn closure on the focused task, or `clear: true` alone to declare no task; `display_label` is optional only with a task"
+const TURN_END_REQUIRED = Object.freeze({
+  done: ["shipped"],
+  waiting: ["on", "wake", "expires", "blocks"],
+  blocked: ["on", "resume"],
+  no_ready_work: ["checked"],
+})
+
+function normalizeTurnEnd(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw Object.assign(new Error("task_focus: Pass `turn_end` as an object with `kind`: `turn_end` must be a JSON object with `kind` set to done, waiting, blocked, or no_ready_work"), { code: "task_focus_invalid_turn_end" })
+  }
+  const kind = typeof raw.kind === "string" ? raw.kind.trim() : ""
+  if (!Object.hasOwn(TURN_END_REQUIRED, kind)) {
+    throw Object.assign(new Error("task_focus: Pass `turn_end.kind` as done, waiting, blocked, or no_ready_work: unsupported `turn_end.kind`"), { code: "task_focus_invalid_turn_end_kind" })
+  }
+  const required = TURN_END_REQUIRED[kind]
+  const allowed = new Set(["kind", ...required])
+  const extra = Object.keys(raw).filter((key) => raw[key] !== undefined && !allowed.has(key))
+  if (extra.length > 0) {
+    throw Object.assign(new Error(`task_focus: Remove unexpected \`turn_end\` fields (${extra.join(", ")}): \`turn_end\` for \`${kind}\` accepts only ${required.map((k) => `\`${k}\``).join(", ")}`), { code: "task_focus_unexpected_turn_end_field" })
+  }
+  const out = { kind }
+  for (const field of required) {
+    if (typeof raw[field] !== "string" || raw[field].trim() === "") {
+      throw Object.assign(new Error(`task_focus: Pass \`turn_end.${field}\` as a non-empty string: \`turn_end\` with kind \`${kind}\` requires \`${field}\``), { code: "task_focus_missing_turn_end_field" })
+    }
+    out[field] = raw[field].trim()
+  }
+  return out
+}
 
 export const NO_FOCUS_HINT = "If you are the session's main agent: no task in focus; call task_focus with the task you are working on, or with clear: true for none."
 export const focusedHint = ({ track, slug }) => `If you are the session's main agent: focused on ${track}/${slug}; call task_focus if you have switched tasks, or with clear: true for none.`
@@ -104,57 +134,71 @@ export async function shelvedLessons({ deskRoot, person, task }) {
  */
 export async function taskFocus({ deskRoot, input, person = null, statusContext = {} }) {
   const values = input ?? {}
-  const { track, slug, clear, display_label: displayLabel } = values
+  const { track, slug, clear, display_label: displayLabel, turn_end: rawTurnEnd } = values
   const named = track !== undefined || slug !== undefined
   if (clear !== undefined && clear !== true) throw Object.assign(new Error(`task_focus: \`clear\` can only be true; ${ACCEPTED}`), { code: "task_focus_clear_can_only_be_true" })
   if (clear === true && named) throw Object.assign(new Error(`task_focus: \`clear\` cannot be combined with \`track\` or \`slug\`; ${ACCEPTED}`), { code: "task_focus_clear_cannot_be_combined_with_2" })
   if (clear === true && displayLabel !== undefined) throw Object.assign(new Error(`task_focus: \`clear\` cannot be combined with \`display_label\`; ${ACCEPTED}`), { code: "task_focus_clear_cannot_be_combined_with" })
+  if (clear === true && rawTurnEnd !== undefined) throw Object.assign(new Error(`task_focus: \`clear\` cannot be combined with \`turn_end\`; ${ACCEPTED}`), { code: "task_focus_clear_cannot_be_combined_with_turn_end" })
   if (clear === true) {
     statusContext.focus?.set(null)
     return { status: "cleared" }
   }
-  if (track === undefined || slug === undefined) throw Object.assign(new Error(`task_focus: Pass \`track\` and \`slug\`: \`track\` and \`slug\` are both required; ${ACCEPTED}`), { code: "task_focus_track_and_slug_are_both" })
-  folderName("track", track)
-  folderName("slug", slug)
+  const turnEnd = rawTurnEnd === undefined ? undefined : normalizeTurnEnd(rawTurnEnd)
+  let targetTrack = track
+  let targetSlug = slug
+  if (!named && turnEnd !== undefined) {
+    const current = statusContext.focus?.get() ?? null
+    if (current === null) {
+      throw Object.assign(new Error(`task_focus: Pass \`track\` and \`slug\` with \`turn_end\`: no task is currently in focus; ${ACCEPTED}`), { code: "task_focus_turn_end_needs_focus" })
+    }
+    targetTrack = current.track
+    targetSlug = current.slug
+  } else {
+    if (targetTrack === undefined || targetSlug === undefined) throw Object.assign(new Error(`task_focus: Pass \`track\` and \`slug\`: \`track\` and \`slug\` are both required; ${ACCEPTED}`), { code: "task_focus_track_and_slug_are_both" })
+    folderName("track", targetTrack)
+    folderName("slug", targetSlug)
+  }
 
-  const found = await findCard({ deskRoot, person, track, slug })
+  const found = await findCard({ deskRoot, person, track: targetTrack, slug: targetSlug })
   if (found === null) {
-    const holder = otherDeskHoldingCard(deskRoot, track, slug)
+    const holder = otherDeskHoldingCard(deskRoot, targetTrack, targetSlug)
     if (holder !== null) {
       const code = "task_focus_card_in_another_desk"
-      const from = path.join(holder.root, track, slug)
-      const into = path.join(path.resolve(deskRoot), track)
+      const from = path.join(holder.root, targetTrack, targetSlug)
+      const into = path.join(path.resolve(deskRoot), targetTrack)
       throw Object.assign(new Error(deskFailure({
         code,
         thing: "task_focus: card",
-        probably: `${track}/${slug} is in the ${holder.name} desk at ${holder.root}, not in the ${path.resolve(deskRoot)} desk this session is bound to`,
+        probably: `${targetTrack}/${targetSlug} is in the ${holder.name} desk at ${holder.root}, not in the ${path.resolve(deskRoot)} desk this session is bound to`,
         look: "call desk_status to see which desk this session is bound to and why",
-        keepWorking: `to admit the card here, run \`mkdir -p ${into} && cp -R ${from} ${into}/\`, then call task_update with {"track":"${track}","slug":"${slug}","note":"moved from ${holder.name}"} (it commits and publishes the card), then task_focus again; afterwards remove it from ${holder.root} with Git`,
+        keepWorking: `to admit the card here, run \`mkdir -p ${into} && cp -R ${from} ${into}/\`, then call task_update with {"track":"${targetTrack}","slug":"${targetSlug}","note":"moved from ${holder.name}"} (it commits and publishes the card), then task_focus again; afterwards remove it from ${holder.root} with Git`,
         fix: `or start the session from a repository the ${holder.name} desk serves, or pass --root ${holder.root}`,
       })), { code, owner_desk: holder.root })
     }
-    throw Object.assign(new Error(`Check the track and slug, then try again: card not found: ${track}/${slug}`), { code: "task_focus_check_the_track_and_slug" })
+    throw Object.assign(new Error(`Check the track and slug, then try again: card not found: ${targetTrack}/${targetSlug}`), { code: "task_focus_check_the_track_and_slug" })
   }
   const card = await readMarkdown(found.file)
-  statusContext.focus?.set({ track, slug })
+  statusContext.focus?.set({ track: targetTrack, slug: targetSlug })
   const result = {
     status: "focused",
-    track,
-    slug,
+    track: targetTrack,
+    slug: targetSlug,
     task_status: typeof card.data.status === "string" ? card.data.status : null,
     title: typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null,
     recent_progress: recentProgress(card.content, PROGRESS_ENTRIES, PROGRESS_ENTRY_CHARS).map(redactCredentialLikeText),
     next_step: nextStepOf(card.content),
   }
+  if (turnEnd !== undefined) result.turn_end = turnEnd
   if (card.data.planning_complete === true) result.planning_complete = true
   if (found.archived) result.archived = true
   const log = logSummary(deskRoot, found.file)
   if (log !== undefined) result.log = log
-  const lessons = await shelvedLessons({ deskRoot, person, task: [track, slug, card.data.title, result.next_step].join(" ") })
+  const lessons = await shelvedLessons({ deskRoot, person, task: [targetTrack, targetSlug, card.data.title, result.next_step].join(" ") })
   if (lessons !== undefined) result.shelved_lessons = lessons
-  const proposal = makeSessionLabelProposal({ task: { track, slug }, displayLabel })
+  const proposal = makeSessionLabelProposal({ task: { track: targetTrack, slug: targetSlug }, displayLabel })
   if (proposal.code !== "missing_safe_label") result.session_label = proposal
-  Object.assign(result, archiveDueAnswer({ track, slug, status: card.data.status, archived: found.archived }))
+  Object.assign(result, archiveDueAnswer({ track: targetTrack, slug: targetSlug, status: card.data.status, archived: found.archived }))
   return result
 }
 
