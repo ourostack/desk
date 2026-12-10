@@ -494,7 +494,7 @@ function extractTokens(text) {
     .replace(/[^a-z0-9_-]+/gu, " ")
     .split(/\s+/u)
     .map((w) => w.replace(/^[-_]+|[-_]+$/gu, ""))
-    .filter((w) => w.length >= 3 && !/^\d+$/u.test(w) && !STOPWORDS.has(w))
+    .filter((w) => w.length >= 3 && !/^\d+$/u.test(w) && !/^\d{4}-\d{2}(?:-\d{2})?$/u.test(w) && !STOPWORDS.has(w))
   return [...new Set(words)]
 }
 
@@ -628,7 +628,9 @@ export function clusterOpenFriction({
       for (const r of cardRefsByKey.get(card.key)) if (!allUrls.includes(r.url)) allUrls.push(r.url)
     }
     const plugin = (card?.plugin ?? entry.plugin).toLowerCase()
-    const text = `${entry.title} ${entry.raw} ${card?.title ?? ""}`
+    // Detect subsystems from what the entry is about (its title and card), not every word of its narrative,
+    // so a passing mention of "hook" or "skill" in a long body doesn't misfile it.
+    const text = `${entry.title} ${card?.title ?? ""}`
     const knownTheme = detectKnownTheme({ text, errorCodes: entry.error_codes, card })
     const tokens = extractTokens(`${entry.title} ${entry.friction_class ?? ""} ${card?.title ?? ""}`)
     const ts = entry.timestamp ?? card?.opened_at ?? new Date(nowMs).toISOString()
@@ -682,33 +684,54 @@ export function clusterOpenFriction({
     }
   }
 
-  // Conservative union-find clustering within each plugin for non-subsystem items:
-  // merge two items only when they share a card key, a linked GitHub issue URL, or >= 2 distinctive tokens
-  // (or same non-generic friction_class + >= 1 distinctive token).
+  // Complete-linkage clustering within each plugin for non-subsystem items: two items match when they share a card
+  // key or a linked GitHub issue URL (a strong link), or >= 2 distinctive tokens (or same signal or non-generic
+  // friction_class + >= 1 distinctive token). Groups merge only on a strong link or when every pair across them
+  // matches, so loosely similar entries can't chain transitively into one catch-all cluster.
   for (const [plugin, group] of unmappedByPlugin.entries()) {
-    const parent = group.map((_, i) => i)
-    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])))
-    const unite = (a, b) => { parent[find(a)] = find(b) }
-    for (let i = 0; i < group.length; i += 1) {
-      for (let j = i + 1; j < group.length; j += 1) {
-        const a = group[i]
-        const b = group[j]
-        const sameCard = a.card !== null && b.card !== null && a.card.key === b.card.key
-        const sameUrl = a.linkedUrls.some((u) => b.linkedUrls.includes(u))
-        const sharedTokens = a.tokens.filter((t) => b.tokens.includes(t))
-        const sameClass = a.frictionClass !== "other" && a.frictionClass === b.frictionClass
-        const sameSignal = a.signal !== null && a.signal === b.signal
-        if (sameCard || sameUrl || sharedTokens.length >= 2 || (sameSignal && sharedTokens.length >= 1) || (sameClass && sharedTokens.length >= 1)) {
-          unite(i, j)
-        }
+    const n = group.length
+    const strong = (a, b) => (a.card !== null && b.card !== null && a.card.key === b.card.key)
+      || a.linkedUrls.some((u) => b.linkedUrls.includes(u))
+    const matches = (a, b) => {
+      if (strong(a, b)) return true
+      const sharedTokens = a.tokens.filter((t) => b.tokens.includes(t))
+      const sameClass = a.frictionClass !== "other" && a.frictionClass === b.frictionClass
+      const sameSignal = a.signal !== null && a.signal === b.signal
+      return sharedTokens.length >= 2 || (sameSignal && sharedTokens.length >= 1) || (sameClass && sharedTokens.length >= 1)
+    }
+    const match = group.map(() => new Uint8Array(n))
+    for (let i = 0; i < n; i += 1) {
+      for (let j = i + 1; j < n; j += 1) {
+        const m = strong(group[i], group[j]) ? 2 : matches(group[i], group[j]) ? 1 : 0
+        match[i][j] = m
+        match[j][i] = m
+      }
+    }
+    const componentOf = group.map((_, i) => i)
+    const byRoot = new Map(group.map((_, i) => [i, [i]]))
+    const merge = (a, b) => {
+      for (const k of byRoot.get(b)) componentOf[k] = a
+      byRoot.get(a).push(...byRoot.get(b))
+      byRoot.delete(b)
+    }
+    // Strong links first (same card or issue), then token links under complete linkage.
+    for (let i = 0; i < n; i += 1) {
+      for (let j = i + 1; j < n; j += 1) {
+        if (match[i][j] === 2 && componentOf[i] !== componentOf[j]) merge(componentOf[i], componentOf[j])
+      }
+    }
+    for (let i = 0; i < n; i += 1) {
+      for (let j = i + 1; j < n; j += 1) {
+        const a = componentOf[i]
+        const b = componentOf[j]
+        if (match[i][j] === 0 || a === b) continue
+        const left = byRoot.get(a)
+        const right = byRoot.get(b)
+        if (left.every((x) => right.every((y) => match[x][y] !== 0))) merge(a, b)
       }
     }
     const components = new Map()
-    for (let i = 0; i < group.length; i += 1) {
-      const root = find(i)
-      if (!components.has(root)) components.set(root, [])
-      components.get(root).push(group[i])
-    }
+    for (const [root, indexes] of byRoot.entries()) components.set(root, indexes.map((i) => group[i]))
     for (const members of components.values()) {
       const freq = new Map()
       for (const m of members) {
