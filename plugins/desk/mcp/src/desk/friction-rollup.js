@@ -692,8 +692,7 @@ export function clusterOpenFriction({
     const n = group.length
     const strong = (a, b) => (a.card !== null && b.card !== null && a.card.key === b.card.key)
       || a.linkedUrls.some((u) => b.linkedUrls.includes(u))
-    const matches = (a, b) => {
-      if (strong(a, b)) return true
+    const tokenMatch = (a, b) => {
       const sharedTokens = a.tokens.filter((t) => b.tokens.includes(t))
       const sameClass = a.frictionClass !== "other" && a.frictionClass === b.frictionClass
       const sameSignal = a.signal !== null && a.signal === b.signal
@@ -702,7 +701,7 @@ export function clusterOpenFriction({
     const match = group.map(() => new Uint8Array(n))
     for (let i = 0; i < n; i += 1) {
       for (let j = i + 1; j < n; j += 1) {
-        const m = strong(group[i], group[j]) ? 2 : matches(group[i], group[j]) ? 1 : 0
+        const m = strong(group[i], group[j]) ? 2 : tokenMatch(group[i], group[j]) ? 1 : 0
         match[i][j] = m
         match[j][i] = m
       }
