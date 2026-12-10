@@ -501,6 +501,108 @@ test("a command timeout closes the owned context and cannot publish late artifac
   await adapter.close()
 })
 
+test("a capture that arrives after a command timeout never creates a staged .tmp file", async () => {
+  const nonPictures = (dir) => fs.readdirSync(dir).filter((name) => !/^screenshot-[0-9a-f-]{36}\.png$/u.test(name))
+  const root = await mkTempRoot("auth-timeout-late-capture-")
+  const native = fakeDriver()
+  let releaseCapture
+  const held = new Promise((resolve) => { releaseCapture = resolve })
+  const send = native.cdp.send
+  let first = true
+  native.cdp.send = async (...args) => {
+    if (args[0] === "DOMSnapshot.captureSnapshot" && first) { first = false; await held }
+    return send(...args)
+  }
+  const openedTmp = []
+  const originalOpen = fs.promises.open
+  fs.promises.open = async (...args) => {
+    if (String(args[0]).startsWith(root) && args[1] === "wx") openedTmp.push(path.basename(String(args[0])))
+    return originalOpen(...args)
+  }
+  const adapter = adapterFor(native, root, 50)
+  try {
+    await assert.rejects(adapter.call(["snapshot", "--save"]), /AUTH_TIMEOUT/u)
+    releaseCapture()
+    await adapter.close()
+    assert.deepEqual(openedTmp, [], "a capture that arrives after timeout must not create a .tmp file")
+    assert.deepEqual(nonPictures(root), [], "only the evidence picture is kept")
+  } finally {
+    releaseCapture()
+    fs.promises.open = originalOpen
+    await adapter.close().catch(() => {})
+  }
+})
+
+test("a command timeout drains an in-flight snapshot write so no .tmp file remains when it rejects", async () => {
+  const nonPictures = (dir) => fs.readdirSync(dir).filter((name) => !/^screenshot-[0-9a-f-]{36}\.png$/u.test(name))
+  const root = await mkTempRoot("auth-timeout-inflight-write-")
+  const native = fakeDriver()
+  let markClosed
+  const contextClosed = new Promise((resolve) => { markClosed = resolve })
+  const close = native.context.close
+  native.context.close = async () => { await close(); markClosed() }
+  let writeEntered = false
+  const originalOpen = fs.promises.open
+  fs.promises.open = async (...args) => {
+    const file = await originalOpen(...args)
+    if (String(args[0]).startsWith(root) && args[1] === "wx") {
+      const write = file.writeFile.bind(file)
+      file.writeFile = async (...data) => {
+        writeEntered = true
+        await contextClosed
+        return write(...data)
+      }
+    }
+    return file
+  }
+  const adapter = adapterFor(native, root, 200)
+  try {
+    await assert.rejects(adapter.call(["snapshot", "--save"]), /AUTH_TIMEOUT/u)
+    assert.equal(writeEntered, true, "snapshot write must be in flight when timeout closes the context")
+    assert.deepEqual(nonPictures(root), [], "no .tmp or published snapshot remains when timeout rejects")
+    await adapter.close()
+    assert.deepEqual(nonPictures(root), [], "no .tmp or published snapshot remains after close")
+  } finally {
+    markClosed()
+    fs.promises.open = originalOpen
+    await adapter.close().catch(() => {})
+  }
+})
+
+test("a stage open that outlasts a command timeout stays bounded, writes nothing and removes its .tmp file", async () => {
+  const nonPictures = (dir) => fs.readdirSync(dir).filter((name) => !/^screenshot-[0-9a-f-]{36}\.png$/u.test(name))
+  const root = await mkTempRoot("auth-timeout-late-open-")
+  const native = fakeDriver()
+  let releaseOpen
+  const heldOpen = new Promise((resolve) => { releaseOpen = resolve })
+  let openEntered = false
+  let writeCalls = 0
+  const originalOpen = fs.promises.open
+  fs.promises.open = async (...args) => {
+    const file = await originalOpen(...args)
+    if (String(args[0]).startsWith(root) && args[1] === "wx") {
+      openEntered = true
+      const write = file.writeFile.bind(file)
+      file.writeFile = async (...data) => { writeCalls++; return write(...data) }
+      await heldOpen
+    }
+    return file
+  }
+  const adapter = adapterFor(native, root, 150)
+  try {
+    await assert.rejects(adapter.call(["snapshot", "--save"]), /AUTH_TIMEOUT/u)
+    assert.equal(openEntered, true, "stage open must be in flight when timeout closes the context")
+    releaseOpen()
+    await adapter.close()
+    assert.equal(writeCalls, 0, "a stage open finishing after close must not write snapshot bytes")
+    assert.deepEqual(nonPictures(root), [], "the late .tmp file is removed and nothing is published")
+  } finally {
+    releaseOpen()
+    fs.promises.open = originalOpen
+    await adapter.close().catch(() => {})
+  }
+})
+
 test("closing a native context whose CDP session already closed does not invoke a stale detach", async () => {
   const root = await mkTempRoot("auth-close-")
   const native = fakeDriver()

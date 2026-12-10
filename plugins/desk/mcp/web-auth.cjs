@@ -1061,6 +1061,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
   context.on("page", recorderFor);
   var queue = Promise.resolve();
   var pending = new Set();
+  var stagings = new Set();
   var stageHandles = new Set();
   var contextClosing;
   function checkRuntime() {
@@ -1155,6 +1156,10 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     checkRuntime();
     requireTrue((evidencing || !closed) && reader.alive && !reader.page.isClosed() && reader.page.context() === context &&
       context.pages().indexOf(reader.page) !== -1, "AUTH_CONTEXT_REFUSED");
+  }
+  // Snapshots never publish or stage once the context is closed, even while timeout evidence is being collected.
+  function stillOpen(reader) {
+    requireTrue(!closed && reader.alive, "AUTH_CONTEXT_REFUSED");
   }
   // One target's frame and DOM: the tab's own session, or an out-of-process frame's.
   async function readTarget(target) {
@@ -1303,11 +1308,17 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var staged;
     var stageIdentity;
     var stageCloseFailed = false;
+    var staging;
+    var finishStage;
     var primary;
     try {
+      stillOpen(reader);
       var before = await qualify(reader);
+      stillOpen(reader);
       var packet = await send(reader, "DOMSnapshot.captureSnapshot", { computedStyles: STYLES.slice() });
+      stillOpen(reader);
       var outside = await readOutside(reader);
+      stillOpen(reader);
       var prepared;
       try {
         prepared = prepare(packet, before.scope, before.frameId, function () { return ++next; }, outside.map(function (frame) {
@@ -1335,15 +1346,20 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       if (applied) result.actionMayHaveApplied = true;
       var final;
       if (save) {
-        final = path.join(outputDir, "snapshot-" + crypto.randomUUID() + ".json");
-        staged = final + ".tmp";
+        stillOpen(reader);
         checkRuntime();
-        var stageFile = await fs.promises.open(staged, "wx", 384);
+        final = path.join(outputDir, "snapshot-" + crypto.randomUUID() + ".json");
+        var candidate = final + ".tmp";
+        staging = new Promise(function (resolve) { finishStage = resolve; });
+        stagings.add(staging);
+        var stageFile = await fs.promises.open(candidate, "wx", 384);
+        staged = candidate;
         stageHandles.add(stageFile);
         var stageFailure;
         try {
           stageIdentity = await stageFile.stat({ bigint: true });
           requireTrue(sameStage(stageIdentity, stageIdentity), "AUTH_STAGE_IDENTITY_REFUSED");
+          stillOpen(reader);
           checkRuntime();
           await stageFile.writeFile(JSON.stringify(result));
           checkRuntime();
@@ -1358,7 +1374,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
           }
         }
       }
-      requireTrue(!closed && reader.alive, "AUTH_CONTEXT_REFUSED");
+      stillOpen(reader);
       // No await between this admission check, the owned rename and ref activation.
       if (staged) {
         requireTrue(sameStage(stageIdentity, fs.lstatSync(staged, { bigint: true })), "AUTH_STAGE_IDENTITY_REFUSED");
@@ -1374,18 +1390,22 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       primary = knownFailure(error) ? safeFailure(error).code : "AUTH_SNAPSHOT_FAILED";
       throw fail(primary, applied);
     } finally {
-      var cleanup = [];
-      if (stageCloseFailed) cleanup.push("AUTH_STAGE_CLOSE_FAILED");
-      if (staged) {
-        try {
-          var current = await fs.promises.lstat(staged, { bigint: true });
-          requireTrue(sameStage(stageIdentity, current), "AUTH_STAGE_IDENTITY_REFUSED");
-          await fs.promises.unlink(staged);
-        } catch (error) {
-          if (error.code !== "ENOENT") cleanup.push("AUTH_ARTIFACT_CLEANUP_FAILED");
+      try {
+        var cleanup = [];
+        if (stageCloseFailed) cleanup.push("AUTH_STAGE_CLOSE_FAILED");
+        if (staged) {
+          try {
+            var current = await fs.promises.lstat(staged, { bigint: true });
+            requireTrue(sameStage(stageIdentity, current), "AUTH_STAGE_IDENTITY_REFUSED");
+            await fs.promises.unlink(staged);
+          } catch (error) {
+            if (error.code !== "ENOENT") cleanup.push("AUTH_ARTIFACT_CLEANUP_FAILED");
+          }
         }
+        if (cleanup.length) throw fail((primary || "AUTH_OPERATION_FAILED") + "; retained cleanup uncertainty: " + cleanup.join(", "), applied);
+      } finally {
+        if (finishStage) { stagings.delete(staging); finishStage(); }
       }
-      if (cleanup.length) throw fail((primary || "AUTH_OPERATION_FAILED") + "; retained cleanup uncertainty: " + cleanup.join(", "), applied);
     }
   }
   // Where the tab is, as a snapshot's read of it gives (scrubbed as a snapshot's is). A closed shadow anywhere fails the read.
@@ -1880,7 +1900,11 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         var evidence = null;
         if (knownFailure(error) && safeFailure(error).code === "AUTH_TIMEOUT") {
           evidence = await timeoutEvidence().catch(function () { return null; });
-          try { await bounded(closeContext()); } catch (closeError) { throw withEvidence(fail("AUTH_TIMEOUT_CLOSE_FAILED", true), evidence); }
+          try {
+            try { await bounded(closeContext()); } catch (closeError) { throw withEvidence(fail("AUTH_TIMEOUT_CLOSE_FAILED", true), evidence); }
+          } finally {
+            await bounded(Promise.all(Array.from(stagings))).catch(function () {});
+          }
         }
         throw knownFailure(error) ? withEvidence(error, evidence) : fail("AUTH_OPERATION_FAILED");
       });
