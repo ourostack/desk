@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1046 — 2026-12-11
+
+Desk's MCP server now vendors Ouro UI v1.3.987, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1045 — 2026-12-11
 
 Clarified thin front-door skill design in [`content-routing`](skills/content-routing/SKILL.md) and added an ownership-confirmation rule for cross-session handoffs in [`work-orchestration`](skills/work-orchestration/SKILL.md).
