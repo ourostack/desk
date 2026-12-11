@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.14.3",
+  "generator": "ouro-actions 1.14.4",
   "set": "desk",
   "tools": [
     {
@@ -369,7 +369,7 @@
     {
       "name": "task_focus",
       "title": "Task focus",
-      "description": "Declare the task this session is working on, so its time is credited to it. Pass `track` and `slug` of an existing card (live or archived), or `clear: true` for a side conversation. A subagent shares this session's server, so its call would move the main agent's focus: only the main agent calls it. Writes nothing: the focus is held in memory. Returns `task_status`, `recent_progress`, `next_step`, any `shelved_lessons` to read before you act, and `archive_due` for a done/cancelled card. `task_create` with `focus: true` does the same for a new task.",
+      "description": "Use when declaring the task this session is working on, or recording a structured `turn_end` closure for the focused card so operator replies need no machine Ending line. Pass `track` and `slug` of an existing card (live or archived), `turn_end` (using the focused card or with `track` and `slug`), or `clear: true` alone for a side conversation. Only the main agent calls it. Writes nothing to disk.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -388,6 +388,54 @@
           "display_label": {
             "type": "string",
             "description": "Optional short description of the focused task, at most 72 characters; never paths, URLs, emails or credentials. Unsafe labels are ignored."
+          },
+          "turn_end": {
+            "type": "object",
+            "description": "Structured turn-end closure for the focused card (done, waiting, blocked, or no_ready_work), keeping machine bookkeeping out of operator replies.",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "Turn ending kind: done, waiting, blocked, or no_ready_work.",
+                "enum": [
+                  "done",
+                  "waiting",
+                  "blocked",
+                  "no_ready_work"
+                ]
+              },
+              "shipped": {
+                "type": "string",
+                "description": "For done: PR or CI run URL or commit sha this session produced."
+              },
+              "on": {
+                "type": "string",
+                "description": "For waiting (named event) or blocked (named person)."
+              },
+              "wake": {
+                "type": "string",
+                "description": "For waiting: automation id returned by save_session_automation or get_session_automation."
+              },
+              "expires": {
+                "type": "string",
+                "description": "For waiting: ISO 8601 timestamp within 7 days."
+              },
+              "blocks": {
+                "type": "string",
+                "description": "For waiting: what cannot move until the event."
+              },
+              "resume": {
+                "type": "string",
+                "description": "For blocked: exact step that restarts the work."
+              },
+              "checked": {
+                "type": "string",
+                "description": "For no_ready_work: where you looked for ready work."
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [],
