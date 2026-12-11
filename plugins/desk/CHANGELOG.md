@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1048 — 2026-12-11
+
+Desk's MCP server now vendors Ouro UI v1.3.988, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1047 — 2026-12-11
 
 Updated the [webhooks documentation](docs/webhooks.md) for the Cloudflare Worker + D1 receiver at `https://hooks.ouro.bot` (`ouro-desk-hooks`), replacing references to the retired Azure Container Apps deployment workflow.
