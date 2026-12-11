@@ -1,5 +1,14 @@
 # desk plugin — changelog
 
+## 3.2.1045 — 2026-12-11
+
+Clarified thin front-door skill design in [`content-routing`](skills/content-routing/SKILL.md) and added an ownership-confirmation rule for cross-session handoffs in [`work-orchestration`](skills/work-orchestration/SKILL.md).
+
+- **`content-routing`:** splits placement across discoverability (where the trigger lives) and mutability (where the data lives), keeping plugin skills as thin front doors over paired workspace `_shared/` and `_meta/` files — or thin dated pointers when standalone — with immediate self-healing on contact instead of calendar review cadences.
+- **`work-orchestration`:** requires an explicit ownership ACK (`taken` plus tracking location, or `wrong owner` plus the real owner) on cross-session feedback or handoffs whose ownership is not already established, forbids treating queue acceptance as ownership, and requires misrouted recipients to reply `wrong owner` and forward instead of dropping feedback silently.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1044 — 2026-12-10
 
 Desk's MCP server now vendors Ouro UI v1.3.986, moved by Ouro Current.
