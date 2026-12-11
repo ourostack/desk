@@ -31,9 +31,13 @@ if (skillManifest !== null) {
 assert.equal(vendorFiles.length, 0);
 assert.equal(lock.sources.some((source) => source.files.some((file) => file.generatedPath.startsWith("plugins/plain-language/"))), false);
 for (const manifest of manifests) {
-  assert.equal(manifest.version, "0.2.18");
+  assert.equal(manifest.version, "0.2.19");
   assert.match(manifest.description, /first-party output policy/u);
 }
+const disclaimers = pluginSkill.split("## Write no defensive disclaimers\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
+assert.match(disclaimers, /defensive disclaiming \(prolepsis\)[\s\S]+unasked objection[\s\S]+maturity[\s\S]+concrete blockers/u);
+const aiTells = pluginSkill.split("## Don't write like an AI\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
+assert.match(aiTells, /Negative parallelism \(contrastive negation\)[\s\S]+X, not Y[\s\S]+It's not just A, it's B[\s\S]+disambiguation or a safety boundary/u);
 assert.match(pluginSkill, /## Serve the reader/u);
 assert.match(pluginSkill, /## Make the answer easy to find/u);
 assert.match(pluginSkill, /## Translate internal identifiers/u);

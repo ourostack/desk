@@ -9,7 +9,9 @@ Apply these rules to prose that people or agents will read, including skills, do
 
 ## Write no defensive disclaimers
 
-When you write or brief a skill, doc, prompt or reference file, include no copyright or legal notice, no "this is our own rendering, nothing is copied", no "read the original for more", and no provenance caveat the reader did not ask for. It is implicit, adds nothing the reader acts on, and confuses downstream agents. This holds for a skill written from a book or other source, and when an existing file opens with one: leave that part out. A brief never tells a subagent to add one. Keep concrete safety warnings, attribution a licence requires, exact quotations and the plain statement that a check was not run or failed.
+Skip defensive disclaiming (prolepsis): never preemptively answer an unasked objection by tacking a caveat onto a statement whose wording already carries its maturity. Writing "These are early relationships, not committed roadmaps" after "early conversations", or "These are proposed priorities, not commitments" after "proposed", reads as hedging and wastes attention. State the actual maturity once, plainly.
+
+When you write or brief a skill, doc, prompt, or reference file, include no copyright or legal notice, no "this is our own rendering, nothing is copied", no "read the original for more", and no provenance caveat the reader did not ask for. It is implicit, adds nothing the reader acts on, and confuses downstream agents. This holds for a skill written from a book or other source, and when an existing file opens with one: leave that part out. A brief never tells a subagent to add one. Keep concrete safety warnings, concrete blockers, attribution a licence requires, exact quotations, and the plain statement that a check was not run or failed.
 
 ## Serve the reader
 
@@ -47,7 +49,8 @@ A subagent kickoff brief is the exception: it starts with no context, so it may 
 These tells survive a tight edit. Cut them:
 
 - Throat-clearing, such as "The key insight is" or "It's worth noting that". The sentence after the preamble is the sentence.
-- The reframe, such as "X, which reads as Y rather than Z" or "It's not just A, it's B". Say it once, affirmatively.
+- Negative parallelism (contrastive negation), such as "X, not Y", "not A, but B", or "It's not just A, it's B". State what something is once, affirmatively, without padding it with what it is not. Keep a contrast only when the reader must tell two concrete things apart, such as a disambiguation or a safety boundary.
+- The reframe, such as "X, which reads as Y rather than Z". Say it once, affirmatively.
 - The same claim twice, such as a paragraph and then a bullet that repeats it. Pick one.
 - An explanation of what you just said. Stop when the point lands.
 - Abstract headings, such as "Escalate appropriately". Make the heading the rule itself.
@@ -130,7 +133,7 @@ Let the layout set line width in rendered text too; this rule also covers the st
 Read the draft once and fix these failures:
 
 - The opening sentence does not answer the reader's question or state the outcome.
-- A sentence tells the reader what they can already see, or a tell from "Don't write like an AI" remains.
+- A sentence tells the reader what they can already see, adds a defensive disclaimer (prolepsis), or keeps a tell from "Don't write like an AI", such as negative parallelism.
 - The reader must infer who acts, what happens next, why a constraint exists, or whether work is verified.
 - Internal codes or acronyms carry the explanation instead of a reader-facing name.
 - A wall of prose hides parallel items or ordered steps.
@@ -147,3 +150,11 @@ Write: `Run the initialization command, then restart the service.`
 Instead of: `The fix has been implemented successfully.`
 
 Write: `The fix is implemented. The integration test is still running, so it is not verified yet.`
+
+Instead of: `This release focuses on stability, not flashy features.`
+
+Write: `This release focuses on stability.`
+
+Instead of: `Next focus: onboarding speed and search latency. These are proposed priorities, not commitments.`
+
+Write: `Proposed next focus: onboarding speed and search latency.`
