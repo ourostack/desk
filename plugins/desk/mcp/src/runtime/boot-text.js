@@ -71,7 +71,7 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
 function unpushedText(unpushed) {
   if (!(unpushed?.count > 0)) return ""
   const commits = `${plural(unpushed.count, "local commit")} ${unpushed.count === 1 ? "is" : "are"} not on the remote`
-  const why = unpushed.reason ? ` (the last push failed because ${blockedWords(unpushed.reason, unpushed.paths ?? [])})` : ""
+  const why = unpushed.reason ? ` (the last push failed because ${blockedWords(unpushed.reason, unpushed.paths ?? [], unpushed.blocking ?? [])})` : ""
   return unpushed.delivering
     ? `; ${commits}${why}; Desk is delivering them from a clean copy in the background`
     : `; ${commits}${why}; they stay on this machine until a push succeeds`

@@ -69,6 +69,7 @@ import { publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication } from "../util/main-publish.js"
 import { NOT_A_DESK_DEFECT, blockedWords, deliver, gitEnv, undeliveredCommits } from "./deliver.js"
+import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -782,16 +783,21 @@ async function upstreamBack({ root, spawnGit, clock }) {
 
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr }) {
   let pushedAt = null
+  let deliveredCount = 0
+  let deliveredPathsCount = 0
+  let partialDelivery = false
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
   const diagnostic = settlementDiagnostic(settleSaves({ root, env, spawnGit, clock: publicationClock }))
   if (diagnostic !== "") stderr.write(diagnostic)
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
-    const delivered = deliveredSoFar(root, env)
+    const statusBefore = readSyncStatus({ root, env })
+    const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
+    const quarantine = statusBefore?.quarantine ?? null
     const pending = undeliveredCommits({ root, spawnGit, delivered })
     // A pending list Git could not produce is unknown, never "nothing left": it must not clear a retained block.
     if (pending === null) {
       if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
-      const held = readSyncStatus({ root, env })
+      const held = statusBefore
       // Keep the cause already recorded (and its retry class); only a desk with no block yet learns that the list was unreadable.
       if (held?.blocked === true) {
         // The earlier count no longer describes the checkout, so it is marked unknown rather than kept as a definite number.
@@ -802,27 +808,89 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     if (pending.length === 0) {
       // A fast-forward push proves the remote is reachable and holds this desk's history, so an earlier pull failure no longer describes the desk.
-      updateSyncStatus(root, env, { blocked: false, reason: null, paths: [], unpushed: 0, error: null, ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }) })
+      updateSyncStatus(root, env, {
+        blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
+        unpushed: 0, error: null, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+        ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
+      })
       return { result: "ok" }
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, publicationClock })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
     if (outcome.reason === "no_upstream") {
       if (await upstreamBack({ root, spawnGit, clock })) continue
       return { result: "skipped", reason: "upstream_gone" }
     }
     const followed = ["current", "caught_up"].includes(outcome.checkout?.state)
-    updateSyncStatus(root, env, (current) => ({ delivered: followed ? [] : deliveredWith(current, outcome.delivered), checkout: outcome.checkout ?? null, publication: outcome.publication ?? null }))
-    if (outcome.delivered.length > 0) pushedAt = new Date().toISOString()
+    const quarantinePatch = outcome.state === "partial"
+      ? { quarantine: outcome.quarantine ?? null }
+      : outcome.state === "delivered" || outcome.state === "nothing"
+        ? { quarantine: null }
+        : outcome.quarantine !== undefined
+          ? { quarantine: outcome.quarantine }
+          : {}
+    updateSyncStatus(root, env, (current) => ({
+      delivered: followed ? [] : deliveredWith(current, outcome.delivered),
+      checkout: outcome.checkout ?? null,
+      publication: outcome.publication ?? null,
+      ...quarantinePatch,
+    }))
+    if (outcome.delivered.length > 0) {
+      deliveredCount += outcome.delivered.length
+      pushedAt = new Date().toISOString()
+    }
+    if (outcome.state === "partial") {
+      partialDelivery = true
+      deliveredPathsCount += outcome.delivered_paths.length
+      pushedAt ??= new Date().toISOString()
+      // If another commit arrived locally while we were publishing, run one more round to deliver it too before stopping.
+      const headNow = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
+      if (headNow !== "" && headNow !== outcome.quarantine.base_head && round + 1 < MAX_ROUNDS) continue
+      const allPaths = [...new Set([...outcome.paths, ...outcome.skipped.flatMap((skip) => skip.paths)])]
+      return recordBlocked({
+        root, env, spawnGit, fileProblem, pushedAt,
+        reason: outcome.reason,
+        paths: allPaths,
+        blocking: outcome.blocking,
+        error: outcome.error,
+        partialDelivery: true,
+        deliveredCount,
+        deliveredPathsCount,
+        quarantine: outcome.quarantine,
+      })
+    }
     if (outcome.state !== "failed" && outcome.skipped.length === 0) continue
-    return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: outcome.state === "failed" ? outcome.reason : "conflict", paths: outcome.skipped.flatMap((skip) => skip.paths), error: outcome.error ?? null })
+    const paths = outcome.state === "failed"
+      ? (Array.isArray(outcome.paths) ? outcome.paths : [])
+      : outcome.skipped.flatMap((skip) => skip.paths)
+    const retainedPartial = partialDelivery || (outcome.quarantine != null && statusBefore?.partial_delivery === true)
+    return recordBlocked({
+      root, env, spawnGit, fileProblem, pushedAt,
+      reason: outcome.state === "failed" ? outcome.reason : "conflict",
+      paths,
+      blocking: Array.isArray(outcome.blocking) ? outcome.blocking : [],
+      error: outcome.error ?? null,
+      partialDelivery: retainedPartial,
+      deliveredCount,
+      deliveredPathsCount,
+      ...(outcome.quarantine !== undefined ? { quarantine: outcome.quarantine } : {}),
+    })
   }
   return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "push_incomplete", paths: [], error: null })
 }
 
-function recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason, paths, error }) {
+function recordBlocked({
+  root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error,
+  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine,
+}) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const unpushed = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null
-  updateSyncStatus(root, env, { blocked: true, reason, paths, unpushed, error, at: new Date().toISOString(), ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }) })
+  updateSyncStatus(root, env, {
+    blocked: true, reason, paths, blocking, partial_delivery: partialDelivery,
+    last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+    unpushed, error, at: new Date().toISOString(),
+    ...(quarantine !== undefined ? { quarantine } : {}),
+    ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
+  })
   if (!NOT_A_DESK_DEFECT.has(reason)) fileProblem({ root, env, reason, host: hostFromEnv(env) })
   return { result: "blocked", reason, unpushed }
 }
@@ -977,30 +1045,62 @@ function recordPushNotStarted({ root, env, error }) {
 // The detached script's own CLI surface (`mcp/scripts/sync-push.js`).
 // ---------------------------------------------------------------------------
 
+function describeSkipped(root, outcome) {
+  if (outcome?.reason === "upstream_gone") return "upstream branch disappeared before delivery"
+  if (existsSync(root)) {
+    if (deliveryIsPublication(root, spawnSync)) return "this checkout is on a feature branch that publishes directly to the default branch on write"
+    if (upstreamAbsent(root, spawnSync)) return "no remote or upstream branch is configured for this checkout"
+  }
+  return "no push target is configured for this checkout"
+}
+
+function describeBusy(root, env) {
+  const lock = readJsonIfPresent(resolveSyncLockPath({ root, env }))
+  const holder = Number.isSafeInteger(lock?.pid) ? ` (pid ${lock.pid})` : ""
+  const status = readSyncStatus({ root, env })
+  if (status?.blocked === true) {
+    const blocking = blockingEntriesFor(status)
+    const count = typeof status.unpushed === "number" ? `, ${status.unpushed} unpushed` : ""
+    const what = blocking.length > 0 ? `, blocking: ${formatBlockingSummary(blocking)}` : ""
+    const mode = status.partial_delivery === true ? "partially delivered and blocked" : "blocked"
+    return `sync-push.js: busy: another push worker${holder} already holds the sync lock for ${root}; nothing was pushed in this run. Last recorded state: ${mode} (${status.reason ?? "unknown"}${count}${what}). Wait for it to finish, then call desk_status or rerun sync-push.js.`
+  }
+  return `sync-push.js: busy: another push worker${holder} already holds the sync lock for ${root}; nothing was pushed in this run. Wait for it to finish, then call desk_status or rerun sync-push.js.`
+}
+
+function describeOk(before, after) {
+  const pushedNow = typeof after?.last_push_at === "string" && after.last_push_at !== before?.last_push_at
+  const deliveredCommits = typeof after?.last_delivered_count === "number" ? after.last_delivered_count : 0
+  if (pushedNow && deliveredCommits > 0) return `sync-push.js: ok: delivered ${deliveredCommits} local commit(s) to the remote; desk is up to date.`
+  if (before?.blocked === true && after?.blocked === false) return "sync-push.js: ok: reconciled local commits with the remote; earlier block cleared."
+  return "sync-push.js: ok: nothing to push (desk is up to date with the remote)."
+}
+
 /**
  * The detached worker script's whole CLI surface, kept here so it is
  * unit-tested directly rather than through a subprocess — the script itself
  * is one line, the same shape as `file-desk-problem.js`'s own
  * `runFileDeskProblemCli`. Blocked publication throws so the CLI exits
- * nonzero; busy and intentionally skipped work remain successful no-ops.
- * `runWorker` is a test seam.
+ * nonzero; ok, busy, skipped and test-isolation runs print one truthful line
+ * saying what happened and exit 0. `runWorker` is a test seam.
  */
 export async function runSyncPushCli({ argv = process.argv.slice(2), env = process.env, runWorker = runPushWorker, io = process } = {}) {
   const cli = defineCli({
     name: "sync-push.js",
-    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed. Busy and skipped runs are successful no-ops."],
+    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, busy, skipped, or blocked)."],
     command: defineCommand({
       name: "sync-push.js",
-      summary: "Push the desk's unpushed commits in the background.",
+      summary: "Push the desk's unpushed commits and report the outcome.",
       effect: "private",
-      output: "nothing",
+      output: "one line stating what sync-push.js did",
       flags: {
         root: { type: "string", required: true, description: "The desk to push." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
       },
-      text: () => "",
+      text: (result) => result.text,
       run: async (input) => {
         const root = input.root
+        const before = readSyncStatus({ root, env })
         const outcome = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS })
         if (outcome?.result !== undefined && !["ok", "busy", "skipped", "test_isolation_refused", "blocked"].includes(outcome.result)) {
           throw new Error(redactCredentialLikeText(deskFailure({
@@ -1013,23 +1113,38 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           })))
         }
         if (outcome?.result === "blocked") {
-          const detail = text(readSyncStatus({ root, env })?.error) ?? outcome.reason
+          const status = readSyncStatus({ root, env })
+          const partial = status?.partial_delivery === true
+          const blocking = blockingEntriesFor(status)
+          const unpushed = outcome.unpushed ?? null
+          const detail = text(status?.error) ?? outcome.reason
+          const needsBlockingClause = blocking.length > 0 && !blocking.every((entry) => detail.includes(entry.path))
+          const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
+          const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""
+          const deliveredWhat = (status?.last_delivered_paths_count ?? 0) > 0 ? `${status.last_delivered_paths_count} admissible path(s)` : "admissible changes"
+          const probably = partial
+            ? `partially delivered ${deliveredWhat}, but withheld work remains blocked${countClause}:${blockingClause} ${detail}`.trim()
+            : `${detail}${countClause}${blockingClause}`.trim()
+          const tasks = owningTasksOf(blocking)
+          const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : "the reported cause"
           throw new Error(redactCredentialLikeText(deskFailure({
-      code: "sync_push_publication_blocked",
-      thing: "sync-push.js: workspace publication blocked",
-      probably: `${detail}`,
-      look: "call desk_status for the blocked reason and the unpushed count",
-      keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
-      fix: `resolve the reported cause, then run ${publicationRecovery(root)}`,
-    })))
+            code: "sync_push_publication_blocked",
+            thing: partial ? "sync-push.js: workspace publication partially delivered, remaining work blocked" : "sync-push.js: workspace publication blocked",
+            probably,
+            look: "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
+            keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
+            fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
+          })))
         }
-        return {}
+        if (outcome?.result === "busy") return { result: "busy", text: redactCredentialLikeText(describeBusy(root, env)) }
+        if (outcome?.result === "skipped") return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${describeSkipped(root, outcome)}; nothing was pushed.`) }
+        if (outcome?.result === "test_isolation_refused") return { result: "test_isolation_refused", text: `sync-push.js: skipped: test isolation guard refused the real state folder (${DESK_TEST_REAL_STATE}); nothing was pushed.` }
+        const after = readSyncStatus({ root, env })
+        return { result: "ok", text: redactCredentialLikeText(describeOk(before, after)) }
       },
     }),
   })
-  // The worker prints nothing on success; the kit would end that with an empty line.
-  const stdout = { write: (line) => (line === "\n" ? true : io.stdout.write(line)) }
-  return runCli(cli, argv, { stdin: process.stdin, stdout, stderr: io.stderr }, { env })
+  return runCli(cli, argv, { stdin: process.stdin, stdout: io.stdout, stderr: io.stderr }, { env })
 }
 
 // ---------------------------------------------------------------------------
@@ -1108,21 +1223,28 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
       unrecordedStartFailures.delete(root)
       return { desk_note: note }
     }
-    const why = blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [])
+    const blocking = blockingEntriesFor(recorded)
+    const why = blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
     const publication = recorded.reason === "publication_blocked"
+    const partial = recorded.partial_delivery === true
     const unreadableStatus = recorded.reason === "status_unreadable"
+    const detail = recorded.error ?? why
     const desk_note = deskFailure({
       code: "desk_push_blocked",
       thing: "push",
       probably: publication
-        ? `Desk committed this locally, but it has not merged into the shared upstream: ${recorded.error ?? why}`
+        ? partial
+          ? `Desk committed this locally; admissible changes were partially delivered, while withheld work has not merged into the shared upstream: ${detail}`
+          : `Desk committed this locally, but it has not merged into the shared upstream: ${detail}`
         : recorded.reason === "pending_unreadable"
           ? `Desk committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push, so ${left === null ? "the commits waiting could not be counted" : `up to ${left} local Desk commit(s) may still be only on this machine`}`
         : unreadableStatus
           ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${left === null ? "the commits waiting could not be counted either" : `up to ${left} local Desk commit(s) may still be only on this machine`}`
         : left === null
           ? `Desk committed this, but it may not be on the remote yet: the last push failed because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
-          : `Desk committed this, but it is not on the remote yet: the last push failed because ${why}, so ${left} local Desk commit(s) are only on this machine`,
+          : partial
+            ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because ${why}`
+            : `Desk committed this, but it is not on the remote yet: the last push failed because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
       keepWorking: "Desk retries with every write and at session start, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed, and run no git for it",
       ...(publication ? {} : { fix: `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
@@ -1131,6 +1253,8 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
       desk_note,
       ...(left === null || unreadableStatus ? {} : { desk_unpushed: left }),
       desk_push_blocked: recorded.reason ?? null,
+      ...(partial ? { desk_partial_delivery: true } : {}),
+      ...(blocking.length > 0 ? { desk_blocking: blocking } : {}),
       ...(publication ? { desk_publication: recorded.publication ?? null } : {}),
     }
   } catch {

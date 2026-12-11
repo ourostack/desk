@@ -9,6 +9,7 @@
 
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
+import { blockingEntriesFor, formatBlockingSummary } from "./admission-isolation.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 
 const DETAIL_POINTER =
@@ -72,10 +73,22 @@ function whyNotReady(payload, syncProblem, ready) {
   return reasons
 }
 
+function syncBlockingOf(sync) {
+  if (sync === null || typeof sync !== "object" || sync.blocked !== true) return []
+  const explicit = blockingEntriesFor(sync)
+  if (explicit.length > 0) return explicit
+  return Array.isArray(sync.paths) ? sync.paths.filter((p) => typeof p === "string" && p.trim() !== "").map((p) => ({ path: p, task: null })) : []
+}
+
 function syncLine(sync) {
   if (typeof sync === "string") return sync
   if (sync === null || typeof sync !== "object") return null
-  if (sync.blocked === true) return `push blocked${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}`
+  if (sync.blocked === true) {
+    const label = sync.partial_delivery === true ? "push partially delivered, blocked" : "push blocked"
+    const blocking = syncBlockingOf(sync)
+    const blockingClause = blocking.length > 0 ? `; blocking: ${formatBlockingSummary(blocking)}` : ""
+    return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${blockingClause}`
+  }
   if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync`
   if (sync.behind > 0) return `${sync.behind} commit(s) behind origin`
   if (sync.ahead > 0) return `${sync.ahead} commit(s) ahead of origin, not pushed yet`
@@ -86,7 +99,12 @@ function notesFor(payload) {
   const notes = []
   if (typeof payload.search?.old_index_removed === "string") notes.push(payload.search.old_index_removed)
   const sync = typeof payload.sync === "object" && payload.sync !== null ? payload.sync : null
-  if (sync?.blocked === true) notes.push(`Pushing the desk is blocked${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.`)
+  if (sync?.blocked === true) {
+    const blocking = syncBlockingOf(sync)
+    const label = sync.partial_delivery === true ? "Pushing the desk is partially delivered and blocked" : "Pushing the desk is blocked"
+    const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
+    notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${blockingClause}`)
+  }
   // The latest thing Desk repaired by itself in this session (at its start, the checkout switched back to the state branch, for example), in the repair log's own words: the agent was not there to see it.
   if (typeof payload.repair === "string") notes.push(payload.repair)
   return notes
@@ -166,6 +184,7 @@ export function compactStatus(payload) {
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
     sync: syncLine(payload.sync),
+    ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     plugin_version: payload.runtime?.plugin?.version ?? null,
     ...(typeof payload.plugin_update?.line === "string" ? { plugin_update: { line: payload.plugin_update.line, relay: payload.plugin_update.relay } } : {}),

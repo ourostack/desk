@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 import { ghEnvFor } from "./remote-identity.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { redactCredentialLikeText } from "../util/redact.js"
+import { hasStructuredAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 
@@ -207,10 +208,19 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   let pushed = git(pushArgs, limit)
   // A push cut off or refused once may have met a slow hook or a remote mid-update; the same push is repeated once, it is idempotent for one commit and one branch.
   // The repeat outlasts a bounded pre-push hook's worst case (CIT's publication guard: up to about 280 s), so the hook is not cut off before its own limit.
-  if (pushed.status !== 0) { limit = REPEAT_PUSH_MS; pushed = git(pushArgs, limit) }
+  // A deterministic admission-guard refusal (non-zero exit with structured refusal annotations) does not change on an identical retry.
+  const deterministicAdmissionRefusal = pushed.status !== 0 && pushed.status !== null && hasStructuredAdmissionRefusal(String(pushed.stderr ?? ""))
+  if (pushed.status !== 0 && !deterministicAdmissionRefusal) { limit = REPEAT_PUSH_MS; pushed = git(pushArgs, limit) }
   if (pushed.status !== 0) {
-    const said = redactCredentialLikeText(String(pushed.stderr ?? "").split("\n").find((line) => line.trim() !== "") ?? "").slice(0, 200)
-    throw Object.assign(new Error(`Push ${commandArgument(`${head}:refs/heads/${branch}`)} to ${commandArgument(upstream.remote)} yourself to read its admission diagnostic: the contribution branch push was ${pushed.status === null ? `cut off twice, the second time at its ${limit / 1000} s limit; a pre-push hook still running at the limit is the likely cause` : "refused by its hook or remote twice"}${said === "" ? "" : ` (${said})`}, and the upstream branch was not pushed.`), { code: "pr_publication_push_the_branch_with_the" })
+    const fullStderr = String(pushed.stderr ?? "")
+    const said = summarizePushFailure(fullStderr)
+    throw Object.assign(new Error(`Push ${commandArgument(`${head}:refs/heads/${branch}`)} to ${commandArgument(upstream.remote)} yourself to read its admission diagnostic: the contribution branch push was ${pushed.status === null ? `cut off twice, the second time at its ${limit / 1000} s limit; a pre-push hook still running at the limit is the likely cause` : deterministicAdmissionRefusal ? "refused by its admission guard" : "refused by its hook or remote twice"}${said === "" ? "" : ` (${said})`}, and the upstream branch was not pushed.`), {
+      code: "pr_publication_push_the_branch_with_the",
+      pushRefused: pushed.status !== null,
+      pushStderr: fullStderr,
+      pushCandidate: head,
+      pushOnto: onto,
+    })
   }
   let pr = list()
   if (pr === undefined) {
