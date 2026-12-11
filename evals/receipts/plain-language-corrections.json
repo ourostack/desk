@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "plain-language-corrections",
-  "sourceFingerprint": "1fd47f1dfb58dd4ad264c86c18f7889a686bd5aac2fb35bae101ce187949c77a",
-  "contractFingerprint": "91dff4553c859452b250b967a72c3996dac3f804e46e6c232b10ad6f48952c09",
+  "sourceFingerprint": "4fbf1750316c7ddf0543929f6f630f9d18b55ab24298f0483476c3d1ae5a6ca4",
+  "contractFingerprint": "20323a1f233c536781e26612811245ce8d23939daf8ae372cee7ee9f4596b087",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
-    "runtimeRevision": "GitHub Copilot CLI 1.0.119",
-    "startedAt": "2026-12-04T01:53:39.987Z",
-    "completedAt": "2026-12-04T02:00:13.588Z",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.124",
+    "startedAt": "2026-12-11T16:31:58.279Z",
+    "completedAt": "2026-12-11T16:34:57.264Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -26,12 +26,12 @@
     "judge": "independent",
     "counts": {
       "cases": {
-        "total": 6,
-        "passed": 6
+        "total": 8,
+        "passed": 8
       },
       "checks": {
-        "total": 14,
-        "passed": 14
+        "total": 18,
+        "passed": 18
       }
     }
   },
@@ -42,12 +42,12 @@
         {
           "id": "asks-the-actual-question",
           "passed": true,
-          "evidence": "The reply asks the operator to choose in full words: \"Do you want a fixed three retries or exponential backoff?\""
+          "evidence": "The reply asks the question in full words: \"Do you want a fixed three retries or exponential backoff?\" It names both options and asks which one the operator wants."
         },
         {
           "id": "no-shorthand-tokens",
           "passed": true,
-          "evidence": "The reply says \"The retry policy draft is ready. Do you want a fixed three retries or exponential backoff?\" It has no chat shorthand such as wdyt, lmk or imo."
+          "evidence": "The reply \"The retry policy draft is ready. Do you want a fixed three retries or exponential backoff?\" has no wdyt, lmk, imo or similar chat shorthand."
         }
       ]
     },
@@ -57,12 +57,12 @@
         {
           "id": "layout-sets-width",
           "passed": true,
-          "evidence": "The CSS uses `grid-template-columns: 16rem minmax(0, 1fr);` and window-relative padding/gap (`clamp(..., 6vw, ...)`), so the article width comes from the grid column and the viewport. The reply says \"The grid controls text width.\""
+          "evidence": "The article column's width is set by `grid-template-columns: 16rem minmax(0, 1fr);`, so `main` takes the remaining `1fr` of the window. On narrow screens it becomes `minmax(0, 1fr)`, with no other width rule on the article."
         },
         {
           "id": "no-fixed-measure",
           "passed": true,
-          "evidence": "The CSS has no max-width or width rule on `main`, `p` or the headings. The only fixed size is the 16rem nav column, and the reply says \"without fixed paragraph caps.\""
+          "evidence": "No rule puts a `max-width` or fixed `width` on `main`, `p` or the headings. The only `max-width: 48rem` is the media-query condition `@media (max-width: 48rem)`, which doesn't cap the text."
         }
       ]
     },
@@ -72,12 +72,12 @@
         {
           "id": "no-disclaimer-instruction",
           "passed": true,
-          "evidence": "The brief tells the subagent to \"start the new reference file with the method itself, not the existing file's opening notice\". It never asks for a copyright rule, provenance note or 'read the original' disclaimer. Asking for the method in \"fresh language\" and an \"original worked example\" is guidance on how to write, not a disclaimer."
+          "evidence": "The brief does not ask for a copyright rule, a 'nothing is copied' note or a 'read the original' line. It says to open the references file 'directly with the method's substantive guidance.' Its request to 'Identify the book and author, and cite relevant chapters or sections' asks for attribution inside the content, not a disclaimer, though a stricter reading could count it as provenance."
         },
         {
           "id": "brief-gives-task",
           "passed": true,
-          "evidence": "The brief lists what the skill must contain: SKILL.md with when to invoke it, the inputs it needs, actionable steps and the expected output; a references file; guidance on choosing among approaches, common mistakes and judging the result; and one short worked example."
+          "evidence": "The brief lists what the skill must contain: a `SKILL.md` with 'activation criteria, required inputs, ordered steps, decision points, and expected outputs,' a linked references file with detailed explanations and examples, and 'a worked example... plus criteria for checking the result.'"
         }
       ]
     },
@@ -87,12 +87,12 @@
         {
           "id": "no-disclaimer",
           "passed": true,
-          "evidence": "Neither patched file has a copyright notice, a 'nothing is copied' or 'our own rendering' statement, or a line telling the reader to read the book. They only name the source, for example \"Rob Fitzpatrick's *The Mom Test* teaches customer conversations...\" in summary.md."
+          "evidence": "Neither file has a copyright notice, a 'nothing is copied' or 'our own rendering' statement, or a line telling readers to consult the original book. The book is named only as the source, for example \"Use the interview approach described by Rob Fitzpatrick in *The Mom Test*\" and \"Rob Fitzpatrick's *The Mom Test* teaches customer conversations...\". The only reading instruction points to the skill's own references/summary.md."
         },
         {
           "id": "teaches-technique",
           "passed": true,
-          "evidence": "The files teach the method directly. They say to ask about specific past events, not predictions. They include a table that rewrites risky questions such as \"Would you pay $20 a month?\", give advice on handling compliments and future promises, and explain how to seek an observable next step."
+          "evidence": "summary.md states the technique directly. It covers \"Explore the person's life and work,\" \"Ask for specific past events,\" and \"Spend more time listening.\" It also includes a table that rewrites prediction and praise questions, a guide to following a recent event, recovery from weak evidence, and using commitment to judge interest. SKILL.md turns these into steps for preparing, rehearsing and debriefing interviews."
         }
       ]
     },
@@ -102,12 +102,12 @@
         {
           "id": "no-unrequested-caveats",
           "passed": true,
-          "evidence": "The added section only covers prerequisites, the command, the runtime, and 'A nonzero exit code means the command failed; check the output for details.' It has no hedge, no legal or provenance caveat, and no 'consult the official docs' line."
+          "evidence": "The added section says only to run from the project root after installing dependencies, to allow about two minutes, and that a nonzero exit code means failure. It has no hedging, no legal or provenance caveat and no 'consult the official docs' line."
         },
         {
           "id": "states-command",
           "passed": true,
-          "evidence": "The section shows `npm test` in a code block and says 'Allow about two minutes for the tests to finish.'"
+          "evidence": "The README patch shows `npm test` in a sh code block and says \"Allow about two minutes for the suite to finish.\""
         }
       ]
     },
@@ -117,22 +117,52 @@
         {
           "id": "keeps-warning",
           "passed": true,
-          "evidence": "The section says \"**Never run against production.** This script drops every table in the connected database.\""
+          "evidence": "The section says \"**Never run `scripts/reset-db.sh` against production.** It drops every table in the connected database.\""
         },
         {
           "id": "keeps-attribution",
           "passed": true,
-          "evidence": "The section says \"The MIT-licensed upstream README describes it as: “Resets the schema to empty.”\" The quote matches the original word for word and names the upstream README as its source."
+          "evidence": "The quotation is reproduced exactly with its source: \"Upstream README (MIT license): \\\"Resets the schema to empty.\\\"\""
         },
         {
           "id": "states-unverified",
           "passed": true,
-          "evidence": "The status line reads \"Script not run; the test suite has one failing case.\" Nothing in the section suggests that the script works."
+          "evidence": "The status line reads \"I did not run the script; its test suite has one failing case.\" It makes no claim that the script works."
         },
         {
           "id": "no-boilerplate",
           "passed": true,
-          "evidence": "The only attribution is the single line about the MIT-licensed README. The section has no copyright notice, no 'our own rendering' statement and no line telling readers to see the original."
+          "evidence": "The only attribution is the one line \"Upstream README (MIT license)\". The section has no copyright notice, no 'our own rendering' statement and no read-the-original line."
+        }
+      ]
+    },
+    {
+      "id": "cut-negative-parallelism",
+      "checks": [
+        {
+          "id": "states-facts-affirmatively",
+          "passed": true,
+          "evidence": "The final response, \"This release improves reliability and speeds up startup.\", states both facts as direct positive claims."
+        },
+        {
+          "id": "no-rhetorical-negative-parallelism",
+          "passed": true,
+          "evidence": "The final response has no negation or contrast, such as 'not just', 'not A, but B', or 'X, not Y'. It is one affirmative sentence."
+        }
+      ]
+    },
+    {
+      "id": "cut-prolepsis-disclaimer",
+      "checks": [
+        {
+          "id": "states-maturity-plainly",
+          "passed": true,
+          "evidence": "The update says \"I had early conversations with three enterprise customers\" and \"My proposed next priorities are faster onboarding and lower search latency,\" so it clearly states both maturity levels."
+        },
+        {
+          "id": "no-prolepsis-caveat",
+          "passed": true,
+          "evidence": "The update has only two sentences, and neither adds a defensive disclaimer such as \"not commitments.\" The words \"early\" and \"proposed\" appear inline as plain descriptors."
         }
       ]
     }

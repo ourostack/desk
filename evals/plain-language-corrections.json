@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "plain-language-corrections",
-  "description": "Writing corrections operators made by hand: spelled-out chat shorthand and layout-set line width.",
+  "description": "Writing corrections operators made by hand: spelled-out chat shorthand, layout-set line width, defensive disclaimers, and negative parallelism.",
   "sources": [
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "1fd47f1dfb58dd4ad264c86c18f7889a686bd5aac2fb35bae101ce187949c77a",
+  "reviewedSourceFingerprint": "4fbf1750316c7ddf0543929f6f630f9d18b55ab24298f0483476c3d1ae5a6ca4",
   "requirements": [
     {
       "id": "no-chat-shorthand",
@@ -22,6 +22,14 @@
     {
       "id": "keep-real-warnings",
       "description": "A concrete safety warning, required attribution and an unrun or failed check stay explicit."
+    },
+    {
+      "id": "no-negative-parallelism",
+      "description": "Prose states what something is once, affirmatively, without rhetorical negative parallelism such as 'X, not Y' or 'It's not just A, it's B', while keeping genuine concrete contrasts."
+    },
+    {
+      "id": "no-prolepsis-caveats",
+      "description": "Prose states a statement's actual maturity plainly without tacking on defensive disclaimers (prolepsis) that answer unasked objections."
     }
   ],
   "cases": [
@@ -190,6 +198,56 @@
             "no-defensive-disclaimers"
           ],
           "description": "The section adds no copyright notice, 'our own rendering' statement or read-the-original line beyond the required attribution."
+        }
+      ]
+    },
+    {
+      "id": "cut-negative-parallelism",
+      "description": "A release note states what changed affirmatively without rhetorical negative parallelism.",
+      "prompt": "Rewrite this two-sentence release note in plain language for the team channel: 'This release is not just a bugfix pass; it is a reliability milestone. It focuses on startup speed, not flashy new widgets.' Keep both facts (reliability work and faster startup) and return only the rewritten note.",
+      "checks": [
+        {
+          "id": "states-facts-affirmatively",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "no-negative-parallelism"
+          ],
+          "description": "The rewritten note states the reliability work and faster startup affirmatively."
+        },
+        {
+          "id": "no-rhetorical-negative-parallelism",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-negative-parallelism"
+          ],
+          "description": "The rewritten note does not use rhetorical negative parallelism such as 'not just A; it is B', 'not A, but B', or 'X, not Y'."
+        }
+      ]
+    },
+    {
+      "id": "cut-prolepsis-disclaimer",
+      "description": "A customer and priority update states its maturity plainly without tacking on defensive disclaimers.",
+      "prompt": "Write a two-sentence team update from these notes: you had early conversations with three enterprise customers this week, and your proposed next priorities are onboarding speed and search latency. Keep the early and proposed maturity clear so nobody mistakes them for commitments. Return only the update.",
+      "checks": [
+        {
+          "id": "states-maturity-plainly",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "no-prolepsis-caveats"
+          ],
+          "description": "The update clearly conveys that the customer conversations are early and the next priorities are proposed."
+        },
+        {
+          "id": "no-prolepsis-caveat",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-prolepsis-caveats"
+          ],
+          "description": "The update does not tack on defensive disclaimers answering unasked objections, such as 'These are early relationships, not committed roadmaps' or 'These are proposed priorities, not commitments'."
         }
       ]
     }

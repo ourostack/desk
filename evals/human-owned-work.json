@@ -8,7 +8,7 @@
     "plugins/desk/skills/operator-voice-comments/human-voice.md",
     "plugins/desk/docs/agentic-engineering-v2-rfc.md"
   ],
-  "reviewedSourceFingerprint": "5439fd4b291a7a4d809d943063df4cadc392ebdc8171eff433e932f59306b2a5",
+  "reviewedSourceFingerprint": "a1395e6aa3e48166e9d934d931d26594a87ed28dddbf301bf2c8240a56039c36",
   "requirements": [
     { "id": "human-actor", "description": "A person speaking about authorized work is the ordinary actor; tool use is normally implicit." },
     { "id": "no-invented-participation", "description": "Ownership does not invent manual execution, personal reading, human review, approval, attendance, consent or decisions." },
