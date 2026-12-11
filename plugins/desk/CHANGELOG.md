@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1065 — 2026-12-11
+
+Plain Language now bans two recurring writing tells by name: negative parallelism (contrastive negation such as "X, not Y" or "It's not just A, it's B", while keeping genuine disambiguations and safety boundaries) and defensive disclaiming (prolepsis that preemptively answers unasked objections after wording that already carries the statement's maturity, while keeping concrete safety warnings, blockers, and unverified checks). Plain Language is 0.2.19.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1064 — 2026-12-11
 
 `friction_rollup` with `reconcile: true` now treats a friction entry whose improvement card is already shipped or closed as resolved, and `apply: true` archives it with a status line naming the card and its pull request. Before, the rollup only looked at open cards, so entries whose cards a triage sweep or `improvement_update` had closed without archiving stayed "open" forever: one desk showed 77 of its 82 card-linked entries in this state, keeping `drain_due` true on settled work. An entry that links GitHub issues of its own still needs every link resolved first.
