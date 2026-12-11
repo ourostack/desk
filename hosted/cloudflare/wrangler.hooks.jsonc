@@ -7,6 +7,7 @@
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "routes": [{ "pattern": "hooks.ouro.bot", "custom_domain": true }],
   "observability": { "enabled": true },
   "d1_databases": [
     {
@@ -17,8 +18,8 @@
     }
   ],
   "vars": {
-    "DESK_HOOKS_PUBLIC_URL": "https://ouro-desk-hooks.mendelow-studio.workers.dev",
-    "DESK_GITHUB_ACCOUNTS": "16390116=arimendelow",
+    "DESK_HOOKS_PUBLIC_URL": "https://hooks.ouro.bot",
+    "DESK_GITHUB_ACCOUNTS": "16390116=d3a1a4f4-2e74-4f52-837a-54fbca0d9f36",
     "DESK_GITHUB_LOGINS": "16390116=arimendelow"
   }
 }

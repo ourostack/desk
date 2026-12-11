@@ -1,0 +1,1 @@
+Updated the [webhooks documentation](docs/webhooks.md) for the Cloudflare Worker + D1 receiver at `https://hooks.ouro.bot` (`ouro-desk-hooks`), replacing references to the retired Azure Container Apps deployment workflow.
