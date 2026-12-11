@@ -847,6 +847,19 @@
       "uses": ["skill:desk:work-orchestration", "skill:desk:visual-proof", "skill:desk:lesson-capture"]
     },
     {
+      "id": "skill:desk:fleet-stewardship",
+      "group": "desk-skills-foundation",
+      "when": "Keeping a multi-session host healthy: role boundaries, daily wind-down and reboot rosters, disk and memory triage, and runtime or quota recovery",
+      "effect": "read",
+      "errors": [
+        { "code": "unsafe-reclaim", "means": "Ad-hoc cleanup is about to delete active session state, local state, desks, active npm caches or unpushed worktrees outside verified retention rules.", "fix": "Measure folder growth first, leave active state untouched, apply task-lifecycle retention for aged-out storage and check owner rules before removing." },
+        { "code": "unverified-deadlock-kill", "means": "A silent-busy session is about to be killed without ruling out recorded waits or confirming a runtime lock deadlock.", "fix": "Confirm pre-send ping failure and runtime lock logs before killing the exact PID, wake hosted sessions one at a time, or apply the 1-hour hung rule." },
+        { "code": "graphql-quota-exhausted", "means": "Shared GitHub GraphQL points are near zero across sessions signed in to the same account.", "fix": "Inspect gh api rate_limit, move sessions to REST via gh api and widen poll intervals to three to five minutes until reset." },
+        { "code": "reboot-with-unsaved-work", "means": "A host restart is cleared while worktrees remain unpushed, local scheduled jobs are active or no restart roster exists.", "fix": "Finish wind-down, verify every worktree is pushed, hold or move scheduled local jobs, queue the restart and record $DESK/_meta/fleet-restart-roster.md." }
+      ],
+      "uses": ["skill:desk:work-orchestration", "skill:desk:coordinating-lanes", "skill:desk:session-resumption", "skill:desk:task-lifecycle", "skill:desk:git-hygiene", "skill:desk:visual-proof", "host:Bash"]
+    },
+    {
       "id": "skill:plain-language:plain-language",
       "group": "plain-language-skills",
       "when": "Drafting prose for human eyes and checking it leads with the answer, stays short, names actors and keeps facts intact",
