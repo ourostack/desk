@@ -38,6 +38,19 @@ A team on Crew adds two homes: its **team workspace** and its own **team tooling
 - **Shared context and evidence** → the team workspace. Tooling repositories never hold team state.
 - **A change to a repository the team doesn't own** → a pull request on that repository, plus a heads-up to its owner. Never copy its content into your own layer to avoid that pull request.
 
+## Discoverability vs. mutability — thin front-door skills over a paired context repo
+
+Two independent axes decide how a capability splits between a plugin skill and workspace files:
+
+- **Discoverability** decides where the trigger lives. Put a one-line pointer in the always-on foundation only when every session needs it; use a description-gated skill so it loads on matching intent without bloating unrelated turns; leave reference files in the workspace for the skill to pull on demand.
+- **Mutability** decides where the data lives. Plugin skills go through release and install cycles, so they own stable procedure, decision trees, verification gates, and guardrails — never live environment lists, mutable inventories, or copied upstream wikis.
+
+When a plugin is **paired with a context repository** (such as a shared team workspace), keep the skill as a thin front door that reads live inventories and facts from `_shared/` and team routing maps and playbooks from `_meta/`. Those files update immediately on `main` without cutting a plugin release.
+
+When a plugin runs **standalone with no paired context repository**, keep it thin anyway. Check standard shared-workspace paths first when they exist, and otherwise fall back to thin, dated pointers (`checked: YYYY-MM-DD`, the minimal load-bearing rule, and the canonical upstream URL) rather than copied external documentation.
+
+**Self-heal on contact (no calendar review cadence).** Whenever an agent sees a live portal, command, error, or upstream source disagree with a recorded contract or inventory, update the record immediately instead of scheduling periodic reviews.
+
 ## The self-check — run before writing into a workspace or plugin
 
 First ask: *"Does this define the product being built?"* If yes, route it to the product repository before considering who raised it or which agent needs it.
