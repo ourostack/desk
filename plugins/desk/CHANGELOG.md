@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1064 — 2026-12-11
+
+`friction_rollup` with `reconcile: true` now treats a friction entry whose improvement card is already shipped or closed as resolved, and `apply: true` archives it with a status line naming the card and its pull request. Before, the rollup only looked at open cards, so entries whose cards a triage sweep or `improvement_update` had closed without archiving stayed "open" forever: one desk showed 77 of its 82 card-linked entries in this state, keeping `drain_due` true on settled work. An entry that links GitHub issues of its own still needs every link resolved first.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1063 — 2026-12-11
 
 Desk's MCP server now vendors Ouro UI v1.3.1003, moved by Ouro Current.
