@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1070 — 2026-12-11
+
+Desk now ships [`fleet-stewardship`](skills/fleet-stewardship/SKILL.md), an on-demand skill for keeping a multi-session agent host healthy: role boundaries, daily wind-down and reboot recovery via a restart roster, disk/swap/memory diagnostics, Copilot app and Agency runtime recovery, and shared API rate-limit handling.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1069 — 2026-12-11
 
 Desk's MCP server now vendors Ouro UI v1.3.1007, moved by Ouro Current.
