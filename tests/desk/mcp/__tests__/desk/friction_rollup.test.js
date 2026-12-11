@@ -389,6 +389,76 @@ test("batched GraphQL reconciliation runs ONE query per repo, obeys strict evide
   assert.ok(archiveText.includes("Closed shepherd issue"))
 })
 
+test("reconcile apply archives entries whose card key names an already shipped or closed card, keeping strict evidence for entries with open links", async () => {
+  const { deskRoot, git } = await mkGitDesk("desk-settled-")
+  const keyShipped = cardKey("friction_candidate", FP1)
+  const keyClosed = cardKey("friction_candidate", FP2)
+  const keyClosedOpenLink = cardKey("friction_candidate", FP3)
+  for (const k of [keyShipped, keyClosed, keyClosedOpenLink]) {
+    await openImprovement({ deskRoot, personPrefix: "", key: k, source: "friction_candidate", evidence: [], plugin: "desk", signal: null, now: OLD })
+  }
+  const settled = await updateCardsBatch({
+    deskRoot,
+    personPrefix: "",
+    systemReconcile: true,
+    now: OLD,
+    entries: [
+      { key: keyShipped, patch: { state: "shipped", countermeasure: PR_URL } },
+      { key: keyClosed, patch: { state: "closed_unverified", close_reason: "reconciled" } },
+      { key: keyClosedOpenLink, patch: { state: "closed_unverified", close_reason: "reconciled" } },
+    ],
+  })
+  assert.equal(settled.result, "updated")
+  await fs.writeFile(path.join(deskRoot, "_meta", "friction.md"), [
+    "## 2026-12-01 — Snag fixed by a shipped card",
+    `Improvement card key: \`${keyShipped}\`.`,
+    "",
+    "---",
+    "",
+    "## 2026-12-01 — Snag closed by a triage sweep",
+    `Improvement card key: \`${keyClosed}\`.`,
+    "",
+    "---",
+    "",
+    "## 2026-12-01 — Closed card but the entry's own issue is open",
+    "Tracked at https://github.com/ourostack/desk/issues/301.",
+    `Improvement card key: \`${keyClosedOpenLink}\`.`,
+    "",
+    "---",
+    "",
+    "## 2026-12-01 — Snag with no card",
+    "Still happening.",
+  ].join("\n"), "utf8")
+  git("add", "_meta")
+  git("commit", "-q", "-m", "seed settled cards")
+
+  const graphqlRunner = async ({ numbers }) => ({
+    ok: true,
+    data: { repository: Object.fromEntries(numbers.map((num, idx) => [`i${idx}`, { __typename: "Issue", number: num, state: "OPEN", stateReason: null, url: `https://github.com/ourostack/desk/issues/${num}`, closedAt: null, closedByPullRequestsReferences: { nodes: [] } }])) },
+  })
+
+  const dry = await friction_rollup({ deskRoot, input: { reconcile: true }, now: NOW, graphqlRunner, schedulePush: () => {} })
+  assert.equal(dry.status, "ok")
+  assert.deepEqual(
+    dry.already_resolved.map((r) => r.settled_card?.key).sort(),
+    [keyClosed, keyShipped].sort(),
+  )
+  assert.equal(dry.totals.total_open, 2)
+
+  const result = await friction_rollup({ deskRoot, input: { reconcile: true, apply: true }, now: NOW, graphqlRunner, schedulePush: () => {} })
+  assert.equal(result.applied.archived_entries, 2)
+  assert.deepEqual(result.applied.shipped_cards, [])
+  assert.deepEqual(result.applied.closed_cards, [])
+  const liveText = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
+  assert.ok(liveText.includes("entry's own issue is open"))
+  assert.ok(liveText.includes("Snag with no card"))
+  assert.equal(liveText.includes("fixed by a shipped card"), false)
+  assert.equal(liveText.includes("closed by a triage sweep"), false)
+  const archiveText = await fs.readFile(path.join(deskRoot, "_meta", "_archive", "friction-2026-12-09-reconciled.md"), "utf8")
+  assert.ok(archiveText.includes(`improvement card ${keyShipped} already shipped (${PR_URL})`))
+  assert.ok(archiveText.includes(`improvement card ${keyClosed} already closed_unverified.`))
+})
+
 test("improvement_update batch-ships a whole cluster and archives matching friction entries in ONE atomic commit, refusing if a sibling is live-claimed by another machine", async () => {
   const { deskRoot, git } = await mkGitDesk("desk-batch-")
   const env1 = await mkMachineEnv("desk-m1-")

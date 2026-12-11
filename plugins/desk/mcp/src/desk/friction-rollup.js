@@ -303,6 +303,7 @@ export async function scanOpenFriction({
 
   const cardsRead = await readCards({ deskRoot, personPrefix, limit: MAX_CARD_FILES })
   const openCards = cardsRead.cards.filter((card) => card.state === "open" || card.state === "claimed")
+  const settledCards = cardsRead.cards.filter((card) => card.state !== "open" && card.state !== "claimed")
 
   const fileTargets = []
   const metaFriction = path.join(base, "_meta", "friction.md")
@@ -373,6 +374,7 @@ export async function scanOpenFriction({
     entries,
     cards: cardsRead.cards,
     open_cards: openCards,
+    settled_cards: settledCards,
     unreadable,
     truncated,
     skipped,
@@ -530,6 +532,7 @@ function refResolution(refs, reconciledStates) {
 export function clusterOpenFriction({
   entries,
   openCards,
+  settledCards = [],
   reconciledStates = null,
   thresholds = DEFAULT_DRAIN_THRESHOLDS,
   now = new Date(),
@@ -544,6 +547,7 @@ export function clusterOpenFriction({
 
   // Index open cards by key and by linked GitHub issue id so entries link cleanly.
   const cardsByKey = new Map(openCards.map((card) => [card.key, card]))
+  const settledCardsByKey = new Map(settledCards.filter((card) => !cardsByKey.has(card.key)).map((card) => [card.key, card]))
   const cardRefsByKey = new Map(openCards.map((card) => [card.key, cardGithubRefs(card)]))
   const cardByIssueId = new Map()
   for (const card of openCards) {
@@ -584,7 +588,10 @@ export function clusterOpenFriction({
       const linkedCardKey = entry.card_key && cardsByKey.has(entry.card_key)
         ? entry.card_key
         : entry.linked_urls.map((r) => cardByIssueId.get(r.id)).find(Boolean) ?? null
-      const cardResolved = linkedCardKey !== null && resolvedCardKeys.has(linkedCardKey)
+      // An entry whose card key names a card already shipped or closed (for example by a triage sweep that did not
+      // archive its entries) is settled by that card's disposition.
+      const settledCard = linkedCardKey === null && entry.card_key ? settledCardsByKey.get(entry.card_key) ?? null : null
+      const cardResolved = (linkedCardKey !== null && resolvedCardKeys.has(linkedCardKey)) || settledCard !== null
       const entryVerdict = refResolution(entry.linked_urls, reconciledStates)
       // Strict evidence: if an entry links directly to GitHub URLs, EVERY linked URL must be resolved;
       // a resolved card key alone resolves an entry only when the entry has no unresolved links of its own.
@@ -602,7 +609,10 @@ export function clusterOpenFriction({
           title: entry.title,
           card_key: linkedCardKey,
           merged_pr_url: entryVerdict.merged_pr_url ?? cardRecord?.merged_pr_url ?? null,
-          resolved_urls: entryVerdict.resolved_urls.length > 0 ? entryVerdict.resolved_urls : cardRecord.resolved_urls,
+          resolved_urls: entryVerdict.resolved_urls.length > 0 ? entryVerdict.resolved_urls : cardRecord?.resolved_urls ?? [],
+          ...(settledCard !== null
+            ? { settled_card: { key: settledCard.key, state: settledCard.state, countermeasure: settledCard.countermeasure ?? null } }
+            : {}),
           recommended_action: "reconcile_closed",
         })
       }
@@ -1039,6 +1049,7 @@ export async function rollupFriction({
   const clustered = clusterOpenFriction({
     entries: scanned.entries,
     openCards: scanned.open_cards,
+    settledCards: scanned.settled_cards,
     reconciledStates,
     thresholds,
     now,
@@ -1121,7 +1132,7 @@ export async function rollupFriction({
 
     const entryTargets = clustered.already_resolved
       .filter((item) => item.kind === "entry" && !(item.card_key && skippedLiveClaims.includes(item.card_key)))
-      .map((item) => ({ path: item.path, index: item.index, hash: item.hash, resolved_urls: item.resolved_urls, merged_pr_url: item.merged_pr_url }))
+      .map((item) => ({ path: item.path, index: item.index, hash: item.hash, resolved_urls: item.resolved_urls, merged_pr_url: item.merged_pr_url, settled_card: item.settled_card ?? null }))
 
     let archivedEntries = 0
     let commitOutcome = "no_change"
@@ -1133,7 +1144,9 @@ export async function rollupFriction({
         statusTextFor: (_entry, target) => (
           target.merged_pr_url
             ? `reconciled — resolved by merged PR ${target.merged_pr_url}.`
-            : `reconciled — linked GitHub issue already closed (${target.resolved_urls.join(", ")}).`
+            : target.settled_card !== null && target.resolved_urls.length === 0
+              ? `reconciled — improvement card ${target.settled_card.key} already ${target.settled_card.state}${target.settled_card.countermeasure ? ` (${target.settled_card.countermeasure})` : ""}.`
+              : `reconciled — linked GitHub issue already closed (${target.resolved_urls.join(", ")}).`
         ),
         archiveTheme: "reconciled",
         now,
