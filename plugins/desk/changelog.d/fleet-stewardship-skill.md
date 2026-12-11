@@ -1,0 +1,1 @@
+Desk now ships [`fleet-stewardship`](skills/fleet-stewardship/SKILL.md), an on-demand skill for keeping a multi-session agent host healthy: role boundaries, daily wind-down and reboot recovery via a restart roster, disk/swap/memory diagnostics, Copilot app and Agency runtime recovery, and shared API rate-limit handling.
