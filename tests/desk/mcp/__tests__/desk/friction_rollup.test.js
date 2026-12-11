@@ -428,6 +428,11 @@ test("reconcile apply archives entries whose card key names an already shipped o
     "",
     "## 2026-12-01 — Snag with no card",
     "Still happening.",
+    "",
+    "---",
+    "",
+    "## 2026-12-01 — Snag whose card key names no card",
+    `Improvement card key: \`${cardKey("friction_candidate", FP4)}\`.`,
   ].join("\n"), "utf8")
   git("add", "_meta")
   git("commit", "-q", "-m", "seed settled cards")
@@ -443,7 +448,7 @@ test("reconcile apply archives entries whose card key names an already shipped o
     dry.already_resolved.map((r) => r.settled_card?.key).sort(),
     [keyClosed, keyShipped].sort(),
   )
-  assert.equal(dry.totals.total_open, 2)
+  assert.equal(dry.totals.total_open, 3)
 
   const result = await friction_rollup({ deskRoot, input: { reconcile: true, apply: true }, now: NOW, graphqlRunner, schedulePush: () => {} })
   assert.equal(result.applied.archived_entries, 2)
@@ -452,6 +457,7 @@ test("reconcile apply archives entries whose card key names an already shipped o
   const liveText = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
   assert.ok(liveText.includes("entry's own issue is open"))
   assert.ok(liveText.includes("Snag with no card"))
+  assert.ok(liveText.includes("card key names no card"))
   assert.equal(liveText.includes("fixed by a shipped card"), false)
   assert.equal(liveText.includes("closed by a triage sweep"), false)
   const archiveText = await fs.readFile(path.join(deskRoot, "_meta", "_archive", "friction-2026-12-09-reconciled.md"), "utf8")
