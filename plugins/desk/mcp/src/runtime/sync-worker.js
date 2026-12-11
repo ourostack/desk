@@ -781,7 +781,7 @@ async function upstreamBack({ root, spawnGit, clock }) {
   return false
 }
 
-async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr }) {
+async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved }) {
   let pushedAt = null
   let deliveredCount = 0
   let deliveredPathsCount = 0
@@ -815,27 +815,37 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       })
       return { result: "ok" }
     }
+    const headBeforeDeliver = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
+    onHeadObserved?.(headBeforeDeliver)
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
     if (outcome.reason === "no_upstream") {
       if (await upstreamBack({ root, spawnGit, clock })) continue
       return { result: "skipped", reason: "upstream_gone" }
     }
     const followed = ["current", "caught_up"].includes(outcome.checkout?.state)
+    const promotedDelivered = outcome.promoted?.delivered ?? []
+    const deliveredNow = [...new Set([...promotedDelivered, ...outcome.delivered])]
+    if (outcome.promoted !== undefined) {
+      partialDelivery = true
+      deliveredPathsCount += outcome.promoted.delivered_paths_count
+      pushedAt ??= new Date().toISOString()
+    }
+    const hasExplicitQuarantine = Object.hasOwn(outcome, "quarantine")
     const quarantinePatch = outcome.state === "partial"
-      ? { quarantine: outcome.quarantine ?? null }
+      ? { quarantine: outcome.quarantine }
       : outcome.state === "delivered" || outcome.state === "nothing"
         ? { quarantine: null }
-        : outcome.quarantine !== undefined
+        : hasExplicitQuarantine
           ? { quarantine: outcome.quarantine }
           : {}
     updateSyncStatus(root, env, (current) => ({
-      delivered: followed ? [] : deliveredWith(current, outcome.delivered),
+      delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
       publication: outcome.publication ?? null,
       ...quarantinePatch,
     }))
-    if (outcome.delivered.length > 0) {
-      deliveredCount += outcome.delivered.length
+    if (deliveredNow.length > 0) {
+      deliveredCount += deliveredNow.length
       pushedAt = new Date().toISOString()
     }
     if (outcome.state === "partial") {
@@ -859,20 +869,31 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       })
     }
     if (outcome.state !== "failed" && outcome.skipped.length === 0) continue
-    const paths = outcome.state === "failed"
+
+    // Distinguish absent `outcome.quarantine` (transient early failure: retain prior quarantine/partial state)
+    // from explicit `outcome.quarantine === null` (verified clearance: never resurrect a cleared checkpoint).
+    const clearedQuarantine = hasExplicitQuarantine && outcome.quarantine === null
+    const effectiveQuarantine = clearedQuarantine ? null : (hasExplicitQuarantine ? outcome.quarantine : quarantine)
+    const retainPriorPartial = !clearedQuarantine && effectiveQuarantine !== null && statusBefore?.partial_delivery === true
+    const retainedPartial = partialDelivery || retainPriorPartial
+    const outcomePaths = outcome.state === "failed"
       ? (Array.isArray(outcome.paths) ? outcome.paths : [])
       : outcome.skipped.flatMap((skip) => skip.paths)
-    const retainedPartial = partialDelivery || (outcome.quarantine != null && statusBefore?.partial_delivery === true)
+    const outcomeBlocking = Array.isArray(outcome.blocking) ? outcome.blocking : []
+    const paths = outcomePaths.length > 0 ? outcomePaths : (retainPriorPartial && Array.isArray(statusBefore?.paths) ? statusBefore.paths : [])
+    const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (retainPriorPartial && Array.isArray(statusBefore?.blocking) ? statusBefore.blocking : [])
+    const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
+    const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
     return recordBlocked({
       root, env, spawnGit, fileProblem, pushedAt,
       reason: outcome.state === "failed" ? outcome.reason : "conflict",
       paths,
-      blocking: Array.isArray(outcome.blocking) ? outcome.blocking : [],
+      blocking,
       error: outcome.error ?? null,
       partialDelivery: retainedPartial,
-      deliveredCount,
-      deliveredPathsCount,
-      ...(outcome.quarantine !== undefined ? { quarantine: outcome.quarantine } : {}),
+      deliveredCount: finalDeliveredCount,
+      deliveredPathsCount: finalDeliveredPathsCount,
+      quarantine: effectiveQuarantine,
     })
   }
   return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "push_incomplete", paths: [], error: null })
@@ -922,15 +943,20 @@ export async function runPushWorker(options) {
 }
 
 async function pushRounds(options) {
+  const spawnGit = options.spawnGit ?? spawnSync
   for (let round = 0; ; round += 1) {
     // Only the first round waits out the debounce.
-    const { result, logs } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 })
+    const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 })
     // A commit or a log entry made after the holder's last check finds the lock still held and its own worker exits, so the
     // holder looks once more after releasing the lock and goes round again for anything left. Logs Git would not commit, a
     // round that never held the lock, and a long run of entries leave the rest to the next worker (every entry starts one) or the holder.
-    if (["committed", "empty"].includes(logs) && round < MAX_ROUNDS && waitingLogs(options.root, options.spawnGit).length > 0) continue
+    if (["committed", "empty"].includes(logs) && round < MAX_ROUNDS && waitingLogs(options.root, spawnGit).length > 0) continue
+    if (result.result === "blocked" && round < MAX_ROUNDS && typeof observedHead === "string" && observedHead !== "") {
+      const headAfter = run(spawnGit, options.root, ["rev-parse", "HEAD"]).stdout.trim()
+      if (headAfter !== "" && headAfter !== observedHead) continue
+    }
     if (result.result !== "ok") return result
-    const left = undeliveredCommits({ root: options.root, spawnGit: options.spawnGit, delivered: deliveredSoFar(options.root, options.env ?? process.env) })
+    const left = undeliveredCommits({ root: options.root, spawnGit, delivered: deliveredSoFar(options.root, options.env ?? process.env) })
     if (!(left?.length > 0)) return result
   }
 }
@@ -950,6 +976,7 @@ async function pushRound({
     return { result: { result: "test_isolation_refused" } }
   }
   if (lock === null) return { result: { result: "busy" } }
+  let observedHead = ""
   try {
     // A checkout on a feature branch publishes each commit, a log's included, to the default branch as it makes it.
     // An unreadable preflight is not a missing push target: only Git positively saying there is none skips the round.
@@ -960,7 +987,8 @@ async function pushRound({
     const logs = commitWaitingLogs(root, spawnGit)
     if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
     if (!pushable) return { result: { result: "skipped" }, logs }
-    return { result: await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr }), logs }
+    const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved: (head) => { observedHead = head } })
+    return { result, logs, observedHead }
   } finally {
     lock.release()
   }
@@ -1117,7 +1145,9 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const partial = status?.partial_delivery === true
           const blocking = blockingEntriesFor(status)
           const unpushed = outcome.unpushed ?? null
-          const detail = text(status?.error) ?? outcome.reason
+          const rawDetail = text(status?.error) ?? outcome.reason
+          // Strip a leading `Resolve ..., then run ...: ` prefix from stored diagnostics so `deskFailure` carries one `Fix:` without duplicating the recovery command.
+          const detail = rawDetail.replace(/^Resolve [^:]+, then run [^:]+:\s*/u, "")
           const needsBlockingClause = blocking.length > 0 && !blocking.every((entry) => detail.includes(entry.path))
           const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
           const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""

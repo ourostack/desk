@@ -207,7 +207,15 @@ function withDelivery({ root, env, spawnGit = spawnSync, scheduleDelivery = sche
   const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
   const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
   const blocking = recorded?.blocked === true ? blockingEntriesFor(recorded) : []
-  return { ...result, unpushed: { count: left.length, delivering: !offline, reason, paths, ...(blocking.length > 0 ? { blocking } : {}) } }
+  const partial = recorded?.blocked === true && recorded.partial_delivery === true
+  return {
+    ...result,
+    unpushed: {
+      count: left.length, delivering: !offline, reason, paths,
+      ...(blocking.length > 0 ? { blocking } : {}),
+      ...(partial ? { partial_delivery: true } : {}),
+    },
+  }
 }
 
 /**

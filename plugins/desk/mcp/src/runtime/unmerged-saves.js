@@ -20,9 +20,37 @@ import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, r
 const STUCK_AFTER_MS = 10 * 60 * 1000
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 const KEY = "unmerged_saves"
+const PENDING_ISOLATIONS_KEY = "pending_isolations"
+const MAX_PENDING_ISOLATIONS = 8
 const NETWORK_TIMEOUT_MS = 60_000
 
 const entries = (record) => (Array.isArray(record?.[KEY]) ? record[KEY].filter((save) => typeof save?.url === "string" && typeof save.since === "string") : [])
+
+/** Pending isolated-candidate receipts waiting for async PR settlement or external relay merge (#2496). */
+export function readPendingIsolations({ root, env }) {
+  const list = readSyncStatus({ root, env })?.[PENDING_ISOLATIONS_KEY]
+  return Array.isArray(list) ? list.filter((entry) => entry !== null && typeof entry === "object" && OBJECT_ID.test(String(entry.candidate))) : []
+}
+
+/** Durably persists a pending isolated-candidate receipt BEFORE its PR is created/polled so async merge promotes its quarantine. Never throws. */
+export function recordPendingIsolation({ root, env, entry }) {
+  try {
+    updateSyncStatus(root, env, (current) => {
+      const list = Array.isArray(current?.[PENDING_ISOLATIONS_KEY]) ? current[PENDING_ISOLATIONS_KEY] : []
+      return { [PENDING_ISOLATIONS_KEY]: [...list.filter((item) => item?.candidate !== entry.candidate), entry].slice(-MAX_PENDING_ISOLATIONS) }
+    })
+  } catch { /* best effort; local commits remain untouched */ }
+}
+
+/** Removes a pending isolated-candidate receipt once promoted, merged synchronously, or refused before PR creation. Never throws. */
+export function clearPendingIsolation({ root, env, candidate }) {
+  try {
+    updateSyncStatus(root, env, (current) => {
+      const list = Array.isArray(current?.[PENDING_ISOLATIONS_KEY]) ? current[PENDING_ISOLATIONS_KEY] : []
+      return { [PENDING_ISOLATIONS_KEY]: list.filter((item) => item?.candidate !== candidate) }
+    })
+  } catch { /* best effort */ }
+}
 
 /** The registry callers hand to `publishPullRequest` for the desk at `root`. */
 export function savesFor({ root, env, now }) {
@@ -523,6 +551,9 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock }) {
   removeWorktree(git, paths)
   if (built.skipped.length > 0) markConflict({ root, env, url: save.url, files: [...new Set(built.skipped.flatMap((skip) => skip.paths))] })
   if (built.error !== undefined || built.skipped.length > 0 || !OBJECT_ID.test(built.head) || built.head === main) return "waiting"
+  // Carry forward any pending admission-isolation receipt bound to `save.head` so merging the rebased PR promotes its quarantine checkpoint.
+  const pendingMatch = readPendingIsolations({ root, env }).find((entry) => entry.candidate === save.head)
+  if (pendingMatch !== undefined) recordPendingIsolation({ root, env, entry: { ...pendingMatch, candidate: built.head, onto: main } })
   let receipt
   try {
     receipt = publishPullRequest({ git, spawnGit, root, upstream, head: built.head, onto: main, policy, clock, track: savesFor({ root, env, now: Date.now }) }).receipt

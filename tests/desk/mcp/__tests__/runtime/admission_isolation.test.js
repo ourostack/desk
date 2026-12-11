@@ -33,6 +33,7 @@ import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+import { clearPendingIsolation } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 
 const SYNC_PUSH_SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/sync-push.js", import.meta.url))
 const instantClock = { sleep: () => Promise.resolve() }
@@ -88,8 +89,8 @@ async function installLocalTreeGuard(deskRoot, {
   format = "multiline",
 } = {}) {
   const hookPath = path.join(deskRoot, ".git", "hooks", "pre-push")
-  const script = `#!/usr/bin/env node
-const { execFileSync } = require("node:child_process")
+  const guardScript = path.join(path.dirname(logFile), "guard-runner.cjs")
+  const script = `const { execFileSync } = require("node:child_process")
 const fs = require("node:fs")
 const stdin = fs.readFileSync(0, "utf8").trim()
 const config = fs.existsSync(${JSON.stringify(configFile)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(configFile)}, "utf8")) : {}
@@ -151,7 +152,11 @@ for (const line of lines) {
   }
 }
 `
-  await fs.writeFile(hookPath, script, { mode: 0o755 })
+  await fs.writeFile(guardScript, script)
+  // Unset NODE_OPTIONS so this test fixture hook does not pay Babel/Istanbul ESM-loader startup cost under coverage shards.
+  const posixNode = process.execPath.replace(/\\/gu, "/")
+  const posixGuard = guardScript.replace(/\\/gu, "/")
+  await fs.writeFile(hookPath, `#!/bin/sh\nNODE_OPTIONS= exec "${posixNode}" "${posixGuard}"\n`, { mode: 0o755 })
 }
 
 function readGuardLog(logFile) {
@@ -231,8 +236,8 @@ function prPublicationServer(shared) {
       return { status: 0, stdout: `${pr.url}\n`, stderr: "" }
     }
     if (args[0] === "pr" && args[1] === "view") {
-      const num = Number(args[2])
-      const pr = [...prs.values()].find((p) => p.number === num)
+      const target = args[2]
+      const pr = [...prs.values()].find((p) => String(p.number) === target || p.url === target)
       return { status: 0, stdout: JSON.stringify({ ...pr, baseRefOid: mainOid() }), stderr: "" }
     }
     if (args[0] === "pr" && args[1] === "close") return { status: 0, stdout: "", stderr: "" }
@@ -618,6 +623,32 @@ test("multiple refused paths and deleted pinned allowlisted file are isolated it
   ])
   // Guard ran at least 3 times: full (html+pinned), round 1 (zip+secret revealed), round 2 (clean isolated candidate).
   assert.ok(readGuardLog(shared.logFile).length >= 3)
+
+  // With 0 new commits, if policy relaxes to allow `.zip` while still refusing `.html`, retry delivers `.zip` cleanly!
+  const relaxed = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(relaxed.desk, {
+    "desks/alice/track-a/task-1/workbench.html": "<html>bad</html>\n",
+    "desks/alice/track-a/task-2/payload.zip": "fake-zip\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- ok\n",
+  }, "two refused + one allowed")
+  assert.equal((await runPushWorker({ root: relaxed.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
+  // Replace guard with one that only refuses `.html` (allowing `.zip` now) and retry with 0 new commits.
+  const relaxGuard = path.join(path.dirname(relaxed.logFile), "relax-guard.cjs")
+  await fs.writeFile(relaxGuard, `const { execFileSync } = require("node:child_process")
+const fs = require("node:fs")
+for (const line of fs.readFileSync(0, "utf8").trim().split(/\\r?\\n/u).filter(Boolean)) {
+  const [, sha] = line.split(/\\s+/u)
+  const bad = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", sha], { encoding: "utf8" }).split("\\0").filter((f) => f.endsWith(".html"))
+  if (bad.length > 0) {
+    process.stderr.write("cit.context-guard.tree/1\\n::error::" + bad[0] + ": disallowed html\\n")
+    process.exit(1)
+  }
+}
+`)
+  await fs.writeFile(path.join(relaxed.desk, ".git", "hooks", "pre-push"), `#!/bin/sh\nNODE_OPTIONS= exec "${process.execPath.replace(/\\/gu, "/")}" "${relaxGuard.replace(/\\/gu, "/")}"\n`, { mode: 0o755 })
+  assert.equal((await runPushWorker({ root: relaxed.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
+  assert.equal(bare(relaxed.origin, ["show", "main:desks/alice/track-a/task-2/payload.zip"]), "fake-zip\n")
+  assert.deepEqual(readSyncStatus({ root: relaxed.desk, env: process.env }).paths, ["desks/alice/track-a/task-1/workbench.html"])
 })
 
 test("unseparable refusal exposed on revalidation, guard crash, truncated path, and unstructured prose all fail closed", async () => {
@@ -866,8 +897,8 @@ test("bounded isolation round limit stops cleanly without unbounded push loops",
   const shared = await mkCrewFixture({ prPolicy: false })
   // Replace guard with one that reveals only 1 bad file per invocation across 7 bad files (exceeding MAX_ISOLATION_ROUNDS = 5).
   const hookPath = path.join(shared.desk, ".git", "hooks", "pre-push")
-  await fs.writeFile(hookPath, `#!/usr/bin/env node
-const { execFileSync } = require("node:child_process")
+  const roundScript = path.join(path.dirname(shared.logFile), "round-cap-guard.cjs")
+  await fs.writeFile(roundScript, `const { execFileSync } = require("node:child_process")
 const fs = require("node:fs")
 for (const line of fs.readFileSync(0, "utf8").trim().split(/\\r?\\n/u).filter(Boolean)) {
   const [, sha] = line.split(/\\s+/u)
@@ -879,7 +910,8 @@ for (const line of fs.readFileSync(0, "utf8").trim().split(/\\r?\\n/u).filter(Bo
     process.exit(1)
   }
 }
-`, { mode: 0o755 })
+`)
+  await fs.writeFile(hookPath, `#!/bin/sh\nNODE_OPTIONS= exec "${process.execPath.replace(/\\/gu, "/")}" "${roundScript.replace(/\\/gu, "/")}"\n`, { mode: 0o755 })
 
   const files = { "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- bounded\n" }
   for (let i = 1; i <= 7; i += 1) files[`desks/alice/track-a/task-${i}/w${i}.html`] = `<html>${i}</html>\n`
@@ -1061,9 +1093,9 @@ test("isolation handles PR requalification, post-push PR check failures, direct-
   assert.equal(deliver({ root: faults.desk, env: process.env, spawnGit: fail((a) => a.includes("write-tree")) }).state, "failed")
   // commit-tree fails -> fails closed.
   assert.equal(deliver({ root: faults.desk, env: process.env, spawnGit: fail((a) => a.includes("commit-tree")) }).state, "failed")
-  // second diff-tree (verification) fails -> fails closed.
+  // second diff-tree --no-renames (verification inside buildIsolatedCommit) fails -> fails closed.
   let dtCalls = 0
-  assert.equal(deliver({ root: faults.desk, env: process.env, spawnGit: fail((a) => a.includes("diff-tree") && ++dtCalls === 2) }).state, "failed")
+  assert.equal(deliver({ root: faults.desk, env: process.env, spawnGit: fail((a) => a.includes("diff-tree") && a.includes("--no-renames") && ++dtCalls === 2) }).state, "failed")
 
   // Partition fault-injection: `git log --follow` failing marks all candidate commits withheld (never wrongly delivered);
   // per-commit `diff-tree --root` failing also keeps that commit withheld.
@@ -1078,7 +1110,11 @@ test("isolation handles PR requalification, post-push PR check failures, direct-
   const part2 = await mkCrewFixture({ prPolicy: false })
   await commitFiles(part2.desk, { "desks/alice/track-a/t1/workbench.html": "<html>bad</html>\n" }, "bad")
   await commitFiles(part2.desk, { "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- ok\n" }, "good")
-  const rootDiffFail = deliver({ root: part2.desk, env: process.env, spawnGit: fail((a) => a.includes("diff-tree") && a.includes("--root")) })
+  // Failing aggregate `diff-tree --name-status` or batched `log --name-status` (rename/coupling inspection) fails closed without publishing.
+  assert.equal(deliver({ root: part2.desk, env: process.env, spawnGit: fail((a) => a.includes("diff-tree") && a.includes("--name-status")) }).state, "failed")
+  assert.equal(deliver({ root: part2.desk, env: process.env, spawnGit: fail((a) => a.includes("--no-walk=unsorted") && a.includes("--name-status")) }).state, "failed")
+  // Failing batched `log --name-only` (commit partitioning) keeps commits withheld rather than marking them delivered.
+  const rootDiffFail = deliver({ root: part2.desk, env: process.env, spawnGit: fail((a) => a.includes("--no-walk=unsorted") && a.includes("--name-only")) })
   assert.equal(rootDiffFail.state, "partial")
   assert.deepEqual(rootDiffFail.delivered, [])
 
@@ -1274,4 +1310,537 @@ test("sync-push.js feature-branch skip, busy non-partial/plain status, delivered
   await commitFiles(shared.desk, { "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- pub-note\n" }, "pub note")
   const pubNote = deskPushNote({ root: shared.desk, env: process.env, note: "pushing" })
   assert.match(pubNote.desk_note, /admissible changes were partially delivered/u)
+})
+
+// ---------------------------------------------------------------------------
+// 8. Review-wave regressions (C1–C4, I1–I3, M1–M4): verified red-on-46a175e,
+//    green-on-fix.
+// ---------------------------------------------------------------------------
+
+test("C1: rename into refused path and rename from pinned source preserve rename-pair atomicity without origin data loss", async () => {
+  // Probe C1a: tracked `notes.md` renamed to refused `workbench.html` alongside unrelated allowed change.
+  const shared = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(shared.elsewhere, {
+    "desks/alice/tandem-design/headers-model/notes.md": "valuable tracked notes\n",
+  }, "seed tracked notes.md")
+  git(shared.elsewhere, ["push", "-q", "origin", "main"])
+  git(shared.desk, ["pull", "-q", "--ff-only"])
+
+  git(shared.desk, ["mv", "desks/alice/tandem-design/headers-model/notes.md", "desks/alice/tandem-design/headers-model/workbench.html"])
+  git(shared.desk, ["commit", "-q", "-m", "alice: rename notes.md to workbench.html"])
+  await commitFiles(shared.desk, {
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- unrelated-allowed\n",
+  }, "bob: unrelated update")
+
+  const worker = await runPushWorker({ root: shared.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(worker.result, "blocked")
+  // Unrelated allowed change landed, AND origin did NOT lose `notes.md`!
+  assert.match(bare(shared.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /- unrelated-allowed/u)
+  assert.equal(bare(shared.origin, ["show", "main:desks/alice/tandem-design/headers-model/notes.md"]), "valuable tracked notes\n", "origin must keep rename source notes.md intact")
+  assert.notEqual(spawnSync("git", [`--git-dir=${shared.origin}`, "cat-file", "-e", "main:desks/alice/tandem-design/headers-model/workbench.html"]).status, 0)
+
+  // Repair by renaming `workbench.html` -> `notes-v2.md` cleanly moves `notes.md` -> `notes-v2.md` on origin.
+  git(shared.desk, ["mv", "desks/alice/tandem-design/headers-model/workbench.html", "desks/alice/tandem-design/headers-model/notes-v2.md"])
+  git(shared.desk, ["commit", "-q", "-m", "alice: repair rename to markdown"])
+  const repaired = await runPushWorker({ root: shared.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(repaired.result, "ok", JSON.stringify(repaired))
+  assert.equal(bare(shared.origin, ["show", "main:desks/alice/tandem-design/headers-model/notes-v2.md"]), "valuable tracked notes\n")
+  assert.notEqual(spawnSync("git", [`--git-dir=${shared.origin}`, "cat-file", "-e", "main:desks/alice/tandem-design/headers-model/notes.md"]).status, 0)
+
+  // Probe C1b: renaming a pinned allowlisted file to an allowed path must not duplicate it on origin.
+  const pinned = await mkCrewFixture({ prPolicy: false, pinned: true })
+  git(pinned.desk, ["mv", "_meta/pinned-allowlist.txt", "_meta/moved-allowlist.txt"])
+  git(pinned.desk, ["commit", "-q", "-m", "move pinned file"])
+  await commitFiles(pinned.desk, {
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- bob-ok\n",
+  }, "bob: ok")
+  const pWorker = await runPushWorker({ root: pinned.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(pWorker.result, "blocked")
+  assert.equal(bare(pinned.origin, ["show", "main:_meta/pinned-allowlist.txt"]), "pinned-v1\n")
+  assert.notEqual(spawnSync("git", [`--git-dir=${pinned.origin}`, "cat-file", "-e", "main:_meta/moved-allowlist.txt"]).status, 0, "destination of refused pinned rename must not be duplicated on origin")
+
+  // Probe C1c: tracked source deleted and destination completely rewritten (0% similarity — below git -M threshold)
+  // in the same commit as a refused destination MUST still preserve the tracked source on origin.
+  const rewritten = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(rewritten.elsewhere, {
+    "desks/alice/tandem-design/headers-model/spec.md": "original short spec text alpha beta gamma\n",
+  }, "seed spec.md")
+  git(rewritten.elsewhere, ["push", "-q", "origin", "main"])
+  git(rewritten.desk, ["pull", "-q", "--ff-only"])
+  await commitFiles(rewritten.desk, {
+    "desks/alice/tandem-design/headers-model/spec.md": null,
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html><body>completely different markup 0123456789 xyzzy quux</body></html>\n",
+  }, "alice: replace spec.md with rewritten workbench.html")
+  await commitFiles(rewritten.desk, {
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- c1c-unrelated\n",
+  }, "bob: unrelated")
+  const rwWorker = await runPushWorker({ root: rewritten.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(rwWorker.result, "blocked")
+  assert.match(bare(rewritten.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /- c1c-unrelated/u)
+  assert.equal(bare(rewritten.origin, ["show", "main:desks/alice/tandem-design/headers-model/spec.md"]), "original short spec text alpha beta gamma\n", "0%-similarity rewritten move must not delete tracked source on origin")
+})
+
+test("C2: pending isolated PR settled or relay-merged later promotes its quarantine checkpoint without replaying mixed v1", async () => {
+  // Probe C2a: isolated PR times out pending checks, then settleSaves merges it on the retry round.
+  const shared = await mkCrewFixture({ prPolicy: true })
+  let checksPending = true
+  let sleepCalls = 0
+  const baseServer = prPublicationServer(shared)
+  const spawnGit = (cmd, args, opts) => {
+    if (cmd === "gh" && args.some((a) => a.includes("/check-runs?"))) {
+      return {
+        status: 0,
+        stdout: JSON.stringify([{
+          check_runs: [{ id: 101, name: "workspace-policy", status: checksPending ? "in_progress" : "completed", conclusion: checksPending ? null : "success" }],
+        }]),
+        stderr: "",
+      }
+    }
+    return baseServer.spawnGit(cmd, args, opts)
+  }
+
+  // Mixed commit 1 adds refused workbench.html + allowed config.json v1; commit 2 updates config.json to v2.
+  const mixedSha = await commitFiles(shared.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/alice/tandem-design/headers-model/config.json": "{\"version\":1}\n",
+  }, "mixed v1")
+  const v2Sha = await commitFiles(shared.desk, {
+    "desks/alice/tandem-design/headers-model/config.json": "{\"version\":2}\n",
+  }, "update config.json to v2")
+
+  // Flip `checksPending = false` ONLY after Run 1 actually timed out and recorded `publication.pending_checks === true`.
+  const run1 = await runPushWorker({
+    root: shared.desk, env: process.env,
+    clock: {
+      sleep: () => {
+        sleepCalls += 1
+        if (readSyncStatus({ root: shared.desk, env: process.env })?.publication?.pending_checks === true) checksPending = false
+        return Promise.resolve()
+      },
+    },
+    retryDelaysMs: [], debounceMs: 0, spawnGit, publicationClock: baseServer.clock, fileProblem() {},
+  })
+  assert.ok(baseServer.clock.now() >= 300_000, "expected Run 1 to hit the pending-checks timeout before settlement")
+  assert.equal(checksPending, false, "expected retry after pending_checks timeout")
+  assert.equal(run1.result, "blocked")
+  assert.equal(bare(shared.origin, ["show", "main:desks/alice/tandem-design/headers-model/config.json"]), "{\"version\":2}\n")
+  const status = readSyncStatus({ root: shared.desk, env: process.env })
+  assert.equal(status.blocked, true)
+  assert.equal(status.partial_delivery, true, "partial_delivery must survive async PR settlement")
+  assert.deepEqual(status.paths, ["desks/alice/tandem-design/headers-model/workbench.html"])
+  assert.equal(status.blocking[0].task, "tandem-design/headers-model")
+  assert.ok(status.delivered.includes(v2Sha) && !status.delivered.includes(mixedSha))
+  assert.notEqual(status.reason, "conflict", "must not replay mixed v1 into a false conflict on config.json")
+
+  // Probe C2b: isolated PR is merged externally by a merge-when-green relay between runs.
+  const relay = await mkCrewFixture({ prPolicy: true })
+  const relayServer = prPublicationServer(relay)
+  let relayPending = true
+  const relaySpawn = (cmd, args, opts) => {
+    if (cmd === "gh" && args.some((a) => a.includes("/check-runs?"))) {
+      return {
+        status: 0,
+        stdout: JSON.stringify([{
+          check_runs: [{ id: 202, name: "workspace-policy", status: relayPending ? "in_progress" : "completed", conclusion: relayPending ? null : "success" }],
+        }]),
+        stderr: "",
+      }
+    }
+    return relayServer.spawnGit(cmd, args, opts)
+  }
+  const rMixed = await commitFiles(relay.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/alice/tandem-design/headers-model/config.json": "{\"version\":1}\n",
+  }, "relay mixed v1")
+  const rV2 = await commitFiles(relay.desk, {
+    "desks/alice/tandem-design/headers-model/config.json": "{\"version\":2}\n",
+  }, "relay config v2")
+  // Single deliver() call times out waiting on checks after opening the isolated PR.
+  const pendingOut = deliver({ root: relay.desk, env: process.env, spawnGit: relaySpawn, publicationClock: relayServer.clock })
+  assert.equal(pendingOut.state, "failed")
+  assert.equal(pendingOut.publication?.pending_checks, true)
+  // Simulate external GitHub merge-when-green relay merging that exact PR head onto origin/main.
+  bare(relay.origin, ["update-ref", "refs/heads/main", pendingOut.publication.head])
+  relayPending = false
+
+  const afterRelay = await runPushWorker({
+    root: relay.desk, env: process.env, clock: instantClock, debounceMs: 0,
+    spawnGit: relaySpawn, publicationClock: relayServer.clock, fileProblem() {},
+  })
+  assert.equal(afterRelay.result, "blocked")
+  assert.notEqual(afterRelay.reason, "conflict", "external relay merge must promote pending isolation receipt instead of conflicting")
+  const relayStatus = readSyncStatus({ root: relay.desk, env: process.env })
+  assert.equal(relayStatus.partial_delivery, true)
+  assert.deepEqual(relayStatus.paths, ["desks/alice/tandem-design/headers-model/workbench.html"])
+  assert.ok(relayStatus.delivered.includes(rV2) && !relayStatus.delivered.includes(rMixed))
+
+  // Probe C2c: isolated PR conflicts with upstream; settleSaves rebases it onto newest main (carrying pending_isolations forward),
+  // merges the rebased PR, and deliver() promotes the quarantine cleanly. Also verifies non-ancestor base_head is ignored safely.
+  const rebased = await mkCrewFixture({ prPolicy: true })
+  const rebasedServer = prPublicationServer(rebased)
+  let rebasedPending = true
+  let conflictPrHead = null
+  const rebasedSpawn = (cmd, args, opts) => {
+    if (cmd === "gh" && args[0] === "pr" && args[1] === "view" && args.includes("state,mergeable,baseRefOid,headRefOid") && conflictPrHead !== null) {
+      const res = rebasedServer.spawnGit(cmd, args, opts)
+      const data = JSON.parse(res.stdout)
+      if (data.headRefOid === conflictPrHead) return { ...res, stdout: JSON.stringify({ ...data, mergeable: "CONFLICTING" }) }
+      return res
+    }
+    if (cmd === "gh" && args.some((a) => a.includes("/check-runs?"))) {
+      return {
+        status: 0,
+        stdout: JSON.stringify([{
+          check_runs: [{ id: 303, name: "workspace-policy", status: rebasedPending ? "in_progress" : "completed", conclusion: rebasedPending ? null : "success" }],
+        }]),
+        stderr: "",
+      }
+    }
+    return rebasedServer.spawnGit(cmd, args, opts)
+  }
+  await commitFiles(rebased.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/alice/tandem-design/headers-model/task.md": "---\ntitle: Headers\nstatus: doing\n---\n\n- local-v1\n",
+  }, "rebased mixed")
+  const pendingRebase = deliver({ root: rebased.desk, env: process.env, spawnGit: rebasedSpawn, publicationClock: rebasedServer.clock })
+  assert.equal(pendingRebase.publication?.pending_checks, true)
+  conflictPrHead = pendingRebase.publication.head
+  // Advance upstream with an unrelated file so settleSaves rebases the conflicting PR cleanly.
+  await commitFiles(rebased.elsewhere, { "desks/bob/track-b/good-task/extra.md": "extra\n" }, "elsewhere extra")
+  git(rebased.elsewhere, ["push", "-q", "origin", "main"])
+  rebasedPending = false
+  const afterRebase = await runPushWorker({
+    root: rebased.desk, env: process.env, clock: instantClock, debounceMs: 0,
+    spawnGit: rebasedSpawn, publicationClock: rebasedServer.clock, fileProblem() {},
+  })
+  assert.equal(afterRebase.result, "blocked")
+  assert.equal(readSyncStatus({ root: rebased.desk, env: process.env }).partial_delivery, true)
+  assert.match(bare(rebased.origin, ["show", "main:desks/alice/tandem-design/headers-model/task.md"]), /- local-v1/u)
+
+  // Stale pending isolation whose `base_head` is no longer an ancestor of HEAD is skipped without promoting.
+  updateSyncStatus(rebased.desk, process.env, {
+    quarantine: null,
+    pending_isolations: [{
+      candidate: bare(rebased.origin, ["rev-parse", "main"]).trim(),
+      base_head: "f".repeat(40),
+      delivered: [], delivered_paths: [], paths: [], blocking: [],
+      quarantine_paths: [{ path: "desks/alice/tandem-design/headers-model/workbench.html", onto_entry: null }],
+      withheld_commits: [], skipped_commits: [],
+    }],
+  })
+  assert.equal(deliver({ root: rebased.desk, env: process.env, spawnGit: rebasedSpawn, publicationClock: rebasedServer.clock }).state, "failed")
+
+  // Post-push gh failure after promoting a pending isolation still preserves `promoted` and `quarantine`.
+  const promoFail = await mkCrewFixture({ prPolicy: true })
+  const pfServer = prPublicationServer(promoFail)
+  let pfPending = true
+  let pfFailGh = false
+  const pfSpawn = (cmd, args, opts) => {
+    if (cmd === "gh" && pfFailGh) return { status: 1, stdout: "", stderr: "error" }
+    if (cmd === "gh" && args.some((a) => a.includes("/check-runs?"))) {
+      return { status: 0, stdout: JSON.stringify([{ check_runs: [{ id: 404, name: "workspace-policy", status: pfPending ? "in_progress" : "completed", conclusion: pfPending ? null : "success" }] }]), stderr: "" }
+    }
+    return pfServer.spawnGit(cmd, args, opts)
+  }
+  await commitFiles(promoFail.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- pf\n",
+  }, "pf mixed")
+  const pf1 = deliver({ root: promoFail.desk, env: process.env, spawnGit: pfSpawn, publicationClock: pfServer.clock })
+  bare(promoFail.origin, ["update-ref", "refs/heads/main", pf1.publication.head])
+  promoFail.setGuardConfig({ allowAll: true })
+  pfPending = false
+  pfFailGh = true
+  const pf2 = deliver({ root: promoFail.desk, env: process.env, spawnGit: pfSpawn, publicationClock: pfServer.clock })
+  assert.equal(pf2.state, "failed")
+  assert.ok(pf2.promoted && pf2.quarantine)
+  clearPendingIsolation({ root: await mkTempRoot("desk-iso-empty-pending-"), env: process.env, candidate: "a".repeat(40) })
+})
+
+test("C3: transient offline/auth/deadline failure after partial delivery preserves partial_delivery, paths, blocking, and delivered count", async () => {
+  const shared = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(shared.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- ok\n",
+  }, "mixed commit")
+  assert.equal((await runPushWorker({ root: shared.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
+  const afterPartial = readSyncStatus({ root: shared.desk, env: process.env })
+  assert.equal(afterPartial.partial_delivery, true)
+  assert.equal(afterPartial.last_delivered_paths_count, 1)
+
+  // Transient offline failure on the next worker run must NOT wipe partial_delivery, paths, blocking, or last_delivered_paths_count.
+  const offline = (cmd, args, opts) => (cmd === "git" && args.includes("fetch")
+    ? { status: 128, stdout: "", stderr: "fatal: Could not resolve host: example.invalid\n" }
+    : spawnSync(cmd, args, opts))
+  const run2 = await runPushWorker({ root: shared.desk, env: process.env, clock: instantClock, retryDelaysMs: [], debounceMs: 0, spawnGit: offline, fileProblem() {} })
+  assert.equal(run2.result, "blocked")
+  assert.equal(run2.reason, "unreachable")
+  const afterOffline = readSyncStatus({ root: shared.desk, env: process.env })
+  assert.equal(afterOffline.partial_delivery, true, "partial_delivery must not be wiped by transient offline failure")
+  assert.deepEqual(afterOffline.paths, ["desks/alice/tandem-design/headers-model/workbench.html"])
+  assert.equal(afterOffline.blocking[0].task, "tandem-design/headers-model")
+  assert.equal(afterOffline.last_delivered_paths_count, 1, "last_delivered_paths_count must be preserved across retry")
+
+  // Legacy partial status lacking numeric count fields still preserves partial_delivery safely with 0 fallback.
+  updateSyncStatus(shared.desk, process.env, { last_delivered_count: undefined, last_delivered_paths_count: undefined })
+  assert.equal((await runPushWorker({ root: shared.desk, env: process.env, clock: instantClock, retryDelaysMs: [], debounceMs: 0, spawnGit: offline, fileProblem() {} })).reason, "unreachable")
+  assert.equal(readSyncStatus({ root: shared.desk, env: process.env }).partial_delivery, true)
+
+  // Side B: explicit `quarantine: null` after verified clearance (deletion repair) alongside an unrelated merge conflict
+  // MUST NOT resurrect the legitimately cleared quarantine checkpoint, partial_delivery, or old blocking path.
+  const clearSide = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(clearSide.elsewhere, { "state.json": "{\"v\":0}\n" }, "seed json")
+  git(clearSide.elsewhere, ["push", "-q", "origin", "main"])
+  git(clearSide.desk, ["pull", "-q", "--ff-only"])
+  await commitFiles(clearSide.elsewhere, { "state.json": "{\"v\":2}\n" }, "elsewhere json")
+  git(clearSide.elsewhere, ["push", "-q", "origin", "main"])
+  await commitFiles(clearSide.desk, { "state.json": "{\"v\":1}\n" }, "local json conflict")
+  await commitFiles(clearSide.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- ok\n",
+  }, "mixed alongside conflict")
+  assert.equal((await runPushWorker({ root: clearSide.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
+  assert.equal(readSyncStatus({ root: clearSide.desk, env: process.env }).partial_delivery, true)
+
+  // Now delete the offending workbench.html locally: quarantine clears explicitly (`quarantine: null`), only state.json conflict stays blocked.
+  await commitFiles(clearSide.desk, { "desks/alice/tandem-design/headers-model/workbench.html": null }, "delete bad html")
+  const clearedRun = await runPushWorker({ root: clearSide.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(clearedRun.result, "blocked")
+  assert.equal(clearedRun.reason, "conflict")
+  const clearedStatus = readSyncStatus({ root: clearSide.desk, env: process.env })
+  assert.equal(clearedStatus.quarantine, null, "explicitly cleared quarantine must stay null")
+  assert.equal(clearedStatus.partial_delivery, false, "partial_delivery must clear once quarantine is verified cleared")
+  assert.deepEqual(clearedStatus.paths, ["state.json"])
+  assert.deepEqual(clearedStatus.blocking, [])
+})
+
+test("C4: remote edit to quarantined path clears cleanly when local repair matches upstream exactly or merges cleanly", async () => {
+  // Probe C4a: exact local repair matching upstream clears quarantine cleanly.
+  const exact = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(exact.elsewhere, { "desks/alice/track-a/t1/config.txt": "v0\n" }, "seed config")
+  git(exact.elsewhere, ["push", "-q", "origin", "main"])
+  git(exact.desk, ["pull", "-q", "--ff-only"])
+  await commitFiles(exact.desk, {
+    "desks/alice/track-a/t1/config.txt": "FORBIDDEN_CONTENT_MARKER\n",
+    "desks/alice/track-a/t1/task.md": "---\ntitle: T1\nstatus: doing\n---\n\n- v1\n",
+  }, "mixed")
+  assert.equal((await runPushWorker({ root: exact.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
+
+  git(exact.elsewhere, ["pull", "-q", "--ff-only"])
+  await commitFiles(exact.elsewhere, { "desks/alice/track-a/t1/config.txt": "v2-clean\n" }, "elsewhere v2")
+  git(exact.elsewhere, ["push", "-q", "origin", "main"])
+
+  // Locally repair config.txt to the exact upstream bytes (`v2-clean\n`).
+  await commitFiles(exact.desk, { "desks/alice/track-a/t1/config.txt": "v2-clean\n" }, "local repair matches upstream")
+  const exactRes = await runPushWorker({ root: exact.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(exactRes.result, "ok", `exact repair matching upstream must clear quarantine: ${JSON.stringify(exactRes)}`)
+  assert.equal(readSyncStatus({ root: exact.desk, env: process.env }).blocked, false)
+  assert.equal(readSyncStatus({ root: exact.desk, env: process.env }).quarantine, null)
+
+  // Probe C4b: clean `.md` merge on a quarantined path clears quarantine once merged and landed.
+  const md = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(md.elsewhere, { "desks/alice/track-a/t1/notes.md": "line 0\n" }, "seed notes")
+  git(md.elsewhere, ["push", "-q", "origin", "main"])
+  git(md.desk, ["pull", "-q", "--ff-only"])
+  await commitFiles(md.desk, {
+    "desks/alice/track-a/t1/notes.md": "line 0\nFORBIDDEN_CONTENT_MARKER\n",
+    "desks/alice/track-a/t1/task.md": "---\ntitle: T1\nstatus: doing\n---\n\n- v1\n",
+  }, "mixed md")
+  assert.equal((await runPushWorker({ root: md.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
+
+  git(md.elsewhere, ["pull", "-q", "--ff-only"])
+  await commitFiles(md.elsewhere, { "desks/alice/track-a/t1/notes.md": "line 0\nfrom-remote\n" }, "elsewhere notes")
+  git(md.elsewhere, ["push", "-q", "origin", "main"])
+
+  // Locally replace forbidden marker with admissible line.
+  await commitFiles(md.desk, { "desks/alice/track-a/t1/notes.md": "line 0\nfrom-local-repaired\n" }, "repair notes.md")
+  const mdRes = await runPushWorker({ root: md.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(mdRes.result, "ok", `clean .md merge must clear quarantine: ${JSON.stringify(mdRes)}`)
+  const mergedMd = bare(md.origin, ["show", "main:desks/alice/track-a/t1/notes.md"])
+  assert.match(mergedMd, /from-remote/u)
+  assert.match(mergedMd, /from-local-repaired/u)
+  assert.equal(readSyncStatus({ root: md.desk, env: process.env }).blocked, false)
+  assert.equal(readSyncStatus({ root: md.desk, env: process.env }).quarantine, null)
+})
+
+function addEmptyCommits(root, count) {
+  const base = git(root, ["rev-parse", "HEAD"]).trim()
+  let stream = ""
+  for (let i = 1; i <= count; i += 1) {
+    stream += `commit refs/heads/main\ncommitter Test <test@example.com> ${1700000000 + i} +0000\ndata 4\nstep\n${i === 1 ? `from ${base}\n` : ""}\n`
+  }
+  const imported = spawnSync("git", ["-C", root, "fast-import", "--quiet"], { input: stream, encoding: "utf8" })
+  assert.equal(imported.status, 0, imported.stderr)
+  git(root, ["reset", "--hard", "-q", "HEAD"])
+}
+
+test("I1: >200 commit batch refused on batch 200 when commits 201..205 already repaired the refused file publishes cleanly", async () => {
+  const shared = await mkCrewFixture({ prPolicy: true })
+  const server = prPublicationServer(shared)
+  // Build 205 commits: commit #1 adds workbench.html + allowed file, commits #2..#204 are empty steps, commit #205 deletes workbench.html!
+  await commitFiles(shared.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>temp-in-batch-1</html>\n",
+    "desks/alice/tandem-design/headers-model/task.md": "---\ntitle: Headers\nstatus: doing\n---\n\n- from-205-batch\n",
+  }, "commit 1 adds html + task")
+  addEmptyCommits(shared.desk, 203)
+  await commitFiles(shared.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": null,
+  }, "commit 205 deletes html")
+
+  const worker = await runPushWorker({
+    root: shared.desk, env: process.env, clock: instantClock, debounceMs: 0,
+    spawnGit: server.spawnGit, publicationClock: server.clock, fileProblem() {},
+  })
+  assert.equal(worker.result, "ok", `repaired >200 batch must publish cleanly: ${JSON.stringify(worker)}`)
+  assert.match(bare(shared.origin, ["show", "main:desks/alice/tandem-design/headers-model/task.md"]), /- from-205-batch/u)
+  assert.notEqual(spawnSync("git", [`--git-dir=${shared.origin}`, "cat-file", "-e", "main:desks/alice/tandem-design/headers-model/workbench.html"]).status, 0)
+  assert.equal(readSyncStatus({ root: shared.desk, env: process.env }).blocked, false)
+
+  // I1b: >200 batch where commit 1 adds ONLY workbench.html and commit 205 deletes it (net tree === ontoTree) reconciles cleanly.
+  const cancel = await mkCrewFixture({ prPolicy: true })
+  const cServer = prPublicationServer(cancel)
+  await commitFiles(cancel.desk, { "desks/alice/tandem-design/headers-model/workbench.html": "<html>tmp</html>\n" }, "commit 1 bad")
+  addEmptyCommits(cancel.desk, 203)
+  await commitFiles(cancel.desk, { "desks/alice/tandem-design/headers-model/workbench.html": null }, "commit 205 delete")
+  assert.equal((await runPushWorker({ root: cancel.desk, env: process.env, clock: instantClock, debounceMs: 0, spawnGit: cServer.spawnGit, publicationClock: cServer.clock, fileProblem() {} })).result, "ok")
+
+  // I1c: >200 batch where commit 204 deleted file 1 from batch 200, while commit 203 introduced a DIFFERENT refused file (bundle.zip) + allowed card:
+  // also checks commit-tree failure on the repaired collapsed commit.
+  const secondBad = await mkCrewFixture({ prPolicy: true })
+  const sbServer = prPublicationServer(secondBad)
+  await commitFiles(secondBad.desk, { "desks/alice/tandem-design/headers-model/workbench.html": "<html>tmp</html>\n" }, "commit 1 html")
+  addEmptyCommits(secondBad.desk, 201)
+  await commitFiles(secondBad.desk, {
+    "desks/alice/track-a/t2/bundle.zip": "fake-zip\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- i1c-ok\n",
+  }, "commit 203 zip + good")
+  await commitFiles(secondBad.desk, { "desks/alice/tandem-design/headers-model/workbench.html": null }, "commit 204 rm html")
+  addEmptyCommits(secondBad.desk, 1)
+  // Fault on commit-tree -> replay_failed.
+  assert.equal(deliver({
+    root: secondBad.desk, env: process.env, publicationClock: sbServer.clock,
+    spawnGit: (cmd, args, opts) => (cmd === "git" && args.includes("commit-tree") ? { status: 128, stdout: "", stderr: "fail" } : sbServer.spawnGit(cmd, args, opts)),
+  }).reason, "replay_failed")
+  // Normal run: repaired commit refused on bundle.zip -> isolates bundle.zip and lands i1c-ok!
+  const sbWorker = await runPushWorker({ root: secondBad.desk, env: process.env, clock: instantClock, debounceMs: 0, spawnGit: sbServer.spawnGit, publicationClock: sbServer.clock, fileProblem() {} })
+  assert.equal(sbWorker.result, "blocked")
+  assert.match(bare(secondBad.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /- i1c-ok/u)
+  assert.deepEqual(readSyncStatus({ root: secondBad.desk, env: process.env }).paths, ["desks/alice/track-a/t2/bundle.zip"])
+
+  // I1d: post-push gh error on repaired >200 collapsed commit fails closed as publication_blocked.
+  const ghErr205 = await mkCrewFixture({ prPolicy: true })
+  const geServer = prPublicationServer(ghErr205)
+  await commitFiles(ghErr205.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>tmp</html>\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- ge\n",
+  }, "commit 1")
+  addEmptyCommits(ghErr205.desk, 203)
+  await commitFiles(ghErr205.desk, { "desks/alice/tandem-design/headers-model/workbench.html": null }, "commit 205 rm")
+  const geOut = deliver({
+    root: ghErr205.desk, env: process.env, publicationClock: geServer.clock,
+    spawnGit: (cmd, args, opts) => (cmd === "gh" ? { status: 1, stdout: "", stderr: "err" } : geServer.spawnGit(cmd, args, opts)),
+  })
+  assert.equal(geOut.state, "failed")
+  assert.equal(geOut.reason, "publication_blocked")
+})
+
+test("I2: direct push with conflict/diverg/timed-out text in refused path still triggers strict local admission isolation", async () => {
+  const shared = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(shared.desk, {
+    "desks/alice/conflict-model/divergent-timed-out/workbench.html": "<html>bad</html>\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- i2-ok\n",
+  }, "mixed commit with conflict/diverg/timed-out in path")
+
+  const worker = await runPushWorker({ root: shared.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(worker.result, "blocked")
+  assert.equal(worker.reason, "admission_blocked")
+  assert.match(bare(shared.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /- i2-ok/u)
+  const status = readSyncStatus({ root: shared.desk, env: process.env })
+  assert.equal(status.partial_delivery, true)
+  assert.deepEqual(status.paths, ["desks/alice/conflict-model/divergent-timed-out/workbench.html"])
+})
+
+test("I3: direct-push sequential reveal never leaks a registered .deliver worktree", async () => {
+  const shared = await mkCrewFixture({ prPolicy: false })
+  shared.setGuardConfig({ sequentialReveal: true })
+  await commitFiles(shared.desk, {
+    "desks/alice/track-a/t1/workbench.html": "<html>bad</html>\n",
+    "desks/alice/track-a/t2/bundle.zip": "fake-zip\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- i3-ok\n",
+  }, "fast-forward direct push with sequential reveal")
+
+  const worker = await runPushWorker({ root: shared.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
+  assert.equal(worker.result, "blocked")
+  assert.match(bare(shared.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /- i3-ok/u)
+  const worktrees = git(shared.desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu) ?? []
+  assert.equal(worktrees.length, 1, `expected no leaked .deliver worktree, got ${worktrees.length}`)
+})
+
+test("M1/M2/M3/M4: boot partial wording, annotation colons/backslashes, non-nested CLI fix + conflict-path retention, and lock-release handover race", async () => {
+  // M2: colon inside Form A title property and backslashes inside Form B path.
+  const changed = ["desks/alice/tandem-design/headers-model/workbench.html"]
+  const colonTitle = "cit.context-guard.tree/1\n::error file=desks/alice/tandem-design/headers-model/workbench.html,title=Guard: refused::disallowed HTML"
+  assert.equal(parseAdmissionRefusal(colonTitle, changed).refusals[0]?.path, changed[0])
+  const backslashB = "cit.context-guard.tree/1\n::error::desks\\alice\\tandem-design\\headers-model\\workbench.html: disallowed HTML"
+  assert.equal(parseAdmissionRefusal(backslashB, changed).refusals[0]?.path, changed[0])
+
+  // M1: boot withDelivery preserves partial_delivery and says partially delivered (not failed).
+  const m1 = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(m1.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- m1-ok\n",
+  }, "m1 mixed")
+  assert.equal((await runPushWorker({ root: m1.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
+  const bootSync = await syncWorkspace({ root: m1.desk, env: process.env, scheduleDelivery() {} })
+  assert.equal(bootSync.unpushed.partial_delivery, true)
+  const bootText = syncSummary({ sync: bootSync })
+  assert.match(bootText, /partially delivered/u)
+  assert.doesNotMatch(bootText, /last push failed because/u)
+
+  // M3a: sync-push.js stderr does not nest duplicate `sync-push.js --root` fix commands.
+  const { out: cliOut, io: cliOutIo } = cliIo()
+  assert.equal(await runSyncPushCli({
+    argv: ["--root", m1.desk], env: process.env, io: cliOutIo,
+    runWorker: async () => ({ result: "blocked", reason: "admission_blocked", unpushed: 1 }),
+  }), 1)
+  const fixMatches = cliOut.stderr.match(/sync-push\.js --root /gu) ?? []
+  assert.equal(fixMatches.length, 1, `expected one non-nested recovery command, got ${fixMatches.length}:\n${cliOut.stderr}`)
+
+  // M3b: empty isolation (no allowed paths left) alongside a skipped merge conflict keeps BOTH paths.
+  const m3 = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(m3.elsewhere, { "state.json": "{\"v\":0}\n" }, "seed state")
+  git(m3.elsewhere, ["push", "-q", "origin", "main"])
+  git(m3.desk, ["pull", "-q", "--ff-only"])
+  await commitFiles(m3.elsewhere, { "state.json": "{\"v\":2}\n" }, "elsewhere state")
+  git(m3.elsewhere, ["push", "-q", "origin", "main"])
+  await commitFiles(m3.desk, { "state.json": "{\"v\":1}\n" }, "local state conflict")
+  await commitFiles(m3.desk, { "desks/alice/track-a/t1/workbench.html": "<html>bad</html>\n" }, "only refused html")
+  const m3Out = deliver({ root: m3.desk, env: process.env })
+  assert.equal(m3Out.state, "failed")
+  assert.ok(m3Out.paths.includes("desks/alice/track-a/t1/workbench.html"))
+  assert.ok(m3Out.paths.includes("state.json"), `empty isolation must retain skipped conflict path state.json: ${JSON.stringify(m3Out.paths)}`)
+  assert.equal(m3Out.skipped.length, 1)
+
+  // M4: commit arriving right after partial delivery's headNow check (before lock release) is picked up in pushRounds instead of stranded.
+  const m4 = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(m4.desk, {
+    "desks/alice/tandem-design/headers-model/workbench.html": "<html>bad</html>\n",
+    "desks/alice/tandem-design/headers-model/task.md": "---\ntitle: Headers\nstatus: doing\n---\n\n- first\n",
+  }, "m4 mixed")
+  let injectedAfterHeadCheck = false
+  const lateCommitSpawn = (cmd, args, opts) => {
+    const res = spawnSync(cmd, args, opts)
+    // `recordBlocked` runs `undeliveredCommits` (`--cherry-pick`) AFTER `deliverUntilDone`'s `headNow` check and BEFORE `lock.release()`.
+    if (!injectedAfterHeadCheck && cmd === "git" && args.includes("--cherry-pick") && readSyncStatus({ root: m4.desk, env: process.env })?.quarantine != null) {
+      injectedAfterHeadCheck = true
+      writeFileSync(path.join(m4.desk, "desks/bob/track-b/good-task/task.md"), "---\ntitle: Good\nstatus: doing\n---\n\n- arrived-before-unlock\n")
+      git(m4.desk, ["add", "--", "desks/bob/track-b/good-task/task.md"])
+      git(m4.desk, ["commit", "-q", "-m", "late commit before unlock", "--", "desks/bob/track-b/good-task/task.md"])
+    }
+    return res
+  }
+  const m4Worker = await runPushWorker({ root: m4.desk, env: process.env, clock: instantClock, debounceMs: 0, spawnGit: lateCommitSpawn, fileProblem() {} })
+  assert.equal(m4Worker.result, "blocked")
+  assert.equal(injectedAfterHeadCheck, true)
+  assert.match(bare(m4.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /- arrived-before-unlock/u, "commit arriving before lock release must not be stranded")
 })

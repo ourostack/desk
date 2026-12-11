@@ -27,6 +27,18 @@ const localHookLines = (stderr) => stderr
   .map((line) => line.trim())
   .filter((line) => line !== "")
 
+const isAnnotationLine = (line) => /(?:^|\s)::error(?:\s+.+?)?::/u.test(line)
+
+// Check auth/network/ruleset/rejected lines ONLY outside local `::error` annotation payloads so a refused path or
+// reason containing words like `conflict`, `diverg`, `timed out`, or `protected branch` never suppresses local isolation.
+const hasNonAdmissionLine = (stderr) => stderr
+  .split(/\r?\n/u)
+  .some((raw) => {
+    const isRemote = REMOTE_STDERR_LINE.test(raw)
+    if (!isRemote && isAnnotationLine(raw)) return false
+    return NON_ADMISSION_REFUSAL.test(raw)
+  })
+
 const normalizePath = (value) => value.replace(/\\/gu, "/").replace(/^\.\//u, "").replace(/^\/+/u, "")
 
 const unescapeAnnotationProperty = (value) => value
@@ -147,9 +159,9 @@ export function owningTasksOf(entries) {
 
 /** True when `stderr` carries a local authoritative admission-guard refusal marker and structured `::error` annotation(s). */
 export function hasStructuredAdmissionRefusal(stderr) {
-  if (typeof stderr !== "string" || stderr.trim() === "" || NON_ADMISSION_REFUSAL.test(stderr)) return false
+  if (typeof stderr !== "string" || stderr.trim() === "" || hasNonAdmissionLine(stderr)) return false
   const lines = localHookLines(stderr)
-  return lines.some((line) => ADMISSION_GUARD_MARKER.test(line)) && lines.some((line) => /(?:^|\s)::error(?:\s+[^:]*)?::/u.test(line))
+  return lines.some((line) => ADMISSION_GUARD_MARKER.test(line)) && lines.some(isAnnotationLine)
 }
 
 function addMatched(byPath, filePath, reason) {
@@ -170,16 +182,20 @@ function addMatched(byPath, filePath, reason) {
  *
  * Requires non-remote local hook stderr carrying an explicit authoritative admission-guard marker
  * (`cit.context-guard.tree/1`, `publication-guard: admission:`, or `context admission refused`),
- * zero auth/network/rules/remote-rejection lines, and structured `::error::<path>: <reason>` or
- * `::error file=<path>::<reason>` annotations whose paths exactly match members of `changedPaths`.
+ * zero auth/network/rules/remote-rejection lines outside annotations, and structured
+ * `::error::<path>: <reason>` or `::error file=<path>::<reason>` annotations whose paths exactly
+ * match members of `changedPaths`.
  *
  * Returns `{ recognized, isolatable, protocol?, refusals, unmatched }`:
  * - `refusals`: verified `{ path, reason }` entries where `path` is an exact member of `changedPaths`.
  * - `unmatched`: structured refusal entries whose path did not match any changed path (e.g. truncated
- *   filename, global invariant, or pre-existing path) — never guessed or silently ignored.
+ *   filename, global invariant, or pre-existing path). They are retained for diagnostics and never matched
+ *   by guesswork; isolation fails closed when `refusals` is empty, and any isolated candidate built from
+ *   `refusals` is still revalidated end-to-end by the unchanged authoritative guard (catching any real
+ *   global/unmatched failure on revalidation).
  */
 export function parseAdmissionRefusal(stderr, changedPaths) {
-  if (typeof stderr !== "string" || stderr.trim() === "" || NON_ADMISSION_REFUSAL.test(stderr)) {
+  if (typeof stderr !== "string" || stderr.trim() === "" || hasNonAdmissionLine(stderr)) {
     return { recognized: false, isolatable: false, refusals: [], unmatched: [] }
   }
   const rawLines = localHookLines(stderr)
@@ -197,8 +213,8 @@ export function parseAdmissionRefusal(stderr, changedPaths) {
     const protoMatch = /\bcit\.context-guard\.tree\/1\b/iu.exec(line)
     if (protoMatch !== null) protocol ??= protoMatch[0]
 
-    // Form A: `::error file=<path>(,key=val)*::<reason>`
-    const fileAnno = /(?:^|\s)::error\s+([^:]+)::(.*)$/u.exec(line)
+    // Form A: `::error file=<path>(,key=val)*::<reason>` (allows single `:` inside property values such as `title=Guard: refused`).
+    const fileAnno = /(?:^|\s)::error\s+(.+?)::(.*)$/u.exec(line)
     if (fileAnno !== null) {
       const fileProp = fileAnno[1].split(",").find((prop) => prop.trim().startsWith("file="))
       const msg = redactCredentialLikeText(fileAnno[2].trim())
@@ -217,14 +233,15 @@ export function parseAdmissionRefusal(stderr, changedPaths) {
     if (marker === null) continue
     const segments = line.slice(marker.index + marker[0].length).split(/\s+::error::/u)
     for (const rawPayload of segments) {
-      const payload = rawPayload.trim().replace(/^\.\//u, "")
-      if (payload === "") continue
-      const matched = changedByLenDesc.find((candidate) => payload === candidate || payload.startsWith(`${candidate}:`))
+      const trimmed = rawPayload.trim()
+      if (trimmed === "") continue
+      const normalizedPayload = normalizePath(trimmed)
+      const matched = changedByLenDesc.find((candidate) => normalizedPayload === candidate || normalizedPayload.startsWith(`${candidate}:`))
       if (matched !== undefined) {
-        const reason = payload.slice(matched.length).replace(/^:\s*/u, "").trim()
+        const reason = normalizedPayload.slice(matched.length).replace(/^:\s*/u, "").trim()
         addMatched(byPath, matched, reason)
       } else {
-        unmatched.push({ raw: redactCredentialLikeText(payload) })
+        unmatched.push({ raw: redactCredentialLikeText(trimmed) })
       }
     }
   }
@@ -248,7 +265,7 @@ export function summarizePushFailure(stderr) {
   if (nonEmpty.length === 0) return ""
   const local = localHookLines(stderr)
   const structured = local.some((line) => ADMISSION_GUARD_MARKER.test(line))
-    ? local.filter((line) => /(?:^|\s)::error(?:\s+[^:]*)?::/u.test(line))
+    ? local.filter(isAnnotationLine)
     : []
   if (structured.length === 0) {
     return redactCredentialLikeText(nonEmpty[0]).slice(0, 200)
