@@ -83,7 +83,7 @@ export function createHooksWorkerHandler({ store: injectedStore, identity: injec
     if (!clientKey) throw new Error("DESK_CLIENT_KEY is not set");
     const accounts = readGithubAccounts(env);
     const identity = injectedIdentity ?? githubIdentity({ accounts, fetch });
-    const publicUrl = (isSet(env.DESK_HOOKS_PUBLIC_URL) ? env.DESK_HOOKS_PUBLIC_URL.trim() : "https://ouro-desk-hooks.mendelow-studio.workers.dev").replace(/\/+$/, "");
+    const publicUrl = (isSet(env.DESK_HOOKS_PUBLIC_URL) ? env.DESK_HOOKS_PUBLIC_URL.trim() : "https://hooks.ouro.bot").replace(/\/+$/, "");
     return { store, identity, key: hooksKey(clientKey), publicUrl };
   }
 

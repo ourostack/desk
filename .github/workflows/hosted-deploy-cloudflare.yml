@@ -75,7 +75,7 @@ jobs:
         env:
           DESK_PUBLIC_URL: ${{ vars.DESK_CF_PUBLIC_URL }}
         run: |
-          base="${DESK_PUBLIC_URL:-https://ouro-desk-hosted.mendelow-studio.workers.dev}"
+          base="${DESK_PUBLIC_URL:-https://desk.ouro.bot}"
           curl -fsS "${base%/}/healthz" | grep -qx "ok"
           curl -fsS "${base%/}/.well-known/oauth-authorization-server" | grep -q '"authorization_endpoint"'
-          curl -fsS "https://ouro-desk-hooks.mendelow-studio.workers.dev/healthz" | grep -qx "ok"
+          curl -fsS "https://hooks.ouro.bot/healthz" | grep -qx "ok"

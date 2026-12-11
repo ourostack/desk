@@ -2,6 +2,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { httpD1Client, sqliteD1Client, workerD1Client } from "../src/d1-client.js";
 import { createD1Store } from "../src/accounts/d1-store.js";
@@ -166,7 +167,7 @@ describe("Hooks Cloudflare Worker", () => {
     });
     const env = {
       DESK_CLIENT_KEY: "hooks-test-client-key-0123456789abcdef",
-      DESK_HOOKS_PUBLIC_URL: "https://ouro-desk-hooks.mendelow-studio.workers.dev",
+      DESK_HOOKS_PUBLIC_URL: "https://hooks.ouro.bot",
       DESK_GITHUB_ACCOUNTS: "16390116=acct-1",
       DESK_GITHUB_LOGINS: "16390116=arimendelow",
     };
@@ -285,13 +286,32 @@ describe("Public front door & Cloudflare config", () => {
 
     const hcfg = hooksConfig({
       DESK_CLIENT_KEY: "client-key-0123456789abcdef",
-      DESK_GITHUB_ACCOUNTS: "16390116=arimendelow",
+      DESK_GITHUB_ACCOUNTS: "16390116=d3a1a4f4-2e74-4f52-837a-54fbca0d9f36",
       DESK_GITHUB_LOGINS: "16390116=arimendelow",
-      DESK_HOOKS_PUBLIC_URL: "https://ouro-desk-hooks.mendelow-studio.workers.dev",
+      DESK_HOOKS_PUBLIC_URL: "https://hooks.ouro.bot",
       DESK_D1_DATABASE_ID: "eda54708-ec25-4735-974f-ffd9f4c76658",
       CLOUDFLARE_ACCOUNT_ID: "4b157323bc7b08c0f6b0dc9c23b1e2b1",
       CLOUDFLARE_API_TOKEN: "cf-tok",
     });
     assert.equal(hcfg.d1.databaseId, "eda54708-ec25-4735-974f-ffd9f4c76658");
+  });
+
+  test("wrangler configs bind custom domains desk.ouro.bot and hooks.ouro.bot and map the live D1 account", () => {
+    const parseJsonc = (relPath) =>
+      JSON.parse(
+        readFileSync(new URL(relPath, import.meta.url), "utf8")
+          .split("\n")
+          .filter((line) => !line.trimStart().startsWith("//"))
+          .join("\n"),
+      );
+
+    const hosted = parseJsonc("../cloudflare/wrangler.jsonc");
+    assert.deepEqual(hosted.routes, [{ pattern: "desk.ouro.bot", custom_domain: true }]);
+    assert.equal(hosted.vars.DESK_PUBLIC_URL, "https://desk.ouro.bot");
+
+    const hooks = parseJsonc("../cloudflare/wrangler.hooks.jsonc");
+    assert.deepEqual(hooks.routes, [{ pattern: "hooks.ouro.bot", custom_domain: true }]);
+    assert.equal(hooks.vars.DESK_HOOKS_PUBLIC_URL, "https://hooks.ouro.bot");
+    assert.equal(hooks.vars.DESK_GITHUB_ACCOUNTS, "16390116=d3a1a4f4-2e74-4f52-837a-54fbca0d9f36");
   });
 });

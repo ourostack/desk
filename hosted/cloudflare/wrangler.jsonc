@@ -9,9 +9,10 @@
   "main": "worker.js",
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
+  "routes": [{ "pattern": "desk.ouro.bot", "custom_domain": true }],
   "observability": { "enabled": true },
   "vars": {
-    "DESK_PUBLIC_URL": "https://ouro-desk-hosted.mendelow-studio.workers.dev",
+    "DESK_PUBLIC_URL": "https://desk.ouro.bot",
     "DESK_REPO": "arimendelow/desk",
     "DESK_ALLOWED_LOGINS": "arimendelow",
     "DESK_D1_DATABASE_ID": "eda54708-ec25-4735-974f-ffd9f4c76658",
