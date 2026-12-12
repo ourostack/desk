@@ -38,9 +38,20 @@ test("compatibility artifacts keep raw batch and Unix dispatch bytes with separa
   const lockBefore = readFileSync(path.join(root, "upstream-sources.lock.json"))
   const result = compat.generate({ root })
   const raw = before.toString()
-  const end = raw.indexOf("\nCMDBLOCK\n")
-  assert.equal(readFileSync(path.join(hooks, "run-hook-unix"), "utf8"), raw.slice(end + "\nCMDBLOCK\n".length))
-  assert.ok(readFileSync(path.join(hooks, "run-hook.cmd"), "utf8").endsWith(raw.slice(": << 'CMDBLOCK'\n".length, end) + "\n"))
+  if (raw.startsWith(":; ")) {
+    const lines = raw.split("\n")
+    let count = 0
+    while (count < lines.length && lines[count].startsWith(":; ")) count += 1
+    assert.equal(
+      readFileSync(path.join(hooks, "run-hook-unix"), "utf8"),
+      "# Unix: run the named script directly\n" + lines.slice(0, count).map((line) => line.slice(3)).join("\n") + "\n",
+    )
+    assert.ok(readFileSync(path.join(hooks, "run-hook.cmd"), "utf8").endsWith("\n" + lines.slice(count).join("\n")))
+  } else {
+    const end = raw.indexOf("\nCMDBLOCK\n")
+    assert.equal(readFileSync(path.join(hooks, "run-hook-unix"), "utf8"), raw.slice(end + "\nCMDBLOCK\n".length))
+    assert.ok(readFileSync(path.join(hooks, "run-hook.cmd"), "utf8").endsWith(raw.slice(": << 'CMDBLOCK'\n".length, end) + "\n"))
+  }
   assert.deepEqual(readFileSync(path.join(hooks, "upstream/run-hook.cmd")), before)
   assert.deepEqual(readFileSync(path.join(root, "upstream-sources.lock.json")), lockBefore)
   const provenance = JSON.parse(readFileSync(path.join(hooks, "run-hook-compat.provenance.json"), "utf8"))
