@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1081 — 2026-12-12
+
+Desk's MCP server now vendors Ouro UI v1.3.1016, moved by Ouro Current.
+
+Reconcile Desk's 15 locally maintained Superpowers skills and reference files with upstream `obra/superpowers` v7.1.0 (`522986d`), keeping Desk's unhobbled edits while adopting v7.1.0 improvements (fewer brainstorming questions, small-fix and single-file tool shortcuts, explicit spec commits, branch guards on `main`/`master`, safer worktree cleanup for uncommitted and `.superpowers/` files, worktree base-commit verification, and updated writing-skills size guidance) and recording the reconciled upstream and local SHA-256 digests in [`upstream-sources.lock.json`](../../upstream-sources.lock.json) so the scheduled Superpowers upstream refresh can land the remaining v7.1.0 payload.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1080 — 2026-12-12
 
 Desk's MCP server now vendors Ouro UI v1.3.1015, moved by Ouro Current.
