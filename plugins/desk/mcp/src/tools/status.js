@@ -7,6 +7,7 @@ import { frictionBacklogSummary } from "../desk/friction-rollup.js"
 import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads } from "../runtime/sync-worker.js"
+import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { createStatusInspection, waitForStatusInspection as waitForInspectionChild } from "../runtime/status-inspection.js"
 
 
@@ -37,8 +38,20 @@ async function syncStatus({ deskRoot, env, signal }) {
     ? { last_pull: recorded.last_pull }
     : {}
   if (recorded?.blocked) {
-    return { blocked: true, reason: recorded.reason ?? null, paths: recorded.paths ?? [], unpushed: recorded.unpushed ?? null,
-      ...(recorded.reason === "publication_blocked" ? { error: recorded.error ?? null, publication: recorded.publication ?? null } : {}), ...lastPull }
+    const paths = Array.isArray(recorded.paths) ? recorded.paths : []
+    const blocking = blockingEntriesFor(recorded)
+    return {
+      blocked: true,
+      reason: recorded.reason ?? null,
+      paths,
+      ...(blocking.length > 0 ? { blocking } : {}),
+      ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
+      unpushed: recorded.unpushed ?? null,
+      ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
+        ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }
+        : {}),
+      ...lastPull,
+    }
   }
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
   return {

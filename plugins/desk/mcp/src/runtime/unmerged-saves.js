@@ -12,7 +12,7 @@ import * as path from "node:path"
 
 import { deliveryPaths, removeWorktree, replay, runner, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
-import { MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
+import { confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
 import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
@@ -20,9 +20,60 @@ import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, r
 const STUCK_AFTER_MS = 10 * 60 * 1000
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 const KEY = "unmerged_saves"
+const PENDING_ISOLATIONS_KEY = "pending_isolations"
+const MAX_PENDING_ISOLATIONS = 8
 const NETWORK_TIMEOUT_MS = 60_000
 
 const entries = (record) => (Array.isArray(record?.[KEY]) ? record[KEY].filter((save) => typeof save?.url === "string" && typeof save.since === "string") : [])
+
+/** Pending isolated-candidate receipts waiting for async PR settlement or external relay merge (#2496). */
+export function readPendingIsolations({ root, env }) {
+  const list = readSyncStatus({ root, env })?.[PENDING_ISOLATIONS_KEY]
+  return Array.isArray(list) ? list.filter((entry) => entry !== null && typeof entry === "object" && OBJECT_ID.test(String(entry.candidate))) : []
+}
+
+/**
+ * Durably persists a pending synthetic-candidate receipt BEFORE its PR is pushed/created so async merge promotes its checkpoint.
+ * Never silently evicts unresolved receipts: updating an existing candidate replaces in place; a new distinct candidate past
+ * `MAX_PENDING_ISOLATIONS` fails closed (`{ ok: false, reason: "cap_full", count, limit }`) so callers stop before pushing. Never throws.
+ */
+export function recordPendingIsolation({ root, env, entry }) {
+  const writeFailed = { ok: false, reason: "write_failed", count: 0, limit: MAX_PENDING_ISOLATIONS }
+  let outcome = writeFailed
+  try {
+    updateSyncStatus(root, env, (current) => {
+      const list = Array.isArray(current?.[PENDING_ISOLATIONS_KEY])
+        ? current[PENDING_ISOLATIONS_KEY].filter((item) => item !== null && typeof item === "object" && OBJECT_ID.test(String(item.candidate)))
+        : []
+      const existingIdx = list.findIndex((item) => item.candidate === entry.candidate)
+      if (existingIdx >= 0) {
+        const next = [...list]
+        next[existingIdx] = entry
+        outcome = { ok: true }
+        return { [PENDING_ISOLATIONS_KEY]: next }
+      }
+      if (list.length >= MAX_PENDING_ISOLATIONS) {
+        outcome = { ok: false, reason: "cap_full", count: list.length, limit: MAX_PENDING_ISOLATIONS }
+        return {}
+      }
+      outcome = { ok: true }
+      return { [PENDING_ISOLATIONS_KEY]: [...list, entry] }
+    })
+  } catch {
+    return writeFailed
+  }
+  return outcome
+}
+
+/** Removes a pending isolated-candidate receipt once promoted, merged synchronously, or refused before PR creation. Never throws. */
+export function clearPendingIsolation({ root, env, candidate }) {
+  try {
+    updateSyncStatus(root, env, (current) => {
+      const list = Array.isArray(current?.[PENDING_ISOLATIONS_KEY]) ? current[PENDING_ISOLATIONS_KEY] : []
+      return { [PENDING_ISOLATIONS_KEY]: list.filter((item) => item?.candidate !== candidate) }
+    })
+  } catch { /* best effort */ }
+}
 
 /** The registry callers hand to `publishPullRequest` for the desk at `root`. */
 export function savesFor({ root, env, now }) {
@@ -504,7 +555,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
       outcome.waiting.push(save.url)
       continue
     }
-    const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock })
+    const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome })
     if (rebased === "rebased") outcome.rebased.push(save.url)
     else outcome.waiting.push(save.url)
   }
@@ -513,7 +564,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
 
 // Builds the save on the newest main (Desk's card and log conflict rules apply) and publishes it again; the old PR is closed
 // once the new one exists.
-function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock }) {
+function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome }) {
   let policy
   try { policy = publicationPolicy(git, main) } catch { return "waiting" }
   if (policy === null) return "waiting"
@@ -523,12 +574,32 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock }) {
   removeWorktree(git, paths)
   if (built.skipped.length > 0) markConflict({ root, env, url: save.url, files: [...new Set(built.skipped.flatMap((skip) => skip.paths))] })
   if (built.error !== undefined || built.skipped.length > 0 || !OBJECT_ID.test(built.head) || built.head === main) return "waiting"
+  // Carry forward any pending synthetic-candidate receipt bound to `save.head` BEFORE pushing; fail closed if the unresolved cap is full.
+  const pendingMatch = readPendingIsolations({ root, env }).find((entry) => entry.candidate === save.head)
+  if (pendingMatch !== undefined) {
+    const recorded = recordPendingIsolation({ root, env, entry: { ...pendingMatch, candidate: built.head, onto: main } })
+    if (!recorded.ok) {
+      const reason = recorded.reason === "cap_full"
+        ? `Desk already tracks ${recorded.count}/${recorded.limit} unresolved publication receipt(s)`
+        : "Desk could not persist the publication receipt before pushing"
+      ;(outcome.errors ??= []).push(`${save.url}: rebase deferred because ${reason}`)
+      return "waiting"
+    }
+  }
   let receipt
+  let publishError = null
   try {
     receipt = publishPullRequest({ git, spawnGit, root, upstream, head: built.head, onto: main, policy, clock, track: savesFor({ root, env, now: Date.now }) }).receipt
   } catch (error) {
+    publishError = error
     receipt = error.publication
   }
-  if (receipt === undefined) return "waiting"
-  return closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` }) ? "rebased" : "waiting"
+  if (receipt === undefined) {
+    // Clear tentative rebased receipt ONLY on confirmed nonpublication (`pushRefused` or `beforePush`), NEVER on uncertain post-push/readback failures.
+    if (pendingMatch !== undefined && confirmedUnpublishedError(publishError)) clearPendingIsolation({ root, env, candidate: built.head })
+    return "waiting"
+  }
+  const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` })
+  if (closed && pendingMatch !== undefined && built.head !== save.head) clearPendingIsolation({ root, env, candidate: save.head })
+  return closed ? "rebased" : "waiting"
 }

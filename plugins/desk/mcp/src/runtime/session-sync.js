@@ -12,6 +12,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
 import { clearLogsPending, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { hasSettledSave } from "./unmerged-saves.js"
@@ -205,7 +206,16 @@ function withDelivery({ root, env, spawnGit = spawnSync, scheduleDelivery = sche
   if (!offline) scheduleDelivery({ root, env, debounceMs: 0 })
   const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
   const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
-  return { ...result, unpushed: { count: left.length, delivering: !offline, reason, paths } }
+  const blocking = recorded?.blocked === true ? blockingEntriesFor(recorded) : []
+  const partial = recorded?.blocked === true && recorded.partial_delivery === true
+  return {
+    ...result,
+    unpushed: {
+      count: left.length, delivering: !offline, reason, paths,
+      ...(blocking.length > 0 ? { blocking } : {}),
+      ...(partial ? { partial_delivery: true } : {}),
+    },
+  }
 }
 
 /**
