@@ -22,7 +22,7 @@ Start every plan with this header:
 ```markdown
 # [Feature Name] Implementation Plan
 
-> **For agentic workers:** Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** Use `superpowers:subagent-driven-development` or `superpowers:executing-plans` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** [One sentence describing what this builds]
 **Architecture:** [2-3 sentences about approach]
@@ -47,7 +47,7 @@ Start every plan with this header:
 
 **Files:**
 - Create: `exact/path/to/file.py`
-- Modify: `exact/path/to/existing.py:123-145`
+- Modify: `exact/path/to/existing.py`
 - Test: `tests/exact/path/to/test.py`
 
 **Interfaces:**
@@ -63,7 +63,7 @@ Start every plan with this header:
 - [ ] **Step 4: Run test to verify it passes**
   Run: `pytest tests/path/test.py::test_name -v` — Expected: PASS
 - [ ] **Step 5: Commit**
-  `git add tests/path/test.py src/path/file.py && git commit -m "feat: add specific feature"`
+  `git add tests/path/test.py src/path/file.py && git commit -m "add specific feature"`
 ````
 
 Keep each step unambiguous without writing the whole program in the plan: pin test assertions, exact signatures, file paths, spec values, and verification commands, and avoid placeholders ("TBD", "handle edge cases").
