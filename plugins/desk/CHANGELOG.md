@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1080 — 2026-12-12
+
+Desk's MCP server now vendors Ouro UI v1.3.1015, moved by Ouro Current.
+
+Superpowers 7.0.4: the Superpowers hook wrapper now accepts the colon-prefixed layout that upstream Superpowers 7.1.0 uses, so the next upstream refresh can run.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1079 — 2026-12-12
 
 Desk's MCP server now vendors Ouro UI v1.3.1014, moved by Ouro Current.
