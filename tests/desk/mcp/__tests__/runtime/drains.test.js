@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import {
-  acquireDrainLock, moveWithoutReplace, ackWake, connectGithub, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor, successorKickoff,
+  acquireDrainLock, moveWithoutReplace, ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor, successorKickoff,
   readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf, withDrainLock,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
@@ -3045,3 +3045,12 @@ test("a read held locally under the quota floor is marked held and keeps the rat
   await assert.rejects((await connect(response({}, { status: 429, headers: { "retry-after": "60" } }), sent)).changedIssues("o/r", "2026-11-13T00:58:00Z"), (error) => error.status === 429 && error.rateLimited === true && error.held === undefined)
   assert.ok(sent.length >= 1)
 })
+
+test("ghCliEnv keeps Windows Path/PATH intact without POSIX prefixes and strips ambient gh overrides case-insensitively on Windows", () => {
+  const win = ghCliEnv({ Path: "C:\\Program Files\\GitHub CLI;C:\\Windows\\System32", Gh_Token: "a", GITHUB_TOKEN: "b", gh_enterprise_token: "c", Gh_Host: "d", KEEP: "ok" }, "win32")
+  assert.deepEqual(win, { Path: "C:\\Program Files\\GitHub CLI;C:\\Windows\\System32", KEEP: "ok" })
+  const posix = ghCliEnv({ PATH: "/usr/bin", GH_TOKEN: "a", GITHUB_TOKEN: "b", GH_ENTERPRISE_TOKEN: "c", GH_HOST: "d", gh_token: "keep-lower", KEEP: "ok" }, "linux")
+  assert.deepEqual(posix, { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin", gh_token: "keep-lower", KEEP: "ok" })
+  assert.equal(ghCliEnv({}, "linux").PATH, "/opt/homebrew/bin:/usr/local/bin")
+})
+

@@ -2040,3 +2040,38 @@ test("spend: a 304 is free and a fired write is one counted call, as before", as
   assert.equal(w.world.writes.length, 1)
   assert.equal(fired.spent, 3, "the changed runs read, the default-branch read and the dispatch write each count")
 })
+
+test("conditional cache: status-comment lookup reads through readAccount while matching comments authored by account", async () => {
+  const c = await mergeCacheWorld()
+  mergeWorld(c.world, { checks: [check("typecheck", null, "queued")] })
+  c.world.on("GET", /\/issues\/7\/comments/u, () => [{ id: 88, body: "<!-- desk-relay-status:pages merge -->\nold", user: { login: "writer" } }])
+  c.world.on("PATCH", /\/issues\/comments\/88$/u, () => ({ ok: true, status: 200, body: { id: 88 } }))
+  const polled = await c.poll(NOW)
+  assert.deepEqual(polled.errors, [])
+  const gets = c.http.filter((call) => call.method === "GET")
+  assert.ok(gets.some((call) => call.route.includes("/issues/7/comments")))
+  assert.deepEqual(gets.filter((call) => call.who !== "reader"), [], "every GET, including status-comment lookup, uses readAccount")
+  assert.deepEqual(c.http.filter((call) => call.method !== "GET").map((call) => [call.who, call.method, call.route]), [["writer", "PATCH", "/repos/o/pages/issues/comments/88"]])
+})
+
+test("runDrainsCli forwards env to default ghSignedIn and connectGithub", async () => {
+  const dir = await mkTempRoot("desk-relays-cli-env-")
+  const config = path.join(dir, "relays.json")
+  const state = path.join(dir, "relays-state.json")
+  const run = async (relays, extra = {}) => {
+    writeFileSync(config, JSON.stringify({ relays }))
+    const out = []
+    const err = []
+    const io = { stdout: { write: (text) => out.push(text) }, stderr: { write: (text) => err.push(text) } }
+    const code = await runDrainsCli({ argv: ["relays", "poll", "--config", config, "--state", state], script: SCRIPT, io, now: () => NOW, ...extra })
+    return { code, out: out.join(""), err: err.join("") }
+  }
+  const isolated = { XDG_STATE_HOME: path.join(dir, "xdg"), PATH: path.join(dir, "empty-bin"), HOME: dir, USERPROFILE: dir, GH_CONFIG_DIR: dir, XDG_CONFIG_HOME: dir, APPDATA: dir }
+  const noAccount = await run([IMMEDIATE], { env: isolated })
+  assert.equal(noAccount.code, 0, noAccount.err)
+  assert.equal(JSON.parse(noAccount.out).errors[0].code, "drains_sign_in_the_github_cli")
+  const named = await run([{ ...IMMEDIATE, account: "no-such-account-for-drains-test" }], { env: isolated, now: () => NOW + MIN, signedIn: () => [] })
+  assert.equal(named.code, 0, named.err)
+  assert.equal(JSON.parse(named.out).errors[0].code, "drains_sign_in_the_github_cli")
+})
+

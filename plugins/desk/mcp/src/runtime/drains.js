@@ -1178,10 +1178,22 @@ function heldAsRateLimit(error) {
 /** A page of an oldest-first list reaches back to `since` when any of its dated items is not newer: nothing before it can be news. */
 const reachesBack = (since) => (page) => page.some((item) => typeof item.created_at === "string" && item.created_at <= since)
 
+const GH_ENV_OVERRIDES = new Set(["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST"])
+
+/** Environment for running `gh` against its keyring: strips ambient token/host overrides (case-insensitively on Windows) and adds POSIX Homebrew/local bin folders without corrupting Windows' `;`-delimited `Path`/`PATH`. */
+export function ghCliEnv(env, platform = process.platform) {
+  const cleaned = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (GH_ENV_OVERRIDES.has(platform === "win32" ? key.toUpperCase() : key)) continue
+    cleaned[key] = value
+  }
+  if (platform !== "win32") cleaned.PATH = ["/opt/homebrew/bin", "/usr/local/bin", cleaned.PATH].filter(Boolean).join(":")
+  return cleaned
+}
+
 export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, login: knownLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now } = {}) {
   const tokenArgs = ["auth", "token", "--hostname", "github.com", ...(account ? ["--user", account] : [])]
-  const cleaned = { ...env, PATH: ["/opt/homebrew/bin", "/usr/local/bin", env.PATH].filter(Boolean).join(":") }
-  for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST"]) delete cleaned[name]
+  const cleaned = ghCliEnv(env)
   let token = ""
   let transient = ""
   for (let attempt = 1; attempt <= TOKEN_TRIES && !token; attempt++) {

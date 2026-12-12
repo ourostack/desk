@@ -655,7 +655,7 @@ async function writeStatus(ctx, relay, number, record, text, { final }) {
   if (!final && record.commentId && ctx.now - Date.parse(record.commentAt) < COMMENT_MS) return
   const marker = `<!-- desk-relay-status:${relay.name} -->`
   const body = `${marker}\n${text}`
-  let id = record.commentId ?? (await findComment(ctx.api, relay.repo, number, marker, ctx.api.login))
+  let id = record.commentId ?? (await findComment(readerOf(ctx), relay.repo, number, marker, ctx.api.login))
   if (id) {
     const response = await ctx.api.send("PATCH", `/repos/${relay.repo}/issues/comments/${id}`, { body })
     if (response.status === 404) id = null

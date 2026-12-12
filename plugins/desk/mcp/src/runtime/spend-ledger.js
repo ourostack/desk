@@ -25,6 +25,7 @@ import { createHash } from "node:crypto"
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { looksLikeNodeTestRunner } from "./test-state-guard.js"
+import { envValue } from "../util/env-value.js"
 
 const API = "https://api.github.com"
 const TAIL_BYTES = 2 * 1024 * 1024
@@ -64,12 +65,14 @@ export const unattributedSends = () => unattributed
 const count = (value, fallback) => (/^\d+$/u.test(String(value ?? "")) ? Number(value) : fallback)
 
 /** The shim's ledger folder when this host has one and may use it, else null. */
-export function ledgerDir(env, underTest = looksLikeNodeTestRunner(env)) {
-  if (env.MS_DESK_QUOTA === "off" || env.MS_DESK_ROUTE === "off") return null
-  if (!env.MS_DESK_QUOTA_DIR && underTest) return null
-  const home = env.HOME || env.USERPROFILE
-  const base = env.XDG_STATE_HOME || (home ? path.join(home, ".local", "state") : "")
-  const dir = env.MS_DESK_QUOTA_DIR || (base ? path.join(base, "ms-desk", "gh-quota") : "")
+export function ledgerDir(env, underTest = looksLikeNodeTestRunner(env), platform = process.platform) {
+  const get = (name) => envValue(env, name, platform)
+  if (get("MS_DESK_QUOTA") === "off" || get("MS_DESK_ROUTE") === "off") return null
+  const explicit = get("MS_DESK_QUOTA_DIR")
+  if (!explicit && underTest) return null
+  const home = get("HOME") || get("USERPROFILE")
+  const base = get("XDG_STATE_HOME") || (home ? path.join(home, ".local", "state") : "")
+  const dir = explicit || (base ? path.join(base, "ms-desk", "gh-quota") : "")
   try {
     return dir && statSync(dir).isDirectory() ? dir : null
   } catch {
@@ -78,13 +81,21 @@ export function ledgerDir(env, underTest = looksLikeNodeTestRunner(env)) {
 }
 
 /** The signed-in github.com login gh calls active, read from its hosts.yml the way the shim does; "" when unknown. */
-export function activeLogin(env) {
-  const home = env.GH_CONFIG_DIR || (env.XDG_CONFIG_HOME ? path.join(env.XDG_CONFIG_HOME, "gh") : env.HOME ? path.join(env.HOME, ".config", "gh") : "")
-  try {
-    return /^ {4}user:\s*(\S+)/mu.exec(readFileSync(path.join(home, "hosts.yml"), "utf8"))?.[1] ?? ""
-  } catch {
-    return ""
+export function activeLogin(env, platform = process.platform) {
+  const get = (name) => envValue(env, name, platform)
+  const explicit = get("GH_CONFIG_DIR") || (get("XDG_CONFIG_HOME") ? path.join(get("XDG_CONFIG_HOME"), "gh") : "")
+  const appData = get("APPDATA") ? path.join(get("APPDATA"), "GitHub CLI") : ""
+  const home = get("HOME") ? path.join(get("HOME"), ".config", "gh") : ""
+  const profile = get("USERPROFILE") ? path.join(get("USERPROFILE"), ".config", "gh") : ""
+  const dirs = explicit ? [explicit] : (platform === "win32" ? [appData, home, profile] : [home, appData, profile]).filter(Boolean)
+  for (const dir of dirs) {
+    try {
+      return /^ {4}user:\s*(\S+)/mu.exec(readFileSync(path.join(dir, "hosts.yml"), "utf8"))?.[1] ?? ""
+    } catch {
+      // Try the next candidate config folder.
+    }
   }
+  return ""
 }
 
 /** The shim's account kind for a login: a `_microsoft` login is the work account. */

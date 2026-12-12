@@ -756,3 +756,30 @@ test("unlogged observations retain the tightest reading per ceiling and drop ear
   assert.equal(readFileSync(path.join(dir, "personal.rate"), "utf8").trim().split(" ")[0], "4800")
 })
 
+test("Windows-shaped envs resolve activeLogin from APPDATA and USERPROFILE and honor mixed-case env keys in ledgerDir and activeLogin", (t) => {
+  const { root } = ledger(t)
+  const appData = path.join(root, "appdata")
+  const appGh = path.join(appData, "GitHub CLI")
+  mkdirSync(appGh, { recursive: true })
+  writeFileSync(path.join(appGh, "hosts.yml"), "github.com:\r\n    user: ari_microsoft\r\n")
+  const home = path.join(root, "home")
+  mkdirSync(path.join(home, ".config", "gh"), { recursive: true })
+  writeFileSync(path.join(home, ".config", "gh", "hosts.yml"), "github.com:\n    user: ari_home\n")
+  const profile = path.join(root, "profile")
+  const profileGh = path.join(profile, ".config", "gh")
+  mkdirSync(profileGh, { recursive: true })
+  writeFileSync(path.join(profileGh, "hosts.yml"), "github.com:\n    user: ari_profile\n")
+  const profileLedger = path.join(profile, ".local", "state", "ms-desk", "gh-quota")
+  mkdirSync(profileLedger, { recursive: true })
+
+  assert.equal(activeLogin({ AppData: appData, HOME: home }, "win32"), "ari_microsoft", "APPDATA wins over HOME on win32")
+  assert.equal(activeLogin({ APPDATA: appData, HOME: home }, "linux"), "ari_home", "HOME wins over APPDATA on POSIX")
+  assert.equal(activeLogin({ APPDATA: appData }, "linux"), "ari_microsoft", "APPDATA still resolves when HOME is unset")
+  assert.equal(activeLogin({ UserProfile: profile }, "win32"), "ari_profile", "USERPROFILE resolves when APPDATA and HOME are unset")
+  assert.equal(activeLogin({ APPDATA: path.join(root, "missing"), UserProfile: profile }, "win32"), "ari_profile", "missing APPDATA hosts.yml falls through to USERPROFILE")
+  assert.equal(activeLogin({ GH_CONFIG_DIR: path.join(root, "missing"), AppData: appData }, "win32"), "", "explicit GH_CONFIG_DIR never falls back to APPDATA")
+  assert.equal(activeLogin({ XDG_CONFIG_HOME: path.join(root, "missing"), AppData: appData }, "win32"), "", "explicit XDG_CONFIG_HOME never falls back to APPDATA")
+  assert.equal(ledgerDir({ UserProfile: profile }, false, "win32"), profileLedger, "mixed-case UserProfile finds the ledger on win32")
+})
+
+
