@@ -55,7 +55,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
-import { readProcessStart, readProcessStartSync } from "../readiness/process-start.js"
+import { readOwnProcessStart, readProcessStart, readProcessStartSync } from "../readiness/process-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason } from "./argv-safe-reason.js"
@@ -163,6 +163,11 @@ function pidRunning(pid, kill) {
   }
 }
 
+// Reading our own start time again spawns a fresh PowerShell Get-CimInstance on Windows, so reuse the cached read when the default reader targets this process.
+function readLockProcessStart(pid, processStart) {
+  return pid === process.pid && processStart === readProcessStart ? readOwnProcessStart() : processStart(pid)
+}
+
 /**
  * Whether the owner a lock record names is still running: mirrors `owner-
  * record.js`'s `inspectOwner` staleness rule exactly (a dead PID is the only
@@ -172,7 +177,7 @@ function pidRunning(pid, kill) {
 async function isLockLive(record, processStart, kill) {
   if (!pidRunning(record.pid, kill)) return false
   if (!hasStart(record)) return true
-  const current = await processStart(record.pid)
+  const current = await readLockProcessStart(record.pid, processStart)
   return current === null || current === record.start
 }
 
@@ -220,7 +225,7 @@ export async function acquireSyncLock({
   }
   mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 })
   const token = randomUUID()
-  const start = await processStart(pid)
+  const start = await readLockProcessStart(pid, processStart)
   const bytes = `${JSON.stringify({ token, pid, start })}\n`
 
   if (tryCreateExclusive(lockPath, bytes)) return { token, release: () => releaseSyncLock(lockPath, token) }

@@ -171,7 +171,10 @@ function scenario(name, body) {
       report.verdict = report.failedCriteria.length ? "FAIL" : "PASS"
       fs.writeFileSync(path.join(ART, `${name}.json`), JSON.stringify(report, null, 2) + "\n")
       reports.push(report)
-      assert.deepEqual(report.failedCriteria, [], `Desired archive criteria failed: ${report.failedCriteria.join(", ")}`)
+      const exitDetail = report.failedCriteria.includes("actualProcessesRetiredNormally") && Array.isArray(report.variants)
+        ? ` (${report.variants.map((row) => `onGit=${row.onGit} exits=${JSON.stringify((row.exits ?? []).map((exit) => ({ code: exit?.code ?? null, signal: exit?.signal ?? null })))}`).join("; ")})`
+        : ""
+      assert.deepEqual(report.failedCriteria, [], `Desired archive criteria failed: ${report.failedCriteria.join(", ")}${exitDetail}`)
     } catch (error) {
       if (!report.verdict) {
         report.verdict = "HARNESS_OR_UNEXPECTED_FAILURE"
@@ -293,8 +296,9 @@ scenario("03-two-real-processes-race-the-same-folder", async () => {
         published.includes(`t/_archive/${SLUG}/task.md`) && !published.includes(`t/${SLUG}/task.md`)) })
   }
   const summary = { scope:"owned two-process archive observations; criteria and product bytes unchanged",
-    platform:process.platform,variants:variants.map(({root,onGit,outcomes,oneWinner,exactPayload,retired,publication}) => ({
+    platform:process.platform,variants:variants.map(({root,onGit,outcomes,exits,oneWinner,exactPayload,retired,publication}) => ({
       caseId:digest(root),onGit,oneWinner,exactPayload,retired,publication,
+      exits:exits.map((exit) => ({ code: exit?.code ?? null, signal: exit?.signal ?? null })),
       outcomes:outcomes.map(({result,error,renameReturned,moveObservation}) => ({
         status:result?.status ?? null,renameReturned,moveObservation,
         publication:result?.publication?.status ?? null,

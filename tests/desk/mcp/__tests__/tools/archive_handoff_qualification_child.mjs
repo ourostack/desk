@@ -12,7 +12,7 @@ import { readMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { schedulePush as normalSchedulePush, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { readOwnProcessStart, readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
+import { readOwnProcessStart, readProcessStart, resetOwnProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 
 export const RUN = process.env.DESK_TEST_RUN_DIR
 if (!RUN || !fs.existsSync(RUN)) throw new Error("Qualification requires the pre-created owned DESK_TEST_RUN_DIR")
@@ -255,12 +255,53 @@ export function actorTimingReceipt(actor) {
   return { spawnToHelloMs, helloToStartSentMs, startToResultMs, exitAfterSpawnMs, actorImportMs,
     actorPhases: actorPhases.map(item => ({ ...item })), waits: waits.map(item => ({ ...item })) }
 }
+const MAX_TEARDOWN_MESSAGE = 500
+const MAX_TEARDOWN_ITEMS = 8
+function sanitizeText(value, root) {
+  if (typeof value !== "string") return null
+  const cleaned = root ? value.replaceAll(root, "<owned-root>") : value
+  return cleaned.length <= MAX_TEARDOWN_MESSAGE ? cleaned : `${cleaned.slice(0, MAX_TEARDOWN_MESSAGE)}...`
+}
+function sanitizeErrorSummary(error, root) {
+  if (!error || typeof error !== "object") return null
+  return {
+    name: typeof error.name === "string" ? error.name : null,
+    code: typeof error.code === "string" || typeof error.code === "number" ? error.code : null,
+    phase: typeof error.phase === "string" ? error.phase : null,
+    message: sanitizeText(error.message, root),
+  }
+}
+export function sanitizeTeardownObservation(teardown, root) {
+  if (!teardown || typeof teardown !== "object") return null
+  return {
+    error: sanitizeErrorSummary(teardown.error, root),
+    reasons: Array.isArray(teardown.reasons) ? teardown.reasons.slice(0, MAX_TEARDOWN_ITEMS).map(item => sanitizeErrorSummary(item, root)) : [],
+    workers: Array.isArray(teardown.workers) ? teardown.workers.slice(0, MAX_TEARDOWN_ITEMS).map(worker => ({
+      role: typeof worker?.role === "string" ? worker.role : null,
+      pid: Number.isInteger(worker?.pid) ? worker.pid : null,
+      exit: worker?.exit ? { code: worker.exit.code ?? null, signal: worker.exit.signal ?? null } : null,
+      phaseTimings: worker?.phaseTimings ?? null,
+    })) : [],
+  }
+}
+// A busy Windows runner can hit Get-CimInstance's 5 s cap and return null; retry while the process is alive without weakening identity matching.
+export async function readActorStart(pid, { read = readProcessStart, isAlive = () => true, attempts = 3, pauseMs = 200 } = {}) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (!isAlive()) return null
+    const start = await read(pid)
+    if (start) return start
+    if (attempt + 1 < attempts && isAlive())
+      await new Promise((resolve) => setTimeout(resolve, pauseMs * (attempt + 1)))
+  }
+  return null
+}
 export function nativeActorObservations() {
   return [...actors].filter(actor => actor.role === "archive").map(actor => {
     const attempts = actor.messages.findLast(message => message.candidateAttempts)?.candidateAttempts ?? []
     const production = actor.messages.findLast(message => message.productionAttempts)?.productionAttempts ?? []
     const observation = actor.messages.findLast(message => message.moveObservation)?.moveObservation ??
       attempts.at(-1) ?? production.at(-1) ?? null
+    const teardown = actor.messages.findLast(message => message.type === "teardown-error") ?? null
     return { actorPid: actor.pid, caseId: actor.caseId, receipt: observation,
       missingNativeStages: ["test_only_preadmitted_source_handle", "production_default_archive_session"].includes(observation?.kind) ?
         missingHandleStages(observation.native) :
@@ -268,6 +309,8 @@ export function nativeActorObservations() {
       candidateAttempts: attempts,
       productionAttempts: production,
       phaseTimings: actorTimingReceipt(actor),
+      exit: actor.exit ? { code: actor.exit.code, signal: actor.exit.signal } : null,
+      teardownError: sanitizeTeardownObservation(teardown, actor.root),
       receiptReceived: observation !== null }
   })
 }
@@ -332,7 +375,7 @@ export function spawnActor(role, fixture, mode = "plain") {
   const child = fork(HELPER, [role, JSON.stringify({ base: fixture.base, root: fixture.root, person: fixture.person, mode })], {
     execArgv, env: process.env, stdio: ["ignore", "pipe", "pipe", "ipc"],
   })
-  const actor = { child, pid: child.pid, role, caseId: digest(fixture.root),
+  const actor = { child, pid: child.pid, role, caseId: digest(fixture.root), root: fixture.root,
     messages: [], waiters: new Set(), exit: null, stderr: "", stdout: "", timing: newActorTiming() }
   actors.add(actor)
   record("actor-born", { childPid: child.pid, role, exe: process.execPath,
@@ -355,7 +398,7 @@ export function spawnActor(role, fixture, mode = "plain") {
   }))
   actor.ready = (async () => {
     const hello = await next(actor, "hello")
-    const independent = await readProcessStart(actor.pid)
+    const independent = await readActorStart(actor.pid, { isAlive: () => !actor.exit })
     if (hello.pid !== actor.pid || hello.exe !== process.execPath || !hello.start || independent !== hello.start)
       throw new Error("Actor PID/start/exe ownership did not qualify")
     actor.identity = hello
@@ -634,7 +677,15 @@ if (process.argv[1] === HELPER) {
   const sendMessage = (message) => new Promise((resolve, reject) => process.send(message, (error) => error ? reject(error) : resolve()))
   const lease = setTimeout(() => { record("actor-lease-expired", { role }); process.exit(124) }, 20000)
   lease.unref()
-  await sendMessage({ type: "hello", pid: process.pid, exe: process.execPath, start: await readOwnProcessStart(),
+  const ownStart = await readActorStart(process.pid, {
+    read: async () => {
+      const start = await readOwnProcessStart()
+      if (start) return start
+      resetOwnProcessStart()
+      return null
+    },
+  })
+  await sendMessage({ type: "hello", pid: process.pid, exe: process.execPath, start: ownStart,
     role, importCount: process.execArgv.filter((arg) => arg === "--import").length, uptimeMs: process.uptime() * 1000,
     nodeOptionsPresent: Object.hasOwn(process.env, "NODE_OPTIONS") })
   const start = await take("start")
@@ -703,7 +754,20 @@ if (process.argv[1] === HELPER) {
   await sendMessage({ type: "result", result: result ?? null, error: failure ?? null, renameReturned, moveObservation,
     candidateAttempts: archiveCandidateObservations(), productionAttempts: archiveProductionObservations() })
   await take("finish")
-  await drainActors()
+  try {
+    await drainActors()
+  } catch (error) {
+    const reasons = error instanceof AggregateError ? error.errors.map(errorData) : [errorData(error)]
+    const workerTimings = [...actors].filter((child) => child.role === "push").map((child) => ({
+      role: child.role, pid: child.pid,
+      exit: child.exit ? { code: child.exit.code, signal: child.exit.signal } : null,
+      phaseTimings: actorTimingReceipt(child),
+    }))
+    if (process.connected) {
+      await sendMessage({ type: "teardown-error", error: errorData(error), reasons, workers: workerTimings }).catch(() => {})
+    }
+    throw error
+  }
   clearTimeout(lease)
   process.disconnect()
 }

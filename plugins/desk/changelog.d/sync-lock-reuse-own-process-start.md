@@ -1,0 +1,1 @@
+`acquireSyncLock` now reuses `readOwnProcessStart()` when reading the current process's start time instead of spawning a new OS query (PowerShell `Get-CimInstance` on Windows) on each lock acquisition.

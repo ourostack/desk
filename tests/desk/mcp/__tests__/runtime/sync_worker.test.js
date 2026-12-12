@@ -19,6 +19,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { readOwnProcessStart, resetOwnProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import {
   DEFAULT_DEBOUNCE_MS,
@@ -206,6 +207,41 @@ test("a lock whose current start cannot be read is treated as alive and not take
   writeLockFile(root, process.env, { token: "unreadable-start", pid: process.pid, start: "whatever" })
   const result = await acquireSyncLock({ root, env: process.env, processStart: async () => null })
   assert.equal(result, null)
+})
+
+test("acquireSyncLock reuses readOwnProcessStart for this process and reads other PIDs directly", async (t) => {
+  t.after(resetOwnProcessStart)
+  resetOwnProcessStart()
+  await readOwnProcessStart({ read: async () => "cached:own-start" })
+
+  const root = await mkTempRoot("desk-sync-worker-lock-")
+  const ownLock = await acquireSyncLock({ root, env: process.env })
+  assert.notEqual(ownLock, null)
+  assert.equal(readLockFile(root, process.env).start, "cached:own-start")
+  assert.equal(await acquireSyncLock({ root, env: process.env }), null)
+  ownLock.release()
+
+  const otherRoot = await mkTempRoot("desk-sync-worker-lock-")
+  const seenPids = []
+  const otherLock = await acquireSyncLock({
+    root: otherRoot,
+    env: process.env,
+    pid: process.pid + 1,
+    processStart: async (targetPid) => {
+      seenPids.push(targetPid)
+      return `other:${targetPid}`
+    },
+  })
+  assert.notEqual(otherLock, null)
+  assert.deepEqual(seenPids, [process.pid + 1])
+  assert.equal(readLockFile(otherRoot, process.env).start, `other:${process.pid + 1}`)
+  otherLock.release()
+
+  const otherDefaultRoot = await mkTempRoot("desk-sync-worker-lock-")
+  const otherDefaultLock = await acquireSyncLock({ root: otherDefaultRoot, env: process.env, pid: 2147483647 })
+  assert.notEqual(otherDefaultLock, null)
+  assert.equal(readLockFile(otherDefaultRoot, process.env).start, null)
+  otherDefaultLock.release()
 })
 
 test("a corrupt (unparseable) lock file is treated as already gone, and taken over", async () => {
