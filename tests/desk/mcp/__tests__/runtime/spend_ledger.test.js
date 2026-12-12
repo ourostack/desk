@@ -640,10 +640,11 @@ test("work REST reads stop at the 5,000-limit PAT reserve even through a 15,000-
   assert.equal(rows().filter((r) => r[1] === "work" && r[5] === "refused").length, 1)
 })
 
-test("shared live used from a per-token 15,000-limit rate file tightens a 5,000-limit floor across ±1s reset jitter while ignoring graphql rate files", async (t) => {
+test("shared live used from a per-token 15,000-limit rate file tightens a 5,000-limit floor across ±1s reset jitter while ignoring graphql and placeholder rate files", async (t) => {
   const { dir, env } = ledger(t)
   writeFileSync(path.join(dir, "work.rate"), `4900 ${RESET} 5000 ${NOW}\n`)
   writeFileSync(path.join(dir, "work.t0123456789abcdef.rate"), `10400 ${RESET + 1} 15000 ${NOW}\n`)
+  writeFileSync(path.join(dir, "work.tffffffffffffffff.rate"), `- - - ${NOW}\n`)
   writeFileSync(path.join(dir, "work.t0123456789abcdef.graphql.rate"), `0 ${RESET + 1} 5000 ${NOW}\n`)
   writeFileSync(path.join(dir, `work.rate.obs.${RESET}`), `4900 ${RESET} 5000\n`)
   let sent = 0
@@ -692,7 +693,7 @@ test("calls.log top-spender tally weights cost rows and ignores limited annotati
   const log = [
     `${NOW - 5}\tpersonal\tapi repos/o/r/issues\tother-session\to/r\tapiget`,
     `${NOW - 5}\tpersonal\tapi repos/o/r/issues\tother-session\to/r\tcost\t20 0`,
-    `${NOW - 5}\tpersonal\tapi repos/o/r/issues\tother-session\to/r\tcost\t`,
+    `${NOW - 5}\tpersonal\tapi repos/o/r/issues\tother-session\to/r\tcost`,
     ...Array.from({ length: 5 }, () => `${NOW - 5}\tpersonal\tapi repos/o/r/pulls/1\t${SESSION}\to/r\tapiget`),
     ...Array.from({ length: 50 }, () => `${NOW - 5}\tpersonal\tapi repos/o/r/pulls/1\t${SESSION}\to/r\tlimited\tcore`),
   ].join("\n") + "\n"

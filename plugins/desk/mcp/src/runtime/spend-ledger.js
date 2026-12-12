@@ -293,7 +293,7 @@ async function refreshRate({ dir, pool, tid, fetchFn, init, now }) {
 const rowWeight = (row) => {
   if (row[5] === "pollcalls") return count(row[6], 0)
   if (row[5] !== "cost") return 1
-  const [core = 0, graphql = 0] = String(row[6] ?? "").split(" ").map((value) => count(value, 0))
+  const [core, graphql = 0] = (row[6] ?? "").split(" ").map((value) => count(value, 0))
   return Math.max(0, core + graphql - 1)
 }
 
