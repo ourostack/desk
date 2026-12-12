@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -251,18 +251,53 @@ test("a chained commit-msg hook runs first, keeps its failure, and its additions
   assert.match(refused.stderr, /nope/u)
 })
 
-test("a commit is refused, with a reason, when the chained hook cannot be read by grep", { skip: process.platform === "win32" }, async () => {
+test("a commit is refused, with a reason, when the chained hook cannot be read", async () => {
   const dir = await repo()
   const hooks = path.join(dir, ".git", "hooks")
-  writeFileSync(path.join(hooks, "commit-msg.desk-chained"), "#!/bin/sh\nexit 0\n")
-  chmodSync(path.join(hooks, "commit-msg.desk-chained"), 0o755)
+  const chained = path.join(hooks, "commit-msg.desk-chained")
+  mkdirSync(chained)
+  const dirRefused = commit(dir, "Subject")
+  assert.notEqual(dirRefused.status, 0)
+  assert.match(dirRefused.stderr, /could not read .*Desk's own hook/u)
+  if (process.platform !== "win32") {
+    rmSync(chained, { recursive: true, force: true })
+    writeFileSync(chained, "#!/bin/sh\nexit 0\n")
+    chmodSync(chained, 0o111)
+    try {
+      const modeRefused = commit(dir, "Again", {}, [], "unreadable.txt")
+      assert.notEqual(modeRefused.status, 0)
+      assert.match(modeRefused.stderr, /could not read .*Desk's own hook/u)
+    } finally {
+      chmodSync(chained, 0o755)
+    }
+  }
+})
+
+test("the commit-msg hook skips a chained Desk hook and runs a foreign hook without calling grep", async () => {
+  const dir = await repo()
+  withChecker(dir)
+  const hooks = path.join(dir, ".git", "hooks")
+  const chained = path.join(hooks, "commit-msg.desk-chained")
   const bin = path.join(dir, "fakebin")
   mkdirSync(bin)
-  writeFileSync(path.join(bin, "grep"), "#!/bin/sh\nexit 2\n")
+  writeFileSync(path.join(bin, "grep"), "#!/bin/sh\necho fake-grep-ran >&2\nexit 2\n")
   chmodSync(path.join(bin, "grep"), 0o755)
-  const result = commit(dir, "Subject", { PATH: `${bin}${path.delimiter}${process.env.PATH}` })
-  assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /grep failed/u)
+  const pathKey = Object.keys(baseEnv).find((key) => key.toLowerCase() === "path") ?? "PATH"
+  const env = { [pathKey]: `${bin}${path.delimiter}${baseEnv[pathKey] ?? ""}` }
+
+  writeFileSync(chained, "#!/bin/sh\r\n# desk-session-trailer commit-msg v1\r\necho desk-chained-ran >&2\r\nexit 9\r\n")
+  chmodSync(chained, 0o755)
+  const deskSkipped = commit(dir, "First\n\nCo-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>", env)
+  assert.equal(deskSkipped.status, 0, deskSkipped.stderr)
+  assert.equal(message(dir), "First")
+  assert.doesNotMatch(deskSkipped.stderr, /desk-chained-ran|fake-grep-ran/u)
+
+  writeFileSync(chained, "#!/bin/sh\nprintf 'Co-authored-by: GPT Bot <b@example.com>\\n' >> \"$1\"\n")
+  chmodSync(chained, 0o755)
+  const foreignRan = commit(dir, "Second", env, [], "g.txt")
+  assert.equal(foreignRan.status, 0, foreignRan.stderr)
+  assert.equal(message(dir), "Second")
+  assert.doesNotMatch(foreignRan.stderr, /fake-grep-ran/u)
 })
 
 test("a pre-push hook chained back to its own Desk copy by another tool ends instead of recursing", async () => {
