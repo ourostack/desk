@@ -854,10 +854,11 @@ const majorReport = {
       }
       return ok({
         workflow_runs: [
-          // Matching held runs (one reported as completed/action_required, one as status=action_required).
+          // Matching held runs (one completed/action_required with repo, one status=action_required without head_repository/name).
           { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo }, html_url: "https://run/501" },
-          { id: 507, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: sha, status: "action_required", conclusion: null, head_repository: { full_name: repo }, html_url: "https://run/507" },
-          // Decoys that must NEVER be approved: wrong branch, wrong SHA, wrong event, fork repo, non-action_required.
+          { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "action_required", conclusion: null, html_url: "https://run/507" },
+          // Decoys that must NEVER be approved: missing id, wrong branch, wrong SHA, wrong event, fork repo, non-action_required.
+          { event: "pull_request", head_branch: branch, head_sha: sha, status: "action_required", head_repository: { full_name: repo } },
           { id: 502, name: "Validate skills", event: "pull_request", head_branch: "other-branch", head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo } },
           { id: 503, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: "c".repeat(40), status: "completed", conclusion: "action_required", head_repository: { full_name: repo } },
           { id: 504, name: "Validate skills", event: "push", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo } },
@@ -872,11 +873,33 @@ const majorReport = {
     }],
     [`api repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100`, () => {
       prStatusPolls += 1;
-      const done = prStatusPolls >= 2;
+      if (prStatusPolls === 1) {
+        return ok({
+          workflow_runs: [
+            { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", html_url: "https://run/507" },
+          ],
+        });
+      }
+      if (prStatusPolls === 2) {
+        return ok({
+          workflow_runs: [
+            { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", html_url: "https://run/507" },
+            { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "in_progress", conclusion: null, head_repository: { full_name: repo }, html_url: "https://run/501" },
+          ],
+        });
+      }
+      if (prStatusPolls === 3) {
+        return ok({
+          workflow_runs: [
+            { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "success", html_url: "https://run/507" },
+            { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "in_progress", conclusion: null, head_repository: { full_name: repo }, html_url: "https://run/501" },
+          ],
+        });
+      }
       return ok({
         workflow_runs: [
-          { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: done ? "completed" : "in_progress", conclusion: done ? "success" : null, head_repository: { full_name: repo }, html_url: "https://run/501" },
-          { id: 507, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: done ? "success" : "action_required", head_repository: { full_name: repo }, html_url: "https://run/507" },
+          { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "success", head_repository: { full_name: repo }, html_url: "https://run/501" },
+          { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "success", html_url: "https://run/507" },
         ],
       });
     }],
@@ -895,7 +918,7 @@ const majorReport = {
     [`workflow run desk-release.yml --repo ${repo} --ref main`, ok("")],
   ]);
   assert.deepEqual(approvedCalls, [501, 507], "only held pull_request runs for the refresh PR head SHA on superpowers-upstream may be approved");
-  assert.equal(prStatusPolls, 2, "publish must wait until approved pull_request runs leave action_required and complete");
+  assert.equal(prStatusPolls, 4, "publish must wait until approved pull_request runs leave action_required and complete");
   assert.equal(result.outcome, "merged");
   assert.equal(result.delivered, true);
 

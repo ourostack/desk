@@ -36,22 +36,26 @@ function isPassingJob(job) {
   return PASSING_CONCLUSIONS.has(job.conclusion);
 }
 
-function isHeldRefreshPullRequestRun(run, { repo, branch, sha }) {
-  if (!run || run.id === undefined || run.id === null) return false;
-  if (run.event !== "pull_request") return false;
-  if (run.head_branch !== branch) return false;
-  if (run.head_sha !== sha) return false;
-  if (run.head_repository?.full_name !== undefined && run.head_repository.full_name !== repo) return false;
-  return run.status === "action_required" || run.conclusion === "action_required";
+function isRefreshPullRequestRun(run, { repo, branch, sha }) {
+  return run.id != null
+    && run.event === "pull_request"
+    && run.head_branch === branch
+    && run.head_sha === sha
+    && (run.head_repository?.full_name === undefined || run.head_repository.full_name === repo);
+}
+
+function isHeldRefreshPullRequestRun(run, context) {
+  return isRefreshPullRequestRun(run, context)
+    && (run.status === "action_required" || run.conclusion === "action_required");
 }
 
 function approvePullRequestRuns({ gh, repo, branch, sha, approvedIds }) {
-  const { workflow_runs: candidates = [] } = gh.json([
+  const { workflow_runs: candidates } = gh.json([
     "api", `repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&status=action_required&per_page=100`,
   ]);
   let newlyApproved = 0;
   for (const run of candidates) {
-    if (approvedIds.has(run?.id) || !isHeldRefreshPullRequestRun(run, { repo, branch, sha })) continue;
+    if (approvedIds.has(run.id) || !isHeldRefreshPullRequestRun(run, { repo, branch, sha })) continue;
     gh.call(["api", "-X", "POST", `repos/${repo}/actions/runs/${run.id}/approve`]);
     approvedIds.add(run.id);
     newlyApproved += 1;
@@ -60,16 +64,10 @@ function approvePullRequestRuns({ gh, repo, branch, sha, approvedIds }) {
 }
 
 function readApprovedPullRequestRuns({ gh, repo, branch, sha, approvedIds }) {
-  const { workflow_runs: candidates = [] } = gh.json([
+  const { workflow_runs: candidates } = gh.json([
     "api", `repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100`,
   ]);
-  return candidates.filter((run) => (
-    approvedIds.has(run?.id)
-    && run.event === "pull_request"
-    && run.head_branch === branch
-    && run.head_sha === sha
-    && (run.head_repository?.full_name === undefined || run.head_repository.full_name === repo)
-  ));
+  return candidates.filter((run) => approvedIds.has(run.id) && isRefreshPullRequestRun(run, { repo, branch, sha }));
 }
 
 // gh never prints a token, but a diagnostic may echo a credential it was handed; mask anything shaped like one.
@@ -343,7 +341,7 @@ function publish({ gh, repo, branch, base, sha, report, workflows, runUrl, sleep
     adoption = fileAdoptionIssue({ gh, repo, report, pull });
   }
 
-  const { runs, approvedRuns = [], timedOut } = dispatchAndWait({ gh, repo, branch, sha, workflows, sleep, now, pollMs, timeoutMs });
+  const { runs, approvedRuns, timedOut } = dispatchAndWait({ gh, repo, branch, sha, workflows, sleep, now, pollMs, timeoutMs });
   const allRuns = [...runs, ...approvedRuns.map((run) => ({ workflow: run.name ?? `pull_request#${run.id}`, run }))];
   const jobs = collectJobs({ gh, repo, runs: allRuns });
   const passed = new Set(jobs.filter(isPassingJob).map((job) => job.name));
