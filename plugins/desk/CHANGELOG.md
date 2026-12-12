@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1092 — 2026-12-12
+
+Desk's MCP server now vendors Ouro UI v1.3.1025, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1091 — 2026-12-12
 
 ### A quiet wake pulls the top weakness in the system that builds the product
