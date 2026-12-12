@@ -4,7 +4,7 @@
     {
       "id": "obra-superpowers",
       "repository": "obra/superpowers",
-      "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "license": "MIT",
       "files": [
         {
@@ -20,13 +20,13 @@
         {
           "sourcePath": "hooks/run-hook.cmd",
           "generatedPath": "plugins/superpowers/hooks/run-hook.cmd",
-          "sha256": "324b298bd370d6f3ea71c165e0b732d5678e5cff68d0d7f7e47c13bc2cb2559a",
+          "sha256": "3facdb14c66696caeb49aa2e4ef7cac52a5f6dd54ede160e1239452d3c44cdf4",
           "upstreamPath": "plugins/superpowers/hooks/upstream/run-hook.cmd"
         },
         {
           "sourcePath": "hooks/session-start",
           "generatedPath": "plugins/superpowers/hooks/session-start",
-          "sha256": "38fdeed045b28b62034a809e45602e33358573acbc23c83787d76d449cb89902"
+          "sha256": "5aed52e161191245775adf4890d2a444c9f4f4f65693e1b2ce71a099c183bbb4"
         },
         {
           "sourcePath": "skills/brainstorming/SKILL.md",
@@ -42,12 +42,12 @@
         {
           "sourcePath": "skills/brainstorming/scripts/frame-template.html",
           "generatedPath": "plugins/superpowers/skills/brainstorming/scripts/frame-template.html",
-          "sha256": "6a8a4e58bd6a44b904e2e3c57de774481d909204597e1498de53f1b2fecc4c4e"
+          "sha256": "82b828d8cb1551238550355eff264e065482272961457e226598b25f9fb9cf0a"
         },
         {
           "sourcePath": "skills/brainstorming/scripts/helper.js",
           "generatedPath": "plugins/superpowers/skills/brainstorming/scripts/helper.js",
-          "sha256": "43c6d69954a46ec34a2a262bcc62a9a7e83e839c739f199cb72646d397c686e3"
+          "sha256": "e295414bfd3e8c96fa8b805bdff987d07df32499506bc371b91b67b89b89d7c3"
         },
         {
           "sourcePath": "skills/brainstorming/scripts/server.cjs",
@@ -57,7 +57,7 @@
         {
           "sourcePath": "skills/brainstorming/scripts/start-server.sh",
           "generatedPath": "plugins/superpowers/skills/brainstorming/scripts/start-server.sh",
-          "sha256": "314dd68dc00e8dd94c7491aca8a5f004c7fddffc161e2b07482f29f48d13659a"
+          "sha256": "e017fb924d456497e1ebc903dd59e8f06dfaef922b436e5bd02f9c128b7a5048"
         },
         {
           "sourcePath": "skills/brainstorming/scripts/stop-server.sh",
@@ -67,7 +67,7 @@
         {
           "sourcePath": "skills/brainstorming/visual-companion.md",
           "generatedPath": "plugins/superpowers/skills/brainstorming/visual-companion.md",
-          "sha256": "6ffcb038b53254bd31debaa15e12dcd4ff24bd63d690e0b644ac6396701cf2e2"
+          "sha256": "508018aaf70a317f74b3c74e6c8f8f32aecf8f05765826fd909a26a1b3cd3cc9"
         },
         {
           "sourcePath": "skills/dispatching-parallel-agents/SKILL.md",
@@ -84,12 +84,12 @@
         {
           "sourcePath": "skills/executing-plans/scripts/task-done",
           "generatedPath": "plugins/superpowers/skills/executing-plans/scripts/task-done",
-          "sha256": "ac0b5ebafc7d471507b7e94d88da77a11f187ba277c8d48fefaf8ff3e4fee50e"
+          "sha256": "0b25f331d6e49af337ebec5602cf7eed03f7aa557fb111c044fd05025cfe9e33"
         },
         {
           "sourcePath": "skills/executing-plans/scripts/task-start",
           "generatedPath": "plugins/superpowers/skills/executing-plans/scripts/task-start",
-          "sha256": "4ae7ce3b6777c3240af786197836a6b4bbf3b0ee831c25f147c149ea8db54a21"
+          "sha256": "285c5126779fb5c30456ab3c1808999c7707cb0c8c31bd012bf634b8641937b5"
         },
         {
           "sourcePath": "skills/finishing-a-development-branch/SKILL.md",
@@ -138,6 +138,11 @@
           "sha256": "b54dc7e23dbfb90db89bcb2fb3af591aabf6a271a165fbc0da4c6f9439980eac"
         },
         {
+          "sourcePath": "skills/subagent-driven-development/references/branch-guard.md",
+          "generatedPath": "plugins/superpowers/skills/subagent-driven-development/references/branch-guard.md",
+          "sha256": "e411798d30dbc55beda46011ed4100e578b823d304d3804f66648b08ceeddffc"
+        },
+        {
           "sourcePath": "skills/subagent-driven-development/references/cannot-verify.md",
           "generatedPath": "plugins/superpowers/skills/subagent-driven-development/references/cannot-verify.md",
           "sha256": "e698713a15e0eabf1a2ab26ffe1bb04bf70c9d6d2e2060d44a0f9a1bdd4408bf"
@@ -171,7 +176,7 @@
         {
           "sourcePath": "skills/subagent-driven-development/scripts/review-package",
           "generatedPath": "plugins/superpowers/skills/subagent-driven-development/scripts/review-package",
-          "sha256": "aed7c6e09fc660417d28898ed975e84651cb9f18f4675141cd475edfb7037f3d"
+          "sha256": "de0843ce7daa96ef261240557771a86c39a9356d42f1548939c50c6fbc29cbae"
         },
         {
           "sourcePath": "skills/subagent-driven-development/scripts/sdd-repo",
@@ -181,12 +186,12 @@
         {
           "sourcePath": "skills/subagent-driven-development/scripts/sdd-workspace",
           "generatedPath": "plugins/superpowers/skills/subagent-driven-development/scripts/sdd-workspace",
-          "sha256": "de3af5252fa595fc2000ba05cf69e06187d5c8aae9d283cced4c167ad1813061"
+          "sha256": "3cfcc391e7239daa7818c234f524ef076b8a588a9805cb297d52ae4f5fb3b8d6"
         },
         {
           "sourcePath": "skills/subagent-driven-development/scripts/task-brief",
           "generatedPath": "plugins/superpowers/skills/subagent-driven-development/scripts/task-brief",
-          "sha256": "0f244a12e146393c552ba62069d3eedcc85cb3f76de67b01f4e11219e5ebbcd8"
+          "sha256": "bb37c1394cbe6509b0cdcacc775fe1cb7e854405892f36c4be1b17025094961b"
         },
         {
           "sourcePath": "skills/subagent-driven-development/task-reviewer-prompt.md",
@@ -213,7 +218,7 @@
         {
           "sourcePath": "skills/systematic-debugging/defense-in-depth.md",
           "generatedPath": "plugins/superpowers/skills/systematic-debugging/defense-in-depth.md",
-          "sha256": "1e175fb86fc357e58c6aebf5441e481e1b7868b4380c0456b63a17eefbd18ba7"
+          "sha256": "09859b8ddde6fc68802c82565308403f9e19dbd8014c9760be6160dcf25f6f41"
         },
         {
           "sourcePath": "skills/systematic-debugging/find-polluter.sh",
@@ -257,27 +262,27 @@
         {
           "sourcePath": "skills/using-superpowers/references/claude-code-tools.md",
           "generatedPath": "plugins/superpowers/skills/using-superpowers/references/claude-code-tools.md",
-          "sha256": "21479a3fee27448cab8748a3b5687e53bb257883bda9c070426f9a1ab5cebf1b"
+          "sha256": "5a7c8f2c9581525601cdbb572cec33fe318ff74f7bdc21c93eed33204462713e"
         },
         {
           "sourcePath": "skills/using-superpowers/references/codex-tools.md",
           "generatedPath": "plugins/superpowers/skills/using-superpowers/references/codex-tools.md",
-          "sha256": "1a38ad9b188c393052f58d95657a1c35ea6aafc8b5a27f198f3922912f70bbe7"
+          "sha256": "43985d1b0920c09da26abceba33497721ba588949924d5f8a3ef658463e299a3"
         },
         {
           "sourcePath": "skills/using-superpowers/references/gemini-tools.md",
           "generatedPath": "plugins/superpowers/skills/using-superpowers/references/gemini-tools.md",
-          "sha256": "62b9157bcb0ee3c6784e3d0da0798ddfa5872f9e0c34bea48f3079dabea71965"
+          "sha256": "3bfd8e6e168458f2d1096f293c4b62d2ae445d4130f7de58c6327b2625fba0b9"
         },
         {
           "sourcePath": "skills/using-superpowers/references/hermes-tools.md",
           "generatedPath": "plugins/superpowers/skills/using-superpowers/references/hermes-tools.md",
-          "sha256": "e2185c976a3c87503910e05e2aea58cc89bc8e569bb624b93df9958ac47a9190"
+          "sha256": "994ba908f7555ddae085188612348790049d1b44d0e43243ee9fbfb6ffd62956"
         },
         {
           "sourcePath": "skills/using-superpowers/references/muse-tools.md",
           "generatedPath": "plugins/superpowers/skills/using-superpowers/references/muse-tools.md",
-          "sha256": "5a1da5c575fe18456ca71cd47ebfd8a38c745f8d82a67fe64d5b83080000eeb3"
+          "sha256": "388630c08b649d79b1e16c49ba6a9a9f7716a55f8f5672be03c043d51c358916"
         },
         {
           "sourcePath": "skills/using-superpowers/references/pi-tools.md",
@@ -350,7 +355,7 @@
         {
           "sourcePath": "skills/writing-skills/render-graphs.js",
           "generatedPath": "plugins/superpowers/skills/writing-skills/render-graphs.js",
-          "sha256": "c7f412cc629461c4d10287e668731874c0497707023e3e3f74a5355eb2cee196"
+          "sha256": "7e5592ceb3182a8b79b751d719550a8a6f0216270e9cc3ca0a80426e52d94454"
         }
       ]
     },
