@@ -1,0 +1,1 @@
+Search engine teardown now aborts in-flight embedding-model downloads via `AbortSignal` instead of leaving an abandoned desk's 30 MB HuggingFace download running on the MCP server's event loop after a destination switch or session shutdown.

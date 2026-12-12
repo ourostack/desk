@@ -88,3 +88,59 @@ test("loadEmbedder supports both 4-byte aligned and unaligned safetensors embedd
     assert.ok(Math.abs(dot(loaded.embed("car"), loaded.embed("car")) - 1) < 1e-6)
   }
 })
+
+test("loadEmbedder passes its AbortSignal to fetch and stops before writing when aborted", async () => {
+  const fixture = fixtureModel()
+  const modelDir = (stateDir) => path.join(stateDir, "embedding-model", "fixture-model-1")
+
+  const alreadyAborted = new AbortController()
+  alreadyAborted.abort(new Error("already cancelled"))
+  await assert.rejects(
+    loadEmbedder({ stateDir: await mkTempRoot("desk-embedder-abort-pre-"), model: fixture.model, signal: alreadyAborted.signal, fetch: () => assert.fail("aborted load must not fetch") }),
+    /already cancelled/,
+  )
+
+  const midFetch = new AbortController()
+  let receivedSignal = null
+  let fetchEntered
+  const entered = new Promise((resolve) => { fetchEntered = resolve })
+  const midDir = await mkTempRoot("desk-embedder-abort-mid-")
+  const pending = loadEmbedder({
+    stateDir: midDir,
+    model: fixture.model,
+    signal: midFetch.signal,
+    fetch: (_url, options) => new Promise((_resolve, reject) => {
+      receivedSignal = options?.signal ?? null
+      fetchEntered()
+      options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })
+    }),
+  })
+  await entered
+  assert.equal(receivedSignal, midFetch.signal)
+  midFetch.abort(new Error("closed during download"))
+  await assert.rejects(pending, /closed during download/)
+  assert.equal(existsSync(modelDir(midDir)), false)
+
+  // Even if a fetch implementation ignores the signal, aborting during body read stops before hashing or writing.
+  const postFetch = new AbortController()
+  const postDir = await mkTempRoot("desk-embedder-abort-post-")
+  await assert.rejects(
+    loadEmbedder({
+      stateDir: postDir,
+      model: fixture.model,
+      signal: postFetch.signal,
+      fetch: async (url) => {
+        const res = await fixture.fetch(url)
+        return { ok: true, arrayBuffer: async () => { postFetch.abort(new Error("aborted during body")); return res.arrayBuffer() } }
+      },
+    }),
+    /aborted during body/,
+  )
+  assert.equal(existsSync(modelDir(postDir)), false)
+
+  // A live, non-aborted signal completes normally and caches both files.
+  const liveDir = await mkTempRoot("desk-embedder-signal-ok-")
+  const loaded = await loadEmbedder({ stateDir: liveDir, model: fixture.model, fetch: fixture.fetch, signal: new AbortController().signal })
+  assert.equal(loaded.id, "fixture/model@1")
+  assert.ok(existsSync(path.join(modelDir(liveDir), "model.safetensors")))
+})

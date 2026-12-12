@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url"
 import * as path from "node:path"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
-import { runInWorker } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { createResolveRunner, runInWorker } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { copilotSessionFile, recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -119,18 +119,20 @@ async function fixture(t, { explicit = false, person = null, capturedFolder = fa
   let retainPastHook = false
   let pastHook = null
   // The session's real search engine, recorded so the test can tell which desk each admission started it for.
+  // Disable live model downloads on fallback desks too (`binding()` already disables them for bound desks).
   const createSearchEngine = (options) => {
-    const engine = server.createSearchEngine(options)
+    const engine = server.createSearchEngine({ ...options, semantic: "unsupported" })
     connectedRoots.push(options.deskRoot)
     return engine
   }
+  const resolveRunner = createResolveRunner()
   const handle = await main({
     argv: [...(explicit ? ["--root", a] : []), ...(sessionRoot ? ["--host-session-root", a] : []), ...(person ? ["--person", person] : [])],
     env, cwd, homeDir: home, input, output,
     stderr: { write() {} }, admissionKickoffMs: 0,
     stateHome: path.join(base, "session-state"),
     offload: async (job, options) => {
-      const value = await runInWorker(job, options)
+      const value = job.kind === "resolve" ? await resolveRunner.run(job) : await runInWorker(job, options)
       if (job.kind === "resolve") {
         resolutionTrace.push({ root: value.root?.root, source: value.root?.source, at: new Date().toISOString() })
         if (hold) {
@@ -166,9 +168,13 @@ async function fixture(t, { explicit = false, person = null, capturedFolder = fa
   t.after(() => finishStatusFixture({
     // An idle wait joins only the current attempt; shutdown stops queued work too.
     close: async () => {
-      input.end()
-      await handle.closed
-      assert.equal(handle.admission.running, false)
+      try {
+        input.end()
+        await handle.closed
+        assert.equal(handle.admission.running, false)
+      } finally {
+        resolveRunner.close()
+      }
     },
     publish: diagnostics.enabled ? () => {
       const line = JSON.stringify({ scenario: t.name, ...diagnostics.snapshot() })

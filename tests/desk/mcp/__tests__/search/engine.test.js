@@ -386,3 +386,50 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   await busy.settled()
   assert.equal(busy.searchStatus().state, "ready")
 })
+
+test("closing a search engine aborts an in-flight model download and does not retain late or post-close loads", async () => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR })
+
+  // 1. Signal-honoring model load aborts immediately on close without recording a model error.
+  let seenSignal = null
+  const aborting = createSearchEngine({
+    deskRoot,
+    pauseMs: 0,
+    cleanup: () => ({ removed: false, bytes: 0 }),
+    watch: () => ({ close() {} }),
+    loadModel: ({ signal }) => new Promise((_resolve, reject) => {
+      seenSignal = signal
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+    }),
+  })
+  await aborting.reindex()
+  await until(() => seenSignal !== null)
+  assert.equal(seenSignal.aborted, false)
+  await aborting.close()
+  assert.equal(seenSignal.aborted, true)
+  assert.notEqual(aborting.searchStatus().state, "model_unavailable")
+
+  // 2. A signal-ignoring model load that resolves after close is discarded, and semantic() after close never starts a load.
+  let finishLate
+  let calls = 0
+  const late = createSearchEngine({
+    deskRoot,
+    pauseMs: 0,
+    modelWaitMs: 0,
+    cleanup: () => ({ removed: false, bytes: 0 }),
+    watch: () => ({ close() {} }),
+    loadModel: () => {
+      calls += 1
+      return new Promise((resolve) => { finishLate = resolve })
+    },
+  })
+  await late.reindex()
+  await until(() => typeof finishLate === "function")
+  const closing = late.close()
+  finishLate({ id: "late", embed: () => new Float32Array(4) })
+  await closing
+  assert.equal(calls, 1)
+  const afterClose = await late.semantic({ kind: "recall", topic: "car" })
+  assert.equal(afterClose.search_mode, "exact_words")
+  assert.equal(calls, 1, "a closed engine must never start a new model load")
+})
