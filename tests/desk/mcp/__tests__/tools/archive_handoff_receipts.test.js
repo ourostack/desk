@@ -9,7 +9,8 @@ import os from "node:os"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 import { exists, fixture, spawnActor, actorMessage, send, finishActor, drainActors,
-  persistNativeObservations, drainWithNativeObservations, newActorTiming, observeActorMessage, actorTimingReceipt } from "./archive_handoff_qualification_child.mjs"
+  persistNativeObservations, drainWithNativeObservations, newActorTiming, observeActorMessage, actorTimingReceipt,
+  readActorStart, sanitizeTeardownObservation } from "./archive_handoff_qualification_child.mjs"
 
 const persistedActorChecks = []
 // Kept apart from the qualification observations; the Windows suite uploads this file, so a failing run keeps these receipts.
@@ -97,6 +98,8 @@ test("actor receipts preserve successful production attempts without replacing t
       for (const key of ["spawnToHelloMs", "startToResultMs", "actorImportMs"]) assert.equal(Number.isFinite(timing[key]), true, key)
       assert.deepEqual(timing.actorPhases.map(phase => phase.name), ["move-entered", "move-finished", "archive-returned"])
       assert.equal(timing.waits.length, 0)
+      assert.deepEqual(retained.exit, { code: 0, signal: null })
+      assert.equal(retained.teardownError, null)
     })
   } finally { await finishActor(actor) }
   assert.equal(actor.exit.code, 0)
@@ -202,4 +205,60 @@ test("phase timings record an actor that exits while a wait is pending", async (
   for (const wake of actor.waiters) wake()
   await assert.rejects(pending, /^Error: Actor 7 exited before result$/u)
   assert.deepEqual(actorTimingReceipt(actor).waits, [{ type: "result", outcome: "actor_exited", waitedMs: 250 }])
+})
+
+test("readActorStart retries a transient null read while alive and stops when the actor has exited", async () => {
+  let calls = 0
+  const recovered = await readActorStart(42, {
+    read: async () => (++calls < 3 ? null : "win32:2026-12-12T19:30:00.000Z"),
+    attempts: 3,
+    pauseMs: 1,
+  })
+  assert.equal(recovered, "win32:2026-12-12T19:30:00.000Z")
+  assert.equal(calls, 3)
+
+  let exitedCalls = 0
+  const dead = await readActorStart(42, {
+    read: async () => { exitedCalls += 1; return null },
+    isAlive: () => exitedCalls === 0,
+    attempts: 3,
+    pauseMs: 1,
+  })
+  assert.equal(dead, null)
+  assert.equal(exitedCalls, 1)
+
+  let exhaustedCalls = 0
+  const exhausted = await readActorStart(42, {
+    read: async () => { exhaustedCalls += 1; return null },
+    attempts: 2,
+    pauseMs: 1,
+  })
+  assert.equal(exhausted, null)
+  assert.equal(exhaustedCalls, 2)
+})
+
+test("sanitizeTeardownObservation redacts fixture roots and keeps bounded worker timings", () => {
+  const root = "D:\\deskstd-tmp\\case\\desk"
+  const sanitized = sanitizeTeardownObservation({
+    error: { name: "AggregateError", code: null, phase: null, message: `Owned actor teardown failed in ${root}`, path: root },
+    reasons: [{ name: "Error", code: "ETIMEDOUT", phase: "push", message: `push:result exceeded 6000ms at ${root}` }],
+    workers: [{
+      role: "push",
+      pid: 99,
+      exit: { code: 0, signal: null, stderr: "private" },
+      phaseTimings: { spawnToHelloMs: 900, waits: [{ type: "result", outcome: "wait_timeout", waitedMs: 6000 }] },
+    }],
+  }, root)
+  assert.deepEqual(sanitized, {
+    error: { name: "AggregateError", code: null, phase: null, message: "Owned actor teardown failed in <owned-root>" },
+    reasons: [{ name: "Error", code: "ETIMEDOUT", phase: "push", message: "push:result exceeded 6000ms at <owned-root>" }],
+    workers: [{
+      role: "push",
+      pid: 99,
+      exit: { code: 0, signal: null },
+      phaseTimings: { spawnToHelloMs: 900, waits: [{ type: "result", outcome: "wait_timeout", waitedMs: 6000 }] },
+    }],
+  })
+  assert.equal(JSON.stringify(sanitized).includes(root), false)
+  assert.equal(sanitizeTeardownObservation(null, root), null)
 })
