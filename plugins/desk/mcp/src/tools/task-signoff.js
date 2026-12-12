@@ -37,15 +37,21 @@ function folderName(field, value) {
 function checkInput(values) {
   const { track, slug, outcome, reason, return_reason: returnReason } = values
   if (typeof track !== "string" || typeof slug !== "string") throw Object.assign(new Error("task_signoff: Pass `track` and `slug`: `track` and `slug` are required."), { code: "task_signoff_track_and_slug_are_required" })
-  if (outcome !== "accepted" && outcome !== "refused") throw Object.assign(new Error("task_signoff: Pass `outcome` as one of the listed values: `outcome` must be accepted or refused."), { code: "task_signoff_outcome_must_be_accepted_or" })
+  if (outcome !== "accepted" && outcome !== "refused") throw Object.assign(new Error("task_signoff: Pass `outcome` as one of the listed values: `outcome` must be accepted or refused; a refusal also needs `reason` and `return_reason`."), { code: "task_signoff_outcome_must_be_accepted_or" })
   folderName("track", track)
   folderName("slug", slug)
   if (outcome === "accepted") {
     if (given(reason) || given(returnReason)) throw Object.assign(new Error("task_signoff: Drop `reason` and `return_reason` from an acceptance: an acceptance takes no `reason` or `return_reason`; drop them."), { code: "task_signoff_an_acceptance_takes_no_reason" })
     return
   }
-  if (!REFUSAL_REASONS.includes(reason)) throw Object.assign(new Error(`task_signoff: Pass \`reason\` with a refusal: a refusal needs \`reason\`, the operator's reason, one of ${REFUSAL_REASONS.join(", ")}.`), { code: "task_signoff_a_refusal_needs_reason_the" })
-  if (!RETURN_REASONS.includes(returnReason)) throw Object.assign(new Error(`task_signoff: Pass \`return_reason\` with a refusal: a refusal needs \`return_reason\`, your own reading of the cause, one of ${RETURN_REASONS.join(", ")}.`), { code: "task_signoff_a_refusal_needs_return_reason" })
+  // Every bad refusal field is named in one error, so a send-back is recorded on the next call rather than one field per retry.
+  const badReason = !REFUSAL_REASONS.includes(reason)
+  const badReturn = !RETURN_REASONS.includes(returnReason)
+  const needReason = `a refusal needs \`reason\`, the operator's reason, one of ${REFUSAL_REASONS.join(", ")}`
+  const needReturn = `a refusal needs \`return_reason\`, your own reading of the cause, one of ${RETURN_REASONS.join(", ")}`
+  if (badReason && badReturn) throw Object.assign(new Error(`task_signoff: Pass \`reason\` and \`return_reason\` with a refusal: ${needReason}; and ${needReturn}.`), { code: "task_signoff_a_refusal_needs_reason_the" })
+  if (badReason) throw Object.assign(new Error(`task_signoff: Pass \`reason\` with a refusal: ${needReason}.`), { code: "task_signoff_a_refusal_needs_reason_the" })
+  if (badReturn) throw Object.assign(new Error(`task_signoff: Pass \`return_reason\` with a refusal: ${needReturn}.`), { code: "task_signoff_a_refusal_needs_return_reason" })
 }
 
 // The one sentence the agent includes in its reply.

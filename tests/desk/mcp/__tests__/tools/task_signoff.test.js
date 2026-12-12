@@ -130,7 +130,8 @@ test("a refusal needs a reason and a return_reason, each from its list", async (
   const head = headOf(root)
   const finalize = spy()
   const cases = [
-    [{ outcome: "refused" }, /a refusal needs `reason`, the operator's reason, one of not_what_was_asked, defect, changed_ask, incomplete, other/],
+    [{ outcome: "refused" }, /Pass `reason` and `return_reason` with a refusal: a refusal needs `reason`, the operator's reason, one of not_what_was_asked, defect, changed_ask, incomplete, other; and a refusal needs `return_reason`, your own reading of the cause, one of agent_error, changed_ask, new_information, external/],
+    [{ outcome: "refused", reason: "bogus", return_reason: "bogus" }, /Pass `reason` and `return_reason` with a refusal/],
     [{ outcome: "refused", reason: "defect" }, /a refusal needs `return_reason`, your own reading of the cause, one of agent_error, changed_ask, new_information, external/],
     [{ outcome: "refused", reason: "bogus", return_reason: "agent_error" }, /a refusal needs `reason`/],
     [{ outcome: "refused", reason: "defect", return_reason: "bogus" }, /a refusal needs `return_reason`/],
