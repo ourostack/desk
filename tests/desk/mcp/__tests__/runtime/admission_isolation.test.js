@@ -93,7 +93,10 @@ async function installLocalTreeGuard(deskRoot, {
   const guardScript = path.join(path.dirname(logFile), "guard-runner.cjs")
   const script = `const { execFileSync } = require("node:child_process")
 const fs = require("node:fs")
-const stdin = fs.readFileSync(0, "utf8").trim()
+;(async () => {
+let rawStdin = ""
+for await (const chunk of process.stdin) rawStdin += chunk
+const stdin = rawStdin.trim()
 const config = fs.existsSync(${JSON.stringify(configFile)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(configFile)}, "utf8")) : {}
 const lines = stdin ? stdin.split(/\\r?\\n/u).filter(Boolean) : []
 for (const line of lines) {
@@ -152,6 +155,7 @@ for (const line of lines) {
     process.exit(1)
   }
 }
+})().catch((err) => { process.stderr.write(String(err) + "\\n"); process.exit(2) })
 `
   await fs.writeFile(guardScript, script)
   // Unset NODE_OPTIONS so this test fixture hook does not pay Babel/Istanbul ESM-loader startup cost under coverage shards.
@@ -636,8 +640,10 @@ test("multiple refused paths and deleted pinned allowlisted file are isolated it
   // Replace guard with one that only refuses `.html` (allowing `.zip` now) and retry with 0 new commits.
   const relaxGuard = path.join(path.dirname(relaxed.logFile), "relax-guard.cjs")
   await fs.writeFile(relaxGuard, `const { execFileSync } = require("node:child_process")
-const fs = require("node:fs")
-for (const line of fs.readFileSync(0, "utf8").trim().split(/\\r?\\n/u).filter(Boolean)) {
+;(async () => {
+let raw = ""
+for await (const chunk of process.stdin) raw += chunk
+for (const line of raw.trim().split(/\\r?\\n/u).filter(Boolean)) {
   const [, sha] = line.split(/\\s+/u)
   const bad = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", sha], { encoding: "utf8" }).split("\\0").filter((f) => f.endsWith(".html"))
   if (bad.length > 0) {
@@ -645,6 +651,7 @@ for (const line of fs.readFileSync(0, "utf8").trim().split(/\\r?\\n/u).filter(Bo
     process.exit(1)
   }
 }
+})().catch((err) => { process.stderr.write(String(err) + "\\n"); process.exit(2) })
 `)
   await fs.writeFile(path.join(relaxed.desk, ".git", "hooks", "pre-push"), `#!/bin/sh\nNODE_OPTIONS= exec "${process.execPath.replace(/\\/gu, "/")}" "${relaxGuard.replace(/\\/gu, "/")}"\n`, { mode: 0o755 })
   assert.equal((await runPushWorker({ root: relaxed.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })).result, "blocked")
@@ -901,7 +908,10 @@ test("bounded isolation round limit stops cleanly without unbounded push loops",
   const roundScript = path.join(path.dirname(shared.logFile), "round-cap-guard.cjs")
   await fs.writeFile(roundScript, `const { execFileSync } = require("node:child_process")
 const fs = require("node:fs")
-for (const line of fs.readFileSync(0, "utf8").trim().split(/\\r?\\n/u).filter(Boolean)) {
+;(async () => {
+let raw = ""
+for await (const chunk of process.stdin) raw += chunk
+for (const line of raw.trim().split(/\\r?\\n/u).filter(Boolean)) {
   const [, sha] = line.split(/\\s+/u)
   fs.appendFileSync(${JSON.stringify(shared.logFile)}, sha + "\\n")
   const bad = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", sha], { encoding: "utf8" })
@@ -911,6 +921,7 @@ for (const line of fs.readFileSync(0, "utf8").trim().split(/\\r?\\n/u).filter(Bo
     process.exit(1)
   }
 }
+})().catch((err) => { process.stderr.write(String(err) + "\\n"); process.exit(2) })
 `)
   await fs.writeFile(hookPath, `#!/bin/sh\nNODE_OPTIONS= exec "${process.execPath.replace(/\\/gu, "/")}" "${roundScript.replace(/\\/gu, "/")}"\n`, { mode: 0o755 })
 
@@ -1804,7 +1815,7 @@ test("M1/M2/M3/M4: boot partial wording, annotation colons/backslashes, non-nest
     argv: ["--root", m1.desk], env: process.env, io: cliOutIo,
     runWorker: async () => ({ result: "blocked", reason: "admission_blocked", unpushed: 1 }),
   }), 1)
-  const fixMatches = cliOut.stderr.match(/sync-push\.js --root /gu) ?? []
+  const fixMatches = cliOut.stderr.match(/sync-push\.js['"]? --root /gu) ?? []
   assert.equal(fixMatches.length, 1, `expected one non-nested recovery command, got ${fixMatches.length}:\n${cliOut.stderr}`)
 
   // M3b: empty isolation (no allowed paths left) alongside a skipped merge conflict keeps BOTH paths.
