@@ -23,7 +23,7 @@
     },
     {
       "id": "superpowers",
-      "version": "7.0.3",
+      "version": "7.0.4",
       "plugin": "plugins/superpowers/plugin.json",
       "skills": "plugins/superpowers/skills/"
     },

@@ -22,7 +22,7 @@ function transformPrefixed(raw, text) {
   while (count < lines.length && lines[count].startsWith(":; ")) count += 1;
   const unixLines = lines.slice(0, count).map((line) => line.slice(3));
   const batch = lines.slice(count).join("\n");
-  if (!Buffer.from(text).equals(raw) || count === 0 || !/^exec |; exec /u.test(unixLines[unixLines.length - 1] ?? "")
+  if (!Buffer.from(text).equals(raw) || count === 0 || !/^exec |; exec /u.test(unixLines[unixLines.length - 1])
     || !batch.startsWith("@echo off\n") || !/\nexit \/b (?:0|%ERRORLEVEL%)\n$/u.test(batch)) {
     throw new Error("Superpowers hook compatibility: unknown batch/Unix layout; requalify the downstream transform");
   }
