@@ -1023,7 +1023,7 @@ contract("factory-work triggers on factory work and carries the Lean reading and
     assert.ok(frontmatter.includes(word), `description names ${word}`);
   }
   assert.ok(frontmatter.length < 700, "description stays short");
-  for (const phrase of ["terrarium", "Lean reading", "zero never stands in for", "does this add waste", "only discouraged", "need a hand", "read as a right one", "noticing or filing", "detect, fix the cause, verify, standardize, close"]) {
+  for (const phrase of ["terrarium", "Lean reading", "zero never stands in for", "does this add waste", "only discouraged", "need a hand", "read as a right one", "noticing or filing", "detect, fix the cause, verify, standardize, close", "calibrated evaluators", "blind known-bad and known-good sentinels", "continuous unhobbling", "prune stale rules"]) {
     assert.ok(skill.toLowerCase().includes(phrase.toLowerCase()), `body says ${phrase}`);
   }
   assert.ok(skill.length < 2400, "body stays about 1 KB");
