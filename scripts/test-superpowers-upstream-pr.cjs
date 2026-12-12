@@ -67,7 +67,7 @@ function runsRoute(workflow, runs) {
 }
 
 function publishWith(routes, overrides = {}) {
-  const fake = fakeGh(routes);
+  const fake = fakeGh([...routes, noHeldPullRequestRuns]);
   const { now, sleep } = clock();
   const result = publish({
     gh: fake.gh, repo, branch, base: "main", sha, report, workflows: ["ci.yml", "lint.yml"], runUrl,
@@ -84,6 +84,10 @@ const completed = (id, conclusion = "success") => ok({ workflow_runs: [
 ] });
 const jobs = (id, list) => [`api repos/${repo}/actions/runs/${id}/jobs?per_page=100`, ok({ jobs: list })];
 const noRules = [`api repos/${repo}/rules/branches/main`, ok([])];
+const noHeldPullRequestRuns = [
+  `api repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&status=action_required&per_page=100`,
+  ok({ workflow_runs: [] }),
+];
 const existingPull = [`pr list --repo ${repo} --head ${branch} --base main --state open --json number,url`, ok([{ number: 7, url: "https://github.com/owner/desk/pull/7" }])];
 const labelExists = [`label list --repo ${repo} --search upstream-refresh`, ok([{ name: "upstream-refresh" }])];
 
@@ -319,6 +323,7 @@ const labelExists = [`label list --repo ${repo} --search upstream-refresh`, ok([
       existingPull,
       ["pr edit 7", ok("")],
       ["workflow run", ok("")],
+      noHeldPullRequestRuns,
       runsRoute("ci.yml", () => {
         polls += 1;
         return polls < 3 ? ok({ workflow_runs: [] }) : completed(61);
@@ -567,6 +572,7 @@ const majorReport = {
       [`label list --repo ${repo} --search superpowers-major`, ok([{ name: "superpowers-major" }])],
       [`issue list --repo ${repo} --label superpowers-major --state open`, ok([{ number: 21, title: "Superpowers 7: adopt what's new", url: "https://github.com/owner/desk/issues/21" }])],
       ["workflow run", ok("")],
+      noHeldPullRequestRuns,
       runsRoute("ci.yml", completed(95)),
       jobs(95, [{ name: "a", conclusion: "success", html_url: "https://job/95" }]),
       noRules,
@@ -775,6 +781,179 @@ const majorReport = {
     fs.lstatSync = originalLstatSync;
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+}
+
+{
+  // Live regression (run 48963260883): intentionally skipped jobs such as main-only `Report main health` count as
+  // passing, while every blocking conclusion (failure, cancelled, timed_out, action_required, startup_failure) blocks.
+  const { result } = publishWith([
+    existingPull,
+    ["pr edit 7", ok("")],
+    ["workflow run", ok("")],
+    runsRoute("ci.yml", completed(101)),
+    runsRoute("lint.yml", completed(102)),
+    jobs(101, [
+      { name: "CI gate", conclusion: "success", html_url: "https://job/101" },
+      { name: "Report main health", conclusion: "skipped", html_url: "https://job/102" },
+    ]),
+    jobs(102, [
+      { name: "Validate skills", conclusion: "success", html_url: "https://job/103" },
+      { name: "Optional advisory", conclusion: "neutral", html_url: "https://job/104" },
+    ]),
+    [`api repos/${repo}/rules/branches/main`, ok([
+      { type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI gate" }, { context: "Validate skills" }] } },
+    ])],
+    [`pr merge 7 --repo ${repo} --merge --match-head-commit ${sha} --delete-branch`, ok("")],
+    [/^workflow run (?!desk-release\.yml)\S+ --repo \S+ --ref main$/u, ok("")],
+    [`issue list --repo ${repo} --label upstream-refresh --state open --limit 20`, ok([])],
+    [`workflow run desk-release.yml --repo ${repo} --ref main`, ok("")],
+  ]);
+  assert.equal(result.outcome, "merged");
+  assert.equal(result.delivered, true);
+
+  for (const blocking of ["failure", "cancelled", "timed_out", "action_required", "startup_failure"]) {
+    const blocked = publishWith([
+      existingPull,
+      ["pr edit 7", ok("")],
+      ["workflow run", ok("")],
+      runsRoute("ci.yml", completed(111, blocking)),
+      runsRoute("lint.yml", completed(112)),
+      jobs(111, [{ id: 1110, name: "CI gate", conclusion: blocking, html_url: "https://job/1110" }]),
+      jobs(112, [{ id: 1120, name: "Validate skills", conclusion: "success", html_url: "https://job/1120" }]),
+      [`api repos/${repo}/check-runs/1110/annotations?per_page=50`, ok([])],
+      noRules,
+      labelExists,
+      [`issue list --repo ${repo} --label upstream-refresh --state open --limit 1`, ok([])],
+      ["issue create", ok("https://github.com/owner/desk/issues/111\n")],
+    ]);
+    assert.equal(blocked.result.outcome, "checks-failed", `${blocking} must block merge`);
+    assert.equal(blocked.result.delivered, false, `${blocking} must not deliver`);
+  }
+}
+
+{
+  // Live regression (PR #2518): pull_request runs created for the workflow-opened refresh PR start held as
+  // action_required. Approve ONLY runs whose head is the refresh PR's own head SHA on branch superpowers-upstream in
+  // this repository, wait for them to finish (without double-approving), and merge once green.
+  let heldPolls = 0;
+  let prStatusPolls = 0;
+  const approvedCalls = [];
+  const { result } = publishWith([
+    existingPull,
+    ["pr edit 7", ok("")],
+    ["workflow run", ok("")],
+    [`api repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&status=action_required&per_page=100`, () => {
+      heldPolls += 1;
+      if (heldPolls > 1) {
+        // Run 501 still appears on the next poll while transitioning: must not be double-approved.
+        return ok({
+          workflow_runs: [
+            { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo }, html_url: "https://run/501" },
+          ],
+        });
+      }
+      return ok({
+        workflow_runs: [
+          // Matching held runs (one completed/action_required with repo, one status=action_required without head_repository/name).
+          { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo }, html_url: "https://run/501" },
+          { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "action_required", conclusion: null, html_url: "https://run/507" },
+          // Decoys that must NEVER be approved: missing id, wrong branch, wrong SHA, wrong event, fork repo, non-action_required.
+          { event: "pull_request", head_branch: branch, head_sha: sha, status: "action_required", head_repository: { full_name: repo } },
+          { id: 502, name: "Validate skills", event: "pull_request", head_branch: "other-branch", head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo } },
+          { id: 503, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: "c".repeat(40), status: "completed", conclusion: "action_required", head_repository: { full_name: repo } },
+          { id: 504, name: "Validate skills", event: "push", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo } },
+          { id: 505, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: "fork/desk" } },
+          { id: 506, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "failure", head_repository: { full_name: repo } },
+        ],
+      });
+    }],
+    [new RegExp(`^api -X POST repos/${repo}/actions/runs/(\\d+)/approve$`), (line) => {
+      approvedCalls.push(Number(/runs\/(\d+)\/approve$/u.exec(line)[1]));
+      return ok({});
+    }],
+    [`api repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100`, () => {
+      prStatusPolls += 1;
+      if (prStatusPolls === 1) {
+        return ok({
+          workflow_runs: [
+            { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", html_url: "https://run/507" },
+          ],
+        });
+      }
+      if (prStatusPolls === 2) {
+        return ok({
+          workflow_runs: [
+            { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", html_url: "https://run/507" },
+            { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "in_progress", conclusion: null, head_repository: { full_name: repo }, html_url: "https://run/501" },
+          ],
+        });
+      }
+      if (prStatusPolls === 3) {
+        return ok({
+          workflow_runs: [
+            { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "success", html_url: "https://run/507" },
+            { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "in_progress", conclusion: null, head_repository: { full_name: repo }, html_url: "https://run/501" },
+          ],
+        });
+      }
+      return ok({
+        workflow_runs: [
+          { id: 501, name: "desk MCP tests", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "success", head_repository: { full_name: repo }, html_url: "https://run/501" },
+          { id: 507, event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "success", html_url: "https://run/507" },
+        ],
+      });
+    }],
+    runsRoute("ci.yml", completed(511)),
+    runsRoute("lint.yml", completed(512)),
+    jobs(511, [{ name: "CI gate", conclusion: "success", html_url: "https://job/511" }, { name: "Report main health", conclusion: "skipped", html_url: "https://job/511b" }]),
+    jobs(512, [{ name: "Validate skills", conclusion: "success", html_url: "https://job/512" }]),
+    jobs(501, [{ name: "CI gate", conclusion: "success", html_url: "https://job/501" }, { name: "macOS checks", conclusion: "skipped", html_url: "https://job/501b" }]),
+    jobs(507, [{ name: "Validate skills", conclusion: "success", html_url: "https://job/507" }]),
+    [`api repos/${repo}/rules/branches/main`, ok([
+      { type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI gate" }, { context: "Validate skills" }] } },
+    ])],
+    [`pr merge 7 --repo ${repo} --merge --match-head-commit ${sha} --delete-branch`, ok("")],
+    [/^workflow run (?!desk-release\.yml)\S+ --repo \S+ --ref main$/u, ok("")],
+    [`issue list --repo ${repo} --label upstream-refresh --state open --limit 20`, ok([])],
+    [`workflow run desk-release.yml --repo ${repo} --ref main`, ok("")],
+  ]);
+  assert.deepEqual(approvedCalls, [501, 507], "only held pull_request runs for the refresh PR head SHA on superpowers-upstream may be approved");
+  assert.equal(prStatusPolls, 4, "publish must wait until approved pull_request runs leave action_required and complete");
+  assert.equal(result.outcome, "merged");
+  assert.equal(result.delivered, true);
+
+  // A failure in an approved pull_request run blocks the merge and reports its failing job.
+  let failHeldPolls = 0;
+  let failPrPolls = 0;
+  const prFailed = publishWith([
+    existingPull,
+    ["pr edit 7", ok("")],
+    ["workflow run", ok("")],
+    [`api repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&status=action_required&per_page=100`, () => {
+      failHeldPolls += 1;
+      return failHeldPolls === 1
+        ? ok({ workflow_runs: [{ id: 601, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: sha, status: "completed", conclusion: "action_required", head_repository: { full_name: repo }, html_url: "https://run/601" }] })
+        : ok({ workflow_runs: [] });
+    }],
+    [`api -X POST repos/${repo}/actions/runs/601/approve`, ok({})],
+    [`api repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100`, () => {
+      failPrPolls += 1;
+      return ok({ workflow_runs: [{ id: 601, name: "Validate skills", event: "pull_request", head_branch: branch, head_sha: sha, status: failPrPolls >= 2 ? "completed" : "queued", conclusion: failPrPolls >= 2 ? "failure" : null, head_repository: { full_name: repo }, html_url: "https://run/601" }] });
+    }],
+    runsRoute("ci.yml", completed(611)),
+    runsRoute("lint.yml", completed(612)),
+    jobs(611, [{ id: 6110, name: "CI gate", conclusion: "success", html_url: "https://job/6110" }]),
+    jobs(612, [{ id: 6120, name: "Validate skills", conclusion: "success", html_url: "https://job/6120" }]),
+    jobs(601, [{ id: 6010, name: "Validate skills", conclusion: "failure", html_url: "https://job/6010" }]),
+    [`api repos/${repo}/check-runs/6010/annotations?per_page=50`, ok([{ annotation_level: "failure", message: "skill validation failed on PR merge ref" }])],
+    noRules,
+    labelExists,
+    [`issue list --repo ${repo} --label upstream-refresh --state open --limit 1`, ok([])],
+    ["issue create", ok("https://github.com/owner/desk/issues/601\n")],
+  ]);
+  assert.equal(prFailed.result.outcome, "checks-failed");
+  assert.equal(prFailed.result.delivered, false);
+  assert.match(prFailed.result.message, /skill validation failed on PR merge ref/u);
 }
 
 console.log("Superpowers upstream pull request tests passed.");

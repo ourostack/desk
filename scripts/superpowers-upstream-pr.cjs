@@ -2,11 +2,12 @@
 "use strict";
 
 // Drives the scheduled Superpowers refresh after its commit is pushed: open or update the pull request, dispatch the
-// repository's CI workflows on the refresh branch (pull request events raised by the workflow token start no runs,
-// but a dispatch does), wait for every job, and merge when all of them and any ruleset-required check pass, then
-// dispatch the Desk release. Anything short of that files or updates one `upstream-refresh` issue with each failed
-// job's own errors and exits non-zero, so an undelivered refresh is a failed run, never a green one. A major upstream
-// release is labelled as one and files a `superpowers-major` issue with upstream's release notes, so what is new gets
+// repository's CI workflows on the refresh branch and approve the refresh pull request's own held `action_required`
+// `pull_request` runs (branch protection evaluates `pull_request` checks, which start held when opened with the
+// workflow token), wait for every run, and merge when all jobs and any ruleset-required checks pass, then dispatch
+// the Desk release. Anything short of that files or updates one `upstream-refresh` issue with each failed job's own
+// errors and exits non-zero, so an undelivered refresh is a failed run, never a green one. A major upstream release
+// is labelled as one and files a `superpowers-major` issue with upstream's release notes, so what is new gets
 // adopted in Desk rather than only shipped.
 //
 // `pending` is the daily check's cheap gate: when the open refresh pull request already carries the payload this run
@@ -26,6 +27,48 @@ const ANNOTATION_LIMIT = 3;
 const ANNOTATION_LENGTH = 300;
 const TITLE_PREFIX = "Refresh Superpowers from upstream";
 const RELEASE_WORKFLOW = "desk-release.yml";
+// GitHub Actions job conclusions that pass without blocking merge. Only failure, cancelled, timed_out,
+// action_required, startup_failure (and stale or incomplete/missing states) block; intentionally skipped jobs
+// (such as main-only `Report main health`) count as passing.
+const PASSING_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
+
+function isPassingJob(job) {
+  return PASSING_CONCLUSIONS.has(job.conclusion);
+}
+
+function isRefreshPullRequestRun(run, { repo, branch, sha }) {
+  return run.id != null
+    && run.event === "pull_request"
+    && run.head_branch === branch
+    && run.head_sha === sha
+    && (run.head_repository?.full_name === undefined || run.head_repository.full_name === repo);
+}
+
+function isHeldRefreshPullRequestRun(run, context) {
+  return isRefreshPullRequestRun(run, context)
+    && (run.status === "action_required" || run.conclusion === "action_required");
+}
+
+function approvePullRequestRuns({ gh, repo, branch, sha, approvedIds }) {
+  const { workflow_runs: candidates } = gh.json([
+    "api", `repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&status=action_required&per_page=100`,
+  ]);
+  let newlyApproved = 0;
+  for (const run of candidates) {
+    if (approvedIds.has(run.id) || !isHeldRefreshPullRequestRun(run, { repo, branch, sha })) continue;
+    gh.call(["api", "-X", "POST", `repos/${repo}/actions/runs/${run.id}/approve`]);
+    approvedIds.add(run.id);
+    newlyApproved += 1;
+  }
+  return newlyApproved;
+}
+
+function readApprovedPullRequestRuns({ gh, repo, branch, sha, approvedIds }) {
+  const { workflow_runs: candidates } = gh.json([
+    "api", `repos/${repo}/actions/runs?head_sha=${sha}&event=pull_request&per_page=100`,
+  ]);
+  return candidates.filter((run) => approvedIds.has(run.id) && isRefreshPullRequestRun(run, { repo, branch, sha }));
+}
 
 // gh never prints a token, but a diagnostic may echo a credential it was handed; mask anything shaped like one.
 function redact(text) {
@@ -175,8 +218,10 @@ function dispatchAndWait({ gh, repo, branch, sha, workflows, sleep, now, pollMs,
   for (const workflow of workflows) {
     gh.call(["workflow", "run", workflow, "--repo", repo, "--ref", branch]);
   }
+  const approvedIds = new Set();
   const deadline = dispatchedAt + timeoutMs;
   for (;;) {
+    const newlyApproved = approvePullRequestRuns({ gh, repo, branch, sha, approvedIds });
     const runs = workflows.map((workflow) => {
       const { workflow_runs: candidates } = gh.json([
         "api", `repos/${repo}/actions/workflows/${workflow}/runs?branch=${branch}&event=workflow_dispatch&head_sha=${sha}&per_page=20`,
@@ -186,8 +231,13 @@ function dispatchAndWait({ gh, repo, branch, sha, workflows, sleep, now, pollMs,
         .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))[0];
       return { workflow, run: run ?? null };
     });
-    if (runs.every(({ run }) => run?.status === "completed")) return { runs, timedOut: false };
-    if (now() >= deadline) return { runs, timedOut: true };
+    const approvedRuns = approvedIds.size === 0 ? [] : readApprovedPullRequestRuns({ gh, repo, branch, sha, approvedIds });
+    const dispatchDone = runs.every(({ run }) => run?.status === "completed");
+    const prDone = approvedIds.size === 0
+      || (approvedRuns.length === approvedIds.size
+        && approvedRuns.every((run) => run.status === "completed" && run.conclusion !== "action_required"));
+    if (newlyApproved === 0 && dispatchDone && prDone) return { runs, approvedRuns, timedOut: false };
+    if (now() >= deadline) return { runs, approvedRuns, timedOut: true };
     sleep(pollMs);
   }
 }
@@ -291,11 +341,12 @@ function publish({ gh, repo, branch, base, sha, report, workflows, runUrl, sleep
     adoption = fileAdoptionIssue({ gh, repo, report, pull });
   }
 
-  const { runs, timedOut } = dispatchAndWait({ gh, repo, branch, sha, workflows, sleep, now, pollMs, timeoutMs });
-  const jobs = collectJobs({ gh, repo, runs });
-  const passed = new Set(jobs.filter((job) => job.conclusion === "success").map((job) => job.name));
+  const { runs, approvedRuns, timedOut } = dispatchAndWait({ gh, repo, branch, sha, workflows, sleep, now, pollMs, timeoutMs });
+  const allRuns = [...runs, ...approvedRuns.map((run) => ({ workflow: run.name ?? `pull_request#${run.id}`, run }))];
+  const jobs = collectJobs({ gh, repo, runs: allRuns });
+  const passed = new Set(jobs.filter(isPassingJob).map((job) => job.name));
   const missingRequired = requiredContexts({ gh, repo, base }).filter((context) => !passed.has(context));
-  const failed = jobs.filter((job) => job.conclusion !== "success");
+  const failed = jobs.filter((job) => !isPassingJob(job));
   if (timedOut || failed.length > 0 || missingRequired.length > 0) {
     const problems = [
       ...(timedOut ? [`- CI did not finish within ${Math.round(timeoutMs / 60_000)} minutes.`] : []),
