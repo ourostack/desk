@@ -48,7 +48,18 @@ function mcpReadmeBody(tools = docsValidator.MCP_TOOL_NAMES) {
 
 const canonicalRfcPath = "plugins/desk/docs/agentic-engineering-v2-rfc.md"
 const canonicalRfcMarker = "<!-- canonical-agentic-engineering-v2-rfc -->"
+const currentRfcPath = "plugins/desk/docs/agentic-engineering-v3-rfc.md"
 const topLevelRfcPointer = "AGENTIC-ENGINEERING-V2.md"
+
+function currentRfcBody({ extraSection = "" } = {}) {
+  return [
+    "# Agentic Engineering Epoch 3",
+    "",
+    "Desk serves many teams and agents across general agentic labor.",
+    "",
+    extraSection,
+  ].join("\n")
+}
 
 function canonicalRfcBody({ marker = canonicalRfcMarker, extraSection = "" } = {}) {
   return [
@@ -69,6 +80,8 @@ function canonicalRfcBody({ marker = canonicalRfcMarker, extraSection = "" } = {
 
 test("Desk docs validator exports a testable contract", () => {
   for (const exportName of [
+    "CURRENT_RFC",
+    "CURRENT_RFC_POINTERS",
     "DOCS",
     "MCP_TOOL_NAMES",
     "PRIVACY_REQUIRED_DOCS",
@@ -76,6 +89,8 @@ test("Desk docs validator exports a testable contract", () => {
     "WORKFLOW_REQUIREMENTS",
     "fixtureRecord",
     "run",
+    "validateCurrentRfc",
+    "validateCurrentRfcPointers",
     "validateHealthyPathRecord",
     "validatePrivacyNotes",
     "validateMcpReadmeToolSurface",
@@ -636,6 +651,58 @@ test("default markdown discovery paths cover tracked docs, archive filtering, re
   const pointerErrors = []
   docsValidator.validateCanonicalRfcPointers(pointerErrors)
   assert.deepEqual(pointerErrors, [])
+  docsValidator.validateCurrentRfc([])
+  const currentPointerErrors = []
+  docsValidator.validateCurrentRfcPointers(currentPointerErrors)
+  assert.deepEqual(currentPointerErrors, [])
+})
+
+test("current Epoch 3 RFC and pointer validation rejects stale Epoch 2 links, denylist leaks, and broken links", () => {
+  docsValidator.validateCurrentRfc([], {
+    readFile: () => currentRfcBody(),
+    repoRoot,
+  })
+
+  assert.throws(
+    () => docsValidator.validateCurrentRfc([], {
+      readFile: () => currentRfcBody({ extraSection: "Internal Teams channel." }),
+      repoRoot,
+    }),
+    /Teams/u,
+  )
+
+  assert.throws(
+    () => docsValidator.validateCurrentRfc([], {
+      readFile: () => currentRfcBody({ extraSection: "Microsoft internal note." }),
+      repoRoot,
+    }),
+    /Microsoft/iu,
+  )
+
+  assert.throws(
+    () => docsValidator.validateCurrentRfc([], {
+      readFile: () => currentRfcBody({ extraSection: "[Missing](./does-not-exist.md)" }),
+      repoRoot,
+      exists: (file) => file.endsWith(path.normalize(currentRfcPath)),
+    }),
+    /broken local link/iu,
+  )
+
+  const missingErrors = []
+  docsValidator.validateCurrentRfcPointers(missingErrors, {
+    pointers: [{ file: "README.md", target: currentRfcPath, forbidTarget: topLevelRfcPointer }],
+    readFile: () => "# Desk\n\nNo Epoch 3 link here.\n",
+    repoRoot,
+  })
+  assert.deepEqual(missingErrors, [`README.md must link to ${currentRfcPath}`])
+
+  const staleErrors = []
+  docsValidator.validateCurrentRfcPointers(staleErrors, {
+    pointers: [{ file: "README.md", target: currentRfcPath, forbidTarget: topLevelRfcPointer }],
+    readFile: () => `[Epoch 3](${currentRfcPath}) and [Epoch 2](${topLevelRfcPointer})\n`,
+    repoRoot,
+  })
+  assert.deepEqual(staleErrors, [`README.md must not link to ${topLevelRfcPointer}`])
 })
 
 test("docs validator exports also pass through their repository defaults", () => {
@@ -705,9 +772,11 @@ test("run and startCli expose success, failure, and no-op CLI paths", () => {
       }],
       readFile: (file) => {
         if (file === canonicalRfcPath) return canonicalRfcBody()
-        if (file === topLevelRfcPointer) return `[Canonical RFC](${canonicalRfcPath})`
+        if (file === currentRfcPath) return currentRfcBody()
+        if (file === "README.md") return `[Epoch 3](${currentRfcPath})`
+        if (file === topLevelRfcPointer) return `[Epoch 3](${currentRfcPath})\n[Historical Epoch 2 RFC](${canonicalRfcPath})`
         if (file === "plugins/desk/README.md") {
-          return `${goodBody}\n[Canonical RFC](./docs/agentic-engineering-v2-rfc.md)`
+          return `${goodBody}\n[Epoch 3](./docs/agentic-engineering-v3-rfc.md)\n[Historical Epoch 2 RFC](./docs/agentic-engineering-v2-rfc.md)`
         }
         if (file === "plugins/desk/docs/evaluation-packet.md") return `${goodBody}\n[The RFC](agentic-engineering-v2-rfc.md)`
         if (file === "plugins/desk/mcp/README.md") return mcpReadmeBody()

@@ -52,14 +52,14 @@ If nothing was found, lead with creating a fresh desk. Never offer "continue wit
 - **Operator-provided path or URL:** bind an existing path without copying it; clone a URL.
 - **Skip:** warn that task lifecycle, recall, resumption, friction and lesson persistence are unavailable for this session, and offer bootstrap again next session.
 
-#### A5. Bind, activate and verify Epoch 2
+#### A5. Bind, activate and verify Desk
 
 Make the binding survive new sessions and plugin updates:
 
 - **Claude Code:** write `{"schema_version": 1, "desk": {"root": "<absolute desk path>"}}` to the `binding_path` that `desk_status` with `{ detail: true }` reports (`$CLAUDE_PLUGIN_DATA/desk.activation.json`). Opening the desk folder itself as the project also binds it.
 - **Copilot and other hosts:** a desk at `~/desk` (or `~/worker-workspace`) needs nothing set; Desk finds it, and opening the desk folder as the session's folder also binds it. Set `DESK`, user-wide, only for a desk somewhere else. A Crew workspace clone that a session starts in outranks `DESK`, so a user-wide value never pulls a member's team session into the personal desk.
 
-MCP servers resolve the desk when a session starts, so ask the operator to start a new session. In it, `desk_status` must report the chosen root and its source, and `desk:session-start` runs normally. Check the browser as well, because browser access is part of the default install: `browser_context` and `browser_command` are listed, and a `fresh` browser running `["goto","https://example.com"]` shows the title "Example Domain"; close it afterwards. The first open on a machine can take a minute while Desk installs `playwright-core`. Every failure is a plain sentence that says what to do. Apply the fix and retry once. If it still fails, or `example.com` is unreachable, record the browser as not verified, with the error, in the first-run report and the completion evidence, and continue; never block onboarding on it. Desk's browser runs in the background; for pages that need the operator's own sign-ins, open it with `browser: "mine"`. Declare and activate the reviewed Epoch 2 plugin chain supplied by the selected runtime or overlay, verify the selected roots, confirm admitted MCPs and startup foundations are available, and route to the first real job.
+MCP servers resolve the desk when a session starts, so ask the operator to start a new session. In it, `desk_status` must report the chosen root and its source, and `desk:session-start` runs normally. Check the browser as well, because browser access is part of the default install: `browser_context` and `browser_command` are listed, and a `fresh` browser running `["goto","https://example.com"]` shows the title "Example Domain"; close it afterwards. The first open on a machine can take a minute while Desk installs `playwright-core`. Every failure is a plain sentence that says what to do. Apply the fix and retry once. If it still fails, or `example.com` is unreachable, record the browser as not verified, with the error, in the first-run report and the completion evidence, and continue; never block onboarding on it. Desk's browser runs in the background; for pages that need the operator's own sign-ins, open it with `browser: "mine"`. Declare and activate the reviewed Desk plugin chain supplied by the selected runtime or overlay, verify the selected roots, confirm admitted MCPs and startup foundations are available, and route to the first real job.
 
 ### Entrance B — existing Epoch 1 Desk
 
@@ -85,7 +85,7 @@ The public RFC stays optional and on demand. Use it when the operator wants desi
 
 ## Completion evidence
 
-Record which entrance ran, the source and destination state, the active Epoch 2 roots and declarations, MCP (including `desk-web`) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
+Record which entrance ran, the source and destination state, the active Desk roots and declarations, MCP (including `desk-web`) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
 
 ## Cross-references
 

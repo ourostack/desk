@@ -9,6 +9,7 @@ const path = require("node:path");
 const defaultRepoRoot = path.resolve(__dirname, "..");
 const CANONICAL_RFC = "plugins/desk/docs/agentic-engineering-v2-rfc.md";
 const CANONICAL_RFC_MARKER = "<!-- canonical-agentic-engineering-v2-rfc -->";
+const CURRENT_RFC = "plugins/desk/docs/agentic-engineering-v3-rfc.md";
 const TOP_LEVEL_RFC_POINTERS = Object.freeze(["AGENTIC-ENGINEERING-V2.md"]);
 const PUBLIC_RFC_POINTERS = Object.freeze([
   Object.freeze({
@@ -25,6 +26,21 @@ const PUBLIC_RFC_POINTERS = Object.freeze([
     target: "agentic-engineering-v2-rfc.md",
   }),
 ]);
+const CURRENT_RFC_POINTERS = Object.freeze([
+  Object.freeze({
+    file: "README.md",
+    target: CURRENT_RFC,
+    forbidTarget: "AGENTIC-ENGINEERING-V2.md",
+  }),
+  Object.freeze({
+    file: "AGENTIC-ENGINEERING-V2.md",
+    target: CURRENT_RFC,
+  }),
+  Object.freeze({
+    file: "plugins/desk/README.md",
+    target: "docs/agentic-engineering-v3-rfc.md",
+  }),
+]);
 const PUBLIC_RFC_DENYLIST = new RegExp([
   "\\bMicrosoft\\b",
   "\\bPWF\\b",
@@ -36,6 +52,17 @@ const PUBLIC_RFC_DENYLIST = new RegExp([
   "microsoft\\.com",
   ["robo", "rev"].join(""),
 ].join("|"), "iu");
+const CURRENT_RFC_DENYLIST = new RegExp([
+  "\\bMicrosoft\\b",
+  "\\bPWF\\b",
+  "\\bADO\\b",
+  "arimendelow",
+  "platform-workflows",
+  "dev\\.azure\\.com",
+  "microsoft\\.com",
+  ["robo", "rev"].join(""),
+].join("|"), "iu");
+const CURRENT_RFC_CASE_SENSITIVE_DENYLIST = /\bTeams\b/u;
 
 const DOCS = Object.freeze([
   "plugins/desk/README.md",
@@ -512,6 +539,46 @@ function validateCanonicalRfcPointers(errors, {
   }
 }
 
+function validateCurrentRfc(errors, {
+  readFile = (file) => readRepoFile(file),
+  repoRoot = defaultRepoRoot,
+  currentRfc = CURRENT_RFC,
+  exists = fs.existsSync,
+} = {}) {
+  assert.equal(exists(path.join(repoRoot, currentRfc)), true);
+  const rfc = readFile(currentRfc);
+  assert.match(rfc, /^# Agentic Engineering Epoch 3\s*$/mu);
+  assert.doesNotMatch(rfc, CURRENT_RFC_DENYLIST);
+  assert.doesNotMatch(rfc, CURRENT_RFC_CASE_SENSITIVE_DENYLIST);
+  const linkErrors = [];
+  validateLocalMarkdownLinks(linkErrors, { file: currentRfc, body: rfc, repoRoot, exists });
+  assert.deepStrictEqual(linkErrors, [], linkErrors.join("; "));
+}
+
+function validateCurrentRfcPointers(errors, {
+  pointers = CURRENT_RFC_POINTERS,
+  readFile = (file) => readRepoFile(file),
+  repoRoot = defaultRepoRoot,
+  exists = fs.existsSync,
+} = {}) {
+  for (const pointer of pointers) {
+    const body = readFile(pointer.file);
+    const linkedTargets = localMarkdownLinkPaths({ file: pointer.file, body, repoRoot });
+    const expectedTarget = path.resolve(repoRoot, path.dirname(pointer.file), pointer.target);
+    if (!linkedTargets.includes(expectedTarget)) {
+      errors.push(`${pointer.file} must link to ${pointer.target}`);
+      continue;
+    }
+    if (pointer.forbidTarget) {
+      const forbiddenTarget = path.resolve(repoRoot, path.dirname(pointer.file), pointer.forbidTarget);
+      if (linkedTargets.includes(forbiddenTarget)) {
+        errors.push(`${pointer.file} must not link to ${pointer.forbidTarget}`);
+      }
+    }
+    validateLocalMarkdownLinks(errors, { file: pointer.file, body, repoRoot, exists });
+  }
+}
+
 function validateWorkflowWiring(errors, {
   requirements = WORKFLOW_REQUIREMENTS,
   readFile = (file) => readRepoFile(file),
@@ -724,6 +791,12 @@ function validateAll({
     errors.push(`canonical RFC validation failed: ${error.message}`);
   }
   validateCanonicalRfcPointers(errors, { readFile, repoRoot });
+  try {
+    validateCurrentRfc(errors, { readFile, repoRoot });
+  } catch (error) {
+    errors.push(`current RFC validation failed: ${error.message}`);
+  }
+  validateCurrentRfcPointers(errors, { readFile, repoRoot });
   validateWorkflowWiring(errors, { requirements: workflowRequirements, readFile });
   validateHealthyPathLanguage(errors, { docs, readFile, repoRoot });
   validateMcpReadmeToolSurface(errors, { readFile });
@@ -765,6 +838,8 @@ function startCli({
 module.exports = {
   CANONICAL_RFC,
   CANONICAL_RFC_MARKER,
+  CURRENT_RFC,
+  CURRENT_RFC_POINTERS,
   DOCS,
   MCP_TOOL_NAMES,
   PRIVACY_REQUIRED_DOCS,
@@ -783,6 +858,8 @@ module.exports = {
   validateAll,
   validateCanonicalRfc,
   validateCanonicalRfcPointers,
+  validateCurrentRfc,
+  validateCurrentRfcPointers,
   validateHealthyPathLanguage,
   validateHealthyPathRecord,
   validateMcpReadmeToolSurface,

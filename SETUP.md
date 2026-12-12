@@ -1,4 +1,4 @@
-# Set up Agentic Engineering Epoch 2
+# Set up Desk
 
 **Operator:** give your agent the link to this file and say "set this up". Nothing else is needed.
 

@@ -1,5 +1,7 @@
 # Evaluating Agentic Engineering Epoch 2
 
+> **History.** This packet evaluates Epoch 2 against the [Epoch 2 RFC](agentic-engineering-v2-rfc.md). The current RFC is [Agentic Engineering Epoch 3](agentic-engineering-v3-rfc.md).
+
 This packet lets you evaluate Epoch 2 yourself, on the agent host you use, as it stands on its channel the day you run it. You set up a throwaway desk, run seven scenarios against it, compare what happens with the observable outcomes written here, and file what you find. An agent called `observer` works alongside you: it records each step with evidence, times each scenario and classifies each problem, and it never fixes anything.
 
 ## Who this is for

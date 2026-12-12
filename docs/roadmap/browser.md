@@ -1,6 +1,6 @@
 # Browser roadmap
 
-On October 25, 2026 Desk's browser became two choices, `fresh` and `mine`, run headless through the Playwright CLI (see the [RFC, section 3.1](../../plugins/desk/docs/agentic-engineering-v2-rfc.md#31-effortless-browser-contract)). Each capability removed then is listed below with the problem it would solve if it comes back.
+On October 25, 2026 Desk's browser became two choices, `fresh` and `mine`, run headless through the Playwright CLI (see the [Epoch 2 RFC, section 3.1](../../plugins/desk/docs/agentic-engineering-v2-rfc.md#31-effortless-browser-contract)). Each capability removed then is listed below with the problem it would solve if it comes back.
 
 - **Visible browser window:** a site that refuses headless browsers, or a sign-in step the person must complete by hand, could open in a window that does not take focus.
 - **Driving the person's open browser through the Playwright Extension:** an agent could use tabs and sign-ins that exist only in the running browser, without a copy, and the person could watch it work.
