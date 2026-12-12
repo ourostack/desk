@@ -1,1 +1,0 @@
-Added calibrated evaluators and continuous unhobbling rules to [`factory-work`](skills/factory-work/SKILL.md): automated critics and issue-closers pass blind known-bad and known-good sentinels in the same run before closing issues or reporting clean, and factory guidance prunes stale rules, boosters, verification rituals and step-by-step fences as models improve.

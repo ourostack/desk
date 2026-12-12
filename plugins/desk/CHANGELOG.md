@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1100 — 2026-12-12
+
+Issue drains now cap comment-history lookbacks for bot-repeat detection and cross-reference attribution to the three newest pages, share the fetched tail across checks on the same issue, and match recently edited status comments directly from the poll's `since` read so long issues with no match are never paged whole. Body-edit attribution also handles GitHub's rolling 100-edit cap on `Issue.userContentEdits` without falsely waking every other bot refresh once an issue reaches 100 edits, while still failing safe if the previous baseline's tail rolls off or the edit history lags. Repositories with zero open issues now seed a delta cursor so polls between hourly full syncs use conditional ETag requests ([issue drains](docs/issue-drains.md)).
+
+Added calibrated evaluators and continuous unhobbling rules to [`factory-work`](skills/factory-work/SKILL.md): automated critics and issue-closers pass blind known-bad and known-good sentinels in the same run before closing issues or reporting clean, and factory guidance prunes stale rules, boosters, verification rituals and step-by-step fences as models improve.
+
+Desk's MCP server now vendors Ouro UI v1.3.1031, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1099 — 2026-12-12
 
 Merge-when-green relays now read existing status comments through `readAccount` when one is configured, keeping all relay reads off the writing account's quota. `drains.js` preserves Windows `;`-delimited `Path`/`PATH` and strips `GH_TOKEN`/`GITHUB_TOKEN`/`GH_ENTERPRISE_TOKEN`/`GH_HOST` case-insensitively when invoking `gh`, forwards `env` through `runDrainsCli` to default `connectGithub` and `gh auth status` calls, and resolves `gh`'s active login from `%APPDATA%\GitHub CLI\hosts.yml` and `%USERPROFILE%\.config\gh\hosts.yml` on Windows in the spend ledger.
