@@ -18,15 +18,19 @@ export const MODEL = Object.freeze({
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
 
 // Reads a model file from `dir`, downloading it first when it is missing or does not match its pinned hash.
-async function modelFile(dir, name, { model, fetchImpl }) {
+async function modelFile(dir, name, { model, fetchImpl, signal }) {
+  signal?.throwIfAborted()
+  const ioOptions = signal ? { signal } : undefined
   const file = path.join(dir, name)
   try {
-    const bytes = await readFile(file)
+    const bytes = await readFile(file, ioOptions)
     if (sha256(bytes) === model.files[name]) return bytes
   } catch { /* not downloaded yet */ }
-  const response = await fetchImpl(`${model.url}/${name}`)
+  signal?.throwIfAborted()
+  const response = await fetchImpl(`${model.url}/${name}`, ioOptions)
   if (!response.ok) throw Object.assign(new Error(`Run it again to retry the download: downloading ${name} failed with HTTP ${response.status}`), { code: "embedder_run_it_again_to_retry" })
   const bytes = Buffer.from(await response.arrayBuffer())
+  signal?.throwIfAborted()
   if (sha256(bytes) !== model.files[name]) throw Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
   await mkdir(dir, { recursive: true })
   const partial = `${file}.${process.pid}.partial`
@@ -37,10 +41,10 @@ async function modelFile(dir, name, { model, fetchImpl }) {
 
 /** Loads the model from `<stateDir>/embedding-model/`, downloading it on first use. Resolves to `{ id, embed(text) }`. */
 export async function loadEmbedder(options) {
-  const { stateDir, fetch: fetchImpl, model } = { fetch: globalThis.fetch, model: MODEL, ...options }
+  const { stateDir, fetch: fetchImpl, model, signal } = { fetch: globalThis.fetch, model: MODEL, ...options }
   const dir = path.join(stateDir, "embedding-model", model.id.replace(/[/@]/g, "-"))
-  const tokenizer = JSON.parse((await modelFile(dir, "tokenizer.json", { model, fetchImpl })).toString("utf8"))
-  const weights = await modelFile(dir, "model.safetensors", { model, fetchImpl })
+  const tokenizer = JSON.parse((await modelFile(dir, "tokenizer.json", { model, fetchImpl, signal })).toString("utf8"))
+  const weights = await modelFile(dir, "model.safetensors", { model, fetchImpl, signal })
   const headerLength = Number(weights.readBigUInt64LE(0))
   const { embeddings } = JSON.parse(weights.subarray(8, 8 + headerLength).toString("utf8"))
   const [rows, dimension] = embeddings.shape

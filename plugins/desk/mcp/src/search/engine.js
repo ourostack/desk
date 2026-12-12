@@ -124,6 +124,7 @@ export function createSearchEngine(options) {
   let modelError = null
   let modelFailedAt = 0
   let modelLoading = null
+  const modelAbort = new AbortController()
   let closed = false
   let indexFailure = null
   let directFiles = false
@@ -276,12 +277,14 @@ export function createSearchEngine(options) {
   }
 
   function ensureModel() {
-    if (store === null || model !== null || modelLoading !== null) return modelLoading
+    if (closed || store === null || model !== null || modelLoading !== null) return modelLoading
     if (modelError !== null && now() - modelFailedAt < MODEL_RETRY_MS) return null
-    modelLoading = loadModel({ stateDir }).then((loaded) => {
+    modelLoading = loadModel({ stateDir, signal: modelAbort.signal }).then((loaded) => {
+      if (closed) return
       model = loaded
       modelError = null
     }, (error) => {
+      if (closed) return
       modelError = error.message
       modelFailedAt = now()
     }).finally(() => { modelLoading = null })
@@ -464,6 +467,7 @@ export function createSearchEngine(options) {
     },
     async close() {
       closed = true
+      modelAbort.abort()
       clearIdleTimers()
       watcher?.close()
       await this.settled()
