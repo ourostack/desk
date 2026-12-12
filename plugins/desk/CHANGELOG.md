@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1083 — 2026-12-12
+
+Superpowers refresh: Desk now ships Superpowers 7.1.0, the selected payload of [obra/superpowers](https://github.com/obra/superpowers/commit/522986dabe61efd8bee711a6ffe30df679cf6195) (upstream version 7.1.0) copied byte for byte. Selected files: 18 changed, 1 added. [upstream-sources.lock.json](../../upstream-sources.lock.json) records every path and SHA-256.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1082 — 2026-12-12
 
 Desk's MCP server now vendors Ouro UI v1.3.1017, moved by Ouro Current.
