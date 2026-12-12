@@ -10,7 +10,7 @@
   "transform": {
     "id": "split-batch-unix-v1",
     "generator": "scripts/superpowers-hook-compat.cjs",
-    "sha256": "8b07717f68fa3a38ea81014f873cf29b8f4853ca2e4ad32404f3f36120569f65"
+    "sha256": "bd592306b5277b27a379abd137256cc29fde52c817ea6f35ed031d018761a7dd"
   },
   "outputs": [
     {
