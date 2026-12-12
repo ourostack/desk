@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1077 — 2026-12-12
+
+Desk's MCP server now vendors Ouro UI v1.3.1012, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1076 — 2026-12-12
 
 Publication delivery now isolates paths refused by a local context-admission pre-push guard so one offending file under a task folder stops holding back unrelated admissible Desk changes. When a local guard refuses a candidate with structured `::error::` annotations naming exact changed paths, Desk builds a candidate restoring those refused paths to the upstream tree, revalidates the complete resulting tree through the unchanged guard, and publishes only the admissible changes while preserving original local commits and local bytes untouched. Withheld commits stay undelivered across restarts and retries until the owning task deletes, renames, or repairs the refused path; unknown, truncated, remote, or unseparable refusals fail closed.
