@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1093 — 2026-12-12
+
+Search engine teardown now aborts in-flight embedding-model downloads via `AbortSignal` instead of leaving an abandoned desk's 30 MB HuggingFace download running on the MCP server's event loop after a destination switch or session shutdown.
+
+Desk's MCP server now vendors Ouro UI v1.3.1026, moved by Ouro Current.
+
+Desk's spend ledger now tracks live shared REST `used` counts across 5,000- and 15,000-limit tokens on the same account: it reads MS Desk's per-token `<kind>.t<16hex>.rate` files (and keeps an ambient work `GH_TOKEN`'s observations in its own per-token file instead of overwriting `work.rate`), holds work REST reads once live `used` reaches 5,000 less `MS_DESK_GH_PAT_RESERVE` (default 750), tolerates small GitHub `x-ratelimit-reset` jitter within the same window, enforces `<kind>.core.hold` bucket holds, weights `cost` rows and ignores `limited` annotations in `calls.log`, and reuses the shim's `logins/<id>` cache to avoid redundant `GET /user` probes across Desk MCP processes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1092 — 2026-12-12
 
 Desk's MCP server now vendors Ouro UI v1.3.1025, moved by Ouro Current.
