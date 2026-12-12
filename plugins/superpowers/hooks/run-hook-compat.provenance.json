@@ -2,10 +2,10 @@
   "schema_version": 1,
   "source": {
     "repository": "obra/superpowers",
-    "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+    "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
     "source_path": "hooks/run-hook.cmd",
     "path": "plugins/superpowers/hooks/upstream/run-hook.cmd",
-    "sha256": "324b298bd370d6f3ea71c165e0b732d5678e5cff68d0d7f7e47c13bc2cb2559a"
+    "sha256": "3facdb14c66696caeb49aa2e4ef7cac52a5f6dd54ede160e1239452d3c44cdf4"
   },
   "transform": {
     "id": "split-batch-unix-v1",
@@ -19,7 +19,7 @@
     },
     {
       "path": "plugins/superpowers/hooks/run-hook-unix",
-      "sha256": "1e914f95b4b91e24935c74cd89af39f8e3411844738bd5f4d45a3b4f5ac2dc3d"
+      "sha256": "408e8239c0a996c6af9ff4c587f315acaf65c35757f6dd3ac81463fa05904b7f"
     }
   ]
 }
