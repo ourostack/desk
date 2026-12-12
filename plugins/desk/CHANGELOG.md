@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1089 — 2026-12-12
+
+A send-back sent to `task_signoff` without `reason` and `return_reason` now gets one error that names both fields and their allowed values. It used to name one field per call. The error for an invalid `outcome` now also says what a refusal needs.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1088 — 2026-12-12
 
 Desk's MCP server now vendors Ouro UI v1.3.1022, moved by Ouro Current.

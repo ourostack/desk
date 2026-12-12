@@ -1,1 +1,0 @@
-A send-back sent to `task_signoff` without `reason` and `return_reason` now gets one error that names both fields and their allowed values. It used to name one field per call. The error for an invalid `outcome` now also says what a refusal needs.
