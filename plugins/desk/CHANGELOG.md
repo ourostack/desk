@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1095 — 2026-12-12
+
+`acquireSyncLock` now reuses `readOwnProcessStart()` when reading the current process's start time instead of spawning a new OS query (PowerShell `Get-CimInstance` on Windows) on each lock acquisition.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1094 — 2026-12-12
 
 Desk's MCP server now vendors Ouro UI v1.3.1027, moved by Ouro Current.
