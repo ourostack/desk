@@ -126,16 +126,20 @@ export function publishPullRequest(args) {
   }
 }
 
+/** True ONLY when publication failed deterministically before or during the push itself (never on push timeouts or post-push API/readback errors). */
+export const confirmedUnpublishedError = (error) => error?.pushRefused === true || error?.beforePush === true
+
 function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
   // Both candidates must be object ids: a head or base that was never read would build a branch name, and a command, with nothing in them.
   if (!OBJECT_ID.test(String(head)) || !OBJECT_ID.test(String(onto))) {
-    throw Object.assign(new Error("Run it again: Desk has no readable commit to publish, so nothing was pushed"), { code: "pr_publication_run_it_again_desk_has_no" })
+    throw Object.assign(new Error("Run it again: Desk has no readable commit to publish, so nothing was pushed"), { code: "pr_publication_run_it_again_desk_has_no", beforePush: true })
   }
   // `get-url` names a configured remote's address; `ls-remote --get-url` also takes an address as the remote and reads rewrite rules, still without the network.
   let remote = git(["remote", "get-url", upstream.remote])
   if (remote.status !== 0 || remote.stdout.trim() === "") remote = git(["ls-remote", "--get-url", upstream.remote])
-  if (remote.status !== 0 || remote.stdout.trim() === "") throw Object.assign(new Error("Run it again: nothing was pushed because Git's read of the publication remote's address was cut off or the remote is not configured"), { code: "pr_publication_run_it_again_git_could_not" })
-  const repo = repository(remote.stdout.trim())
+  if (remote.status !== 0 || remote.stdout.trim() === "") throw Object.assign(new Error("Run it again: nothing was pushed because Git's read of the publication remote's address was cut off or the remote is not configured"), { code: "pr_publication_run_it_again_git_could_not", beforePush: true })
+  let repo
+  try { repo = repository(remote.stdout.trim()) } catch (error) { error.beforePush = true; throw error }
   const base = upstream.merge.replace(/^refs\/heads\//u, "")
   const branch = `desk/publish/${head}`
   // `spawnGit` is a test seam over `spawnSync`; only the real one asks which account can reach the repository.

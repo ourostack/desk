@@ -786,6 +786,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   let deliveredCount = 0
   let deliveredPathsCount = 0
   let partialDelivery = false
+  let lastPartialPaths = []
+  let lastPartialBlocking = []
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
   const diagnostic = settlementDiagnostic(settleSaves({ root, env, spawnGit, clock: publicationClock }))
   if (diagnostic !== "") stderr.write(diagnostic)
@@ -807,12 +809,25 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "pending_unreadable", paths: [], error: null })
     }
     if (pending.length === 0) {
+      // Never blanket-wipe `pending_isolations`: retire ONLY receipts whose candidate is confirmed merged onto `@{u}` and whose `base_head` is an ancestor of `HEAD`.
+      const confirmedMerged = new Set(
+        (Array.isArray(statusBefore?.pending_isolations) ? statusBefore.pending_isolations : [])
+          .filter((item) =>
+            item !== null && typeof item === "object" &&
+            run(spawnGit, root, ["merge-base", "--is-ancestor", item.candidate, "@{u}"]).status === 0 &&
+            run(spawnGit, root, ["merge-base", "--is-ancestor", item.base_head, "HEAD"]).status === 0,
+          )
+          .map((item) => item.candidate),
+      )
       // A fast-forward push proves the remote is reachable and holds this desk's history, so an earlier pull failure no longer describes the desk.
-      updateSyncStatus(root, env, {
-        blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null, pending_isolations: [],
+      updateSyncStatus(root, env, (current) => ({
+        blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
         unpushed: 0, error: null, error_detail: null, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+        ...(confirmedMerged.size > 0 && Array.isArray(current?.pending_isolations)
+          ? { pending_isolations: current.pending_isolations.filter((item) => !confirmedMerged.has(item?.candidate)) }
+          : {}),
         ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
-      })
+      }))
       return { result: "ok" }
     }
     const headBeforeDeliver = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
@@ -826,48 +841,68 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const promotedDelivered = outcome.promoted?.delivered ?? []
     const deliveredNow = [...new Set([...promotedDelivered, ...outcome.delivered])]
     if (outcome.promoted !== undefined) {
-      partialDelivery = true
+      if (outcome.promoted.partial === true) {
+        partialDelivery = true
+        lastPartialPaths = outcome.promoted.paths
+        lastPartialBlocking = outcome.promoted.blocking
+      } else {
+        partialDelivery = false
+        lastPartialPaths = []
+        lastPartialBlocking = []
+      }
       deliveredPathsCount += outcome.promoted.delivered_paths_count
       pushedAt ??= new Date().toISOString()
+    }
+    if (deliveredNow.length > 0) {
+      deliveredCount += deliveredNow.length
+      pushedAt = new Date().toISOString()
+    }
+    let partialPaths = []
+    if (outcome.state === "partial") {
+      partialDelivery = true
+      deliveredPathsCount += outcome.delivered_paths.length
+      pushedAt ??= new Date().toISOString()
+      partialPaths = [...new Set([...outcome.paths, ...outcome.skipped.flatMap((skip) => skip.paths)])]
+      lastPartialPaths = partialPaths
+      lastPartialBlocking = outcome.blocking
     }
     const hasExplicitQuarantine = Object.hasOwn(outcome, "quarantine")
     const clearedQuarantine = outcome.state === "delivered" || outcome.state === "nothing" || (hasExplicitQuarantine && outcome.quarantine === null)
     const quarantinePatch = outcome.state === "partial"
-      ? { quarantine: outcome.quarantine }
+      ? {
+        quarantine: outcome.quarantine,
+        partial_delivery: true,
+        paths: partialPaths,
+        blocking: outcome.blocking,
+        last_delivered_count: deliveredCount,
+        last_delivered_paths_count: deliveredPathsCount,
+        error: outcome.error,
+        error_detail: outcome.error_detail,
+      }
       : clearedQuarantine
-        ? { quarantine: null }
+        ? { quarantine: null, partial_delivery: false, paths: [], blocking: [] }
         : hasExplicitQuarantine
           ? { quarantine: outcome.quarantine }
           : {}
     const retireSet = new Set(Array.isArray(outcome.retire_pending) ? outcome.retire_pending : [])
-    // Retire promoted/merged/superseded pending isolation receipts ONLY inside the same atomic status write that persists `delivered` and `quarantine` (C2-2).
+    // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
     updateSyncStatus(root, env, (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
       publication: outcome.publication ?? null,
       ...quarantinePatch,
-      ...(clearedQuarantine
-        ? { pending_isolations: [] }
-        : retireSet.size > 0 && Array.isArray(current?.pending_isolations)
-          ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
-          : {}),
+      ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
+        ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
+        : {}),
     }))
-    if (deliveredNow.length > 0) {
-      deliveredCount += deliveredNow.length
-      pushedAt = new Date().toISOString()
-    }
     if (outcome.state === "partial") {
-      partialDelivery = true
-      deliveredPathsCount += outcome.delivered_paths.length
-      pushedAt ??= new Date().toISOString()
       // If another commit arrived locally while we were publishing, run one more round to deliver it too before stopping.
       const headNow = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
       if (headNow !== "" && headNow !== outcome.quarantine.base_head && round + 1 < MAX_ROUNDS) continue
-      const allPaths = [...new Set([...outcome.paths, ...outcome.skipped.flatMap((skip) => skip.paths)])]
       return recordBlocked({
         root, env, spawnGit, fileProblem, pushedAt,
         reason: outcome.reason,
-        paths: allPaths,
+        paths: partialPaths,
         blocking: outcome.blocking,
         error: outcome.error,
         errorDetail: outcome.error_detail,
@@ -882,16 +917,24 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     // Distinguish absent `outcome.quarantine` (transient early failure: retain prior quarantine/partial state)
     // from explicit `outcome.quarantine === null` (verified clearance: never resurrect a cleared checkpoint).
     const effectiveQuarantine = clearedQuarantine ? null : (hasExplicitQuarantine ? outcome.quarantine : quarantine)
-    const retainPriorPartial = !clearedQuarantine && effectiveQuarantine !== null && statusBefore?.partial_delivery === true
-    const retainedPartial = partialDelivery || retainPriorPartial
+    const retainPriorPartial = !clearedQuarantine && effectiveQuarantine !== null && (statusBefore?.partial_delivery === true || lastPartialPaths.length > 0)
+    const retainedPartial = !clearedQuarantine && (partialDelivery || retainPriorPartial)
     const outcomePaths = outcome.state === "failed"
       ? (Array.isArray(outcome.paths) ? outcome.paths : [])
       : outcome.skipped.flatMap((skip) => skip.paths)
     const outcomeBlocking = Array.isArray(outcome.blocking) ? outcome.blocking : []
-    const fallbackPaths = outcome.promoted?.paths?.length > 0 ? outcome.promoted.paths : (retainPriorPartial && Array.isArray(statusBefore?.paths) ? statusBefore.paths : [])
-    const fallbackBlocking = outcome.promoted?.blocking?.length > 0 ? outcome.promoted.blocking : (retainPriorPartial && Array.isArray(statusBefore?.blocking) ? statusBefore.blocking : [])
-    const paths = outcomePaths.length > 0 ? outcomePaths : fallbackPaths
-    const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : fallbackBlocking
+    const fallbackPaths = outcome.promoted?.partial === true && outcome.promoted.paths.length > 0
+      ? outcome.promoted.paths
+      : lastPartialPaths.length > 0
+        ? lastPartialPaths
+        : (retainPriorPartial && Array.isArray(statusBefore?.paths) ? statusBefore.paths : [])
+    const fallbackBlocking = outcome.promoted?.partial === true && outcome.promoted.blocking.length > 0
+      ? outcome.promoted.blocking
+      : lastPartialBlocking.length > 0
+        ? lastPartialBlocking
+        : (retainPriorPartial && Array.isArray(statusBefore?.blocking) ? statusBefore.blocking : [])
+    const paths = outcomePaths.length > 0 ? outcomePaths : (clearedQuarantine ? [] : fallbackPaths)
+    const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (clearedQuarantine ? [] : fallbackBlocking)
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
     return recordBlocked({
