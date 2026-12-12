@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1101 — 2026-12-12
+
+Desk's MCP server now vendors Ouro UI core v1.14.6, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1100 — 2026-12-12
 
 Issue drains now cap comment-history lookbacks for bot-repeat detection and cross-reference attribution to the three newest pages, share the fetched tail across checks on the same issue, and match recently edited status comments directly from the poll's `since` read so long issues with no match are never paged whole. Body-edit attribution also handles GitHub's rolling 100-edit cap on `Issue.userContentEdits` without falsely waking every other bot refresh once an issue reaches 100 edits, while still failing safe if the previous baseline's tail rolls off or the edit history lags. Repositories with zero open issues now seed a delta cursor so polls between hourly full syncs use conditional ETag requests ([issue drains](docs/issue-drains.md)).
