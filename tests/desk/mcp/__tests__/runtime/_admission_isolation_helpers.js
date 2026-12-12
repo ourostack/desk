@@ -80,31 +80,54 @@ for (const line of lines) {
     process.exit(2)
   }
   if (config.allowAll) continue
-  const treeFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", localSha], { encoding: "utf8" })
-    .split("\\0").filter(Boolean)
+  const treeEntries = execFileSync("git", ["ls-tree", "-r", "-z", localSha], { encoding: "utf8" })
+    .split("\\0").filter(Boolean).map((entry) => {
+      const tab = entry.indexOf("\\t")
+      const [mode, type, oid] = entry.slice(0, tab).split(" ")
+      return { mode, type, oid, file: entry.slice(tab + 1) }
+    })
   const errors = []
-  if (config.requirePinned && !treeFiles.includes(${JSON.stringify(pinnedPath)})) {
+  if (config.requirePinned && !treeEntries.some((entry) => entry.file === ${JSON.stringify(pinnedPath)})) {
     errors.push({ path: ${JSON.stringify(pinnedPath)}, reason: "pinned allowlisted file cannot be removed" })
   }
-  const hasHtml = treeFiles.some((f) => f.endsWith(".html"))
+  const hasHtml = treeEntries.some((entry) => entry.file.endsWith(".html"))
   if (config.globalFailWhenNoHtml && !hasHtml) {
     process.stderr.write("cit.context-guard.tree/1\\n")
     process.stderr.write("::error::global-invariant: paired artifact constraint failed\\n")
     process.exit(1)
   }
-  for (const file of treeFiles) {
-    if (file.endsWith(".html")) {
-      errors.push({ path: file, reason: "disallowed HTML artifact in context repository" })
+  const contentEntries = treeEntries.filter((entry) =>
+    entry.type === "blob" && !entry.file.endsWith(".html") && !(config.sequentialReveal && hasHtml) && !entry.file.endsWith(".zip")
+  )
+  const forbiddenOids = new Set()
+  if (contentEntries.length > 0) {
+    const uniqueOids = [...new Set(contentEntries.map((entry) => entry.oid))]
+    const raw = execFileSync("git", ["cat-file", "--batch"], { input: uniqueOids.join("\\n") + "\\n" })
+    let offset = 0
+    for (const oid of uniqueOids) {
+      const nl = raw.indexOf(0x0a, offset)
+      if (nl < 0) break
+      const header = raw.subarray(offset, nl).toString("utf8").trim().split(" ")
+      offset = nl + 1
+      if (header[1] === "missing") continue
+      const size = Number(header[2])
+      const content = raw.subarray(offset, offset + size).toString("utf8")
+      offset += size + 1
+      if (content.includes("FORBIDDEN_CONTENT_MARKER")) forbiddenOids.add(oid)
+    }
+  }
+  for (const entry of treeEntries) {
+    if (entry.file.endsWith(".html")) {
+      errors.push({ path: entry.file, reason: "disallowed HTML artifact in context repository" })
       continue
     }
     if (config.sequentialReveal && hasHtml) continue
-    if (file.endsWith(".zip")) {
-      errors.push({ path: file, reason: "disallowed archive file in context repository" })
+    if (entry.file.endsWith(".zip")) {
+      errors.push({ path: entry.file, reason: "disallowed archive file in context repository" })
       continue
     }
-    const content = execFileSync("git", ["show", localSha + ":" + file], { encoding: "utf8" })
-    if (content.includes("FORBIDDEN_CONTENT_MARKER")) {
-      errors.push({ path: file, reason: "forbidden synthetic payload marker" })
+    if (forbiddenOids.has(entry.oid)) {
+      errors.push({ path: entry.file, reason: "forbidden synthetic payload marker" })
     }
   }
   if (errors.length > 0) {
