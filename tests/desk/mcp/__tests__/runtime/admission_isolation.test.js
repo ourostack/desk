@@ -2394,6 +2394,12 @@ test("Wave2 edges: C4 revert/delete/mode/binary/corrupt/faults and C2 promoted e
   assert.equal(wComb2.result, "blocked")
   assert.match(bare(comb.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /- comb2/u)
   assert.equal(bare(comb.origin, ["show", "main:desks/alice/tandem-design/headers-model/spec.md"]), "upstream edited spec\n")
+  // Repeated remote-conflict partial round must deduplicate couplings by `from\0to` (no linear growth across rounds).
+  const couplingsBeforeRepeat = readSyncStatus({ root: comb.desk, env: process.env }).quarantine?.couplings ?? []
+  await commitFiles(comb.desk, { "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- comb1\n- comb2\n- comb2b\n" }, "bob comb2b")
+  assert.equal((await runPushWorker({ root: comb.desk, env: process.env, clock: instantClock, publicationClock: server.clock, debounceMs: 0, spawnGit: combSpawn, fileProblem() {} })).result, "blocked")
+  const couplingsAfterRepeat = readSyncStatus({ root: comb.desk, env: process.env }).quarantine?.couplings ?? []
+  assert.equal(couplingsAfterRepeat.length, couplingsBeforeRepeat.length, `repeated remote-conflict partial rounds must not grow couplings: ${JSON.stringify(couplingsAfterRepeat)}`)
 
   // Repair workbench.html + add bob comb3 while spec.md still has a remote conflict -> initial.ok partial delivery preserves couplings and retires promoted candidate.
   await commitFiles(comb.desk, {
@@ -2961,9 +2967,39 @@ test("Wave4 C-cap & D: MAX_PENDING_ISOLATIONS full fails closed before pushing w
     },
   })
   assert.equal(settleCap.rebased.length, 0)
+  assert.match(settleCap.errors.join("; "), /8\/8 unresolved publication receipt/u)
   assert.equal(capServer.pushes.length, pushesBeforeRebase, "rebaseSave must NOT push when pending_isolations cap is full")
   assert.equal(readPendingIsolations({ root: capFix.desk, env: process.env }).length, 8)
   assert.ok(readPendingIsolations({ root: capFix.desk, env: process.env }).some((e) => e.candidate === capHead), "existing receipt must not be evicted by rebaseSave cap check")
+
+  // rebaseSave write_failed diagnostic must say could not persist receipt (NOT 0/8 cap).
+  const rebaseBlocker = path.join(path.dirname(capFix.desk), "rebase-not-a-dir")
+  writeFileSync(rebaseBlocker, "file")
+  let armedRebaseWf = false
+  let postPruneReads = 0
+  const flipRebaseEnv = { ...process.env }
+  Object.defineProperty(flipRebaseEnv, "XDG_STATE_HOME", {
+    enumerable: true,
+    get() {
+      if (!armedRebaseWf) return process.env.XDG_STATE_HOME
+      postPruneReads += 1
+      return postPruneReads > 2 ? rebaseBlocker : process.env.XDG_STATE_HOME
+    },
+  })
+  const settleWf = settleSaves({
+    root: capFix.desk, env: flipRebaseEnv, clock: capServer.clock,
+    spawnGit: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("prune")) armedRebaseWf = true
+      if (cmd === "gh" && args[0] === "pr" && args[1] === "view") {
+        return { status: 0, stdout: JSON.stringify({ state: "OPEN", mergeable: "CONFLICTING", baseRefOid: capBase, headRefOid: capHead }), stderr: "" }
+      }
+      if (cmd === "gh" && args[0] === "pr" && args[1] === "list") return { status: 0, stdout: "[]", stderr: "" }
+      return capServer.spawnGit(cmd, args, opts)
+    },
+  })
+  assert.equal(settleWf.rebased.length, 0)
+  assert.match(settleWf.errors.join("; "), /could not persist the publication receipt before pushing/u)
+  assert.doesNotMatch(settleWf.errors.join("; "), /0\/8/u)
 
   // Part 2 (Invariant D): mid-push commit triggers internal deliverUntilDone `continue`, then Round 1 fails offline -> paths and blocking MUST survive!
   const dFix = await mkCrewFixture({ prPolicy: false })

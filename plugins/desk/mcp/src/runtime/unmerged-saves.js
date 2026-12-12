@@ -579,7 +579,10 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   if (pendingMatch !== undefined) {
     const recorded = recordPendingIsolation({ root, env, entry: { ...pendingMatch, candidate: built.head, onto: main } })
     if (!recorded.ok) {
-      ;(outcome.errors ??= []).push(`${save.url}: rebase deferred because Desk already tracks ${recorded.count}/${recorded.limit} unresolved publication receipt(s)`)
+      const reason = recorded.reason === "cap_full"
+        ? `Desk already tracks ${recorded.count}/${recorded.limit} unresolved publication receipt(s)`
+        : "Desk could not persist the publication receipt before pushing"
+      ;(outcome.errors ??= []).push(`${save.url}: rebase deferred because ${reason}`)
       return "waiting"
     }
   }

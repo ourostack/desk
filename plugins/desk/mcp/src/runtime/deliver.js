@@ -1424,12 +1424,13 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
             })),
             ...preservedRemoteConflicts,
           ]
-          // Retain both newly expanded seed->target couplings and any prior coupling referencing a preserved remote conflict.
+          // Retain both newly expanded seed->target couplings and any prior coupling referencing a preserved remote conflict, deduped by `from\0to`.
           const conflictSet = new Set(remoteQuarantineConflicts)
-          const mergedCouplings = [...expanded.couplings]
+          const couplingByEdge = new Map(expanded.couplings.map((edge) => [`${edge.from}\0${edge.to}`, edge]))
           for (const edge of priorCouplings) {
-            if (conflictSet.has(edge.from) || conflictSet.has(edge.to)) mergedCouplings.push(edge)
+            if (conflictSet.has(edge.from) || conflictSet.has(edge.to)) couplingByEdge.set(`${edge.from}\0${edge.to}`, edge)
           }
+          const mergedCouplings = [...couplingByEdge.values()]
 
           // Revalidate the COMPLETE resulting candidate against the unchanged authoritative guard through the shared synthetic publisher.
           const revalidated = publishSyntheticCandidate({
