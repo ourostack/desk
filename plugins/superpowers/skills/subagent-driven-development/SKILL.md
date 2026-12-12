@@ -16,9 +16,9 @@ Use `superpowers:executing-plans` instead if no subagent tool is available or yo
 
 ## Setup
 
-1. Ensure an isolated workspace via `superpowers:using-git-worktrees`. Never implement directly on `main`/`master` without explicit consent.
+1. Ensure an isolated workspace via `superpowers:using-git-worktrees`. Before dispatching Task 1, read [references/branch-guard.md](references/branch-guard.md) and follow it (if `git branch --show-current` prints `main` or `master`, create a branch before any edit unless your human partner explicitly asked to work on `main`).
 2. Create or locate this plan's workspace by running `bash scripts/sdd-workspace PLAN_FILE` (by absolute path from the working tree). It prints the plan's git-ignored directory (under `<repo-root>/.superpowers/sdd/`) for ledger, briefs, reports, and review packages.
-3. Check `<workspace>/progress.md`. If it already exists, read [references/resuming.md](references/resuming.md) first so you resume accurately rather than re-dispatching completed tasks. Otherwise initialize it with `# SDD ledger — plan: <plan file path>`. Trust the ledger and `git log` over conversation memory after compaction.
+3. Check `<workspace>/progress.md`. If it already exists, read [references/resuming.md](references/resuming.md) first so you resume accurately rather than re-dispatching completed tasks. Otherwise initialize it with `# SDD ledger — plan: <plan file path>`. Trust the ledger and `git log` over conversation memory after compaction (note `git clean -fdx` destroys the git-ignored workspace: completed tasks can be recovered from `git log`, but rulings and deferred minors are not in git and are lost).
 4. Read the plan once (and its referenced Spec, if present; note in the ledger if no spec is reachable). Create a todo per task.
 5. Before Task 1, read [references/preflight.md](references/preflight.md) and run the cross-task conflict scan, recording its table and rulings in the ledger.
 
@@ -40,7 +40,7 @@ While waiting on subagents, do local bookkeeping if any exists; when genuinely i
 
 Record `BASE` (`git rev-parse HEAD`) before dispatching—never use `HEAD~1`, which truncates multi-commit tasks.
 
-- Generate the task brief with `bash scripts/task-brief PLAN_FILE N` (absolute path, from the working tree). Keep exact values, signatures, and test cases in the brief only; never make a subagent read the full plan.
+- Generate the task brief with `bash scripts/task-brief PLAN_FILE N` (absolute path, from the working tree)—it writes the plan header (whose Global Constraints bind every task) and the task's full text to a uniquely named file. Keep exact values, signatures, and test cases in the brief only; never make a subagent read the full plan.
 - Pass: one-line project context, the brief path, needed interfaces/decisions from earlier tasks (not accumulated prior-task history), any ambiguity resolution, and a report path (`…/task-N-report.md`).
 - Keep the no-nested-subagents contract from [implementer-prompt.md](implementer-prompt.md): implementers do not spawn helpers or duplicate reviewers.
 - Include pointers to any parked ledger findings in the same area. Record the implementer's agent ID for fix-loop resumes. Dispatch implementation tasks sequentially to avoid conflicts.

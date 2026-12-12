@@ -4,7 +4,7 @@ Part of `superpowers:writing-skills`: frontmatter, naming, description design, a
 
 ## Frontmatter & Structure
 
-- Required YAML fields: `name` (lowercase letters, digits, hyphens; <=64 chars, matching directory) and `description` (<=1024 chars; aim for ~100–220 chars since descriptions load on every turn).
+- Required YAML fields: `name` (max 64 chars; lowercase letters, digits, and hyphens only, matching the directory name, with no leading, trailing, or doubled hyphens) and `description` (max 1,024 chars; aim for ~100–220 chars since descriptions load on every turn).
 - Write `description` in third person starting with `"Use when..."`, stating **only triggering conditions and symptoms**—never summarize the skill's workflow, or agents may act on the summary instead of reading the skill.
 - Name skills by what they do (gerunds or concrete action names like `condition-based-waiting`, `root-cause-tracing`).
 
@@ -40,7 +40,8 @@ Include concrete search keywords (error messages, symptoms, tool names) without 
 
 ## Token Efficiency
 
-Frequently-loaded skills compete with conversation context on every turn:
-- Target <150 words for startup/always-on skills and <500 words for ordinary skills where practical.
-- Link `--help` or companion reference files rather than repeating CLI flags or long reference tables inline.
-- Cross-reference sibling skills by name (`superpowers:test-driven-development`) instead of duplicating their steps or using `@file` links that force-load large files upfront.
+Startup-injected skills load into every conversation, and on-demand `SKILL.md` files compete with conversation history once loaded (after compaction, Claude Code re-attaches invoked skills truncated at 20,000 characters):
+- **Startup / bootstrap skills:** aim for `<500 words` (`wc -w path/to/skill/SKILL.md`).
+- **On-demand `SKILL.md` files:** keep under 20,000 bytes (`wc -c path/to/skill/SKILL.md`).
+- Move heavy reference material or conditional workflows into `references/` so agents read them fresh on demand, and link `--help` rather than repeating CLI flags inline.
+- Write only what the agent would not know or do without being told; cross-reference sibling skills by name (`superpowers:test-driven-development`) instead of duplicating their steps or using `@file` links that force-load large files upfront.

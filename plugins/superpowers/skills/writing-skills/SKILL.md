@@ -31,7 +31,7 @@ skills/<skill-name>/
 
 ## Frontmatter & Discovery
 
-YAML frontmatter requires `name` (lowercase letters, digits, hyphens; <=64 chars, matching the directory name) and `description` (<=1024 chars, ideally compact because it loads on every turn).
+YAML frontmatter requires `name` (lowercase letters, digits, and hyphens only—no leading, trailing, or doubled hyphens; <=64 chars, matching the directory name) and `description` (`description` max 1024 chars, ideally compact because it loads on every turn).
 
 Write `description` in third person stating **only when to trigger** ("Use when...")—never summarize the skill's workflow, or agents may follow the summary and skip reading the skill. See [references/discovery.md](references/discovery.md) for naming, keywords, token budgets, and cross-referencing.
 
@@ -62,6 +62,6 @@ For wording changes, micro-test with fresh single-shot contexts (5+ reps per var
 
 ## Pre-Deploy Check
 
-- Frontmatter follows the Agent Skills spec (`name` matches folder, concise `description` starts with "Use when...", <=1024 chars).
+- Frontmatter follows the Agent Skills spec (`name` uses only lowercase letters, digits, and single non-edge hyphens, <=64 chars, and matches folder; concise `description` starts with "Use when...", max 1024 chars).
 - Guidance uses positive recipes for shaping tasks and calm, concrete criteria for invariants—no ALL-CAPS boosters, history narratives, or redundant tables.
 - Verified against realistic baseline/after scenarios (or retrieval tests for pure reference skills).
