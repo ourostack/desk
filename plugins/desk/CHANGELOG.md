@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1099 — 2026-12-12
+
+Merge-when-green relays now read existing status comments through `readAccount` when one is configured, keeping all relay reads off the writing account's quota. `drains.js` preserves Windows `;`-delimited `Path`/`PATH` and strips `GH_TOKEN`/`GITHUB_TOKEN`/`GH_ENTERPRISE_TOKEN`/`GH_HOST` case-insensitively when invoking `gh`, forwards `env` through `runDrainsCli` to default `connectGithub` and `gh auth status` calls, and resolves `gh`'s active login from `%APPDATA%\GitHub CLI\hosts.yml` and `%USERPROFILE%\.config\gh\hosts.yml` on Windows in the spend ledger.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1098 — 2026-12-12
 
 Desk's MCP server now vendors Ouro UI v1.3.1030, moved by Ouro Current.
