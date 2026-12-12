@@ -19,7 +19,7 @@ import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
 import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
-import { ackWake, connectGithub, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, pollDrains, readDrainConfig, readDrainStates, whyOf, withDrainLock } from "./drains.js"
+import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, pollDrains, readDrainConfig, readDrainStates, whyOf, withDrainLock } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
 const deskLabel = ({ version, release }) => (release ? `${version} ${release.slice(0, 8)}` : version)
@@ -83,10 +83,8 @@ function withDesk(result, { script, env }) {
 }
 
 /** The github.com logins signed in to the GitHub CLI, active first; empty when it cannot be asked. */
-function ghSignedIn() {
-  const cleaned = { ...process.env, PATH: ["/opt/homebrew/bin", "/usr/local/bin", process.env.PATH].filter(Boolean).join(":") }
-  for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST"]) delete cleaned[name]
-  const result = spawnSync("gh", ["auth", "status", "--hostname", "github.com"], { encoding: "utf8", timeout: 10_000, env: cleaned, windowsHide: true })
+function ghSignedIn(env) {
+  const result = spawnSync("gh", ["auth", "status", "--hostname", "github.com"], { encoding: "utf8", timeout: 10_000, env: ghCliEnv(env), windowsHide: true })
   return signedInAccounts(`${result.stdout}\n${result.stderr}`)
 }
 
@@ -247,6 +245,8 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
   })
 }
 
-export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect = connectGithub, listProcesses = psList, signedIn = ghSignedIn, fetchHooks = fetch, hookToken = ghToken }) {
-  return runCli(drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken }) {
+  const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
+  const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
+  return runCli(drainsCli({ script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }
