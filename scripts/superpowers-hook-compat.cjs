@@ -14,8 +14,25 @@ const OUTPUT_PATHS = [CMD, UNIX, PROVENANCE];
 const defaultRoot = path.resolve(__dirname, "..");
 const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 
+// Upstream's newer wrapper has no CMDBLOCK: its Unix half is a run of ":; " lines
+// that cmd reads as labels, followed by the batch half.
+function transformPrefixed(raw, text) {
+  const lines = text.split("\n");
+  let count = 0;
+  while (count < lines.length && lines[count].startsWith(":; ")) count += 1;
+  const unixLines = lines.slice(0, count).map((line) => line.slice(3));
+  const batch = lines.slice(count).join("\n");
+  if (!Buffer.from(text).equals(raw) || count === 0 || !/^exec |; exec /u.test(unixLines[unixLines.length - 1])
+    || !batch.startsWith("@echo off\n") || !/\nexit \/b (?:0|%ERRORLEVEL%)\n$/u.test(batch)) {
+    throw new Error("Superpowers hook compatibility: unknown batch/Unix layout; requalify the downstream transform");
+  }
+  const trampoline = ':; d="${0%[/\\\\]*}"; if [ "$d" = "$0" ]; then d=.; fi; exec "${BASH:-bash}" "$d/run-hook-unix" "$@"; exit $?\n';
+  return { cmd: trampoline + batch, unix: "# Unix: run the named script directly\n" + unixLines.join("\n") + "\n" };
+}
+
 function transform(raw) {
   const text = raw.toString("utf8");
+  if (text.startsWith(":; ")) return transformPrefixed(raw, text);
   const opening = ": << 'CMDBLOCK'\n";
   const closing = "\nCMDBLOCK\n";
   const end = text.indexOf(closing);

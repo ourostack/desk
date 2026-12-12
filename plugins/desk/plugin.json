@@ -37,7 +37,7 @@
       "dependencies": {
         "superpowers": {
           "path": "../superpowers",
-          "version": "7.0.3",
+          "version": "7.0.4",
           "resolution": "flattened",
           "bundleMetadata": "plugins/desk/activation/copilot-root.flattened-bundle.json"
         },

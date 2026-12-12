@@ -91,6 +91,18 @@ test("split transform retains executable CMD apostrophes and refreshed Unix foot
   assert.equal(outputs.unix, unix)
 })
 
+test("transform splits upstream's colon-prefixed wrapper into the same CMD and Unix halves", () => {
+  const batch = "@echo off\nif \"%~1\"==\"\" exit /b 1\n\"%BASH_EXE%\" \"%~dp0%~1\" %2\nexit /b %ERRORLEVEL%\n"
+  const raw = ':; [ $# -ge 1 ] || exit 0\n:; SCRIPT_NAME="$1"; shift; exec "$BASH" "$SCRIPT_NAME" "$@"\n' + batch
+  const outputs = compat.transform(Buffer.from(raw))
+  assert.ok(outputs.cmd.endsWith("\n" + batch))
+  assert.match(outputs.cmd, /^:; d=.*run-hook-unix/)
+  assert.equal(outputs.unix, '# Unix: run the named script directly\n[ $# -ge 1 ] || exit 0\nSCRIPT_NAME="$1"; shift; exec "$BASH" "$SCRIPT_NAME" "$@"\n')
+  for (const bad of [":; echo hi\n" + batch, ':; exec x\n@echo off\necho no exit\n', ':; exec x\n' + batch + "extra\n"]) {
+    assert.throws(() => compat.transform(Buffer.from(bad)), /layout/)
+  }
+})
+
 test("invalid source identity and missing raw input fail before downstream writes", (t) => {
   const { root, hooks } = fixture(t)
   compat.generate({ root })
