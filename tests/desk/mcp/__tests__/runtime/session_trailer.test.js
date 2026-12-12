@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -253,22 +253,22 @@ test("a chained commit-msg hook runs first, keeps its failure, and its additions
 
 test("a commit is refused, with a reason, when the chained hook cannot be read", async () => {
   const dir = await repo()
-  const hooks = path.join(dir, ".git", "hooks")
-  const chained = path.join(hooks, "commit-msg.desk-chained")
+  const chained = path.join(dir, ".git", "hooks", "commit-msg.desk-chained")
   mkdirSync(chained)
   const dirRefused = commit(dir, "Subject")
   assert.notEqual(dirRefused.status, 0)
   assert.match(dirRefused.stderr, /could not read .*Desk's own hook/u)
   if (process.platform !== "win32") {
-    rmSync(chained, { recursive: true, force: true })
-    writeFileSync(chained, "#!/bin/sh\nexit 0\n")
-    chmodSync(chained, 0o111)
+    const modeDir = await repo()
+    const unreadable = path.join(modeDir, ".git", "hooks", "commit-msg.desk-chained")
+    writeFileSync(unreadable, "#!/bin/sh\nexit 0\n")
+    chmodSync(unreadable, 0o111)
     try {
-      const modeRefused = commit(dir, "Again", {}, [], "unreadable.txt")
+      const modeRefused = commit(modeDir, "Again")
       assert.notEqual(modeRefused.status, 0)
       assert.match(modeRefused.stderr, /could not read .*Desk's own hook/u)
     } finally {
-      chmodSync(chained, 0o755)
+      chmodSync(unreadable, 0o755)
     }
   }
 })
