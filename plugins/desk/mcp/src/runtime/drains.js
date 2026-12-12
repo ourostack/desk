@@ -29,6 +29,8 @@ const TURNS_KEPT = 50
 const GONE_MS = 30 * 24 * 3_600_000
 const MAX_TITLES = 20
 const PAGE = 100
+/** A comment-history lookup (`repeatsPrevious`, `selfCaused`) stops after this many newest pages, so a long issue with no match is never paged whole. */
+const COMMENT_LOOKBACK_PAGES = 3
 const EDIT_FIELDS = "totalCount pageInfo { hasNextPage hasPreviousPage startCursor endCursor } nodes { id editedAt deletedAt editor { __typename login } }"
 const EDITS_FORWARD = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) { rateLimit { cost } repository(owner: $owner, name: $name) { issue(number: $number) { updatedAt userContentEdits(first: 100, after: $cursor) { ${EDIT_FIELDS} } } } }`
 const EDITS_BACKWARD = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) { rateLimit { cost } repository(owner: $owner, name: $name) { issue(number: $number) { updatedAt userContentEdits(last: 100, before: $cursor) { ${EDIT_FIELDS} } } } }`
@@ -562,7 +564,7 @@ async function newsView(api, repo, items, affordable) {
 // The scan stops at once on an edit that is not a bot's (or has no editor, no id, no time, or is deleted): that is news.
 
 const pagesFor = (total) => Math.ceil(total / PAGE) + 1
-const emptySide = () => ({ cursor: null, pages: 0, done: false })
+const emptySide = () => ({ cursor: null, pages: 0, done: false, seen: 0, old: 0, tail: [] })
 
 function newScan(before) {
   const edits = before.edits
@@ -586,16 +588,28 @@ const NEWS = { kind: "news" }
 
 const validPage = (page) => Array.isArray(page.edits) && Number.isInteger(page.total) && typeof page.updatedAt === "string" && typeof page.hasMore === "boolean"
 
+// GitHub caps `Issue.userContentEdits` at a rolling window of the newest 100 edits (`totalCount` stays 100 as older edits roll off).
+// When one complete side read every node in that window, every edit from the previous baseline's `tail` is still present (so nothing
+// newer rolled off), and every node is either old or in `found`, every edit since the baseline is accounted for even when `total` did not grow.
+const windowCovered = (scan, side, found) => side.seen === scan.total && side.old + found === scan.total && scan.tail.length > 0 && scan.tail.every((id) => side.tail.includes(id))
+
 /** What the pages read so far settle: the issue's new edits are all found (a bot-only proof, once a page is as fresh as the issue), not all found yet (null), or cannot be explained (news). */
 function conclude(scan, issue) {
   const found = Object.keys(scan.found).length
   const exhausted = scan.base === null ? scan.fwd.done : scan.fwd.done || scan.bwd.done
   const expected = scan.total - (scan.base ?? scan.old)
-  if (found === expected && (scan.base !== null || exhausted)) {
+  const rolling = scan.base !== null && found > expected && scan.fwd.done && windowCovered(scan, scan.fwd, found)
+  if ((found === expected && (scan.base !== null || exhausted)) || rolling) {
     if (found === 0) return NEWS
     if (Date.parse(scan.stamp) < Date.parse(issue.updated_at)) {
-      scan.base ??= scan.old
-      scan.lag = true
+      if (rolling) {
+        // Under a rolling cap `total` can stay 100 while another edit arrives during lag, so the next poll re-reads the window fresh instead of trusting the count.
+        scan.found = {}
+        restartPass(scan)
+      } else {
+        scan.base ??= scan.old
+        scan.lag = true
+      }
       return { kind: "deferred", message: "Wait for the next poll: GitHub's edit history is behind the issue and is read again then", code: "drains_edit_history_behind" }
     }
     return { kind: "bot", baseline: baselineOf(scan) }
@@ -634,12 +648,15 @@ async function advance(api, repo, issue, scan) {
   scan.stamp = page.updatedAt
   scan.passTotal ??= page.total
   side.pages += 1
+  side.seen += page.edits.length
   scan.next = direction === "fwd" ? "bwd" : "fwd"
   let person = false
   for (const edit of page.edits) {
     if (!edit || typeof edit !== "object") return NEWS
     if (!isNewEdit(scan, edit)) {
       if (scan.base === null) scan.old += 1
+      side.old += 1
+      if (scan.tail.includes(edit.id)) side.tail.push(edit.id)
       continue
     }
     if (!botEdit(edit)) {
@@ -653,7 +670,7 @@ async function advance(api, repo, issue, scan) {
     // the whole page was judged, and the new edits found are exactly the ones the count says exist (or the side was read to its end and every edit was old or found).
     // Otherwise an unread person's edit could sit under the count and be passed over later as a bot-only change.
     const found = Object.keys(scan.found).length
-    const accounted = scan.base === null ? !page.hasMore && scan.old + found === scan.total : found === scan.total - scan.base
+    const accounted = scan.base === null ? !page.hasMore && scan.old + found === scan.total : found === scan.total - scan.base || (!page.hasMore && windowCovered(scan, side, found))
     return accounted ? { kind: "news", baseline: baselineOf(scan) } : NEWS
   }
   if (page.hasMore) {
@@ -687,7 +704,7 @@ async function attribute(api, repo, state, needs, now) {
   const pending = new Set()
   for (const { issue, before } of needs) {
     const key = String(issue.number)
-    if (scans[key]?.of !== before.updatedAt) scans[key] = newScan(before)
+    if (scans[key]?.of !== before.updatedAt || !Array.isArray(scans[key].fwd.tail)) scans[key] = newScan(before)
     pending.add({ issue, key, scan: scans[key] })
   }
   let halted = null
@@ -730,13 +747,28 @@ function repeatableText(body) {
     .toLowerCase()
 }
 
+/** Reads from the newest comments back until `match` hits or `COMMENT_LOOKBACK_PAGES` newest pages are read, keeping the tail for this issue's other checks. */
+async function commentTail(api, repo, issue, tail, match) {
+  if (tail.exhausted || tail.list?.some(match)) return tail.list
+  let capped = false
+  tail.list = await api.comments(repo, issue.number, "1970-01-01T00:00:00Z", (page, read = 0) => {
+    if (page.some(match)) return true
+    if (read >= COMMENT_LOOKBACK_PAGES) {
+      capped = true
+      return true
+    }
+    return false
+  })
+  if (capped || !tail.list.some(match)) tail.exhausted = true
+  return tail.list
+}
+
 /** Whether a bot's comment says what the same bot's previous comment on the issue said, apart from dates, times, durations and run links: a repeat is not news, a changed text is. */
 async function repeatsPrevious(api, repo, issue, comment, tail) {
   const author = comment.user?.login?.toLowerCase()
   const earlier = (entry) => entry.user?.login?.toLowerCase() === author && entry.id !== comment.id && entry.created_at < comment.created_at
-  // Read from the newest comments back, only as far as the previous one by this author: the history before it cannot change the answer. The newest part read is kept for the issue's other comments: a match inside it is newer than anything left unread.
-  if (!tail.list?.some(earlier)) tail.list = await api.comments(repo, issue.number, "1970-01-01T00:00:00Z", (page) => page.some(earlier))
-  const previous = tail.list.filter(earlier).sort((a, b) => a.created_at.localeCompare(b.created_at)).at(-1)
+  const list = await commentTail(api, repo, issue, tail, earlier)
+  const previous = list.filter(earlier).sort((a, b) => a.created_at.localeCompare(b.created_at)).at(-1)
   return previous !== undefined && repeatableText(previous.body) === repeatableText(comment.body)
 }
 
@@ -784,7 +816,7 @@ async function changedByOthers(api, repo, issue, before, digest, ignored, rules,
   const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))
   const claims = feed.filter(isDrainLabel)
   const news = feed.filter((event) => event.created_at > since).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
-  return news ?? (await crossReference(api, repo, issue, since))
+  return news ?? (await crossReference(api, repo, issue, since, comments, tail))
 }
 
 const OPENING_LABEL_MS = 60_000
@@ -792,7 +824,7 @@ const DRAIN_BRANCH_PREFIXES = ["drain-", "drain/"]
 const escapePattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
 
 /** Whether a cross-reference's source is the drain's own work: an issue or pull request the drain filed (a `drain:` label or the marker in its body), a pull request on a `drain-` or `drain/` branch, the drain's marked comment on this issue that names the source, or its marked comment on the source that names this issue around then. */
-async function selfCaused(api, repo, issue, event) {
+async function selfCaused(api, repo, issue, event, recentComments, tail) {
   const source = event.source?.issue ?? {}
   if (filedByDrain(source)) return true
   const where = source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo
@@ -803,8 +835,10 @@ async function selfCaused(api, repo, issue, event) {
   // The drain's marked status comment on this issue names the source: the link between an issue and the pull request the drain opened for it.
   const ref = `${escapePattern(where)}(?:#|/(?:pull|issues)/)${source.number}(?!\\d)`
   const mention = new RegExp(where === repo ? `(?:^|[^\\w/])#${source.number}(?!\\d)|${ref}` : ref, "u")
-  const here = await api.comments(repo, issue.number, "1970-01-01T00:00:00Z", (page) => page.some((comment) => ownStatus(comment, api.login) && mention.test(comment.body))).catch(() => [])
-  if (here.some((comment) => ownStatus(comment, api.login) && mention.test(comment.body))) return true
+  const ownMention = (comment) => ownStatus(comment, api.login) && mention.test(comment.body)
+  if (recentComments.some(ownMention)) return true
+  const here = await commentTail(api, repo, issue, tail, ownMention).catch(() => [])
+  if (here.some(ownMention)) return true
   const names = new RegExp(`#${issue.number}(?!\\d)|/${escapePattern(repo)}/issues/${issue.number}(?!\\d)`, "u")
   const at = Date.parse(event.created_at)
   const comments = await api.comments(where, source.number, isoSeconds(at - CROSS_REFERENCE_SLACK_MS)).catch(() => [])
@@ -812,10 +846,10 @@ async function selfCaused(api, repo, issue, event) {
 }
 
 /** An issue whose `updated_at` moved with nothing else news: a cross-reference that is not the drain's own work is, and says where from. */
-async function crossReference(api, repo, issue, since) {
+async function crossReference(api, repo, issue, since, recentComments, tail) {
   const events = (await api.timeline(repo, issue.number, since)).filter((event) => event.event === "cross-referenced" && event.created_at > since)
   for (const event of events) {
-    if (await selfCaused(api, repo, issue, event)) continue
+    if (await selfCaused(api, repo, issue, event, recentComments, tail)) continue
     const source = event.source?.issue ?? {}
     return `cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number ?? "unknown"}`
   }
@@ -958,7 +992,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk })
   state.seeded = true
   state.openCount = Object.values(seen).filter((entry) => !seenIssue(entry).goneAt).length
   if (held && (!cursor || held < cursor)) cursor = held
-  if (cursor) state.cursor = cursor
+  state.cursor = cursor || isoSeconds(now)
   if (full) state.syncedAt = new Date(now).toISOString()
   return { deferred }
 }
@@ -1276,11 +1310,11 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       top = await get(`${route}${join}per_page=${PAGE}&page=${page}`)
       pages.push(top.body)
     }
-    if (!stop(pages[0])) {
-      for (let page = first.last - 1; page >= 1; page--) {
+    if (!stop(pages[0], 1)) {
+      for (let page = first.last - 1, read = 2; page >= 1; page--, read++) {
         const { body } = page === 1 ? first : await get(`${route}${join}per_page=${PAGE}&page=${page}`)
         pages.unshift(body)
-        if (page === 1 || stop(body)) break
+        if (page === 1 || stop(body, read)) break
       }
     }
     return pages.flat()
