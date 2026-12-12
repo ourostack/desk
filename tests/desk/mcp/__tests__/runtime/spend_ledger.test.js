@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync, chmodSync, symlinkSync } from "node:fs"
@@ -619,3 +620,139 @@ test("a /user answer whose login is not text leaves the token unresolved", async
   await fetchFn("https://api.github.com/repos/o/r/pulls/1", auth("tok-odd"))
   assert.deepEqual(rows().map((r) => [r[1], r[2]]), [["unresolved", "api user"], ["unresolved", "api repos/o/r/pulls/1"]])
 })
+
+test("work REST reads stop at the 5,000-limit PAT reserve even through a 15,000-limit token; writes, GraphQL, personal and MS_DESK_GH_PAT_RESERVE=0 still run", async (t) => {
+  const { dir, env, rows } = ledger(t)
+  writeFileSync(path.join(dir, "work.t0123456789abcdef.rate"), `10700 ${RESET} 15000 ${NOW}\n`)
+  let sent = 0
+  const inner = async () => { sent += 1; return answer(200, {}, quota(10700, { "x-ratelimit-limit": "15000" })) }
+  const workFetch = ledgeredFetch(inner, { env, login: () => "ari_microsoft", now: clockNow })
+  await assert.rejects(
+    workFetch("https://api.github.com/repos/o/r/pulls/1", auth("tok-work-15k")),
+    (e) => e instanceof SpendHeld && /used 4300 of the 5000 REST calls.*under the floor of 750.*MS_DESK_GH_PAT_RESERVE/u.test(e.message),
+  )
+  assert.equal(sent, 0)
+  assert.equal((await workFetch("https://api.github.com/repos/o/r/issues", { method: "POST", ...auth("tok-work-15k") })).status, 200)
+  assert.equal((await workFetch("https://api.github.com/graphql", { method: "POST", ...auth("tok-work-15k") })).status, 200)
+  assert.equal((await ledgeredFetch(inner, { env: { ...env, MS_DESK_GH_PAT_RESERVE: "0" }, login: () => "ari_microsoft", now: clockNow })("https://api.github.com/repos/o/r/pulls/1", auth("tok-work-15k"))).status, 200)
+  writeFileSync(path.join(dir, "personal.rate"), `10700 ${RESET} 15000 ${NOW}\n`)
+  assert.equal((await ledgeredFetch(inner, { env, login: () => "ari", now: clockNow })("https://api.github.com/repos/o/r/pulls/1", auth("tok-personal-15k"))).status, 200)
+  assert.equal(rows().filter((r) => r[1] === "work" && r[5] === "refused").length, 1)
+})
+
+test("shared live used from a per-token 15,000-limit rate file tightens a 5,000-limit floor across ±1s reset jitter while ignoring graphql and placeholder rate files", async (t) => {
+  const { dir, env } = ledger(t)
+  writeFileSync(path.join(dir, "work.rate"), `4900 ${RESET} 5000 ${NOW}\n`)
+  writeFileSync(path.join(dir, "work.t0123456789abcdef.rate"), `10400 ${RESET + 1} 15000 ${NOW}\n`)
+  writeFileSync(path.join(dir, "work.tffffffffffffffff.rate"), `- - - ${NOW}\n`)
+  writeFileSync(path.join(dir, "work.t0123456789abcdef.graphql.rate"), `0 ${RESET + 1} 5000 ${NOW}\n`)
+  writeFileSync(path.join(dir, `work.rate.obs.${RESET}`), `4900 ${RESET} 5000\n`)
+  let sent = 0
+  const fetchFn = ledgeredFetch(async () => { sent += 1; return answer(200) }, { env: { ...env, MS_DESK_GH_PAT_RESERVE: "0" }, login: () => "ari_microsoft", now: clockNow })
+  await assert.rejects(
+    fetchFn("https://api.github.com/repos/o/r/issues", auth("tok-work-5k")),
+    (e) => e instanceof SpendHeld && /400 of 5000 REST calls left, under the floor of 500/u.test(e.message),
+  )
+  assert.equal(sent, 0)
+  assert.equal(existsSync(path.join(dir, `work.rate.obs.${RESET}`)), true, "1s reset jitter does not unlink the active window's observation log")
+})
+
+test("an ambient work GH_TOKEN keeps its own per-token rate file instead of overwriting work.rate, and still shares observations", async (t) => {
+  const { dir, env, rate } = ledger(t)
+  const tok = "tok-ambient-work-15k"
+  const tid = `t${createHash("sha256").update(tok).digest("hex").slice(0, 16)}`
+  writeFileSync(path.join(dir, "work.rate"), `3800 ${RESET} 5000 ${NOW}\n`)
+  const replies = [
+    answer(200, {}, quota(13700, { "x-ratelimit-limit": "15000" })),
+    answer(200, {}, quota(13750, { "x-ratelimit-limit": "15000" })),
+  ]
+  const fetchFn = ledgeredFetch(
+    async (url) => (url.endsWith("/rate_limit") ? answer(200, { resources: { core: { remaining: 13800, reset: RESET, limit: 15000 } } }) : replies.shift()),
+    { env: { ...env, GH_TOKEN: tok }, login: () => "ari_microsoft", now: clockNow },
+  )
+  await fetchFn("https://api.github.com/repos/o/r/pulls/1", auth(tok))
+  await fetchFn("https://api.github.com/repos/o/r/pulls/2", auth(tok))
+  assert.deepEqual(rate("work").slice(0, 3), [3800, RESET, 5000], "work.rate keeps the keyring token's 5,000 ceiling")
+  assert.deepEqual(readFileSync(path.join(dir, `work.${tid}.rate`), "utf8").trim().split(" ").map(Number).slice(0, 3), [13700, RESET, 15000])
+})
+
+test("a REST bucket hold (<kind>.core.hold) refuses reads and lets writes through; an expired one does not hold", async (t) => {
+  const { dir, env } = ledger(t)
+  writeFileSync(path.join(dir, "personal.rate"), `4000 ${RESET} 5000 ${NOW}\n`)
+  writeFileSync(path.join(dir, "personal.core.hold"), `${NOW + 600}\trelease cut\n`)
+  const fetchFn = ledgeredFetch(async () => answer(200), { env, login: () => "ari", now: clockNow })
+  await assert.rejects(fetchFn("https://api.github.com/repos/o/r", auth()), /REST quota is on hold \(release cut\)/u)
+  assert.equal((await fetchFn("https://api.github.com/repos/o/r/issues", { method: "POST", ...auth() })).status, 200)
+  writeFileSync(path.join(dir, "personal.core.hold"), `${NOW - 1}\tended\n`)
+  assert.equal((await fetchFn("https://api.github.com/repos/o/r", auth())).status, 200)
+})
+
+test("calls.log top-spender tally weights cost rows and ignores limited annotations", async (t) => {
+  const { dir, env } = ledger(t)
+  writeFileSync(path.join(dir, "personal.rate"), `300 ${RESET} 5000 ${NOW}\n`)
+  const log = [
+    `${NOW - 5}\tpersonal\tapi repos/o/r/issues\tother-session\to/r\tapiget`,
+    `${NOW - 5}\tpersonal\tapi repos/o/r/issues\tother-session\to/r\tcost\t20 0`,
+    `${NOW - 5}\tpersonal\tapi repos/o/r/issues\tother-session\to/r\tcost`,
+    ...Array.from({ length: 5 }, () => `${NOW - 5}\tpersonal\tapi repos/o/r/pulls/1\t${SESSION}\to/r\tapiget`),
+    ...Array.from({ length: 50 }, () => `${NOW - 5}\tpersonal\tapi repos/o/r/pulls/1\t${SESSION}\to/r\tlimited\tcore`),
+  ].join("\n") + "\n"
+  writeFileSync(path.join(dir, "calls.log"), log)
+  const fetchFn = ledgeredFetch(async () => answer(200, {}, quota(300)), { env, login: () => "ari", now: clockNow })
+  // other-session spent 20 (1 + 19); this session spent 5 (50 limited annotations do not count), so merge-path read runs.
+  assert.equal((await fetchFn("https://api.github.com/repos/o/r/pulls/1", auth())).status, 200)
+})
+
+test("the shim's logins/<id> cache avoids redundant GET /user probes, ignores '-' entries, and persists resolved logins while noting /user headers", async (t) => {
+  const { dir, env, rows } = ledger(t)
+  const cachedTok = "tok-cached-in-logins"
+  const cachedTid = `t${createHash("sha256").update(cachedTok).digest("hex").slice(0, 16)}`
+  mkdirSync(path.join(dir, "logins"), { recursive: true })
+  writeFileSync(path.join(dir, "logins", cachedTid), `ari_microsoft ${NOW}\n`)
+  writeFileSync(path.join(dir, "work.rate"), `4000 ${RESET} 5000 ${NOW}\n`)
+  let userCalls = 0
+  const inner = async (url) => {
+    if (url.endsWith("/user")) {
+      userCalls += 1
+      return answer(200, { login: "ari" }, quota(3500))
+    }
+    return answer(200, {}, quota(4000))
+  }
+  const fetchFn = ledgeredFetch(inner, { env, now: clockNow })
+  await fetchFn("https://api.github.com/repos/o/r/pulls/1", auth(cachedTok))
+  assert.equal(userCalls, 0, "cached login skipped GET /user")
+  assert.equal(rows().at(-1)[1], "work")
+
+  const missTok = "tok-dash-in-logins"
+  const missTid = `t${createHash("sha256").update(missTok).digest("hex").slice(0, 16)}`
+  writeFileSync(path.join(dir, "logins", missTid), `- ${NOW}\n`)
+  await fetchFn("https://api.github.com/repos/o/r/pulls/2", auth(missTok))
+  assert.equal(userCalls, 1, "'-' entry fell back to GET /user")
+  assert.equal(readFileSync(path.join(dir, "logins", missTid), "utf8").trim(), `ari ${NOW}`)
+  assert.equal(readFileSync(path.join(dir, "personal.rate"), "utf8").trim().split(" ")[0], "3500", "/user response headers entered the observation log")
+
+  // An unwritable logins path never blocks the call.
+  const { dir: dir2, env: env2 } = ledger(t)
+  writeFileSync(path.join(dir2, "logins"), "not-a-dir")
+  const fetch2 = ledgeredFetch(inner, { env: env2, now: clockNow })
+  assert.equal((await fetch2("https://api.github.com/repos/o/r/pulls/3", auth("tok-unwritable-logins"))).status, 200)
+})
+
+test("unlogged observations retain the tightest reading per ceiling and drop earlier windows", async (t) => {
+  const { dir, env } = ledger(t)
+  env.MS_DESK_GH_FLOOR = "500"
+  writeFileSync(path.join(dir, "personal.rate"), `4000 ${RESET} 5000 ${NOW}\n`)
+  mkdirSync(path.join(dir, `personal.rate.obs.${RESET}`))
+  const nextReset = RESET + 3600
+  mkdirSync(path.join(dir, `personal.rate.obs.${nextReset}`))
+  const replies = [
+    answer(200, {}, quota(4900, { "x-ratelimit-limit": "5000" })),
+    answer(200, {}, quota(4950, { "x-ratelimit-limit": "5000" })),
+    answer(200, {}, quota(10400, { "x-ratelimit-limit": "15000" })),
+    answer(200, {}, quota(4800, { "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(nextReset) })),
+  ]
+  const fetchFn = ledgeredFetch(async () => replies.shift(), { env, login: () => "ari", now: clockNow })
+  for (let i = 0; i < 4; i += 1) await fetchFn("https://api.github.com/repos/o/r/issues/1/comments", { ...auth(), method: "POST" })
+  assert.equal(readFileSync(path.join(dir, "personal.rate"), "utf8").trim().split(" ")[0], "4800")
+})
+
