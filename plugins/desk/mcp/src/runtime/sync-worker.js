@@ -809,8 +809,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     if (pending.length === 0) {
       // A fast-forward push proves the remote is reachable and holds this desk's history, so an earlier pull failure no longer describes the desk.
       updateSyncStatus(root, env, {
-        blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
-        unpushed: 0, error: null, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+        blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null, pending_isolations: [],
+        unpushed: 0, error: null, error_detail: null, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
       })
       return { result: "ok" }
@@ -831,18 +831,26 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       pushedAt ??= new Date().toISOString()
     }
     const hasExplicitQuarantine = Object.hasOwn(outcome, "quarantine")
+    const clearedQuarantine = outcome.state === "delivered" || outcome.state === "nothing" || (hasExplicitQuarantine && outcome.quarantine === null)
     const quarantinePatch = outcome.state === "partial"
       ? { quarantine: outcome.quarantine }
-      : outcome.state === "delivered" || outcome.state === "nothing"
+      : clearedQuarantine
         ? { quarantine: null }
         : hasExplicitQuarantine
           ? { quarantine: outcome.quarantine }
           : {}
+    const retireSet = new Set(Array.isArray(outcome.retire_pending) ? outcome.retire_pending : [])
+    // Retire promoted/merged/superseded pending isolation receipts ONLY inside the same atomic status write that persists `delivered` and `quarantine` (C2-2).
     updateSyncStatus(root, env, (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
       publication: outcome.publication ?? null,
       ...quarantinePatch,
+      ...(clearedQuarantine
+        ? { pending_isolations: [] }
+        : retireSet.size > 0 && Array.isArray(current?.pending_isolations)
+          ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
+          : {}),
     }))
     if (deliveredNow.length > 0) {
       deliveredCount += deliveredNow.length
@@ -862,6 +870,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         paths: allPaths,
         blocking: outcome.blocking,
         error: outcome.error,
+        errorDetail: outcome.error_detail,
         partialDelivery: true,
         deliveredCount,
         deliveredPathsCount,
@@ -872,7 +881,6 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 
     // Distinguish absent `outcome.quarantine` (transient early failure: retain prior quarantine/partial state)
     // from explicit `outcome.quarantine === null` (verified clearance: never resurrect a cleared checkpoint).
-    const clearedQuarantine = hasExplicitQuarantine && outcome.quarantine === null
     const effectiveQuarantine = clearedQuarantine ? null : (hasExplicitQuarantine ? outcome.quarantine : quarantine)
     const retainPriorPartial = !clearedQuarantine && effectiveQuarantine !== null && statusBefore?.partial_delivery === true
     const retainedPartial = partialDelivery || retainPriorPartial
@@ -880,8 +888,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ? (Array.isArray(outcome.paths) ? outcome.paths : [])
       : outcome.skipped.flatMap((skip) => skip.paths)
     const outcomeBlocking = Array.isArray(outcome.blocking) ? outcome.blocking : []
-    const paths = outcomePaths.length > 0 ? outcomePaths : (retainPriorPartial && Array.isArray(statusBefore?.paths) ? statusBefore.paths : [])
-    const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (retainPriorPartial && Array.isArray(statusBefore?.blocking) ? statusBefore.blocking : [])
+    const fallbackPaths = outcome.promoted?.paths?.length > 0 ? outcome.promoted.paths : (retainPriorPartial && Array.isArray(statusBefore?.paths) ? statusBefore.paths : [])
+    const fallbackBlocking = outcome.promoted?.blocking?.length > 0 ? outcome.promoted.blocking : (retainPriorPartial && Array.isArray(statusBefore?.blocking) ? statusBefore.blocking : [])
+    const paths = outcomePaths.length > 0 ? outcomePaths : fallbackPaths
+    const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : fallbackBlocking
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
     return recordBlocked({
@@ -890,6 +900,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       paths,
       blocking,
       error: outcome.error ?? null,
+      errorDetail: outcome.error_detail ?? null,
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
@@ -900,7 +911,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 }
 
 function recordBlocked({
-  root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error,
+  root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null,
   partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine,
 }) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
@@ -908,7 +919,7 @@ function recordBlocked({
   updateSyncStatus(root, env, {
     blocked: true, reason, paths, blocking, partial_delivery: partialDelivery,
     last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
-    unpushed, error, at: new Date().toISOString(),
+    unpushed, error, error_detail: errorDetail, at: new Date().toISOString(),
     ...(quarantine !== undefined ? { quarantine } : {}),
     ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
   })
@@ -1104,6 +1115,13 @@ function describeOk(before, after) {
   return "sync-push.js: ok: nothing to push (desk is up to date with the remote)."
 }
 
+// Strips an embedded recovery prefix (`Resolve/Inspect ..., then run node <script> --root <root>: `)
+// or trailing `. Fix: ...` without mis-splitting Windows drive colons (`C:\...`) or colons inside POSIX paths.
+function stripEmbeddedRecovery(rawDetail) {
+  const noTrailingFix = rawDetail.replace(/\.\s+Fix:\s[\s\S]*$/u, "")
+  return noTrailingFix.replace(/^(?:Resolve|Inspect)\s+.+?,\s*then run\s+node\s+(?:'(?:''|[^'])*'|"[^"]*"|\S+)\s+--root\s+(?:'(?:''|[^'])*'|"[^"]*"|\S+?):\s+/u, "")
+}
+
 /**
  * The detached worker script's whole CLI surface, kept here so it is
  * unit-tested directly rather than through a subprocess — the script itself
@@ -1145,9 +1163,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const partial = status?.partial_delivery === true
           const blocking = blockingEntriesFor(status)
           const unpushed = outcome.unpushed ?? null
-          const rawDetail = text(status?.error) ?? outcome.reason
-          // Strip a leading `Resolve ..., then run ...: ` prefix from stored diagnostics so `deskFailure` carries one `Fix:` without duplicating the recovery command.
-          const detail = rawDetail.replace(/^Resolve [^:]+, then run [^:]+:\s*/u, "")
+          const detail = text(status?.error_detail) ?? stripEmbeddedRecovery(text(status?.error) ?? outcome.reason)
           const needsBlockingClause = blocking.length > 0 && !blocking.every((entry) => detail.includes(entry.path))
           const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
           const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""

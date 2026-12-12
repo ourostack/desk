@@ -602,15 +602,19 @@ function buildBlockingEntries(refusals) {
   })
 }
 
-function admissionDiagnostic({ root, blocking, partial = false, deliveredPathsCount = 0, extra = "" }) {
-  const tasks = owningTasksOf(blocking)
-  const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : "the blocking path(s)"
+function admissionDiagnosticBody({ blocking, partial = false, deliveredPathsCount = 0, extra = "" }) {
   const summary = formatBlockingSummary(blocking, { includeReason: true })
-  const lead = `Resolve ${fixTarget}, then run ${publicationRecovery(root)}`
   const body = partial
     ? `Desk published ${deliveredPathsCount} admissible path(s), while withheld refused path(s) remain only on this local checkout: ${summary}`
     : `admission guard refused publication (withheld files remain only on this local checkout): ${summary}`
-  return extra ? `${lead}: ${body} (${extra})` : `${lead}: ${body}`
+  return extra ? `${body} (${extra})` : body
+}
+
+function admissionDiagnostic({ root, blocking, partial = false, deliveredPathsCount = 0, extra = "" }) {
+  const tasks = owningTasksOf(blocking)
+  const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : "the blocking path(s)"
+  const body = admissionDiagnosticBody({ blocking, partial, deliveredPathsCount, extra })
+  return `Resolve ${fixTarget}, then run ${publicationRecovery(root)}: ${body}`
 }
 
 function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidateHead, onto, fastForward, publicationClock, env }) {
@@ -640,11 +644,20 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   // received the commits already on the remote, so it can refuse a push the rebuilt tree would pass (#1680).
   if (pushed.status !== 0 && !fastForward && !structuredRefusal && refusedByHook(pushed)) {
     pushed = pushFromCandidate({ git, spawnGit, paths, upstream, built: { head: candidateHead }, onto, fallback: pushed })
-    structuredRefusal = hasStructuredAdmissionRefusal(pushed.stderr)
+    structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   }
   if (pushed.status === 0) return { ok: true, target: candidateHead, publication: null }
   const isHookRefusal = structuredRefusal || (pushed.status !== null && refusedByHook(pushed))
   return { ok: false, pushRefused: isHookRefusal, stderr: pushed.stderr, pushCandidate: candidateHead, pushOnto: onto, pushed }
+}
+
+function promotedMeta(activeQuarantine, promoted) {
+  const retire = promoted?.candidates ?? []
+  return {
+    ...(activeQuarantine ? { quarantine: activeQuarantine } : {}),
+    ...(promoted ? { promoted } : {}),
+    ...(retire.length > 0 ? { retire_pending: retire } : {}),
+  }
 }
 
 function failedState(reason, detail, extra = {}) {
@@ -661,36 +674,41 @@ function unisolatableAdmissionError({ policy, initial, root }) {
   return `Inspect the admission guard refusal, then run ${publicationRecovery(root)}: ${detail}`
 }
 
-function isolationFailed({ reason, paths, blocking, error, policy, activeQuarantine, skipped, promoted, publication = null }) {
+function isolationFailed({ reason, paths, blocking, error, errorDetail, policy, activeQuarantine, skipped, promoted, publication = null }) {
   const mergedPaths = [...new Set([...paths, ...skipped.flatMap((skip) => skip.paths)])]
   return failedState(reason, error, {
     paths: mergedPaths, blocking, skipped,
+    ...(errorDetail ? { error_detail: errorDetail } : {}),
     ...(policy !== null ? { publication } : {}),
-    ...(activeQuarantine ? { quarantine: activeQuarantine } : {}),
-    ...(promoted ? { promoted } : {}),
+    ...promotedMeta(activeQuarantine, promoted),
   })
 }
 
-function deliveredResult({ git, upstream, head, target, delivered, skipped, publication = null, activeQuarantine }) {
+function deliveredResult({ git, upstream, head, target, delivered, skipped, publication = null, activeQuarantine, promoted, retirePending }) {
   const checkout = skipped.length === 0 ? followsUpstream({ git, upstream, head, target }) : { state: "behind", reason: "skipped_commits" }
+  const retire = [...new Set([...(promoted?.candidates ?? []), ...(retirePending ?? [])])]
   return {
     state: "delivered", delivered, skipped, checkout,
     ...(publication ? { publication } : {}),
     ...(activeQuarantine !== null ? { quarantine: null } : {}),
+    ...(promoted ? { promoted } : {}),
+    ...(retire.length > 0 ? { retire_pending: retire } : {}),
   }
 }
 
 function closeAbandoned({ spawnGit, root, env, abandoned, target, branch, publication }) {
-  for (const url of abandoned) {
-    closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target, branch, publication }) })
+  const closedCandidates = []
+  for (const item of abandoned) {
+    const closed = closeSaved({ spawnGit, root, env, url: item.url, comment: abandonedComment({ target, branch, publication }) })
+    if (closed && item.candidate !== null) closedCandidates.push(item.candidate)
   }
+  return closedCandidates
 }
 
 function failedPublication({ root, error, activeQuarantine, promoted }) {
   return failedState("publication_blocked", withRecovery(error.message, root), {
     publication: error.publication ?? null,
-    ...(activeQuarantine ? { quarantine: activeQuarantine } : {}),
-    ...(promoted ? { promoted } : {}),
+    ...promotedMeta(activeQuarantine, promoted),
   })
 }
 
@@ -719,82 +737,104 @@ function addCoupledEdge(edges, from, target, reason) {
 }
 
 /**
- * Expands `quarantinedMap` with rename-pair partners and conservatively coupled deletions/additions so
- * isolating a refused path can never split a rename (`notes.md -> workbench.html`) into a published
- * deletion plus withheld destination, duplicate a renamed pinned file, or publish source loss when a
- * moved file's content was rewritten below git `-M` similarity.
+ * Expands `quarantinedMap` with rename-pair partners and conservatively coupled deletions/additions across
+ * BOTH persisted prior couplings AND all contributing commits (`activeQuarantine.withheld_commits` + `candidateCommits`),
+ * so isolating a refused path can never split a rename (`notes.md -> workbench.html`), drop a 0%-similarity rewritten
+ * move's source on a later round, or duplicate a rewritten pinned move.
  */
-function expandCoupledPaths({ topGit, effectiveOnto, candidateHead, candidateCommits, quarantinedMap, fullChangedSet }) {
+function expandCoupledPaths({ topGit, effectiveOnto, candidateHead, inspectCommits, priorCouplings, quarantinedMap, fullChangedSet }) {
   const edges = new Map()
+  for (const edge of priorCouplings) addCoupledEdge(edges, edge.from, edge.to, edge.reason)
   const agg = topGit(["diff-tree", "-r", "-M", "--name-status", "--no-relative", "-z", effectiveOnto, candidateHead])
-  if (agg.status !== 0) return false
+  if (agg.status !== 0) return { ok: false, couplings: [] }
   for (const rec of parseNameStatusZ(agg.stdout)) {
     if (rec.status === "R") {
       addCoupledEdge(edges, rec.path, rec.oldPath, `source of refused rename to ${rec.path}`)
       addCoupledEdge(edges, rec.oldPath, rec.path, `destination of refused rename from ${rec.oldPath}`)
     }
   }
-  if (candidateCommits.length > 0) {
-    const perCommitLog = topGit(["log", "--no-walk=unsorted", "--no-merges", "-M", "--name-status", "--no-relative", "-z", "--format=COMMIT:%H", "--stdin"], GIT_TIMEOUT_MS, {}, `${candidateCommits.join("\n")}\n`)
-    if (perCommitLog.status !== 0) return false
-    for (const recs of parseCommitStatusLogZ(perCommitLog.stdout).values()) {
-      const unpairedDeletes = []
-      const unpairedAdds = []
-      const addsOrMods = []
-      for (const rec of recs) {
-        if (rec.status === "R") {
-          addCoupledEdge(edges, rec.path, rec.oldPath, `source of refused rename to ${rec.path}`)
-          addCoupledEdge(edges, rec.oldPath, rec.path, `destination of refused rename from ${rec.oldPath}`)
-          addsOrMods.push(rec.path)
-        } else if (rec.status === "D") {
-          unpairedDeletes.push(rec.path)
-        } else {
-          addsOrMods.push(rec.path)
-          if (rec.status === "A") unpairedAdds.push(rec.path)
-        }
+  const perCommitLog = topGit(["log", "--no-walk=unsorted", "--no-merges", "-M", "--name-status", "--no-relative", "-z", "--format=COMMIT:%H", "--stdin"], GIT_TIMEOUT_MS, {}, `${inspectCommits.join("\n")}\n`)
+  if (perCommitLog.status !== 0) return { ok: false, couplings: [] }
+  for (const recs of parseCommitStatusLogZ(perCommitLog.stdout).values()) {
+    const unpairedDeletes = []
+    const unpairedAdds = []
+    const addsOrMods = []
+    for (const rec of recs) {
+      if (rec.status === "R") {
+        addCoupledEdge(edges, rec.path, rec.oldPath, `source of refused rename to ${rec.path}`)
+        addCoupledEdge(edges, rec.oldPath, rec.path, `destination of refused rename from ${rec.oldPath}`)
+        addsOrMods.push(rec.path)
+      } else if (rec.status === "D") {
+        unpairedDeletes.push(rec.path)
+      } else {
+        addsOrMods.push(rec.path)
+        if (rec.status === "A") unpairedAdds.push(rec.path)
       }
-      // Same-commit unpaired deletions (not paired with an allowed rename under `-M`) are conservatively withheld
-      // when that commit introduces/modifies a refused path, preventing data loss on 0%-similarity rewritten moves.
-      for (const p of addsOrMods) {
-        for (const del of unpairedDeletes) {
-          addCoupledEdge(edges, p, del, `deletion coupled with refused path ${p}`)
-        }
-      }
-      // Same-folder unpaired additions in a commit that deletes a refused/pinned path are withheld to avoid duplicating rewritten moves.
+    }
+    // Same-commit unpaired deletions (not paired with an allowed rename under `-M`) are conservatively withheld
+    // when that commit introduces/modifies a refused path, preventing data loss on 0%-similarity rewritten moves.
+    for (const p of addsOrMods) {
       for (const del of unpairedDeletes) {
-        const delDir = path.posix.dirname(del)
-        for (const add of unpairedAdds) {
-          if (path.posix.dirname(add) === delDir) {
-            addCoupledEdge(edges, del, add, `addition coupled with refused deletion of ${del}`)
-          }
+        addCoupledEdge(edges, p, del, `deletion coupled with refused path ${p}`)
+      }
+    }
+    // Same-folder or same-basename unpaired additions in a commit that deletes a refused/pinned path are withheld to avoid duplicating rewritten moves.
+    for (const del of unpairedDeletes) {
+      const delDir = path.posix.dirname(del)
+      const delBase = path.posix.basename(del)
+      for (const add of unpairedAdds) {
+        if (path.posix.dirname(add) === delDir || path.posix.basename(add) === delBase) {
+          addCoupledEdge(edges, del, add, `addition coupled with refused deletion of ${del}`)
         }
       }
     }
   }
+  const couplings = []
+  const seenCouplings = new Set()
   const queue = [...quarantinedMap.keys()]
   for (let i = 0; i < queue.length; i += 1) {
-    for (const { target, reason } of edges.get(queue[i]) ?? []) {
-      if (fullChangedSet.has(target) && !quarantinedMap.has(target)) {
+    const from = queue[i]
+    for (const { target, reason } of edges.get(from) ?? []) {
+      if (!fullChangedSet.has(target)) continue
+      const key = `${from}\0${target}`
+      if (!seenCouplings.has(key)) {
+        seenCouplings.add(key)
+        couplings.push({ from, to: target, reason })
+      }
+      if (!quarantinedMap.has(target)) {
         quarantinedMap.set(target, { path: target, reason })
         queue.push(target)
       }
     }
   }
-  return true
+  return { ok: true, couplings }
 }
 
-/** Promotes a pending isolated-candidate receipt whose PR already merged onto `onto` (via settlement or external relay). */
-function promotePendingIsolation({ topGit, root, env, head, onto }) {
+/**
+ * Purely read-only discovery of the newest merged pending isolated-candidate receipt that strictly advances
+ * past `activeQuarantine` (when present) and descends into `onto` from an ancestor of `head`.
+ * Never mutates `pending_isolations`: retirement happens atomically in `sync-worker.js` only after durable status acknowledgment.
+ */
+function promotePendingIsolation({ topGit, root, env, head, onto, activeQuarantine }) {
   const pending = readPendingIsolations({ root, env })
   for (let i = pending.length - 1; i >= 0; i -= 1) {
     const entry = pending[i]
     if (topGit(["merge-base", "--is-ancestor", entry.candidate, onto]).status !== 0) continue
     if (topGit(["merge-base", "--is-ancestor", entry.base_head, head]).status !== 0) continue
-    clearPendingIsolation({ root, env, candidate: entry.candidate })
+    if (activeQuarantine !== null) {
+      if (topGit(["merge-base", "--is-ancestor", activeQuarantine.base_head, entry.base_head]).status !== 0) continue
+      if (topGit(["merge-base", "--is-ancestor", entry.candidate, activeQuarantine.remote_tip]).status === 0) continue
+    }
+    const candidates = pending
+      .filter((item) => item.candidate === entry.candidate || topGit(["merge-base", "--is-ancestor", item.candidate, onto]).status === 0)
+      .map((item) => item.candidate)
     return {
       promoted: {
         delivered: entry.delivered,
         delivered_paths_count: entry.delivered_paths.length,
+        paths: entry.paths,
+        blocking: entry.blocking,
+        candidates,
       },
       quarantine: {
         base_head: entry.base_head,
@@ -802,10 +842,51 @@ function promotePendingIsolation({ topGit, root, env, head, onto }) {
         paths: entry.quarantine_paths,
         withheld_commits: entry.withheld_commits,
         skipped_commits: entry.skipped_commits,
+        ...(entry.couplings?.length > 0 ? { couplings: entry.couplings } : {}),
       },
     }
   }
   return null
+}
+
+// Reconciles a quarantined path independently modified on upstream (`currentOnto !== ontoBase`) against the complete
+// local state `localEntry` (which already incorporates all withheld commits plus all replayed commits).
+// Succeeds ONLY on exact equality (`local === remote`), exact local revert (`local === ontoBase`), or an explicit
+// full-base three-way `mergeDeskText` on Desk's `MERGEABLE` regular text blobs; every other type/mode/delete-modify
+// stays an unresolved conflict with zero lost bytes.
+function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, prefix, ontoBase, currentOnto, localEntry }) {
+  if (sameTreeEntry(localEntry, currentOnto) || sameTreeEntry(localEntry, ontoBase)) return { ok: true, entry: currentOnto }
+  if (!filePath.startsWith(prefix) || !MERGEABLE.test(filePath)) return { ok: false }
+  const isBlob = (entry) => entry !== null && entry.type === "blob"
+  if (!isBlob(currentOnto) || !isBlob(localEntry) || currentOnto.mode !== localEntry.mode) return { ok: false }
+  if (ontoBase !== null && (!isBlob(ontoBase) || ontoBase.mode !== currentOnto.mode)) return { ok: false }
+  const baseRead = ontoBase === null ? { status: 0, stdout: "" } : topGit(["cat-file", "blob", ontoBase.sha])
+  const oursRead = topGit(["cat-file", "blob", currentOnto.sha])
+  const theirsRead = topGit(["cat-file", "blob", localEntry.sha])
+  if (baseRead.status !== 0 || oursRead.status !== 0 || theirsRead.status !== 0) return { ok: false }
+  const [base, ours, theirs] = [baseRead.stdout, oursRead.stdout, theirsRead.stdout]
+  if ([base, ours, theirs].some((text) => text.includes("\0"))) return { ok: false }
+  const union = (b, o, t) => {
+    mkdirSync(paths.scratch, { recursive: true })
+    const [bf, of, tf] = ["base", "ours", "theirs"].map((name) => path.join(paths.scratch, name))
+    writeFileSync(bf, b)
+    writeFileSync(of, o)
+    writeFileSync(tf, t)
+    return topGit(["merge-file", "-p", "--union", of, bf, tf]).stdout
+  }
+  let merged
+  try {
+    const oursTime = Number(topGit(["log", "-1", "--format=%ct", onto, "--", filePath]).stdout.trim())
+    const theirsTime = Number(topGit(["log", "-1", "--format=%ct", head, "--", filePath]).stdout.trim())
+    merged = mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
+  } finally {
+    rmSync(paths.scratch, { recursive: true, force: true })
+  }
+  if (merged === null) return { ok: false }
+  const hashed = topGit(["hash-object", "-w", "--stdin"], GIT_TIMEOUT_MS, {}, merged)
+  const sha = hashed.stdout.trim()
+  if (hashed.status !== 0 || !OBJECT_ID.test(sha)) return { ok: false }
+  return { ok: true, entry: { mode: currentOnto.mode, type: "blob", sha } }
 }
 
 function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, quarantinedMap, fullChangedSet, expectedEntries, ontoTree }) {
@@ -861,12 +942,10 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     const onto = git(["rev-parse", upstream.tracking]).stdout.trim()
     let activeQuarantine = validQuarantineCheckpoint(topGit, quarantine, head, onto) ? quarantine : null
     let promoted = null
-    if (activeQuarantine === null) {
-      const pendingHit = promotePendingIsolation({ topGit, root, env, head, onto })
-      if (pendingHit !== null) {
-        activeQuarantine = pendingHit.quarantine
-        promoted = pendingHit.promoted
-      }
+    const pendingHit = promotePendingIsolation({ topGit, root, env, head, onto, activeQuarantine })
+    if (pendingHit !== null) {
+      activeQuarantine = pendingHit.quarantine
+      promoted = pendingHit.promoted
     }
 
     // Only commits inside the captured head are pushed, so only those may be acknowledged: HEAD can move during the fetch.
@@ -876,13 +955,14 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     }
     let policy
     try { policy = publicationPolicy(git, onto) } catch (error) {
-      return { state: "failed", reason: "publication_blocked", error: `Fix .desk/publication.json through a PR, then run ${publicationRecovery(root)}: ${error.message}`, delivered: [], skipped: [] }
+      return { state: "failed", reason: "publication_blocked", error: `Fix .desk/publication.json through a PR, then run ${publicationRecovery(root)}: ${error.message}`, delivered: [], skipped: [], ...promotedMeta(activeQuarantine, promoted) }
     }
 
     let fastForward = false
     let built
     let candidateCommits = []
     let attributionBase = onto
+    const remoteModifiedEntries = []
     let remoteQuarantineConflicts = []
     let usedWorktree = false
 
@@ -893,59 +973,41 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
       const replayCommits = [...priorSkipped, ...newCommits]
       attributionBase = activeQuarantine.base_head
 
-      // Overlay the previously withheld paths from `base_head` onto `onto` only when `onto` has not independently modified them.
-      // When `onto` modified a quarantined path, check whether local `head` already matches `onto` identically (reconciled)
-      // or whether replay cleanly merges a local repair commit onto `onto`'s bytes.
+      // Always seed every withheld path from `base_head` onto `onto` BEFORE replay so `replay(base_head..head)`
+      // advances `base_head -> head` cleanly without ever dropping earlier withheld commits (C1) or spuriously
+      // conflicting against remote edits. Paths that `onto` modified independently (`currentOnto !== entry.onto_entry`)
+      // are then reconciled post-replay against `(onto_entry, currentOnto, localEntry)`.
       const seedOverrides = []
-      const remoteModifiedPaths = []
       for (const entry of activeQuarantine.paths) {
         const currentOnto = treeEntryOf(topGit, onto, entry.path)
         const baseLocal = treeEntryOf(topGit, activeQuarantine.base_head, entry.path)
-        const headLocal = treeEntryOf(topGit, head, entry.path)
-        if (!currentOnto.ok || !baseLocal.ok || !headLocal.ok) {
-          return failedState("replay_failed", "Check the repository state and retry: could not inspect withheld paths against upstream")
-        }
-        if (!sameTreeEntry(currentOnto.entry, entry.onto_entry)) {
-          if (!sameTreeEntry(headLocal.entry, currentOnto.entry)) remoteModifiedPaths.push(entry.path)
-          continue
+        if (!currentOnto.ok || !baseLocal.ok) {
+          return failedState("replay_failed", "Check the repository state and retry: could not inspect withheld paths against upstream", promotedMeta(activeQuarantine, promoted))
         }
         seedOverrides.push({ path: entry.path, entry: baseLocal.entry })
+        if (!sameTreeEntry(currentOnto.entry, entry.onto_entry)) {
+          remoteModifiedEntries.push({ entry, currentOnto: currentOnto.entry })
+        }
       }
 
-      let seededBase = onto
-      if (seedOverrides.length > 0) {
-        const seededTree = buildTreeWithOverrides({ topGit, gitDir, baseCommit: onto, overrides: seedOverrides })
-        if (!seededTree.ok) return failedState("replay_failed", "Check the repository state and retry: could not prepare withheld paths for replay")
-        const seededCommit = commitTreeOn({ topGit, tree: seededTree.tree, parent: onto, subject: "desk: seed withheld paths for replay" })
-        if (seededCommit === null) return failedState("replay_failed", "Check git user.name and user.email, then retry: could not commit withheld replay base")
-        seededBase = seededCommit
-      }
+      const seededTree = buildTreeWithOverrides({ topGit, gitDir, baseCommit: onto, overrides: seedOverrides })
+      if (!seededTree.ok) return failedState("replay_failed", "Check the repository state and retry: could not prepare withheld paths for replay", promotedMeta(activeQuarantine, promoted))
+      const seededBase = commitTreeOn({ topGit, tree: seededTree.tree, parent: onto, subject: "desk: seed withheld paths for replay" })
+      if (seededBase === null) return failedState("replay_failed", "Check git user.name and user.email, then retry: could not commit withheld replay base", promotedMeta(activeQuarantine, promoted))
 
       if (replayCommits.length > 0) {
         usedWorktree = true
         built = replay({ git, spawnGit, paths, onto: seededBase, commits: replayCommits, prefix })
-        if (built.error !== undefined) return { state: "failed", reason: "replay_failed", error: built.error.trim(), delivered: [], skipped: [] }
+        if (built.error !== undefined) return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
       } else {
         built = { head: seededBase, replayed: [], skipped: [] }
       }
       candidateCommits = built.replayed
-
-      if (remoteModifiedPaths.length > 0) {
-        const skippedPathSet = new Set(built.skipped.flatMap((skip) => skip.paths))
-        const replayedTouched = new Set()
-        for (const commit of built.replayed) {
-          const touched = topGit(["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "--no-renames", "--no-relative", "-z", commit])
-          for (const file of touched.stdout.split("\0")) if (file !== "") replayedTouched.add(file)
-        }
-        for (const filePath of remoteModifiedPaths) {
-          if (!replayedTouched.has(filePath) || skippedPathSet.has(filePath)) remoteQuarantineConflicts.push(filePath)
-        }
-      }
     } else {
       fastForward = git(["merge-base", "--is-ancestor", onto, head]).status === 0
       usedWorktree = !fastForward
       built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix })
-      if (built.error !== undefined) return { state: "failed", reason: "replay_failed", error: built.error.trim(), delivered: [], skipped: [] }
+      if (built.error !== undefined) return failedState("replay_failed", built.error.trim())
       candidateCommits = built.replayed
     }
 
@@ -954,12 +1016,39 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     // A built head Git could not read back (the call was cut off) is no commit to push: nothing is published from it, and the next push retries.
     if (!OBJECT_ID.test(built.head)) {
       cleanup()
-      return { state: "failed", reason: "deadline", error: "Run the push again: nothing was pushed because Git's read of the commit built for publication was cut off by its time limit", delivered: [], skipped: [] }
+      return { state: "failed", reason: "deadline", error: "Run the push again: nothing was pushed because Git's read of the commit built for publication was cut off by its time limit", delivered: [], skipped: [], ...promotedMeta(activeQuarantine, promoted) }
     }
 
-    // Collapse `(onto -> seededBase -> built.head)` into one clean commit on `onto` so repaired deletes/renames carry no stale refused intermediate commits.
+    // Collapse `(onto -> seededBase -> built.head)` into one clean commit on `onto` after reconciling any
+    // remote-modified quarantined paths against their full `(onto_entry, currentOnto, localEntry)` triple (C4).
     if (activeQuarantine !== null) {
-      const replayedTree = topGit(["rev-parse", `${built.head}^{tree}`]).stdout.trim()
+      let replayedTree = topGit(["rev-parse", `${built.head}^{tree}`]).stdout.trim()
+      if (remoteModifiedEntries.length > 0) {
+        const reconcileOverrides = []
+        for (const { entry, currentOnto } of remoteModifiedEntries) {
+          const localEntry = treeEntryOf(topGit, built.head, entry.path)
+          if (!localEntry.ok) {
+            cleanup()
+            return failedState("replay_failed", "Check the repository state and retry: could not inspect replayed withheld paths", promotedMeta(activeQuarantine, promoted))
+          }
+          const rec = reconcileRemoteQuarantinedEntry({
+            topGit, paths, onto, head, filePath: entry.path, prefix,
+            ontoBase: entry.onto_entry, currentOnto, localEntry: localEntry.entry,
+          })
+          if (rec.ok) {
+            reconcileOverrides.push({ path: entry.path, entry: rec.entry })
+          } else {
+            remoteQuarantineConflicts.push(entry.path)
+            reconcileOverrides.push({ path: entry.path, entry: currentOnto })
+          }
+        }
+        const reconciled = buildTreeWithOverrides({ topGit, gitDir, baseCommit: built.head, overrides: reconcileOverrides })
+        if (!reconciled.ok) {
+          cleanup()
+          return failedState("replay_failed", "Check the repository state and retry: could not build reconciled publication tree", promotedMeta(activeQuarantine, promoted))
+        }
+        replayedTree = reconciled.tree
+      }
       const ontoTree = topGit(["rev-parse", `${onto}^{tree}`]).stdout.trim()
       if (replayedTree === ontoTree) {
         cleanup()
@@ -967,18 +1056,20 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
           const blocking = buildBlockingEntries(remoteQuarantineConflicts.map((p) => ({ path: p, reason: "modified on upstream while withheld locally" })))
           return isolationFailed({
             reason: "conflict", paths: remoteQuarantineConflicts, blocking,
-            error: admissionDiagnostic({ root, blocking }), policy: null, activeQuarantine,
+            error: admissionDiagnostic({ root, blocking }),
+            errorDetail: admissionDiagnosticBody({ blocking }),
+            policy: null, activeQuarantine,
             skipped: [...built.skipped, { commit: activeQuarantine.base_head, paths: remoteQuarantineConflicts }],
             promoted,
           })
         }
         const reconciled = [...new Set([...(promoted?.delivered ?? []), ...activeQuarantine.withheld_commits, ...built.replayed])]
-        return deliveredResult({ git, upstream, head, target: onto, delivered: reconciled, skipped: built.skipped, activeQuarantine })
+        return deliveredResult({ git, upstream, head, target: onto, delivered: reconciled, skipped: built.skipped, activeQuarantine, promoted })
       }
       const collapsed = commitTreeOn({ topGit, tree: replayedTree, parent: onto, subject: "desk: publish reconciled workspace changes" })
       if (collapsed === null) {
         cleanup()
-        return failedState("replay_failed", "Check git user.name and user.email, then retry: could not build reconciled publication commit")
+        return failedState("replay_failed", "Check git user.name and user.email, then retry: could not build reconciled publication commit", promotedMeta(activeQuarantine, promoted))
       }
       built = { ...built, head: collapsed }
     }
@@ -997,33 +1088,43 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     if (initial.ok) {
       cleanup()
       git(["update-ref", upstream.tracking, initial.target])
-      closeAbandoned({ spawnGit, root, env, abandoned, target: initial.target, branch: upstream.branch, publication: initial.publication })
+      const closedAbandoned = closeAbandoned({ spawnGit, root, env, abandoned, target: initial.target, branch: upstream.branch, publication: initial.publication })
       if (remoteQuarantineConflicts.length > 0) {
         const blocking = buildBlockingEntries(remoteQuarantineConflicts.map((p) => ({ path: p, reason: "modified on upstream while withheld locally" })))
         const deliveredPaths = diffNameOnly(topGit, onto, built.head)
+        const { deliveredCommits, withheldCommits } = partitionDeliveredCommits({
+          topGit, candidateCommits: built.replayed, quarantinedPaths: remoteQuarantineConflicts, baseRef: attributionBase, head,
+        })
+        const allWithheld = [...new Set([...activeQuarantine.withheld_commits, ...withheldCommits])]
+        const retirePending = [...new Set([...(promoted?.candidates ?? []), ...closedAbandoned])]
         return {
           state: "partial", partial: true, reason: "conflict",
-          delivered: [...new Set([...(promoted?.delivered ?? []), ...built.replayed])], delivered_paths: deliveredPaths,
+          delivered: [...new Set([...(promoted?.delivered ?? []), ...deliveredCommits])], delivered_paths: deliveredPaths,
           skipped: [...built.skipped, { commit: activeQuarantine.base_head, paths: remoteQuarantineConflicts }],
           paths: remoteQuarantineConflicts, blocking,
           quarantine: {
             base_head: head, remote_tip: initial.target,
             paths: activeQuarantine.paths.filter((entry) => remoteQuarantineConflicts.includes(entry.path)),
-            withheld_commits: activeQuarantine.withheld_commits,
+            withheld_commits: allWithheld,
             skipped_commits: built.skipped.map((s) => s.commit),
           },
           checkout: { state: "behind", reason: "quarantined_paths", paths: remoteQuarantineConflicts },
           ...(initial.publication ? { publication: initial.publication } : {}),
+          ...(retirePending.length > 0 ? { retire_pending: retirePending } : {}),
           error: admissionDiagnostic({ root, blocking, partial: true, deliveredPathsCount: deliveredPaths.length }),
+          error_detail: admissionDiagnosticBody({ blocking, partial: true, deliveredPathsCount: deliveredPaths.length }),
         }
       }
       const allDelivered = activeQuarantine !== null ? [...new Set([...(promoted?.delivered ?? []), ...activeQuarantine.withheld_commits, ...built.replayed])] : built.replayed
-      return deliveredResult({ git, upstream, head, target: initial.target, delivered: allDelivered, skipped: built.skipped, publication: initial.publication, activeQuarantine })
+      return deliveredResult({
+        git, upstream, head, target: initial.target, delivered: allDelivered, skipped: built.skipped,
+        publication: initial.publication, activeQuarantine, promoted, retirePending: closedAbandoned,
+      })
     }
 
     if (initial.requalify === true && attempt < REQUALIFY_ATTEMPTS) {
       cleanup()
-      abandoned.push(initial.error.publication.url)
+      abandoned.push({ url: initial.error.publication.url, candidate: null })
       continue
     }
 
@@ -1040,22 +1141,30 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
         const quarantinedMap = new Map()
         const fullChangedSet = new Set(fullChanged)
         for (const item of parsed.refusals) {
-          if (fullChangedSet.has(item.path)) quarantinedMap.set(item.path, item)
+          if (!fullChangedSet.has(item.path)) continue
+          // For >MAX_PR_COMMITS batches (I1), a refusal on `refusedHead` is stale if later commits in `built.head`
+          // already modified `item.path` in place; qualify the actual final tree through the unchanged guard instead.
+          if (refusedHead !== built.head) {
+            const refusedEntry = treeEntryOf(topGit, refusedHead, item.path)
+            const finalEntry = treeEntryOf(topGit, built.head, item.path)
+            if (refusedEntry.ok && finalEntry.ok && !sameTreeEntry(refusedEntry.entry, finalEntry.entry)) continue
+          }
+          quarantinedMap.set(item.path, item)
         }
 
-        // >200-commit batching (I1): an earlier batch was refused on a path that later commits in `built.head` already deleted/repaired.
+        // >200-commit batching (I1): an earlier batch was refused on path(s) that later commits in `built.head` already deleted or repaired in place.
         // Validate and publish one collapsed commit of `built.head`'s final tree directly on `effectiveOnto` through the unchanged guard.
         if (parsed.isolatable && quarantinedMap.size === 0 && refusedHead !== built.head) {
           const builtTree = topGit(["rev-parse", `${built.head}^{tree}`]).stdout.trim()
           const ontoTree = topGit(["rev-parse", `${effectiveOnto}^{tree}`]).stdout.trim()
           if (builtTree === ontoTree) {
             cleanup()
-            return deliveredResult({ git, upstream, head, target: effectiveOnto, delivered: candidateCommits, skipped: built.skipped, activeQuarantine: null })
+            return deliveredResult({ git, upstream, head, target: effectiveOnto, delivered: candidateCommits, skipped: built.skipped, activeQuarantine, promoted })
           }
           const repairedCommit = commitTreeOn({ topGit, tree: builtTree, parent: effectiveOnto, subject: "desk: publish repaired workspace changes" })
           if (repairedCommit === null) {
             cleanup()
-            return failedState("replay_failed", "Check git user.name and user.email, then retry: could not build repaired publication commit")
+            return failedState("replay_failed", "Check git user.name and user.email, then retry: could not build repaired publication commit", promotedMeta(activeQuarantine, promoted))
           }
           const repairedPush = pushCandidate({
             git, spawnGit, root, paths, upstream, policy, candidateHead: repairedCommit, onto: effectiveOnto,
@@ -1064,8 +1173,11 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
           if (repairedPush.ok) {
             cleanup()
             git(["update-ref", upstream.tracking, repairedPush.target])
-            closeAbandoned({ spawnGit, root, env, abandoned, target: repairedPush.target, branch: upstream.branch, publication: repairedPush.publication })
-            return deliveredResult({ git, upstream, head, target: repairedPush.target, delivered: candidateCommits, skipped: built.skipped, publication: repairedPush.publication, activeQuarantine: null })
+            const closedAbandoned = closeAbandoned({ spawnGit, root, env, abandoned, target: repairedPush.target, branch: upstream.branch, publication: repairedPush.publication })
+            return deliveredResult({
+              git, upstream, head, target: repairedPush.target, delivered: candidateCommits, skipped: built.skipped,
+              publication: repairedPush.publication, activeQuarantine, promoted, retirePending: closedAbandoned,
+            })
           }
           if (repairedPush.pushRefused === true) {
             const nextParsed = parseAdmissionRefusal(repairedPush.stderr, fullChanged)
@@ -1087,14 +1199,22 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
 
         const expectedEntries = treeEntriesMap(topGit, built.head, fullChanged)
         const ontoTree = topGit(["rev-parse", `${effectiveOnto}^{tree}`]).stdout.trim()
+        const inspectCommits = [...new Set([...(activeQuarantine?.withheld_commits ?? []), ...candidateCommits])]
+        const priorCouplings = Array.isArray(activeQuarantine?.couplings) ? activeQuarantine.couplings : []
+        const priorOntoByPath = new Map((activeQuarantine?.paths ?? []).map((entry) => [entry.path, entry.onto_entry]))
 
         for (let isoRound = 1; isoRound <= MAX_ISOLATION_ROUNDS; isoRound += 1) {
-          if (!expandCoupledPaths({ topGit, effectiveOnto, candidateHead: built.head, candidateCommits, quarantinedMap, fullChangedSet })) {
+          const expanded = expandCoupledPaths({
+            topGit, effectiveOnto, candidateHead: built.head, inspectCommits, priorCouplings, quarantinedMap, fullChangedSet,
+          })
+          if (!expanded.ok) {
             cleanup()
             const blocking = buildBlockingEntries([...quarantinedMap.values()])
+            const extra = "could not inspect rename/deletion coupling safely"
             return isolationFailed({
               reason: admissionReason, paths: [...quarantinedMap.keys()], blocking,
-              error: admissionDiagnostic({ root, blocking, extra: "could not inspect rename/deletion coupling safely" }),
+              error: admissionDiagnostic({ root, blocking, extra }),
+              errorDetail: admissionDiagnosticBody({ blocking, extra }),
               policy, activeQuarantine, skipped: built.skipped, promoted,
             })
           }
@@ -1108,6 +1228,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
             return isolationFailed({
               reason: admissionReason, paths: quarantinedPaths, blocking,
               error: admissionDiagnostic({ root, blocking, ...(builtIso.extra ? { extra: builtIso.extra } : {}) }),
+              errorDetail: admissionDiagnosticBody({ blocking, ...(builtIso.extra ? { extra: builtIso.extra } : {}) }),
               policy, activeQuarantine, skipped: built.skipped, promoted,
             })
           }
@@ -1115,18 +1236,19 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
           const preservedRemoteConflicts = activeQuarantine !== null && remoteQuarantineConflicts.length > 0
             ? activeQuarantine.paths.filter((entry) => remoteQuarantineConflicts.includes(entry.path))
             : []
+          const allPaths = [...new Set([...quarantinedPaths, ...remoteQuarantineConflicts])]
           const { deliveredCommits, withheldCommits } = partitionDeliveredCommits({
-            topGit, candidateCommits, quarantinedPaths, baseRef: attributionBase, head,
+            topGit, candidateCommits, quarantinedPaths: allPaths, baseRef: attributionBase, head,
           })
           const allWithheld = [...new Set([...(activeQuarantine?.withheld_commits ?? []), ...withheldCommits])]
           const quarantinedBlocking = buildBlockingEntries([...quarantinedMap.values()])
           const conflictBlocking = buildBlockingEntries(preservedRemoteConflicts.map((entry) => ({ path: entry.path, reason: "modified on upstream while withheld locally" })))
           const blocking = [...quarantinedBlocking, ...conflictBlocking]
-          const allPaths = [...new Set([...quarantinedPaths, ...remoteQuarantineConflicts])]
+          // Preserve each already-quarantined path's original `onto_entry` while local HEAD still diverges from it (C4).
           const quarantinePaths = [
             ...quarantinedBlocking.map((entry) => ({
               ...entry,
-              onto_entry: treeEntryOf(topGit, effectiveOnto, entry.path).entry,
+              onto_entry: priorOntoByPath.has(entry.path) ? priorOntoByPath.get(entry.path) : treeEntryOf(topGit, effectiveOnto, entry.path).entry,
             })),
             ...preservedRemoteConflicts,
           ]
@@ -1146,6 +1268,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
                 quarantine_paths: quarantinePaths,
                 withheld_commits: allWithheld,
                 skipped_commits: built.skipped.map((s) => s.commit),
+                ...(expanded.couplings.length > 0 ? { couplings: expanded.couplings } : {}),
               },
             })
           }
@@ -1157,20 +1280,21 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
           })
 
           if (revalidated.ok) {
-            if (policy !== null) clearPendingIsolation({ root, env, candidate: builtIso.commit })
             cleanup()
             git(["update-ref", upstream.tracking, revalidated.target])
-            closeAbandoned({ spawnGit, root, env, abandoned, target: revalidated.target, branch: upstream.branch, publication: revalidated.publication })
+            const closedAbandoned = closeAbandoned({ spawnGit, root, env, abandoned, target: revalidated.target, branch: upstream.branch, publication: revalidated.publication })
             const nextQuarantine = {
               base_head: head,
               remote_tip: revalidated.target,
               paths: quarantinePaths,
               withheld_commits: allWithheld,
               skipped_commits: built.skipped.map((s) => s.commit),
+              ...(expanded.couplings.length > 0 ? { couplings: expanded.couplings } : {}),
             }
             const skipped = preservedRemoteConflicts.length > 0
               ? [...built.skipped, { commit: activeQuarantine.base_head, paths: remoteQuarantineConflicts }]
               : built.skipped
+            const retirePending = [...new Set([...(policy !== null ? [builtIso.commit] : []), ...(promoted?.candidates ?? []), ...closedAbandoned])]
             return {
               state: "partial", partial: true, reason: admissionReason,
               delivered: [...new Set([...(promoted?.delivered ?? []), ...deliveredCommits])],
@@ -1181,13 +1305,15 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
               quarantine: nextQuarantine,
               checkout: { state: "behind", reason: "quarantined_paths", paths: allPaths },
               ...(revalidated.publication ? { publication: revalidated.publication } : {}),
+              ...(retirePending.length > 0 ? { retire_pending: retirePending } : {}),
               error: admissionDiagnostic({ root, blocking, partial: true, deliveredPathsCount: builtIso.isolatedChanged.length }),
+              error_detail: admissionDiagnosticBody({ blocking, partial: true, deliveredPathsCount: builtIso.isolatedChanged.length }),
             }
           }
 
           if (revalidated.requalify === true) {
             if (attempt < REQUALIFY_ATTEMPTS) {
-              abandoned.push(revalidated.error.publication.url)
+              abandoned.push({ url: revalidated.error.publication.url, candidate: builtIso.commit })
               break
             }
             cleanup()
@@ -1199,7 +1325,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
             const directFail = failure(revalidated.pushed, "push_rejected")
             if (directFail.reason === "push_rejected" && attempt < PUSH_ATTEMPTS) break
             cleanup()
-            return directFail
+            return { ...directFail, ...promotedMeta(activeQuarantine, promoted) }
           }
 
           // Revalidation was refused by the guard again: PR was never created, so drop the pending receipt and only add genuinely new changed paths.
@@ -1220,8 +1346,9 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
               : summarizePushFailure(revalidated.stderr)
             return isolationFailed({
               reason: admissionReason, paths: allBlockedPaths, blocking: nextBlocking,
-              error: admissionDiagnostic({ root, blocking: nextBlocking, extra }), policy, activeQuarantine,
-              skipped: built.skipped, promoted,
+              error: admissionDiagnostic({ root, blocking: nextBlocking, extra }),
+              errorDetail: admissionDiagnosticBody({ blocking: nextBlocking, extra }),
+              policy, activeQuarantine, skipped: built.skipped, promoted,
             })
           }
 
@@ -1247,7 +1374,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     }
     // Rejected because the remote moved on while this ran: fetch and replay again, a bounded number of times.
     const failed = failure(initial.pushed, "push_rejected")
-    if (failed.reason !== "push_rejected" || attempt >= PUSH_ATTEMPTS) return failed
+    if (failed.reason !== "push_rejected" || attempt >= PUSH_ATTEMPTS) return { ...failed, ...promotedMeta(activeQuarantine, promoted) }
   }
 }
 

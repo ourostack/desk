@@ -560,6 +560,11 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock }) {
   } catch (error) {
     receipt = error.publication
   }
-  if (receipt === undefined) return "waiting"
-  return closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` }) ? "rebased" : "waiting"
+  if (receipt === undefined) {
+    if (pendingMatch !== undefined) clearPendingIsolation({ root, env, candidate: built.head })
+    return "waiting"
+  }
+  const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` })
+  if (closed && pendingMatch !== undefined && built.head !== save.head) clearPendingIsolation({ root, env, candidate: save.head })
+  return closed ? "rebased" : "waiting"
 }
