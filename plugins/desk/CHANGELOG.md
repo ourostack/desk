@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1096 — 2026-12-12
+
+### Fixed
+
+- Desk's `commit-msg` hook checks whether a chained hook is Desk's own with POSIX shell built-ins, removing the external `grep` dependency; unreadable chained hooks are refused on macOS, Linux and Windows.
+
+Desk's MCP server now vendors Ouro UI v1.3.1028, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1095 — 2026-12-12
 
 `acquireSyncLock` now reuses `readOwnProcessStart()` when reading the current process's start time instead of spawning a new OS query (PowerShell `Get-CimInstance` on Windows) on each lock acquisition.
