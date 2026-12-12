@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1075 — 2026-12-12
+
+Desk's MCP server now vendors Ouro UI v1.3.1011, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1074 — 2026-12-12
 
 Updated the [Epoch 3 RFC](docs/agentic-engineering-v3-rfc.md) to state the three smells Desk optimizes against (doing it by hand, teaching it twice, and returning control unnecessarily) and to frame Desk for general agentic labor across domains, with code-repository practices scoped to code repositories. Updated stale Epoch 2 pointers and active docs, agents, and skills so readers and agents land on Epoch 3 while historical Epoch 2 documents remain clearly marked as history.
