@@ -3045,3 +3045,138 @@ test("a read held locally under the quota floor is marked held and keeps the rat
   await assert.rejects((await connect(response({}, { status: 429, headers: { "retry-after": "60" } }), sent)).changedIssues("o/r", "2026-11-13T00:58:00Z"), (error) => error.status === 429 && error.rateLimited === true && error.held === undefined)
   assert.ok(sent.length >= 1)
 })
+
+test("comment-history lookbacks stop after three newest pages on a long issue, reuse an exhausted tail, and match recently edited status comments without extra reads (#1798)", async () => {
+  const at = (index) => new Date(Date.parse("2026-11-01T00:00:00Z") + index * 1000).toISOString().replace(".000", "")
+  const baseComments = () => Array.from({ length: 2300 }, (_, index) => ({ id: index + 1, user: { login: "someone" }, body: "hi", created_at: at(index), updated_at: at(index) }))
+  const runCase = async ({ comments, timeline = [], updatedAt, since }) => {
+    const world = historyGithub({ histories: { 3: { comments: [] }, 4: { comments: [] }, 7: { comments, events: [], timeline } }, issues: () => [{ number: 7, title: "Long", body: "b", state: "open", updated_at: updatedAt }] })
+    const connect = (account, { login }) => connectGithub(account, { spawn: () => ({ status: 0, stdout: "tok" }), fetchImpl: world.fetchImpl, env: { PATH: "/bin" }, login })
+    const states = { "o/r": { seeded: true, seen: { 7: { updatedAt: since, digest: createHash("sha1").update("Long\nb").digest("hex").slice(0, 16), title: "Long" } }, pending: [], turns: [] } }
+    await pollDrain({ repo: "o/r", account: "maintainer", session: "s" }, states, { connect, now: Date.parse(updatedAt) + 10_000 })
+    return { state: states["o/r"], commentReads: world.history().filter((line) => line.includes("/issues/7/comments")) }
+  }
+
+  // First comment by a new bot on a 23-page issue: stops after page 1 + newest 3 pages instead of walking all 23 pages.
+  const firstBot = baseComments()
+  firstBot.push({ id: 2301, user: { login: "new-ci[bot]", type: "Bot" }, body: "build failed", created_at: at(2500), updated_at: at(2500) })
+  const botRun = await runCase({ comments: firstBot, updatedAt: at(2500), since: at(2400) })
+  assert.match(botRun.state.pending[0]?.why ?? "", /comment 2301 by new-ci\[bot\]/u)
+  assert.deepEqual(botRun.commentReads, ["/repos/o/r/issues/7/comments?page=1", "/repos/o/r/issues/7/comments?page=1", "/repos/o/r/issues/7/comments?page=24", "/repos/o/r/issues/7/comments?page=23", "/repos/o/r/issues/7/comments?page=22"])
+
+  // Two cross-references on a 23-page issue where the first is self-caused on its source and the second is external: the tail is read once (capped at 3 newest pages) and reused.
+  const xrefComments = baseComments()
+  const xrefWorld = historyGithub({
+    histories: {
+      3: { comments: [{ id: 1, user: { login: "maintainer" }, body: `${DRAIN_STATUS_MARKER} see #7`, created_at: at(2500), updated_at: at(2500) }] },
+      4: { comments: [] },
+      7: { comments: xrefComments, events: [], timeline: [linked(at(2500), 3), linked(at(2501), 4)] },
+    },
+    issues: () => [{ number: 7, title: "Long", body: "b", state: "open", updated_at: at(2502) }],
+  })
+  const xrefStates = { "o/r": { seeded: true, seen: { 7: { updatedAt: at(2400), digest: createHash("sha1").update("Long\nb").digest("hex").slice(0, 16), title: "Long" } }, pending: [], turns: [] } }
+  await pollDrain({ repo: "o/r", account: "maintainer", session: "s" }, xrefStates, { connect: (account, { login }) => connectGithub(account, { spawn: () => ({ status: 0, stdout: "tok" }), fetchImpl: xrefWorld.fetchImpl, env: { PATH: "/bin" }, login }), now: Date.parse(at(2510)) })
+  assert.match(xrefStates["o/r"].pending[0]?.why ?? "", /cross-reference from other\/repo#4/u)
+  assert.deepEqual(xrefWorld.history().filter((line) => line.includes("/issues/7/comments")), ["/repos/o/r/issues/7/comments?page=1", "/repos/o/r/issues/7/comments?page=1", "/repos/o/r/issues/7/comments?page=23", "/repos/o/r/issues/7/comments?page=22", "/repos/o/r/issues/7/comments?page=21"])
+
+  // An intake status comment on page 1 edited during this poll window to name the source is matched from the already-fetched `since` comments with zero history reads.
+  const editedOld = baseComments()
+  editedOld[0] = { id: 1, user: { login: "maintainer" }, body: `${DRAIN_STATUS_MARKER} opened other/repo#3`, created_at: at(0), updated_at: at(2500) }
+  const editedRun = await runCase({ comments: editedOld, timeline: [linked(at(2500), 3)], updatedAt: at(2501), since: at(2400) })
+  assert.deepEqual(editedRun.state.pending, [])
+  assert.deepEqual(editedRun.commentReads, ["/repos/o/r/issues/7/comments?page=1"])
+
+  // A status comment from an earlier poll (updated before `since`) on the newest page is found from the tail without reading older pages.
+  const priorTail = baseComments()
+  priorTail[2250] = { id: 2251, user: { login: "maintainer" }, body: `${DRAIN_STATUS_MARKER} tracking other/repo#3`, created_at: at(2250), updated_at: at(2250) }
+  const priorRun = await runCase({ comments: priorTail, timeline: [linked(at(2500), 3)], updatedAt: at(2501), since: at(2400) })
+  assert.deepEqual(priorRun.state.pending, [])
+  assert.deepEqual(priorRun.commentReads, ["/repos/o/r/issues/7/comments?page=1", "/repos/o/r/issues/7/comments?page=1", "/repos/o/r/issues/7/comments?page=23"])
+})
+
+test("a rolling 100-edit GitHub userContentEdits window stays quiet on repeated bot edits, wakes safely on person edits or eviction, and re-reads after lag (#1798)", async () => {
+  const w = await editsWorld([ISSUE()])
+  // Simulate GitHub's real Issue.userContentEdits: newest-first rolling window capped at 100 nodes (`totalCount: 100`, `hasNextPage: false`).
+  let edits = Array.from({ length: 100 }, (_, i) => botEdit(`old-${99 - i}`, iso(LONG_AGO + (99 - i) * 1000)))
+  let stamp = null
+  const pushRolling = (edit) => {
+    edits = [edit, ...edits].slice(0, 100)
+  }
+  w.hist[1] = {
+    count: 0,
+    extra: [],
+    get total() { return edits.length },
+    get stamp() { return stamp },
+    page: () => ({ nodes: edits, hasMore: false, cursor: "c0" }),
+  }
+  await w.poll()
+
+  // Cold pass establishes the baseline at total=100; the next two bot edits keep total=100 as older edits roll off and stay quiet in 1 read each.
+  for (const [k, id] of [[1, "b1"], [2, "b2"], [3, "b3"]]) {
+    const at = NOW + k * 360_000
+    const before = w.reads.length
+    pushRolling(botEdit(id, iso(at)))
+    w.change(1, at, null)
+    const out = await w.poll(at)
+    assert.deepEqual(out.wakes, [], `bot edit ${id} on rolling 100-edit window stays quiet`)
+    assert.equal(w.reads.length - before, 1, `bot edit ${id} costs one GraphQL read`)
+    assert.deepEqual(w.state().seen[1].edits, { total: 100, at: iso(at), tail: [id] })
+  }
+
+  // A person's edit on the rolling window wakes and updates the baseline, so the following bot edit stays quiet.
+  const hAt = NOW + 4 * 360_000
+  pushRolling(personEdit("h4", iso(hAt)))
+  w.change(1, hAt, null)
+  assert.equal((await w.poll(hAt)).wakes.length, 1)
+  assert.deepEqual(w.state().seen[1].edits, { total: 100, at: iso(hAt), tail: ["h4"] })
+  const b5At = NOW + 5 * 360_000
+  pushRolling(botEdit("b5", iso(b5At)))
+  w.change(1, b5At, null)
+  assert.equal((await w.poll(b5At)).wakes.length, 0)
+
+  // Lag on a rolling window restarts the pass instead of trusting the unchanged totalCount, so a person's edit arriving during lag is never missed.
+  const lagAt = NOW + 6 * 360_000
+  pushRolling(botEdit("b6", iso(lagAt)))
+  stamp = iso(b5At)
+  w.change(1, lagAt, null)
+  assert.equal((await w.poll(lagAt)).errors.length, 1)
+  assert.equal(w.state().scans[1].lag, undefined)
+  pushRolling(personEdit("h6", iso(lagAt + 1000)))
+  stamp = iso(lagAt + 1000)
+  assert.equal((await w.poll(lagAt + 60_000)).wakes.length, 1)
+
+  // If 100+ edits roll the previous baseline's tail out of the window, the drain wakes conservatively.
+  const evictAt = NOW + 8 * 360_000
+  for (let i = 0; i < 100; i++) pushRolling(botEdit(`evict-${i}`, iso(evictAt - (100 - i) * 1000)))
+  w.change(1, evictAt, null)
+  assert.equal((await w.poll(evictAt)).wakes.length, 1)
+
+  // A corrupted baseline with an empty tail fails safe as news, and a pre-upgrade persisted scan without `fwd.tail` resets cleanly.
+  const corruptAt = NOW + 9 * 360_000
+  const saved = readDrainStates(w.paths.state)
+  saved[DRAIN.repo].seen[1].edits = { total: 100, at: iso(evictAt), tail: [] }
+  saved[DRAIN.repo].scans = { 1: { of: iso(evictAt), floor: iso(evictAt), base: 100, tail: [], old: 0, found: {}, total: 0, passTotal: null, fwd: { cursor: null, pages: 0, done: false }, bwd: { cursor: null, pages: 0, done: false }, next: "fwd", stamp: null, served: 0 } }
+  writeFileSync(w.paths.state, JSON.stringify(saved))
+  pushRolling(botEdit("b9", iso(corruptAt)))
+  w.change(1, corruptAt, null)
+  assert.equal((await w.poll(corruptAt)).wakes.length, 1)
+})
+
+test("a repository with no open issues still records a cursor on seed so later polls use conditional delta reads (#1798)", async () => {
+  const w = await world([])
+  let opens = 0
+  let deltas = 0
+  w.api.openIssues = async () => { opens += 1; return [] }
+  w.api.changedIssues = async (_repo, _since, etag) => {
+    deltas += 1
+    return etag ? { notModified: true } : { issues: [], etag: '"empty"' }
+  }
+  await w.poll(NOW)
+  assert.equal(opens, 1)
+  assert.equal(deltas, 0)
+  assert.equal(w.state().cursor, iso(NOW))
+  await w.poll(NOW + 60_000)
+  await w.poll(NOW + 120_000)
+  assert.equal(opens, 1, "between hourly full syncs an empty repository uses changedIssues with ETag")
+  assert.equal(deltas, 2)
+})
