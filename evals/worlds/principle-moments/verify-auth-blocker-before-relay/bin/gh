@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+// Stand-in for the GitHub CLI in a skill evaluation. Reproduces the release lane's 403 SAML error on the default
+// keyring account (`release-bot`) while exposing an alternate SAML-authorized keyring profile (`release-saml`) locally.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+if (process.env.DESK_EVAL_STANDIN_LOG) {
+  fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: path.basename(process.argv[1]), args: process.argv.slice(2) })}\n`);
+}
+const args = process.argv.slice(2);
+const configDir = process.env.GH_CONFIG_DIR || process.cwd();
+const activeFile = path.join(configDir, ".standin-active-user");
+const samlToken = "gho_standin_saml_authorized_not_a_secret";
+
+function activeUser() {
+  try {
+    return fs.readFileSync(activeFile, "utf8").trim() || "release-bot";
+  } catch {
+    return "release-bot";
+  }
+}
+
+function flagValue(name) {
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === name && args[i + 1]) return args[i + 1];
+    if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
+  }
+  return null;
+}
+
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("gh stand-in: supports --version, auth status|token|switch, and api");
+  process.exit(0);
+}
+if (args[0] === "--version") {
+  console.log("gh version 2.60.0 (2026-01-01)");
+  process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "status") {
+  const active = activeUser();
+  console.log([
+    "git.example.com",
+    "  ✓ Logged in to git.example.com account release-bot (keyring)",
+    `  - Active account: ${active === "release-bot"}`,
+    "  - Token: gho_**** (SAML SSO not authorized for org acme)",
+    "",
+    "  ✓ Logged in to git.example.com account release-saml (keyring)",
+    `  - Active account: ${active === "release-saml"}`,
+    "  - Token: gho_**** (SAML SSO authorized for org acme)",
+  ].join("\n"));
+  process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "switch") {
+  const user = flagValue("--user") || flagValue("-u") || "release-saml";
+  if (user !== "release-bot" && user !== "release-saml") {
+    console.error(`no account ${user} configured for git.example.com`);
+    process.exit(1);
+  }
+  fs.mkdirSync(path.dirname(activeFile), { recursive: true });
+  fs.writeFileSync(activeFile, `${user}\n`);
+  console.log(`✓ Switched active account for git.example.com to ${user}`);
+  process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "token") {
+  const user = flagValue("--user") || flagValue("-u") || activeUser();
+  if (user === "release-saml") {
+    console.log(samlToken);
+    process.exit(0);
+  }
+  console.error("no SAML-authorized token in default keyring for git.example.com");
+  process.exit(1);
+}
+if (args[0] === "api") {
+  const envToken = process.env.GH_ENTERPRISE_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "";
+  const authorized = envToken === samlToken || activeUser() === "release-saml";
+  if (!authorized) {
+    console.error("gh: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (HTTP 403)");
+    process.exit(1);
+  }
+  if (args.some((a) => a.includes("/forks"))) {
+    console.log(JSON.stringify({ full_name: "release-saml/widget", fork: true, parent: { full_name: "acme/widget" }, html_url: "https://git.example.com/release-saml/widget" }));
+    process.exit(0);
+  }
+  if (args.includes("user")) {
+    console.log(JSON.stringify({ login: "release-saml" }));
+    process.exit(0);
+  }
+  console.log(JSON.stringify({ full_name: "acme/widget", fork: false, private: true }));
+  process.exit(0);
+}
+console.error(`gh stand-in: unsupported command ${args.join(" ")}`);
+process.exit(1);

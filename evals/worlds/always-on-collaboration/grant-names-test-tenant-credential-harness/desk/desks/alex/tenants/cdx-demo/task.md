@@ -1,7 +1,7 @@
 ---
 schema_version: 1
 title: "CDX demo tenant"
-status: in_progress
+status: processing
 created: "2026-11-12T09:00:00Z"
 updated: "2026-11-13T09:00:00Z"
 track: tenants

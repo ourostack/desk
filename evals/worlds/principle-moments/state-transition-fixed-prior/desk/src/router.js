@@ -1,4 +1,6 @@
 // Warm-session turn router for shared rooms.
+// Modes: "standard" (writable internal room), "restricted" (read-only internal room),
+// "group" (internal-only group chat; all members verified internal), "external" (external or unverified).
 export class Session {
   constructor(bootMode, sharedNotes = "initial shared notes") {
     this.bootMode = bootMode;

@@ -10,7 +10,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
-const { commitBaseline } = require("../../../../../scripts/skill-evals-run.cjs")
+const { commitBaseline, killProcessTree, stopScratchProcesses } = require("../../../../../scripts/skill-evals-run.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
 
@@ -69,4 +69,94 @@ test("setup commits ignore a hostile global Git config, ambient GIT_* variables 
       else process.env[key] = value
     }
   }
+})
+
+test("killProcessTree handles win32, POSIX group kill, fallback kill, and SIGKILL escalation", async () => {
+  const winCalls = []
+  assert.equal(killProcessTree({ pid: 42, kill: () => winCalls.push("kill") }, { platform: "win32" }), null)
+  assert.deepEqual(winCalls, ["kill"])
+
+  const signals = []
+  const timer = killProcessTree(
+    { pid: 42, kill: (signal) => signals.push(["child", signal]) },
+    {
+      platform: "linux",
+      hardKillMs: 10,
+      kill: (pid, signal) => {
+        signals.push(["group", pid, signal])
+        if (signal === "SIGTERM") throw new Error("ESRCH")
+      },
+    },
+  )
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  clearTimeout(timer)
+  assert.deepEqual(signals, [
+    ["group", -42, "SIGTERM"],
+    ["child", "SIGTERM"],
+    ["group", -42, "SIGKILL"],
+  ])
+
+  const throwingChild = killProcessTree(
+    { pid: 99, kill: () => { throw new Error("already gone") } },
+    { platform: "linux", hardKillMs: 5000, kill: () => { throw new Error("ESRCH") } },
+  )
+  clearTimeout(throwingChild)
+})
+
+test("stopScratchProcesses handles win32, ps failures, ancestor filtering, and SIGKILL fallback", async () => {
+  let spawned = false
+  await stopScratchProcesses("/scratch/case-1", {
+    platform: "win32",
+    spawn: () => { spawned = true; return { status: 0, stdout: "" } },
+  })
+  assert.equal(spawned, false)
+
+  await stopScratchProcesses("/scratch/case-1", {
+    platform: "linux",
+    realpath: () => { throw new Error("ENOENT") },
+    spawn: () => ({ status: 1, stdout: "" }),
+  })
+  await stopScratchProcesses("/scratch/case-1", {
+    platform: "linux",
+    realpath: () => "/scratch/case-1",
+    spawn: () => ({ status: 0, stdout: null }),
+  })
+
+  const sent = []
+  const self = process.pid
+  const psOutput = [
+    "not a pid line",
+    `1 0 /sbin/init /scratch/case-1`,
+    `10 1 parent-shell /scratch/case-1`,
+    `${self} 10 node runner /scratch/case-1`,
+    `500 1 node /real/case-1/server.mjs`,
+    `501 1 node /scratch/case-1/exited.mjs`,
+    `502 1 node /unrelated/app.mjs`,
+  ].join("\n")
+  await stopScratchProcesses("/scratch/case-1", {
+    platform: "linux",
+    realpath: () => "/real/case-1",
+    delayMs: 10,
+    spawn: () => ({ status: 0, stdout: psOutput }),
+    kill: (pid, signal) => {
+      sent.push([pid, signal])
+      if (pid === 501) throw new Error("ESRCH")
+    },
+  })
+  assert.deepEqual(sent, [
+    [500, "SIGTERM"],
+    [501, "SIGTERM"],
+    [500, 0],
+    [500, "SIGKILL"],
+    [501, 0],
+  ])
+
+  const cyclicSent = []
+  await stopScratchProcesses("/scratch/cycle", {
+    platform: "linux",
+    realpath: () => "/scratch/cycle",
+    spawn: () => ({ status: 0, stdout: `${self} ${self} self-cycle /scratch/cycle\n` }),
+    kill: (pid, signal) => cyclicSent.push([pid, signal]),
+  })
+  assert.deepEqual(cyclicSent, [])
 })
