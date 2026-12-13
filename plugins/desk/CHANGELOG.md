@@ -1,5 +1,31 @@
 # desk plugin — changelog
 
+## 3.2.1114 — 2026-12-13
+
+Session-start card validation now compares malformed working-tree cards against a named committed Git baseline (labeling cached remote-tracking refs such as `origin/main` explicitly, falling back to `HEAD`, and keeping missing or unreadable baselines explicit) without mutating working-tree edits. When the committed copy validates cleanly, boot reports an uncommitted local divergence naming the relative path, file `mtime`, baseline revision, and real local parse failure instead of calling the committed card corrupt, and suppresses cross-member repair instructions in Crew workspaces. `patchFrontmatterFields` also cleanly replaces or removes zero-indent YAML sequences (such as `returns:`) instead of leaving orphaned sequence lines behind.
+
+`fastGitAnswer` now applies Git's exact `GIT_CONFIG_COUNT` boundary when reading environment Git config, ignoring leftover `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*` entries at or above the count and deferring to Git on malformed or incomplete counted entries, `include.*` directives, or `GIT_CONFIG` overrides ([#2503](https://github.com/ourostack/desk/issues/2503)).
+
+Desk's MCP idle proxy now recovers from pre-handshake startup failures so Desk tools and `desk_status` stay exposed to Copilot and Claude Code. When a newer sibling session copy or an alternate Node fails before answering `initialize` or `tools/list`, the proxy blacklists the failing copy and falls back to the bundled copy and compatible current Node while preserving the original `initialize` and `tools/list` requests. When startup still fails before the handshake completes, including an asynchronous spawn error under the current Node, `bootstrap.cjs` answers the buffered handshake requests with `degraded:bootstrap_failed` or `degraded:node_spawn_failed`.
+
+Desk's MCP server now vendors Ouro UI core v1.14.8 and Ouro UI v1.3.1041, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1040, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1042, moved by Ouro Current.
+
+Publication settlement now recovers moving-base saves cleanly during worktree writes and settlement requalification, replays every commit in a `DIRTY` or conflicting save PR onto `main`, reports unrebasable conflicts plainly instead of saying Desk retries qualification, and scopes unmerged-save adoption and boot reporting to this person's or machine's own publications. Frontmatter patching now falls back cleanly on quoted keys so writes never repeat keys, and `desk_doctor` adds the owner-scoped `repair_card_frontmatter` repair (offered at boot and in `desk_doctor` diagnostics) to safely deduplicate repeated frontmatter keys while leaving conflicting cards unchanged.
+
+Publication settlement now requalifies non-conflicting pull requests against their recorded base commit on `main` (while still enforcing the newest `main`'s `.desk/publication.json` and branch rules), labels `merge-when-green` and merges once checks pass even after `main` moves ahead, rebases pull requests that turn conflicting during qualification or merge, avoids spawning duplicate pull requests while the background worker keeps polling a still-pending pull request, schedules settlement during session sync when an unconflicted save has been waiting past ten minutes, and distinguishes still-running workflows from checks that never reported (#2407, #2412).
+
+`desk-sync` now retains bounded, public-safe Git failure details (exit status, signal, errno, retry state, and scrubbed stderr) on `pending_unreadable` blocks in sync status, `desk_status`, write-tool notes, and automatic `desk-problem` filings, and reports only the recovery steps that actually ran instead of claiming private-worktree replay and push retries occurred before delivery ([#2206](https://github.com/ourostack/desk/issues/2206)). Pending-commit reads also fall back to the named remote-tracking ref when `@{u}` fails because a custom fetch rule omits the branch, and `upstreamAbsent` recognizes branches whose `branch.<name>.remote` setting is unset so those checkouts skip cleanly instead of filing `pending_unreadable`.
+
+### Full-window cross-surface visual proof and deterministic DOM invariants
+
+[`visual-proof`](skills/visual-proof/SKILL.md) and the child-brief visual-proof rule in [`work-orchestration`](skills/work-orchestration/SKILL.md) now require privacy-safe full-window or surrounding-context captures alongside detail crops whenever adjacent surfaces share state, attribution or layout, synthetic events flowing through the real engine and store path (stating that a hand-authored projection mock cannot prove engine-to-view consistency), and deterministic DOM invariant assertions verifying cross-surface agreement with the same source and clean human-facing copy.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1113 — 2026-12-13
 
 Guarded commits now distinguish an unreadable `git symbolic-ref` or expired commit budget from a checkout that actually switched branches or detached `HEAD`, and never pair an `unknown` commit read-back with a contradictory "nothing was committed" reason ([cas-commit](../mcp/src/util/cas-commit.js), [finish-commit](../mcp/src/util/finish-commit.js), [git-stage](../mcp/src/util/git-stage.js)).

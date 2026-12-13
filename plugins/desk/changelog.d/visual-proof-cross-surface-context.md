@@ -1,3 +1,0 @@
-### Full-window cross-surface visual proof and deterministic DOM invariants
-
-[`visual-proof`](skills/visual-proof/SKILL.md) and the child-brief visual-proof rule in [`work-orchestration`](skills/work-orchestration/SKILL.md) now require privacy-safe full-window or surrounding-context captures alongside detail crops whenever adjacent surfaces share state, attribution or layout, synthetic events flowing through the real engine and store path (stating that a hand-authored projection mock cannot prove engine-to-view consistency), and deterministic DOM invariant assertions verifying cross-surface agreement with the same source and clean human-facing copy.
