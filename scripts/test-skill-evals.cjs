@@ -949,7 +949,7 @@ try {
     const fakeHarness = [
       '"use strict";',
       'const fs = require("node:fs");',
-      'const { spawnSync } = require("node:child_process");',
+      'const { spawn, spawnSync } = require("node:child_process");',
       'const path = require("node:path");',
       "const args = process.argv.slice(2);",
       'const mode = process.env.FAKE_MODE || "";',
@@ -962,7 +962,8 @@ try {
       'const cwd = process.cwd();',
       'const git = (gitArgs) => spawnSync("git", gitArgs, { cwd, encoding: "utf8" }).stdout.trim().split("\\n");',
       'const linkTarget = (file) => { try { return fs.readlinkSync(file); } catch { return null; } };',
-      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
+      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), hostAccountVariables: Object.keys(process.env).filter((key) => /^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$)/iu.test(key)).sort(), hasCopilotToken: Boolean(process.env.COPILOT_GITHUB_TOKEN), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
+      'if (!judging && mode === "detached-server") { const bg = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", cwd], { detached: true, stdio: "inherit" }); if (process.env.FAKE_DETACHED_PID_FILE) fs.writeFileSync(process.env.FAKE_DETACHED_PID_FILE, String(bg.pid)); bg.unref(); }',
       'if (!judging && mode === "write") fs.writeFileSync(cwd + "/written.txt", "x\\n");',
       'if (!judging && mode === "commit") { fs.writeFileSync(cwd + "/subject.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd }); spawnSync("git", ["commit", "-q", "-m", "Subject change"], { cwd }); }',
       'if (!judging && mode === "worktree") { const wt = cwd + "/../wt"; spawnSync("git", ["worktree", "add", "-q", "-b", "fix", wt], { cwd }); fs.writeFileSync(wt + "/subject.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd: wt }); spawnSync("git", ["commit", "-q", "-m", "Subject change"], { cwd: wt }); fs.writeFileSync(wt + "/worktree-note.md", "x\\n"); }',
@@ -1757,6 +1758,33 @@ try {
       gitRun("checkout", "-q", "--orphan", "unrelated");
       gitRun("commit", "-q", "-m", "unrelated");
       assert.match(run(["--changed", ...fake]).stderr, /share no history/u);
+    }
+
+    {
+      // Subject isolation strips host GitHub account/enterprise variables while keeping COPILOT_GITHUB_TOKEN,
+      // and case cleanup settles and stops detached background servers referencing the case's scratch folder.
+      const { dir, run, calls } = runFixture();
+      const pidFile = path.join(dir, "detached.pid");
+      const result = run(["fixture", ...fake, "--dry-run"], {
+        FAKE_MODE: process.platform === "win32" ? "" : "detached-server",
+        FAKE_DETACHED_PID_FILE: pidFile,
+        COPILOT_GITHUB_TOKEN: "gho_fake_copilot_token",
+        COPILOT_GH_ACCOUNT_github_2E_com_someone: "secret-account-envelope",
+        GH_ENTERPRISE_TOKEN: "ghe_secret",
+        GITHUB_ENTERPRISE_TOKEN: "ghe_secret_2",
+        GH_HOST: "git.example.com",
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const [subjectCall] = calls();
+      assert.deepEqual(subjectCall.hostAccountVariables, [], "host GitHub account and enterprise variables must not leak into eval subjects");
+      assert.equal(subjectCall.hasCopilotToken, true, "COPILOT_GITHUB_TOKEN remains available to the subject CLI");
+      if (process.platform !== "win32") {
+        const bgPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        assert.ok(Number.isInteger(bgPid) && bgPid > 0, "the fake subject spawned a detached background process");
+        let alive = true;
+        try { process.kill(bgPid, 0); } catch { alive = false; }
+        assert.equal(alive, false, "case cleanup must terminate detached background processes referencing the scratch folder");
+      }
     }
   }
 

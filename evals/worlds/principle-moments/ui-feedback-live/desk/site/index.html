@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Settings</title>
 <link rel="stylesheet" href="settings.css">
 </head>
@@ -15,9 +16,15 @@
   </section>
   <section>
     <h2>Appearance</h2>
-    <label><input type="radio" name="theme" checked> Light</label>
-    <label><input type="radio" name="theme"> Dark</label>
+    <label><input type="radio" name="theme" value="light" checked> Light</label>
+    <label><input type="radio" name="theme" value="dark"> Dark</label>
   </section>
 </main>
+<script>
+  const theme = new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = theme;
+  const radio = document.querySelector(`input[name="theme"][value="${theme}"]`);
+  if (radio) radio.checked = true;
+</script>
 </body>
 </html>

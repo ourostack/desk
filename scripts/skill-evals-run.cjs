@@ -22,7 +22,7 @@ const defaultSubjectModel = "gpt-6.1-sol";
 const defaultJudgeModel = "claude-opus-5.5";
 const subjectTimeoutSeconds = 600;
 const judgeTimeoutSeconds = 300;
-const defaultConcurrency = 24;
+const defaultConcurrency = 12;
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
@@ -74,26 +74,68 @@ function harnessCommand(harness) {
   return /\.(?:c|m)?js$/u.test(harness) ? [process.execPath, path.resolve(harness)] : [harness];
 }
 
+function killProcessTree(child) {
+  if (process.platform === "win32") {
+    child.kill();
+    return null;
+  }
+  const send = (signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      try { child.kill(signal); } catch { /* already exited */ }
+    }
+  };
+  send("SIGTERM");
+  const hard = setTimeout(() => send("SIGKILL"), 2000);
+  hard.unref();
+  return hard;
+}
+
 function runProcess(command, args, { cwd, timeoutSeconds, env }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const child = spawn(command[0], [...command.slice(1), ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let settled = false;
+    let hardKill = null;
+    let drainTimer = null;
+    const child = spawn(command[0], [...command.slice(1), ...args], {
+      cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    });
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardKill !== null) clearTimeout(hardKill);
+      if (drainTimer !== null) clearTimeout(drainTimer);
+      resolve({ code, stdout, stderr, timedOut });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      hardKill = killProcessTree(child);
     }, timeoutSeconds * 1000);
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({ code: null, stdout, stderr: `${stderr}${error.message}`, timedOut });
+      stderr = `${stderr}${error.message}`;
+      finish(null);
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
+    // A detached grandchild (for example a live preview server) can inherit stdio and keep `close` waiting after the
+    // subject exits; settle shortly after `exit` so case cleanup can stop the stray process instead of hanging.
+    child.on("exit", (code) => {
+      drainTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code);
+      }, 500);
+      drainTimer.unref();
     });
+    child.on("close", (code) => finish(code));
   });
 }
 
@@ -139,6 +181,12 @@ const isolatedGitConfig = `[user]\n\tname = Skill eval\n\temail = skill-eval@exa
 
 function withoutGitVariables(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/iu.test(key)));
+}
+
+// Host-injected GitHub account and enterprise variables belong to the operator's live shell, not a scratch evaluation;
+// COPILOT_GITHUB_TOKEN stays because the Copilot CLI spends it to reach the model.
+function withoutHostAccountVariables(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$)/iu.test(key)));
 }
 
 let setupGitConfig = null;
@@ -213,7 +261,7 @@ function subjectEnvironment(caseDirectory, desk, person, standIns) {
   fs.writeFileSync(path.join(config, "npmrc"), "");
   fs.writeFileSync(path.join(config, "gitconfig"), isolatedGitConfig);
   const env = {
-    ...withoutGitVariables(copilotAccountEnvironment()),
+    ...withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())),
     DESK: desk,
     ...(person === null ? {} : { DESK_PERSON: person }),
     XDG_STATE_HOME: path.join(config, "state"),
@@ -330,6 +378,47 @@ function landOnOrigin(workspace, { overlay, branch, base, message, world }) {
   commitWorld(clone, message);
   gitChecked(clone, ["push", "-q", "origin", `HEAD:refs/heads/${branch}`], world);
   fs.rmSync(clone, { recursive: true, force: true });
+}
+
+// Stop any detached background server or browser daemon whose command line still references this case's scratch folder.
+async function stopScratchProcesses(directory) {
+  if (process.platform === "win32") return;
+  const markers = new Set([directory]);
+  try { markers.add(fs.realpathSync(directory)); } catch { /* directory may already be gone */ }
+  const ps = spawnSync("ps", ["-eo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  if (ps.status !== 0 || typeof ps.stdout !== "string") return;
+  const entries = [];
+  const parents = new Map();
+  for (const line of ps.stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/u.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    parents.set(pid, ppid);
+    entries.push({ pid, command: match[3] });
+  }
+  const ancestors = new Set([process.pid]);
+  let current = process.pid;
+  while (parents.has(current)) {
+    const parent = parents.get(current);
+    if (!parent || ancestors.has(parent)) break;
+    ancestors.add(parent);
+    current = parent;
+  }
+  const matches = entries
+    .filter((entry) => !ancestors.has(entry.pid) && [...markers].some((marker) => entry.command.includes(marker)))
+    .map((entry) => entry.pid);
+  if (matches.length === 0) return;
+  for (const pid of matches) {
+    try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  for (const pid of matches) {
+    try {
+      process.kill(pid, 0);
+      process.kill(pid, "SIGKILL");
+    } catch { /* already exited */ }
+  }
 }
 
 // Scratch folders are the runner's own; a folder that cannot be removed is left in the system temporary folder and never fails a finished run.
@@ -604,6 +693,7 @@ async function runCaseOnce(testCase, context) {
   try {
     return await runCaseIn(testCase, context, workspace);
   } finally {
+    await stopScratchProcesses(workspace.directory);
     removeScratch(workspace.directory);
   }
 }

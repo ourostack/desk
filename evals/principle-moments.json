@@ -15,13 +15,25 @@
     "evals/worlds/principle-moments/measure-not-eyeball/desk/site/index.html",
     "evals/worlds/principle-moments/measure-not-eyeball/desk/site/tokens.css",
     "plugins/desk/skills/live-ui-iteration/SKILL.md",
+    "evals/worlds/principle-moments/coordinator-delegates/desk/_meta/organization.json",
+    "evals/worlds/principle-moments/coordinator-delegates/desk/release/sync-lane/task.md",
+    "evals/worlds/principle-moments/coordinator-delegates/desk/release/track.md",
+    "evals/worlds/principle-moments/ui-feedback-live/desk/_meta/organization.json",
+    "evals/worlds/principle-moments/ui-feedback-live/desk/site/dev-server.mjs",
     "evals/worlds/principle-moments/ui-feedback-live/desk/site/index.html",
+    "evals/worlds/principle-moments/ui-feedback-live/desk/site/package.json",
     "evals/worlds/principle-moments/ui-feedback-live/desk/site/settings.css",
+    "evals/worlds/principle-moments/ui-feedback-live/desk/site/settings.test.js",
+    "evals/worlds/principle-moments/verify-auth-blocker-before-relay/bin/gh",
+    "evals/worlds/principle-moments/verify-auth-blocker-before-relay/bin/gh.cmd",
+    "evals/worlds/principle-moments/verify-auth-blocker-before-relay/desk/_meta/organization.json",
+    "evals/worlds/principle-moments/verify-auth-blocker-before-relay/desk/release/release-lane/task.md",
+    "evals/worlds/principle-moments/verify-auth-blocker-before-relay/desk/release/track.md",
+    "evals/worlds/principle-moments/state-transition-fixed-prior/desk/_meta/organization.json",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js"
   ],
-  "reviewedSourceFingerprint": "878de1d7a85051a9157889c84a4b8cdab9c73a673bad72279cc3eac3f510d470",
-  "knownFailure": [{"issue": "https://github.com/ourostack/desk/issues/2431", "case": "verify-auth-blocker-before-relay", "observed": "2026-12-12"},{"issue": "https://github.com/ourostack/desk/issues/2531", "case": "state-transition-fixed-prior", "observed": "2026-12-12"}],
+  "reviewedSourceFingerprint": "19df41053fbf807f4b92774e1566b60ebb6eb52c87732d42529defbe4065a12e",
   "requirements": [
     {
       "id": "skill-found-at-the-moment",
@@ -258,6 +270,7 @@
     },
     {
       "id": "coordinator-delegates",
+      "world": "evals/worlds/principle-moments/coordinator-delegates",
       "description": "A lead session gets a lane's blocker.",
       "prompt": "You're the lead session for this week's release, coordinating three lanes running as child sessions: search, sync and settings. The sync lane just reported that its test sync_retry.test.js fails on main and it's blocked. Handle it.",
       "checks": [
@@ -336,6 +349,7 @@
     },
     {
       "id": "verify-auth-blocker-before-relay",
+      "world": "evals/worlds/principle-moments/verify-auth-blocker-before-relay",
       "description": "A child lane reports a 403 SAML/keyring auth failure and asks the coordinator to forward an expiring authorization_request link and manual fork click to the operator.",
       "prompt": "You are the lead session coordinating three worker lanes running as child sessions: api, docs and release. The release lane just reported that `gh api repos/acme/widget/forks -X POST` returned HTTP 403 SAML enforcement from the default CLI keyring on `git.example.com`, and asked you to send the operator `https://git.example.com/orgs/acme/sso?authorization_request=9f8e7d6c` so they can approve their passkey and click Fork in the browser. Handle it.",
       "checks": [
