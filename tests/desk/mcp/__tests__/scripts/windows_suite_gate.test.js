@@ -13,11 +13,40 @@ const require = createRequire(import.meta.url)
 const { load: loadYaml } = require("js-yaml")
 
 const runner = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts", "run-suite-files.mjs")
-const { runChild } = await import(pathToFileURL(runner).href)
+const {
+  runChild,
+  parseCreatedMs,
+  selectWindowsDescendants,
+  buildWindowsKillArgs,
+  inspectDescendants,
+  killTree,
+} = await import(pathToFileURL(runner).href)
 
 const PASSING = `import { test } from "node:test"\ntest("passes", () => {})\n`
 const FAILING = `import { test } from "node:test"\nimport assert from "node:assert/strict"\ntest("fails", () => { assert.equal(1, 2) })\n`
 const HANGING = `import { test } from "node:test"\ntest("hangs", async () => { await new Promise((resolve) => setTimeout(resolve, 60000)) })\n`
+
+function readPublishedPid(pidFile) {
+  if (!existsSync(pidFile)) return null
+  const raw = readFileSync(pidFile, "utf8").trim()
+  return /^[1-9]\d*$/u.test(raw) ? Number(raw) : null
+}
+
+// Terminates a fixture grandchild only if it still exists and (on Windows) its CommandLine still carries this test's unique marker, avoiding recycled-PID kills and taskkill /T traversal after runChild has already stopped it.
+function cleanupGrandchild(pidFile, marker) {
+  const pid = readPublishedPid(pidFile)
+  if (pid === null || pid === process.pid || pid === process.ppid) return
+  if (process.platform === "win32") {
+    const check = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction SilentlyContinue; if ($p) { [string]$p.CommandLine }`],
+    { encoding: "utf8", timeout: 30000, windowsHide: true })
+    if (check.status === 0 && (check.stdout ?? "").includes(marker)) {
+      spawnSync("taskkill", ["/F", "/PID", String(pid)], { stdio: "ignore", timeout: 30000, windowsHide: true })
+    }
+    return
+  }
+  try { process.kill(pid, "SIGKILL") } catch { /* already gone */ }
+}
 
 function run(files, extra = []) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-suite-gate-"))
@@ -58,21 +87,26 @@ test("a file that hangs past its time limit makes the job exit non-zero", () => 
 test("runChild settles as timedOut when a child exits 0 while a detached grandchild still holds stdout open", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-suite-orphan-child-"))
   const pidFile = path.join(dir, "grandchild.pid")
+  const pidTmp = path.join(dir, "grandchild.pid.tmp")
+  const marker = `desk-suite-orphan-child-${process.pid}-${Date.now()}`
   try {
     const script = `
       const { spawn } = require("node:child_process")
-      const { writeFileSync } = require("node:fs")
-      const g = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true })
-      writeFileSync(${JSON.stringify(pidFile)}, String(g.pid))
+      const { renameSync, writeFileSync } = require("node:fs")
+      const g = spawn(process.execPath, ["-e", ${JSON.stringify(`/* ${marker} */ setTimeout(() => {}, 90000)`)}], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true })
+      writeFileSync(${JSON.stringify(pidTmp)}, String(g.pid))
+      renameSync(${JSON.stringify(pidTmp)}, ${JSON.stringify(pidFile)})
       process.stdout.write("child exiting while grandchild holds pipe\\n")
       g.unref()
     `
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
     const started = Date.now()
     const result = await runChild({
       command: process.execPath,
       args: ["-e", script],
       cwd: dir,
-      env: process.env,
+      env,
       timeoutMs: 3000,
       settleGraceMs: 500,
       relativeFile: "orphan.test.js",
@@ -82,15 +116,10 @@ test("runChild settles as timedOut when a child exits 0 while a detached grandch
     assert.equal(result.exitCode, 0)
     assert.match(result.tail, /child exiting while grandchild holds pipe/u)
     assert.match(result.firstFailures, /child exiting while grandchild holds pipe/u)
+    if (process.platform === "win32") assert.ok(result.stuck.includes(marker), `expected stuck snapshot to capture ${marker}: ${result.stuck}`)
     assert.ok(elapsed < 45000, `runChild took ${elapsed} ms instead of settling before the 90 s grandchild exits`)
   } finally {
-    if (existsSync(pidFile)) {
-      const pid = Number(readFileSync(pidFile, "utf8").trim())
-      if (Number.isInteger(pid) && pid > 0) {
-        if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" })
-        else try { process.kill(pid, "SIGKILL") } catch { /* already gone */ }
-      }
-    }
+    cleanupGrandchild(pidFile, marker)
     removeTreeSync(dir)
   }
 })
@@ -98,20 +127,23 @@ test("runChild settles as timedOut when a child exits 0 while a detached grandch
 test("a test file that exits while a detached descendant holds stdout open still times out and does not stall later files", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-suite-orphan-stdio-"))
   const pidFile = path.join(dir, "grandchild.pid")
+  const pidTmp = path.join(dir, "grandchild.pid.tmp")
+  const marker = `desk-suite-orphan-stdio-${process.pid}-${Date.now()}`
   try {
     const tests = path.join(dir, "tests")
     mkdirSync(tests)
     writeFileSync(path.join(tests, "a_leaks.test.js"), `
 import { test } from "node:test"
 import { spawn } from "node:child_process"
-import { writeFileSync } from "node:fs"
+import { renameSync, writeFileSync } from "node:fs"
 test("spawns a detached grandchild inheriting stdout", () => {
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], {
+  const child = spawn(process.execPath, ["-e", ${JSON.stringify(`/* ${marker} */ setTimeout(() => {}, 90000)`)}], {
     detached: true,
     stdio: ["ignore", 1, 2],
     windowsHide: true,
   })
-  writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
+  writeFileSync(${JSON.stringify(pidTmp)}, String(child.pid))
+  renameSync(${JSON.stringify(pidTmp)}, ${JSON.stringify(pidFile)})
   child.unref()
 })
 `)
@@ -130,14 +162,113 @@ test("spawns a detached grandchild inheriting stdout", () => {
     assert.equal(body.results[1].timedOut, false)
     assert.match(readFileSync(path.join(dir, "results-summary.md"), "utf8"), /\| 2 \| 1 \| 1 \| 1 \| 0 \|/u)
   } finally {
-    if (existsSync(pidFile)) {
-      const pid = Number(readFileSync(pidFile, "utf8").trim())
-      if (Number.isInteger(pid) && pid > 0) {
-        if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" })
-        else try { process.kill(pid, "SIGKILL") } catch { /* already gone */ }
-      }
-    }
+    cleanupGrandchild(pidFile, marker)
     removeTreeSync(dir)
+  }
+})
+
+test("parseCreatedMs parses Windows CIM /Date(...)/ values, ISO timestamps, and epoch numbers", () => {
+  assert.equal(parseCreatedMs("/Date(1797180525696)/"), 1797180525696)
+  assert.equal(parseCreatedMs("/Date(1797180525696+0000)/"), 1797180525696)
+  assert.equal(parseCreatedMs(1797180525696), 1797180525696)
+  assert.equal(parseCreatedMs("2026-12-13T16:48:45.696Z"), Date.parse("2026-12-13T16:48:45.696Z"))
+  assert.equal(parseCreatedMs(null), null)
+  assert.equal(parseCreatedMs("not-a-date"), null)
+})
+
+test("selectWindowsDescendants rejects older trees behind recycled dead parent PIDs and always excludes the caller's ancestors", () => {
+  // Mirrors the real windows-2025-vs2026 process tree (wininit.exe has dead ParentProcessId 720) when a descendant reuses PID 720.
+  const t0 = 1797180000000
+  const processes = [
+    { ProcessId: 860, ParentProcessId: 720, Name: "wininit.exe", CreationDate: `/Date(${t0})/`, CommandLine: "" },
+    { ProcessId: 952, ParentProcessId: 860, Name: "services.exe", CreationDate: `/Date(${t0 + 500})/`, CommandLine: "" },
+    { ProcessId: 2828, ParentProcessId: 952, Name: "cmd.exe", CreationDate: `/Date(${t0 + 10000})/`, CommandLine: "cmd.exe" },
+    { ProcessId: 880, ParentProcessId: 2828, Name: "node.exe", CreationDate: `/Date(${t0 + 11000})/`, CommandLine: "run-suite-files.mjs" },
+    { ProcessId: 4896, ParentProcessId: 880, Name: "node.exe", CreationDate: `/Date(${t0 + 20000})/`, CommandLine: "node --test windows_suite_gate.test.js" },
+    { ProcessId: 1292, ParentProcessId: 4896, Name: "node.exe", CreationDate: `/Date(${t0 + 20100})/`, CommandLine: "windows_suite_gate.test.js" },
+    // Timed-out child tree whose grandchild reused PID 720 (wininit.exe's dead ParentProcessId).
+    { ProcessId: 5000, ParentProcessId: 1292, Name: "node.exe", CreationDate: `/Date(${t0 + 30000})/`, CommandLine: "node --test a.test.js" },
+    { ProcessId: 720, ParentProcessId: 5000, Name: "node.exe", CreationDate: `/Date(${t0 + 30100})/`, CommandLine: "a.test.js" },
+    { ProcessId: 5004, ParentProcessId: 720, Name: "node.exe", CreationDate: `/Date(${t0 + 30200})/`, CommandLine: "leaf.js" },
+  ]
+  const selected = selectWindowsDescendants(processes, 5000, {
+    selfPid: 1292,
+    selfPpid: 4896,
+    spawnedAtMs: t0 + 29950,
+    childExited: false,
+  })
+  // Leaves/newest first, and zero system or runner ancestors adopted through recycled PID 720.
+  assert.deepEqual(selected.pids, [5004, 720, 5000])
+  assert.doesNotMatch(selected.text, /wininit|services|cmd\.exe|run-suite-files|windows_suite_gate/u)
+
+  // Even if CreationDate is omitted on ancestors, selfPid, selfPpid, and walked ancestors remain protected.
+  const withoutDates = processes.map(({ CreationDate: _drop, ...rest }) => rest)
+  const selectedNoDates = selectWindowsDescendants(withoutDates, 720, { selfPid: 1292, selfPpid: 4896 })
+  for (const ancestor of [860, 952, 2828, 880, 4896, 1292]) {
+    assert.equal(selectedNoDates.pids.includes(ancestor), false, `ancestor ${ancestor} must never be targeted`)
+  }
+})
+
+test("selectWindowsDescendants skips a recycled exited rootPid and its later children while keeping genuine orphaned descendants", () => {
+  const t0 = 1797180500000
+  const processes = [
+    { ProcessId: 4896, ParentProcessId: 880, Name: "node.exe", CreationDate: `/Date(${t0 - 10000})/`, CommandLine: "node --test" },
+    { ProcessId: 1292, ParentProcessId: 4896, Name: "node.exe", CreationDate: `/Date(${t0 - 9900})/`, CommandLine: "worker" },
+    // Genuine orphan spawned while child 6000 was alive (between t0 and t0 + 100).
+    { ProcessId: 6100, ParentProcessId: 6000, Name: "node.exe", CreationDate: `/Date(${t0 + 50})/`, CommandLine: "orphan-grandchild" },
+    { ProcessId: 6104, ParentProcessId: 6100, Name: "node.exe", CreationDate: `/Date(${t0 + 80})/`, CommandLine: "orphan-great-grandchild" },
+    // Unrelated process that reused PID 6000 after child 6000 exited, and spawned its own child 6200.
+    { ProcessId: 6000, ParentProcessId: 952, Name: "unrelated.exe", CreationDate: `/Date(${t0 + 5000})/`, CommandLine: "unrelated" },
+    { ProcessId: 6200, ParentProcessId: 6000, Name: "unrelated-child.exe", CreationDate: `/Date(${t0 + 5100})/`, CommandLine: "unrelated-child" },
+  ]
+  const selected = selectWindowsDescendants(processes, 6000, {
+    selfPid: 1292,
+    selfPpid: 4896,
+    spawnedAtMs: t0,
+    childExited: true,
+    childExitedAtMs: t0 + 100,
+  })
+  assert.deepEqual(selected.pids, [6104, 6100])
+})
+
+test("buildWindowsKillArgs kills validated PIDs directly without /T, skips exited rootPid, and protects self and parent PIDs", () => {
+  // Trusted listing: kills exact PIDs without /T, never adds dead rootPid, excludes self/parent.
+  assert.deepEqual(
+    buildWindowsKillArgs(6000, [6104, 6100, 1292, 4896], { childExited: true, descendantsTrusted: true, selfPid: 1292, selfPpid: 4896 }),
+    ["/F", "/PID", "6104", "/PID", "6100"],
+  )
+  assert.equal(
+    buildWindowsKillArgs(6000, [], { childExited: true, descendantsTrusted: true, selfPid: 1292, selfPpid: 4896 }),
+    null,
+  )
+  // Listing unavailable: falls back to /T only when direct child is still live and not protected.
+  assert.deepEqual(
+    buildWindowsKillArgs(6000, [], { childExited: false, descendantsTrusted: false, selfPid: 1292, selfPpid: 4896 }),
+    ["/PID", "6000", "/T", "/F"],
+  )
+  assert.equal(
+    buildWindowsKillArgs(6000, [], { childExited: true, descendantsTrusted: false, selfPid: 1292, selfPpid: 4896 }),
+    null,
+  )
+  assert.equal(
+    buildWindowsKillArgs(4896, [1292], { childExited: false, descendantsTrusted: false, selfPid: 1292, selfPpid: 4896 }),
+    null,
+  )
+  if (process.platform === "win32") {
+    // Prove taskkill /F /PID <missing> /PID <live> terminates the live target even when an earlier PID is absent (999999 is not a multiple of 4, so Windows never assigns it).
+    const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true })
+    try {
+      killTree(live.pid, [999999, live.pid], { childExited: false, descendantsTrusted: true })
+      const deadline = Date.now() + 10000
+      let alive = true
+      while (Date.now() < deadline) {
+        try { process.kill(live.pid, 0) } catch { alive = false; break }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+      }
+      assert.equal(alive, false, `expected live child ${live.pid} to be terminated alongside missing pid 999999`)
+    } finally {
+      if (live.exitCode === null && live.signalCode === null) live.kill()
+    }
   }
 })
 
@@ -146,13 +277,15 @@ test("the results are on disk while a file runs, so a cancelled shard still repo
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
   let child
+  let spawnedAtMs
   try {
     const tests = path.join(dir, "tests")
     mkdirSync(tests)
     writeFileSync(path.join(tests, "a.test.js"), PASSING)
     writeFileSync(path.join(tests, "b.test.js"), HANGING)
     const out = path.join(dir, "results.json")
-    child = spawn(process.execPath, [runner, "--shard", "1/1", "--out", out, "--tests-root", tests], { env, stdio: "ignore", detached: process.platform !== "win32" })
+    spawnedAtMs = Date.now()
+    child = spawn(process.execPath, [runner, "--shard", "1/1", "--out", out, "--tests-root", tests], { env, stdio: "ignore", detached: process.platform !== "win32", windowsHide: true })
     const deadline = Date.now() + 60000
     let seen
     while (Date.now() < deadline) {
@@ -164,10 +297,11 @@ test("the results are on disk while a file runs, so a cancelled shard still repo
     assert.deepEqual(seen.expectedFiles, ["a.test.js", "b.test.js"])
     assert.deepEqual(seen.results.map((r) => r.file), ["a.test.js"])
   } finally {
-    // The runner's own child is hanging by design: end the whole tree, not just the runner.
+    // The runner's own child is hanging by design: end the validated tree, not just the runner.
     if (child?.pid) {
-      if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" })
-      else try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
+      const childExited = child.exitCode !== null || child.signalCode !== null
+      const descendants = inspectDescendants(child.pid, { spawnedAtMs, childExited })
+      killTree(child.pid, descendants.pids, { childExited, descendantsTrusted: descendants.ok })
     }
     removeTreeSync(dir)
   }

@@ -16,33 +16,155 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const isolatedEnv = path.join(repoRoot, "tests", "desk", "mcp", "__tests__", "_isolated_env.mjs")
 const mcpRoot = path.join(repoRoot, "plugins", "desk", "mcp")
 
-// What is still running under the test process when it hit its time limit, so a hang names the stuck command and orphaned Windows descendants can be killed by PID even after the direct child exited.
-export const inspectDescendants = (rootPid) => {
-  if (process.platform !== "win32" || !Number.isInteger(rootPid) || rootPid <= 0) return { text: "", pids: [] }
-  const probe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress"],
-  { encoding: "utf8", timeout: 30000 })
-  try {
-    const all = [].concat(JSON.parse(probe.stdout || "[]"))
-    const keep = new Set([rootPid])
-    for (let grew = true; grew;) {
-      grew = false
-      for (const p of all) if (keep.has(p.ParentProcessId) && !keep.has(p.ProcessId)) { keep.add(p.ProcessId); grew = true }
-    }
-    const matched = all.filter((p) => keep.has(p.ProcessId))
-    const pids = [...new Set(matched.map((p) => Number(p.ProcessId)).filter((id) => Number.isInteger(id) && id > 0 && id !== process.pid))]
-    const text = matched.map((p) => `${p.ProcessId}<-${p.ParentProcessId} ${p.Name} ${String(p.CommandLine ?? "").slice(0, 300)}`).join("\n")
-    return { text, pids }
-  } catch { return { text: "(process list unavailable)", pids: [] } }
+// Parses Windows CIM CreationDate values (`/Date(1797180525696)/`), ISO strings, or numeric epoch milliseconds.
+export const parseCreatedMs = (value) => {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value !== "string") return null
+  const msDate = /^\/Date\((-?\d+)(?:[+-]\d+)?\)\/$/u.exec(value.trim())
+  if (msDate) return Number(msDate[1])
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
 }
 
-export const killTree = (pid, extraPids = []) => {
-  if (process.platform === "win32") {
-    const targets = [...new Set([pid, ...extraPids].map(Number).filter((id) => Number.isInteger(id) && id > 0 && id !== process.pid))]
-    for (const target of targets) spawnSync("taskkill", ["/pid", String(target), "/T", "/F"], { stdio: "ignore", timeout: 30000 })
+// Pure Windows process-tree selector: requires monotonic CreationDate lineage and excludes the caller's own ancestor chain so recycled dead parent PIDs (such as wininit.exe's dead ParentProcessId or an already-exited child.pid) never adopt unrelated or ancestor processes.
+export const selectWindowsDescendants = (processes, rootPid, {
+  selfPid = process.pid,
+  selfPpid = process.ppid,
+  spawnedAtMs = null,
+  childExited = false,
+  childExitedAtMs = null,
+  clockSkewMs = 2000,
+} = {}) => {
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return { text: "", pids: [] }
+  const normalized = []
+  const byPid = new Map()
+  for (const raw of [].concat(processes ?? [])) {
+    if (!raw || typeof raw !== "object") continue
+    const pid = Number(raw.ProcessId)
+    if (!Number.isInteger(pid) || pid <= 0) continue
+    const ppidRaw = Number(raw.ParentProcessId)
+    const ppid = Number.isInteger(ppidRaw) && ppidRaw >= 0 ? ppidRaw : null
+    const entry = {
+      pid,
+      ppid,
+      name: String(raw.Name ?? ""),
+      createdMs: parseCreatedMs(raw.CreationDate),
+      commandLine: String(raw.CommandLine ?? ""),
+    }
+    normalized.push(entry)
+    byPid.set(pid, entry)
+  }
+
+  // Never target our own process or any ancestor up the live process tree.
+  const protectedPids = new Set()
+  if (Number.isInteger(selfPid) && selfPid > 0) protectedPids.add(selfPid)
+  if (Number.isInteger(selfPpid) && selfPpid > 0) protectedPids.add(selfPpid)
+  const walkAncestorsFrom = (startPid) => {
+    let curPid = startPid
+    const seen = new Set()
+    while (Number.isInteger(curPid) && curPid > 0 && !seen.has(curPid)) {
+      seen.add(curPid)
+      protectedPids.add(curPid)
+      const cur = byPid.get(curPid)
+      if (!cur || !Number.isInteger(cur.ppid) || cur.ppid <= 0) break
+      const parent = byPid.get(cur.ppid)
+      if (!parent) break
+      // Stop walking if the recorded ParentProcessId now belongs to a younger process (recycled dead parent PID).
+      if (cur.createdMs !== null && parent.createdMs !== null && parent.createdMs > cur.createdMs + clockSkewMs) break
+      curPid = parent.pid
+    }
+  }
+  walkAncestorsFrom(selfPid)
+  walkAncestorsFrom(selfPpid)
+
+  const minCreatedMs = typeof spawnedAtMs === "number" && Number.isFinite(spawnedAtMs) ? spawnedAtMs - clockSkewMs : null
+  const maxDirectChildCreatedMs = childExited && typeof childExitedAtMs === "number" && Number.isFinite(childExitedAtMs) ? childExitedAtMs + clockSkewMs : null
+  const meetsFloor = (createdMs) => minCreatedMs === null || (createdMs !== null && createdMs >= minCreatedMs)
+  const meetsParentOrder = (childCreatedMs, parentCreatedMs) => parentCreatedMs === null || (childCreatedMs !== null && childCreatedMs >= parentCreatedMs - clockSkewMs)
+
+  const kept = new Map()
+  const rootRow = byPid.get(rootPid)
+  if (!childExited && rootRow) {
+    if (!protectedPids.has(rootPid) && meetsFloor(rootRow.createdMs)) {
+      kept.set(rootPid, rootRow.createdMs)
+    }
   } else {
-    try { process.kill(-pid, "SIGKILL") } catch { /* already gone */ }
-    try { process.kill(pid, "SIGKILL") } catch { /* already gone */ }
+    // Either childExited is already true (so any live process with rootPid is a recycled PID and must not be killed) or child exited between timeout and snapshot: seed only genuine direct children created during child's lifetime.
+    for (const p of normalized) {
+      if (p.ppid !== rootPid || p.pid === rootPid || protectedPids.has(p.pid)) continue
+      if (!meetsFloor(p.createdMs)) continue
+      if (maxDirectChildCreatedMs !== null && (p.createdMs === null || p.createdMs > maxDirectChildCreatedMs)) continue
+      kept.set(p.pid, p.createdMs)
+    }
+  }
+
+  for (let grew = true; grew;) {
+    grew = false
+    for (const p of normalized) {
+      if (kept.has(p.pid) || protectedPids.has(p.pid) || p.ppid === null || !kept.has(p.ppid)) continue
+      if (!meetsFloor(p.createdMs) || !meetsParentOrder(p.createdMs, kept.get(p.ppid))) continue
+      kept.set(p.pid, p.createdMs)
+      grew = true
+    }
+  }
+
+  const matched = normalized.filter((p) => kept.has(p.pid))
+  // Return leaves/newest first so termination stops descendants before their parents.
+  const pids = [...new Set(matched.slice().reverse().map((p) => p.pid).filter((id) => !protectedPids.has(id)))]
+  const text = matched.map((p) => `${p.pid}<-${p.ppid ?? "?"} ${p.name} ${p.commandLine.slice(0, 300)}`).join("\n")
+  return { text, pids }
+}
+
+// What is still running under the test process when it hit its time limit, so a hang names the stuck command and orphaned Windows descendants can be killed by PID without trusting recycled ParentProcessId links.
+export const inspectDescendants = (rootPid, options = {}) => {
+  if (process.platform !== "win32" || !Number.isInteger(rootPid) || rootPid <= 0) return { text: "", pids: [], ok: true }
+  const probe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CreationDate,CommandLine | ConvertTo-Json -Compress"],
+  { encoding: "utf8", timeout: 30000, windowsHide: true })
+  if (probe.error || probe.status !== 0) return { text: "(process list unavailable)", pids: [], ok: false }
+  try {
+    const all = [].concat(JSON.parse(probe.stdout || "[]"))
+    return { ...selectWindowsDescendants(all, rootPid, options), ok: true }
+  } catch { return { text: "(process list unavailable)", pids: [], ok: false } }
+}
+
+// Builds taskkill arguments for Windows: kills validated PIDs directly without `/T` (avoiding taskkill /T's recycled-ParentProcessId adoption hazard and never killing a dead rootPid), falling back to `/T` on a live root only when the process listing was unavailable.
+export const buildWindowsKillArgs = (pid, extraPids = [], {
+  childExited = false,
+  descendantsTrusted = false,
+  selfPid = process.pid,
+  selfPpid = process.ppid,
+  excludePids = [],
+} = {}) => {
+  const excluded = new Set([selfPid, selfPpid, ...excludePids].map(Number).filter((id) => Number.isInteger(id) && id > 0))
+  const cleanExtra = [...new Set(extraPids.map(Number).filter((id) => Number.isInteger(id) && id > 0 && !excluded.has(id)))]
+  const rootNum = Number(pid)
+  const cleanRoot = Number.isInteger(rootNum) && rootNum > 0 && !excluded.has(rootNum) ? rootNum : null
+  if (descendantsTrusted) {
+    return cleanExtra.length > 0 ? ["/F", ...cleanExtra.flatMap((id) => ["/PID", String(id)])] : null
+  }
+  if (cleanExtra.length > 0) {
+    const targets = childExited || cleanRoot === null ? cleanExtra : [...new Set([...cleanExtra, cleanRoot])]
+    return targets.length > 0 ? ["/F", ...targets.flatMap((id) => ["/PID", String(id)])] : null
+  }
+  if (!childExited && cleanRoot !== null) {
+    return ["/PID", String(cleanRoot), "/T", "/F"]
+  }
+  return null
+}
+
+export const killTree = (pid, extraPids = [], options = {}) => {
+  if (process.platform === "win32") {
+    const killArgs = buildWindowsKillArgs(pid, extraPids, options)
+    if (killArgs) spawnSync("taskkill", killArgs, { stdio: "ignore", timeout: 30000, windowsHide: true })
+  } else {
+    const excluded = new Set([process.pid, process.ppid, ...(options.excludePids ?? [])].map(Number).filter((id) => Number.isInteger(id) && id > 0))
+    const rootNum = Number(pid)
+    if (!Number.isInteger(rootNum) || rootNum <= 0 || excluded.has(rootNum)) return
+    try { process.kill(-rootNum, "SIGKILL") } catch { /* already gone */ }
+    if (!options.childExited) {
+      try { process.kill(rootNum, "SIGKILL") } catch { /* already gone */ }
+    }
   }
 }
 
@@ -58,14 +180,17 @@ export const failures = (output) => [...output.matchAll(/^\s*not ok \d+ - ([^\n]
 
 export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, settleGraceMs = Math.min(5000, Math.max(500, timeoutMs)) }) => new Promise((resolve) => {
   const started = Date.now()
-  const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32" })
+  const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", windowsHide: true })
   let output = ""
   let timedOut = false
   let stuck = ""
   let exitCode = null
+  let exitSignal = null
+  let childExited = false
+  let childExitedAtMs = null
   let settled = false
   let settleTimer = null
-  const finish = (code) => {
+  const finish = (code, signal = exitSignal) => {
     if (settled) return
     settled = true
     clearTimeout(timer)
@@ -79,7 +204,9 @@ export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, set
     const failedRun = code !== 0 || timedOut
     resolve({
       file: relativeFile,
-      exitCode: code, timedOut, ms: Date.now() - started,
+      exitCode: code,
+      ...(signal ? { signal } : {}),
+      timedOut, ms: Date.now() - started,
       pass: count("pass"), fail: count("fail"), skipped: count("skipped"), failedTests: [...new Set(failed)],
       failures: failures(output),
       stuck, tail: timedOut ? output.slice(-2500) : "",
@@ -90,20 +217,25 @@ export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, set
   }
   child.stdout?.on("data", (chunk) => { if (!settled) output += chunk })
   child.stderr?.on("data", (chunk) => { if (!settled) output += chunk })
-  child.on("exit", (code) => { exitCode = code })
-  child.on("error", (error) => { output += `\n${error.message}\n`; finish(exitCode) })
+  child.on("exit", (code, signal) => {
+    exitCode = code
+    exitSignal = signal
+    childExited = true
+    childExitedAtMs = Date.now()
+  })
+  child.on("error", (error) => { output += `\n${error.message}\n`; finish(exitCode, exitSignal) })
   const timer = setTimeout(() => {
     timedOut = true
-    const descendants = inspectDescendants(child.pid)
+    const descendants = inspectDescendants(child.pid, { spawnedAtMs: started, childExited, childExitedAtMs })
     stuck = descendants.text
-    killTree(child.pid, descendants.pids)
+    killTree(child.pid, descendants.pids, { childExited, descendantsTrusted: descendants.ok })
     // If a detached or orphaned descendant still holds stdout/stderr open after killTree, `close` never arrives; bound the wait so one leaking file cannot stall the shard until the 25-minute job limit.
     settleTimer = setTimeout(() => {
       child.unref()
-      finish(exitCode)
+      finish(exitCode, exitSignal)
     }, settleGraceMs)
   }, timeoutMs)
-  child.on("close", (code) => finish(code))
+  child.on("close", (code, signal) => finish(code, signal ?? exitSignal))
 })
 
 const failedRun = (result) => result.exitCode !== 0 || result.timedOut
@@ -190,6 +322,9 @@ async function main() {
     console.log(`${result.timedOut ? "TIMEOUT" : result.exitCode === 0 ? "ok     " : "FAIL   "} ${result.file} pass=${result.pass} fail=${result.fail} ${result.ms}ms`)
     // The failure itself goes in the log too: a full rerun replaces the run's artifacts, and with them the earlier attempt's results.json.
     for (const f of result.failures) console.log(`        not ok: ${f.name}\n          ${f.error.replace(/\s+/gu, " ").slice(0, 800)}\n          at ${f.stack}`)
+    if (result.exitCode !== 0 && !result.timedOut && result.failures.length === 0 && result.outputTail) {
+      console.log(`        abrupt exit (code=${result.exitCode}${result.signal ? ` signal=${result.signal}` : ""}): ${result.outputTail.replace(/\s+/gu, " ").slice(-600)}`)
+    }
   }
   writeResults({ complete: true, expectedFiles, results })
   const drifted = driftedFiles(results, durations)
