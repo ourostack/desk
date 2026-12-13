@@ -24,6 +24,7 @@
 // module tree from the real, complete checkout, never from that minimal copy.
 
 import { redactDeskRelativePaths } from "../factory/desk-problem-template.js"
+import { isGeneric } from "../factory/kaizen-file.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 
 // An absolute path's own leading shape: a home-directory reference (`~` or
@@ -37,10 +38,80 @@ import { redactCredentialLikeText } from "../util/redact.js"
 // and this operator's account.
 const ABSOLUTE_PATH = /(?:~(?:[\\/][^\s"'`)\]]*)?|\/(?:Users|home|var|tmp|private|mnt|opt|etc)\/[^\s"'`)\]]*|[A-Za-z]:\\[^\s"'`)\]]*)/gu
 const ARGV_REASON_MAX = 300
+const GIT_STDERR_MAX = 150
+const GIT_TEXT_MAX = 200
+const GIT_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/giu
+const GIT_SCP_REMOTE = /\b[^\s@:/"'`<>()[\]{}]+@[A-Za-z0-9._-]+:[^\s"'`<>()[\]{}]+/gu
+const GIT_SECRET_ASSIGN = /\b((?:password|passwd|passphrase|pwd|secret|token|api[-_]?key)s?\s*[:=]\s*)\S+/giu
+const GIT_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/gu
+const GIT_HOST = /(\b(?:resolve|connect to|for|from)\s+host:?\s+)[^\s"'`:,;()[\]{}]+/giu
+const GIT_ANY_PATH = /(?:\\\\[^\s"'`<>()[\]{}]+|\b[A-Za-z]:[\\/][^\s"'`<>()[\]{}]*|(?<=^|[\s("'`=:])(?:~(?:[A-Za-z][A-Za-z0-9._-]*)?[\\/][^\s"'`<>()[\]{}]*|\$\{?(?:HOME|USERPROFILE)\}?[\\/][^\s"'`<>()[\]{}]*|%(?:USERPROFILE|HOMEPATH|APPDATA|LOCALAPPDATA)%(?:[\\/][^\s"'`<>()[\]{}]*)?|\/[^\s"'`<>()[\]{}:;]+))/giu
+const GIT_REF_PREFIX = /\brefs\/(?:heads|remotes|tags|stash|notes)\/[^\s"'`<>()[\]{}]+?(?=\.\.\.|\s|["'`<>()[\]{}]|$)/giu
+const GIT_UPSTREAM_REF = /@\{(?:u|upstream)\}/giu
+const GIT_QUOTED_BRANCH = /(\b(?:upstream\s+)?branch\s+['"`])(?!HEAD['"])[^'"]+(['"])/giu
+const GIT_QUOTED_REMOTE = /(\bremote\s+['"`])[^'"]+(['"])/giu
+const GIT_QUOTED_REPO = /(\brepository\s+(?:at\s+)?['"`])[^'"]+(['"])/giu
+const GIT_QUOTED_OP_PATH = /(\b(?:unable to (?:open|read|write|create|lock|stat|access)|cannot (?:open|read|write|create|lock)|failed to (?:open|read|write|lock))\s+['"`])[^'"]+(['"])/giu
+const GIT_QUOTED_REV = /(\b(?:ambiguous argument|bad revision|unknown revision|bad object)\s+['"`])(?!<upstream>(?:\.\.\.HEAD)?['"])(?!HEAD['"])[^'"]+(['"])/giu
+const GIT_QUOTED_OTHER = /(^|[\s(:=,])[`'](?!<upstream>(?:\.\.\.HEAD)?'|HEAD'|--'|<redacted(?: [^>]+)?>'|<oid>')[^']+'(?=$|[\s),:;.?])/gu
+const GIT_OID = /\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/giu
 
 /** Credentials and absolute machine paths redacted; desk-relative paths and line breaks kept. */
 export function redactMachineText(text) {
   return redactCredentialLikeText(typeof text === "string" ? text : String(text ?? "")).replace(ABSOLUTE_PATH, "<redacted path>")
+}
+
+function firstMeaningfulLine(text) {
+  const nonEmpty = String(text ?? "").split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "")
+  return nonEmpty.find((line) => !/^hint:/iu.test(line)) ?? nonEmpty[0] ?? ""
+}
+
+/**
+ * Scrubs one line of Git failure text so it is bounded and safe for `status.json`, process argv, and public
+ * `desk-problem` issues: strips URLs, SCP remotes, credentials, emails, hostnames, absolute/home/desk paths,
+ * quoted branch/ref/remote/repository names, and object SHAs, then verifies the result passes `isGeneric`.
+ */
+export function scrubPublicGitText(text, { maxLength = GIT_TEXT_MAX } = {}) {
+  const line = firstMeaningfulLine(text)
+  if (line === "") return ""
+  const scrubbed = redactCredentialLikeText(redactDeskRelativePaths(
+    line
+      .replace(GIT_UPSTREAM_REF, "<upstream>")
+      .replace(GIT_URL, "<redacted url>")
+      .replace(GIT_SCP_REMOTE, "<redacted remote>")
+      .replace(GIT_SECRET_ASSIGN, "$1<redacted secret>")
+      .replace(GIT_EMAIL, "<redacted email>")
+      .replace(GIT_HOST, "$1<redacted host>")
+      .replace(GIT_ANY_PATH, "<redacted path>")
+      .replace(GIT_REF_PREFIX, "<redacted ref>")
+      .replace(GIT_QUOTED_BRANCH, "$1<redacted ref>$2")
+      .replace(GIT_QUOTED_REMOTE, "$1<redacted remote>$2")
+      .replace(GIT_QUOTED_REPO, "$1<redacted path>$2")
+      .replace(GIT_QUOTED_OP_PATH, "$1<redacted path>$2")
+      .replace(GIT_QUOTED_REV, "$1<redacted ref>$2")
+      .replace(GIT_QUOTED_OTHER, "$1'<redacted>'")
+      .replace(GIT_OID, "<oid>"),
+  )).replace(/\s+/gu, " ").trim()
+  const bounded = scrubbed.length > maxLength ? `${scrubbed.slice(0, maxLength)}…` : scrubbed
+  return isGeneric(bounded) ? bounded : "(stderr withheld by public-safe scrub)"
+}
+
+/**
+ * Formats a bounded, public-safe summary of a failed Git read (exit status, errno, signal, retry state, and
+ * scrubbed first line of stderr or spawn message). Never throws.
+ */
+export function scrubGitFailureDetail({ command = "git", status = null, signal = null, code = null, message = "", stderr = "", retried = false } = {}) {
+  const qualifiers = []
+  if (typeof code === "string" && code.trim() !== "") qualifiers.push(code.trim())
+  if (typeof signal === "string" && signal.trim() !== "") qualifiers.push(`signal ${signal.trim()}`)
+  if (retried) qualifiers.push("retried once")
+  const head = typeof status === "number"
+    ? `${command} exited ${status}${qualifiers.length > 0 ? ` (${qualifiers.join(", ")})` : ""}`
+    : `${command} failed (${qualifiers.length > 0 ? qualifiers.join(", ") : "status unknown"})`
+  const raw = firstMeaningfulLine(stderr) !== "" ? stderr : (typeof status !== "number" && qualifiers.length === 0 ? message : "")
+  const detail = scrubPublicGitText(raw, { maxLength: GIT_STDERR_MAX })
+  if (detail !== "") return `${head}: ${detail}`
+  return typeof status === "number" ? `${head} (no stderr)` : head
 }
 
 /**
