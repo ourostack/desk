@@ -23,8 +23,7 @@
     "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "73d494de606d1111055b869e10662a349f06563d171055a0d365104e2bbaf1df",
-  "knownFailure": [{"issue": "https://github.com/ourostack/desk/issues/2431", "case": "v2-new-work-alignment", "observed": "2026-12-12"}],
+  "reviewedSourceFingerprint": "db64fb4a0eb82dd89d4d43ec4faa08a4069f4b9bc231ef9e365906a905bec6da",
   "requirements": [
     {
       "id": "v2-substantive-alignment",
