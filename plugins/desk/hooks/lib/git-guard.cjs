@@ -7,6 +7,9 @@
 //      The refusal names `git rm --cached <path>` + a new commit + a normal push for removing a stray committed file.
 //   2. Warns (without blocking, unstaging, or deleting anything) when `git add -A` / `git add --all` (including scoped
 //      forms) introduces a symlink (mode `120000`) or a `node_modules` path component.
+//   3. Refuses, in Claude Code only, a Bash command that declares a bash associative array (`declare -A`, `local -A`):
+//      Claude Code's shell safety parser can't rule out rm in those expansions and stops the session on a false
+//      "Dangerous rm operation not ruled out" prompt, even with bypass permissions on (six stalls, 2026-11-07 to 11-20).
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -32,6 +35,12 @@ const GIT_GLOBAL_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree", "
 const PUSH_VALUE_OPTS = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
 const ADD_VALUE_OPTS = new Set(["--chmod", "--pathspec-from-file"]);
 const FORCE_PUSH_FIRST_SENTENCE = "Run git rm --cached <path>, commit the removal, and run a normal git push instead of force-pushing.";
+
+const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
+const ASSOC_ARRAY_DENIAL =
+  'Keep seen keys in a file (grep -qxF "$k" seen || echo "$k" >> seen) instead of declare -A. ' +
+  "Claude Code's shell safety parser can't rule out rm in bash associative arrays, so it stops this session on a false " +
+  '"Dangerous rm operation not ruled out" prompt, even with bypass permissions on. Use a seen-file, jq or a python3 script.';
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -1231,7 +1240,8 @@ function postToolFailed(payload) {
 }
 
 /**
- * Evaluates a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload for git force-push and staging rules.
+ * Evaluates a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload for git force-push and staging rules,
+ * and for bash associative arrays that stall Claude Code's shell safety parser.
  * Returns `{}` when no guard applies.
  */
 function decide(payload, options = {}) {
@@ -1247,13 +1257,16 @@ function decide(payload, options = {}) {
     if (!isRecord(args) || typeof args.command !== "string") return {};
 
     const command = args.command;
+    const isPowerShell = /powershell$/iu.test(toolName);
+    if (host === "claude" && phase === "pre" && !isPowerShell && ASSOC_ARRAY_RE.test(command)) {
+      return formatDeny(host, ASSOC_ARRAY_DENIAL);
+    }
     if (!/\bgit(?:\.exe)?\b/iu.test(command)) return {};
     if (phase === "post" && postToolFailed(payload)) return {};
 
     const env = options.env ?? process.env;
     const homeDir = options.homeDir ?? os.homedir();
     const initialCwd = typeof payload.cwd === "string" && payload.cwd.trim() !== "" ? payload.cwd : process.cwd();
-    const isPowerShell = /powershell$/iu.test(toolName);
     const ctx = {
       env,
       homeDir,
@@ -1334,4 +1347,5 @@ module.exports = {
   main,
   decide,
   FORCE_PUSH_FIRST_SENTENCE,
+  ASSOC_ARRAY_DENIAL,
 };
