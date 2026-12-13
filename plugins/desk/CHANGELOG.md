@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1113 — 2026-12-13
+
+Guarded commits now distinguish an unreadable `git symbolic-ref` or expired commit budget from a checkout that actually switched branches or detached `HEAD`, and never pair an `unknown` commit read-back with a contradictory "nothing was committed" reason ([cas-commit](../mcp/src/util/cas-commit.js), [finish-commit](../mcp/src/util/finish-commit.js), [git-stage](../mcp/src/util/git-stage.js)).
+
+Log-only `task_update` calls now surface retained background push failures, failed worker starts, and unreadable push status records with the recovery command instead of reporting a clean background push; `deliver` fails closed as `pending_unreadable` when its post-fetch commit list cannot be read; and concurrent `task.md` merges reconcile `**Next step:**` to one paragraph instead of stacking duplicates ([task-log](../mcp/src/tools/task-log.js), [sync-worker](../mcp/src/runtime/sync-worker.js), [deliver](../mcp/src/runtime/deliver.js), [task-body](../mcp/src/tools/task-body.js)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1112 — 2026-12-13
 
 ### Recover `browser "mine"` blank cross-origin redirects and preserve `browser "fresh"` startup errors
