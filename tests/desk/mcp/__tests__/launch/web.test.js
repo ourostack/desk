@@ -55,6 +55,40 @@ if (verb === "open" && mode === "open-stall-then-fail" && openCalls === 1) setTi
 // "open-stall-exit-zero" is the real CLI: it traps SIGTERM while it starts its daemon, then exits 0 when stopped.
 if (verb === "open" && mode === "open-stall-exit-zero" && openCalls === 1) { process.on("SIGTERM", () => process.exit(0)); setTimeout(() => {}, 10000) }
 if (verb === "open" && mode === "open-stall-then-fail" && openCalls === 2) { process.stderr.write("Browser failed\\nline two\\n"); process.exit(1) }
+if (verb === "open" && mode === "open-pw-timeout" && openCalls === 1) { process.stderr.write("TimeoutError: Timeout 450ms exceeded.\\n[err] FAKE_CHROMIUM_LOG_1\\n"); process.exit(1) }
+if (verb === "open" && mode.startsWith("open-daemon-err")) {
+  const base = process.env.PWTEST_DAEMON_SESSION_DIR
+  if (mode !== "open-daemon-err-first-only" || openCalls === 1) {
+    fs.mkdirSync(path.join(base, "hash1"), { recursive: true })
+    fs.mkdirSync(path.join(base, "hash2"), { recursive: true })
+    fs.mkdirSync(path.join(base, "noerr"), { recursive: true })
+    fs.writeFileSync(path.join(base, "hash2", "desk.err"), "   \\n")
+    if (mode === "open-daemon-err-dup") {
+      fs.writeFileSync(path.join(base, "hash1", "desk.err"), "SAME_DAEMON_ERR\\n")
+      process.stderr.write("SAME_DAEMON_ERR\\n")
+      process.exit(1)
+    }
+    fs.writeFileSync(path.join(base, "hash1", "desk.err"), "DAEMON_ERR_TRY_" + openCalls + "\\n")
+    if (mode === "open-daemon-err-both") {
+      if (openCalls === 1) process.stderr.write("TimeoutError: Timeout 450ms exceeded.\\n")
+      process.exit(1)
+    }
+    if (mode === "open-daemon-err-with-stderr") {
+      process.stderr.write("CLI_STDERR_LINE\\n")
+      process.exit(1)
+    }
+  }
+  process.on("SIGTERM", () => process.exit(0))
+  setTimeout(() => {}, 10000)
+}
+if (verb === "open" && mode === "open-trapped-pipe") {
+  process.on("SIGTERM", () => {})
+  const holder = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { detached: true, stdio: ["ignore", "inherit", "inherit"], windowsHide: true })
+  holder.unref()
+  fs.writeFileSync(process.env.FAKE_PIPE_PID_FILE, String(holder.pid))
+  process.stderr.write("TRAPPED_PIPE_REASON\\n")
+  setTimeout(() => {}, 10000)
+}
 if (verb === "snapshot" && mode === "web-option") process.stdout.write('- button "Open app" [ref=e3]\\n- link "Join from browser" [ref=e4] [cursor=pointer]:\\n')
 else if (verb === "snapshot") process.stdout.write("- generic [ref=e1]\\n")
 if (verb === "screenshot" && mode !== "no-picture") { fs.writeFileSync(path.join(process.cwd(), "files", "page-1.png"), "PNG"); process.stdout.write("### Result\\n- [Screenshot](files/page-1.png)\\n") }
@@ -157,7 +191,15 @@ function makeProfile(rootDir, { lastUsed = "Profile 1", withProfile = true } = {
 }
 
 const text = (result) => result.content[0].text
-const json = (result) => JSON.parse(text(result))
+const json = (result) => {
+  const raw = text(result)
+  assert.equal(result.isError, false, `expected JSON success reply, got error (${result.structuredContent?.code ?? "no code"}): ${raw}`)
+  try {
+    return JSON.parse(raw)
+  } catch (error) {
+    assert.fail(`expected JSON reply, got invalid JSON (${error.message}): ${raw}`)
+  }
+}
 
 // ---- pure helpers ----
 
@@ -2614,4 +2656,81 @@ test("mine open warns COOKIES_MISSING and qualifies its note when the copied pro
   const copied = web.copyProfile(orphan, path.join(root, "orphan-wal-dest"), "Microsoft Edge", { cookieKey: null })
   assert.equal(copied.missingCookies, true)
   assert.equal(copied.uninspectedCookies, undefined)
+})
+
+test("json helper preserves the full producer error and raw text instead of hiding it behind JSON.parse (#2084)", () => {
+  assert.throws(
+    () => json({
+      isError: true,
+      structuredContent: { code: "browser_failure" },
+      content: [{ type: "text", text: "The browser did not start: full diagnostic producer error" }],
+    }),
+    (error) => error.name === "AssertionError" &&
+      error.message.includes("browser_failure") &&
+      error.message.includes("The browser did not start: full diagnostic producer error"),
+  )
+  assert.throws(
+    () => json({ isError: false, content: [{ type: "text", text: "plain non-json payload" }] }),
+    (error) => error.name === "AssertionError" &&
+      error.message.includes("expected JSON reply, got invalid JSON") &&
+      error.message.includes("plain non-json payload"),
+  )
+})
+
+test("fresh open bounds Playwright launch timeout, captures isolated daemon stderr and first-try details, and settles trapped timeouts (#2084)", async () => {
+  // 1. config.json bounds Playwright's launchPersistentContext timeout inside the open budget so Chromium stderr surfaces before SIGTERM.
+  const normal = await setup()
+  const normalController = web.createController({ ...normal.options, openMs: 120000, firstOpenMs: 90000 })
+  try {
+    const opened = json(await normalController.call("browser_context", { action: "open", browser: "fresh" }))
+    const config = JSON.parse(fs.readFileSync(path.join(normal.tmp, `desk-browser-${opened.contextId}`, "config.json"), "utf8"))
+    assert.equal(config.browser.launchOptions.timeout, 85000)
+  } finally { await normalController.closeAll() }
+
+  // 2. Playwright's own TimeoutError during open counts as a stalled launch and retries once.
+  const pwTimeout = await setup({ mode: "open-pw-timeout" })
+  const pwController = web.createController({ ...pwTimeout.options, openMs: 30000, firstOpenMs: 15000, retryMinMs: 15000 })
+  try {
+    const opened = json(await pwController.call("browser_context", { action: "open", browser: "fresh" }))
+    assert.equal(opened.retried, true)
+    assert.equal(openCount(pwTimeout.calls), 2)
+  } finally { await pwController.closeAll() }
+
+  // 3. Isolated daemon stderr (desk.err) is retained when SIGTERM suppresses CLI output, across distinct retries, first-only details, and non-duplicated errors.
+  const both = await setup({ mode: "open-daemon-err-both" })
+  const bothRes = await web.createController({ ...both.options, openMs: 30000, firstOpenMs: 15000, retryMinMs: 15000 }).call("browser_context", { action: "open", browser: "fresh" })
+  assert.equal(bothRes.isError, true)
+  assert.match(text(bothRes), /Details: first try: TimeoutError: Timeout 450ms exceeded\.\nDAEMON_ERR_TRY_1; second try: DAEMON_ERR_TRY_2$/u)
+
+  const slowRetry = (opts) => ({ ...opts, openMs: 2400, firstOpenMs: 1200, retryMinMs: 1200 })
+  const firstOnly = await setup({ mode: "open-daemon-err-first-only" })
+  const firstOnlyRes = await web.createController(slowRetry(firstOnly.options)).call("browser_context", { action: "open", browser: "fresh" })
+  assert.equal(firstOnlyRes.isError, true)
+  assert.match(text(firstOnlyRes), /Details: DAEMON_ERR_TRY_1$/u)
+
+  const withStderr = await setup({ mode: "open-daemon-err-with-stderr" })
+  const withStderrRes = await web.createController(withStderr.options).call("browser_context", { action: "open", browser: "fresh" })
+  assert.equal(withStderrRes.isError, true)
+  assert.match(text(withStderrRes), /Details: CLI_STDERR_LINE\nDAEMON_ERR_TRY_1$/u)
+
+  const dup = await setup({ mode: "open-daemon-err-dup" })
+  const dupRes = await web.createController(dup.options).call("browser_context", { action: "open", browser: "fresh" })
+  assert.equal(dupRes.isError, true)
+  assert.equal(text(dupRes), "The browser did not start. Try again, or use a fresh browser. Details: SAME_DAEMON_ERR")
+
+  // 4. A CLI that traps SIGTERM and leaves a detached grandchild holding stdio pipes open still settles via SIGKILL + pipe destroy with its stderr retained.
+  const trapped = await setup({ mode: "open-trapped-pipe" })
+  const pidFile = path.join(trapped.root, "pipe-holder.pid")
+  trapped.options.env.FAKE_PIPE_PID_FILE = pidFile
+  const started = Date.now()
+  try {
+    const trappedRes = await web.createController({ ...trapped.options, openMs: 1200, firstOpenMs: 1200, killGraceMs: 200 }).call("browser_context", { action: "open", browser: "fresh" })
+    assert.equal(trappedRes.isError, true)
+    assert.ok(Date.now() - started < 6000, `trapped timeout took ${Date.now() - started} ms`)
+    assert.match(text(trappedRes), /Details: TRAPPED_PIPE_REASON$/u)
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      try { process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL") } catch {}
+    }
+  }
 })
