@@ -63,45 +63,253 @@ test("a to_track move from a worktree publishes to origin/main too", async () =>
   assert.equal(onOrigin(origin, "other-track/dup-task/task.md").status, 0)
 })
 
+// Child script run via `process.execPath` so lock release never cold-starts MSYS `sh`/`sleep`/`rm` inside `stagePaths`'s lock-wait
+// deadline on Windows. Signals `READY` before `stagePaths` starts, waits for the parent's synchronous trigger file after the first
+// `git add` hits the lock, holds for `holdMs`, unlinks the lock itself (throwing ENOENT if anything else removed the foreign lock),
+// and writes a JSON lifecycle receipt before exiting.
+const LOCK_RELEASER_SCRIPT = `
+const { existsSync, unlinkSync } = require("node:fs");
+const [lock, trigger, holdMsRaw, maxWaitMsRaw] = process.argv.slice(1);
+const holdMs = Number(holdMsRaw);
+const maxWaitMs = Number(maxWaitMsRaw);
+const startedAt = Date.now();
+process.stdout.write("READY\\n");
+const deadline = startedAt + maxWaitMs;
+const poll = () => {
+  if (existsSync(trigger)) {
+    const triggeredAt = Date.now();
+    setTimeout(() => {
+      const releasedAt = Date.now();
+      unlinkSync(lock);
+      process.stdout.write("RELEASED " + JSON.stringify({
+        waitForTriggerMs: triggeredAt - startedAt,
+        heldMs: releasedAt - triggeredAt,
+        totalMs: releasedAt - startedAt,
+        unlinked: true,
+      }) + "\\n");
+    }, holdMs);
+    return;
+  }
+  if (Date.now() >= deadline) {
+    process.stderr.write("lock releaser timed out waiting for trigger after " + (Date.now() - startedAt) + "ms\\n");
+    process.exitCode = 2;
+    return;
+  }
+  setTimeout(poll, 10);
+};
+poll();
+`
+
+function parseReleaserReceipt(stdout) {
+  const line = stdout.split(/\r?\n/u).find((entry) => entry.startsWith("RELEASED "))
+  if (!line) return null
+  try {
+    return JSON.parse(line.slice("RELEASED ".length))
+  } catch {
+    return null
+  }
+}
+
 // Takes the worktree's index lock the instant the first `git add` is about to run (the window between the lock check and the add),
-// as a live writer would. `holdMs` null never lets go; otherwise a real child process releases it, so Desk never removes a lock.
-function lockAtFirstAdd(worktree, holdMs) {
+// as a live writer would. `holdMs` null never lets go; otherwise an already-ready Node child process releases it after `holdMs`,
+// keeping helper startup outside `stagePaths`'s deadline and proving Desk never removes a foreign lock.
+async function lockAtFirstAdd(worktree, holdMs) {
   const lock = path.resolve(worktree, git(worktree, ["rev-parse", "--git-path", "index.lock"]))
+  const trigger = holdMs === null ? null : `${worktree}-lock-release-trigger`
   let adds = 0
-  let released = Promise.resolve({ code: 0, signal: null })
-  const spawnGit = (cmd, args, options) => {
-    if (args.includes("add") && adds++ === 0) {
-      writeFileSync(lock, "")
-      if (holdMs !== null) {
-        // An attached helper this test owns: it ends within `holdMs`, and `released` settles with its actual exit status.
-        const helper = spawn("sh", ["-c", `sleep ${holdMs / 1000}; rm -f '${lock}'`], { stdio: "ignore" })
-        released = new Promise((resolve) => helper.once("exit", (code, signal) => resolve({ code, signal })))
+  let firstAddStatus = null
+  let firstAddStderr = ""
+  let firstAddMs = null
+  let triggered = false
+  let readyMs = null
+  let helper = null
+  let stdout = ""
+  let stderr = ""
+  let spawnError = null
+  let closed = Promise.resolve({ code: 0, signal: null, error: null, stdout: "", stderr: "", receipt: null, timedOut: false })
+
+  const killHelper = () => {
+    if (helper && helper.exitCode === null && helper.signalCode === null) helper.kill("SIGKILL")
+  }
+
+  if (holdMs !== null) {
+    rmSync(trigger, { force: true })
+    const spawnStartedAt = Date.now()
+    helper = spawn(process.execPath, ["-e", LOCK_RELEASER_SCRIPT, lock, trigger, String(holdMs), "30000"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+
+    let resolveClosed
+    let closedSettled = false
+    closed = new Promise((resolve) => { resolveClosed = resolve })
+    const finishClosed = (outcome) => {
+      if (closedSettled) return
+      closedSettled = true
+      resolveClosed(outcome)
+    }
+
+    let resolveReady
+    let rejectReady
+    let readySettled = false
+    const ready = new Promise((resolve, reject) => {
+      resolveReady = resolve
+      rejectReady = reject
+    })
+    const readyTimer = setTimeout(() => {
+      if (readySettled) return
+      readySettled = true
+      killHelper()
+      rejectReady(new Error(`lock releaser did not report READY within 15000ms (stdout=${JSON.stringify(stdout)}, stderr=${JSON.stringify(stderr)})`))
+    }, 15_000)
+    const settleReady = (err) => {
+      if (readySettled) return
+      readySettled = true
+      clearTimeout(readyTimer)
+      if (err) rejectReady(err)
+      else resolveReady()
+    }
+
+    helper.stdout.on("data", (chunk) => {
+      stdout += chunk.toString("utf8")
+      if (!readySettled && /(?:^|\r?\n)READY\r?\n/u.test(stdout)) {
+        readyMs = Date.now() - spawnStartedAt
+        settleReady()
       }
+    })
+    helper.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8")
+    })
+    helper.once("error", (err) => {
+      spawnError = err.message
+      const outcome = { code: null, signal: null, error: spawnError, stdout, stderr, receipt: parseReleaserReceipt(stdout), timedOut: false }
+      settleReady(new Error(`lock releaser failed to spawn: ${JSON.stringify(outcome)}`))
+      finishClosed(outcome)
+    })
+    helper.once("close", (code, signal) => {
+      const outcome = { code, signal, error: spawnError, stdout, stderr, receipt: parseReleaserReceipt(stdout), timedOut: false }
+      settleReady(new Error(`lock releaser exited before READY: ${JSON.stringify(outcome)}`))
+      finishClosed(outcome)
+    })
+
+    try {
+      await ready
+    } catch (err) {
+      killHelper()
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2000))])
+      rmSync(trigger, { force: true })
+      throw err
+    }
+  }
+
+  const spawnGit = (cmd, args, options) => {
+    if (args[2] === "add" && adds++ === 0) {
+      writeFileSync(lock, "")
+      const startedAt = Date.now()
+      const first = spawnSync(cmd, args, options)
+      firstAddMs = Date.now() - startedAt
+      firstAddStatus = first.status
+      firstAddStderr = String(first.stderr ?? "")
+      if (trigger !== null) {
+        triggered = true
+        writeFileSync(trigger, "")
+      }
+      return first
     }
     return spawnSync(cmd, args, options)
   }
-  return { spawnGit, lock, adds: () => adds, released: () => released }
+
+  const released = async () => {
+    if (helper === null) return closed
+    if (!triggered) {
+      killHelper()
+      const outcome = await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2000, { code: null, signal: "SIGKILL", error: spawnError, stdout, stderr, receipt: parseReleaserReceipt(stdout), timedOut: true }))])
+      return { ...outcome, triggered: false }
+    }
+    let releaseTimer
+    const timedOut = new Promise((resolve) => {
+      releaseTimer = setTimeout(() => {
+        killHelper()
+        resolve({ code: null, signal: "SIGKILL", error: spawnError, stdout, stderr, receipt: parseReleaserReceipt(stdout), timedOut: true })
+      }, 10_000)
+    })
+    try {
+      const outcome = await Promise.race([closed, timedOut])
+      return { ...outcome, triggered: true }
+    } finally {
+      clearTimeout(releaseTimer)
+    }
+  }
+
+  const cleanup = async () => {
+    if (helper !== null) {
+      killHelper()
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2000))])
+    }
+    if (trigger !== null) rmSync(trigger, { force: true })
+  }
+
+  return {
+    spawnGit,
+    lock,
+    readyMs,
+    adds: () => adds,
+    firstAddStatus: () => firstAddStatus,
+    firstAddStderr: () => firstAddStderr,
+    firstAddMs: () => firstAddMs,
+    released,
+    cleanup,
+  }
 }
 
 test("staging waits out an index lock that appears just before its git add, instead of failing on it", async () => {
   const { worktree } = await deskWithWorktree()
   writeFileSync(path.join(worktree, "main-track", "track.md"), "changed\n", { flag: "a" })
-  const held = lockAtFirstAdd(worktree, 300)
-  const staged = stagePaths(worktree, ["main-track/track.md"], held.spawnGit)
-  assert.equal(staged.ok, true, staged.stderr)
-  assert.match(git(worktree, ["diff", "--cached", "--name-only"]), /main-track\/track\.md/u)
-  assert.deepEqual(await held.released(), { code: 0, signal: null }, "the helper exited on its own")
-  assert.equal(existsSync(held.lock), false)
+  const held = await lockAtFirstAdd(worktree, 300)
+  try {
+    const stageStartedAt = Date.now()
+    const staged = stagePaths(worktree, ["main-track/track.md"], held.spawnGit)
+    const stageMs = Date.now() - stageStartedAt
+    const helper = await held.released()
+    const details = JSON.stringify({
+      readyMs: held.readyMs,
+      stageMs,
+      firstAddMs: held.firstAddMs(),
+      firstAddStatus: held.firstAddStatus(),
+      adds: held.adds(),
+      lockExists: existsSync(held.lock),
+      helper,
+      stderr: staged.stderr,
+    })
+    assert.equal(staged.ok, true, details)
+    assert.equal(held.firstAddStatus(), 128, `first git add must hit the real index lock: ${details}`)
+    assert.match(held.firstAddStderr(), /index\.lock/u, details)
+    assert.ok(held.adds() >= 2, `stagePaths must retry after the lock refusal: ${details}`)
+    assert.match(git(worktree, ["diff", "--cached", "--name-only"]), /main-track\/track\.md/u)
+    assert.deepEqual(
+      { code: helper.code, signal: helper.signal, error: helper.error, stderr: helper.stderr, timedOut: helper.timedOut },
+      { code: 0, signal: null, error: null, stderr: "", timedOut: false },
+      `the helper exited cleanly on its own: ${details}`,
+    )
+    assert.equal(helper.receipt?.unlinked, true, details)
+    assert.equal(existsSync(held.lock), false, details)
+  } finally {
+    await held.cleanup()
+  }
 })
 
 test("a lock that never clears gives up on the wait and is left in place", async () => {
   const { worktree } = await deskWithWorktree()
   writeFileSync(path.join(worktree, "main-track", "track.md"), "changed\n", { flag: "a" })
-  const held = lockAtFirstAdd(worktree, null)
-  const staged = stagePaths(worktree, ["main-track/track.md"], held.spawnGit)
-  assert.equal(staged.ok, false)
-  assert.match(staged.stderr, /index\.lock/u)
-  assert.equal(existsSync(held.lock), true, "the lock is not Desk's to remove")
+  const held = await lockAtFirstAdd(worktree, null)
+  try {
+    const staged = stagePaths(worktree, ["main-track/track.md"], held.spawnGit)
+    assert.equal(staged.ok, false)
+    assert.match(staged.stderr, /index\.lock/u)
+    assert.equal(existsSync(held.lock), true, "the lock is not Desk's to remove")
+  } finally {
+    await held.cleanup()
+  }
 })
 
 test("a worktree move whose publication fails says so and leaves the move on disk", async () => {

@@ -9,7 +9,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
-import { unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -395,6 +395,30 @@ test("staging waits for an observed index lock before its single mutation dispat
   assert.equal(result.ok, true)
   assert.equal(probes, 3)
   assert.equal(stages, 1)
+  assert.equal(git(root, ["show", ":a.txt"]), "one\n")
+})
+
+test("staging retries a lock that appears right before git add when nothing is staged, without ever removing the lock", async t => {
+  const root = await mkTempRepo()
+  t.diagnostic(`Owned fixture: ${root}; removed by the exact-root registry at file teardown.`)
+  await fs.writeFile(path.join(root, "a.txt"), "one\n")
+  const lock = path.join(root, ".git", "index.lock")
+  let adds = 0, diffChecks = 0
+  const result = stagePaths(root, ["a.txt"], (command, args, options) => {
+    if (args[2] === "add") {
+      adds++
+      if (adds === 1) writeFileSync(lock, "")
+      // Foreign writer releases the lock only before the third add, so add #1 and add #2 both see real Git lock refusals.
+      if (adds === 3) unlinkSync(lock)
+    } else if (args[2] === "diff") {
+      diffChecks++
+    }
+    return spawnSync(command, args, options)
+  })
+  assert.equal(result.ok, true, result.stderr)
+  assert.equal(adds, 3)
+  assert.equal(diffChecks, 2)
+  assert.equal(existsSync(lock), false)
   assert.equal(git(root, ["show", ":a.txt"]), "one\n")
 })
 
