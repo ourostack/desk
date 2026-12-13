@@ -74,20 +74,20 @@ function harnessCommand(harness) {
   return /\.(?:c|m)?js$/u.test(harness) ? [process.execPath, path.resolve(harness)] : [harness];
 }
 
-function killProcessTree(child) {
-  if (process.platform === "win32") {
+function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = 2000 } = {}) {
+  if (platform === "win32") {
     child.kill();
     return null;
   }
   const send = (signal) => {
     try {
-      process.kill(-child.pid, signal);
+      kill(-child.pid, signal);
     } catch {
       try { child.kill(signal); } catch { /* already exited */ }
     }
   };
   send("SIGTERM");
-  const hard = setTimeout(() => send("SIGKILL"), 2000);
+  const hard = setTimeout(() => send("SIGKILL"), hardKillMs);
   hard.unref();
   return hard;
 }
@@ -381,11 +381,11 @@ function landOnOrigin(workspace, { overlay, branch, base, message, world }) {
 }
 
 // Stop any detached background server or browser daemon whose command line still references this case's scratch folder.
-async function stopScratchProcesses(directory) {
-  if (process.platform === "win32") return;
+async function stopScratchProcesses(directory, { platform = process.platform, kill = process.kill, spawn = spawnSync, realpath = fs.realpathSync, delayMs = 250 } = {}) {
+  if (platform === "win32") return;
   const markers = new Set([directory]);
-  try { markers.add(fs.realpathSync(directory)); } catch { /* directory may already be gone */ }
-  const ps = spawnSync("ps", ["-eo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  try { markers.add(realpath(directory)); } catch { /* directory may already be gone */ }
+  const ps = spawn("ps", ["-eo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   if (ps.status !== 0 || typeof ps.stdout !== "string") return;
   const entries = [];
   const parents = new Map();
@@ -410,13 +410,13 @@ async function stopScratchProcesses(directory) {
     .map((entry) => entry.pid);
   if (matches.length === 0) return;
   for (const pid of matches) {
-    try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ }
+    try { kill(pid, "SIGTERM"); } catch { /* already exited */ }
   }
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
   for (const pid of matches) {
     try {
-      process.kill(pid, 0);
-      process.kill(pid, "SIGKILL");
+      kill(pid, 0);
+      kill(pid, "SIGKILL");
     } catch { /* already exited */ }
   }
 }
@@ -919,4 +919,4 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline };
+module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, killProcessTree, stopScratchProcesses };
