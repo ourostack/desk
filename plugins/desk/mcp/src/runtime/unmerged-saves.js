@@ -652,12 +652,12 @@ function qualifySave({ git, spawnGit, root, env, upstream, save, main, clock, cl
 
 function prReplayCommits(git, head, main) {
   const base = prBaseCommit(git, head, main)
-  if (base === null) return { ok: false, reason: "could not determine base commit for pull request" }
+  if (base === null) return { ok: false, reason: "git merge-base found no common ancestor between main and the pull request head" }
   const merges = git(["rev-list", "--merges", `${base}..${head}`])
   if (merges.status !== 0 || merges.stdout.trim() !== "") return { ok: false, reason: "pull request contains merge commits that cannot be replayed automatically" }
   const listed = git(["rev-list", "--reverse", `${base}..${head}`])
   const commits = listed.status === 0 ? listed.stdout.split("\n").map((sha) => sha.trim()).filter((sha) => OBJECT_ID.test(sha)) : []
-  return commits.length > 0 ? { ok: true, commits } : { ok: false, reason: "could not list commits to replay" }
+  return commits.length > 0 ? { ok: true, commits } : { ok: false, reason: "git rev-list returned no commits between the merge-base and the pull request head" }
 }
 
 function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope }) {

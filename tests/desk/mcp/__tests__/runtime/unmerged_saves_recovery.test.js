@@ -266,12 +266,12 @@ test("conflicting replay edge cases: superseded zero-diff replay closes, failed 
 
   const noMergeBase = (cmd, args, opts) => (cmd === "git" && args.includes("merge-base") && !args.includes("--is-ancestor") ? { status: 1, stdout: "", stderr: "" } : gh2(cmd, args, opts))
   settleSaves({ root: w2.desk, env: w2.env, spawnGit: noMergeBase, clock: clockOf() })
-  assert.match(readSyncStatus({ root: w2.desk, env: w2.env }).unmerged_saves[0].conflict.reason, /base commit/u)
+  assert.match(readSyncStatus({ root: w2.desk, env: w2.env }).unmerged_saves[0].conflict.reason, /common ancestor/u)
   assert.equal(stuckSaves({ root: w2.desk, env: w2.env, now: () => Date.now() + 60 * MINUTE, spawnGit: noMergeBase }).length, 1)
 
   const noRevList = (cmd, args, opts) => (cmd === "git" && args.includes("rev-list") && args.includes("--reverse") ? { status: 1, stdout: "", stderr: "" } : gh2(cmd, args, opts))
   settleSaves({ root: w2.desk, env: w2.env, spawnGit: noRevList, clock: clockOf() })
-  assert.match(readSyncStatus({ root: w2.desk, env: w2.env }).unmerged_saves[0].conflict.reason, /list commits/u)
+  assert.match(readSyncStatus({ root: w2.desk, env: w2.env }).unmerged_saves[0].conflict.reason, /rev-list returned no commits/u)
 
   const noWorktree = (cmd, args, opts) => (cmd === "git" && args.includes("worktree") && args.includes("add") ? { status: 1, stdout: "", stderr: "cannot create worktree" } : gh2(cmd, args, opts))
   settleSaves({ root: w2.desk, env: w2.env, spawnGit: noWorktree, clock: clockOf() })

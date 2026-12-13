@@ -273,7 +273,7 @@ export async function repairRepeatedKeyCards({
       repair: CARD_FRONTMATTER_REPAIR,
       repaired: [],
       skipped,
-      summary: `Left ${skipped.length} task card${skipped.length === 1 ? "" : "s"} unchanged because repeated frontmatter keys could not be deduplicated safely.`,
+      summary: `Left ${skipped.length} task card${skipped.length === 1 ? "" : "s"} unchanged: repeated frontmatter keys hold conflicting values or unsupported YAML (see skipped).`,
       fix: "Resolve the conflicting or unsupported repeated keys in the named card(s) by hand, then run desk_doctor again.",
     }
   }
