@@ -129,6 +129,23 @@ test("desk_status treats a blocked status with no reason, paths or count recorde
   assert.deepEqual(body.sync, { blocked: true, reason: null, paths: [], unpushed: null })
 })
 
+test("desk_status exposes scrubbed error detail for pending_unreadable when recorded (#2206)", async () => {
+  const { cloneA } = await mkOriginWithClone()
+  seedStatus(cloneA, { blocked: true, reason: "pending_unreadable", paths: [], unpushed: null, error: "git rev-list exited 128: fatal: bad revision '<upstream>...HEAD'" })
+  const withDetail = await desk_status({ deskRoot: cloneA, env })
+  assert.deepEqual(withDetail.sync, {
+    blocked: true,
+    reason: "pending_unreadable",
+    paths: [],
+    unpushed: null,
+    error: "git rev-list exited 128: fatal: bad revision '<upstream>...HEAD'",
+  })
+
+  seedStatus(cloneA, { blocked: true, reason: "pending_unreadable", paths: [], unpushed: null, error: null })
+  const legacy = await desk_status({ deskRoot: cloneA, env })
+  assert.deepEqual(legacy.sync, { blocked: true, reason: "pending_unreadable", paths: [], unpushed: null })
+})
+
 test("off-thread DB inspection preserves a recorded failed pull even when local counts are clean", async () => {
   const { cloneA } = await mkOriginWithClone()
   const lastPull = { state: "unresolved", at: new Date().toISOString(), cause: "merge_conflict", message: "fixture conflict" }

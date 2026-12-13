@@ -58,7 +58,7 @@ import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { readOwnProcessStart, readProcessStart, readProcessStartSync } from "../readiness/process-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
-import { argvSafeReason } from "./argv-safe-reason.js"
+import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -68,7 +68,7 @@ import { deskFailure } from "./desk-failure.js"
 import { publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication } from "../util/main-publish.js"
-import { NOT_A_DESK_DEFECT, blockedWords, deliver, gitEnv, undeliveredCommits } from "./deliver.js"
+import { NOT_A_DESK_DEFECT, blockedWords, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
@@ -315,9 +315,13 @@ export function upstreamAbsent(root, spawnGit) {
   // A detached HEAD has no upstream.
   if (branch.status === 1) return true
   if (branch.status !== 0) return false
-  const merge = run(spawnGit, root, ["config", "--get", `branch.${branch.stdout.trim()}.merge`])
+  const name = branch.stdout.trim()
+  const merge = run(spawnGit, root, ["config", "--get", `branch.${name}.merge`])
   // `git config --get` exits 1 for a key that is not set.
-  return merge.status === 1
+  if (merge.status === 1) return true
+  if (merge.status !== 0) return false
+  const remote = run(spawnGit, root, ["config", "--get", `branch.${name}.remote`])
+  return remote.status === 1
 }
 
 function canPush(root, spawnGit) {
@@ -715,8 +719,9 @@ function text(value) {
  * either way, since a filing that is merely deduped is not itself a new
  * failure to report.
  */
-export function queueDeskProblemFiling({ root, env, reason, host, spawnImpl }) {
+export function queueDeskProblemFiling({ root, env, reason, host, fixAttempt = "not recorded", spawnImpl }) {
   const safeReason = argvSafeReason(reason)
+  const safeFixAttempt = argvSafeReason(fixAttempt) || "not recorded"
   if (!shouldLaunchFiler({ env, mechanism: "desk-sync", signature: safeReason })) {
     return { file: "filing already queued (within the last hour)" }
   }
@@ -729,7 +734,7 @@ export function queueDeskProblemFiling({ root, env, reason, host, spawnImpl }) {
       "--mechanism", "desk-sync",
       "--reason", safeReason,
       "--host", host,
-      "--fix-attempt", "replayed the local commits onto the remote in a private worktree, resolving Desk card and log conflicts, then pushed; retried a rejected push",
+      "--fix-attempt", safeFixAttempt,
     ], { cwd: root, detached: true, stdio: "ignore", windowsHide: true, env })
     child.on("error", () => {})
     child.unref()
@@ -786,6 +791,15 @@ async function upstreamBack({ root, spawnGit, clock }) {
   return false
 }
 
+function pendingUnreadableFixAttempt({ round, retried }) {
+  const check = retried
+    ? "retried the local git rev-list read once after timeout and checked whether the upstream was absent"
+    : "checked whether the upstream was absent"
+  return round === 0
+    ? `${check}; no replay or push ran`
+    : `completed an earlier delivery round, then ${check} when re-reading remaining local commits`
+}
+
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved }) {
   let pushedAt = null
   let deliveredCount = 0
@@ -800,20 +814,33 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const statusBefore = readSyncStatus({ root, env })
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
     const quarantine = statusBefore?.quarantine ?? null
-    const pending = undeliveredCommits({ root, spawnGit, delivered })
+    const pending = readUndeliveredCommits({ root, spawnGit, delivered })
     // A pending list Git could not produce is unknown, never "nothing left": it must not clear a retained block.
-    if (pending === null) {
+    if (!pending.ok) {
       if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
+      const detail = scrubGitFailureDetail({ command: "git rev-list", ...pending.failure })
       const held = statusBefore
       // Keep the cause already recorded (and its retry class); only a desk with no block yet learns that the list was unreadable.
       if (held?.blocked === true) {
         // The earlier count no longer describes the checkout, so it is marked unknown rather than kept as a definite number.
-        try { updateSyncStatus(root, env, { unpushed: null }) } catch { /* the cause is kept either way */ }
+        try {
+          updateSyncStatus(root, env, {
+            unpushed: null,
+            ...(held.reason === "pending_unreadable" && text(held.error) === null ? { error: detail } : {}),
+          })
+        } catch { /* the cause is kept either way */ }
         return { result: "blocked", reason: held.reason ?? "pending_unreadable", unpushed: null }
       }
-      return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "pending_unreadable", paths: [], error: null })
+      return recordBlocked({
+        root, env, spawnGit, fileProblem, pushedAt,
+        reason: "pending_unreadable",
+        paths: [],
+        error: detail,
+        unpushed: null,
+        fixAttempt: pendingUnreadableFixAttempt({ round, retried: pending.failure.retried }),
+      })
     }
-    if (pending.length === 0) {
+    if (pending.commits.length === 0) {
       // Never blanket-wipe `pending_isolations`: retire ONLY receipts whose candidate is confirmed merged onto `@{u}` and whose `base_head` is an ancestor of `HEAD`.
       const confirmedMerged = new Set(
         (Array.isArray(statusBefore?.pending_isolations) ? statusBefore.pending_isolations : [])
@@ -953,26 +980,39 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
       quarantine: effectiveQuarantine,
+      fixAttempt: outcome.state === "failed" && outcome.reason === "replay_failed"
+        ? "fetched upstream and attempted to replay local commits onto upstream in a private worktree; push did not run"
+        : outcome.state === "failed" && outcome.reason === "pending_unreadable"
+          ? "fetched upstream, then failed to list remaining local commits before replay or push"
+          : "attempted delivery against upstream",
     })
   }
-  return recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "push_incomplete", paths: [], error: null })
+  return recordBlocked({
+    root, env, spawnGit, fileProblem, pushedAt,
+    reason: "push_incomplete", paths: [], error: null,
+    fixAttempt: `ran delivery up to ${MAX_ROUNDS} rounds against upstream, but local commits remained undelivered`,
+  })
 }
 
 function recordBlocked({
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null,
-  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine,
+  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt,
 }) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
-  const unpushed = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null
+  const count = unpushed !== undefined ? unpushed : (undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null)
   updateSyncStatus(root, env, {
     blocked: true, reason, paths, blocking, partial_delivery: partialDelivery,
     last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
-    unpushed, error, error_detail: errorDetail, at: new Date().toISOString(),
+    unpushed: count, error, error_detail: errorDetail, at: new Date().toISOString(),
     ...(quarantine !== undefined ? { quarantine } : {}),
     ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
   })
-  if (!NOT_A_DESK_DEFECT.has(reason)) fileProblem({ root, env, reason, host: hostFromEnv(env) })
-  return { result: "blocked", reason, unpushed }
+  if (!NOT_A_DESK_DEFECT.has(reason)) {
+    const detail = scrubPublicGitText(text(errorDetail) ?? text(error) ?? "")
+    const problemReason = detail !== "" ? `${reason}: ${detail}` : reason
+    fileProblem({ root, env, reason: problemReason, host: hostFromEnv(env), fixAttempt })
+  }
+  return { result: "blocked", reason, unpushed: count }
 }
 
 /**
@@ -1332,7 +1372,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
           ? `Desk committed this locally; admissible changes were partially delivered, while withheld work has not merged into the shared upstream: ${detail}`
           : `Desk committed this locally, but it has not merged into the shared upstream: ${detail}`
         : recorded.reason === "pending_unreadable"
-          ? `Desk committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push, so ${waitingMaybe("the commits waiting could not be counted")}`
+          ? `Desk committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push${text(recorded.error) !== null ? ` (${recorded.error})` : ""}, so ${waitingMaybe("the commits waiting could not be counted")}`
         : unreadableStatus
           ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${waitingMaybe("the commits waiting could not be counted either")}`
         : left === null
