@@ -1,7 +1,7 @@
 {
   "id": "desk",
   "name": "Desk",
-  "version": "3.2.1123",
+  "version": "3.2.1124",
   "entry": "openclaw.mjs",
   "skills": [
     "skills"
