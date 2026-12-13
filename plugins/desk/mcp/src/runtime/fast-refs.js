@@ -138,11 +138,37 @@ function withIncludes(file, depth = 0) {
   return parts.join("\n")
 }
 
+// Command-line Git config passed via environment: GIT_CONFIG_PARAMETERS and GIT_CONFIG_KEY_0..N-1 / GIT_CONFIG_VALUE_0..N-1
+// bounded strictly by GIT_CONFIG_COUNT (ignoring leftover indices >= count, and deferring to Git on malformed or incomplete
+// entries, include directives, or a GIT_CONFIG file override).
+function envConfig() {
+  if (process.env.GIT_CONFIG) return null
+  const entries = []
+  const params = process.env.GIT_CONFIG_PARAMETERS
+  if (params) {
+    if (/\binclude(?:if)?\./iu.test(params)) return null
+    entries.push(params)
+  }
+  const rawCount = process.env.GIT_CONFIG_COUNT
+  if (rawCount !== undefined && rawCount !== "") {
+    if (!/^\d+$/u.test(rawCount)) return null
+    const count = Number(rawCount)
+    for (let i = 0; i < count; i += 1) {
+      const key = process.env[`GIT_CONFIG_KEY_${i}`]
+      const value = process.env[`GIT_CONFIG_VALUE_${i}`]
+      if (key === undefined || value === undefined || !key.includes(".") || /^include(?:if)?\./iu.test(key)) return null
+      entries.push(`${key}=${value}`)
+    }
+  }
+  return entries
+}
+
 // Every config file and environment setting Git reads outside the repository, as one text; null when it cannot all be read.
 function outerConfig() {
+  const env = envConfig()
+  if (env === null) return null
   const home = process.env.HOME || os.homedir()
   const files = [process.env.GIT_CONFIG_GLOBAL, home && path.join(home, ".gitconfig"), process.env.XDG_CONFIG_HOME ? path.join(process.env.XDG_CONFIG_HOME, "git", "config") : home && path.join(home, ".config", "git", "config"), process.env.GIT_CONFIG_SYSTEM ?? "/etc/gitconfig"]
-  const env = Object.entries(process.env).filter(([key]) => key.startsWith("GIT_CONFIG_") && !["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT"].includes(key)).map(([, value]) => value)
   const texts = files.filter(Boolean).map((file) => withIncludes(file))
   return texts.includes(null) ? null : [...texts, ...env].join("\n")
 }

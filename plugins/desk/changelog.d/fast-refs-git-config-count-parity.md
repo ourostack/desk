@@ -1,0 +1,1 @@
+`fastGitAnswer` now applies Git's exact `GIT_CONFIG_COUNT` boundary when reading environment Git config, ignoring leftover `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*` entries at or above the count and deferring to Git on malformed or incomplete counted entries, `include.*` directives, or `GIT_CONFIG` overrides ([#2503](https://github.com/ourostack/desk/issues/2503)).
