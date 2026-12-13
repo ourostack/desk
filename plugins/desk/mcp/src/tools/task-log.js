@@ -11,8 +11,10 @@ import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
+import { deskPushNote } from "../runtime/sync-worker.js"
 
 const LOG_FILE = "log.md"
+const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
 // What this process last wrote to each log: a log holding exactly those bytes is Desk's own entry waiting for its commit, not a held draft.
 const written = new Map()
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
@@ -25,7 +27,7 @@ const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad
  * and the note that says no git is needed. Throws before writing anything when the task does not exist or the purpose policy
  * refuses; `admission` is the receipt `admitContent` gave this call, which has checked the base.
  */
-export async function appendCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, now = new Date() }) {
+export async function appendCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date() }) {
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
@@ -51,7 +53,7 @@ export async function appendCardLog({ deskRoot, person, track, slug, text, child
     path: rel,
     ...(onGit ? {
       commit: "queued",
-      desk_note: "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'.",
+      ...deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_LOG_NOTE, hasPendingLocal: true }),
     } : {}),
   }
 }

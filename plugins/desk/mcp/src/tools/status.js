@@ -49,7 +49,9 @@ async function syncStatus({ deskRoot, env, signal }) {
       unpushed: recorded.unpushed ?? null,
       ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
         ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }
-        : {}),
+        : recorded.reason === "pending_unreadable" && typeof recorded.error === "string" && recorded.error.trim() !== ""
+          ? { error: recorded.error }
+          : {}),
       ...lastPull,
     }
   }

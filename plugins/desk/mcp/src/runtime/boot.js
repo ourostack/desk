@@ -461,7 +461,15 @@ function isRepeatedKeyError(error) {
   return error?.reason === "duplicated mapping key" || error?.message === "frontmatter: a duplicate key"
 }
 
-const REPEATED_KEY_PROBLEM = "frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged and has no safe repair for it yet"
+const REPEATED_KEY_REPAIR_OFFER = 'call desk_doctor with {"repair":"repair_card_frontmatter"} to repair safe duplicate keys'
+const REPEATED_KEY_PROBLEM = `frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged — ${REPEATED_KEY_REPAIR_OFFER}`
+
+function repeatedKeyProblem(card, owner) {
+  if (owner !== null && card.desk !== null && card.desk !== owner) {
+    return `frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged (owned by ${redactName(card.desk)}, who can ${REPEATED_KEY_REPAIR_OFFER})`
+  }
+  return REPEATED_KEY_PROBLEM
+}
 
 function scanTracks(scanRoot, deskRaw) {
   const cards = []
@@ -504,10 +512,10 @@ export function walkTaskCards(root) {
 }
 
 /** `card_validation`: every card `walk(root)` finds with `cardProblems(card.data).length > 0`, named by redacted track/slug/desk plus a stable handle — never by re-opening a redacted name. */
-export function cardValidation(root, walk = walkTaskCards, { nested = NESTED_CARD_FIELDS } = {}) {
+export function cardValidation(root, walk = walkTaskCards, { nested = NESTED_CARD_FIELDS, owner = null } = {}) {
   const results = []
   for (const card of walk(root)) {
-    const problems = card.parseError === undefined ? cardProblems(card.data, { nested }) : [REPEATED_KEY_PROBLEM]
+    const problems = card.parseError === undefined ? cardProblems(card.data, { nested }) : [repeatedKeyProblem(card, owner)]
     if (problems.length === 0) continue
     results.push({
       track: redactName(card.track),
@@ -1493,7 +1501,7 @@ export async function bootOnce({
   let cardValidationResult = []
   try {
     cards = walkFn(root.path)
-    cardValidationResult = cardValidation(root.path, () => cards, { nested: nestedCards })
+    cardValidationResult = cardValidation(root.path, () => cards, { nested: nestedCards, owner: member?.crew === true ? (member.person ?? "") : null })
   } catch (error) {
     degraded.push(`card_validation: ${error.message}`)
   }

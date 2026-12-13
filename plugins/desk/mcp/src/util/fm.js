@@ -282,9 +282,10 @@ export function patchFrontmatterFields(rawText, fields) {
   const occurrences = new Map()
   for (let index = 1; index < patched.length; index += 1) {
     const line = patched[index]
-    if (line === "" || /^\s/u.test(line)) continue
+    if (line === "" || /^\s/u.test(line) || line.startsWith("#") || /^-(?:\s|$)/u.test(line)) continue
     const match = FRONTMATTER_TOP_LEVEL_KEY.exec(line)
-    if (match) occurrences.set(match[1], (occurrences.get(match[1]) ?? 0) + 1)
+    if (match === null) return null
+    occurrences.set(match[1], (occurrences.get(match[1]) ?? 0) + 1)
   }
   for (const key of remaining.keys()) {
     if ((occurrences.get(key) ?? 0) > 1) return null

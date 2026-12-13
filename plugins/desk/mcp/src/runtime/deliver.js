@@ -27,6 +27,8 @@ import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
 import { loadGrayMatter } from "../desk/organization.js"
+import { nextStepText } from "../desk/card-text.js"
+import { replaceNextStep } from "../tools/task-body.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
@@ -64,12 +66,23 @@ function subcommand(args) {
 export function runner(spawnGit, cwd) {
   return (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined) => {
     const fast = spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
-    if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: "" }
+    if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: "", signal: null, error: null, retried: false }
     const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv }, spawn: spawnGit })
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let result = once(timeout)
-    if (result.status === null && LOCAL_READS.has(subcommand(args))) result = once(timeout * 3)
-    return { status: result.status, stdout: typeof result.stdout === "string" ? result.stdout : "", stderr: typeof result.stderr === "string" ? result.stderr : "" }
+    let retried = false
+    if (result.status === null && LOCAL_READS.has(subcommand(args))) {
+      retried = true
+      result = once(timeout * 3)
+    }
+    return {
+      status: result.status,
+      stdout: typeof result.stdout === "string" ? result.stdout : "",
+      stderr: typeof result.stderr === "string" ? result.stderr : "",
+      signal: result.signal ?? null,
+      error: result.error ?? null,
+      retried,
+    }
   }
 }
 
@@ -138,15 +151,43 @@ export function blockedWords(reason, paths = [], blocking = []) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Like `undeliveredCommits`, but retains Git's exit status, signal, errno, stderr, and timeout-retry flag when the
+ * read fails so callers can record and file bounded diagnostics instead of discarding the cause. Falls back to the
+ * named tracking ref from `upstreamOf` when `@{u}` fails only because the remote's fetch rule omits this branch.
+ */
+export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD" }) {
+  const git = runner(spawnGit, root)
+  const list = (ref) => git(["rev-list", "--reverse", "--no-merges", "--right-only", "--cherry-pick", `${ref}...${head}`])
+  let result = list("@{u}")
+  if (result.status === 128 && /not stored as a remote-tracking branch/iu.test(result.stderr)) {
+    const upstream = upstreamOf(git)
+    if (upstream !== null) result = list(upstream.tracking)
+  }
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      failure: {
+        status: result.status,
+        signal: result.signal,
+        code: typeof result.error?.code === "string" ? result.error.code : null,
+        message: typeof result.error?.message === "string" ? result.error.message : "",
+        stderr: result.stderr,
+        retried: result.retried,
+      },
+    }
+  }
+  const done = new Set(delivered)
+  return { ok: true, commits: lines(result.stdout).filter((sha) => !done.has(sha)) }
+}
+
+/**
  * The local commits, oldest first, that the upstream has neither by identity nor by an identical change, and that
  * were not already delivered as a resolved copy (`delivered`, the original commits a replay delivered). Local, never
  * a network call; `null` when there is no upstream to compare with. `head` bounds the range (a commit id, or HEAD).
  */
-export function undeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD" }) {
-  const result = runner(spawnGit, root)(["rev-list", "--reverse", "--no-merges", "--right-only", "--cherry-pick", `@{u}...${head}`])
-  if (result.status !== 0) return null
-  const done = new Set(delivered)
-  return lines(result.stdout).filter((sha) => !done.has(sha))
+export function undeliveredCommits(options) {
+  const read = readUndeliveredCommits(options)
+  return read.ok ? read.commits : null
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +296,21 @@ function readsAsMapping(frontmatter) {
   return readMapping(`---\n${frontmatter}---\n`) !== null
 }
 
+// Reconciles the single `**Next step:**` paragraph after a line-union body merge so concurrent updates never stack
+// duplicate paragraphs: the side that changed it wins, or the newer side when both changed it (or on add/add).
+function reconcileNextStep({ baseBody, newerBody, olderBody, baseState, body }) {
+  const newerNext = nextStepText(newerBody)
+  const olderNext = nextStepText(olderBody)
+  if (newerNext === null && olderNext === null) return body
+  let chosen = newerNext
+  if (baseState === "empty") chosen = newerNext ?? olderNext
+  else {
+    const baseNext = nextStepText(baseBody)
+    if (olderNext !== baseNext && newerNext === baseNext) chosen = olderNext
+  }
+  return chosen === null ? body : replaceNextStep(body, chosen)
+}
+
 /**
  * Merges a conflicted Desk text file, or returns `null` when it cannot be merged safely (the caller leaves the conflict
  * unresolved). `union(base, ours, theirs)` is a line merge that keeps both sides' lines; it is used for text with no header
@@ -279,7 +335,17 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
   const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }) : [b, o, t].every((m) => plainBlocks(m[1], matter(m[0], {}).data) !== null) ? mergeFrontmatter(b[1], newer[1], older[1]) : null
   if (frontmatter === null || !readsAsMapping(frontmatter)) return null
-  const body = union(base.slice(b === null ? 0 : b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
+  const baseBody = base.slice(b === null ? 0 : b[0].length)
+  const oursBody = ours.slice(o[0].length)
+  const theirsBody = theirs.slice(t[0].length)
+  const mergedBody = union(baseBody, oursBody, theirsBody)
+  const body = reconcileNextStep({
+    baseBody,
+    newerBody: newerIsOurs ? oursBody : theirsBody,
+    olderBody: newerIsOurs ? theirsBody : oursBody,
+    baseState,
+    body: mergedBody,
+  })
   return `---\n${frontmatter}---\n${body}`
 }
 
@@ -1068,6 +1134,9 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     // Only commits inside the captured head are pushed, so only those may be acknowledged: HEAD can move during the fetch.
     const effectiveDelivered = [...new Set([...delivered, ...(promoted?.delivered ?? [])])]
     const commits = activeQuarantine === null ? undeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head }) : null
+    if (activeQuarantine === null && commits === null) {
+      return failedState("pending_unreadable", "Run the push again: git rev-list returned non-zero while listing local commits waiting to be pushed", promotedMeta(activeQuarantine, promoted))
+    }
     if (activeQuarantine === null && commits.length === 0) {
       if (promoted !== null) {
         return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: promoted.delivered, skipped: [], activeQuarantine: null, promoted })

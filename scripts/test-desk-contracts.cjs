@@ -73,6 +73,12 @@ contract("visual proof is a real capture, never a fabricated card, fake window c
   const brief = text("plugins/desk/skills/work-orchestration/SKILL.md");
   assert.match(brief, /Capture the real running surface; never fabricate an HTML or SVG card, fake window chrome or a text-in-box slide/u);
 });
+contract("visual proof requires full-window cross-surface captures, real engine/store flows and deterministic DOM invariants", () => {
+  const proof = text("plugins/desk/skills/visual-proof/SKILL.md");
+  assert.match(proof, /full-window or surrounding-context capture[\s\S]+adjacent surface[\s\S]+real engine and store[\s\S]+hand-authored projection[\s\S]+cannot prove engine-to-view consistency[\s\S]+deterministic DOM assertions[\s\S]+same underlying source[\s\S]+protocol IDs[\s\S]+unrendered Markdown/u);
+  const brief = text("plugins/desk/skills/work-orchestration/SKILL.md");
+  assert.match(brief, /real engine and store path[\s\S]+hand-authored projection mock cannot prove engine-to-view consistency[\s\S]+full-window or surrounding-context capture beside any detail crop[\s\S]+deterministic DOM assertions checking cross-surface agreement and clean human-facing copy/u);
+});
 contract("desk-web is the default browser on every harness and an unexpected block is a Desk bug", () => {
   const style = text("plugins/desk/skills/interaction-style/SKILL.md");
   assert.match(style, /poll the tab until the gate clears[\s\S]+`desk-web`\) is the default on every harness, ahead of a host browser skill[\s\S]+signed-in session cookies[\s\S]+extension is for the human-only tap alone[\s\S]+unexpected[\s\S]+is a Desk bug: file it with `friction_add`/u);

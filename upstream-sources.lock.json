@@ -390,7 +390,7 @@
     {
       "id": "ourostack-ouro-ui-ax",
       "repository": "ourostack/ouro-ui",
-      "commit": "6ccb2416afdd2da616e7a11c006524442c3066d7",
+      "commit": "b1de5d809eaf3483ed4bfe108442ea1c0c93320f",
       "license": "MIT",
       "files": [
         {
@@ -411,7 +411,7 @@
         {
           "sourcePath": "registry/ouro/ax/cli.ts",
           "generatedPath": "plugins/desk/mcp/src/lib/ouro-ui/registry/ouro/ax/cli.ts",
-          "sha256": "5c151734b27e0315f5e5f346e1591d1dfa5f864a53a2684a95c99d9f1f2d2e52"
+          "sha256": "c1fe3fc20d6cecb5b3ab414f7b1131819dcfca2a250cf5451fb1944f09f0ff1c"
         },
         {
           "sourcePath": "registry/ouro/ax/ax-command.ts",
@@ -518,7 +518,7 @@
     {
       "id": "ourostack-ouro-ui-census",
       "repository": "ourostack/ouro-ui",
-      "commit": "6ccb2416afdd2da616e7a11c006524442c3066d7",
+      "commit": "b1de5d809eaf3483ed4bfe108442ea1c0c93320f",
       "license": "MIT",
       "files": [
         {

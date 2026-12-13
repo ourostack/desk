@@ -8,7 +8,7 @@ import { hasStructuredAdmissionRefusal, summarizePushFailure } from "./admission
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 
 const POLICY = ".desk/publication.json"
-const FIELDS = "number,url,state,isDraft,headRefOid,baseRefName,baseRefOid,mergeCommit,mergeable"
+const FIELDS = "number,url,state,isDraft,headRefOid,baseRefName,baseRefOid,mergeCommit,mergeable,mergeStateStatus"
 // The default label a merge-when-green relay (runtime/relays.js) polls for.
 const MERGE_LABEL = "merge-when-green"
 const WAIT_MS = 300_000
@@ -251,7 +251,11 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
       pr = view()
       verify(pr)
       if (pr.state === "MERGED") break
-      if (pr.baseRefOid !== onto || pr.mergeable === "CONFLICTING") throw Object.assign(new Error(`Run it again: The publication conflicts with or is behind ${base}; retry to rebuild it on the newest ${base}`), { code: "pr_publication_run_it_again_the_publication", requalify: true })
+      if (pr.baseRefOid !== onto || pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") {
+        throw Object.assign(new Error(`Run it again: The publication conflicts with or is behind ${base}; retry to rebuild it on the newest ${base}`), {
+          code: "pr_publication_run_it_again_the_publication", requalify: true,
+        })
+      }
       const reported = loadChecks()
       const waiting = checkState(reported, policy.required_checks, observed, ruled)
       if (waiting.length === 0) {
@@ -279,6 +283,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
           pr = view()
           verify(pr)
           if (pr.state !== "MERGED") {
+            if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") error.requalify = true
             if (!receipt.labelled) error.message += `. The merge relay label was not confirmed: ${receipt.label_error}`
             throw error
           }
@@ -287,8 +292,14 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
       }
       if (clock.now() >= deadline) {
         const unreported = policy.required_checks.filter((name) => !reported.some((check) => check.name === name))
+        const stillRunning = reported.some((check) => !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.state))
+        const unreportedNote = unreported.length === 0
+          ? ""
+          : stillRunning
+            ? `. Not yet reported on ${head}: ${unreported.join(", ")} (other checks are still running on this commit and may report them when they finish)`
+            : `. Never reported on ${head}: ${unreported.join(", ")}. If no workflow posts this automatically, run it on branch ${branch}`
         receipt.pending_checks = true
-        throw Object.assign(new Error(`Wait for the checks to finish, then run it again: PR checks still missing or pending: ${waiting.join(", ")}${unreported.length === 0 ? "" : `. Never reported on ${head}: ${unreported.join(", ")}. GitHub Actions will not supply a check that is only posted by running it against this exact commit (for example CIT's cit-check, which runs on a writer's machine); run it on branch ${branch}`}`), { code: "pr_publication_wait_for_the_checks_to" })
+        throw Object.assign(new Error(`Wait for the checks to finish, then run it again: PR checks still missing or pending: ${waiting.join(", ")}${unreportedNote}`), { code: "pr_publication_wait_for_the_checks_to" })
       }
       clock.sleep(Math.min(checkPollDelay(pass), deadline - clock.now()))
     }

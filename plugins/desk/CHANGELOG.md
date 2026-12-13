@@ -1,5 +1,53 @@
 # desk plugin — changelog
 
+## 3.2.1113 — 2026-12-13
+
+Guarded commits now distinguish an unreadable `git symbolic-ref` or expired commit budget from a checkout that actually switched branches or detached `HEAD`, and never pair an `unknown` commit read-back with a contradictory "nothing was committed" reason ([cas-commit](../mcp/src/util/cas-commit.js), [finish-commit](../mcp/src/util/finish-commit.js), [git-stage](../mcp/src/util/git-stage.js)).
+
+Log-only `task_update` calls now surface retained background push failures, failed worker starts, and unreadable push status records with the recovery command instead of reporting a clean background push; `deliver` fails closed as `pending_unreadable` when its post-fetch commit list cannot be read; and concurrent `task.md` merges reconcile `**Next step:**` to one paragraph instead of stacking duplicates ([task-log](../mcp/src/tools/task-log.js), [sync-worker](../mcp/src/runtime/sync-worker.js), [deliver](../mcp/src/runtime/deliver.js), [task-body](../mcp/src/tools/task-body.js)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1112 — 2026-12-13
+
+### Recover `browser "mine"` blank cross-origin redirects and preserve `browser "fresh"` startup errors
+
+`browser_command` in `mine` now retries `goto` once when a non-`about:` navigation lands on `about:blank`, and `wait` diagnoses `about:` after a navigation or cross-origin redirect with guidance that repeating `goto` is safe ([#2082](https://github.com/ourostack/desk/issues/2082)). `browser_context open` for `fresh` now bounds Playwright's browser launch inside the open timeout, isolates daemon logs per context, retains daemon stderr and first-try failure details, escalates stalled `SIGTERM`-trapping CLI stops to `SIGKILL` with pipe cleanup, and keeps full producer errors in `web.test.js` instead of hiding them behind JSON parsing ([#2084](https://github.com/ourostack/desk/issues/2084)).
+
+Issue drain polling now reads changed issues' batched GraphQL `comments` in `UPDATED_AT DESC` order with `pageInfo`, paginates `comments` and `timelineItems` on independent bounded cursors (up to five pages per connection), and isolates alias-scoped GraphQL errors so sibling issues and subsequent batches finish without falling back to REST. Long-lived issues with more than 100 comments now detect edits to older comments in one GraphQL round, avoid non-contiguous edited comments in bot-repeat lookbacks, and retain a failed issue's earlier `seen` marker without dropping successfully read siblings. See [issue drains](docs/issue-drains.md).
+
+The keeper now retains `fix_system` findings for expired or repeatedly renewed waits on owned systems (CI, checks, workflows, merge queue, auto-merge, releases, publishing, pipelines, runners, keepers) across unrelated endings and overdue renewals, clearing an obligation only when a `done` ending explicitly names it in `fixes` with a GitHub-confirmed pull request merged after the wait began. `drains keepers poll` and `drains keepers ack` add bounded, acknowledged wake delivery for actionable keeper findings (including unfinished card work and silent peers) that retries failed or unacknowledged wakes while staying quiet on unchanged delivered findings. See [keep the work moving](docs/keep-the-work-moving.md).
+
+### Leases
+
+`drains leases take`, `drains leases status`, and `drains keepers check` now refuse takeover when GitHub push history or owner session liveness cannot be verified instead of treating lookup failures, truncated event pages, or missing, unreadable, or remote-host session history as expired or ended ([#2042](https://github.com/ourostack/desk/issues/2042)). Unverified claims report `unknown` with explicit uncertainty details and surface as `lease_unverified` in keeper checks while preserving takeover once two-hour expiry or local `session.shutdown` is established.
+
+Participating hosts configured with `repo` in `keepers.json` now coordinate per-card claims atomically through `refs/leases/<sha256(card)>` on the shared Git remote using `--force-with-lease`, failing explicitly when the shared authority is unreachable, corrupt, or unconfigured alongside peer hosts ([#2043](https://github.com/ourostack/desk/issues/2043)). Single-host `claims.json` stores serialize updates with an atomic lock and compare-and-swap on `claims.lock`.
+
+Desk's MCP server now vendors Ouro UI v1.3.1038, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1039, moved by Ouro Current.
+
+Runtime refresh now verifies a cached release copy's `plugin.json` version and `mcp/index.js` before reusing it, refuses to swap into a runtime whose own `plugin.json` version is unreadable, and stops matching an unreadable serving version against versionless Agency cache entries. When a serving release copy loses or corrupts its `plugin.json` while matching the latest version on the release channel, Desk re-downloads a clean copy and recovers instead of looping on the damaged copy.
+
+Clarified unapproved new-work intake in [`start-task`](skills/start-task/SKILL.md): settled choices need no invented question, though unapproved new work still requires explicit go (a request to "get this started" or permission over a target repository is not go, and no production or test implementation starts before go), and whether a Desk card was created or the intake note stays local, the agent presents all four intake parts verbatim together in normal chat and ends the final reply itself with `Say go and I'll start on <outcome>.` after the completion checks.
+
+Hardened the turn-end ledger writer (`hooks/lib/turn-end-gate.cjs`) and reader (`mcp/src/runtime/outcomes.js`) against untrusted paths and unattributable entries, and documented the ledger trust boundary in [docs/keep-the-work-moving.md](docs/keep-the-work-moving.md). Both writer and reader now reject symlinks, non-regular files, wrong owners, and group-writable or world-writable modes on POSIX, check `W_OK` before writing, and fail explicitly (`ledger_untrusted` / exit 3 on writes, `turn-end-ledger-untrusted` / exit 1 on reads); `readEndings` also binds every entry's `session` to its `<session>.jsonl` file name and validates the gate record schema.
+
+Hardened the turn-end gate ([`hooks/lib/turn-end-gate.cjs`](hooks/lib/turn-end-gate.cjs) and [`hooks/lib/turn-end-sources.cjs`](hooks/lib/turn-end-sources.cjs)) and keeper ([`mcp/src/runtime/keepers.js`](mcp/src/runtime/keepers.js)) with positive person verification for `blocked` endings and verifiable condition identities plus independent GitHub recovery checks for `waiting` endings (see [Keep the work moving](docs/keep-the-work-moving.md)).
+
+- `blocked` endings now verify `on:` positively against existing local authoritative person sources — Crew rosters in `_meta/desks.md`, signed-in `gh` logins in `hosts.yml`, and local Git `user.name` — failing closed when unmatched or when no authoritative source is present so system actors such as `GitHub Actions`, `the CI pipeline`, and `release workflow` can no longer pass as people.
+- `waiting` endings and `task_focus({ turn_end })` now accept an optional canonical `condition` URL (GitHub pull request, Actions run or job, or issue) verified against single simple `gh` commands or structured pull request/issue tool results under the focused card, recording a canonical `{ kind, id, repo, ..., url, verified: true, source }` object in the turn-end ledger while rejecting unobserved, cross-card, malformed, or body-spoofed URLs and marking omitted or unsupported conditions explicitly as `condition.verified: false`.
+- The keeper keys verified-condition waits by canonical `condition.id` (preventing identical `on:` labels from conflating distinct conditions while chaining reworded renewals of the same condition), matches `done.fixes` against `condition.id` or `condition.url`, and requires an independent GitHub recovery observation (`gh pr view`, `gh run view`, or `gh issue view`) before clearing an obligation.
+
+Archive publication now routes read-only Git checks (`HEAD`, `core.filemode`, `core.symlinks`, `core.sparseCheckout`, and Desk's own unmodified `pre-commit` guard during tool commits) through `fastGitAnswer` so Windows `task_archive` commits avoid dozens of redundant `git.exe` and `sh.exe` subprocesses.
+
+### Document `shepherd install --cli` when `shepherd` is missing on an agent host
+
+[`work-orchestration`](skills/work-orchestration/SKILL.md) now documents how to install `shepherd` when an agent host does not have it on `PATH`: run `housesitter deploy shepherd` on a managed Mac, or clone `ourostack/shepherd` (or use an existing checkout or release folder) and run `node <dir>/bin/shepherd.mjs install --cli` on any other agent host before running `shepherd place [--repo <owner/name>] [--local]`. Plain `npx github:ourostack/shepherd` fails because Node refuses vendored TypeScript inside `node_modules`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1111 — 2026-12-13
 
 Desk's MCP server now vendors Ouro UI v1.3.1037, moved by Ouro Current.

@@ -675,3 +675,42 @@ test("the publish branch is deleted once its PR is merged, and a failed delete d
     assert.ok(deletes[0].includes(`repos/example/workspace/git/refs/heads/desk/publish/${head}`))
   }
 })
+
+test("a required status not yet reported while another check is still running says so instead of claiming Actions will not supply it (#2407)", () => {
+  const citPolicy = { schema_version: 1, mode: "pull-request", required_checks: ["no-tandem-source", "cit-check"] }
+  const f = fixture({
+    pr: { statusCheckRollup: [{ name: "no-tandem-source", status: "IN_PROGRESS" }] },
+    statusPages: [[{ statuses: [] }]],
+  })
+  f.request.policy = citPolicy
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.equal(error.publication.pending_checks, true)
+    assert.match(error.message, /Not yet reported on a{40}: cit-check \(other checks are still running on this commit and may report them when they finish\)/u)
+    assert.doesNotMatch(error.message, /Never reported|GitHub Actions will not supply|writer's machine/u)
+    return true
+  })
+  assert.ok(!f.calls.some((call) => call.includes("labels[]=merge-when-green") || call.includes("PUT")))
+})
+
+test("a merge refusal that reveals a conflicting or DIRTY PR marks the error for requalification (#2412)", () => {
+  for (const state of [{ mergeable: "CONFLICTING" }, { mergeable: "UNKNOWN", mergeStateStatus: "DIRTY" }]) {
+    const initial = { ...fixture().pr, mergeable: "MERGEABLE" }
+    const conflicted = { ...initial, ...state }
+    const f = fixture({ pr: initial, views: [initial, conflicted], fail: "merge" })
+    assert.throws(() => publishPullRequest(f.request), (error) => {
+      assert.equal(error.requalify, true)
+      assert.equal(error.publication.labelled, true)
+      return true
+    })
+  }
+})
+
+test("a pull request with mergeStateStatus DIRTY triggers requalify even when mergeable is UNKNOWN (#2134)", () => {
+  const f = fixture({ pr: { mergeable: "UNKNOWN", mergeStateStatus: "DIRTY" } })
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.equal(error.requalify, true)
+    assert.match(error.message, /conflicts with or is behind main/u)
+    return true
+  })
+  assert.ok(!f.calls.some((call) => call.includes("PUT")))
+})

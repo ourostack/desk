@@ -344,7 +344,15 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   const expected = entryLines(entries)
   const failed = (reason, made) => {
     const answer = afterFailedCommit(reason, root, relPaths, message, before, expected, step, branch, made)
-    return answer.readback === "unknown" && Date.now() >= deadline.at ? { ...answer, stderr: `${reason}; the commit's time budget ran out before the result could be read back, so its read-back is unknown: read back before anything else` } : answer
+    if (answer.readback !== "unknown") return answer
+    const stripped = reason.replace(/^nothing was committed:\s*/u, "")
+    if (stripped !== reason) {
+      const readbackNote = Date.now() >= deadline.at
+        ? `Desk did not move ${branch}, and no time remained to read back HEAD, so the commit read-back is unknown: read back before anything else`
+        : `Desk did not move ${branch}, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else`
+      return { ...answer, stderr: `${stripped}; ${readbackNote}` }
+    }
+    return Date.now() >= deadline.at ? { ...answer, stderr: `${reason}; the commit's time budget ran out before the result could be read back, so its read-back is unknown: read back before anything else` } : answer
   }
   const operation = operationAnswer(step, root)
   if (operation) return failed(operation.reason, false)

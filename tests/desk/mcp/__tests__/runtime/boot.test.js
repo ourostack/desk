@@ -533,9 +533,9 @@ test("cardValidation: a crew-workspace (desk-set) card's problems are labeled wi
 
 // ── Repeated frontmatter keys ───────────────────────────────────────────
 
-const REPEATED_KEY_PROBLEM = /repeats a key.*unchanged.*no safe repair/su
+const REPEATED_KEY_PROBLEM = /repeats a key.*unchanged.*repair_card_frontmatter/su
 
-test("cardValidation: a card whose frontmatter repeats a key gets one repeated-key finding, never five false missing-field findings", async () => {
+test("cardValidation: a card whose frontmatter repeats a key gets one repeated-key finding offering desk_doctor repair, never five false missing-field findings", async () => {
   const root = await mkDeskWorkspace()
   const dir = await writeCard(root, "track-a", "repeated", `${VALID_CARD}\ncreated: '2026-01-01T00:00:00Z'`)
   const before = await fs.readFile(path.join(dir, "task.md"), "utf8")
@@ -548,20 +548,33 @@ test("cardValidation: a card whose frontmatter repeats a key gets one repeated-k
   assert.doesNotMatch(results[0].problems[0], /missing or not a string/u)
   assert.match(results[0].handle, /^task-[0-9a-f]{10}$/u)
   assert.equal(await fs.readFile(path.join(dir, "task.md"), "utf8"), before, "boot never changes the card")
-  assert.doesNotMatch(results[0].problems[0], /desk_save|task_update|--no-verify/u, "no repair that does not exist is offered")
+  assert.doesNotMatch(results[0].problems[0], /desk_save|task_update|--no-verify/u)
 })
 
-test("cardValidation: repeated keys are found whatever their quoting or line endings, and the owner label comes from the path only", async () => {
+test("cardValidation: repeated keys are found whatever their quoting or line endings, and offer repair directly to the owner or name the owner for peers", async () => {
   const root = await mkDeskWorkspace()
   const dir = await writeCard(root, "track-a", "crlf", `${VALID_CARD}\n"created": '2026-01-01T00:00:00Z'\nowner: bob`.replace(/\n/gu, "\r\n"), { desk: "alex" })
   await fs.writeFile(path.join(dir, "task.md"), `---\r\n${VALID_CARD}\r\n"created": x\r\nowner: bob\r\n---\r\n\r\nBody.\r\n`)
 
-  const results = cardValidation(root)
+  const forOwner = cardValidation(root, undefined, { owner: "alex" })
+  assert.equal(forOwner.length, 1)
+  assert.equal(forOwner[0].desk, "alex", "the owner is the desk folder, not the card's own owner field")
+  assert.equal(forOwner[0].problems.length, 1)
+  assert.match(forOwner[0].problems[0], REPEATED_KEY_PROBLEM)
+  assert.doesNotMatch(forOwner[0].problems[0], /owned by/u)
 
-  assert.equal(results.length, 1)
-  assert.equal(results[0].desk, "alex", "the owner is the desk folder, not the card's own owner field")
-  assert.equal(results[0].problems.length, 1)
-  assert.match(results[0].problems[0], REPEATED_KEY_PROBLEM)
+  const forPeer = cardValidation(root, undefined, { owner: "bob" })
+  assert.equal(forPeer.length, 1)
+  assert.match(forPeer[0].problems[0], /owned by alex.*repair_card_frontmatter/u)
+
+  // bootOnce threads Crew member ownership (and unresolved Crew member) into cardValidation.
+  const { gh, jq } = okPrereqRunners()
+  const unresolvedCrew = await bootOnce({
+    env: { DESK: root }, cwd: root, homeDir: root, gh, jq,
+    syncFn: async () => ({ state: "synced" }),
+    memberFn: async () => ({ crew: true, person: null, source: null, identity: null, logins: [], problem: "not_on_roster" }),
+  })
+  assert.match(unresolvedCrew.card_validation[0].problems[0], /owned by alex/u)
 })
 
 test("cardValidation: text that only looks like a repeated key, and other parse failures, keep their ordinary findings", async () => {

@@ -1,5 +1,0 @@
-### Leases
-
-`drains leases take`, `drains leases status`, and `drains keepers check` now refuse takeover when GitHub push history or owner session liveness cannot be verified instead of treating lookup failures, truncated event pages, or missing, unreadable, or remote-host session history as expired or ended ([#2042](https://github.com/ourostack/desk/issues/2042)). Unverified claims report `unknown` with explicit uncertainty details and surface as `lease_unverified` in keeper checks while preserving takeover once two-hour expiry or local `session.shutdown` is established.
-
-Participating hosts configured with `repo` in `keepers.json` now coordinate per-card claims atomically through `refs/leases/<sha256(card)>` on the shared Git remote using `--force-with-lease`, failing explicitly when the shared authority is unreachable, corrupt, or unconfigured alongside peer hosts ([#2043](https://github.com/ourostack/desk/issues/2043)). Single-host `claims.json` stores serialize updates with an atomic lock and compare-and-swap on `claims.lock`.

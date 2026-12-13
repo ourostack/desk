@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { blockedWords, deliver, mergeDeskText, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { blockedWords, deliver, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
@@ -887,6 +887,7 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
   const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: stuck, fileProblem: (args) => { filed = args } })
   assert.deepEqual(result, { result: "blocked", reason: "push_incomplete", unpushed: 1 })
   assert.equal(filed.reason, "push_incomplete")
+  assert.match(filed.fixAttempt, /ran delivery up to 10 rounds/u)
 
   let reads = 0
   const fadingRead = intercept((args) => args.includes("--cherry-pick"), () => (reads++ < 1 ? { status: 0, stdout: `${sha}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "" }))
@@ -1170,4 +1171,124 @@ test("add/add conflicts never drop unpublished additions, mode changes, recreate
   await commit(unreadable.desk, "lane/script.sh", "#!/bin/sh\necho v1\n", "local add v1")
   const failLog = intercept((args) => args.includes("log") && args.includes("--raw"), () => ({ status: 128, stdout: "", stderr: "fatal: unreadable\n" }))
   assert.deepEqual(deliver({ root: unreadable.desk, spawnGit: failLog }).skipped.map((s) => s.paths), [["lane/script.sh"]])
+})
+
+// #2187: concurrent task.md merges keep one **Next step:** paragraph instead of stacking duplicates,
+// and an unreadable post-fetch rev-list fails cleanly as pending_unreadable instead of crashing deliver().
+test("#2187: mergeDeskText reconciles **Next step:** to one paragraph instead of stacking duplicates", () => {
+  const union = (base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
+  const mk = (updated, nextLine, progress) => `---\ntitle: Work\nstatus: processing\nupdated: ${updated}\n---\n\n# Work\n\n${nextLine === null ? "" : `**Next step:** ${nextLine}\n\n`}## Progress log\n\n${progress.map((p) => `- ${p}`).join("\n")}\n`
+
+  // Both sides changed **Next step:** — newer side wins, both progress entries stay, only one **Next step:** remains.
+  const bothChanged = mergeDeskText({
+    base: mk("2026-12-01T10:00:00Z", "Step 1.", ["started"]),
+    ours: mk("2026-12-02T09:00:00Z", "Step 2 (remote).", ["started", "remote"]),
+    theirs: mk("2026-12-02T10:00:00Z", "Step 3 (local).", ["started", "local"]),
+    oursIsNewer: true,
+    union,
+  })
+  assert.equal((bothChanged.match(/^\*\*Next step:\*\*/gmu) ?? []).length, 1)
+  assert.match(bothChanged, /^\*\*Next step:\*\* Step 3 \(local\)\.$/mu)
+  assert.match(bothChanged, /^- remote$/mu)
+  assert.match(bothChanged, /^- local$/mu)
+
+  // Only the older side changed **Next step:** while the newer side left it at base — older side's deliberate update wins.
+  const olderOnlyChanged = mergeDeskText({
+    base: mk("2026-12-01T10:00:00Z", "Step 1.", ["started"]),
+    ours: mk("2026-12-02T09:00:00Z", "Step 2 (remote).", ["started", "remote"]),
+    theirs: mk("2026-12-02T10:00:00Z", "Step 1.", ["started", "local"]),
+    oursIsNewer: false,
+    union,
+  })
+  assert.equal((olderOnlyChanged.match(/^\*\*Next step:\*\*/gmu) ?? []).length, 1)
+  assert.match(olderOnlyChanged, /^\*\*Next step:\*\* Step 2 \(remote\)\.$/mu)
+
+  // Newer side removed **Next step:** (e.g. finished card) while older side kept base — stays removed.
+  const newerRemoved = mergeDeskText({
+    base: mk("2026-12-01T10:00:00Z", "Step 1.", ["started"]),
+    ours: mk("2026-12-02T09:00:00Z", "Step 1.", ["started", "remote"]),
+    theirs: mk("2026-12-02T10:00:00Z", null, ["started", "done"]),
+    oursIsNewer: false,
+    union: (b, o, t) => t,
+  })
+  assert.equal((newerRemoved.match(/^\*\*Next step:\*\*/gmu) ?? []).length, 0)
+
+  // Add/add (empty base): keeps newer's **Next step:** or falls back to older's when newer omits it.
+  const addBoth = mergeDeskText({
+    base: "",
+    ours: mk("2026-12-02T09:00:00Z", "From remote.", ["remote"]),
+    theirs: mk("2026-12-02T09:00:00Z", "From local.", ["local"]),
+    oursIsNewer: false,
+    union,
+  })
+  assert.equal((addBoth.match(/^\*\*Next step:\*\*/gmu) ?? []).length, 1)
+  assert.match(addBoth, /^\*\*Next step:\*\* From local\.$/mu)
+
+  const addOlderOnly = mergeDeskText({
+    base: "",
+    ours: mk("2026-12-02T09:00:00Z", "From older.", ["older"]),
+    theirs: mk("2026-12-02T09:00:00Z", null, ["newer"]),
+    oursIsNewer: false,
+    union,
+  })
+  assert.equal((addOlderOnly.match(/^\*\*Next step:\*\*/gmu) ?? []).length, 1)
+  assert.match(addOlderOnly, /^\*\*Next step:\*\* From older\.$/mu)
+})
+
+test("#2187: repeated diverged task.md replays keep exactly one **Next step:** paragraph on origin", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const taskCard = (updated, nextStep, progress) => `---\ntitle: Ship it\nstatus: doing\nupdated: ${updated}\n---\n\n# Ship it\n\n**Next step:** ${nextStep}\n\n## Progress log\n\n${progress.map((line) => `- ${line}`).join("\n")}\n`
+  await commit(elsewhere, "tasks/ship.md", taskCard("2026-12-01T10:00:00Z", "Initial step.", ["started"]), "seed next step")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["pull", "-q", "--ff-only"])
+
+  await commit(elsewhere, "tasks/ship.md", taskCard("2026-12-02T08:00:00Z", "Remote step 1.", ["started", "remote 1"]), "remote 1")
+  await commit(elsewhere, "tasks/ship.md", taskCard("2026-12-02T09:00:00Z", "Remote step 2.", ["started", "remote 1", "remote 2"]), "remote 2")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+
+  await commit(desk, "tasks/ship.md", taskCard("2026-12-02T10:00:00Z", "Local step 1.", ["started", "local 1"]), "local 1")
+  await commit(desk, "tasks/ship.md", taskCard("2026-12-02T11:00:00Z", "Local step 2.", ["started", "local 1", "local 2"]), "local 2")
+
+  const result = await runPushWorker({ root: desk, env: process.env, clock: instantClock, fileProblem: () => {} })
+  assert.equal(result.result, "ok", JSON.stringify(result))
+  const landed = bare(origin, ["show", "main:tasks/ship.md"])
+  assert.equal((landed.match(/^\*\*Next step:\*\*/gmu) ?? []).length, 1, `expected one Next step, got:\n${landed}`)
+  assert.match(landed, /^\*\*Next step:\*\* Local step 2\.$/mu)
+  assert.match(landed, /^- remote 2$/mu)
+  assert.match(landed, /^- local 2$/mu)
+})
+
+test("#2187: deliver fails closed as pending_unreadable instead of throwing when rev-list fails after fetch", async () => {
+  const { desk } = await mkShared()
+  await commit(desk, "tasks/a.md", "a\n", "a")
+  let fetched = false
+  const failAfterFetch = (cmd, args, opts) => {
+    const out = spawnSync(cmd, args, opts)
+    if (args.includes("fetch")) fetched = true
+    if (fetched && args.includes("--cherry-pick")) return { status: 128, stdout: "", stderr: "fatal: bad revision" }
+    return out
+  }
+  const outcome = deliver({ root: desk, spawnGit: failAfterFetch })
+  assert.equal(outcome.state, "failed")
+  assert.equal(outcome.reason, "pending_unreadable")
+  assert.match(outcome.error, /git rev-list returned non-zero/u)
+})
+
+test("readUndeliveredCommits falls back to upstreamOf when remote fetch rules omit the branch, avoiding spurious pending_unreadable (#2206)", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/custom-refspec.md", "hello\n", "custom refspec")
+  const sha = git(desk, ["rev-parse", "HEAD"]).trim()
+  // Remote fetch rule no longer maps main, so `@{u}` fails even though `refs/remotes/origin/main` exists.
+  git(desk, ["config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"])
+  assert.deepEqual(readUndeliveredCommits({ root: desk }), { ok: true, commits: [sha] })
+  assert.deepEqual(undeliveredCommits({ root: desk }), [sha])
+  assert.deepEqual(await runPushWorker({ root: desk, env: process.env, clock: instantClock, fileProblem: () => assert.fail("must not file") }), { result: "ok" })
+  assert.equal(bare(origin, ["show", "main:tasks/custom-refspec.md"]), "hello\n")
+
+  // When the named tracking ref itself is also missing, readUndeliveredCommits reports failure detail instead of guessing.
+  git(desk, ["update-ref", "-d", "refs/remotes/origin/main"])
+  const missing = readUndeliveredCommits({ root: desk })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.failure.status, 128)
+  assert.match(missing.failure.stderr, /not stored as a remote-tracking branch/u)
 })
