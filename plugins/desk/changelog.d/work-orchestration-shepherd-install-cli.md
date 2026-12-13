@@ -1,0 +1,3 @@
+### Document `shepherd install --cli` when `shepherd` is missing on an agent host
+
+[`work-orchestration`](skills/work-orchestration/SKILL.md) now documents how to install `shepherd` when an agent host does not have it on `PATH`: run `housesitter deploy shepherd` on a managed Mac, or clone `ourostack/shepherd` (or use an existing checkout or release folder) and run `node <dir>/bin/shepherd.mjs install --cli` on any other agent host before running `shepherd place [--repo <owner/name>] [--local]`. Plain `npx github:ourostack/shepherd` fails because Node refuses vendored TypeScript inside `node_modules`.
