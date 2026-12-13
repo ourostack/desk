@@ -727,11 +727,11 @@ function parseGitHubRemote(rawUrl) {
 }
 
 function defaultSpawnGit(args, options) {
-  return spawnSync("git", args, options);
+  return spawnSync("git", args, { ...options, windowsHide: true });
 }
 
 function defaultSpawnGh(args, options) {
-  return spawnSync("gh", args, options);
+  return spawnSync("gh", args, { ...options, windowsHide: true });
 }
 
 function runGit(inv, extraArgs, { spawnGit, env }) {
