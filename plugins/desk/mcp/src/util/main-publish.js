@@ -23,7 +23,7 @@ import * as path from "node:path"
 import { gitEnv } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationPolicy, publishPullRequest } from "../runtime/pr-publication.js"
-import { savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
+import { abandonedComment, closeSaved, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { commitIndexPaths } from "./git-stage.js"
 import { treeLines } from "./cas-commit.js"
 
@@ -177,6 +177,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   try {
     // Saves still waiting from earlier writes are settled first: closed when superseded, rebuilt when they conflict with main.
     process.stderr.write(settlementDiagnostic(settleSaves({ root, env, spawnGit, clock })))
+    const abandoned = []
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
       const fetched = git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
       if (fetched.status !== 0) {
@@ -204,6 +205,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const stray = changed.stdout.split("\0").filter(Boolean).filter((file) => !full.some((card) => file === card || file.startsWith(`${card}/`)))
       if (stray.length > 0) return fail(relPaths, `the built tree would also change ${stray.length} path(s) outside the card, such as ${stray[0]}`, "the private index lost the remote's files while it was being built", `git -C ${root} diff-tree -r ${onto} ${tree}`, "nothing was published; the card stays staged, so retry the write")
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
+        for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
         return publishedAnswer(git, onto, localCapture)
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
@@ -215,10 +217,18 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
       let target
+      let publication
       if (policy !== null) {
         try {
-          target = publishPullRequest({ git, spawnGit, root: top, upstream: { remote: REMOTE, merge: `refs/heads/${defaultBranch}`, tracking: remoteRef }, head: commit, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) }).head
+          const published = publishPullRequest({ git, spawnGit, root: top, upstream: { remote: REMOTE, merge: `refs/heads/${defaultBranch}`, tracking: remoteRef }, head: commit, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) })
+          target = published.head
+          publication = published.receipt
         } catch (error) {
+          // A PR whose base moved during checks is rebuilt on the newest default branch and closed once its replacement lands.
+          if (error.requalify === true && attempt < PUSH_ATTEMPTS) {
+            abandoned.push(error.publication.url)
+            continue
+          }
           // A PR that conflicts or fell behind stays recorded; the next write or the sync worker rebuilds it or closes it as superseded.
           // A call cut off after GitHub merged the pull request still published the card.
           target = landedOn(git, commit, defaultBranch, fetchedRef)
@@ -233,6 +243,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           return fail(relPaths, `the remote refused the push to ${defaultBranch}`, pushed.timedOut ? "the push was cut off" : "the remote rejected the commit", `git -C ${root} push ${REMOTE} HEAD:refs/heads/${defaultBranch}`, "the card is still staged, so the next write retries the publication", pushed.timedOut ? "unknown" : "absent")
         } else target = commit
       }
+      for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target, branch: defaultBranch, publication }) })
       git(["update-ref", remoteRef, target])
       return publishedAnswer(git, target, localCapture, commit)
     }

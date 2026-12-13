@@ -675,3 +675,13 @@ test("the publish branch is deleted once its PR is merged, and a failed delete d
     assert.ok(deletes[0].includes(`repos/example/workspace/git/refs/heads/desk/publish/${head}`))
   }
 })
+
+test("a pull request with mergeStateStatus DIRTY triggers requalify even when mergeable is UNKNOWN (#2134)", () => {
+  const f = fixture({ pr: { mergeable: "UNKNOWN", mergeStateStatus: "DIRTY" } })
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.equal(error.requalify, true)
+    assert.match(error.message, /conflicts with or is behind main/u)
+    return true
+  })
+  assert.ok(!f.calls.some((call) => call.includes("PUT")))
+})

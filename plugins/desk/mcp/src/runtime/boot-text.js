@@ -437,7 +437,7 @@ export function formatBootText(result) {
   // A save is not done until it is on main: any still waiting in a publication pull request past ten minutes gets its own heading.
   if ((result.unmerged_saves ?? []).length === 0 && result.unmerged_warnings) lines.push("", "## Unmerged saves", "", `- ${result.unmerged_warnings}`)
   else if (result.unmerged_warnings) lines.push("", `- ${result.unmerged_warnings}`)
-  if ((result.unmerged_saves ?? []).length > 0) lines.push("", "## Unmerged saves", "", ...result.unmerged_saves.map((save) => `- ${save.url}: not on main after ${save.minutes} min${save.conflict === undefined ? "" : `, conflicting with main in ${save.conflict.files.join(", ")}`}${sizeClause(save)}. Tell the operator before you call this work saved.`))
+  if ((result.unmerged_saves ?? []).length > 0) lines.push("", "## Unmerged saves", "", ...result.unmerged_saves.map((save) => `- ${save.url}: not on main after ${save.minutes} min${save.conflict === undefined ? "" : save.conflict.files.length > 0 ? `, conflicting with main in ${save.conflict.files.join(", ")}` : ", conflicting with main (DIRTY)"}${sizeClause(save)}. Tell the operator before you call this work saved.`))
   // The task list, deliveries, pull requests and repos can run long; they are what gets shortened when the output would
   // pass its limit. The status, the instructions and the AGENTS.md files (the rules that bind the session) never are.
   const middle = [...namedTaskLines(result.task)]

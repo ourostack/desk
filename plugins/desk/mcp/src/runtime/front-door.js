@@ -5,10 +5,10 @@
 // It imports only the tool names and their dependency-free input schemas, so it runs before the runtime pack (and its native modules) is restored.
 
 import { TOOL_DESCRIPTIONS, TOOL_NAMES } from "../tool-names.js"
-import { DOCTOR_REPAIRS, TOOL_INPUT_SCHEMAS } from "../tool-schemas.js"
+import { CARD_FRONTMATTER_REPAIR, DOCTOR_REPAIRS, TOOL_INPUT_SCHEMAS } from "../tool-schemas.js"
 import { TOOL_ANNOTATIONS } from "./hosted.js"
 
-export { DOCTOR_REPAIRS }
+export { CARD_FRONTMATTER_REPAIR, DOCTOR_REPAIRS }
 
 // One tool list for every mode, in the canonical order, each with its declared input schema.
 export const FRONT_DOOR_TOOLS = Object.freeze(TOOL_NAMES.map((name) => Object.freeze({

@@ -19,7 +19,7 @@ import * as path from "node:path"
 import { validateAdmissionAuthority, verifyAdmissionAuthority } from "../activation/admit.js"
 import { createAdmission, exceptionOutcome } from "./admission.js"
 import { redactMachineText } from "./argv-safe-reason.js"
-import { DOCTOR_REPAIRS } from "./front-door.js"
+import { CARD_FRONTMATTER_REPAIR, DOCTOR_REPAIRS } from "./front-door.js"
 import { hostedRefusal } from "./hosted.js"
 import { deskSkill } from "./skills.js"
 import { appendRepairLog, createLastStartWriter, lastStartPath } from "./last-start.js"
@@ -1245,6 +1245,10 @@ export function createDeskSession(deps) {
       return jsonResult(previewRuntimeSnapshot(admission.snapshot().state === "ready" ? "ready" : "diagnostic"))
     }
     if (input.repair === STATE_BRANCH_REPAIR) return switchStateBranch(release)
+    if (input.repair === CARD_FRONTMATTER_REPAIR) {
+      if (!requirementMet("write", context)) return refusal("desk_doctor", "write")
+      return write("desk_doctor", { repair: CARD_FRONTMATTER_REPAIR }, signal)
+    }
     const snapshot = statusSnapshot()
     let payload = baseDiagnostic(snapshot)
     if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
