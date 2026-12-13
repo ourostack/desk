@@ -1,0 +1,1 @@
+Archive publication now routes read-only Git checks (`HEAD`, `core.filemode`, `core.symlinks`, `core.sparseCheckout`, and Desk's own unmodified `pre-commit` guard during tool commits) through `fastGitAnswer` so Windows `task_archive` commits avoid dozens of redundant `git.exe` and `sh.exe` subprocesses.

@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
@@ -45,7 +46,7 @@ function native(options = {}) {
       assert.equal(executable, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
       assert.deepEqual(args.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
       assert.equal(createHash("sha256").update(args[4]).digest("hex"),
-        "4e41cc66ef0e98ec2cecb5ff6cb3a6b57a8c9f91759eecffc4c0372a88f7b2fa")
+        "7d33acecf1f5fce8e60e2a310206adbaa34813686db0d25185422c2c04cfd68c")
       assert.equal(settings.windowsHide, true)
       return child
     },
@@ -404,7 +405,7 @@ test("actual Windows occupied destination refuses and preserves both exact paylo
   await fs.writeFile(path.join(src, "payload"), "source")
   await fs.writeFile(path.join(dst, "payload"), "destination")
   await assert.rejects(moveArchive(src, dst, async () => {}), error => {
-    const diagnostic = JSON.stringify({ message: error.message, receipt: error.handleReceipt })
+    const diagnostic = JSON.stringify({ message: error.message, archiveMove: error.archiveMove })
     assert.equal(error.archiveMove.movement, "refused", diagnostic)
     assert.equal(error.archiveMove.retirement, "confirmed", diagnostic)
     return true
@@ -439,3 +440,112 @@ for (const suffix of [".", " "]) {
       assert.equal(await fs.readFile(path.join(dst, "payload"), "utf8"), "destination")
     })
 }
+
+test("archive move records bounded monotonic stage timings without leaking paths", async () => {
+  const { moveArchive } = await load(), f = native({ release: ({ emit, close }) => {
+    emit(refusal)
+    f.child.emit("exit", 3, null)
+    close(3)
+  } })
+  await assert.rejects(moveArchive(source, destination, async () => {}, f.dependencies), error => {
+    const { timings } = error.archiveMove
+    for (const key of ["spawnToReadyMs", "releaseToResultMs", "releaseToExitMs", "releaseToCloseMs"]) {
+      assert.equal(typeof timings[key], "number", key)
+      assert.ok(Number.isFinite(timings[key]) && timings[key] >= 0, key)
+    }
+    assert.equal(JSON.stringify(error.archiveMove).includes(source), false)
+    assert.equal(JSON.stringify(error.archiveMove).includes(destination), false)
+    return true
+  })
+})
+
+test("managed-only: legacy Directory.Move program avoids PowerShell exceptions, JSON cmdlets, and Environment.Exit", async t => {
+  const { moveArchive } = await load()
+  let program = ""
+  const f = native()
+  const baseSpawn = f.dependencies.spawn
+  f.dependencies.spawn = (executable, args, settings) => {
+    program = args[4]
+    return baseSpawn(executable, args, settings)
+  }
+  await moveArchive(source, destination, async () => {}, f.dependencies)
+  const parser = process.platform === "win32"
+    ? path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || "", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    : "pwsh"
+  const root = await mkTempDeskRoot()
+  const srcDir = path.join(root, "source")
+  const occupiedDir = path.join(root, "occupied")
+  const freshDir = path.join(root, "moved")
+  await fs.mkdir(srcDir)
+  await fs.mkdir(occupiedDir)
+  await fs.writeFile(path.join(srcDir, "payload"), "source-bytes")
+  await fs.writeFile(path.join(occupiedDir, "payload"), "occupied-bytes")
+  const script = `
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tokens, [ref]$errors)
+if ($errors.Count -ne 0) { throw 'parse_failed' }
+$tryNodes = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.TryStatementAst] }, $true))
+$buildFn = @($ast.EndBlock.Statements | Where-Object {
+  $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Build-DirectoryMoveInvoker' })
+if ($buildFn.Count -ne 1) { throw 'builder_missing' }
+$jsonCmdlets = @($ast.FindAll({ param($n)
+  $n -is [Management.Automation.Language.CommandAst] -and
+  $n.GetCommandName() -cin @('ConvertTo-Json', 'ConvertFrom-Json') }, $true)).Count
+$envExits = @($ast.FindAll({ param($n)
+  $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Static -and
+  $n.Expression -is [Management.Automation.Language.TypeExpressionAst] -and
+  $n.Expression.TypeName.Name -ceq 'Environment' -and
+  $n.Member -is [Management.Automation.Language.StringConstantExpressionAst] -and
+  $n.Member.Value -ceq 'Exit' }, $true)).Count
+$exitStmts = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ExitStatementAst] }, $true))
+$allExitsAfterTry = $exitStmts.Count -eq 1 -and $tryNodes.Count -eq 1 -and
+  $exitStmts[0].Extent.StartOffset -gt $tryNodes[0].Extent.EndOffset
+$Error.Clear()
+. ([scriptblock]::Create($buildFn[0].Extent.Text))
+$mover = Build-DirectoryMoveInvoker
+$refused = $mover.Invoke($env:LEGACY_TEST_SRC, $env:LEGACY_TEST_OCCUPIED)
+$errAfterRefusal = $Error.Count
+$moved = $mover.Invoke($env:LEGACY_TEST_SRC, $env:LEGACY_TEST_FRESH)
+$errAfterMove = $Error.Count
+[Console]::WriteLine((@{
+  tryCount = $tryNodes.Count
+  jsonCmdlets = $jsonCmdlets
+  envExits = $envExits
+  allExitsAfterTry = $allExitsAfterTry
+  refusedMoved = [bool]$refused[0]
+  refusedException = $refused[1]
+  refusedHResultInt = $refused[2] -is [int]
+  errAfterRefusal = $errAfterRefusal
+  movedOk = [bool]$moved[0]
+  movedExceptionNull = $null -eq $moved[1]
+  movedHResultNull = $null -eq $moved[2]
+  errAfterMove = $errAfterMove
+} | ConvertTo-Json -Depth 4 -Compress))
+`
+  const checked = spawnSync(parser, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+    input: program, encoding: "utf8", timeout: 60_000,
+    env: { ...process.env, LEGACY_TEST_SRC: srcDir, LEGACY_TEST_OCCUPIED: occupiedDir, LEGACY_TEST_FRESH: freshDir },
+  })
+  if (process.platform !== "win32" && checked.error?.code === "ENOENT") {
+    return t.skip("PowerShell parser unavailable; not native Windows proof")
+  }
+  assert.equal(checked.status, 0, checked.error?.code ?? checked.stderr)
+  assert.deepEqual(JSON.parse(checked.stdout), {
+    tryCount: 1,
+    jsonCmdlets: 0,
+    envExits: 0,
+    allExitsAfterTry: true,
+    refusedMoved: false,
+    refusedException: "System.IO.IOException",
+    refusedHResultInt: true,
+    errAfterRefusal: 0,
+    movedOk: true,
+    movedExceptionNull: true,
+    movedHResultNull: true,
+    errAfterMove: 0,
+  })
+  assert.equal(await fs.readFile(path.join(occupiedDir, "payload"), "utf8"), "occupied-bytes")
+  assert.equal(await fs.readFile(path.join(freshDir, "payload"), "utf8"), "source-bytes")
+  assert.equal(await exists(srcDir), false)
+})

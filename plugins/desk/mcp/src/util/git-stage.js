@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
-import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
@@ -72,8 +72,10 @@ function sleepSync(ms) {
 const READ_ONLY = new Set(["symbolic-ref", "rev-parse", "diff", "ls-files", "check-ignore", "ls-tree", "rev-list", "diff-tree", "log"])
 const LOCK_RETRY_READS = new Set(["symbolic-ref", "rev-parse", "diff", "ls-files"])
 
+const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
+
 function run(spawnGit, root, args, extra = {}) {
-  const fast = spawnGit === spawnSync || spawnGit.real === spawnSync ? fastGitAnswer(root, args) : null
+  const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
   if (fast !== null) return fast
   const timeout = extra.timeout ?? (spawnGit.budgeted ? COMMIT_RETRY_TIMEOUT_MS : GIT_TIMEOUT_MS)
   const once = (limit = timeout) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", ...extra, timeout: limit })
@@ -90,7 +92,7 @@ function run(spawnGit, root, args, extra = {}) {
 
 /** True when another Git process holds `root`'s index lock right now. False when Git cannot say. */
 export function indexLockHeld(root, spawnGit) {
-  const result = (spawnGit === spawnSync ? fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"]) : null) ?? spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index.lock"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
+  const result = (isRealGit(spawnGit) ? fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"]) : null) ?? spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index.lock"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
   return result.status === 0 && existsSync(path.resolve(root, String(result.stdout).trim()))
 }
 
@@ -436,6 +438,7 @@ export function releaseFromCheckout(root, added, spawnGit) {
 
 // The sparse-checkout pattern file of the checkout at `root` when non-cone sparse checkout is on, or null.
 function sparsePatternFile(root, spawnGit) {
+  if (isRealGit(spawnGit) && !process.env.GIT_DIR && !process.env.GIT_COMMON_DIR && !process.env.GIT_WORK_TREE && !hasGitDir(root)) return null
   if (String(run(spawnGit, root, ["config", "--get", "core.sparseCheckout"]).stdout).trim() !== "true") return null
   // A cone-mode checkout takes folder patterns only; this one's own `/dir/**` lines would turn cone matching off.
   if (String(run(spawnGit, root, ["config", "--get", "core.sparseCheckoutCone"]).stdout).trim() !== "false") return null

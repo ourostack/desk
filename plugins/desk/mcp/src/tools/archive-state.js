@@ -1,12 +1,20 @@
 // Scoped checks for the ordinary archive primitive, not mutation custody.
 // Nonparticipating editors are not excluded; late failures retain actual state.
+import { spawnSync } from "node:child_process"
 import { promises as fs } from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
+import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
 import { indexEntries, stagePaths, commitIndexPaths } from "../util/git-stage.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
+
+const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
+function runGit(root, args, spawnGit, options = {}) {
+  const fast = options.input === undefined && isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
+  return fast ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, ...options })
+}
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const identity = (stat) => `${stat.dev}:${stat.ino}:${stat.mode & 0o170000n}`
@@ -25,12 +33,12 @@ async function present(file) {
   }
 }
 function readGit(root, args, spawnGit, input) {
-  const answer = spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, ...(input === undefined ? {} : { input }) })
+  const answer = runGit(root, args, spawnGit, input === undefined ? {} : { input })
   if (answer.status !== 0) throw Object.assign(new Error(`task_archive: Check that Git works in this desk, then run it again: Git precondition unavailable (${args[0]}): ${answer.stderr || answer.error?.code || answer.status}`), { code: "task_archive_git_precondition_unavailable" })
   return answer.stdout
 }
 function gitBoolean(root, name, spawnGit) {
-  const answer = spawnGit("git", ["-C", root, "config", "--bool", "--get", name], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+  const answer = runGit(root, ["config", "--bool", "--get", name], spawnGit)
   if (answer.status === 1) return true
   if (answer.status !== 0 || !["true", "false"].includes(answer.stdout.trim()))
     throw Object.assign(new Error(`task_archive: Check that Git works in this desk, then run it again: Git ${name} could not be qualified`), { code: "task_archive_git_could_not_be_qualified" })
@@ -46,7 +54,7 @@ async function gitContext(root, spawnGit, deskRoot = root) {
   }
   if (!marker) return null
   const top = readGit(root, ["rev-parse", "--show-toplevel"], spawnGit).trim()
-  const head = spawnGit("git", ["-C", top, "rev-parse", "--verify", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+  const head = runGit(top, ["rev-parse", "--verify", "-q", "HEAD"], spawnGit)
   if (head.status !== 0 && head.status !== 1) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: HEAD could not be qualified; nothing was moved"), { code: "task_archive_head_could_not_be_qualified" })
   return { root: top, deskRoot, logicalRoot: path.resolve(root), physicalRoot, head: head.status === 0 ? head.stdout.trim() : null,
     fileMode: gitBoolean(top, "core.filemode", spawnGit), symlinks: gitBoolean(top, "core.symlinks", spawnGit), spawnGit }
@@ -454,7 +462,7 @@ export async function prepareArchivedCardPublication({ effectiveRoot, deskRoot =
 }
 
 function headSha(git) {
-  const answer = git.spawnGit("git", ["-C", git.root, "rev-parse", "--verify", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+  const answer = runGit(git.root, ["rev-parse", "--verify", "-q", "HEAD"], git.spawnGit)
   if (answer.status === 1) return null
   if (answer.status !== 0) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: current HEAD could not be qualified"), { code: "task_archive_current_head_could_not_be" })
   return answer.stdout.trim()

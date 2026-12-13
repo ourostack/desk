@@ -7,10 +7,12 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
 import { waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { fastGitAnswer, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
+import { fastGitAnswer, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
+import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const made = []
@@ -346,5 +348,115 @@ test("fastGitAnswer answers absent partial-clone and promisor config from files 
     assert.equal(fastGitAnswer(root, partial), null)
     writeFileSync(path.join(git, "config"), '[remote "origin"]\n\tpromisor = true\n')
     assert.equal(fastGitAnswer(root, promisor), null)
+  })
+})
+
+test("hasGitDir reports repositories and rejects non-git or invalid paths", () => {
+  const { root } = checkout()
+  const sub = path.join(root, "nested")
+  mkdirSync(sub)
+  assert.equal(hasGitDir(root), true)
+  assert.equal(hasGitDir(sub), true)
+  assert.equal(hasGitDir(mkTempRoot("fast-refs-nogit-")), false)
+  assert.equal(hasGitDir(`${root}\0`), false)
+})
+
+test("fastGitAnswer answers sparseCheckout, filemode, and symlinks from local config and falls back on unusual settings", async () => {
+  await quiet((home) => {
+    const { root, git } = checkout()
+    const sparse = ["config", "--get", "core.sparseCheckout"]
+    const cone = ["config", "--get", "core.sparseCheckoutCone"]
+    const filemode = ["config", "--bool", "--get", "core.filemode"]
+    const symlinks = ["config", "--bool", "--get", "core.symlinks"]
+    assert.deepEqual([fastGitAnswer(root, sparse).status, fastGitAnswer(root, sparse).stdout], [1, ""])
+    assert.deepEqual([fastGitAnswer(root, cone).status, fastGitAnswer(root, cone).stdout], [1, ""])
+    assert.deepEqual([fastGitAnswer(root, filemode).status, fastGitAnswer(root, filemode).stdout], [1, ""])
+    assert.deepEqual([fastGitAnswer(root, symlinks).status, fastGitAnswer(root, symlinks).stdout], [1, ""])
+
+    writeFileSync(path.join(git, "config"), "# comment\n; semi\n[core]\n\tfilemode = false\n\tsymlinks = yes\n\tsparseCheckout = true\n\tsparseCheckoutCone = false\n[other]\n\tfilemode = true\n")
+    assert.equal(fastGitAnswer(root, sparse), null)
+    assert.equal(fastGitAnswer(root, cone), null)
+    assert.equal(fastGitAnswer(root, filemode).stdout, "false\n")
+    assert.equal(fastGitAnswer(root, symlinks).stdout, "true\n")
+
+    for (const bad of [
+      "[core]\n\tfilemode\n",
+      '[core]\n\tfilemode = "true"\n',
+      "[core]\n\tfilemode = true # inline\n",
+      "[core]\n\tfilemode = maybe\n",
+      "[include]\n\tpath = extra\n[core]\n\tfilemode = true\n",
+    ]) {
+      writeFileSync(path.join(git, "config"), bad)
+      assert.equal(fastGitAnswer(root, filemode), null, bad)
+    }
+
+    writeFileSync(path.join(git, "config"), "[core]\n\tfilemode = true\n")
+    put(path.join(git, "config.worktree"), "[core]\n\tfilemode = false\n")
+    assert.equal(fastGitAnswer(root, filemode), null)
+    writeFileSync(path.join(git, "config.worktree"), "")
+
+    put(path.join(home, ".gitconfig"), "[core]\n\tfilemode = false\n")
+    assert.equal(fastGitAnswer(root, filemode), null)
+    put(path.join(home, "loop"), "[include]\n\tpath = loop\n")
+    put(path.join(home, ".gitconfig"), "[include]\n\tpath = loop\n")
+    assert.equal(fastGitAnswer(root, filemode), null)
+  })
+})
+
+test("fastGitAnswer skips Desk's own unmodified pre-commit guard only for tool commits with no chained hook", async () => {
+  await quiet(() => {
+    const { root, git } = checkout()
+    const hookArgs = ["hook", "run", "--ignore-missing", "pre-commit"]
+    const toolEnv = { [TOOL_COMMIT_ENV]: "1" }
+    const preCommit = path.join(git, "hooks", "pre-commit")
+    put(preCommit, hookScript())
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv)?.skipped, true)
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, {}), null)
+    assert.equal(fastGitAnswer(root, hookArgs), null)
+
+    // Any chained hook must run through real git hook execution.
+    const chained = path.join(git, "hooks", CHAINED_NAME)
+    put(chained, "#!/bin/sh\nexit 0\n")
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv), null)
+
+    // Modified pre-commit hook must run through real git hook execution.
+    const modified = checkout()
+    put(path.join(modified.git, "hooks", "pre-commit"), `${hookScript()}# custom\n`)
+    assert.equal(fastGitAnswer(modified.root, hookArgs, undefined, toolEnv), null)
+
+    // Non-file pre-commit entry must run through real git hook execution.
+    const nonFile = checkout()
+    mkdirSync(path.join(nonFile.git, "hooks", "pre-commit"), { recursive: true })
+    assert.equal(fastGitAnswer(nonFile.root, hookArgs, undefined, toolEnv), null)
+  })
+})
+
+test("task_archive with realGit wrapper uses fastGitAnswer and avoids redundant git and pre-commit spawns", async () => {
+  await quiet(async () => {
+    const root = mkTempRoot("fast-refs-archive-")
+    mkdirSync(path.join(root, "_meta"), { recursive: true })
+    mkdirSync(path.join(root, "_archive"), { recursive: true })
+    writeFileSync(path.join(root, "_meta", "fixture.md"), "seed\n")
+    run(root, ["init", "-q", "-b", "main"])
+    run(root, ["config", "user.name", "T"])
+    run(root, ["config", "user.email", "t@example.com"])
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "baseline"])
+    await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "S", status: "done" }, schedulePush: () => {} })
+    assert.equal(installCardGuard(root).state, "installed")
+    const calls = []
+    const counted = (file, args, options) => {
+      calls.push(args.slice(2).join(" "))
+      return spawnSync(file, args, options)
+    }
+    counted.real = spawnSync
+    const archived = await task_archive({ deskRoot: root, input: { track: "t", slug: "s" }, spawnGit: counted, schedulePush: () => {} })
+    assert.equal(archived.status, "archived")
+    assert.equal(calls.some((cmd) => cmd.startsWith("hook run")), false, `unexpected hook spawn: ${JSON.stringify(calls)}`)
+    assert.equal(calls.some((cmd) => cmd.startsWith("rev-parse")), false, `unexpected rev-parse spawn: ${JSON.stringify(calls)}`)
+    assert.equal(calls.some((cmd) => cmd.startsWith("symbolic-ref")), false, `unexpected symbolic-ref spawn: ${JSON.stringify(calls)}`)
+    assert.equal(calls.some((cmd) => cmd.includes("core.filemode") || cmd.includes("core.symlinks") || cmd.includes("core.sparseCheckout")), false,
+      `unexpected config spawn: ${JSON.stringify(calls)}`)
+    assert.equal(calls.some((cmd) => cmd === "stripspace"), false, `unexpected stripspace spawn: ${JSON.stringify(calls)}`)
   })
 })

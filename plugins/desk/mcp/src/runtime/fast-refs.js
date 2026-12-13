@@ -3,9 +3,10 @@
 // only what it cannot read from a file. Anything unusual (a detached HEAD, a branch with no upstream, an unreadable file)
 // answers null and the caller asks Git instead.
 
-import { lstatSync, readFileSync, statSync } from "node:fs"
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript } from "../desk/card-commit-guard.js"
 
 const SHA = /^[0-9a-f]{40,64}$/u
 
@@ -166,7 +167,51 @@ export function stripspace(text) {
   return out.length === 0 ? "" : `${out.join("\n")}\n`
 }
 
-export function fastGitAnswer(root, args, input) {
+/** True when `root` sits inside a directory tree that holds a `.git` entry. */
+export function hasGitDir(root) {
+  try {
+    return gitDirs(root) !== null
+  } catch {
+    return false
+  }
+}
+
+const BOOL_VALUES = new Map([
+  ["true", "true"], ["yes", "true"], ["on", "true"], ["1", "true"],
+  ["false", "false"], ["no", "false"], ["off", "false"], ["0", "false"],
+])
+
+// Reads a plain boolean `[core]` setting (`filemode`/`symlinks`) from `.git/config` when no outer config,
+// worktree config or include directive mentions it; anything unusual hands back to Git.
+function localCoreBool(dirs, key) {
+  const outer = outerConfig()
+  if (outer === null) return null
+  const worktree = readText(path.join(dirs.gitDir, "config.worktree"))
+  const pattern = new RegExp(key, "iu")
+  if (pattern.test(outer) || pattern.test(worktree)) return null
+  const local = readText(path.join(dirs.commonDir, "config"))
+  if (/^\s*\[\s*include/imu.test(local)) return null
+  let inside = false
+  let value
+  for (const raw of local.split(/\r?\n/u)) {
+    const line = raw.trim()
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue
+    if (line.startsWith("[")) {
+      inside = line.toLowerCase() === "[core]"
+      continue
+    }
+    if (!inside) continue
+    const match = /^([A-Za-z]+)(?:\s*=\s*(.*))?$/u.exec(line)
+    if (match === null || match[1].toLowerCase() !== key) continue
+    if (match[2] === undefined || /["\\#;]/u.test(match[2])) return null
+    const normalized = BOOL_VALUES.get(match[2].trim().toLowerCase())
+    if (normalized === undefined) return null
+    value = normalized
+  }
+  return value === undefined ? { ...answer(""), status: 1, stdout: "" } : answer(value)
+}
+
+export function fastGitAnswer(root, args, input, env) {
   try {
     const dirs = plainCheckout(root)
     if (dirs === null) return null
@@ -193,12 +238,26 @@ export function fastGitAnswer(root, args, input) {
     if (same(args, "config", "--type=bool", "--get", "commit.gpgSign")) return configSilentOn(dirs, "gpgsign") ? { ...answer(""), status: 1, stdout: "" } : null
     if (same(args, "config", "--get", "extensions.partialclone")) return configSilentOn(dirs, "partialclone") ? { ...answer(""), status: 1, stdout: "" } : null
     if (same(args, "config", "--get", "remote.origin.promisor")) return configSilentOn(dirs, "promisor") ? { ...answer(""), status: 1, stdout: "" } : null
+    if (same(args, "config", "--get", "core.sparseCheckout")) return configSilentOn(dirs, "sparsecheckout") ? { ...answer(""), status: 1, stdout: "" } : null
+    if (same(args, "config", "--get", "core.sparseCheckoutCone")) return configSilentOn(dirs, "sparsecheckoutcone") ? { ...answer(""), status: 1, stdout: "" } : null
+    if (args.length === 4 && args[0] === "config" && args[1] === "--bool" && args[2] === "--get" &&
+        (args[3] === "core.filemode" || args[3] === "core.symlinks")) {
+      return localCoreBool(dirs, args[3].slice("core.".length))
+    }
     if (args[0] === "hook" && args[1] === "run" && args[2] === "--ignore-missing" && /^[a-z-]+$/u.test(args[3] ?? "")) {
-      const present = statSync(path.join(dirs.commonDir, "hooks", args[3]), { throwIfNoEntry: false }) !== undefined
-      return present || !configSilentOn(dirs, "hookspath") ? null : { ...answer(""), stdout: "", skipped: true }
+      if (!configSilentOn(dirs, "hookspath")) return null
+      const hookFile = path.join(dirs.commonDir, "hooks", args[3])
+      const hookStat = lstatSync(hookFile, { throwIfNoEntry: false })
+      if (hookStat === undefined) return { ...answer(""), stdout: "", skipped: true }
+      if (args[3] === "pre-commit" && env?.[TOOL_COMMIT_ENV] && hookStat.isFile() &&
+          statSync(path.join(dirs.commonDir, "hooks", CHAINED_NAME), { throwIfNoEntry: false }) === undefined &&
+          readText(hookFile) === hookScript()) {
+        return { ...answer(""), stdout: "", skipped: true }
+      }
+      return null
     }
     if (same(args, "rev-parse", "--is-inside-work-tree")) return answer("true")
-    if (same(args, "rev-parse", "--show-toplevel")) return answer(dirs.top.replaceAll("\\", "/"))
+    if (same(args, "rev-parse", "--show-toplevel")) return answer(realpathSync(dirs.top).replaceAll("\\", "/"))
     if (same(args, "rev-parse", "--show-prefix")) {
       const rel = path.relative(dirs.top, path.resolve(root)).replaceAll("\\", "/")
       return { ...answer(""), stdout: rel === "" ? "\n" : `${rel}/\n` }
