@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1108 — 2026-12-13
+
+Unhobbled compulsory delegation and plan-review rules in [`coordinating-lanes`](skills/coordinating-lanes/SKILL.md) and [`work-orchestration`](skills/work-orchestration/SKILL.md): coordinators keep delegating real investigation, test runs, multi-step probes, code fixes and builds while handling quick 1–3 call direct reads, status checks or tiny inline routing edits directly, check for red quality, delivery or system bars with free capacity before ending a turn or going idle after a batch finishes, set up and rewrite their own safety-net automation prompt as bars turn green or bottlenecks shift, and reserve independent plan review for non-trivial, uncertain or risky designs instead of straightforward low-risk scoped tasks.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1107 — 2026-12-13
 
 Desk's MCP server now vendors Ouro UI v1.3.1035, moved by Ouro Current.
