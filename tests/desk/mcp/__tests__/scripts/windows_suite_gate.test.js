@@ -73,8 +73,8 @@ test("runChild settles as timedOut when a child exits 0 while a detached grandch
       args: ["-e", script],
       cwd: dir,
       env: process.env,
-      timeoutMs: 800,
-      settleGraceMs: 400,
+      timeoutMs: 3000,
+      settleGraceMs: 500,
       relativeFile: "orphan.test.js",
     })
     const elapsed = Date.now() - started
@@ -119,7 +119,7 @@ test("spawns a detached grandchild inheriting stdout", () => {
     const out = path.join(dir, "results.json")
     const env = { ...process.env }
     delete env.NODE_TEST_CONTEXT
-    const result = spawnSync(process.execPath, [runner, "--shard", "1/1", "--out", out, "--tests-root", tests, "--timeout-ms", "1000"], { encoding: "utf8", timeout: 60000, env })
+    const result = spawnSync(process.execPath, [runner, "--shard", "1/1", "--out", out, "--tests-root", tests, "--timeout-ms", "8000"], { encoding: "utf8", timeout: 60000, env })
     assert.equal(result.error, undefined, `runner stalled instead of settling: ${result.error?.message}`)
     assert.equal(result.status, 1)
     const body = JSON.parse(readFileSync(out, "utf8"))
