@@ -1,4 +1,4 @@
-// Global test setup: every test process runs with HOME, XDG_STATE_HOME, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_RUNTIME_DIR pointing into one temporary folder per test run, and a write under the real home fails loudly.
+// Global test setup: every test process runs with HOME, XDG_STATE_HOME, XDG_CACHE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_RUNTIME_DIR pointing into one temporary folder per test run, inherited host credentials and Git-config variables scrubbed before test files load, and a write under the real home fails loudly.
 //
 // Loaded three ways, so no test can reach the real ~/.cache or ~/.local/state:
 // - `npm test`, the coverage runner and the native Windows CI steps preload it with `--import`, and the test runner passes that to every test file's process;
@@ -78,6 +78,39 @@ if (process.platform === "win32") {
     path.join(os.tmpdir(), "desk-test-ps-analysis-cache", "ModuleAnalysisCache")
   originalMkdir(path.dirname(analysisCache), { recursive: true })
   process.env.PSModuleAnalysisCachePath = analysisCache
+}
+const SCRUBBED_HOST_ENV_EXACT = new Set([
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "GH_ENTERPRISE_TOKEN",
+  "GITHUB_ENTERPRISE_TOKEN",
+  "COPILOT_GITHUB_TOKEN",
+  "GH_HOST",
+  "GH_CONFIG_DIR",
+  "GIT_ASKPASS",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_NOSYSTEM",
+])
+const SCRUBBED_HOST_ENV_PREFIXES = [
+  "COPILOT_GH_ACCOUNT_",
+  "GIT_CONFIG_KEY_",
+  "GIT_CONFIG_VALUE_",
+]
+
+/** Whether `key` is an inherited host credential or Git-config variable scrubbed at preload. */
+export function isScrubbedHostEnvKey(key, platform = process.platform) {
+  const name = platform === "win32" ? key.toUpperCase() : key
+  return SCRUBBED_HOST_ENV_EXACT.has(name) || SCRUBBED_HOST_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
+}
+
+// Scrub inherited host credentials and Git-config variables before test files load so fixtures never observe
+// ambient tokens or host Git configuration, while tests can still inject synthetic variables afterwards.
+for (const key of Object.keys(process.env)) {
+  if (isScrubbedHostEnvKey(key)) delete process.env[key]
 }
 // Git for Windows commonly sets autocrlf and safecrlf in its system config.
 // Fixture repositories must not inherit the machine's line-ending or hook policy.

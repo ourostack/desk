@@ -460,3 +460,82 @@ test("task_archive with realGit wrapper uses fastGitAnswer and avoids redundant 
     assert.equal(calls.some((cmd) => cmd === "stripspace"), false, `unexpected stripspace spawn: ${JSON.stringify(calls)}`)
   })
 })
+
+test("fastGitAnswer honors Git's GIT_CONFIG_COUNT boundary, ignoring stale entries and deferring on malformed env config (#2503)", async () => {
+  await quiet(() => {
+    const { root } = checkout()
+    const gpg = ["config", "--type=bool", "--get", "commit.gpgSign"]
+    const clearEnvConfig = () => {
+      for (const key of Object.keys(process.env)) {
+        if (key === "GIT_CONFIG" || key === "GIT_CONFIG_PARAMETERS" || key === "GIT_CONFIG_COUNT" ||
+            key.startsWith("GIT_CONFIG_KEY_") || key.startsWith("GIT_CONFIG_VALUE_")) {
+          delete process.env[key]
+        }
+      }
+    }
+
+    // Leftover GIT_CONFIG_KEY_1/VALUE_1 at index >= GIT_CONFIG_COUNT must be ignored, matching real Git.
+    process.env.GIT_CONFIG_COUNT = "1"
+    process.env.GIT_CONFIG_KEY_0 = "init.defaultBranch"
+    process.env.GIT_CONFIG_VALUE_0 = "main"
+    process.env.GIT_CONFIG_KEY_1 = "commit.gpgsign"
+    process.env.GIT_CONFIG_VALUE_1 = "true"
+    assert.deepEqual([fastGitAnswer(root, gpg)?.status, fastGitAnswer(root, gpg)?.stdout], [1, ""])
+    const realStale = spawnSync("git", ["-C", root, ...gpg], { encoding: "utf8", env: process.env })
+    assert.equal(realStale.status, 1, "real Git ignores indices >= GIT_CONFIG_COUNT")
+
+    // Raising GIT_CONFIG_COUNT to 2 brings index 1 into range, so fastGitAnswer defers to Git.
+    process.env.GIT_CONFIG_COUNT = "2"
+    assert.equal(fastGitAnswer(root, gpg), null)
+
+    // Absent, empty, or zero GIT_CONFIG_COUNT ignores all GIT_CONFIG_KEY_* / GIT_CONFIG_VALUE_*.
+    clearEnvConfig()
+    process.env.GIT_CONFIG_KEY_0 = "commit.gpgsign"
+    process.env.GIT_CONFIG_VALUE_0 = "true"
+    assert.equal(fastGitAnswer(root, gpg)?.status, 1)
+    process.env.GIT_CONFIG_COUNT = ""
+    assert.equal(fastGitAnswer(root, gpg)?.status, 1)
+    process.env.GIT_CONFIG_COUNT = "0"
+    assert.equal(fastGitAnswer(root, gpg)?.status, 1)
+
+    // Invalid GIT_CONFIG_COUNT values fail closed to Git.
+    for (const badCount of ["-1", "abc", " 1 ", "+1"]) {
+      clearEnvConfig()
+      process.env.GIT_CONFIG_COUNT = badCount
+      assert.equal(fastGitAnswer(root, gpg), null, `invalid count ${JSON.stringify(badCount)} must defer to Git`)
+    }
+
+    // Missing key, missing value, sectionless key, or include directive within count fail closed to Git.
+    clearEnvConfig()
+    process.env.GIT_CONFIG_COUNT = "1"
+    process.env.GIT_CONFIG_VALUE_0 = "true"
+    assert.equal(fastGitAnswer(root, gpg), null, "missing key must defer to Git")
+
+    clearEnvConfig()
+    process.env.GIT_CONFIG_COUNT = "1"
+    process.env.GIT_CONFIG_KEY_0 = "init.defaultBranch"
+    assert.equal(fastGitAnswer(root, gpg), null, "missing value must defer to Git")
+
+    for (const badKey of ["", "nodot", "include.path", "includeIf.gitdir:/.path"]) {
+      clearEnvConfig()
+      process.env.GIT_CONFIG_COUNT = "1"
+      process.env.GIT_CONFIG_KEY_0 = badKey
+      process.env.GIT_CONFIG_VALUE_0 = "x"
+      assert.equal(fastGitAnswer(root, gpg), null, `key ${JSON.stringify(badKey)} must defer to Git`)
+    }
+
+    // GIT_CONFIG_PARAMETERS respects unrelated keys, defers on matching keys and include directives.
+    clearEnvConfig()
+    process.env.GIT_CONFIG_PARAMETERS = "'init.defaultBranch=main'"
+    assert.equal(fastGitAnswer(root, gpg)?.status, 1)
+    process.env.GIT_CONFIG_PARAMETERS = "'commit.gpgsign=true'"
+    assert.equal(fastGitAnswer(root, gpg), null)
+    process.env.GIT_CONFIG_PARAMETERS = "'include.path=/dev/null'"
+    assert.equal(fastGitAnswer(root, gpg), null)
+
+    // GIT_CONFIG file override defers to Git.
+    clearEnvConfig()
+    process.env.GIT_CONFIG = path.join(root, "override.gitconfig")
+    assert.equal(fastGitAnswer(root, gpg), null)
+  })
+})
