@@ -10,7 +10,7 @@
 // desk_status, and the stale-Desk line boot prints). Nothing here sends credentials or runs fetched code outside the pack
 // verification the runtime already applies; the copy is `ourostack/desk`'s own release branch over HTTPS, as Agency fetches it.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { promisify } from "node:util"
@@ -43,10 +43,12 @@ function releaseCopiesDir({ env, homeDir }) {
   return path.join(cacheHome, "ouroboros-skills", "desk", "release-copies")
 }
 
-/** The `mcp` folder of a complete copy of `version`, or null. */
+/** The `mcp` folder of a complete, readable copy of `version`, or null. */
 function copyMcpRoot({ copiesDir, version }) {
   const dir = path.join(copiesDir, version)
-  return existsSync(path.join(dir, COMPLETE_FILE)) ? path.join(dir, "mcp") : null
+  return existsSync(path.join(dir, COMPLETE_FILE)) && existsSync(path.join(dir, "mcp", "index.js")) && deskVersion({ DESK_PLUGIN_ROOT: dir }) === version
+    ? path.join(dir, "mcp")
+    : null
 }
 
 /**
@@ -155,7 +157,7 @@ export function extractRelease({ tar, dir }) {
     mkdirSync(path.dirname(target), { recursive: true })
     writeFileSync(target, data)
   }
-  const version = JSON.parse(readFileSync(path.join(dir, "plugin.json"), "utf8")).version
+  const version = deskVersion({ DESK_PLUGIN_ROOT: dir })
   if (parseVersion(version) === null || !existsSync(path.join(dir, "mcp", "index.js"))) throw new Error("the download is not a Desk release")
   return version
 }

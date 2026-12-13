@@ -58,6 +58,7 @@ export function cachedReleaseVersion({ env, agentHost, pluginRoot, homeDir, read
  */
 export function deriveAgencySpec({ env, agentHost, pluginRoot, running, homeDir, readFile = (file) => readFileSync(file, "utf8") }) {
   try {
+    if (!text(running)) return null
     const cache = agencyCache({ env, agentHost, pluginRoot, homeDir })
     if (cache === null) return null
     const { engine, cacheDir } = cache

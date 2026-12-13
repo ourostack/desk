@@ -302,6 +302,10 @@ export function createDeskSession(deps) {
       runtimeRefresher.abandoned(`the ${next.latest} runtime could not say what it is (${describe(error)})`, next.latest)
       return
     }
+    if (to === null) {
+      runtimeRefresher.abandoned(`the ${next.latest} runtime could not say what it is (its plugin.json version was not readable)`, next.latest)
+      return
+    }
     await operation(() => {
       const from = servingIdentity().plugin.version
       // The old runtime's search engine and authority stay with it; the next admission builds both with the new one.
@@ -309,7 +313,7 @@ export function createDeskSession(deps) {
       context.runtimeServer = next.loaded.runtimeServer
       context.runtime = next.loaded.runtimeStatus
       runtimeRefresher.swapped({ from, to })
-      log(`runtime swapped: ${from} to ${to}`)
+      log(`runtime swapped: ${from ?? "unreadable"} to ${to}`)
     })
     await admission.refresh({ force: true, waitMs: 0 })
   }

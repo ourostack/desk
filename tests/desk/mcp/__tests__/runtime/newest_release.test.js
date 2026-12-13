@@ -2,7 +2,7 @@
 import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { PassThrough } from "node:stream"
 import { gzipSync } from "node:zlib"
@@ -221,6 +221,123 @@ test("a serving plugin manifest that goes absent is recovered on the next call: 
   }
 })
 
+test("a cached release copy whose plugin.json or mcp/index.js is missing, corrupt, mismatched, or unreadable is re-downloaded", async () => {
+  const { pluginRoot, env, copiesDir } = await install("newest-damaged-copy-")
+  const copy = path.join(copiesDir, "3.2.117")
+  const seed = ({ manifest, index = "// stale\n" }) => {
+    removeTreeSync(copy)
+    mkdirSync(path.join(copy, "mcp"), { recursive: true })
+    writeFileSync(path.join(copy, ".complete.json"), JSON.stringify({ version: "3.2.117" }))
+    if (index !== null) writeFileSync(path.join(copy, "mcp", "index.js"), index)
+    if (manifest !== undefined) writeFileSync(path.join(copy, "plugin.json"), manifest)
+  }
+  const cases = [
+    ["absent plugin.json", () => seed({ manifest: undefined })],
+    ["malformed plugin.json", () => seed({ manifest: "{truncated" })],
+    ["mismatched plugin.json version", () => seed({ manifest: JSON.stringify({ version: "3.2.999" }) })],
+    ["absent mcp/index.js", () => seed({ manifest: JSON.stringify({ version: "3.2.117" }), index: null })],
+  ]
+  if (process.platform !== "win32") {
+    cases.push(["dangling symlink plugin.json", () => {
+      seed({ manifest: undefined })
+      symlinkSync(path.join(copy, "nowhere"), path.join(copy, "plugin.json"))
+    }])
+    if (process.getuid?.() !== 0) {
+      cases.push(["unreadable plugin.json (EACCES)", () => {
+        seed({ manifest: JSON.stringify({ version: "3.2.117" }) })
+        chmodSync(path.join(copy, "plugin.json"), 0o000)
+      }])
+    }
+  }
+  for (const [label, corrupt] of cases) {
+    corrupt()
+    const gh = github("3.2.117")
+    try {
+      const result = await ensureNewestRelease({ env, pluginRoot, running: null, fetchFn: gh.fetchFn, copiesDir })
+      assert.equal(result.state, "loaded", label)
+      assert.equal(result.latest, "3.2.117", label)
+      assert.equal(gh.tarballs(), 1, `${label}: re-downloaded instead of reusing damaged copy`)
+      assert.equal(JSON.parse(readFileSync(path.join(copy, "plugin.json"), "utf8")).version, "3.2.117", label)
+      assert.equal(readFileSync(path.join(copy, "mcp", "index.js"), "utf8"), "// server\n", label)
+    } finally {
+      try { chmodSync(path.join(copy, "plugin.json"), 0o644) } catch { /* already replaced or absent */ }
+    }
+  }
+})
+
+test("a serving release copy at the latest version recovers automatically when its plugin.json vanishes or its folder is pruned, without looping", async () => {
+  const { base, pluginRoot: agencyRoot, env: agencyEnv, copiesDir } = await install("newest-same-version-recover-")
+  const copyDir = path.join(copiesDir, "3.2.117")
+  mkdirSync(path.join(copyDir, "mcp"), { recursive: true })
+  writeFileSync(path.join(copyDir, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.117" }))
+  writeFileSync(path.join(copyDir, "mcp", "index.js"), "// initial\n")
+  writeFileSync(path.join(copyDir, ".complete.json"), JSON.stringify({ version: "3.2.117" }))
+  let generation = 0
+  const runtimeNamed = (name, copy) => ({
+    _deskRuntime: { plugin_root: copy, source_mirror_path: path.join(copy, "mirror", `${name}-hash`), loaded_from_source_mirror: true },
+    callTool: async () => ({ content: [{ type: "text", text: JSON.stringify({ served_by: name }) }] }),
+    createSearchEngine: () => idleSearchEngine(),
+  })
+  const gh = github("3.2.117")
+  const input = new PassThrough()
+  const handle = await main({
+    argv: ["--root", base], env: osEnv({ HOME: base, DESK_RUNTIME_REFRESH_MINUTES: "0.0001" }), cwd: base, homeDir: base, stateHome: path.join(base, "state"),
+    input, output: new PassThrough(), stderr: { write() { return true } },
+    admissionKickoffMs: 0, runtimeInspector: null, readinessPolicy: { semantic: "unsupported" },
+    offload: async (job) => resolveAdmissionInputs(job.input),
+    newestRelease: async ({ running, ...rest }) => ensureNewestRelease({ ...rest, running, env: agencyEnv, pluginRoot: agencyRoot, fetchFn: gh.fetchFn, copiesDir }),
+    runtimeImporter: async () => {
+      generation += 1
+      return runtimeNamed(`gen-${generation}`, copyDir)
+    },
+  })
+  try {
+    const status = async () => JSON.parse((await handle.session.callTool({ name: "desk_status", input: { detail: true } })).content[0].text).runtime
+    const until = async (read) => {
+      for (let tries = 0; tries < 600; tries += 1) {
+        const value = await read()
+        if (value) return value
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.fail("timed out")
+    }
+    await until(() => handle.admission.snapshot().state === "ready")
+    assert.equal((await status()).plugin.version, "3.2.117")
+    assert.equal(gh.tarballs(), 0)
+
+    // Case 1: plugin.json disappears while .complete.json stays at the latest version.
+    removeTreeSync(path.join(copyDir, "plugin.json"))
+    const healed = await until(async () => {
+      const runtime = await status()
+      return runtime.swapped_at !== undefined && runtime.plugin.version === "3.2.117" ? runtime : null
+    })
+    assert.equal(gh.tarballs(), 1)
+    assert.equal(readFileSync(path.join(copyDir, "mcp", "index.js"), "utf8"), "// server\n")
+    assert.equal(JSON.parse((await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).content[0].text).served_by, "gen-2")
+    // Subsequent check settles to current instead of looping.
+    const settled = await until(async () => {
+      const runtime = await status()
+      return runtime.refresh?.state === "current" ? runtime : null
+    })
+    assert.equal(settled.plugin.version, "3.2.117")
+    assert.equal(gh.tarballs(), 1)
+
+    // Case 2: the entire serving release-copy folder is pruned mid-session.
+    const firstSwapAt = healed.swapped_at
+    removeTreeSync(copyDir)
+    const recovered = await until(async () => {
+      const runtime = await status()
+      return runtime.swapped_at !== firstSwapAt && runtime.plugin.version === "3.2.117" ? runtime : null
+    })
+    assert.equal(recovered.plugin.version, "3.2.117")
+    assert.equal(gh.tarballs(), 2)
+    assert.equal(JSON.parse((await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).content[0].text).served_by, "gen-3")
+  } finally {
+    input.end()
+    await handle.closed
+  }
+})
+
 test("pruning tolerates a copy it cannot read", async (t) => {
   if (process.platform === "win32") return t.skip("a dangling link needs privileges on Windows")
   const { pluginRoot, env, copiesDir } = await install("newest-prune-")
@@ -298,19 +415,22 @@ test("a tarball that is older than the running copy, or a copy another start fin
     fetchFn: github("3.2.117", {
       tarball: () => {
         mkdirSync(path.join(copiesDir, "3.2.117", "mcp"), { recursive: true })
+        writeFileSync(path.join(copiesDir, "3.2.117", "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.117" }))
+        writeFileSync(path.join(copiesDir, "3.2.117", "mcp", "index.js"), "// winner\n")
         writeFileSync(path.join(copiesDir, "3.2.117", ".complete.json"), "{}")
         return gzipSync(tarOf(release("3.2.117")))
       },
     }).fetchFn,
   })
   assert.equal(raced.state, "loaded")
-  assert.equal(existsSync(path.join(copiesDir, "3.2.117", "mcp", "index.js")), false, "the copy that was already there is kept")
+  assert.equal(readFileSync(path.join(copiesDir, "3.2.117", "mcp", "index.js"), "utf8"), "// winner\n", "the copy that was already there is kept")
 })
 
 test("a copy an older loader made without migrations gets them from the same release, and is left alone when it cannot", async () => {
   const { pluginRoot, env, copiesDir } = await install("newest-legacy-")
   const legacy = path.join(copiesDir, "3.2.117")
   mkdirSync(path.join(legacy, "mcp"), { recursive: true })
+  writeFileSync(path.join(legacy, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.117" }))
   writeFileSync(path.join(legacy, "mcp", "index.js"), "// legacy\n")
   writeFileSync(path.join(legacy, ".complete.json"), "{}")
   const options = { env, pluginRoot, running: "3.2.116", copiesDir }
@@ -332,6 +452,8 @@ test("a copy an older loader made without migrations gets them from the same rel
   assert.equal(gh.tarballs(), 1, "a copy with its migrations downloads nothing")
   const noFolder = path.join(copiesDir, "3.2.119")
   mkdirSync(path.join(noFolder, "mcp"), { recursive: true })
+  writeFileSync(path.join(noFolder, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.119" }))
+  writeFileSync(path.join(noFolder, "mcp", "index.js"), "// legacy\n")
   writeFileSync(path.join(noFolder, ".complete.json"), "{}")
   await ensureNewestRelease({ ...options, fetchFn: github("3.2.119", { tarball: () => gzipSync(tarOf({ [`${top}/plugins/desk/plugin.json`]: JSON.stringify({ version: "3.2.119" }) })) }).fetchFn })
   assert.equal(existsSync(path.join(noFolder, "migrations")), false, "a release with no migrations adds no folder")

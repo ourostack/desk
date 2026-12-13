@@ -256,15 +256,25 @@ test("a pinned runtime, or a switch turned off, is never refreshed", async () =>
 test("a runtime that cannot say what it is is not swapped in, and no check starts before a runtime is serving", async () => {
   const pokes = []
   const reasons = []
+  const root = await mkTempRoot("runtime-swap-unsure-")
+  const missingManifestDir = path.join(root, "missing-manifest")
+  mkdirSync(missingManifestDir, { recursive: true })
+  const pending = [
+    { latest: "9.9.9", loaded: { runtimeServer: {}, runtimeStatus: { get plugin_root() { throw new Error("unreadable") } } } },
+    { latest: "9.9.10", loaded: { runtimeServer: {}, runtimeStatus: { plugin_root: missingManifestDir } } },
+  ]
   const refresher = {
     ready: false,
     poke: (input) => { pokes.push(input) },
-    take: () => ({ latest: "9.9.9", loaded: { runtimeServer: {}, runtimeStatus: { get plugin_root() { throw new Error("unreadable") } } } }),
+    take: () => {
+      const next = pending.shift()
+      refresher.ready = false
+      return next
+    },
     abandoned: (reason, latest) => { reasons.push([reason, latest]) },
     describe: () => ({ refresh: { state: "checking" } }),
     swapped: () => assert.fail("not swapped"),
   }
-  const root = await mkTempRoot("runtime-swap-unsure-")
   const input = new PassThrough()
   let open
   const loading = new Promise((resolve) => { open = resolve })
@@ -285,7 +295,12 @@ test("a runtime that cannot say what it is is not swapped in, and no check start
   assert.equal(pokes[0].soon, true)
   refresher.ready = true
   assert.equal(payload(await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).served_by, "older")
-  assert.deepEqual(reasons, [["the 9.9.9 runtime could not say what it is (unreadable)", "9.9.9"]])
+  refresher.ready = true
+  assert.equal(payload(await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).served_by, "older")
+  assert.deepEqual(reasons, [
+    ["the 9.9.9 runtime could not say what it is (unreadable)", "9.9.9"],
+    ["the 9.9.10 runtime could not say what it is (its plugin.json version was not readable)", "9.9.10"],
+  ])
   clearInterval(keepAlive)
   input.end()
   await handle.closed
