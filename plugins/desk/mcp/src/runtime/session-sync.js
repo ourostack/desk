@@ -15,7 +15,7 @@ import { clearLogsPending, hasRemoteConfigured, logsMayBePending, readSyncStatus
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } from "./deliver.js"
-import { hasSettledSave } from "./unmerged-saves.js"
+import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { commitWaitingLogs } from "./append-lane.js"
@@ -186,13 +186,13 @@ export async function syncWorkspace(options) {
   return withDelivery(options, result)
 }
 
-function withDelivery({ root, env, spawnGit = spawnSync, scheduleDelivery = schedulePush }, result) {
+function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, result) {
   if (result.nothingToSync !== undefined) return result
   // Nothing the remote lacks: the checkout is exactly at its upstream, which two file reads can say without starting Git.
   const refs = spawnGit === spawnSync ? readUpstreamRefs(root) : null
   const offline = result.state === "unresolved" && OFFLINE.has(result.cause)
-  // A save waiting as a pull request that fetched main already holds is closed by the worker now, not at the next write.
-  const waiting = !offline && hasSettledSave({ root, env, spawnGit })
+  // A save fetched main already holds, or one waiting unconflicted past ten minutes, is settled by the worker now rather than waiting for the next write.
+  const waiting = !offline && hasActionableSave({ root, env, now, spawnGit })
   if (refs !== null && refs.head === refs.target) {
     if (waiting) scheduleDelivery({ root, env, debounceMs: 0 })
     return result

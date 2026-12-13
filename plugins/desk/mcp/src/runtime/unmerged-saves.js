@@ -152,6 +152,15 @@ export function hasSettledSave({ root, env, spawnGit = spawnSync }) {
   return entries(readSyncStatus({ root, env })).some((save) => onFetchedMain({ root, save, spawnGit }))
 }
 
+/**
+ * Whether a recorded save needs background settlement now: fetched main already holds it (so settlement closes its PR), or
+ * it has been waiting unconflicted past ten minutes (so boot retries qualification even with nothing new committed locally).
+ * Local reads only.
+ */
+export function hasActionableSave({ root, env, now, spawnGit }) {
+  return hasSettledSave({ root, env, spawnGit }) || stuckSaves({ root, env, now, spawnGit }).some((save) => save.conflict === undefined)
+}
+
 // Whether the fetched main already holds the save: it is an ancestor, or every path it changed has the same mode and object on main (or
 // a deletion is proven absent) because the same content landed as another commit. Looser evidence is left to settlement, which closes with it. Local
 // reads only; anything unreadable is "not proven", so the save stays named.
@@ -517,6 +526,7 @@ export function settleSaves(options) {
   try {
     const outcome = settle({ ...options, errors })
     if (errors.length === 0) delete outcome.errors
+    if (outcome.pending.length === 0) delete outcome.pending
     return outcome
   } catch {
     // A settle that fails leaves the saves recorded, and named; size failures already found are still reported.
@@ -588,7 +598,7 @@ function sizeOf({ git, save, view, root }) {
 }
 
 function settle({ root, env, spawnGit, clock, errors }) {
-  const outcome = { closed: [], rebased: [], waiting: [], errors }
+  const outcome = { closed: [], rebased: [], waiting: [], pending: [], errors }
   const git = runner(spawnGit, root)
   const upstream = upstreamOf(git)
   const scope = ownPublicationScope({ root, env })
@@ -623,29 +633,42 @@ function settle({ root, env, spawnGit, clock, errors }) {
   }
 }
 
-function qualifySave({ git, spawnGit, root, env, upstream, save, main, clock, clearSave }) {
-  const tryOnce = (onto) => {
-    const policy = publicationPolicy(git, onto)
+// GitHub keeps a pull request's `baseRefOid` at the commit on `main` it was opened against even after `main` moves ahead.
+// A non-conflicting PR whose reported base is a proven ancestor of fetched `main` still qualifies against `main`'s newest
+// policy and branch rules without failing `baseRefOid !== onto` on every busy-repo commit.
+function qualificationOnto(git, view, main) {
+  return OBJECT_ID.test(String(view.baseRefOid)) && git(["merge-base", "--is-ancestor", view.baseRefOid, main]).status === 0
+    ? view.baseRefOid
+    : main
+}
+
+function qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clock, clearSave, outcome }) {
+  const tryOnce = (policyCommit, onto) => {
+    const policy = publicationPolicy(git, policyCommit)
     if (policy === null) return "waiting"
     publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) })
     return "merged"
   }
+  const recordPending = (error) => {
+    if (error.publication?.pending_checks === true) outcome.pending.push({ url: save.url, head: save.head, publication: error.publication, error: error.message })
+  }
   try {
-    return tryOnce(main)
+    return tryOnce(main, qualificationOnto(git, view, main))
   } catch (error) {
-    if (error?.requalify !== true) return "waiting"
+    if (error.requalify !== true) { recordPending(error); return "waiting" }
   }
   if (git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) return "waiting"
   const refreshedMain = git(["rev-parse", upstream.tracking]).stdout.trim()
   const reviewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,mergeStateStatus,baseRefOid,headRefOid"])
-  let view
-  try { view = JSON.parse(reviewed.stdout) } catch { view = null }
-  if (reviewed.status !== 0 || view === null) return "waiting"
-  if (view.state !== "OPEN") { clearSave(save.url); return "merged" }
-  if (isConflictingPr(view)) return "conflicting"
+  let refreshedView
+  try { refreshedView = JSON.parse(reviewed.stdout) } catch { refreshedView = null }
+  if (reviewed.status !== 0 || refreshedView === null) return "waiting"
+  if (refreshedView.state !== "OPEN") { clearSave(save.url); return "merged" }
+  if (isConflictingPr(refreshedView)) return "conflicting"
   try {
-    return tryOnce(refreshedMain)
-  } catch {
+    return tryOnce(refreshedMain, qualificationOnto(git, refreshedView, refreshedMain))
+  } catch (error) {
+    recordPending(error)
     return "waiting"
   }
 }
@@ -689,7 +712,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     }
     if (!isConflictingPr(view)) {
       if (hasConflict(save)) clearConflict({ root, env, url: save.url })
-      const qualified = qualifySave({ git, spawnGit, root, env, upstream, save, main, clock, clearSave })
+      const qualified = qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clock, clearSave, outcome })
       if (qualified === "merged") continue
       if (qualified === "conflicting") main = git(["rev-parse", upstream.tracking]).stdout.trim()
       else { outcome.waiting.push(save.url); continue }
