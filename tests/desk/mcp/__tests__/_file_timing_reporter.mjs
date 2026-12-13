@@ -2,13 +2,18 @@
 //
 // The coverage runner supplies timings.json explicitly so snapshots survive interruption, independently of buffered TAP output.
 
-import { renameSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
+import { renameWithRetry } from "../../../../plugins/desk/mcp/src/util/rename-retry.js"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..")
 
-export default async function* fileTimingReporter(source, { timingsPath = process.env.DESK_COVERAGE_TIMINGS_PATH } = {}) {
+export default async function* fileTimingReporter(
+  source,
+  { timingsPath = process.env.DESK_COVERAGE_TIMINGS_PATH, rename, sleep, platform } = {},
+) {
   const files = new Map()
   const running = new Map()
   const relative = (file) => path.relative(repoRoot, file).replaceAll(path.sep, "/")
@@ -25,8 +30,18 @@ export default async function* fileTimingReporter(source, { timingsPath = proces
   })
   const persist = () => {
     if (!timingsPath) return
-    writeFileSync(`${timingsPath}.tmp`, `${JSON.stringify(snapshot(), null, 2)}\n`)
-    renameSync(`${timingsPath}.tmp`, timingsPath)
+    const temporary = `${timingsPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+    try {
+      writeFileSync(temporary, `${JSON.stringify(snapshot(), null, 2)}\n`)
+      renameWithRetry(temporary, timingsPath, { rename, sleep, platform })
+    } catch (error) {
+      try {
+        rmSync(temporary, { force: true })
+      } catch {
+        // A cleanup failure never hides the persistence error.
+      }
+      throw error
+    }
   }
   persist()
   for await (const event of source) {

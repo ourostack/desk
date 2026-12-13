@@ -2,9 +2,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { readFile as readFileAsync } from "node:fs/promises"
 import * as path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { readFileWithRetryAsync } from "../../../../../plugins/desk/mcp/src/util/rename-retry.js"
 import fileTimingReporter from "../_file_timing_reporter.mjs"
 import { mkTempRoot } from "../_temp_roots.js"
 import { waitForProcessesGone } from "../runtime/_controller_exit.js"
@@ -19,6 +22,13 @@ const drain = async (source) => {
   for await (const chunk of source) chunks.push(chunk)
   return chunks.join("")
 }
+const readSnapshot = async (timingsPath) => JSON.parse(
+  await readFileWithRetryAsync(timingsPath, "utf8", {
+    readFile: readFileAsync,
+    sleep: delay,
+    platform: process.platform,
+  }),
+)
 
 test("a pending file retains completed timings and its running identity before the source ends", async () => {
   const root = await mkTempRoot("file-timing-pending-")
@@ -74,6 +84,132 @@ test("an unwritable snapshot fails reporting instead of silently losing evidence
   await assert.rejects(drain(fileTimingReporter(events(), {
     timingsPath: path.join(root, "missing", "timings.json"),
   })), { code: "ENOENT" })
+})
+
+for (const code of ["EPERM", "EBUSY", "EACCES"]) {
+  test(`transient Windows ${code} during snapshot replacement retries boundedly and writes valid JSON`, async () => {
+    const root = await mkTempRoot(`file-timing-transient-${code.toLowerCase()}-`)
+    const timingsPath = path.join(root, "timings.json")
+    const first = path.resolve(path.dirname(ownFile), "first.test.js")
+    const second = path.resolve(path.dirname(ownFile), "second.test.js")
+    const slept = []
+    let publishes = 0
+    let remainingRefusals = 2
+    let dequeuedSnapshot
+    const rename = (source, destination) => {
+      assert.notEqual(source, destination)
+      assert.equal(destination, timingsPath)
+      // Refuse the fourth snapshot (test:dequeue for second.test.js) twice before succeeding.
+      if (publishes === 3 && remainingRefusals > 0) {
+        remainingRefusals -= 1
+        throw Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
+      }
+      publishes += 1
+      renameSync(source, destination)
+      if (publishes === 4) dequeuedSnapshot = JSON.parse(readFileSync(timingsPath, "utf8"))
+    }
+    async function* events() {
+      yield event("test:dequeue", first)
+      yield event("test:complete", first, 1200)
+      yield event("test:dequeue", second)
+      yield event("test:complete", second, 400)
+    }
+    await drain(fileTimingReporter(events(), {
+      timingsPath,
+      rename,
+      sleep: (ms) => slept.push(ms),
+      platform: "win32",
+    }))
+    assert.deepEqual(slept, [25, 50])
+    assert.equal(dequeuedSnapshot.file_seconds["tests/desk/mcp/__tests__/ci/first.test.js"], 1.2)
+    assert.equal(dequeuedSnapshot.running_files.length, 1)
+    assert.equal(dequeuedSnapshot.running_files[0].file, "tests/desk/mcp/__tests__/ci/second.test.js")
+    assert.deepEqual(JSON.parse(readFileSync(timingsPath, "utf8")), {
+      schema_version: 1,
+      file_seconds: {
+        "tests/desk/mcp/__tests__/ci/first.test.js": 1.2,
+        "tests/desk/mcp/__tests__/ci/second.test.js": 0.4,
+      },
+      running_files: [],
+    })
+    assert.deepEqual(readdirSync(root), ["timings.json"])
+  })
+}
+
+test("persistent Windows EPERM fails explicitly, cleans up the temp file, and preserves the prior snapshot", async () => {
+  const root = await mkTempRoot("file-timing-persistent-eperm-")
+  const timingsPath = path.join(root, "timings.json")
+  const first = path.resolve(path.dirname(ownFile), "first.test.js")
+  const second = path.resolve(path.dirname(ownFile), "second.test.js")
+  const slept = []
+  let publishes = 0
+  let failingAttempts = 0
+  let priorRaw
+  const rename = (source, destination) => {
+    assert.notEqual(source, destination)
+    if (publishes >= 3) {
+      failingAttempts += 1
+      throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" })
+    }
+    publishes += 1
+    renameSync(source, destination)
+    if (publishes === 3) priorRaw = readFileSync(timingsPath, "utf8")
+  }
+  async function* events() {
+    yield event("test:dequeue", first)
+    yield event("test:complete", first, 1200)
+    yield event("test:dequeue", second)
+  }
+  await assert.rejects(drain(fileTimingReporter(events(), {
+    timingsPath,
+    rename,
+    sleep: (ms) => slept.push(ms),
+    platform: "win32",
+  })), { code: "EPERM" })
+  assert.equal(failingAttempts, 10)
+  assert.deepEqual(slept, [25, 50, 75, 100, 125, 150, 175, 200, 200])
+  assert.equal(readFileSync(timingsPath, "utf8"), priorRaw)
+  assert.deepEqual(JSON.parse(priorRaw), {
+    schema_version: 1,
+    file_seconds: { "tests/desk/mcp/__tests__/ci/first.test.js": 1.2 },
+    running_files: [],
+  })
+  assert.deepEqual(readdirSync(root), ["timings.json"])
+})
+
+test("non-Windows EPERM fails immediately without retrying and leaves the prior snapshot intact", async () => {
+  const root = await mkTempRoot("file-timing-linux-eperm-")
+  const timingsPath = path.join(root, "timings.json")
+  const first = path.resolve(path.dirname(ownFile), "first.test.js")
+  const second = path.resolve(path.dirname(ownFile), "second.test.js")
+  const slept = []
+  let publishes = 0
+  let failingAttempts = 0
+  let priorRaw
+  const rename = (source, destination) => {
+    if (publishes >= 3) {
+      failingAttempts += 1
+      throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" })
+    }
+    publishes += 1
+    renameSync(source, destination)
+    if (publishes === 3) priorRaw = readFileSync(timingsPath, "utf8")
+  }
+  async function* events() {
+    yield event("test:dequeue", first)
+    yield event("test:complete", first, 1200)
+    yield event("test:dequeue", second)
+  }
+  await assert.rejects(drain(fileTimingReporter(events(), {
+    timingsPath,
+    rename,
+    sleep: (ms) => slept.push(ms),
+    platform: "linux",
+  })), { code: "EPERM" })
+  assert.equal(failingAttempts, 1)
+  assert.deepEqual(slept, [])
+  assert.equal(readFileSync(timingsPath, "utf8"), priorRaw)
+  assert.deepEqual(readdirSync(root), ["timings.json"])
 })
 
 const lagReporterSource = (delayMs) => `import fileTimingReporter from ${JSON.stringify(reporter)}
@@ -156,7 +292,7 @@ for (const [label, reporterLag, blockedScript] of [
       let before
       while (true) {
         assert.ok(existsSync(timingsPath), `no snapshot while the real file is blocked: ${stderr}`)
-        before = JSON.parse(readFileSync(timingsPath, "utf8"))
+        before = await readSnapshot(timingsPath)
         if (Object.keys(before.file_seconds).length === 1 && before.running_files.length === 1) break
         assert.equal(child.exitCode, null, stderr)
         assert.ok(Date.now() < deadline, `the snapshot never named the blocked file: ${JSON.stringify(before)} ${stderr}`)
@@ -165,7 +301,7 @@ for (const [label, reporterLag, blockedScript] of [
       assert.equal(path.basename(before.running_files[0].file), "second.test.mjs")
       child.kill("SIGTERM")
       await closed
-      assert.deepEqual(JSON.parse(readFileSync(timingsPath, "utf8")), before)
+      assert.deepEqual(await readSnapshot(timingsPath), before)
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")
       await closed

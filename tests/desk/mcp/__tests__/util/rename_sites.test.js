@@ -18,6 +18,7 @@ const RETRIED = [
   "runtime/signoff-listed.js",
   "factory/filer-launch.js",
   "../../../../tools/desk-build/activation/support-matrix.js",
+  "../../../../tests/desk/mcp/__tests__/_file_timing_reporter.mjs",
 ]
 
 const ALLOWED = {
