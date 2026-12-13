@@ -27,7 +27,7 @@ import { recordToolCommit } from "./tool-commits.js"
 // failure is.
 const GIT_TIMEOUT_MS = 10_000
 // A commit gets one retry with this long after a first attempt the clock cut off; an index commit qualifies again at most this many times inside its one budget.
-const COMMIT_RETRY_TIMEOUT_MS = 60_000
+export const COMMIT_RETRY_TIMEOUT_MS = 60_000
 const QUALIFY_AGAIN = 3
 const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT" // the same name `desk/card-commit-guard.js` exports; card_commit_guard.test.js checks they match
 
@@ -69,12 +69,17 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
+const READ_ONLY = new Set(["symbolic-ref", "rev-parse", "diff", "ls-files", "check-ignore", "ls-tree", "rev-list", "diff-tree", "log"])
+const LOCK_RETRY_READS = new Set(["symbolic-ref", "rev-parse", "diff", "ls-files"])
+
 function run(spawnGit, root, args, extra = {}) {
   const fast = spawnGit === spawnSync || spawnGit.real === spawnSync ? fastGitAnswer(root, args) : null
   if (fast !== null) return fast
-  const once = () => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, ...extra })
+  const timeout = extra.timeout ?? (spawnGit.budgeted ? COMMIT_RETRY_TIMEOUT_MS : GIT_TIMEOUT_MS)
+  const once = (limit = timeout) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", ...extra, timeout: limit })
   let result = once()
-  if (!["symbolic-ref", "rev-parse", "diff", "ls-files"].includes(args[0]) || result?.error || yieldsGitLock()) return result
+  if (READ_ONLY.has(args[0]) && timedOut(result) && !spawnGit.budgeted) return once(timeout * 3)
+  if (!LOCK_RETRY_READS.has(args[0]) || result?.error || yieldsGitLock()) return result
   const deadline = Date.now() + LOCK_WAIT_MS
   while (!result?.error && lockHeld(result) && Date.now() < deadline) {
     sleepSync(LOCK_RETRY_MS)
@@ -91,13 +96,22 @@ export function indexLockHeld(root, spawnGit) {
 
 /** True when `result` (a `spawnSync`-shaped return value) is `spawnGit` reporting its own timeout kill. */
 function timedOut(result) {
-  return Boolean(result.error) && result.error.code === "ETIMEDOUT"
+  return Boolean(result?.error) && result.error.code === "ETIMEDOUT"
 }
 
 /** What the clock cut off, in words: the Git call, the error and signal it ended with, and the budgets it was given. Starts with "timeout" for anyone who reads the reason by that word. */
 function cutOffWords(result, retried) {
   const error = `${result.error.code}: ${result.error.message}`
   return `timeout: git commit was cut off by the clock (${error}; signal ${result.signal ?? "none"}; exit status ${result.status ?? "none"}) after ${retried ? `its ${GIT_TIMEOUT_MS} ms attempt and its ${COMMIT_RETRY_TIMEOUT_MS} ms retry` : `${GIT_TIMEOUT_MS} ms`}, so whether it landed rests on the read-back`
+}
+
+function commitFailureReason(result, retried) {
+  if (timedOut(result)) return cutOffWords(result, retried)
+  const stderr = String(result.stderr ?? "")
+  if (stderr.trim() !== "") return stderr
+  if (result.error) return `git commit failed (${result.error.code ? `${result.error.code}: ` : ""}${result.error.message || "Git process failed"})`
+  if (result.signal) return `git commit was terminated by signal ${result.signal}`
+  return `git commit exited with status ${result.status ?? "none"} without stderr`
 }
 
 /** True when `root` is inside a Git work tree. A failing or missing `git` means no. */
@@ -200,11 +214,9 @@ export function indexEntries(root, relPaths, spawnGit) {
 // still have landed. The failed dispatch is never repeated (a commit's hooks may already have run); HEAD is read back once instead.
 const READBACK_LIMIT = 50
 
-/** HEAD's full hash, `""` for an unborn branch, or null when Git cannot say. A read; only `run`'s read retry applies. */
+/** HEAD's full hash, `""` for an unborn branch, or null when Git cannot say. A read; `run`'s timeout and lock retries apply. */
 function headOf(root, spawnGit) {
-  let result = run(spawnGit, root, ["rev-parse", "--verify", "-q", "HEAD"])
-  // Cut off by the clock, not answered: asked once more with three times the room.
-  if (result?.error) result = run(patiently(spawnGit), root, ["rev-parse", "--verify", "-q", "HEAD"])
+  const result = run(spawnGit, root, ["rev-parse", "--verify", "-q", "HEAD"])
   if (result?.error) return null
   if (result?.status === 0) return String(result.stdout).trim()
   return result?.status === 1 && String(result?.stdout ?? "").trim() === "" ? "" : null
@@ -219,7 +231,7 @@ function nulList(result) {
 
 /** The entries `commit`'s tree holds at `relPaths`, as sorted `mode sha\tpath` lines, or null when Git cannot say. */
 function treeEntries(root, commit, relPaths, spawnGit) {
-  if (spawnGit === spawnSync) return treeLines(spawnGit, root, commit, relPaths)
+  if (spawnGit === spawnSync || spawnGit.real === spawnSync) return treeLines(spawnGit, root, commit, relPaths)
   const tree = run(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...relPaths])
   if (tree?.status !== 0) return null
   return nulList(tree).map((record) => {
@@ -487,5 +499,5 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     recordToolCommit(root)
     return { ok: true, stderr: result.stderr }
   }
-  return afterFailedCommit(timedOut(result) ? cutOffWords(result, retried) : result.stderr, root, relPaths, message, before, expected, spawnGit, branch)
+  return afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
 }

@@ -129,7 +129,7 @@ export function ghEnvFor({ host, owner, repo, env, spawn, cache = lookupCache, n
 }
 
 function gitText(spawn, root, args, env) {
-  const result = (spawn === spawnSync ? fastGitAnswer(root, args) : null) ?? spawn("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: LOOKUP_TIMEOUT_MS, env })
+  const result = (spawn === spawnSync || spawn.real === spawnSync ? fastGitAnswer(root, args) : null) ?? spawn("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: LOOKUP_TIMEOUT_MS, env })
   return result.status === 0 ? result.stdout.trim() : ""
 }
 
