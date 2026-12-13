@@ -10,6 +10,18 @@ const os = require("node:os");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
 const { MAX_WAIT_MS, UUID, createWakeTracker, nextWakeSeq, recordWakeTool, activeWakesForCard, renameWakeCard } = require("./wake-state.cjs");
+const {
+  NOT_A_PERSON,
+  BOT_SUFFIX,
+  normalizePersonName,
+  resolveAuthoritativePeople,
+  matchVerifiedPerson,
+  personSourceSummary,
+  parseConditionUrl,
+  observedConditionsFromShell,
+  observedConditionsFromTool,
+  matchObservedCondition,
+} = require("./turn-end-sources.cjs");
 const TAG = "[DESK_TURN_END_GATE]";
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_LINE = 2 * 1024 * 1024;
@@ -19,9 +31,9 @@ const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
 const SHELL = new Set(["bash", "Bash"]);
 const PR_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+$/u;
 const MENTIONS_MUTATOR = /\bgh\s+(?:pr\s+create|ouro-pr)\b|\bgit\s+commit\b/u;
+const MENTIONS_GH_CONDITION = /\bgh\s+(?:pr|run|issue|ouro-pr)\b/u;
 const CLOSED = new Set(["done", "cancelled", "archived", "drafting"]);
 const STRUCTURED_KINDS = new Set(["done", "waiting", "blocked", "no_ready_work"]);
-const NOT_A_PERSON = /^(?:me|myself|i|us|nobody|no one|none|n\/a|na|the user|user|agent|an agent|the agent|a session|session|ci|the system|system|tbd|unknown|someone|anyone)$/iu;
 // Chores a deterministic tool can do; a person is never the step that restarts them.
 const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
 const FORK_OR_PR_ACTION = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/giu;
@@ -34,12 +46,12 @@ function isToolable(resume) {
   return false;
 }
 const FORM = `Ending: done; shipped: <PR or run URL or commit sha this session produced>
-Ending: waiting; on: <named event>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
-Ending: blocked; on: <named person>; resume: <exact step that restarts the work>
+Ending: waiting; on: <named event>; condition: <optional verified GitHub PR, Actions run/job, or issue URL>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
+Ending: blocked; on: <verified person from this desk or host>; resume: <exact step that restarts the work>
 Ending: no ready work; checked: <where you looked for ready work>`;
 const TURN_END_FORM = `task_focus({ turn_end: { kind: "done", shipped: "<PR or run URL or commit sha this session produced>" } })
-task_focus({ turn_end: { kind: "waiting", on: "<named event>", wake: "<automation id from save_session_automation or get_session_automation>", expires: "<ISO time within 7 days>", blocks: "<what cannot move>" } })
-task_focus({ turn_end: { kind: "blocked", on: "<named person>", resume: "<exact step that restarts the work>" } })
+task_focus({ turn_end: { kind: "waiting", on: "<named event>", condition: "<optional verified GitHub PR, Actions run/job, or issue URL>", wake: "<automation id from save_session_automation or get_session_automation>", expires: "<ISO time within 7 days>", blocks: "<what cannot move>" } })
+task_focus({ turn_end: { kind: "blocked", on: "<verified person from this desk or host>", resume: "<exact step that restarts the work>" } })
 task_focus({ turn_end: { kind: "no_ready_work", checked: "<where you looked for ready work>" } })`;
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -69,7 +81,9 @@ function structuredEnding(raw) {
   if (!plain(raw) || !text(raw.kind) || !STRUCTURED_KINDS.has(raw.kind)) return null;
   const out = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (key !== "kind" && text(value) && value.trim()) out[key.toLowerCase()] = value.trim();
+    if (key === "kind") continue;
+    if (text(value) && value.trim()) out[key.toLowerCase()] = value.trim();
+    else if (key.toLowerCase() === "condition" && value !== undefined) out.condition = "";
   }
   return { kind: raw.kind === "no_ready_work" ? "no ready work" : raw.kind, fields: out };
 }
@@ -77,12 +91,15 @@ function structuredEnding(raw) {
 // Judges an ending against evidence taken from the transcript. Returns { ok: true, record } or { ok: false, why }.
 function judge(ending, evidence, now, structured = false) {
   if (!ending) return { ok: false, why: structured ? "no valid `turn_end` closure was recorded via `task_focus`" : "no `Ending:` line closes the reply" };
+  const ev = plain(evidence) ? evidence : {};
+  const tools = Array.isArray(ev.tools) ? ev.tools : [];
+  const wakes = Array.isArray(ev.wakes) ? ev.wakes : [];
   const f = ending.fields;
   if (ending.kind === "done") {
     const ref = f.shipped ?? "";
     const shaped = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/(?:pull\/\d+|actions\/runs\/\d+)\b/u.test(ref) || /^[0-9a-f]{7,40}$/iu.test(ref);
     if (!shaped) return { ok: false, why: "`done` needs `shipped:` with a PR or run URL or a commit sha" };
-    if (!evidence.tools.includes(ref.toLowerCase())) return { ok: false, why: `\`shipped: ${ref}\` appears in no tool result of this session, so it is not something this session produced` };
+    if (!tools.includes(ref.toLowerCase())) return { ok: false, why: `\`shipped: ${ref}\` appears in no tool result of this session, so it is not something this session produced` };
     return { ok: true, record: { kind: "done", shipped: ref, ...(f.fixes ? { fixes: f.fixes } : {}) } };
   }
   if (ending.kind === "waiting") {
@@ -90,14 +107,40 @@ function judge(ending, evidence, now, structured = false) {
     const at = Date.parse(f.expires);
     if (!Number.isFinite(at) || at <= now) return { ok: false, why: "`expires:` must be an ISO time in the future" };
     if (at - now > MAX_WAIT_MS) return { ok: false, why: "`expires:` is more than 7 days out; a longer wait is a decision for a person (`blocked`)" };
-    if (f.wake.length < 4 || !evidence.wakes.includes(f.wake.toLowerCase())) return { ok: false, why: `no schedule, automation or watch this session registered carries \`wake: ${f.wake}\`; register one, then cite its id` };
-    return { ok: true, record: { kind: "waiting", on: f.on, wake: f.wake, expires: new Date(at).toISOString(), blocks: f.blocks } };
+    if (f.wake.length < 4 || !wakes.includes(f.wake.toLowerCase())) return { ok: false, why: `no schedule, automation or watch this session registered carries \`wake: ${f.wake}\`; register one, then cite its id` };
+    let condition = { kind: "unverified", verified: false, reason: "no_condition_identity" };
+    if (Object.hasOwn(f, "condition")) {
+      const parsed = parseConditionUrl(f.condition);
+      if (!parsed) {
+        return { ok: false, why: `\`condition: ${f.condition}\` is not a supported GitHub pull request, Actions run/job, or issue URL; omit \`condition\` for an unsupported wait (which stays unverified)` };
+      }
+      const observed = matchObservedCondition(parsed, ev.conditions);
+      if (!observed) {
+        return { ok: false, why: `\`condition: ${f.condition}\` was not observed in a verified GitHub tool result for this card; inspect it with a single simple \`gh\` command first, then cite its URL` };
+      }
+      condition = { ...parsed, verified: true, source: observed.source };
+    }
+    return { ok: true, record: { kind: "waiting", on: f.on, condition, wake: f.wake, expires: new Date(at).toISOString(), blocks: f.blocks } };
   }
   if (ending.kind === "blocked") {
-    if (!f.on || NOT_A_PERSON.test(f.on)) return { ok: false, why: "`blocked` needs `on:` naming a person, not a system or yourself" };
+    const rawOn = f.on ?? "";
+    const normalizedOn = normalizePersonName(rawOn);
+    if (!normalizedOn || NOT_A_PERSON.test(rawOn) || NOT_A_PERSON.test(normalizedOn) || BOT_SUFFIX.test(normalizedOn)) {
+      return { ok: false, why: "`blocked` needs `on:` naming a verified person from this desk or host" };
+    }
+    const match = matchVerifiedPerson(rawOn, ev.people);
+    if (!match) {
+      const sources = personSourceSummary(ev.people);
+      return {
+        ok: false,
+        why: sources
+          ? `\`blocked\` \`on: ${rawOn}\` matches no verified person from this desk or host (${sources}); name a verified person or use \`waiting\` for a system event`
+          : "`blocked` cannot verify `on:` because no authoritative person source was found on this desk or host (checked crew roster `_meta/desks.md`, `gh` `hosts.yml`, and `git` `user.name`)",
+      };
+    }
     if (!f.resume || f.resume.length < 8) return { ok: false, why: "`blocked` needs `resume:` with the exact step that restarts the work" };
     if (isToolable(f.resume)) return { ok: false, why: "`resume:` hands the person a chore a tool can do (sign-in, token, secret, click, fork/PR, expiring auth URL, command); exhaust host credentials and local tools unread, build a deterministic tool if needed, and keep going. Block on a person only for their voice, decision, money or a credential only they hold" };
-    return { ok: true, record: { kind: "blocked", on: f.on, resume: f.resume } };
+    return { ok: true, record: { kind: "blocked", on: f.on, person_source: match.source, resume: f.resume } };
   }
   if (!f.checked || f.checked.length < 8) return { ok: false, why: "`no ready work` needs `checked:` naming where you looked (the roadmap's ready list, the issue queue)" };
   return { ok: true, record: { kind: "no_ready_work", checked: f.checked } };
@@ -115,7 +158,7 @@ function parse(value) {
 }
 
 function state(sessionId) {
-  return { calls: new Map(), target: null, status: null, session: sessionId, produced: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false,
+  return { calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
     human: null, interrupted: false, corrected: false, final: null, turnEnd: null, turnEndAttempted: false, envelope: false };
 }
 
@@ -144,16 +187,15 @@ function simpleCommand(command) {
 
 // What a recognized shell call produced, as a lowercase reference taken from its own result, or null. Only a PR URL printed last by a single
 // `gh pr create` / `gh ouro-pr`, or the sha in a single `git commit`'s `[branch sha]` line. A result that says the PR already exists is not new work.
-function producedBy(command, raw) {
-  const w = simpleCommand(command);
-  if (!w || w.includes("--dry-run") || w.includes("--web") || w.includes("-w")) return null;
+function producedBy(words, raw) {
+  if (!words || words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return null;
   const lines = raw.split(/\r?\n/u).map(x => x.trim()).filter(Boolean);
-  if (w[0] === "gh" && (w[1] === "pr" && w[2] === "create" || w[1] === "ouro-pr" && (w[2] === undefined || w[2].startsWith("-")))) {
+  if (words[0] === "gh" && (words[1] === "pr" && words[2] === "create" || words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-")))) {
     if (/already exists/iu.test(raw)) return null;
     const last = lines.filter(x => !/^ouro-pr:/u.test(x)).at(-1);
     return last && PR_URL.test(last) ? last.toLowerCase() : null;
   }
-  if (w[0] === "git" && w[1] === "commit") {
+  if (words[0] === "git" && words[1] === "commit") {
     for (const line of lines) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line); if (m) return m[1].toLowerCase(); }
   }
   return null;
@@ -162,6 +204,7 @@ function producedBy(command, raw) {
 function migrateCard(s, fromCard, toCard) {
   s.target = toCard;
   for (const item of s.produced) if (item.card === fromCard) item.card = toCard;
+  for (const item of s.observedConditions) if (item.card === fromCard) item.card = toCard;
   renameWakeCard(s.wake, fromCard, toCard);
 }
 
@@ -169,12 +212,25 @@ function toolDone(s, call, failed, content, eventTime) {
   if (!call || failed) return;
   const raw = resultText(content);
   if (SHELL.has(call.name)) {
-    const ref = producedBy(call.command, raw);
+    const words = simpleCommand(call.command);
+    const ref = producedBy(words, raw);
     if (ref && call.card) s.produced.push({ ref, card: call.card });
     else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
+    const conds = words ? observedConditionsFromShell(words, raw) : [];
+    if (conds.length && call.card) {
+      for (const cond of conds) s.observedConditions.push({ ...cond, card: call.card });
+    } else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) {
+      s.unrecognizedCondition = true;
+    }
   } else if (call.name === "save_session_automation" || call.name === "get_session_automation") {
     recordWakeTool(s.wake, { name: call.name, clear: call.clear, card: call.card, seq: call.seq, eventTime, value: parse(content) });
   } else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) s.unsupported.add(call.name);
+  else if (!call.kind) {
+    const conds = observedConditionsFromTool(call.name, parse(content));
+    if (conds.length && call.card) {
+      for (const cond of conds) s.observedConditions.push({ ...cond, card: call.card });
+    }
+  }
   if (!call.kind) return;
   const value = parse(content);
   if (call.kind === "task_focus") {
@@ -416,12 +472,17 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const final = host === "claude" ? payload.last_assistant_message : s.final;
   if (!text(final)) return failure("final_reply_unavailable");
   const at = now();
-  // Only what was produced or registered under the card now focused counts: another card's output, or output before any focus, is not this job's proof.
-  const evidence = { tools: s.produced.filter(x => x.card === s.target).map(x => x.ref),
-    wakes: activeWakesForCard(s.wake, s.target, at) };
   const ending = s.turnEndAttempted ? s.turnEnd : endingOf(final);
+  // Only what was produced, observed, or registered under the card now focused counts: another card's output, or output before any focus, is not this job's proof.
+  const evidence = {
+    tools: s.produced.filter(x => x.card === s.target).map(x => x.ref),
+    wakes: activeWakesForCard(s.wake, s.target, at),
+    conditions: s.observedConditions.filter(x => x.card === s.target),
+    people: ending?.kind === "blocked" ? resolveAuthoritativePeople({ cwd: payload.cwd, env }) : [],
+  };
   const verdict = judge(ending, evidence, at, true);
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
+  if (!verdict.ok && ending?.kind === "waiting" && s.unrecognizedCondition && Object.hasOwn(ending.fields, "condition")) verdict.why += "; a shell command here mentioned gh pr, gh run, gh issue or gh ouro-pr but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
   if (verdict.ok) {
@@ -439,7 +500,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
 // Headless lanes (no transcript, no hooks): `check` reads the lane's output file and judges its last `Ending:` line.
 // A `done` counts only if GitHub shows an open or merged PR for the lane's branch (a closed, unmerged one does not) that was created at or after the job's start (`--since`), so a reused branch name cannot be satisfied by an earlier job's PR, since the output file is the agent's own words.
 // `waiting` is refused: a headless lane has no registered wake to verify. Exit 0 = acceptable and recorded, 10 = not shipped, 2 = bad call, 3 = the ledger could not be written.
-function headlessCheck({ session, output, repo, head, card = head, prExists, env = process.env, now = Date.now }) {
+function headlessCheck({ session, output, repo, head, card = head, prExists, env = process.env, cwd = null, deskRoot = null, people, now = Date.now }) {
   const at = now();
   const ending = endingOf(output);
   let verdict;
@@ -447,7 +508,12 @@ function headlessCheck({ session, output, repo, head, card = head, prExists, env
   else if (ending && ending.kind === "done") {
     const pr = prExists(repo, head);
     verdict = pr ? { ok: true, record: { kind: "done", shipped: pr, ...(ending.fields.fixes ? { fixes: ending.fields.fixes } : {}) } } : { ok: false, why: `\`done\` but GitHub shows no pull request for ${head} in ${repo}; push the branch and open one` };
-  } else verdict = judge(ending, { tools: [], wakes: [] }, at);
+  } else {
+    const resolvedPeople = ending?.kind === "blocked"
+      ? (Array.isArray(people) ? people : resolveAuthoritativePeople({ cwd, env, deskRoot }))
+      : [];
+    verdict = judge(ending, { tools: [], wakes: [], conditions: [], people: resolvedPeople }, at);
+  }
   const written = record(env, { session, host: "headless", at: new Date(at).toISOString(), card, ending: verdict.ok ? verdict.record : { kind: "unverified", why: verdict.why } });
   // Exit 0 promises the ending was recorded, so an accepted ending the ledger cannot hold is its own operational failure, never a quiet 0; a rejected one stays 10 and keeps the lane working.
   if (!written.ok && verdict.ok) {
@@ -474,7 +540,7 @@ function cli(argv) {
     const r = require("node:child_process").spawnSync("gh", ["pr", "list", "--repo", repo, "--head", head, "--state", "all", "--json", "url,state,createdAt", "--limit", "20"], { encoding: "utf8", windowsHide: true });
     try { return JSON.parse(r.stdout).find(p => (p.state === "OPEN" || p.state === "MERGED") && Date.parse(p.createdAt) >= since)?.url ?? null; } catch { return null; }
   };
-  const r = headlessCheck({ session: a.session.replace(/[^\w.-]/gu, "_"), output, repo: a.repo, head: a["pr-head"], card: a.card.trim(), prExists });
+  const r = headlessCheck({ session: a.session.replace(/[^\w.-]/gu, "_"), output, repo: a.repo, head: a["pr-head"], card: a.card.trim(), prExists, cwd: process.cwd(), deskRoot: a.desk ?? null });
   if (r.text) (r.code === 3 ? process.stderr : process.stdout).write(`${r.text}\n`);
   return r.code;
 }
