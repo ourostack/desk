@@ -91,6 +91,14 @@ test("the Agency spec is the pinned ourostack/desk plugin on main for the sessio
   assert.equal(deriveAgencySpec({ env: {}, agentHost: "copilot", pluginRoot: nullEntry.pluginRoot, running: "3.2.0-alpha.153", homeDir: nullEntry.home }), null)
   // A path that only looks like a session copy falls back to the home directory's Agency data.
   assert.equal(deriveAgencySpec({ env: {}, agentHost: "copilot", pluginRoot: "/x/plugins/sessions", running: "3.2.0-alpha.153", homeDir: home }), SPEC)
+  // An unreadable or blank running version never matches a versionless or null-version @main cache entry.
+  const versionless = await agency({ index: { [SPEC]: { dir_name: "aaa" } } })
+  for (const manifest of [{}, { version: null }, { version: "" }]) {
+    await fs.writeFile(path.join(versionless.home, ".local", "agency", "plugins", "cache", "entries", "aaa", "plugin.json"), JSON.stringify(manifest))
+    for (const running of [null, undefined, ""]) {
+      assert.equal(deriveAgencySpec({ env: {}, agentHost: "copilot", pluginRoot: versionless.pluginRoot, running, homeDir: versionless.home }), null)
+    }
+  }
 })
 
 test("the plan per host; Copilot only for an installed plugin, never a dev checkout or --plugin-dir", async () => {
