@@ -1552,3 +1552,71 @@ test("#1820: commitPaths reports underlying error, signal, or silent exit status
     assert.match(result.stderr, match)
   }
 })
+
+// #2154: commitIndexPaths never contradicts readback:"unknown" with "nothing was committed:", and never misclassifies
+// a budget exhaustion or symbolic-ref read error as "the checkout left main while the hooks ran".
+test("#2154: budget exhaustion before branchNow reports budget exhaustion without falsely claiming the checkout left main or contradicting unknown", async (t) => {
+  const root = await stagedChange()
+  const before = headOf632(root)
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  const budget = spendsTheBudget(t, (verb) => (verb[0] === "update-index" ? "ran" : null))
+  const result = commitIndexPaths(root, ["a.txt"], entries, "save", budget.spawn)
+  assert.deepEqual(budget.past(), [], "no Git call runs past the budget")
+  assert.equal(budget.dispatched("update-ref"), 0)
+  assert.equal(headOf632(root), before)
+  assert.deepEqual([result.ok, result.readback], [false, "unknown"])
+  assert.match(result.stderr, /time budget ran out before the branch was moved/u)
+  assert.match(result.stderr, /Desk did not move main, and no time remained to read back HEAD/u)
+  assert.doesNotMatch(result.stderr, /^nothing was committed:/u)
+  assert.doesNotMatch(result.stderr, /checkout left main/u)
+})
+
+test("#2154: an unreadable symbolic-ref after hooks never claims the checkout left main", async () => {
+  const root = await stagedChange()
+  const before = headOf632(root)
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  let symbolicReads = 0
+  const spawn = (command, args, options) => {
+    if (args[2] === "symbolic-ref" && args.includes("HEAD") && ++symbolicReads === 4) {
+      return { status: 128, stdout: "", stderr: "fatal: transient lock on HEAD" }
+    }
+    return spawnSync(command, args, options)
+  }
+  const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn)
+  assert.equal(symbolicReads, 4)
+  assert.equal(headOf632(root), before)
+  assert.deepEqual([result.ok, result.readback], [false, "absent"])
+  assert.match(result.stderr, /git symbolic-ref could not read HEAD while the hooks ran: fatal: transient lock on HEAD/u)
+  assert.doesNotMatch(result.stderr, /checkout left main/u)
+})
+
+test("#2154: when the checkout genuinely leaves main and read-back is unknown, stderr drops the contradictory 'nothing was committed:' prefix", async () => {
+  const root = await stagedChange()
+  const mainHead = headOf632(root)
+  git(root, ["branch", "elsewhere"])
+  git(root, ["checkout", "-q", "elsewhere"])
+  await fs.writeFile(path.join(root, "a.txt"), "elsewhere-edit\n")
+  git(root, ["add", "--", "a.txt"])
+  git(root, ["commit", "-q", "-m", "elsewhere change"])
+  git(root, ["checkout", "-q", "main"])
+  await fs.writeFile(path.join(root, "a.txt"), "two\n")
+  git(root, ["add", "--", "a.txt"])
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+
+  let switched = false
+  const spawn = (command, args, options) => {
+    const out = spawnSync(command, args, options)
+    if (!switched && args[2] === "commit-tree") {
+      switched = true
+      git(root, ["symbolic-ref", "HEAD", "refs/heads/elsewhere"])
+    }
+    return out
+  }
+  const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn)
+  assert.equal(switched, true)
+  assert.equal(git(root, ["rev-parse", "refs/heads/main"]).trim(), mainHead, "main was not moved")
+  assert.deepEqual([result.ok, result.readback], [false, "unknown"])
+  assert.match(result.stderr, /the checkout left main while the hooks ran \(HEAD is now on elsewhere\)/u)
+  assert.match(result.stderr, /Desk did not move main, but HEAD could not be confirmed unchanged/u)
+  assert.doesNotMatch(result.stderr, /^nothing was committed:/u)
+})

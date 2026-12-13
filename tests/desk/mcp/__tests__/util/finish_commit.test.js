@@ -653,7 +653,8 @@ test("a Git answer with no output streams at all is read as a failure with nothi
   const answer = finish(root, ["notes.md"], "save notes", committed, { spawnGit: answered("rev-parse", { status: 1, stdout: undefined, stderr: undefined }) })
   assert.equal(answer.state, "unknown", answer.reason)
   const missing = finish(root, ["notes.md"], "save notes", committed, { spawnGit: (cmd, args, opts) => spawnSync(args[2] === "symbolic-ref" ? "git-that-does-not-exist" : cmd, args, opts) })
-  assert.equal(missing.state, "held", "a Git that cannot start is not on a branch")
+  assert.equal(missing.state, "unknown", "a Git that cannot start cannot prove the checkout left the branch")
+  assert.match(missing.reason, /git symbolic-ref could not read HEAD/u)
 })
 
 test("each read the qualification needs and cannot make is unknown, and nothing moves", () => {
@@ -1301,4 +1302,71 @@ test("a hostile launch environment present before import is neutralized for help
   } finally {
     removeTreeSync(base)
   }
+})
+
+// #2154: unreadable branch/HEAD checks during qualification or commit never falsely report that the checkout left main.
+test("#2154: unreadable or empty symbolic-ref and post-check branch/HEAD failures are classified truthfully", () => {
+  const { root, committed } = readyChange()
+  const before = snapshot(root, ["notes.md"])
+
+  const emptyBranch = finish(root, ["notes.md"], "save notes", committed, {
+    spawnGit: answered("symbolic-ref", { status: 0, stdout: "\n", stderr: "" }),
+  })
+  assert.equal(emptyBranch.state, "unknown")
+  assert.match(emptyBranch.reason, /empty branch name/u)
+
+  const readFailed = finish(root, ["notes.md"], "save notes", committed, {
+    spawnGit: answered("symbolic-ref", { status: 128, stdout: "", stderr: "fatal: unreadable HEAD" }),
+  })
+  assert.equal(readFailed.state, "unknown")
+  assert.match(readFailed.reason, /fatal: unreadable HEAD/u)
+  assert.doesNotMatch(readFailed.reason, /not on a branch/u)
+
+  // Before hooks (branchNow): unreadable branch, detached HEAD, switched branch, and unreadable HEAD.
+  const unreadableBefore = finish(root, ["notes.md"], "save notes", committed, {
+    commit: true,
+    spawnGit: answered("symbolic-ref", { status: 128, stdout: "", stderr: "fatal: transient lock" }, { nth: 2 }),
+  })
+  assert.equal(unreadableBefore.state, "unknown")
+  assert.match(unreadableBefore.reason, /git symbolic-ref could not read HEAD before the hooks ran: fatal: transient lock/u)
+  assert.doesNotMatch(unreadableBefore.reason, /moved after the checks/u)
+
+  const detachedBefore = finish(root, ["notes.md"], "save notes", committed, {
+    commit: true,
+    spawnGit: answered("symbolic-ref", { status: 1, stdout: "", stderr: "" }, { nth: 2 }),
+  })
+  assert.equal(detachedBefore.state, "held")
+  assert.match(detachedBefore.reason, /left main before the hooks ran \(HEAD is now detached\)/u)
+
+  const switchedBefore = finish(root, ["notes.md"], "save notes", committed, {
+    commit: true,
+    spawnGit: answered("symbolic-ref", { status: 0, stdout: "elsewhere\n", stderr: "" }, { nth: 2 }),
+  })
+  assert.equal(switchedBefore.state, "held")
+  assert.match(switchedBefore.reason, /left main before the hooks ran \(HEAD is now on elsewhere\)/u)
+
+  const unreadHeadBefore = finish(root, ["notes.md"], "save notes", committed, {
+    commit: true,
+    spawnGit: answered("rev-parse", { status: 128, stdout: "", stderr: "fatal: head unreadable" }, { nth: 2, when: (args) => args.includes("--verify") }),
+  })
+  assert.equal(unreadHeadBefore.state, "unknown")
+  assert.match(unreadHeadBefore.reason, /git rev-parse could not read HEAD/u)
+
+  // After hooks (branchLast): unreadable branch stays unknown; detached/switched HEAD names which happened.
+  const unreadableAfter = finish(root, ["notes.md"], "save notes", committed, {
+    commit: true,
+    spawnGit: answered("symbolic-ref", { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }) }, { nth: 3 }),
+  })
+  assert.equal(unreadableAfter.state, "unknown")
+  assert.match(unreadableAfter.reason, /git symbolic-ref could not read HEAD while the hooks ran: ETIMEDOUT/u)
+  assert.doesNotMatch(unreadableAfter.reason, /checkout left main/u)
+
+  const detachedAfter = finish(root, ["notes.md"], "save notes", committed, {
+    commit: true,
+    spawnGit: answered("symbolic-ref", { status: 1, stdout: "", stderr: "" }, { nth: 3 }),
+  })
+  assert.equal(detachedAfter.state, "held")
+  assert.match(detachedAfter.reason, /the checkout left main while the hooks ran \(HEAD is now detached\)/u)
+
+  assertNothingMoved(root, before, "none of the failed checks moved HEAD or touched the index")
 })

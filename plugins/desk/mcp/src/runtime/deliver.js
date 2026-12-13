@@ -27,6 +27,8 @@ import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
 import { loadGrayMatter } from "../desk/organization.js"
+import { nextStepText } from "../desk/card-text.js"
+import { replaceNextStep } from "../tools/task-body.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
@@ -255,6 +257,21 @@ function readsAsMapping(frontmatter) {
   return readMapping(`---\n${frontmatter}---\n`) !== null
 }
 
+// Reconciles the single `**Next step:**` paragraph after a line-union body merge so concurrent updates never stack
+// duplicate paragraphs: the side that changed it wins, or the newer side when both changed it (or on add/add).
+function reconcileNextStep({ baseBody, newerBody, olderBody, baseState, body }) {
+  const newerNext = nextStepText(newerBody)
+  const olderNext = nextStepText(olderBody)
+  if (newerNext === null && olderNext === null) return body
+  let chosen = newerNext
+  if (baseState === "empty") chosen = newerNext ?? olderNext
+  else {
+    const baseNext = nextStepText(baseBody)
+    if (olderNext !== baseNext && newerNext === baseNext) chosen = olderNext
+  }
+  return chosen === null ? body : replaceNextStep(body, chosen)
+}
+
 /**
  * Merges a conflicted Desk text file, or returns `null` when it cannot be merged safely (the caller leaves the conflict
  * unresolved). `union(base, ours, theirs)` is a line merge that keeps both sides' lines; it is used for text with no header
@@ -279,7 +296,17 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
   const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }) : [b, o, t].every((m) => plainBlocks(m[1], matter(m[0], {}).data) !== null) ? mergeFrontmatter(b[1], newer[1], older[1]) : null
   if (frontmatter === null || !readsAsMapping(frontmatter)) return null
-  const body = union(base.slice(b === null ? 0 : b[0].length), ours.slice(o[0].length), theirs.slice(t[0].length))
+  const baseBody = base.slice(b === null ? 0 : b[0].length)
+  const oursBody = ours.slice(o[0].length)
+  const theirsBody = theirs.slice(t[0].length)
+  const mergedBody = union(baseBody, oursBody, theirsBody)
+  const body = reconcileNextStep({
+    baseBody,
+    newerBody: newerIsOurs ? oursBody : theirsBody,
+    olderBody: newerIsOurs ? theirsBody : oursBody,
+    baseState,
+    body: mergedBody,
+  })
   return `---\n${frontmatter}---\n${body}`
 }
 
@@ -1068,6 +1095,9 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     // Only commits inside the captured head are pushed, so only those may be acknowledged: HEAD can move during the fetch.
     const effectiveDelivered = [...new Set([...delivered, ...(promoted?.delivered ?? [])])]
     const commits = activeQuarantine === null ? undeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head }) : null
+    if (activeQuarantine === null && commits === null) {
+      return failedState("pending_unreadable", "Run the push again: git rev-list returned non-zero while listing local commits waiting to be pushed", promotedMeta(activeQuarantine, promoted))
+    }
     if (activeQuarantine === null && commits.length === 0) {
       if (promoted !== null) {
         return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: promoted.delivered, skipped: [], activeQuarantine: null, promoted })

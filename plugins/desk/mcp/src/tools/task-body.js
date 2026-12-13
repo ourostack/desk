@@ -12,6 +12,7 @@ const NEXT_STEP_MARKER = "**Next step:**"
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/u
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/u
 const HEADING = /^#{1,6}\s/u
+const LABEL_LINE = /^\*\*[^*\n]+:\*\*/u
 
 /** One logical line: a note or next step never carries the line breaks that would split a bullet or paragraph. */
 function oneLine(text) {
@@ -42,10 +43,10 @@ function appendParagraph(body, paragraph, eol) {
   return `${trimmed === "" ? "" : `${trimmed}${eol}${eol}`}${paragraph}${eol}`
 }
 
-/** Where the paragraph that starts at `start` ends: at a blank line, a list item, a heading or a fence. */
+/** Where the paragraph that starts at `start` ends: at a blank line, a list item, a heading, a bold label or a fence. */
 function paragraphEnd(lines, fenced, start) {
   let end = start + 1
-  while (end < lines.length && lines[end].trim() !== "" && !LIST_ITEM.test(lines[end]) && !HEADING.test(lines[end]) && !fenced[end]) end += 1
+  while (end < lines.length && lines[end].trim() !== "" && !LIST_ITEM.test(lines[end]) && !HEADING.test(lines[end]) && !LABEL_LINE.test(lines[end]) && !fenced[end]) end += 1
   return end
 }
 
@@ -70,8 +71,8 @@ export function replaceNextStep(body, text) {
       replaced = true
       index = end
     } else {
-      // A duplicate goes, with the blank line that separated it.
-      index = end < lines.length && lines[end].trim() === "" ? end + 1 : end
+      // A duplicate goes, with the blank line that separated it (never the trailing newline sentinel at EOF).
+      index = end < lines.length - 1 && lines[end].trim() === "" ? end + 1 : end
     }
   }
   return replaced ? out.join(eol) : appendParagraph(body, paragraph, eol)

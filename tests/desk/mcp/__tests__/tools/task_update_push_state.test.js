@@ -290,3 +290,38 @@ test("a preflight that cannot read the counts is recorded by the worker and in t
   assert.equal(readable.desk_push_blocked, "pending_unreadable")
   assert.match(readable.desk_note, /up to \d+ local Desk commit/u)
 })
+
+test("#2187: log-only task_update surfaces retained push blocks, failed scheduling, and unreadable status", async () => {
+  // 1. Diverged clone with retained conflict block.
+  const diverged = await fixture()
+  await conflictWithOrigin(diverged)
+  const worker = await runPushWorker({ root: diverged.root, clock: instantClock, retryDelaysMs: [], fileProblem() {} })
+  assert.equal(worker.result, "blocked")
+  const blockedLog = await update(diverged.root, { log: "Entry while diverged." })
+  assert.equal(blockedLog.status, "logged")
+  assert.equal(blockedLog.desk_push_blocked, "conflict")
+  assert.ok(blockedLog.desk_unpushed >= 1)
+  assert.match(blockedLog.desk_note, /not on the remote yet/u)
+  assert.match(blockedLog.desk_note, /Fix: run node .*sync-push\.js/u)
+
+  // 2. Clean clone with 0 commits ahead where log scheduling fails synchronously (push_not_started).
+  const failedStart = await fixture()
+  const failing = (args) => schedulePush({ ...args, spawnWorker() { throw new Error("spawn EAGAIN") } })
+  const unstartedLog = await update(failedStart.root, { log: "Entry whose worker failed to start." }, { schedulePush: failing })
+  assert.equal(unstartedLog.status, "logged")
+  assert.equal(unstartedLog.desk_push_blocked, "push_not_started")
+  assert.equal("desk_unpushed" in unstartedLog, false, "0 committed unpushed commits is not reported as a misleading zero")
+  assert.match(unstartedLog.desk_note, /local Desk changes are only on this machine/u)
+  assert.match(unstartedLog.desk_note, /Fix: run node .*sync-push\.js/u)
+
+  // 3. Clean clone with 0 commits ahead where status.json is unreadable.
+  const corrupt = await fixture()
+  const file = syncStatusPath({ root: corrupt.root, env: process.env })
+  mkdirSync(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, "{not json")
+  const corruptLog = await update(corrupt.root, { log: "Entry with unreadable status." })
+  assert.equal(corruptLog.status, "logged")
+  assert.equal(corruptLog.desk_push_blocked, "status_unreadable")
+  assert.equal("desk_unpushed" in corruptLog, false)
+  assert.match(corruptLog.desk_note, /local Desk changes are waiting on this machine/u)
+})
