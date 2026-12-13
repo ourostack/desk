@@ -61,8 +61,8 @@ const clockOf = () => { let now = 0; return { now: () => (now += 100_000), sleep
 function pinnedBaseGh(origin, options = {}) {
   const prs = new Map()
   const main = () => git(origin, ["rev-parse", "refs/heads/main"])
-  const view = (pr) => {
-    const override = options.viewOverride?.(pr) ?? {}
+  const view = (pr, operation = "view") => {
+    const override = options.viewOverride?.(pr, operation) ?? {}
     return {
       number: pr.number, url: pr.url, state: pr.state, isDraft: false, headRefOid: pr.head,
       baseRefName: "main", baseRefOid: pr.base,
@@ -82,9 +82,9 @@ function pinnedBaseGh(origin, options = {}) {
     const byRef = (ref) => [...prs.values()].find((pr) => pr.url === ref || String(pr.number) === ref)
     if (args[0] === "label") return ok("")
     if (args[0] === "pr" && args[1] === "list" && !args.includes("--head")) {
-      return ok([...prs.values()].filter((pr) => pr.state === "OPEN").map((pr) => ({ ...view(pr), headRefName: pr.branch, createdAt: new Date(Date.now() - 480 * MINUTE).toISOString() })))
+      return ok([...prs.values()].filter((pr) => pr.state === "OPEN").map((pr) => ({ ...view(pr, "list"), headRefName: pr.branch, createdAt: new Date(Date.now() - 480 * MINUTE).toISOString() })))
     }
-    if (args[0] === "pr" && args[1] === "list") return ok(byBranch(args[args.indexOf("--head") + 1]) ? [view(byBranch(args[args.indexOf("--head") + 1]))] : [])
+    if (args[0] === "pr" && args[1] === "list") return ok(byBranch(args[args.indexOf("--head") + 1]) ? [view(byBranch(args[args.indexOf("--head") + 1]), "list")] : [])
     if (args[0] === "pr" && args[1] === "create") {
       const branch = args[args.indexOf("--head") + 1]
       const number = prs.size + 1
@@ -189,12 +189,13 @@ test("settlement rebases when a non-conflicting PR turns conflicting mid-poll, a
 
   options.pending = false
   let pr1Views = 0
-  options.viewOverride = (pr) => {
-    if (pr.number !== 1) return {}
+  options.viewOverride = (pr, operation) => {
+    if (pr.number !== 1 || operation !== "view") return {}
     pr1Views += 1
     return pr1Views === 1 ? { mergeable: "UNKNOWN" } : { mergeable: "CONFLICTING" }
   }
   const outcome = settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
+  assert.equal(pr1Views, 2, "settleList must view UNKNOWN first, then enter publishPullRequest and catch mid-poll CONFLICTING")
   assert.deepEqual(outcome.rebased, [gh.prs.get(1).url])
   assert.equal(gh.prs.get(1).state, "CLOSED")
   assert.equal(gh.prs.get(2).state, "MERGED")
