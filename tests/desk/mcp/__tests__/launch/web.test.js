@@ -83,7 +83,7 @@ if (verb === "open" && mode.startsWith("open-daemon-err")) {
 }
 if (verb === "open" && mode === "open-trapped-pipe") {
   process.on("SIGTERM", () => {})
-  const holder = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { detached: true, stdio: ["ignore", "inherit", "inherit"], windowsHide: true })
+  const holder = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { cwd: path.dirname(process.env.FAKE_PIPE_PID_FILE), detached: true, stdio: ["ignore", "inherit", "inherit"], windowsHide: true })
   holder.unref()
   fs.writeFileSync(process.env.FAKE_PIPE_PID_FILE, String(holder.pid))
   process.stderr.write("TRAPPED_PIPE_REASON\\n")
