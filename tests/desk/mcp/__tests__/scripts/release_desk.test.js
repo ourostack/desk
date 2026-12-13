@@ -748,3 +748,177 @@ test("a dry run whose release tests are all skipped fails, because only passing 
   assert.equal(repo.git("status", "--porcelain").stdout, "")
   removeTreeSync(repo.root)
 })
+
+// Runs the actual `Verify and push the release` workflow step against a real fixture bundle and scripted git-push outcomes.
+function pushFixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), "desk-push-"))
+  t.after(() => removeTreeSync(root))
+  const repo = path.join(root, "repo")
+  const runnerTemp = path.join(root, "runner-temp")
+  mkdirSync(path.join(repo, "plugins/desk"), { recursive: true })
+  mkdirSync(path.join(repo, "scripts"), { recursive: true })
+  mkdirSync(path.join(runnerTemp, "desk-release"), { recursive: true })
+  const git = (...args) => {
+    const res = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" })
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`)
+    return res.stdout.trim()
+  }
+  writeFileSync(
+    path.join(repo, "scripts/release-desk.cjs"),
+    'const DESK_VERSION_FILES = [\n  "plugins/desk/plugin.json",\n];\nconst CHANGELOG = "plugins/desk/CHANGELOG.md";\n',
+  )
+  writeFileSync(path.join(repo, "plugins/desk/plugin.json"), '{\n  "version": "3.2.980"\n}\n')
+  writeFileSync(path.join(repo, "plugins/desk/CHANGELOG.md"), "# desk plugin — changelog\n")
+  git("init", "-q", "-b", "main")
+  git("add", "--all")
+  git("commit", "-q", "-m", "base")
+  const base = git("rev-parse", "HEAD")
+  writeFileSync(path.join(repo, "plugins/desk/plugin.json"), '{\n  "version": "3.2.981"\n}\n')
+  writeFileSync(path.join(repo, "plugins/desk/CHANGELOG.md"), "# desk plugin — changelog\n\n## 3.2.981 — 2026-12-09\n")
+  git("add", "--all")
+  git("commit", "-q", "-m", "Release Desk 3.2.981")
+  const sha = git("rev-parse", "HEAD")
+  git("bundle", "create", path.join(runnerTemp, "desk-release/release.bundle"), "refs/heads/main", `^${base}`)
+  git("reset", "--hard", "--quiet", base)
+
+  const stepRun = stepNamed(releaseWorkflow().workflow.jobs.push, "Verify and push the release").run
+  const wrapper = `
+git() {
+  local args=("$@") idx=0
+  while [ "$idx" -lt "\${#args[@]}" ]; do
+    if [ "\${args[$idx]}" = "-c" ]; then idx=$((idx + 2)); continue; fi
+    break
+  done
+  if [ "\${args[$idx]:-}" != "push" ]; then
+    command git "$@"
+    return $?
+  fi
+  local count=0
+  if [ -f "$PUSH_STATE_DIR/count" ]; then count="$(cat "$PUSH_STATE_DIR/count")"; fi
+  count=$((count + 1))
+  printf '%s\\n' "$count" > "$PUSH_STATE_DIR/count"
+  printf '%s\\n' "$*" >> "$PUSH_STATE_DIR/push.log"
+  if [ -f "$PUSH_STATE_DIR/stdout.$count" ]; then cat "$PUSH_STATE_DIR/stdout.$count"; fi
+  if [ -f "$PUSH_STATE_DIR/stderr.$count" ]; then cat "$PUSH_STATE_DIR/stderr.$count" >&2; fi
+  local exit_code=0
+  if [ -f "$PUSH_STATE_DIR/exit.$count" ]; then exit_code="$(cat "$PUSH_STATE_DIR/exit.$count")"; fi
+  return "$exit_code"
+}
+gh() { printf '%s\\n' "$*" >> "$PUSH_STATE_DIR/gh.log"; }
+sleep() { printf '%s\\n' "$*" >> "$PUSH_STATE_DIR/sleep.log"; }
+${stepRun}
+`
+  let seq = 0
+  const runScenario = (attempts) => {
+    seq += 1
+    const stateDir = path.join(root, `state-${seq}`)
+    mkdirSync(stateDir, { recursive: true })
+    const outputFile = path.join(stateDir, "github-output")
+    const summaryFile = path.join(stateDir, "github-summary")
+    writeFileSync(outputFile, "")
+    writeFileSync(summaryFile, "")
+    attempts.forEach((attempt, idx) => {
+      const n = idx + 1
+      writeFileSync(path.join(stateDir, `exit.${n}`), String(attempt.exit ?? 0))
+      if (attempt.stdout !== undefined) writeFileSync(path.join(stateDir, `stdout.${n}`), attempt.stdout)
+      if (attempt.stderr !== undefined) writeFileSync(path.join(stateDir, `stderr.${n}`), attempt.stderr)
+    })
+    const result = spawnSync("bash", ["-c", wrapper], {
+      cwd: repo,
+      encoding: "utf8",
+      env: {
+        ...bareEnv,
+        RUNNER_TEMP: runnerTemp,
+        PUSH_STATE_DIR: stateDir,
+        PUSH_TOKEN: "fixture-token",
+        GH_TOKEN: "fixture-token",
+        GITHUB_REPOSITORY: "ourostack/desk",
+        GITHUB_OUTPUT: outputFile,
+        GITHUB_STEP_SUMMARY: summaryFile,
+        SHA: sha,
+        BASE: base,
+        SUMMARY: "Desk 3.2.981 from 1 changelog fragment(s): fixture.md",
+        RELEASE_STAGE: "auto",
+      },
+    })
+    const readLines = (name) => {
+      const full = path.join(stateDir, name)
+      return existsSync(full) ? readFileSync(full, "utf8").trim().split(/\r?\n/u).filter(Boolean) : []
+    }
+    return {
+      result,
+      pushes: readLines("push.log"),
+      sleeps: readLines("sleep.log"),
+      ghCalls: readLines("gh.log"),
+      output: readFileSync(outputFile, "utf8"),
+      summary: readFileSync(summaryFile, "utf8"),
+    }
+  }
+  return { sha, runScenario }
+}
+
+test("release push retries once with logging only on exact remote fatal error in commit_refs_rules", (t) => {
+  const { sha, runScenario } = pushFixture(t)
+  const transientPush = {
+    exit: 1,
+    stdout: `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (fatal error in commit_refs_rules\n)\n!\t${sha}:refs/heads/release\t[remote rejected] (fatal error in commit_refs_rules\n)\n`,
+    // Git's sideband pads remote lines with trailing spaces (observed in run 48190841256).
+    stderr: "remote: fatal error in commit_refs_rules        \nerror: failed to push some refs to 'github.com:ourostack/desk.git'\n",
+  }
+
+  // 1. Transient failure on attempt 1 followed by success on attempt 2 logs the retry and succeeds.
+  const recovered = runScenario([transientPush, { exit: 0, stdout: "To github.com:ourostack/desk.git\nDone\n" }])
+  assert.equal(recovered.result.status, 0, recovered.result.stdout + recovered.result.stderr)
+  assert.equal(recovered.pushes.length, 2, "retries once after the exact transient error")
+  assert.equal(recovered.pushes[0], recovered.pushes[1], "retry sends the exact same atomic push arguments")
+  assert.match(recovered.pushes[0], new RegExp(`--atomic --porcelain --no-verify origin ${sha}:refs/heads/main ${sha}:refs/heads/release$`, "u"))
+  assert.deepEqual(recovered.sleeps, ["5"])
+  assert.deepEqual(recovered.ghCalls, [])
+  assert.match(recovered.result.stdout, /::warning::.*fatal error in commit_refs_rules.*retrying once after 5s\./u)
+  assert.match(recovered.summary, /fatal error in commit_refs_rules.*retrying once after 5s\./u)
+  assert.match(recovered.summary, /Released Desk 3\.2\.981.*moved the release channel to it\./u)
+
+  // 2. Two consecutive transient failures stop after attempt 2 and exit non-zero (no infinite retry).
+  const repeated = runScenario([transientPush, transientPush, { exit: 0 }])
+  assert.equal(repeated.result.status, 1, repeated.result.stdout + repeated.result.stderr)
+  assert.equal(repeated.pushes.length, 2, "never attempts a third push")
+  assert.deepEqual(repeated.sleeps, ["5"])
+  assert.deepEqual(repeated.ghCalls, [])
+  assert.match(repeated.result.stdout, /::error::The release push was refused on attempt 2:/u)
+
+  // 3. Ordinary ruleset rejections (including one mentioning the phrase inside a rule bullet) fail immediately with zero retries.
+  for (const stderr of [
+    "remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - Changes must be made through a pull request.\nerror: failed to push some refs to 'github.com:ourostack/desk.git'\n",
+    "remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - fatal error in commit_refs_rules\nerror: failed to push some refs to 'github.com:ourostack/desk.git'\n",
+    "remote: fatal error in commit_refs_rules: unexpected suffix\nerror: failed to push some refs to 'github.com:ourostack/desk.git'\n",
+  ]) {
+    const denied = runScenario([{ exit: 1, stdout: `!\t${sha}:refs/heads/main\t[remote rejected] (GH013)\n`, stderr }, { exit: 0 }])
+    assert.equal(denied.result.status, 1, stderr)
+    assert.equal(denied.pushes.length, 1, `must not retry: ${stderr}`)
+    assert.deepEqual(denied.sleeps, [])
+    assert.deepEqual(denied.ghCalls, [])
+    assert.match(denied.result.stdout, /::error::The release push was refused:/u)
+  }
+
+  // 4. Non-fast-forward / fetch-first refusals hand off immediately on attempt 1 with zero retries.
+  const moved = runScenario([
+    { exit: 1, stdout: `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[rejected] (non-fast-forward)\nDone\n`, stderr: "error: failed to push some refs\n" },
+    { exit: 0 },
+  ])
+  assert.equal(moved.result.status, 0, moved.result.stdout + moved.result.stderr)
+  assert.equal(moved.pushes.length, 1, "must not retry when main moved")
+  assert.deepEqual(moved.sleeps, [])
+  assert.equal(moved.ghCalls.length, 1)
+  assert.match(moved.output, /^handed_off=true\r?$/mu)
+
+  // 5. If main moves during the retry delay, attempt 2 still hands off cleanly.
+  const movedOnRetry = runScenario([
+    transientPush,
+    { exit: 1, stdout: `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[rejected] (fetch first)\nDone\n`, stderr: "error: failed to push some refs\n" },
+  ])
+  assert.equal(movedOnRetry.result.status, 0, movedOnRetry.result.stdout + movedOnRetry.result.stderr)
+  assert.equal(movedOnRetry.pushes.length, 2)
+  assert.deepEqual(movedOnRetry.sleeps, ["5"])
+  assert.equal(movedOnRetry.ghCalls.length, 1)
+  assert.match(movedOnRetry.output, /^handed_off=true\r?$/mu)
+})
