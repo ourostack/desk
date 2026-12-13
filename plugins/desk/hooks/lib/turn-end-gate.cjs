@@ -83,7 +83,7 @@ function judge(ending, evidence, now, structured = false) {
     const shaped = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/(?:pull\/\d+|actions\/runs\/\d+)\b/u.test(ref) || /^[0-9a-f]{7,40}$/iu.test(ref);
     if (!shaped) return { ok: false, why: "`done` needs `shipped:` with a PR or run URL or a commit sha" };
     if (!evidence.tools.includes(ref.toLowerCase())) return { ok: false, why: `\`shipped: ${ref}\` appears in no tool result of this session, so it is not something this session produced` };
-    return { ok: true, record: { kind: "done", shipped: ref } };
+    return { ok: true, record: { kind: "done", shipped: ref, ...(f.fixes ? { fixes: f.fixes } : {}) } };
   }
   if (ending.kind === "waiting") {
     for (const key of ["on", "wake", "expires", "blocks"]) if (!f[key]) return { ok: false, why: `\`waiting\` needs \`${key}:\`` };
@@ -371,7 +371,7 @@ function headlessCheck({ session, output, repo, head, card = head, prExists, env
   if (ending && ending.kind === "waiting") verdict = { ok: false, why: "a headless lane cannot register a wake; end `done`, `blocked` on a person, or `no ready work`" };
   else if (ending && ending.kind === "done") {
     const pr = prExists(repo, head);
-    verdict = pr ? { ok: true, record: { kind: "done", shipped: pr } } : { ok: false, why: `\`done\` but GitHub shows no pull request for ${head} in ${repo}; push the branch and open one` };
+    verdict = pr ? { ok: true, record: { kind: "done", shipped: pr, ...(ending.fields.fixes ? { fixes: ending.fields.fixes } : {}) } } : { ok: false, why: `\`done\` but GitHub shows no pull request for ${head} in ${repo}; push the branch and open one` };
   } else verdict = judge(ending, { tools: [], wakes: [] }, at);
   const written = record(env, { session, host: "headless", at: new Date(at).toISOString(), card, ending: verdict.ok ? verdict.record : { kind: "unverified", why: verdict.why } });
   // Exit 0 promises the ending was recorded, so an accepted ending the ledger cannot hold is its own operational failure, never a quiet 0; a rejected one stays 10 and keeps the lane working.

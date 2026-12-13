@@ -322,6 +322,26 @@
       ]
     },
     {
+      "id": "cli:drains keepers poll",
+      "group": "drains-keep-moving",
+      "when": "A wake runner cycle that runs the keeper check, updates this host's heartbeat, and emits at most one bounded wake for the owner session when actionable findings are unacknowledged",
+      "effect": "write",
+      "errors": [
+        { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, has an invalid session or desks value, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, optional owner session, each peer's host and pinned publicKey, and absolute desks paths, then rerun keepers poll" },
+        { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" },
+        { "code": "desk-drains-busy", "means": "Another keepers poll or ack holds keepers.lock", "fix": "Wait for that process to finish, then rerun keepers poll" }
+      ]
+    },
+    {
+      "id": "cli:drains keepers ack",
+      "group": "drains-keep-moving",
+      "when": "After a runner delivers or fails to deliver a keeper wake, to mark unchanged findings delivered or keep the wake offered for retry",
+      "effect": "write",
+      "errors": [
+        { "code": "desk-drains-busy", "means": "keepers.lock belongs to a live keepers poll or ack, so the delivery result was not recorded", "fix": "Run the wake's done command again once the lock holder exits" }
+      ]
+    },
+    {
       "id": "cli:drains keepers identity",
       "group": "drains-keep-moving",
       "when": "Provisioning this host's keeper signing key so a peer can pin its public key; repeating it keeps the existing key",

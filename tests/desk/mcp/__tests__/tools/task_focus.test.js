@@ -432,6 +432,14 @@ test("task_focus accepts structured turn_end closures on the focused card or wit
   await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "paused" } }, statusContext }), /unsupported `turn_end\.kind`/u)
   await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "blocked", on: "Ari", resume: "go", extra: "bad" } }, statusContext }), /unexpected `turn_end` fields/u)
   await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "blocked", on: "Ari", resume: "   " } }, statusContext }), /requires `resume`/u)
+  // Optional fixes is accepted on done, trimmed, rejected when empty/non-string, and refused on other kinds.
+  const doneWithFixes = await taskFocus({ deskRoot: root, input: { turn_end: { kind: "done", shipped: "https://github.com/o/r/pull/9", fixes: "  CI on PR 9  " } }, statusContext })
+  assert.deepEqual(doneWithFixes.turn_end, { kind: "done", shipped: "https://github.com/o/r/pull/9", fixes: "CI on PR 9" })
+  const doneWithoutFixes = await taskFocus({ deskRoot: root, input: { turn_end: { kind: "done", shipped: "https://github.com/o/r/pull/9" } }, statusContext })
+  assert.deepEqual(doneWithoutFixes.turn_end, { kind: "done", shipped: "https://github.com/o/r/pull/9" })
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "done", shipped: "https://github.com/o/r/pull/9", fixes: "   " } }, statusContext }), /must be a non-empty string when given/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "done", shipped: "https://github.com/o/r/pull/9", fixes: 123 } }, statusContext }), /must be a non-empty string when given/u)
+  await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "no_ready_work", checked: "roadmap", fixes: "CI" } }, statusContext }), /unexpected `turn_end` fields/u)
 })
 
 test("renaming the focused task's track carries the focus along (#1811)", async () => {
