@@ -82,6 +82,7 @@ export const taskFocus = defineAction({
       fields: {
         kind: field.enum({ label: "Kind", description: "Turn ending kind: done, waiting, blocked, or no_ready_work.", values: ["done", "waiting", "blocked", "no_ready_work"] }),
         shipped: field.string({ label: "Shipped", description: "For done: PR or CI run URL or commit sha this session produced.", optional: true }),
+        fixes: field.string({ label: "Fixes", description: "For done when resolving an owned-system wait: the waited `on` name this pull request fixes.", optional: true }),
         on: field.string({ label: "On", description: "For waiting (named event) or blocked (named person).", optional: true }),
         wake: field.string({ label: "Wake", description: "For waiting: automation id returned by save_session_automation or get_session_automation.", optional: true }),
         expires: field.string({ label: "Expires", description: "For waiting: ISO 8601 timestamp within 7 days.", optional: true }),

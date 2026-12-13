@@ -469,6 +469,12 @@
               "optional": true,
               "kind": "string"
             },
+            "fixes": {
+              "label": "Fixes",
+              "description": "For done when resolving an owned-system wait: the waited `on` name this pull request fixes.",
+              "optional": true,
+              "kind": "string"
+            },
             "on": {
               "label": "On",
               "description": "For waiting (named event) or blocked (named person).",

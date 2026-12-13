@@ -12,7 +12,7 @@ import { pollRelays, readRelayConfig, readRelayStates, relayPaths, relayStatusLi
 import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines } from "./pluginless-runtimes.js"
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
-import { keepersCheck, readKeeperConfig } from "./keepers.js"
+import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
 import { claimCard, leasePaths, leaseStatus } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
@@ -96,6 +96,24 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
   const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def, run })
+  const runKeeper = async (input, run) => {
+    const home = drainsHome({ env })
+    const paths = pathsOf(keeperPaths({ env }), input)
+    let config
+    try { config = readKeeperConfig(paths.config) } catch (error) {
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json as { \"host\": \"<name>\", \"repo\": \"<clone path>\", \"peers\": [{ \"host\": \"<name>\", \"publicKey\": \"<its keepers identity>\" }] } with each host and key named once and run drains keepers check again." })
+    }
+    const t = now()
+    let identity
+    try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
+    const { leases } = await leaseStatus({ paths: leasePaths({ env }), now: t, env })
+    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, inputs: readKeeperInputs({ desks: config.desks ?? [], now: t }), now: t, identity }
+    try { return await run(args) } catch (error) {
+      /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
+      if (typeof error?.keepersConfigInvalid !== "string") throw error
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} is ambiguous (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Give each peer its own host name and its own pinned publicKey, then run drains keepers check again." })
+    }
+  }
   return defineCli({
     name: "drains",
     about: [
@@ -175,23 +193,14 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         return withDesk(await leaseFile(() => claimCard({ paths: leasePaths({ env }), card: input.card, owner: input.owner, repo: input.repo, branch: input.branch, now: now(), env })), { script, env })
       }),
       command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed or ownerless claims, unfinished card work without a verified active claim and a silent peer.", flags: { config: CONFIG } }, async (input) => {
-        const home = drainsHome({ env })
-        const file = input.config ?? path.join(home, "keepers.json")
-        let config
-        try { config = readKeeperConfig(file) } catch (error) {
-          throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json as { \"host\": \"<name>\", \"repo\": \"<clone path>\", \"peers\": [{ \"host\": \"<name>\", \"publicKey\": \"<its keepers identity>\" }] } with each host and key named once and run drains keepers check again." })
-        }
-        const t = now()
-        let identity
-        try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-        const { leases } = await leaseStatus({ paths: leasePaths({ env }), now: t, env })
-        let result
-        try { result = await keepersCheck({ config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, inputs: readKeeperInputs({ desks: config.desks ?? [], now: t }), now: t, identity }) } catch (error) {
-          /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
-          if (typeof error?.keepersConfigInvalid !== "string") throw error
-          throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${file} is ambiguous (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Give each peer its own host name and its own pinned publicKey, then run drains keepers check again." })
-        }
-        return withDesk(result, { script, env })
+        return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
+      }),
+      command("keepers poll", { effect: "private", summary: "Run the keeper check, publish this host's heartbeat and print at most one bounded wake for the owner session when actionable findings are unacknowledged.", flags: { config: CONFIG, state: STATE } }, async (input) => {
+        return withDesk(await runKeeper(input, (args) => withDrainLock(args.paths.lock, () => pollKeepers({ ...args, ackCommand, ackFlags: ackFlags(input, args.paths) }))), { script, env })
+      }),
+      command("keepers ack", ACK("keeper", {}), (input) => {
+        const paths = pathsOf(keeperPaths({ env }), input)
+        return withDrainLock(paths.lock, () => ackKeepers({ paths, wake: input.wake, error: input.error, now: now() }))
       }),
       command("keepers identity", { effect: "private", summary: "Create this host's keeper identity if it has none and print its public key and fingerprint for peers to pin; an existing identity is kept.", flags: {} }, async () => {
         const home = drainsHome({ env })

@@ -36,6 +36,9 @@ const TURN_END_REQUIRED = Object.freeze({
   blocked: ["on", "resume"],
   no_ready_work: ["checked"],
 })
+const TURN_END_OPTIONAL = Object.freeze({
+  done: ["fixes"],
+})
 
 function normalizeTurnEnd(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
@@ -46,15 +49,23 @@ function normalizeTurnEnd(raw) {
     throw Object.assign(new Error("task_focus: Pass `turn_end.kind` as done, waiting, blocked, or no_ready_work: unsupported `turn_end.kind`"), { code: "task_focus_invalid_turn_end_kind" })
   }
   const required = TURN_END_REQUIRED[kind]
-  const allowed = new Set(["kind", ...required])
+  const optional = TURN_END_OPTIONAL[kind] ?? []
+  const allowed = new Set(["kind", ...required, ...optional])
   const extra = Object.keys(raw).filter((key) => raw[key] !== undefined && !allowed.has(key))
   if (extra.length > 0) {
-    throw Object.assign(new Error(`task_focus: Remove unexpected \`turn_end\` fields (${extra.join(", ")}): \`turn_end\` for \`${kind}\` accepts only ${required.map((k) => `\`${k}\``).join(", ")}`), { code: "task_focus_unexpected_turn_end_field" })
+    throw Object.assign(new Error(`task_focus: Remove unexpected \`turn_end\` fields (${extra.join(", ")}): \`turn_end\` for \`${kind}\` accepts only ${[...required, ...optional].map((k) => `\`${k}\``).join(", ")}`), { code: "task_focus_unexpected_turn_end_field" })
   }
   const out = { kind }
   for (const field of required) {
     if (typeof raw[field] !== "string" || raw[field].trim() === "") {
       throw Object.assign(new Error(`task_focus: Pass \`turn_end.${field}\` as a non-empty string: \`turn_end\` with kind \`${kind}\` requires \`${field}\``), { code: "task_focus_missing_turn_end_field" })
+    }
+    out[field] = raw[field].trim()
+  }
+  for (const field of optional) {
+    if (raw[field] === undefined) continue
+    if (typeof raw[field] !== "string" || raw[field].trim() === "") {
+      throw Object.assign(new Error(`task_focus: Pass \`turn_end.${field}\` as a non-empty string: \`turn_end.${field}\` must be a non-empty string when given`), { code: "task_focus_invalid_turn_end_field" })
     }
     out[field] = raw[field].trim()
   }

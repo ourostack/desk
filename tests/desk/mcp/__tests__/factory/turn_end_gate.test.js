@@ -4,7 +4,9 @@ import { promises as fs } from "node:fs"
 import path from "node:path"
 import { spawn, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { checkTurnEnd, endingOf } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { checkTurnEnd, endingOf, headlessCheck } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
+import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { scratch, ID, START, END } from "./_session_helpers.js"
 
 const NOW = Date.parse(END)
@@ -49,6 +51,61 @@ const receipt = (hours = 2, over = {}) => ({ sessionId: ID, automation: { id: WA
 const WAKE_STEP = ["save_session_automation", { interval: "once", prompt: "<redacted>" }, receipt()]
 const CLEAR_STEP = ["save_session_automation", { clear: true }, { sessionId: ID }]
 const FOCUS_STEP = ["task_focus", FOCUS, focused()]
+
+test("an expired gate-recorded CI wait survives no-ready-work and clears only via an explicitly associated merged PR (#2044)", () => scratch(async ctx => {
+  const waitCi = await fixture(ctx, "copilot", {
+    steps: [FOCUS_STEP, WAKE_STEP],
+    reply: `Ending: waiting; on: CI run 77; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: merge`,
+  })
+  assert.equal((await checkTurnEnd(waitCi)).status, "complete")
+  const waitRel = await fixture(ctx, "copilot", {
+    steps: [FOCUS_STEP, WAKE_STEP],
+    reply: `Ending: waiting; on: release 77; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: publish`,
+  })
+  assert.equal((await checkTurnEnd({ ...waitRel, now: () => NOW + 60_000 })).status, "complete")
+  const noWork = await fixture(ctx, "copilot", { reply: "Ending: no ready work; checked: issue queue" })
+  const expiredNow = NOW + 3 * 3600_000
+  assert.equal((await checkTurnEnd({ ...noWork, now: () => expiredNow })).status, "complete")
+  const beforeFix = findings({ endings: readEndings(endingsDir(ctx.env)), now: expiredNow })
+  assert.deepEqual(beforeFix.map(({ kind, card, on }) => [kind, card, on]), [
+    ["fix_system", "desk-plugin/keep-moving", "CI run 77"],
+    ["fix_system", "desk-plugin/keep-moving", "release 77"],
+  ])
+
+  // Headless done naming fixes preserves fixes and clears only the named wait; an unassociated done clears neither.
+  const prStep = ["bash", { command: "gh pr create --fill" }, PR]
+  const unassoc = await fixture(ctx, "copilot", {
+    steps: [FOCUS_STEP, prStep, ["task_focus", { turn_end: { kind: "done", shipped: PR } }, { ...focused(), turn_end: { kind: "done", shipped: PR } }]],
+    reply: "Shipped unrelated card work.",
+  })
+  const t1 = expiredNow + 60_000
+  assert.equal((await checkTurnEnd({ ...unassoc, now: () => t1 })).status, "complete")
+  const lookup = () => ({ merged: true, mergedAt: new Date(t1 - 10_000).toISOString() })
+  assert.equal(findings({ endings: readEndings(endingsDir(ctx.env)), now: t1, lookup }).length, 2)
+
+  const headless = headlessCheck({
+    session: "lane-1",
+    output: `Fixed CI.\nEnding: done; shipped: ${PR}; fixes: CI run 77`,
+    repo: "ourostack/desk",
+    head: "fix-ci",
+    card: "desk-plugin/keep-moving",
+    prExists: () => PR,
+    env: ctx.env,
+    now: () => t1 + 60_000,
+  })
+  assert.equal(headless.code, 0)
+  const afterCiFix = findings({ endings: readEndings(endingsDir(ctx.env)), now: t1 + 60_000, lookup })
+  assert.deepEqual(afterCiFix.map(({ kind, on }) => [kind, on]), [["fix_system", "release 77"]])
+
+  // Structured task_focus done with fixes clears the remaining obligation.
+  const relDone = await fixture(ctx, "copilot", {
+    steps: [FOCUS_STEP, prStep, ["task_focus", { turn_end: { kind: "done", shipped: PR, fixes: "release 77" } }, { ...focused(), turn_end: { kind: "done", shipped: PR, fixes: "release 77" } }]],
+    reply: "Fixed release.",
+  })
+  const t2 = t1 + 120_000
+  assert.equal((await checkTurnEnd({ ...relDone, now: () => t2 })).status, "complete")
+  assert.deepEqual(findings({ endings: readEndings(endingsDir(ctx.env)), now: t2, lookup }), [])
+}))
 
 for (const host of ["copilot", "claude"]) {
   test(`${host}: an open card with no closure gets one correction asking for structured task_focus turn_end, never an Ending reply line`, () => scratch(async ctx => {

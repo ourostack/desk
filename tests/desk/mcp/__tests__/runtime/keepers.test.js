@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import { generateKeyPairSync } from "node:crypto"
 import { ensureIdentity, loadIdentity, signHeartbeat, verifyHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
-import { beat, findings, keepersCheck, peerFindings, publish, readKeeperConfig } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
+import { KEEPER_WAKE_PREFIX, ackKeepers, beat, findings, keeperPaths, keepersCheck, peerFindings, pollKeepers, publish, readKeeperConfig } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 
 const owned = []
 const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
@@ -35,10 +35,162 @@ test("a wait on a system we own that ran past its expiry becomes a job to fix th
   assert.deepEqual(findings({ endings, now: NOW }).map((f) => [f.kind, f.card]), [["fix_system", "a"], ["fix_system", "b"], ["wait_expired", "c"], ["wait_expired", "d"]])
 })
 
+test("publishing, runners, pipelines and keepers remain owned-system findings after no ready work", () => {
+  const endings = [
+    wait("a", -5, "publishing"), wait("b", -5, "runners"), wait("c", -5, "pipelines"), wait("d", -5, "keepers"),
+    ...["a", "b", "c", "d"].map((card) => ({ card, at: at(-1), ending: { kind: "no_ready_work", checked: "queue" } })),
+  ]
+  assert.deepEqual(findings({ endings, now: NOW }).map(({ kind, card, on }) => [kind, card, on]), [
+    ["fix_system", "a", "publishing"], ["fix_system", "b", "runners"], ["fix_system", "c", "pipelines"], ["fix_system", "d", "keepers"],
+  ])
+})
+
 test("gaming: renewing a wait on an owned system, or wording it vaguely, still surfaces a finding", () => {
   const renewed = [wait("a", -30, "release", -150), wait("a", -10, "release", -90), wait("a", 60, "release", -30)]
   assert.deepEqual(findings({ endings: renewed, now: NOW }).map((f) => f.kind), ["fix_system"])
   assert.deepEqual(findings({ endings: [wait("a", -5, "it")], now: NOW }).map((f) => f.kind), ["wait_expired"])
+})
+
+test("case and whitespace changes do not reset renewals on the same owned-system wait", () => {
+  const endings = [
+    wait("a", 30, "CI on PR 12", -90),
+    { card: "a", at: at(-75), ending: { kind: "no_ready_work", checked: "queue" } },
+    wait("a", 45, "ci on pr 12", -60),
+    wait("a", 60, " Ci   on PR 12 ", -30),
+  ]
+  assert.deepEqual(findings({ endings, now: NOW }).map(({ kind, card }) => [kind, card]), [["fix_system", "a"]])
+  const different = [wait("a", 30, "CI for one", -90), wait("a", 45, "CI for two", -60), wait("a", 60, "CI for three", -30)]
+  assert.deepEqual(findings({ endings: different, now: NOW }), [])
+})
+
+test("gaming: a fix_system job survives later endings that ship nothing and requires explicit fixes plus verified merged PR (#2044)", () => {
+  const expired = wait("a", -5, "CI on PR 12")
+  const later = (min, ending) => ({ card: "a", at: at(min), ending })
+  const pr = "https://github.com/o/r/pull/9"
+  const mergedLookup = () => ({ merged: true, mergedAt: at(-1) })
+  for (const ending of [
+    { kind: "no_ready_work", checked: "queue" },
+    { kind: "blocked", on: "Ari", resume: "ask" },
+    { kind: "unverified", why: "no wake" },
+    { kind: "waiting", on: "Ari", wake: "w", expires: at(60), blocks: "x" },
+    { kind: "done" },
+    { kind: "done", shipped: pr },
+  ]) {
+    assert.ok(findings({ endings: [expired, later(-1, ending)], now: NOW, lookup: mergedLookup }).some((f) => f.kind === "fix_system" && f.card === "a" && f.on === "CI on PR 12"), JSON.stringify(ending))
+  }
+  assert.deepEqual(findings({ endings: [expired, later(-2, { kind: "no_ready_work", checked: "queue" }), later(-1, { kind: "done", shipped: pr, fixes: "CI on PR 12" })], now: NOW, lookup: mergedLookup }), [])
+  // Interleaving other endings does not reset the count of renewed waits on the same owned system.
+  const renewed = [wait("a", -30, "release", -150), later(-120, { kind: "no_ready_work", checked: "q" }), wait("a", -10, "release", -90), later(-60, { kind: "no_ready_work", checked: "q" }), wait("a", 60, "release", -30), later(-1, { kind: "no_ready_work", checked: "q" })]
+  assert.deepEqual(findings({ endings: renewed, now: NOW }).map((f) => f.kind), ["fix_system"])
+  // A wait on another owned system does not replace an expired one.
+  const switched = [expired, wait("a", 24 * 60, "release", -30), later(-1, { kind: "no_ready_work", checked: "q" })]
+  assert.deepEqual(findings({ endings: switched, now: NOW }).map((f) => [f.kind, f.on]), [["fix_system", "CI on PR 12"]])
+  // An owned wait not yet expired and not renewed stays quiet after a no ready work ending.
+  assert.deepEqual(findings({ endings: [wait("a", 30, "CI on PR 12"), later(-1, { kind: "no_ready_work", checked: "q" })], now: NOW }), [])
+})
+
+test("an unrelated merged PR retains two outstanding owned-system findings; explicit fixes clears only its named obligation (#2044)", () => {
+  const ci = wait("a", -40, "CI", -90)
+  const rel = wait("a", -30, "release", -80)
+  const pr1 = "https://github.com/o/r/pull/9"
+  const pr2 = "https://github.com/o/r/pull/10"
+  const lookup = (url) => ({ merged: true, mergedAt: url === pr1 ? at(-20) : at(-8) })
+  // Unassociated merged PR retains both CI and release.
+  const unassociated = findings({ endings: [ci, rel, { card: "a", at: at(-10), ending: { kind: "done", shipped: pr1 } }], now: NOW, lookup })
+  assert.deepEqual(unassociated.map((f) => [f.kind, f.on]), [["fix_system", "CI"], ["fix_system", "release"]])
+  // Explicitly naming CI clears only CI and retains release.
+  const ciOnly = findings({ endings: [ci, rel, { card: "a", at: at(-10), ending: { kind: "done", shipped: pr1, fixes: "CI" } }], now: NOW, lookup })
+  assert.deepEqual(ciOnly.map((f) => [f.kind, f.on]), [["fix_system", "release"]])
+  // Naming both (via array or a second done) clears both; duplicate targets in fixes are deduplicated.
+  assert.deepEqual(findings({ endings: [ci, rel, { card: "a", at: at(-10), ending: { kind: "done", shipped: pr1, fixes: ["ci", "CI", "release"] } }], now: NOW, lookup }), [])
+  assert.deepEqual(findings({ endings: [ci, rel, { card: "a", at: at(-10), ending: { kind: "done", shipped: pr1, fixes: "CI" } }, { card: "a", at: at(-5), ending: { kind: "done", shipped: pr2, fixes: "release" } }], now: NOW, lookup }), [])
+  // Naming an obligation that does not exist leaves unrelated obligations untouched.
+  const wrongTarget = findings({ endings: [ci, { card: "a", at: at(-10), ending: { kind: "done", shipped: pr1, fixes: "release" } }], now: NOW, lookup })
+  assert.deepEqual(wrongTarget.map((f) => [f.kind, f.on]), [["fix_system", "CI"]])
+})
+
+test("renewing an expired owned-system wait cannot hide it, distinct waits keep their own deadlines, and post-merge verification waits stay resolvable", () => {
+  const first = wait("a", -40, "CI", -60)
+  assert.deepEqual(findings({ endings: [first, wait("a", 60, "CI", -20)], now: NOW }).map((f) => [f.kind, f.card, f.on]), [["fix_system", "a", "CI"]])
+  assert.deepEqual(findings({ endings: [first, wait("a", 60, "CI", -40)], now: NOW }).map((f) => f.kind), ["fix_system"])
+  assert.deepEqual(findings({ endings: [first, wait("a", 60, "CI", -50)], now: NOW }), [])
+  // Timely waits that block different things or differ in case never overwrite an earlier wait's expiry.
+  const diffBlocks = [
+    { card: "a", at: at(-60), ending: { kind: "waiting", on: "CI", wake: "w", expires: at(-40), blocks: "PR 1" } },
+    { card: "a", at: at(-50), ending: { kind: "waiting", on: "CI", wake: "w", expires: at(60), blocks: "PR 2" } },
+  ]
+  assert.deepEqual(findings({ endings: diffBlocks, now: NOW }).map((f) => [f.kind, f.blocks]), [["fix_system", "PR 1"]])
+  const diffCase = [wait("a", -40, "CI run AbC", -60), wait("a", 60, "CI run abc", -50)]
+  assert.deepEqual(findings({ endings: diffCase, now: NOW }).map((f) => [f.kind, f.on]), [["fix_system", "CI run AbC"]])
+  // A timely post-merge verification wait still lets the merged PR clear the earlier expired obligation.
+  const pr = "https://github.com/o/r/pull/9"
+  const postMergeOk = [
+    wait("a", -90, "CI", -120),
+    wait("a", 60, "CI", -50),
+    { card: "a", at: at(-40), ending: { kind: "done", shipped: pr, fixes: "CI" } },
+  ]
+  assert.deepEqual(findings({ endings: postMergeOk, now: NOW, lookup: () => ({ merged: true, mergedAt: at(-60) }) }), [])
+  // A later wait that itself expired after the merge cannot be cleared by the earlier PR.
+  const postMergeBroken = [
+    wait("a", -90, "CI", -120),
+    wait("a", -10, "CI", -50),
+    { card: "a", at: at(-5), ending: { kind: "done", shipped: pr, fixes: "CI" } },
+  ]
+  const brokenOut = findings({ endings: postMergeBroken, now: NOW, lookup: () => ({ merged: true, mergedAt: at(-60) }) })
+  assert.deepEqual(brokenOut.map((f) => f.kind), ["fix_system", "unverified_end"])
+  // Resolving an unexpired 3-times-renewed wait checks against the wait's original start time.
+  const renewedUnexpired = [wait("a", 30, "CI", -90), wait("a", 45, "CI", -60), wait("a", 60, "CI", -30)]
+  assert.deepEqual(findings({ endings: [...renewedUnexpired, { card: "a", at: at(-5), ending: { kind: "done", shipped: pr, fixes: "CI" } }], now: NOW, lookup: () => ({ merged: true, mergedAt: at(-20) }) }), [])
+  const tooOld = findings({ endings: [...renewedUnexpired, { card: "a", at: at(-5), ending: { kind: "done", shipped: pr, fixes: "CI" } }], now: NOW, lookup: () => ({ merged: true, mergedAt: at(-120) }) })
+  assert.deepEqual(tooOld.map((f) => f.kind), ["fix_system", "unverified_end"])
+})
+
+test("an owned-system fix claim clears only for a later verified merged PR and surfaces unverified_end on failure", () => {
+  const expired = wait("a", -40, "CI", -60)
+  const done = (shipped, fixes = "CI") => ({ card: "a", at: at(-10), ending: { kind: "done", shipped, fixes } })
+  const pr = "https://github.com/o/r/pull/9"
+  const run = (shipped, lookup) => findings({ endings: [expired, done(shipped)], now: NOW, lookup })
+
+  for (const [shipped, lookup] of [
+    [pr, () => ({ merged: false, mergedAt: null })],
+    [pr, () => null],
+    ["abcdef1", () => { throw new Error("a bare SHA must not be looked up as a PR") }],
+    [undefined, () => { throw new Error("missing shipped ref must not be looked up") }],
+    [pr, () => ({ merged: true, mergedAt: at(-90) })],
+    [pr, () => ({ merged: true, mergedAt: null })],
+    [pr, () => ({ merged: true, mergedAt: at(10) })],
+  ]) {
+    const result = run(shipped, lookup)
+    assert.ok(result.some((f) => f.kind === "fix_system" && f.on === "CI"))
+    assert.ok(result.some((f) => f.kind === "unverified_end"), "the failed verification must be visible")
+  }
+  assert.deepEqual(run(pr, () => ({ merged: true, mergedAt: at(-20) })), [])
+  // Wait without blocks still normalizes cleanly, and a later no_ready_work after an unverified fix keeps fix_system.
+  const noBlocks = { card: "a", at: at(-60), ending: { kind: "waiting", on: "CI", wake: "w", expires: at(-40) } }
+  const later = { card: "a", at: at(-5), ending: { kind: "no_ready_work", checked: "queue" } }
+  assert.ok(findings({ endings: [noBlocks, done(pr), later], now: NOW, lookup: () => ({ merged: false }) }).some((f) => f.kind === "fix_system"))
+})
+
+test("a malformed PR reference cannot reuse a different card's cached verification", () => {
+  const pr = "https://github.com/o/r/pull/9"
+  const endings = [
+    wait("a", -10, "CI", -90),
+    wait("b", -10, "release", -90),
+    wait("c", -10, "runner", -90),
+    { card: "a", at: at(-5), ending: { kind: "done", shipped: pr, fixes: "CI" } },
+    { card: "b", at: at(-4), ending: { kind: "done", shipped: "https://github.com/o/r/PULL/9", fixes: "release" } },
+    { card: "c", at: at(-3), ending: { kind: "done", shipped: pr, fixes: "runner" } },
+  ]
+  let lookups = 0
+  const lookup = (url) => {
+    assert.equal(url, pr)
+    lookups++
+    return { repo: "o/r", merged: true, mergedAt: at(-30) }
+  }
+  assert.deepEqual(findings({ endings, now: NOW, lookup }).map(({ kind, card }) => [kind, card]), [
+    ["fix_system", "b"], ["unverified_end", "b"],
+  ])
+  assert.equal(lookups, 1)
 })
 
 test("gaming: a later ending replaces an earlier one, so a done after an expired wait clears it, and an unverified end is a finding", () => {
@@ -227,6 +379,15 @@ test("two hosts check each other through a shared git remote, with no ssh", asyn
   assert.equal((await run(cfg("laptop", "mini", "a"), NOW + 5 * 60_000)).findings.length, 0, "and the laptop reads the mini's")
   const quiet = await run(cfg("laptop", "mini", "a"), NOW + 60 * 60_000)
   assert.equal(quiet.findings[0].kind, "peer_silent", "a keeper that stops publishing goes quiet within half an hour")
+  // #2047: an authorized writer with its own key publishing to the absent peer's ref cannot impersonate that peer.
+  const attacker = newId()
+  assert.equal(publish({ repo: path.join(root, "a"), host: "mini", now: NOW + 65 * 60_000, identity: attacker }), true)
+  const forged = await run(cfg("laptop", "mini", "a"), NOW + 65 * 60_000)
+  assert.equal(forged.findings[0].kind, "peer_unverifiable", "a shared-ref writer cannot forge another peer's heartbeat")
+  // Transport failure (remote missing) surfaces peer_unverifiable rather than reusing a cached ref as healthy.
+  await removeTree(path.join(root, "origin.git"))
+  const unreachable = await run(cfg("laptop", "mini", "a"), NOW + 66 * 60_000)
+  assert.ok(unreachable.findings.some((f) => f.kind === "peer_unverifiable"))
 })
 
 test("a heartbeat that cannot be published says so and is still shown locally", async () => {
@@ -409,4 +570,98 @@ test("2045: findings state each source problem, skip malformed ledger rows, and 
   assert.match(out.find((f) => f.card === "t/a").why, /in progress steps b, c/u)
   assert.match(out.find((f) => f.card === "t/one").why, /in progress step z,/u)
   assert.match(out.find((f) => f.kind === "card_unverified").why, /could not be judged: unreadable/u)
+})
+
+test("2046: pollKeepers emits one bounded acknowledged wake covering missed wakes, unfinished work and silent peers, retries failures, and quiets unchanged findings", async () => {
+  const root = scratch("kpoll-")
+  const git = (cwd, ...a) => execFileSync("git", a, { cwd, stdio: "pipe" })
+  git(root, "init", "-q", "--bare", "origin.git")
+  for (const n of ["a", "b"]) git(root, "clone", "-q", "origin.git", n)
+  const ids = { mini: newId(), devbox: newId() }
+  const stateDir = path.join(root, "state")
+  const paths = keeperPaths({ env: { XDG_STATE_HOME: stateDir } })
+  const config = { host: "mini", repo: path.join(root, "a"), session: "owner-session-1234", peers: [{ host: "devbox", publicKey: ids.devbox.publicKey }] }
+  const hbDir = path.join(root, "hb")
+  // Both peers start healthy and quiet.
+  assert.equal(publish({ repo: path.join(root, "b"), host: "devbox", now: NOW, identity: ids.devbox }), true)
+  const healthy = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [], leases: [], inputs: inputsOf([]), now: NOW, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  assert.deepEqual(healthy.findings, [])
+  assert.deepEqual(healthy.wakes, [])
+
+  // Now a missed wake (expired CI wait + no_ready_work), unfinished ready work (#2045), and a silent peer (devbox > 30m old) occur.
+  const later = NOW + 45 * 60_000
+  const endings = [wait("t/a", -10, "CI", -30), { card: "t/a", at: at(-5), ending: { kind: "no_ready_work", checked: "queue" } }]
+  const inputs = inputsOf([ready("d", "t/b")])
+  const first = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later, ackCommand: ["node", "run.mjs"], ackFlags: ["--state", paths.state], identity: ids.mini })
+  assert.equal(first.wakes.length, 1, "multiple findings fold into one bounded wake")
+  const wake = first.wakes[0]
+  assert.equal(wake.session, "owner-session-1234")
+  assert.equal(wake.replaces, KEEPER_WAKE_PREFIX)
+  assert.match(wake.message, /fix_system t\/a:/)
+  assert.match(wake.message, /unattended_work d\/t\/b:/)
+  assert.match(wake.message, /peer_silent:/)
+  assert.deepEqual(wake.done, ["node", "run.mjs", "keepers", "ack", "--wake", wake.id, "--state", paths.state])
+
+  // Unacknowledged delivery retries with the same wake id.
+  const unacked = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later + 60_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  assert.equal(unacked.wakes.length, 1)
+  assert.equal(unacked.wakes[0].id, wake.id)
+
+  // Failed delivery records the error and keeps the same wake offered for retry.
+  const failedAck = ackKeepers({ paths, wake: wake.id, error: "app offline", now: later + 65_000 })
+  assert.equal(failedAck.changed, true)
+  assert.match(failedAck.reason, /stays offered/)
+  const retry = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later + 120_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  assert.equal(retry.wakes[0].id, wake.id)
+  assert.equal(retry.errors.length, 1)
+  assert.match(retry.errors[0].error, /app offline/)
+
+  // A stale wake id is ignored.
+  assert.equal(ackKeepers({ paths, wake: "wrong-id", now: later + 125_000 }).changed, false)
+
+  // Acknowledged delivery quiets unchanged findings.
+  const okAck = ackKeepers({ paths, wake: wake.id, now: later + 130_000 })
+  assert.equal(okAck.changed, true)
+  const quiet = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later + 180_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  assert.deepEqual(quiet.wakes, [])
+  assert.ok(quiet.status.some((line) => line.startsWith("already delivered to owner-se")))
+
+  // A new finding triggers a fresh wake with a new id.
+  const more = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [...endings, wait("t/c", -5, "Ari", -20)], leases: [], inputs, now: later + 240_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  assert.equal(more.wakes.length, 1)
+  assert.notEqual(more.wakes[0].id, wake.id)
+
+  // Clearing findings resets delivered state so a later recurrence wakes again.
+  assert.equal(publish({ repo: path.join(root, "b"), host: "devbox", now: later + 300_000, identity: ids.devbox }), true)
+  const cleared = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [], leases: [], inputs: inputsOf([]), now: later + 300_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  assert.deepEqual(cleared.wakes, [])
+  const recur = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [wait("t/a", -10, "CI", -30)], leases: [], inputs: inputsOf([]), now: later + 360_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  assert.equal(recur.wakes.length, 1)
+})
+
+test("2046: pollKeepers bounds huge finding lists, reports missing owner session, handles corrupted state, and validates session in keepers.json", async () => {
+  const root = scratch("kbound-")
+  const paths = keeperPaths({ env: { XDG_STATE_HOME: root } })
+  mkdirSync(path.dirname(paths.state), { recursive: true })
+  writeFileSync(paths.state, "[]")
+  const many = Array.from({ length: 23 }, (_, i) => wait(`t/c${i}`, -5, "Ari", -20))
+  const noSession = await pollKeepers({ paths, config: { host: null, repo: null, peers: [] }, heartbeatDir: path.join(root, "hb"), endings: many, leases: [], now: NOW, ackCommand: ["node", "run.mjs"] })
+  assert.deepEqual(noSession.wakes, [])
+  assert.ok(noSession.status.some((line) => line.includes("no owner session is set")))
+
+  const bounded = await pollKeepers({ paths, config: { host: null, repo: null, session: "sess-1", peers: [] }, heartbeatDir: path.join(root, "hb"), endings: many, leases: [], now: NOW, ackCommand: ["node", "run.mjs"] })
+  assert.equal(bounded.wakes.length, 1)
+  assert.equal(bounded.wakes[0].name, "keeper findings")
+  assert.match(bounded.wakes[0].message, /\.\.\. and 3 more; run drains keepers check/)
+
+  const single = await pollKeepers({ paths, config: { host: "mini", repo: null, session: "sess-1", peers: [] }, heartbeatDir: path.join(root, "hb"), endings: [wait("t/only", -5, "Ari", -20)], leases: [], now: NOW, ackCommand: ["node", "run.mjs"], identity: newId() })
+  assert.match(single.wakes[0].message, /1 finding on mini need attention/)
+
+  const cfgFile = path.join(root, "keepers.json")
+  writeFileSync(cfgFile, JSON.stringify({ host: "mini", session: "  sess-9  ", peers: [] }))
+  assert.equal(readKeeperConfig(cfgFile).session, "sess-9")
+  for (const session of ["", "   ", 42]) {
+    writeFileSync(cfgFile, JSON.stringify({ host: "mini", session, peers: [] }))
+    assert.throws(() => readKeeperConfig(cfgFile), (e) => /session must be a non-empty/.test(e.keepersConfigInvalid))
+  }
 })

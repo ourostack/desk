@@ -148,6 +148,73 @@ const withGh = async (script, fn) => {
   try { return await fn() } finally { process.env.PATH = before }
 }
 
+test("keepers check leaves an owned-system fix visible until an explicitly associated PR is confirmed merged on GitHub (#2044)", { skip: process.platform === "win32" }, async () => {
+  const { state, run } = setup()
+  const now = Date.now()
+  const time = (minutes) => new Date(now + minutes * 60_000).toISOString()
+  const dir = path.join(state, "ouroboros-skills", "desk", "turn-ends")
+  mkdirSync(dir, { recursive: true })
+  const writeLedger = (rows) => writeFileSync(path.join(dir, "lane.jsonl"), rows.map((e) => JSON.stringify(e)).join("\n"))
+  const ciWait = { card: "t/c", at: time(-120), ending: { kind: "waiting", on: "CI", wake: "wake", expires: time(-60), blocks: "merge" } }
+  const relWait = { card: "t/c", at: time(-110), ending: { kind: "waiting", on: "release", wake: "wake", expires: time(-50), blocks: "ship" } }
+  // Unassociated merged PR retains both CI and release.
+  writeLedger([ciWait, relWait, { card: "t/c", at: time(-20), ending: { kind: "done", shipped: "https://github.com/o/r/pull/9" } }])
+  const unassociated = await withGh(`printf 'MERGED\\t${time(-30)}\\n'`, () => run(["keepers", "check"]))
+  assert.equal(unassociated.code, 0)
+  assert.match(unassociated.text, /fix_system t\/c: its wait on CI/)
+  assert.match(unassociated.text, /fix_system t\/c: its wait on release/)
+
+  // Associated PR that is open or unavailable retains CI and surfaces unverified_end.
+  writeLedger([ciWait, relWait, { card: "t/c", at: time(-20), ending: { kind: "done", shipped: "https://github.com/o/r/pull/9", fixes: "CI" } }])
+  const open = await withGh("printf 'OPEN\\t\\n'", () => run(["keepers", "check"]))
+  assert.equal(open.code, 0)
+  assert.match(open.text, /fix_system t\/c: its wait on CI/)
+  assert.match(open.text, /not merged/)
+  const unavailable = await withGh("exit 1", () => run(["keepers", "check"]))
+  assert.equal(unavailable.code, 0)
+  assert.match(unavailable.text, /fix_system t\/c: its wait on CI/)
+  assert.match(unavailable.text, /GitHub could not confirm it/)
+
+  // Associated merged PR clears only CI and retains release.
+  const merged = await withGh(`printf 'MERGED\\t${time(-30)}\\n'`, () => run(["keepers", "check"]))
+  assert.equal(merged.code, 0)
+  assert.doesNotMatch(merged.text, /its wait on CI/)
+  assert.match(merged.text, /fix_system t\/c: its wait on release/)
+})
+
+test("keepers poll and ack deliver bounded wakes through the CLI with retry on error (#2046)", async () => {
+  const { home, state, run } = setup()
+  const desk = scratch("kpdesk-")
+  mkdirSync(path.join(desk, "work", "x"), { recursive: true })
+  writeFileSync(path.join(desk, "work", "x", "task.md"), "---\nstatus: active\n---\n\n**Next step:** finish it\n")
+  const customState = path.join(home, "custom-keepers-state.json")
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: null, peers: [], session: "lead-session-1", desks: [desk] }))
+
+  const first = await run(["keepers", "poll", "--state", customState])
+  assert.equal(first.code, 0)
+  const parsed1 = JSON.parse(first.text)
+  assert.equal(parsed1.wakes.length, 1)
+  assert.equal(parsed1.wakes[0].session, "lead-session-1")
+  assert.match(parsed1.wakes[0].message, /unattended_work .*work\/x/)
+
+  const errAck = await run(["keepers", "ack", "--wake", parsed1.wakes[0].id, "--error", "busy", "--state", customState])
+  assert.equal(errAck.code, 0)
+  assert.match(errAck.text, /stays offered/)
+
+  const retry = await run(["keepers", "poll", "--state", customState])
+  assert.equal(retry.code, 0)
+  assert.equal(JSON.parse(retry.text).wakes[0].id, parsed1.wakes[0].id)
+
+  const okAck = await run(["keepers", "ack", "--wake", parsed1.wakes[0].id, "--state", customState])
+  assert.equal(okAck.code, 0)
+  assert.equal(JSON.parse(okAck.text).changed, true)
+
+  const quiet = await run(["keepers", "poll", "--state", customState])
+  assert.equal(quiet.code, 0)
+  assert.deepEqual(JSON.parse(quiet.text).wakes, [])
+  assert.ok(state)
+})
+
 test("a lease reads the last push GitHub recorded, and anything unreadable counts as no push", { skip: process.platform === "win32" }, async () => {
   const { home, env } = setup()
   const paths = leasePaths({ env })
