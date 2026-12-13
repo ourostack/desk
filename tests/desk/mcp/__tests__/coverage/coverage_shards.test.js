@@ -452,6 +452,8 @@ test("the merge refuses a shard directory whose name and manifest disagree or fo
     ["desk-coverage-shard-01", /desk-coverage-shard-01 is not named/u],
     ["desk-coverage-shard-1-attempt-01", /desk-coverage-shard-1-attempt-01 is not named/u],
     ["desk-coverage-shard-1-attempt-0", /desk-coverage-shard-1-attempt-0 is not named/u],
+    ["desk-coverage-shard-1-retry", /desk-coverage-shard-1-retry is not named/u],
+    ["desk-coverage-shard-1-attempt-1-retry-2", /desk-coverage-shard-1-attempt-1-retry-2 is not named/u],
   ]) {
     const fixture = fixtureRepo(t)
     const input = writeShards(fixture, [{ index: 1, total: 1, directoryName, test_files: testFiles }])
@@ -459,6 +461,36 @@ test("the merge refuses a shard directory whose name and manifest disagree or fo
     assert.equal(result, 1)
     assert.match(output.stderr, pattern)
   }
+})
+
+test("the merge accepts -retry uploads for an attempt, ranks them after the primary upload, and still prefers a newer attempt", (t) => {
+  // Primary upload never finalized, so only the -retry artifact is downloaded.
+  const retryOnlyFixture = fixtureRepo(t)
+  const retryOnly = writeShards(retryOnlyFixture, [
+    { index: 1, total: 2, attempt: 1, test_files: [testFiles[0], testFiles[2]] },
+    { index: 2, total: 2, directoryName: "desk-coverage-shard-2-attempt-1-retry", test_files: [testFiles[1]] },
+  ])
+  const retryOnlyResult = run(retryOnlyFixture, ["--merge", retryOnly], { producer: reportProducer({ [sourceFile]: metrics(), total: metrics() }) })
+  assert.equal(retryOnlyResult.result, 0, retryOnlyResult.output.stderr)
+
+  // Both primary and retry finalized for attempt 1: -retry wins for that attempt.
+  const retryBeatsPrimaryFixture = fixtureRepo(t)
+  const retryBeatsPrimary = writeShards(retryBeatsPrimaryFixture, [
+    { index: 1, total: 1, attempt: 1, status: 1, test_files: testFiles },
+    { index: 1, total: 1, directoryName: "desk-coverage-shard-1-attempt-1-retry", status: 0, test_files: testFiles },
+  ])
+  const retryBeatsPrimaryResult = run(retryBeatsPrimaryFixture, ["--merge", retryBeatsPrimary], { producer: reportProducer({ [sourceFile]: metrics(), total: metrics() }) })
+  assert.equal(retryBeatsPrimaryResult.result, 0, retryBeatsPrimaryResult.output.stderr)
+
+  // A newer run attempt still beats an earlier attempt's -retry upload.
+  const newerAttemptFixture = fixtureRepo(t)
+  const newerAttempt = writeShards(newerAttemptFixture, [
+    { index: 1, total: 1, directoryName: "desk-coverage-shard-1-attempt-1-retry", status: 0, test_files: testFiles },
+    { index: 1, total: 1, attempt: 2, status: 1, test_files: testFiles },
+  ])
+  const newerAttemptResult = run(newerAttemptFixture, ["--merge", newerAttempt])
+  assert.equal(newerAttemptResult.result, 1)
+  assert.match(newerAttemptResult.output.stderr, /coverage shard 1\/1 finished with status 1/u)
 })
 
 test("the merge fails a combined result below the gate", (t) => {
@@ -736,7 +768,7 @@ test("a real shard's own processinfo bookkeeping, genuinely undeletable, warns w
 })
 
 test("CI runs the merge after a failed shard, so the aggregate check fails instead of being skipped", () => {
-  const workflow = readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8")
+  const workflow = readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8").replace(/\r\n/gu, "\n")
   // A job's block runs from its two-space key to the next two-space key; a step's block from its "- name:" line to the next.
   const job = (name) => workflow.match(new RegExp(`^  ${name}:\\n(?:(?!  \\S).*\\n)*`, "mu"))?.[0] ?? ""
   const step = (block, name) => block.match(new RegExp(`^      - name: ${name}\\n(?:(?!      - ).*\\n)*`, "mu"))?.[0] ?? ""
@@ -747,7 +779,10 @@ test("CI runs the merge after a failed shard, so the aggregate check fails inste
   const upload = step(job("desk-mcp-coverage-shards"), "Retain the shard's raw coverage")
   assert.match(upload, /uses: actions\/upload-artifact@/u)
   assert.match(upload, /^        if: \$\{\{ !cancelled\(\) \}\}$/mu, "a failed shard must still hand its manifest to the merge")
+  assert.match(upload, /^        timeout-minutes: [1-9]\d*$/mu, "a stuck primary upload must time out before the job timeout cancels the retry")
   assert.match(upload, /name: desk-coverage-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}$/mu, "a rerun must not replace the failed attempt's artifact")
+  assert.doesNotMatch(upload, /overwrite:\s*true/u)
   const retry = step(job("desk-mcp-coverage-shards"), "Retain the shard's raw coverage \\(retry\\)")
-  assert.match(retry, /name: desk-coverage-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}$/mu)
+  assert.match(retry, /name: desk-coverage-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}-retry$/mu)
+  assert.doesNotMatch(retry, /overwrite:\s*true/u)
 })

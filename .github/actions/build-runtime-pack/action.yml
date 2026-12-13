@@ -212,8 +212,7 @@ runs:
       if: ${{ steps.retain-runtime-pack.outcome == 'failure' }}
       uses: actions/upload-artifact@v4
       with:
-        name: desk-runtime-pack-${{ inputs.target }}
+        name: desk-runtime-pack-${{ inputs.target }}-retry
         path: ${{ runner.temp }}/desk-runtime-deps
         if-no-files-found: error
         retention-days: 7
-        overwrite: true

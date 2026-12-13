@@ -9,13 +9,16 @@ import { suiteFiles } from "./suite-files.mjs"
 
 const defaultTests = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "tests", "desk", "mcp", "__tests__")
 
-// Each run attempt uploads under its own name (`<name>-attempt-<n>`), so a rerun of only the failed shards keeps the earlier attempts' results. A shard is judged by its latest attempt; a folder without the suffix is attempt 0.
+// Each run attempt uploads under `<name>-attempt-<n>` (and `-retry` if the primary upload failed after reserving the name), so reruns and upload retries keep earlier attempts intact. A shard is judged by its latest attempt (with `-retry` ranked after the primary upload of the same attempt); a folder without `-attempt-<n>` is attempt 0.
 function latestAttempts(folders) {
   const latest = new Map()
   for (const folder of folders) {
-    const [, base, attempt] = /^(.*?)(?:-attempt-(\d+))?$/u.exec(folder.name)
+    const [, base, attempt, retry] = /^(.*?)(?:-attempt-(\d+))?(-retry)?$/u.exec(folder.name)
+    const rank = { attempt: Number(attempt ?? 0), retry: retry ? 1 : 0 }
     const seen = latest.get(base)
-    if (!seen || Number(attempt ?? 0) > seen.attempt) latest.set(base, { folder, attempt: Number(attempt ?? 0) })
+    if (!seen || rank.attempt > seen.attempt || (rank.attempt === seen.attempt && rank.retry > seen.retry)) {
+      latest.set(base, { folder, ...rank })
+    }
   }
   return [...latest.values()].map((entry) => entry.folder)
 }
@@ -31,7 +34,7 @@ export function verdict(root, expected, testsRoot = defaultTests, only = "") {
     const { shard, results, complete, running } = JSON.parse(fs.readFileSync(path.join(root, folder.name, "results.json"), "utf8"))
     // A shard the job cancelled uploads what it had: the finished files stay judged, and the file it was running is named.
     if (complete === false) problems.push(`${folder.name}: the shard did not finish (${results.length} files reported${running ? `, ${running.file} was running since ${running.startedAt}` : ""})`)
-    const named = /(\d+)(?:-attempt-\d+)?$/u.exec(folder.name)?.[1]
+    const named = /(\d+)(?:-attempt-\d+)?(?:-retry)?$/u.exec(folder.name)?.[1]
     if (shard !== `${named}/${expected}`) problems.push(`${folder.name}: its results say shard ${shard}, not ${named}/${expected}`)
     numbers.add(named)
     for (const r of results) {

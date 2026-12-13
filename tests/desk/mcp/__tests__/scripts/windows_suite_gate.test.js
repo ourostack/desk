@@ -2,11 +2,15 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
+import { createRequire } from "node:module"
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
+
+const require = createRequire(import.meta.url)
+const { load: loadYaml } = require("js-yaml")
 
 const runner = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts", "run-suite-files.mjs")
 
@@ -215,6 +219,24 @@ test("each shard is judged by its latest run attempt, so a passing rerun of a fa
   assert.match(wrong.out, /windows-standard-shard-2-attempt-3: its results say shard 1\/2, not 2\/2/u)
 })
 
+test("an upload retry suffix (-retry) counts for its attempt, beats an earlier primary upload of the same attempt, and yields to a newer run attempt", () => {
+  const failed = { ...ok("b.test.js"), fail: 1 }
+  const shard1 = { "windows-standard-shard-1-attempt-1": { shard: "1/2", results: [ok("a.test.js")] } }
+  // Primary upload never finalized (run 49042044847), so only the -retry artifact exists.
+  const retryOnly = verdictOf({ ...shard1, "windows-standard-shard-2-attempt-1-retry": { shard: "2/2", results: [ok("b.test.js")] } }, 2)
+  assert.equal(retryOnly.status, 0, retryOnly.out)
+  // If both primary and retry finalized for the same attempt, retry wins without reporting a duplicate shard.
+  const retryWins = verdictOf({ ...shard1, "windows-standard-shard-2-attempt-1": { shard: "2/2", results: [failed] }, "windows-standard-shard-2-attempt-1-retry": { shard: "2/2", results: [ok("b.test.js")] } }, 2)
+  assert.equal(retryWins.status, 0, retryWins.out)
+  // A newer run attempt still beats an earlier attempt's -retry upload.
+  const newerAttemptWins = verdictOf({ ...shard1, "windows-standard-shard-2-attempt-1-retry": { shard: "2/2", results: [ok("b.test.js")] }, "windows-standard-shard-2-attempt-2": { shard: "2/2", results: [failed] } }, 2)
+  assert.equal(newerAttemptWins.status, 1)
+  assert.match(newerAttemptWins.out, /windows-standard-shard-2-attempt-2: b\.test\.js failed/u)
+  const wrongRetry = verdictOf({ ...shard1, "windows-standard-shard-2-attempt-3-retry": { shard: "1/2", results: [ok("b.test.js")] } }, 2)
+  assert.equal(wrongRetry.status, 1)
+  assert.match(wrongRetry.out, /windows-standard-shard-2-attempt-3-retry: its results say shard 1\/2, not 2\/2/u)
+})
+
 test("a shard whose results say it did not finish fails and names the file it was running, while its finished files stay judged", () => {
   const unfinished = { shard: "2/2", complete: false, running: { file: "b.test.js", startedAt: "2026-11-28T04:50:00.000Z" }, results: [] }
   const result = verdictOf({ "windows-standard-shard-1": { shard: "1/2", results: [ok("a.test.js")] }, "windows-standard-shard-2": unfinished }, 2)
@@ -237,13 +259,41 @@ test("with an only filter, the suite is the files the filter selects", () => {
 })
 
 test("the workflow has a single job named Windows suite that needs the shards and runs the verdict script", () => {
-  const workflow = readFileSync(path.resolve(path.dirname(runner), "..", "workflows", "desk-windows-suite.yml"), "utf8")
+  const workflow = readFileSync(path.resolve(path.dirname(runner), "..", "workflows", "desk-windows-suite.yml"), "utf8").replace(/\r\n/gu, "\n")
   assert.match(workflow, /name: Windows suite\n\s+needs: \[scope, windows-suite\]\n\s+if: \$\{\{ always\(\) \}\}/u)
   assert.match(workflow, /windows-suite-verdict\.mjs shard-results \d+ /u)
-  // Each attempt keeps its own results; overwriting would lose the earlier attempt's evidence. Only a retry step may overwrite, and only the partial upload of the same attempt it retries.
-  assert.match(workflow, /name: windows-\$\{\{ matrix\.mode \}\}-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u)
-  for (const step of workflow.split(/\n(?=      - name: )/u).filter((block) => /overwrite: true/u.test(block))) {
-    assert.match(step, /^      - name: .*\(retry\)$/mu, "only a retry step may overwrite an artifact")
+  // Each attempt keeps its own results, and retry steps use a distinct -retry name instead of overwrite: true so an unfinalized primary upload cannot cause 409 Conflict.
+  assert.match(workflow, /name: windows-\$\{\{ matrix\.mode \}\}-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}\n/u)
+  assert.match(workflow, /name: windows-\$\{\{ matrix\.mode \}\}-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}-retry\n/u)
+  const parsedWindows = loadYaml(workflow)
+  const windowsUploads = parsedWindows.jobs["windows-suite"].steps.filter((s) => /^actions\/upload-artifact@/u.test(s.uses ?? ""))
+  assert.equal(windowsUploads.length, 4)
+  for (const step of windowsUploads) {
+    assert.ok(Number.isInteger(step["timeout-minutes"]) && step["timeout-minutes"] > 0, `Windows upload step "${step.name}" must set timeout-minutes`)
+    assert.notEqual(step.with?.overwrite, true, `Windows upload step "${step.name}" must not use overwrite: true`)
+  }
+  // Every retry upload across workflows and composite actions must use <primary>-retry without overwrite: true.
+  const githubRoot = path.resolve(path.dirname(runner), "..")
+  for (const relative of ["workflows/desk-windows-suite.yml", "workflows/desk-mcp-tests.yml", "actions/build-runtime-pack/action.yml"]) {
+    const doc = loadYaml(readFileSync(path.join(githubRoot, relative), "utf8"))
+    const stepLists = doc.jobs ? Object.values(doc.jobs).map((job) => job.steps ?? []) : [doc.runs?.steps ?? []]
+    let retryCount = 0
+    for (const steps of stepLists) {
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i]
+        if (!/\(retry\)$/u.test(step.name ?? "") || !/^actions\/upload-artifact@/u.test(step.uses ?? "")) continue
+        retryCount += 1
+        const primary = steps[i - 1]
+        assert.ok(primary && /^actions\/upload-artifact@/u.test(primary.uses ?? ""), `${relative}: "${step.name}" must follow its primary upload step`)
+        assert.notEqual(primary.with?.overwrite, true, `${relative}: primary "${primary.name}" must not set overwrite: true`)
+        assert.notEqual(step.with?.overwrite, true, `${relative}: retry "${step.name}" must not set overwrite: true`)
+        assert.equal(step.with?.name, `${primary.with?.name}-retry`, `${relative}: retry "${step.name}" must upload under <primary>-retry`)
+        if (doc.jobs) {
+          assert.ok(Number.isInteger(primary["timeout-minutes"]) && primary["timeout-minutes"] > 0, `${relative}: primary "${primary.name}" must set timeout-minutes`)
+        }
+      }
+    }
+    assert.ok(retryCount > 0, `${relative} should contain upload retry steps`)
   }
 })
 
