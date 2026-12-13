@@ -311,3 +311,91 @@ test("a pre-push hook chained back to its own Desk copy by another tool ends ins
   const result = spawnSync("sh", [path.join(hooks, "pre-push"), "origin", "url"], { input: "", encoding: "utf8", env: baseEnv, timeout: 10000 })
   assert.equal(result.status, 0, result.stderr)
 })
+
+function makeFakeGh(binDir, { exitCode = 0, stdout = "[]", stderr = "" }) {
+  mkdirSync(binDir, { recursive: true })
+  const script = [
+    `#!/bin/sh`,
+    stdout ? `printf '%s\\n' '${stdout.replace(/'/gu, "'\\''")}'` : "",
+    stderr ? `printf '%s\\n' '${stderr.replace(/'/gu, "'\\''")}' >&2` : "",
+    `exit ${exitCode}`,
+  ].filter(Boolean).join("\n") + "\n"
+  writeFileSync(path.join(binDir, "gh"), script)
+  chmodSync(path.join(binDir, "gh"), 0o755)
+}
+
+function envWithPathPrefix(dir, extra = {}) {
+  const pathKey = Object.keys(baseEnv).find((key) => key.toLowerCase() === "path") ?? "PATH"
+  return { [pathKey]: `${dir}${path.delimiter}${baseEnv[pathKey] ?? ""}`, ...extra }
+}
+
+async function nonFastForwardFixture() {
+  const dir = await pushFixture()
+  ok(git(dir, ["checkout", "-q", "-b", "feature"]))
+  ok(commit(dir, "first", {}, [], "a.txt"))
+  const firstSha = ok(git(dir, ["rev-parse", "HEAD"]))
+  ok(commit(dir, "second", {}, [], "b.txt"))
+  const secondSha = ok(git(dir, ["rev-parse", "HEAD"]))
+  ok(git(dir, ["push", "-q", "origin", "feature"]))
+  ok(git(dir, ["reset", "-q", "--hard", firstSha]))
+  return { dir, firstSha, secondSha }
+}
+
+test("pre-push refuses non-fast-forward agent force pushes on open PRs and unknown PR status, while allowing confirmed no-PR, exact allowance, and human pushes", async () => {
+  const { dir, firstSha, secondSha } = await nonFastForwardFixture()
+  const prePush = path.join(dir, ".git", "hooks", "pre-push")
+  const stdinLine = `refs/heads/feature ${firstSha} refs/heads/feature ${secondSha}\n`
+  const runHook = (remoteUrl, env) => spawnSync("sh", [prePush, "origin", remoteUrl], {
+    cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...env }, timeout: 60000,
+  })
+
+  // Open PR -> refused with git rm --cached guidance.
+  const openBin = path.join(dir, "..", "gh-open")
+  makeFakeGh(openBin, { stdout: JSON.stringify([{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: "feature" }]) })
+  const openRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.notEqual(openRes.status, 0)
+  assert.match(openRes.stderr, /git rm --cached/u)
+  assert.match(openRes.stderr, /#5810/u)
+
+  // Unavailable gh lookup -> unknown -> refused.
+  const failBin = path.join(dir, "..", "gh-fail")
+  makeFakeGh(failBin, { exitCode: 1, stdout: "", stderr: "auth required" })
+  const failRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(failBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.notEqual(failRes.status, 0)
+  assert.match(failRes.stderr, /open-PR status is unknown/u)
+  assert.match(failRes.stderr, /git rm --cached/u)
+
+  // Unresolvable / non-GitHub remote -> unknown -> refused for agent.
+  const localRes = runHook(path.join(path.dirname(dir), "remote.git"), { COPILOT_AGENT_SESSION_ID: "agent-1" })
+  assert.notEqual(localRes.status, 0)
+  assert.match(localRes.stderr, /destination repository could not be resolved/u)
+
+  // Confirmed no open PR -> allowed.
+  const noneBin = path.join(dir, "..", "gh-none")
+  makeFakeGh(noneBin, { stdout: "[]" })
+  const noneRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(noneBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.equal(noneRes.status, 0, noneRes.stderr)
+
+  // Exact operator-scoped allowance -> allowed; wrong branch or wildcard -> still refused.
+  const exactRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, {
+    COPILOT_AGENT_SESSION_ID: "agent-1",
+    DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:feature",
+  }))
+  assert.equal(exactRes.status, 0, exactRes.stderr)
+
+  const prExactRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, {
+    COPILOT_AGENT_SESSION_ID: "agent-1",
+    DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:feature#5810",
+  }))
+  assert.equal(prExactRes.status, 0, prExactRes.stderr)
+
+  const wildcardRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, {
+    COPILOT_AGENT_SESSION_ID: "agent-1",
+    DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:*",
+  }))
+  assert.notEqual(wildcardRes.status, 0)
+
+  // Human push (no session ID) -> untouched by pre-push guard.
+  const humanPush = git(dir, ["push", "--force", "origin", "feature"])
+  assert.equal(humanPush.status, 0, humanPush.stderr)
+})

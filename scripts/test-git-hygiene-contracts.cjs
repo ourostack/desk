@@ -114,6 +114,36 @@ function main() {
     );
   }
 
+  const forcePush = section(skill, "Force-push — requires explicit operator permission");
+  assert.doesNotMatch(
+    skill,
+    /may force-push without asking again/iu,
+    "git-hygiene must not retain the personal-namespace no-ask force-push exception",
+  );
+  for (const phrase of [
+    "git rm --cached <path>",
+    "commit the removal, and push normally",
+    "explicit operator permission every time",
+    "--force-with-lease",
+    "open-PR status cannot be verified",
+    "DESK_ALLOW_OPEN_PR_FORCE_PUSH",
+  ]) {
+    assert.match(
+      forcePush,
+      new RegExp(escapeRegExp(phrase), "iu"),
+      `Force-push section must mention "${phrase}"`,
+    );
+  }
+
+  const targetedStaging = subsection(skill, "Targeted staging — never `git add -A` in a shared or multi-track workspace");
+  for (const phrase of ["120000", "node_modules", "without unstaging or deleting another writer's work"]) {
+    assert.match(
+      targetedStaging,
+      new RegExp(escapeRegExp(phrase), "iu"),
+      `Targeted staging must mention "${phrase}"`,
+    );
+  }
+
   console.log("git-hygiene contract passed.");
 }
 

@@ -14,8 +14,9 @@ const SCRIPT = path.join(repository, "plugins", "desk", "hooks", "orca-session-t
 
 test("hooks.json runs the Orca naming hook in the background after Desk's focusing tools only", () => {
   const hooks = JSON.parse(readFileSync(path.join(repository, "plugins", "desk", "hooks", "hooks.json"), "utf8"))
-  const [entry, ...others] = hooks.hooks.PostToolUse
-  assert.deepEqual(others, [])
+  const orcaEntries = hooks.hooks.PostToolUse.filter((group) => group.hooks.some((h) => h.command.includes("orca-session-title.cjs")))
+  assert.equal(orcaEntries.length, 1)
+  const [entry] = orcaEntries
   const matcher = new RegExp(entry.matcher, "u")
   for (const name of ["mcp__plugin_desk_desk__task_focus", "mcp__plugin_desk_desk__task_create", "mcp__desk__task_focus", "mcp__desk__task_create"]) assert.match(name, matcher)
   for (const name of ["mcp__plugin_desk_desk__task_update", "mcp__other__task_focus", "Bash", "mcp__plugin_desk_desk__task_focus_extra"]) assert.doesNotMatch(name, matcher)
