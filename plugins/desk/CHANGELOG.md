@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1115 — 2026-12-13
+
+### Git force-push and staging guard
+
+Desk now enforces the open-PR force-push boundary in both host shell hooks ([`hooks/git-guard.cjs`](hooks/git-guard.cjs) for Claude Code `PreToolUse`/`PostToolUse` and Copilot CLI `preToolUse`/`postToolUse`) and the repository `pre-push` hook ([`mcp/src/runtime/session-trailer.js`](mcp/src/runtime/session-trailer.js)) ([#2465](https://github.com/ourostack/desk/issues/2465)). Force pushes using `--force`, `-f` (including bundled short flags), `--force-with-lease`, `--force-if-includes`, `--mirror`, or `+` force refspecs to any branch with an open pull request — or whose open-PR lookup is unavailable or unresolved — are refused with guidance naming `git rm --cached <path>`, a new commit, and a normal push, unless the operator explicitly authorizes that exact target in `DESK_ALLOW_OPEN_PR_FORCE_PUSH`.
+
+`git add -A` and `git add --all` (including scoped pathspec forms and compound commands) now warn when staging introduces a symlink (mode `120000`) or a `node_modules` path component, without unstaging or deleting another writer's staged work. [`skills/git-hygiene/SKILL.md`](skills/git-hygiene/SKILL.md) removes the conflicting personal-namespace `--force-with-lease` no-ask exception and aligns with this rule.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1114 — 2026-12-13
 
 Session-start card validation now compares malformed working-tree cards against a named committed Git baseline (labeling cached remote-tracking refs such as `origin/main` explicitly, falling back to `HEAD`, and keeping missing or unreadable baselines explicit) without mutating working-tree edits. When the committed copy validates cleanly, boot reports an uncommitted local divergence naming the relative path, file `mtime`, baseline revision, and real local parse failure instead of calling the committed card corrupt, and suppresses cross-member repair instructions in Crew workspaces. `patchFrontmatterFields` also cleanly replaces or removes zero-indent YAML sequences (such as `returns:`) instead of leaving orphaned sequence lines behind.
