@@ -10,7 +10,7 @@ import {
   mergeFrontmatterThreeWay,
 } from "../../../../../plugins/desk/mcp/src/util/frontmatter-merge.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
+import { parseMarkdownText, serializeMarkdown, writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { mkTempDeskRoot, readFront } from "../tools/_helpers.js"
 
 test("mergeFrontmatterThreeWay resolves non-conflicting edits, union lists, max/min timestamps, and flags status conflicts", () => {
@@ -261,4 +261,41 @@ test("task_update uses 3-way frontmatter merge across its refresh window: unions
   const preserved = await readFront(cardPath)
   assert.equal(preserved.data.status, "blocked", "concurrent edit must not be clobbered on conflict")
   assert.ok((await fs.readFile(cardPath, "utf8")).length > 0)
+})
+
+test("repeated mergeFrontmatterThreeWay + serializeMarkdown cycles with flow and returns never duplicate created or returns keys (#2464)", () => {
+  let base = {
+    schema_version: 1,
+    title: "Leadership update deck",
+    track: "tex-lt-review",
+    status: "validating",
+    created: "2026-11-30T16:45:41Z",
+    updated: "2026-12-01T10:00:00Z",
+    flow: { since: "created", rev: 1, reached: "validating", first_validating_at: "2026-12-01T09:00:00Z", first_delivered_at: null, delivered_at: null, deliveries: 0 },
+    returns: ["2026-12-01T09:30:00Z | validating -> processing | agent_error"],
+    artifacts: ["deck-v1"],
+  }
+  for (let round = 1; round <= 8; round += 1) {
+    const ours = {
+      ...base,
+      status: "done",
+      updated: `2026-12-05T11:36:0${round}Z`,
+      flow: { ...base.flow, rev: base.flow.rev + 1, reached: "done", deliveries: base.flow.deliveries + 1 },
+      returns: [...base.returns, `2026-12-05T11:36:0${round}Z | done -> processing | changed_ask`],
+    }
+    const theirs = {
+      ...base,
+      updated: `2026-12-05T11:35:0${round}Z`,
+      artifacts: [...base.artifacts, `deck-v${round + 1}`],
+    }
+    const outcome = mergeFrontmatterThreeWay({ base, ours, theirs, strategies: DESK_FRONTMATTER_MERGE_STRATEGIES })
+    assert.equal(outcome.ok, true)
+    const md = serializeMarkdown(outcome.merged, "\n# Body\n")
+    assert.equal((md.match(/^created:/gmu) ?? []).length, 1)
+    assert.equal((md.match(/^flow:/gmu) ?? []).length, 1)
+    assert.equal((md.match(/^returns:/gmu) ?? []).length, 1)
+    base = parseMarkdownText(md, "task.md").data
+  }
+  assert.equal(base.created, "2026-11-30T16:45:41Z")
+  assert.equal(base.returns.length, 9)
 })

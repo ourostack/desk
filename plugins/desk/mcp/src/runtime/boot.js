@@ -48,7 +48,7 @@
 // it found is healthy.
 
 import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process"
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -82,6 +82,8 @@ import { runtimeResolverFailure } from "../desk/runtime-resolver.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import { healthWord, syncDegradation } from "./health.js"
 import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pending-migrations.js"
+import { runner } from "./deliver.js"
+import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
@@ -461,14 +463,121 @@ function isRepeatedKeyError(error) {
   return error?.reason === "duplicated mapping key" || error?.message === "frontmatter: a duplicate key"
 }
 
+const REPEATED_KEY_LOCAL_PROBLEM = "frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged"
 const REPEATED_KEY_REPAIR_OFFER = 'call desk_doctor with {"repair":"repair_card_frontmatter"} to repair safe duplicate keys'
-const REPEATED_KEY_PROBLEM = `frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged — ${REPEATED_KEY_REPAIR_OFFER}`
+const REPEATED_KEY_PROBLEM = `${REPEATED_KEY_LOCAL_PROBLEM} — ${REPEATED_KEY_REPAIR_OFFER}`
+const OBJECT_ID = /^[0-9a-f]{40,64}$/u
 
 function repeatedKeyProblem(card, owner) {
   if (owner !== null && card.desk !== null && card.desk !== owner) {
-    return `frontmatter repeats a key, so the YAML parser refuses the card and none of its fields can be read; Desk left the card unchanged (owned by ${redactName(card.desk)}, who can ${REPEATED_KEY_REPAIR_OFFER})`
+    return `${REPEATED_KEY_LOCAL_PROBLEM} (owned by ${redactName(card.desk)}, who can ${REPEATED_KEY_REPAIR_OFFER})`
   }
   return REPEATED_KEY_PROBLEM
+}
+
+function committedCardValid(text, { nested }) {
+  try {
+    return cardProblems(parseFrontmatter(text).data, { nested }).length === 0
+  } catch {
+    return false
+  }
+}
+
+function resolveCommittedBaseline(root, spawnGit) {
+  if (spawnGit === spawnSync && !hasGitDir(root)) return { state: "not_git" }
+  const git = runner(spawnGit, root)
+  const inside = git(["rev-parse", "--is-inside-work-tree"])
+  if (inside.status !== 0 || inside.stdout.trim() !== "true") {
+    return /not a git repository/iu.test(inside.stderr)
+      ? { state: "not_git" }
+      : { state: "unreadable", reason: "git rev-parse --is-inside-work-tree failed" }
+  }
+  const prefixResult = git(["rev-parse", "--show-prefix"])
+  if (prefixResult.status !== 0) return { state: "unreadable", reason: "git rev-parse --show-prefix failed" }
+  const prefix = prefixResult.stdout.trim()
+
+  const commitOf = (ref) => {
+    const res = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
+    const sha = res.stdout.trim()
+    return res.status === 0 && OBJECT_ID.test(sha) ? sha : null
+  }
+
+  // Prefer a cached remote-tracking baseline (`@{u}`, `origin/HEAD`, or `origin/main`), labeled explicitly as cached;
+  // fall back to local `HEAD` when no remote-tracking ref exists.
+  const resolveRemote = () => {
+    const candidates = []
+    const upstream = git(["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{u}"])
+    if (upstream.status === 0 && upstream.stdout.trim().startsWith("refs/remotes/")) {
+      candidates.push(upstream.stdout.trim().slice("refs/remotes/".length))
+    }
+    const originHead = git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+    if (originHead.status === 0 && originHead.stdout.trim().startsWith("origin/")) {
+      candidates.push(originHead.stdout.trim())
+    }
+    candidates.push("origin/main")
+    for (const name of new Set(candidates)) {
+      const sha = commitOf(`refs/remotes/${name}`)
+      if (sha !== null) return { ref: name, commit: sha, cached: true }
+    }
+    return null
+  }
+
+  const headCommit = commitOf("HEAD")
+  const remote = resolveRemote()
+  const chosen = remote ?? (headCommit === null ? null : { ref: "HEAD", commit: headCommit, cached: false })
+  if (chosen === null) {
+    return { state: "unreadable", reason: "no committed baseline ref (origin/main or HEAD) could be resolved" }
+  }
+  return { state: "ready", git, prefix, ...chosen, headCommit }
+}
+
+function inspectBlobAt(git, commit, repoRelPath, { nested }) {
+  const listed = git(["ls-tree", "--full-tree", "-z", commit, "--", repoRelPath])
+  if (listed.status !== 0) return { state: "unreadable", reason: "git ls-tree failed for baseline" }
+  const entry = listed.stdout.split("\0").find((line) => {
+    const tab = line.indexOf("\t")
+    return tab !== -1 && line.slice(tab + 1) === repoRelPath
+  })
+  if (entry === undefined) return { state: "missing" }
+  const [, type, sha] = entry.split("\t")[0].split(" ")
+  if (type !== "blob" || !OBJECT_ID.test(sha)) return { state: "unreadable", reason: "baseline entry is not a readable blob" }
+  const blob = git(["cat-file", "blob", sha])
+  if (blob.status !== 0) return { state: "unreadable", reason: "git cat-file failed for baseline card" }
+  return { state: committedCardValid(blob.stdout.slice(0, MAX_CARD_BYTES), { nested }) ? "valid" : "corrupt" }
+}
+
+function classifyCardBaseline(root, card, baselineCtx, { nested }) {
+  if (baselineCtx.state === "not_git") return { classification: "working_tree_only", baseline: null }
+  if (baselineCtx.state === "unreadable") {
+    return { classification: "baseline_unreadable", baseline: { state: "unreadable", reason: baselineCtx.reason } }
+  }
+  const relPath = path.relative(root, card.file).split(path.sep).join("/")
+  const repoRelPath = `${baselineCtx.prefix}${relPath}`
+  const baseCheck = inspectBlobAt(baselineCtx.git, baselineCtx.commit, repoRelPath, { nested })
+  const baseline = {
+    state: baseCheck.state,
+    ref: baselineCtx.ref,
+    commit: baselineCtx.commit,
+    cached: baselineCtx.cached,
+    ...(baseCheck.reason === undefined ? {} : { reason: baseCheck.reason }),
+  }
+  if (baseCheck.state === "missing") return { classification: "baseline_missing", baseline }
+  if (baseCheck.state === "unreadable") return { classification: "baseline_unreadable", baseline }
+  if (baseCheck.state === "corrupt") return { classification: "committed_corrupt", baseline }
+
+  // Committed copy at the baseline validates cleanly. When the baseline is a cached remote-tracking ref and local HEAD
+  // is at a different commit, also check HEAD so a locally-committed malformed card is not mislabeled as uncommitted.
+  if (baselineCtx.cached && baselineCtx.headCommit !== null && baselineCtx.headCommit !== baselineCtx.commit) {
+    const headCheck = inspectBlobAt(baselineCtx.git, baselineCtx.headCommit, repoRelPath, { nested })
+    baseline.head = {
+      state: headCheck.state,
+      commit: baselineCtx.headCommit,
+      ...(headCheck.reason === undefined ? {} : { reason: headCheck.reason }),
+    }
+    if (headCheck.state === "corrupt") return { classification: "committed_corrupt", baseline }
+    if (headCheck.state === "unreadable") return { classification: "baseline_unreadable", baseline }
+  }
+  return { classification: "local_divergence", baseline }
 }
 
 function scanTracks(scanRoot, deskRaw) {
@@ -511,19 +620,43 @@ export function walkTaskCards(root) {
   return cards
 }
 
-/** `card_validation`: every card `walk(root)` finds with `cardProblems(card.data).length > 0`, named by redacted track/slug/desk plus a stable handle — never by re-opening a redacted name. */
-export function cardValidation(root, walk = walkTaskCards, { nested = NESTED_CARD_FIELDS, owner = null } = {}) {
+/**
+ * `card_validation`: every card `walk(root)` finds with `cardProblems(card.data).length > 0`, named by redacted
+ * track/slug/desk plus a stable handle — never by re-opening a redacted name. Each failing working-tree card is
+ * classified against a named committed Git baseline (cached remote-tracking ref or `HEAD`) without mutating the
+ * working tree, recording file `mtime` and Crew member ownership so cross-member repair prompts stay suppressed.
+ */
+export function cardValidation(root, walk = walkTaskCards, { nested = NESTED_CARD_FIELDS, owner = null, spawnGit = spawnSync } = {}) {
   const results = []
+  let baselineCtx = null
   for (const card of walk(root)) {
-    const problems = card.parseError === undefined ? cardProblems(card.data, { nested }) : [repeatedKeyProblem(card, owner)]
-    if (problems.length === 0) continue
-    results.push({
+    const rawProblems = card.parseError === undefined ? cardProblems(card.data, { nested }) : null
+    if (rawProblems !== null && rawProblems.length === 0) continue
+    baselineCtx ??= resolveCommittedBaseline(root, spawnGit)
+    const { classification, baseline } = classifyCardBaseline(root, card, baselineCtx, { nested })
+    const foreign = owner !== null && card.desk !== null && card.desk !== owner
+    const readOnlyCrew = owner === "" && !foreign
+    const problems = rawProblems ?? [classification === "local_divergence" ? REPEATED_KEY_LOCAL_PROBLEM : repeatedKeyProblem(card, owner)]
+    let mtime = null
+    try {
+      mtime = statSync(card.file).mtime.toISOString()
+    } catch {
+      mtime = null
+    }
+    const entry = {
       track: redactName(card.track),
       slug: redactName(card.slug),
       ...(card.desk === null ? {} : { desk: redactName(card.desk) }),
       handle: folderHandle("task", root, path.dirname(card.file)),
+      ...(mtime === null ? {} : { mtime }),
+      classification,
+      ...(foreign ? { owner: redactName(card.desk), foreign: true } : {}),
+      ...(readOnlyCrew ? { read_only_crew: true } : {}),
+      ...(baseline === null ? {} : { baseline }),
       problems,
-    })
+    }
+    entry.path = `${cardLocation(entry)}/task.md`
+    results.push(entry)
   }
   return results
 }
@@ -1016,6 +1149,56 @@ function cardLocation(entry) {
   return entry.desk ? `desks/${entry.desk}/${entry.track}/${entry.slug}` : `${entry.track}/${entry.slug}`
 }
 
+function baselineLabel(baseline) {
+  const shortSha = baseline.commit.slice(0, 9)
+  return baseline.cached ? `cached remote-tracking ref ${baseline.ref} (${shortSha})` : `${baseline.ref} (${shortSha})`
+}
+
+function baselineSummary(entry) {
+  const { classification, baseline } = entry
+  if (classification === "local_divergence") {
+    return `committed copy at ${baselineLabel(baseline)} validates cleanly; local working-tree file has an uncommitted divergence`
+  }
+  if (classification === "committed_corrupt") {
+    if (baseline.head?.state === "corrupt") {
+      return `committed copy at HEAD (${baseline.head.commit.slice(0, 9)}) is malformed (${baselineLabel(baseline)} validates cleanly)`
+    }
+    return `committed copy at ${baselineLabel(baseline)} is also malformed`
+  }
+  if (classification === "baseline_missing") {
+    return `not present at ${baselineLabel(baseline)}; local working-tree frontmatter fails validation`
+  }
+  if (classification === "baseline_unreadable") {
+    if (baseline.head?.state === "unreadable") {
+      return `committed HEAD (${baseline.head.commit.slice(0, 9)}) could not be read (${baseline.head.reason}); ${baselineLabel(baseline)} validates cleanly`
+    }
+    const where = baseline.ref ? `${baselineLabel(baseline)} ` : ""
+    return `committed baseline ${where}could not be read (${baseline.reason})`
+  }
+  return null
+}
+
+function cardValidationInstruction(entry) {
+  const filePath = `${cardLocation(entry)}/task.md`
+  const problems = entry.problems.join("; ")
+  const mtimePart = entry.mtime ? `, local mtime ${entry.mtime}` : ""
+  const summary = baselineSummary(entry)
+
+  if (entry.foreign) {
+    const detail = summary === null ? problems : `${summary} (${problems})`
+    return `Leave ${filePath} (handle ${entry.handle}, owned by ${entry.owner}${mtimePart}) untouched: ${detail}. Do not edit or reset another member's desk.`
+  }
+  if (entry.read_only_crew) {
+    const detail = summary === null ? problems : `${summary} (${problems})`
+    return `Leave ${filePath} (handle ${entry.handle}${mtimePart}) untouched (read-only team workspace session): ${detail}.`
+  }
+  if (entry.classification === "local_divergence") {
+    return `Uncommitted local divergence in ${filePath} (handle ${entry.handle}${mtimePart}): ${summary} (${problems}). Inspect the local diff before changing or discarding uncommitted edits.`
+  }
+  const meta = summary === null ? `handle ${entry.handle}` : `handle ${entry.handle}${mtimePart}; ${summary}`
+  return `Fix the frontmatter of ${filePath} (${meta}): ${problems}.`
+}
+
 function emptyResult({ status, degraded, pending, instructions = [], root, host }) {
   return {
     boot_complete: true,
@@ -1205,7 +1388,7 @@ function buildInstructionItems(ctx) {
   const syncLine = syncInstruction(sync, root)
   if (syncLine !== null) add(syncLine)
   for (const entry of cardValidationResult) {
-    add(`Fix the frontmatter of ${cardLocation(entry)}/task.md (handle ${entry.handle}): ${entry.problems.join("; ")}.`)
+    add(cardValidationInstruction(entry))
   }
   // The named task's push routes. The text boot prints each route on its task instead, so these are `--json`-only.
   for (const line of pushLines(pushAccounts)) add(line, null)
@@ -1499,9 +1682,10 @@ export async function bootOnce({
 
   let cards = []
   let cardValidationResult = []
+  const cardOwner = member?.crew === false ? null : member?.person ?? ""
   try {
     cards = walkFn(root.path)
-    cardValidationResult = cardValidation(root.path, () => cards, { nested: nestedCards, owner: member?.crew === true ? (member.person ?? "") : null })
+    cardValidationResult = cardValidation(root.path, () => cards, { nested: nestedCards, owner: cardOwner, spawnGit })
   } catch (error) {
     degraded.push(`card_validation: ${error.message}`)
   }
@@ -1513,8 +1697,13 @@ export async function bootOnce({
     const why = runtimeResolverFailure()
     pending.push(`card repos: not validated, gray-matter is not installed (the dependency-free reader cannot parse repos lists)${why === null ? "" : `; restoring the runtime dependencies failed: ${redactCredentialLikeText(why)}`}`)
   }
-  if (cardValidationResult.length > 0) {
-    degraded.push(`${cardValidationResult.length} task card${cardValidationResult.length === 1 ? "" : "s"} with corrupted frontmatter`)
+  const localDivergences = cardValidationResult.filter((entry) => entry.classification === "local_divergence")
+  const corruptCards = cardValidationResult.filter((entry) => entry.classification !== "local_divergence")
+  if (localDivergences.length > 0) {
+    degraded.push(`${localDivergences.length} task card${localDivergences.length === 1 ? "" : "s"} with local uncommitted frontmatter divergence`)
+  }
+  if (corruptCards.length > 0) {
+    degraded.push(`${corruptCards.length} task card${corruptCards.length === 1 ? "" : "s"} with corrupted frontmatter`)
   }
 
   // The named task's repos are the only ones whose state and push route boot checks.

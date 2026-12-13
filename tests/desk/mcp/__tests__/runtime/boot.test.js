@@ -2181,3 +2181,329 @@ test("bootOnce: a named task the sync brings in gets its push routes checked aft
   assert.equal(result.task.status, "resolved")
   assert.deepEqual(result.push_accounts.map((entry) => [entry.store, entry.result]), [["acme/widgets", "account_found"]])
 })
+
+// ── Committed-baseline classification & cross-member guard (#2464) ───────
+
+function gitIn(dir, args) {
+  const res = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" })
+  assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`)
+  return res.stdout.trim()
+}
+
+async function mkGitDesk({ withOrigin = true, crewMembers = null } = {}) {
+  const root = await mkDeskWorkspace()
+  gitIn(root, ["init", "-q", "-b", "main"])
+  gitIn(root, ["config", "user.name", "Test User"])
+  gitIn(root, ["config", "user.email", "test@example.invalid"])
+  if (crewMembers !== null) {
+    await fs.writeFile(path.join(root, "_meta", "crew.json"), JSON.stringify({ schema_version: 1, name: "team" }))
+    const rows = crewMembers.map(({ alias, identity }) => `| ${alias} | ${identity} | desks/${alias} |`).join("\n")
+    await fs.writeFile(path.join(root, "_meta", "desks.md"), `| alias | identity | path |\n| --- | --- | --- |\n${rows}\n`)
+  }
+  await fs.writeFile(path.join(root, "_meta", ".gitkeep"), "")
+  gitIn(root, ["add", "."])
+  gitIn(root, ["commit", "-q", "-m", "init"])
+  let origin = null
+  if (withOrigin) {
+    origin = await mkTempRoot("desk-boot-origin-")
+    gitIn(origin, ["init", "--bare", "-q", "-b", "main"])
+    gitIn(root, ["remote", "add", "origin", origin])
+    gitIn(root, ["push", "-q", "-u", "origin", "main"])
+  }
+  return { root, origin }
+}
+
+test("bootOnce (#2464): uncommitted repeated-key edit on another member's card reports cached origin/main baseline, mtime, local parse failure, and suppresses cross-member repair", async () => {
+  const { root } = await mkGitDesk({
+    withOrigin: true,
+    crewMembers: [
+      { alias: "ari", identity: "ari" },
+      { alias: "juan", identity: "juan" },
+    ],
+  })
+  const cardDir = await writeCard(root, "tex-lt-review", "leadership-update-deck", VALID_CARD, { desk: "juan" })
+  const cardFile = path.join(cardDir, "task.md")
+  gitIn(root, ["add", "."])
+  gitIn(root, ["commit", "-q", "-m", "add valid card"])
+  gitIn(root, ["push", "-q", "origin", "main"])
+  const committedSha = gitIn(root, ["rev-parse", "origin/main"])
+
+  // Corrupt only the working-tree copy (uncommitted), preserving a deterministic mtime.
+  const repeatedCreated = Array.from({ length: 28 }, () => "created: '2026-11-30T16:45:41Z'").join("\n")
+  const dirtyText = `---\n${VALID_CARD.replace("status: processing", "status: done")}\n${repeatedCreated}\nreturns:\n  - '2026-12-01T00:00:00Z | validating -> processing | agent_error'\nreturns:\n  - '2026-12-01T00:00:00Z | validating -> processing | agent_error'\n---\n\nBody.\n`
+  await fs.writeFile(cardFile, dirtyText)
+  const expectedMtime = new Date("2026-12-05T19:36:00.000Z")
+  await fs.utimes(cardFile, expectedMtime, expectedMtime)
+
+  const result = await healthyBoot(root, {
+    memberFn: async () => ({ crew: true, person: "ari", source: "crew-roster", identity: "ari", problem: null }),
+  })
+
+  assert.equal(result.status, "degraded")
+  assert.ok(result.degraded.includes("1 task card with local uncommitted frontmatter divergence"), JSON.stringify(result.degraded))
+  assert.ok(result.degraded.every((line) => !line.includes("corrupted frontmatter")), "must not label a valid committed card as corrupted frontmatter")
+
+  assert.equal(result.card_validation.length, 1)
+  const [entry] = result.card_validation
+  assert.equal(entry.path, "desks/juan/tex-lt-review/leadership-update-deck/task.md")
+  assert.equal(entry.classification, "local_divergence")
+  assert.equal(entry.foreign, true)
+  assert.equal(entry.owner, "juan")
+  assert.equal(entry.mtime, expectedMtime.toISOString())
+  assert.deepEqual(entry.baseline, { state: "valid", ref: "origin/main", commit: committedSha, cached: true })
+  assert.match(entry.problems[0], /frontmatter repeats a key/u)
+
+  const line = result.instructions.find((text) => text.includes("desks/juan/tex-lt-review/leadership-update-deck/task.md"))
+  assert.ok(line, "instruction names the relative card path")
+  assert.match(line, /^Leave desks\/juan\/tex-lt-review\/leadership-update-deck\/task\.md/u)
+  assert.match(line, new RegExp(`cached remote-tracking ref origin/main \\(${committedSha.slice(0, 9)}\\) validates cleanly`, "u"))
+  assert.match(line, /local mtime 2026-12-05T19:36:00\.000Z/u)
+  assert.match(line, /frontmatter repeats a key/u)
+  assert.match(line, /Do not edit or reset another member's desk/u)
+  assert.doesNotMatch(line, /^Fix the frontmatter/u)
+  assert.equal(await fs.readFile(cardFile, "utf8"), dirtyText, "working-tree edits stay untouched")
+
+  const text = formatBootText(result)
+  assert.match(text, /1 task card with local uncommitted frontmatter divergence/u)
+  assert.match(text, /Leave desks\/juan\/tex-lt-review\/leadership-update-deck\/task\.md/u)
+})
+
+test("bootOnce (#2464): own card with local uncommitted divergence names local HEAD fallback when no remote exists, and pluralizes multiple divergences", async () => {
+  const { root } = await mkGitDesk({ withOrigin: false })
+  const dirOne = await writeCard(root, "track-a", "card-one", VALID_CARD)
+  const dirTwo = await writeCard(root, "track-a", "card-two", VALID_CARD)
+  gitIn(root, ["add", "."])
+  gitIn(root, ["commit", "-q", "-m", "commit valid cards"])
+  const headSha = gitIn(root, ["rev-parse", "HEAD"])
+
+  await fs.writeFile(path.join(dirOne, "task.md"), `---\n${VALID_CARD}\ncreated: '2026-01-01T00:00:00Z'\n---\n\nBody.\n`)
+  await fs.writeFile(path.join(dirTwo, "task.md"), "---\ntitle: Broken\nstatus: bogus\n---\n\nBody.\n")
+
+  const result = await healthyBoot(root)
+  assert.ok(result.degraded.includes("2 task cards with local uncommitted frontmatter divergence"), JSON.stringify(result.degraded))
+  assert.equal(result.card_validation.length, 2)
+  for (const entry of result.card_validation) {
+    assert.equal(entry.classification, "local_divergence")
+    assert.equal(entry.foreign, undefined)
+    assert.deepEqual(entry.baseline, { state: "valid", ref: "HEAD", commit: headSha, cached: false })
+  }
+  const lineOne = result.instructions.find((text) => text.includes("track-a/card-one/task.md"))
+  assert.match(lineOne, new RegExp(`^Uncommitted local divergence in track-a/card-one/task\\.md.*HEAD \\(${headSha.slice(0, 9)}\\) validates cleanly`, "u"))
+  assert.doesNotMatch(lineOne, /cached remote-tracking ref/u)
+  assert.match(lineOne, /Inspect the local diff before changing or discarding uncommitted edits/u)
+})
+
+test("bootOnce (#2464): committed malformed cards are still reported as corrupted, suppressing repair only for other members", async () => {
+  const { root } = await mkGitDesk({
+    withOrigin: true,
+    crewMembers: [
+      { alias: "ari", identity: "ari" },
+      { alias: "juan", identity: "juan" },
+    ],
+  })
+  // Own card committed with repeated key (throws in parseFrontmatter); peer card committed with invalid status.
+  await writeCard(root, "track-a", "own-bad", `${VALID_CARD}\ncreated: '2026-01-01T00:00:00Z'`, { desk: "ari" })
+  await writeCard(root, "track-a", "peer-bad", VALID_CARD.replace("status: processing", "status: bogus"), { desk: "juan" })
+  gitIn(root, ["add", "."])
+  gitIn(root, ["commit", "-q", "-m", "commit malformed cards"])
+  gitIn(root, ["push", "-q", "origin", "main"])
+  const sha = gitIn(root, ["rev-parse", "origin/main"])
+
+  const result = await healthyBoot(root, {
+    memberFn: async () => ({ crew: true, person: "ari", source: "crew-roster", identity: "ari", problem: null }),
+  })
+
+  assert.ok(result.degraded.includes("2 task cards with corrupted frontmatter"), JSON.stringify(result.degraded))
+  const ownEntry = result.card_validation.find((e) => e.slug === "own-bad")
+  const peerEntry = result.card_validation.find((e) => e.slug === "peer-bad")
+  assert.equal(ownEntry.classification, "committed_corrupt")
+  assert.deepEqual(ownEntry.baseline, { state: "corrupt", ref: "origin/main", commit: sha, cached: true })
+  assert.equal(peerEntry.classification, "committed_corrupt")
+  assert.equal(peerEntry.foreign, true)
+
+  const ownLine = result.instructions.find((text) => text.includes("desks/ari/track-a/own-bad/task.md"))
+  assert.match(ownLine, new RegExp(`^Fix the frontmatter of desks/ari/track-a/own-bad/task\\.md.*committed copy at cached remote-tracking ref origin/main \\(${sha.slice(0, 9)}\\) is also malformed`, "u"))
+  const peerLine = result.instructions.find((text) => text.includes("desks/juan/track-a/peer-bad/task.md"))
+  assert.match(peerLine, /^Leave desks\/juan\/track-a\/peer-bad\/task\.md .* owned by juan.*is also malformed.*Do not edit or reset another member's desk/u)
+})
+
+test("bootOnce (#2464): checks local HEAD when HEAD diverges from cached origin/main (distinguishing local committed corruption from uncommitted divergence)", async () => {
+  const { root } = await mkGitDesk({ withOrigin: true })
+  const dirOne = await writeCard(root, "track-a", "head-corrupt", VALID_CARD)
+  const dirTwo = await writeCard(root, "track-a", "head-valid-wt-dirty", VALID_CARD)
+  gitIn(root, ["add", "."])
+  gitIn(root, ["commit", "-q", "-m", "valid baseline"])
+  gitIn(root, ["push", "-q", "origin", "main"])
+  const originSha = gitIn(root, ["rev-parse", "origin/main"])
+
+  // Advance local HEAD with a committed malformed card-one and a clean edit on card-two.
+  await fs.writeFile(path.join(dirOne, "task.md"), "---\ntitle: Bad\nstatus: bogus\n---\n\nBody.\n")
+  await fs.writeFile(path.join(dirTwo, "task.md"), `---\n${VALID_CARD.replace("Example task", "Updated title")}\n---\n\nBody.\n`)
+  gitIn(root, ["add", "."])
+  gitIn(root, ["commit", "-q", "-m", "local unpushed commit"])
+  const headSha = gitIn(root, ["rev-parse", "HEAD"])
+
+  // Corrupt card-two only in the working tree.
+  await fs.writeFile(path.join(dirTwo, "task.md"), "---\ntitle: Dirty\nstatus: bogus\n---\n\nBody.\n")
+
+  const result = await healthyBoot(root)
+  const headCorrupt = result.card_validation.find((e) => e.slug === "head-corrupt")
+  const wtDirty = result.card_validation.find((e) => e.slug === "head-valid-wt-dirty")
+  assert.equal(headCorrupt.classification, "committed_corrupt")
+  assert.deepEqual(headCorrupt.baseline.head, { state: "corrupt", commit: headSha })
+  assert.equal(wtDirty.classification, "local_divergence")
+  assert.deepEqual(wtDirty.baseline.head, { state: "valid", commit: headSha })
+
+  const corruptLine = result.instructions.find((text) => text.includes("track-a/head-corrupt/task.md"))
+  assert.match(corruptLine, new RegExp(`committed copy at HEAD \\(${headSha.slice(0, 9)}\\) is malformed \\(cached remote-tracking ref origin/main \\(${originSha.slice(0, 9)}\\) validates cleanly\\)`, "u"))
+})
+
+test("bootOnce (#2464): missing and unreadable baselines remain explicit and are never assumed healthy; read-only crew sessions leave cards untouched", async () => {
+  // 1. Missing from committed baseline (untracked new card in a Git repo).
+  const { root } = await mkGitDesk({ withOrigin: true })
+  await writeCard(root, "track-a", "untracked-bad", "---\ntitle: Missing\nstatus: bogus\n---\n\nBody.\n")
+  // Write cleanly with proper fence via writeCard (remove extra ---).
+  await writeCard(root, "track-a", "untracked-bad", "title: Missing\nstatus: bogus")
+  const missingResult = await healthyBoot(root)
+  assert.equal(missingResult.card_validation[0].classification, "baseline_missing")
+  assert.equal(missingResult.card_validation[0].baseline.state, "missing")
+  assert.ok(missingResult.degraded.includes("1 task card with corrupted frontmatter"))
+  assert.match(missingResult.instructions.find((l) => l.includes("untracked-bad")), /not present at cached remote-tracking ref origin\/main/u)
+
+  // 2. Unborn Git repo (zero commits -> no resolvable baseline ref).
+  const unborn = await mkDeskWorkspace()
+  gitIn(unborn, ["init", "-q", "-b", "main"])
+  await writeCard(unborn, "track-a", "unborn-bad", "title: Unborn\nstatus: bogus")
+  const unbornResult = await healthyBoot(unborn)
+  assert.equal(unbornResult.card_validation[0].classification, "baseline_unreadable")
+  assert.equal(unbornResult.card_validation[0].baseline.state, "unreadable")
+  assert.match(unbornResult.instructions.find((l) => l.includes("unborn-bad")), /committed baseline could not be read/u)
+
+  // 3. Detached HEAD resolving via refs/remotes/origin/HEAD and via bare refs/remotes/origin/main.
+  gitIn(root, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
+  gitIn(root, ["checkout", "-q", "--detach", "HEAD"])
+  const viaOriginHead = cardValidation(root)
+  assert.equal(viaOriginHead[0].baseline.ref, "origin/main")
+  assert.equal(viaOriginHead[0].baseline.cached, true)
+  gitIn(root, ["symbolic-ref", "-d", "refs/remotes/origin/HEAD"])
+  const viaOriginMain = cardValidation(root)
+  assert.equal(viaOriginMain[0].baseline.ref, "origin/main")
+  assert.equal(viaOriginMain[0].baseline.cached, true)
+
+  // 4. Read-only Crew session (person: null) leaves both root-level cards (git + non-git) and foreign cards untouched.
+  const readOnlyGit = await healthyBoot(root, {
+    memberFn: async () => ({ crew: true, person: null, source: null, identity: null, logins: [], problem: "not_on_roster" }),
+  })
+  assert.equal(readOnlyGit.card_validation[0].read_only_crew, true)
+  assert.match(readOnlyGit.instructions.find((l) => l.includes("untracked-bad")), /^Leave track-a\/untracked-bad\/task\.md .* untouched \(read-only team workspace session\): not present at/u)
+
+  const nonGitCrew = await mkDeskWorkspace()
+  await writeCard(nonGitCrew, "track-a", "root-bad", "title: Root\nstatus: bogus")
+  await writeCard(nonGitCrew, "track-a", "peer-bad", "title: Peer\nstatus: bogus", { desk: "alex" })
+  const readOnlyNonGit = await healthyBoot(nonGitCrew, {
+    memberFn: async () => ({ crew: true, person: null, source: null, identity: null, logins: [], problem: "not_on_roster" }),
+  })
+  assert.match(readOnlyNonGit.instructions.find((l) => l.includes("track-a/root-bad/task.md")), /^Leave track-a\/root-bad\/task\.md .* untouched \(read-only team workspace session\): /u)
+  assert.match(readOnlyNonGit.instructions.find((l) => l.includes("desks/alex/track-a/peer-bad/task.md")), /^Leave desks\/alex\/track-a\/peer-bad\/task\.md .* owned by alex.*Do not edit or reset another member's desk/u)
+})
+
+test("cardValidation (#2464): handles injected git baseline failures and missing local stat cleanly", async () => {
+  const root = await mkDeskWorkspace()
+  await writeCard(root, "track-a", "bad", "title: Bad\nstatus: bogus")
+  const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
+  const fail = (stderr = "boom", status = 128) => ({ status, stdout: "", stderr })
+  const sha = "a".repeat(40)
+  const headSha = "b".repeat(40)
+  const blobSha = "c".repeat(40)
+
+  // Not a git repo reported by injected spawnGit.
+  const notGit = cardValidation(root, undefined, {
+    spawnGit: () => fail("fatal: not a git repository"),
+  })
+  assert.equal(notGit[0].classification, "working_tree_only")
+  assert.equal(notGit[0].baseline, undefined)
+
+  // Non-repo git failure -> unreadable.
+  const gitBroken = cardValidation(root, undefined, {
+    spawnGit: () => fail("fatal: corrupt gitdir"),
+  })
+  assert.equal(gitBroken[0].classification, "baseline_unreadable")
+
+  // Prefix read failure -> unreadable.
+  const prefixBroken = cardValidation(root, undefined, {
+    spawnGit: (_cmd, args) => (args.includes("--is-inside-work-tree") ? ok("true\n") : fail("prefix error")),
+  })
+  assert.equal(prefixBroken[0].classification, "baseline_unreadable")
+
+  // Helper building a fake git responder with a resolved origin/main baseline.
+  const fakeGitWithBaseline = (onBlobCall) => (_cmd, args) => {
+    if (args.includes("--is-inside-work-tree")) return ok("true\n")
+    if (args.includes("--show-prefix")) return ok("\n")
+    if (args.includes("@{u}")) return ok("refs/remotes/origin/main\n")
+    if (args.includes("refs/remotes/origin/main^{commit}")) return ok(`${sha}\n`)
+    if (args.includes("HEAD^{commit}")) return ok(`${headSha}\n`)
+    return onBlobCall(args)
+  }
+
+  // ls-tree failure on baseline.
+  const lsTreeFail = cardValidation(root, undefined, {
+    spawnGit: fakeGitWithBaseline((args) => (args.includes("ls-tree") ? fail("ls-tree failed") : fail("unexpected"))),
+  })
+  assert.equal(lsTreeFail[0].classification, "baseline_unreadable")
+  assert.equal(lsTreeFail[0].baseline.ref, "origin/main")
+
+  // Non-blob entry (e.g. gitlink commit) on baseline.
+  const nonBlob = cardValidation(root, undefined, {
+    spawnGit: fakeGitWithBaseline((args) => (args.includes("ls-tree") ? ok(`160000 commit ${blobSha}\ttrack-a/bad/task.md\0`) : fail("unexpected"))),
+  })
+  assert.equal(nonBlob[0].classification, "baseline_unreadable")
+  assert.match(nonBlob[0].baseline.reason, /not a readable blob/u)
+
+  // cat-file failure on baseline.
+  const catFail = cardValidation(root, undefined, {
+    spawnGit: fakeGitWithBaseline((args) => {
+      if (args.includes("ls-tree")) return ok(`100644 blob ${blobSha}\ttrack-a/bad/task.md\0`)
+      if (args.includes("cat-file")) return fail("missing object")
+      return fail("unexpected")
+    }),
+  })
+  assert.equal(catFail[0].classification, "baseline_unreadable")
+  assert.match(catFail[0].baseline.reason, /cat-file failed/u)
+
+  // Valid baseline at origin/main, unreadable HEAD when HEAD differs.
+  const headUnreadableBoot = await healthyBoot(root, {
+    spawnGit: fakeGitWithBaseline((args) => {
+      if (args.includes("ls-tree") && args.includes(sha)) return ok(`100644 blob ${blobSha}\ttrack-a/bad/task.md\0`)
+      if (args.includes("cat-file") && args.includes(blobSha)) return ok(`---\n${VALID_CARD}\n---\n\nBody.\n`)
+      if (args.includes("ls-tree") && args.includes(headSha)) return fail("head ls-tree failed")
+      return fail("unexpected")
+    }),
+  })
+  assert.equal(headUnreadableBoot.card_validation[0].classification, "baseline_unreadable")
+  assert.equal(headUnreadableBoot.card_validation[0].baseline.head.state, "unreadable")
+  assert.match(
+    headUnreadableBoot.instructions.find((l) => l.includes("track-a/bad/task.md")),
+    new RegExp(`committed HEAD \\(${headSha.slice(0, 9)}\\) could not be read.*cached remote-tracking ref origin/main \\(${sha.slice(0, 9)}\\) validates cleanly`, "u"),
+  )
+
+  // Unreadable local stat (synthetic path) still omits mtime cleanly and formats readable instructions.
+  const noStatBoot = await healthyBoot(root, {
+    walkFn: () => [{ track: "t", slug: "s", desk: "alex", file: path.join(root, "desks", "alex", "t", "s", "task.md"), data: { title: "Bad", status: "bogus" } }],
+    memberFn: async () => ({ crew: true, person: "ari", source: "crew-roster", identity: "ari", problem: null }),
+  })
+  assert.equal(noStatBoot.card_validation[0].mtime, undefined)
+  assert.match(noStatBoot.instructions.find((l) => l.includes("desks/alex/t/s/task.md")), /^Leave desks\/alex\/t\/s\/task\.md \(handle task-[0-9a-f]{10}, owned by alex\) untouched:/u)
+
+  // Also test bootOnce when baseline_unreadable carries a named baseline ref (e.g. cat-file failed at origin/main).
+  const refUnreadableBoot = await healthyBoot(root, {
+    spawnGit: fakeGitWithBaseline((args) => {
+      if (args.includes("ls-tree")) return ok(`100644 blob ${blobSha}\ttrack-a/bad/task.md\0`)
+      if (args.includes("cat-file")) return fail("missing object")
+      return fail("unexpected")
+    }),
+  })
+  assert.match(
+    refUnreadableBoot.instructions.find((l) => l.includes("track-a/bad/task.md")),
+    new RegExp(`committed baseline cached remote-tracking ref origin/main \\(${sha.slice(0, 9)}\\) could not be read`, "u"),
+  )
+})
