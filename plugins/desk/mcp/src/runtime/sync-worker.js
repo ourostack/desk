@@ -794,7 +794,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   let lastPartialPaths = []
   let lastPartialBlocking = []
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
-  const diagnostic = settlementDiagnostic(settleSaves({ root, env, spawnGit, clock: publicationClock }))
+  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock })
+  const diagnostic = settlementDiagnostic(settled)
   if (diagnostic !== "") stderr.write(diagnostic)
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const statusBefore = readSyncStatus({ root, env })
@@ -837,6 +838,18 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     const headBeforeDeliver = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
     onHeadObserved?.(headBeforeDeliver)
+    // When settlement already polled this checkout's open non-conflicting PR and its checks are still pending with no new local commits,
+    // keep qualifying that PR on the next worker retry instead of replaying onto moved main and opening duplicate PRs.
+    const tracked = statusBefore?.publication
+    const settledPending = tracked ? settled.pending?.find((item) => item.url === tracked.url && (item.head === headBeforeDeliver || tracked.source_head === headBeforeDeliver)) : undefined
+    if (settledPending !== undefined) {
+      updateSyncStatus(root, env, {
+        blocked: true, reason: "publication_blocked", unpushed: pending.length,
+        error: settledPending.error, publication: { ...settledPending.publication, source_head: headBeforeDeliver },
+        at: new Date().toISOString(),
+      })
+      return { result: "blocked", reason: "publication_blocked", unpushed: pending.length }
+    }
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
     if (outcome.reason === "no_upstream") {
       if (await upstreamBack({ root, spawnGit, clock })) continue
@@ -894,7 +907,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     updateSyncStatus(root, env, (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
-      publication: outcome.publication ?? null,
+      publication: outcome.publication ? { ...outcome.publication, source_head: headBeforeDeliver } : null,
       ...quarantinePatch,
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
         ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }

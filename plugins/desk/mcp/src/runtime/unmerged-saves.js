@@ -149,6 +149,15 @@ export function hasSettledSave({ root, env, spawnGit = spawnSync }) {
   return entries(readSyncStatus({ root, env })).some((save) => onFetchedMain({ root, save, spawnGit }))
 }
 
+/**
+ * Whether a recorded save needs background settlement now: fetched main already holds it (so settlement closes its PR), or
+ * it has been waiting unconflicted past ten minutes (so boot retries qualification even with nothing new committed locally).
+ * Local reads only.
+ */
+export function hasActionableSave({ root, env, now, spawnGit }) {
+  return hasSettledSave({ root, env, spawnGit }) || stuckSaves({ root, env, now, spawnGit }).some((save) => save.conflict === undefined)
+}
+
 // Whether the fetched main already holds the save: it is an ancestor, or every path it changed has the same mode and object on main (or
 // a deletion is proven absent) because the same content landed as another commit. Looser evidence is left to settlement, which closes with it. Local
 // reads only; anything unreadable is "not proven", so the save stays named.
@@ -421,6 +430,7 @@ export function settleSaves(options) {
   try {
     const outcome = settle({ ...options, errors })
     if (errors.length === 0) delete outcome.errors
+    if (outcome.pending.length === 0) delete outcome.pending
     return outcome
   } catch {
     // A settle that fails leaves the saves recorded, and named; size failures already found are still reported.
@@ -484,7 +494,7 @@ function sizeOf({ git, save, view, root }) {
 }
 
 function settle({ root, env, spawnGit, clock, errors }) {
-  const outcome = { closed: [], rebased: [], waiting: [], errors }
+  const outcome = { closed: [], rebased: [], waiting: [], pending: [], errors }
   const git = runner(spawnGit, root)
   const upstream = upstreamOf(git)
   let list = entries(readSyncStatus({ root, env }))
@@ -517,6 +527,15 @@ function settle({ root, env, spawnGit, clock, errors }) {
   }
 }
 
+// GitHub keeps a pull request's `baseRefOid` at the commit on `main` it was opened against even after `main` moves ahead.
+// A non-conflicting PR whose reported base is a proven ancestor of fetched `main` still qualifies against `main`'s newest
+// policy and branch rules without failing `baseRefOid !== onto` on every busy-repo commit.
+function qualificationOnto(git, view, main) {
+  return OBJECT_ID.test(String(view.baseRefOid)) && git(["merge-base", "--is-ancestor", view.baseRefOid, main]).status === 0
+    ? view.baseRefOid
+    : main
+}
+
 function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved }) {
   if (list.length === 0) return outcome
   if (upstream === null || git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) {
@@ -543,17 +562,22 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
       continue
     }
     if (view.mergeable !== "CONFLICTING") {
+      let requalify = false
       try {
         const policy = publicationPolicy(git, main)
         if (policy !== null) {
-          publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto: main, policy, clock, track: savesFor({ root, env, now: Date.now }) })
+          publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto: qualificationOnto(git, view, main), policy, clock, track: savesFor({ root, env, now: Date.now }) })
           continue
         }
-      } catch {
+      } catch (error) {
+        if (error.conflicting === true) requalify = true
+        else if (error.publication?.pending_checks === true) outcome.pending.push({ url: save.url, head: save.head, publication: error.publication, error: error.message })
         // Qualification still pending or refused: retain the receipt for the next settlement and status reply.
       }
-      outcome.waiting.push(save.url)
-      continue
+      if (!requalify) {
+        outcome.waiting.push(save.url)
+        continue
+      }
     }
     const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome })
     if (rebased === "rebased") outcome.rebased.push(save.url)

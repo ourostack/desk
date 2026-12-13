@@ -675,3 +675,38 @@ test("the publish branch is deleted once its PR is merged, and a failed delete d
     assert.ok(deletes[0].includes(`repos/example/workspace/git/refs/heads/desk/publish/${head}`))
   }
 })
+
+test("a required status not yet reported while another check is still running says so instead of claiming Actions will not supply it (#2407)", () => {
+  const citPolicy = { schema_version: 1, mode: "pull-request", required_checks: ["no-tandem-source", "cit-check"] }
+  const f = fixture({
+    pr: { statusCheckRollup: [{ name: "no-tandem-source", status: "IN_PROGRESS" }] },
+    statusPages: [[{ statuses: [] }]],
+  })
+  f.request.policy = citPolicy
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.equal(error.publication.pending_checks, true)
+    assert.match(error.message, /Not yet reported on a{40}: cit-check \(other checks are still running on this commit and may report them when they finish\)/u)
+    assert.doesNotMatch(error.message, /Never reported|GitHub Actions will not supply|writer's machine/u)
+    return true
+  })
+  assert.ok(!f.calls.some((call) => call.includes("labels[]=merge-when-green") || call.includes("PUT")))
+})
+
+test("a merge refusal that reveals a conflicting PR marks the error for requalification (#2412)", () => {
+  const initial = { ...fixture().pr, mergeable: "MERGEABLE" }
+  const conflicted = { ...initial, mergeable: "CONFLICTING" }
+  const f = fixture({ pr: initial, views: [initial, conflicted], fail: "merge" })
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.equal(error.requalify, true)
+    assert.equal(error.conflicting, true)
+    assert.equal(error.publication.labelled, true)
+    return true
+  })
+  const conflictBeforeChecks = fixture({ pr: { mergeable: "CONFLICTING" } })
+  assert.throws(() => publishPullRequest(conflictBeforeChecks.request), (error) => {
+    assert.equal(error.requalify, true)
+    assert.equal(error.conflicting, true)
+    return true
+  })
+})
+
