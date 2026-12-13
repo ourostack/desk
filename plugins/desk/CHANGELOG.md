@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1104 — 2026-12-13
+
+### Desk MCP commit timeouts and diagnostics
+
+- Pass `commitIndexPaths`'s full commit budget through to its internal Git calls and give `desk_save` tidy commits the same 60 s budget, so loaded machines do not cut off individual steps at 10 s while budget remains.
+- Retry timed-out read-only Git queries in `git-stage.js` once with triple timeout outside budgeted commits, skip spawning detached `post-commit` hooks when no hook is installed, reuse the memoized `ls-tree` read across `budgeted` commits, and answer absent partial-clone/promisor config from `.git` files.
+- Report the underlying error, signal, or exit status on `commitPaths` failures that exit without stderr instead of leaving `commit.reason` blank.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1103 — 2026-12-13
 
 `desk_save` now inspects requested directories for Git-ignored files so a folder holding ignored evidence is never reported as unchanged or wholly committed. Ignored files and ignored subfolders inside a requested directory come back in `unsaved_paths` with `reason: "ignored"`, `partial: true` when other paths committed, and `commit_failed` without committing if Git cannot list them. Mixed `nothing_to_commit` saves also list genuinely unchanged tracked paths under `unchanged_paths` alongside `unsaved_paths`, and saving `.` works on an empty repository while skipping Desk's own `.state/` folder ([#1817](https://github.com/ourostack/desk/issues/1817)).
