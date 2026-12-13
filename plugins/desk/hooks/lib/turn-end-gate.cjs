@@ -289,20 +289,91 @@ function claude(s, e, payload, eventTime) {
   }
 }
 
+const SESSION_ID = /^(?!\.+$)[\w.-]{1,128}$/u;
+
 function ledgerDir(env) {
   const home = env.HOME || os.homedir();
   const base = env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(home, ".local", "state");
   return path.join(base, "ouroboros-skills", "desk", "turn-ends");
 }
-// The ending is recorded for the runner outside the agent (a wait's expiry, "no ready work" audits). Recording never blocks the turn.
-// Returns whether it was written: the gate reports an unwritable ledger as an unverified diagnostic, and never blocks on it.
-function record(env, entry) {
+
+function inspectLedgerNode(target, expectedKind, { platform, uid }) {
+  let st;
   try {
-    const dir = ledgerDir(env);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.appendFileSync(path.join(dir, `${entry.session}.jsonl`), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-    return true;
-  } catch { return false; }
+    st = fs.lstatSync(target);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return { exists: false };
+    return { ok: false, code: "ledger_unwritable", reason: `${target} cannot be inspected (${err?.code || err?.message || "error"})` };
+  }
+  if (st.isSymbolicLink()) return { ok: false, code: "ledger_untrusted", reason: `${target} is a symbolic link` };
+  if (expectedKind === "dir" && !st.isDirectory()) return { ok: false, code: "ledger_unwritable", reason: `${target} is not a folder` };
+  if (expectedKind === "file" && !st.isFile()) return { ok: false, code: "ledger_untrusted", reason: `${target} is not a regular file` };
+  if (platform !== "win32") {
+    const expectedUid = uid ?? process.getuid();
+    if (st.uid !== expectedUid) return { ok: false, code: "ledger_untrusted", reason: `${target} is owned by uid ${st.uid}, not ${expectedUid}` };
+    if ((st.mode & 0o022) !== 0) return { ok: false, code: "ledger_untrusted", reason: `${target} is writable by group or others (mode ${(st.mode & 0o777).toString(8)})` };
+  }
+  return { ok: true, exists: true, stat: st };
+}
+
+// The ending is recorded for the runner outside the agent (a wait's expiry, "no ready work" audits). Recording never blocks the turn.
+// Returns `{ ok: true }` or `{ ok: false, code, reason }`: the gate reports an untrusted or unwritable ledger as an unverified diagnostic, and never blocks on it.
+function record(env, entry, { platform = process.platform, uid } = {}) {
+  if (!text(entry?.session) || !SESSION_ID.test(entry.session)) {
+    return { ok: false, code: "ledger_untrusted", reason: `session id ${JSON.stringify(entry?.session)} is not a valid ledger filename` };
+  }
+  const dir = ledgerDir(env);
+  const trust = { platform, uid };
+  let dirCheck = inspectLedgerNode(dir, "dir", trust);
+  if (dirCheck.ok === false) return dirCheck;
+  if (!dirCheck.exists) {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      return { ok: false, code: "ledger_unwritable", reason: `${dir} could not be created (${err?.code || err?.message || "error"})` };
+    }
+    dirCheck = inspectLedgerNode(dir, "dir", trust);
+    if (dirCheck.ok === false) return dirCheck;
+    if (!dirCheck.exists) return { ok: false, code: "ledger_unwritable", reason: `${dir} disappeared after creation` };
+  }
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+  } catch (err) {
+    return { ok: false, code: "ledger_unwritable", reason: `${dir} is not writable (${err?.code || err?.message || "error"})` };
+  }
+  const file = path.join(dir, `${entry.session}.jsonl`);
+  const fileCheck = inspectLedgerNode(file, "file", trust);
+  if (fileCheck.ok === false) return fileCheck;
+  if (fileCheck.exists) {
+    try {
+      fs.accessSync(file, fs.constants.W_OK);
+    } catch (err) {
+      return { ok: false, code: "ledger_unwritable", reason: `${file} is not writable (${err?.code || err?.message || "error"})` };
+    }
+  }
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+  let fd;
+  try {
+    fd = fs.openSync(file, flags, 0o600);
+  } catch (err) {
+    const code = err && (err.code === "ELOOP" || err.code === "ENXIO") ? "ledger_untrusted" : "ledger_unwritable";
+    return { ok: false, code, reason: `${file} could not be opened (${err?.code || err?.message || "error"})` };
+  }
+  try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) return { ok: false, code: "ledger_untrusted", reason: `${file} is not a regular file` };
+    if (platform !== "win32") {
+      const expectedUid = uid ?? process.getuid();
+      if (fst.uid !== expectedUid) return { ok: false, code: "ledger_untrusted", reason: `${file} is owned by uid ${fst.uid}, not ${expectedUid}` };
+      if ((fst.mode & 0o022) !== 0) return { ok: false, code: "ledger_untrusted", reason: `${file} is writable by group or others (mode ${(fst.mode & 0o777).toString(8)})` };
+    }
+    fs.writeSync(fd, `${JSON.stringify(entry)}\n`);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, code: "ledger_unwritable", reason: `${file} could not be written (${err?.code || err?.message || "error"})` };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }) {
@@ -353,9 +424,13 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
   if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
-  if (verdict.ok) return record(env, { ...entry, ending: verdict.record }) ? { status: "complete" } : failure("ledger_unwritable");
+  if (verdict.ok) {
+    const res = record(env, { ...entry, ending: verdict.record });
+    return res.ok ? { status: "complete" } : failure(res.code);
+  }
   if (payload.stop_hook_active === true || s.corrected) {
-    return record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } }) ? { status: "unverified", diagnostic: "turn_end_gate_exhausted" } : failure("ledger_unwritable");
+    const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
+    return res.ok ? { status: "unverified", diagnostic: "turn_end_gate_exhausted" } : failure(res.code);
   }
   return { status: "correction", output: { decision: "block", reason:
     `Keep working the card, or record a structured turn_end closure with task_focus before replying. ${TAG} Your focused card ${s.target} is ${s.status}, and ${verdict.why}. If ready work remains, do it. If not, never add an Ending: line to your reply to the operator — call task_focus with one of these turn_end objects filled in with facts you can show, then send a normal reply:\n${TURN_END_FORM}\n"no_ready_work" is a valid ending: record it, never invent work to avoid it. This is the only correction; do not repeat finished steps.` } };
@@ -375,9 +450,14 @@ function headlessCheck({ session, output, repo, head, card = head, prExists, env
   } else verdict = judge(ending, { tools: [], wakes: [] }, at);
   const written = record(env, { session, host: "headless", at: new Date(at).toISOString(), card, ending: verdict.ok ? verdict.record : { kind: "unverified", why: verdict.why } });
   // Exit 0 promises the ending was recorded, so an accepted ending the ledger cannot hold is its own operational failure, never a quiet 0; a rejected one stays 10 and keeps the lane working.
-  if (!written && verdict.ok) return { code: 3, text: `${TAG} the ending was not recorded: the ledger folder ${ledgerDir(env)} could not be written. The work itself is unchanged; do not redo it. Check that folder is writable (it must be a folder, with free space and permission), then run this check again.` };
+  if (!written.ok && verdict.ok) {
+    const hint = written.code === "ledger_untrusted"
+      ? `Repair the ledger path so it is a real folder and regular files owned by your user with mode 700/600 and no symlinks (${written.reason})`
+      : `Check that folder is writable (it must be a folder, with free space and permission: ${written.reason})`;
+    return { code: 3, text: `${TAG} the ending was not recorded: the ledger folder ${ledgerDir(env)} could not be written. The work itself is unchanged; do not redo it. ${hint}, then run this check again.` };
+  }
   if (verdict.ok) return { code: 0, text: "" };
-  return { code: 10, text: `Keep working, or end with exactly one of these lines, filled in with facts you can show. ${TAG} ${verdict.why}.\n${FORM.split("\n").filter(l => !l.includes("waiting")).join("\n")}\n"No ready work" is a valid ending: say it, never invent work.${written ? "" : ` (This check also could not record the attempt: the ledger folder ${ledgerDir(env)} is not writable.)`}` };
+  return { code: 10, text: `Keep working, or end with exactly one of these lines, filled in with facts you can show. ${TAG} ${verdict.why}.\n${FORM.split("\n").filter(l => !l.includes("waiting")).join("\n")}\n"No ready work" is a valid ending: say it, never invent work.${written.ok ? "" : ` (This check also could not record the attempt: the ledger folder ${ledgerDir(env)} is not writable — ${written.reason}.)`}` };
 }
 
 function cli(argv) {
@@ -399,4 +479,4 @@ function cli(argv) {
   return r.code;
 }
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));
-module.exports = { checkTurnEnd, endingOf, judge, headlessCheck };
+module.exports = { checkTurnEnd, endingOf, judge, headlessCheck, record };

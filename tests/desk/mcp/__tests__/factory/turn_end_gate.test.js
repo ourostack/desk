@@ -382,14 +382,23 @@ for (const host of ["copilot", "claude"]) {
   }))
 }
 
+async function writeStallPreload(base) {
+  const preload = path.join(base, "stall-gate.cjs")
+  await fs.writeFile(preload, `const fs = require("node:fs"), orig = fs.lstatSync;
+fs.lstatSync = function (p, ...r) {
+  if (String(p).includes("turn-ends")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+  return orig.call(this, p, ...r);
+};
+`)
+  return preload
+}
+
 for (const host of ["copilot", "claude"]) {
-  // A named pipe as the ledger file makes the gate's synchronous append block until a reader opens it, which none does.
+  // Blocking synchronously inside the gate child's ledger check proves the supervisor kills it at the deadline.
   test(`${host}: a gate blocked in synchronous work still ends at the deadline with an unverified diagnostic and no late success`, { skip: process.platform === "win32" }, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" })
-    const dir = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends")
-    await fs.mkdir(dir, { recursive: true })
-    execFileSync("mkfifo", [path.join(dir, `${ID}.jsonl`)])
-    const r = await runHook(host, f)
+    const preload = await writeStallPreload(ctx.base)
+    const r = await runHook(host, { ...f, env: { ...f.env, NODE_OPTIONS: `--require=${preload}` } })
     assert.equal(r.code, 0)
     assert.equal(r.stdout, "")
     assert.match(r.stderr, /unverified: deadline/u)
@@ -411,11 +420,9 @@ test("a turn-end hook that outlives its deadline exits 0 with an unverified diag
 for (const host of ["copilot", "claude"]) {
   test(`${host}: terminating the hook kills its gate child`, { skip: process.platform === "win32" }, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" })
-    const dir = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends")
-    await fs.mkdir(dir, { recursive: true })
-    execFileSync("mkfifo", [path.join(dir, `${ID}.jsonl`)])
+    const preload = await writeStallPreload(ctx.base)
     const code = `require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}).main(["node","x",${JSON.stringify(host)}], process.stdin, undefined, 60000)`
-    const parent = spawn(process.execPath, ["-e", code], { env: { ...f.env, CLAUDE_CONFIG_DIR: undefined }, stdio: ["pipe", "ignore", "ignore"] })
+    const parent = spawn(process.execPath, ["-e", code], { env: { ...f.env, CLAUDE_CONFIG_DIR: undefined, NODE_OPTIONS: `--require=${preload}` }, stdio: ["pipe", "ignore", "ignore"] })
     parent.stdin.end(JSON.stringify(f.payload))
     let child = ""
     for (let i = 0; i < 40 && !child; i++) { await new Promise(r => setTimeout(r, 100)); try { child = execFileSync("pgrep", ["-P", String(parent.pid)]).toString().trim() } catch { /* not spawned yet */ } }
@@ -430,6 +437,27 @@ for (const host of ["copilot", "claude"]) {
     assert.equal(alive, false, "gate child outlived its supervisor")
   }))
 }
+
+test("an untrusted ledger (symlink, loose mode, or FIFO) is reported as ledger_untrusted and never written", { skip: process.platform === "win32" }, () => scratch(async ctx => {
+  const f = await fixture(ctx, "copilot", { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" })
+  const dir = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends")
+  const external = path.join(ctx.base, "outside")
+  await fs.mkdir(external, { recursive: true })
+  await fs.mkdir(path.dirname(dir), { recursive: true })
+  await fs.symlink(external, dir)
+  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted" })
+  assert.deepEqual(await fs.readdir(external), [])
+
+  await fs.unlink(dir)
+  await fs.mkdir(dir, { mode: 0o700 })
+  await fs.chmod(dir, 0o777)
+  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted" })
+  assert.deepEqual(await fs.readdir(dir), [])
+
+  await fs.chmod(dir, 0o700)
+  execFileSync("mkfifo", [path.join(dir, `${ID}.jsonl`)])
+  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted" })
+}))
 
 test("a gate child that prints a result and then exits non-zero is unverified, never silent success", async () => {
   const hook = path.join(PLUGIN, "hooks/lib/turn-end.cjs")
