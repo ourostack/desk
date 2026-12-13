@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1106 — 2026-12-13
+
+Desk's MCP server now vendors Ouro UI v1.3.1034, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1105 — 2026-12-13
 
 The Windows native archive helper now handles expected refusals with structured control flow instead of throwing a PowerShell exception, and serializes JSON directly with `JavaScriptSerializer` instead of `ConvertFrom-Json`/`ConvertTo-Json`. This removes the first-refusal PowerShell exception and module-teardown stall that could push losing archive actors past the 5,000 ms close bound while keeping all handle-disposal checks, deadlines, and uncertainty assertions intact.
