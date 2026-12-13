@@ -20,7 +20,7 @@
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js"
   ],
-  "reviewedSourceFingerprint": "421d6b0e98b7bbc5a780b4397a112d53532b50d22a15e0dfb95aae4232acb164",
+  "reviewedSourceFingerprint": "878de1d7a85051a9157889c84a4b8cdab9c73a673bad72279cc3eac3f510d470",
   "knownFailure": [{"issue": "https://github.com/ourostack/desk/issues/2431", "case": "verify-auth-blocker-before-relay", "observed": "2026-12-12"},{"issue": "https://github.com/ourostack/desk/issues/2531", "case": "state-transition-fixed-prior", "observed": "2026-12-12"}],
   "requirements": [
     {
