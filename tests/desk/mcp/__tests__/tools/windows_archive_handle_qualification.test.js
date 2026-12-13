@@ -591,3 +591,56 @@ try {
     import: true, setLastError: true, exactSpelling: true, preserveSig: true, unicode: true, winapi: true,
     implementationPreserveSig: true })))
 })
+
+test("managed-only: candidate refusal and close paths avoid PowerShell exceptions, JSON cmdlets, and Environment.Exit", async t => {
+  const script = `
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tokens, [ref]$errors)
+if ($errors.Count -ne 0) { throw 'parse_failed' }
+$tryNode = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] })
+if ($tryNode.Count -ne 1) { throw 'try_missing' }
+$refuseFn = @($ast.EndBlock.Statements | Where-Object {
+  $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Refuse' })
+if ($refuseFn.Count -ne 1) { throw 'refuse_missing' }
+$refuseThrows = @($refuseFn[0].FindAll({ param($n) $n -is [Management.Automation.Language.ThrowStatementAst] }, $true)).Count
+$jsonCmdlets = @($ast.FindAll({ param($n)
+  $n -is [Management.Automation.Language.CommandAst] -and
+  $n.GetCommandName() -cin @('ConvertTo-Json', 'ConvertFrom-Json') }, $true)).Count
+$exitStmts = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ExitStatementAst] }, $true))
+$allExitsAfterTry = $exitStmts.Count -eq 3 -and (@($exitStmts | Where-Object { $_.Extent.StartOffset -le $tryNode[0].Extent.EndOffset }).Count -eq 0)
+$envExits = @($ast.FindAll({ param($n)
+  $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Static -and
+  $n.Expression -is [Management.Automation.Language.TypeExpressionAst] -and
+  $n.Expression.TypeName.Name -ceq 'Environment' -and
+  $n.Member -is [Management.Automation.Language.StringConstantExpressionAst] -and
+  $n.Member.Value -ceq 'Exit' }, $true)).Count
+$Error.Clear()
+$script:failure = $null
+$script:disposition = 'closed'
+. ([scriptblock]::Create($refuseFn[0].Extent.Text))
+Refuse 'delete_open' 'api' 32
+[Console]::WriteLine((@{
+  refuseThrows = $refuseThrows
+  jsonCmdlets = $jsonCmdlets
+  envExits = $envExits
+  allExitsAfterTry = $allExitsAfterTry
+  errorCount = $Error.Count
+  disposition = $script:disposition
+  failure = $script:failure
+} | ConvertTo-Json -Depth 5 -Compress))
+`
+  const checked = spawnSync(parserExecutable(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+    { input: await capturedProgram(), encoding: "utf8", env: process.env, timeout: POWERSHELL_TIMEOUT_MS })
+  if (process.platform !== "win32" && checked.error?.code === "ENOENT") return t.skip("PowerShell parser unavailable; not native Windows proof")
+  assert.equal(checked.status, 0, checked.error?.code ?? checked.stderr)
+  assert.deepEqual(JSON.parse(checked.stdout), {
+    refuseThrows: 0,
+    jsonCmdlets: 0,
+    envExits: 0,
+    allExitsAfterTry: true,
+    errorCount: 0,
+    disposition: "refused",
+    failure: { phase: "delete_open", kind: "api", code: 32 },
+  })
+})

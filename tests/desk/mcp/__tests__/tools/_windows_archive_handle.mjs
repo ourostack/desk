@@ -11,6 +11,8 @@ const PROGRAM = `
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+[void][Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+$script:json = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $phase = 'setup'
 $native = $null
 $baseline = $null
@@ -29,7 +31,7 @@ $moved = $false
 $rename = @{ attempted = $false; success = $null; error = $null
   byHandle = $false; replaceIfExists = $false; rootDirectoryNull = $true; bufferValidated = $false }
 function Emit($item) {
-  [Console]::WriteLine(($item | ConvertTo-Json -Depth 10 -Compress))
+  [Console]::WriteLine($script:json.Serialize($item))
   [Console]::Out.Flush()
 }
 function Error-Code($ok, [int]$last) {
@@ -39,7 +41,6 @@ function Error-Code($ok, [int]$last) {
 function Refuse([string]$at, [string]$kind, $code) {
   if ($null -eq $script:failure) { $script:failure = @{ phase = $at; kind = $kind; code = $code } }
   $script:disposition = 'refused'
-  throw 'owned_refusal'
 }
 function Close-Entry($entry) {
   if ($null -eq $entry -or $entry.handle -eq [IntPtr]::Zero) { return }
@@ -217,15 +218,17 @@ try {
     throw 'unsupported_rename_layout'
   }
   $phase = 'capture'
+  do {
   $line = [Console]::ReadLine()
   if ($null -eq $line -or $line.Length -gt 16384) { throw 'invalid_request' }
-  $request = $line | ConvertFrom-Json
-  if ($request.source -isnot [string] -or !$request.source -or $request.destination -isnot [string] -or
-      !$request.destination) { throw 'invalid_pair' }
+  $request = $script:json.DeserializeObject($line)
+  if ($request -isnot [Collections.IDictionary] -or !$request.ContainsKey('source') -or $request['source'] -isnot [string] -or
+      !$request['source'] -or !$request.ContainsKey('destination') -or $request['destination'] -isnot [string] -or
+      !$request['destination']) { throw 'invalid_pair' }
   $baseline = Read-Entry $request.source 'baseline'
   $samples.baseline = $baseline.sample
-  if (!$baseline.sample.openSuccess) { Refuse 'capture' 'api' $baseline.sample.openError }
-  if (!(Valid-Entry $baseline.sample)) { Refuse 'capture' 'validation' $null }
+  if (!$baseline.sample.openSuccess) { Refuse 'capture' 'api' $baseline.sample.openError; break }
+  if (!(Valid-Entry $baseline.sample)) { Refuse 'capture' 'validation' $null; break }
   Emit @{ state = 'captured'; pid = $PID; powershell = $PSVersionTable.PSVersion.ToString()
     runtime = [Environment]::Version.ToString(); edition = [string]$PSVersionTable.PSEdition
     architecture = 'AMD64'; compiler = 'reflection_emit_in_process'; metadata = $metadata; layout = $layout
@@ -238,8 +241,8 @@ try {
     $samples.admitted = $admitted.sample
     $matches = Same-Entry $baseline.sample $admitted.sample
     Close-Entry $admitted
-    if (!$matches) { Refuse 'admit' 'validation' $null }
-    if (!$admitted.sample.closeSuccess) { Refuse 'admit' 'disposal' $admitted.sample.closeError }
+    if (!$matches) { Refuse 'admit' 'validation' $null; break }
+    if (!$admitted.sample.closeSuccess) { Refuse 'admit' 'disposal' $admitted.sample.closeError; break }
     Emit @{ state = 'ready'; pid = $PID; admitted = $admitted.sample; matchesBaseline = $matches }
     $command = [Console]::ReadLine()
     if ($null -ne $command -and $command -cne 'close') {
@@ -247,18 +250,18 @@ try {
       $phase = 'delete_open'
       $held = Read-Entry $request.source 'held'
       $samples.held = $held.sample
-      if (!$held.sample.openSuccess) { Refuse 'delete_open' 'api' $held.sample.openError }
+      if (!$held.sample.openSuccess) { Refuse 'delete_open' 'api' $held.sample.openError; break }
       $phase = 'held_validate'
-      if (!(Same-Entry $baseline.sample $held.sample)) { Refuse 'held_validate' 'validation' $null }
+      if (!(Same-Entry $baseline.sample $held.sample)) { Refuse 'held_validate' 'validation' $null; break }
       $phase = 'current_open'
       $current = Read-Entry $request.source 'current'
       $samples.current = $current.sample
-      if (!$current.sample.openSuccess) { Refuse 'current_open' 'api' $current.sample.openError }
+      if (!$current.sample.openSuccess) { Refuse 'current_open' 'api' $current.sample.openError; break }
       $phase = 'current_validate'
       $matches = (Same-Entry $baseline.sample $current.sample) -and (Same-Entry $held.sample $current.sample)
       Close-Entry $current
-      if (!$matches) { Refuse 'current_validate' 'validation' $null }
-      if (!$current.sample.closeSuccess) { Refuse 'current_validate' 'disposal' $current.sample.closeError }
+      if (!$matches) { Refuse 'current_validate' 'validation' $null; break }
+      if (!$current.sample.closeSuccess) { Refuse 'current_validate' 'disposal' $current.sample.closeError; break }
       $phase = 'rename'
       $buffer = Build-RenameBuffer $request.destination
       try {
@@ -270,11 +273,11 @@ try {
         $rename.success = [bool]$ok
         $rename.error = Error-Code $ok $last
         if (!$ok) { Refuse 'rename' 'api' $rename.error }
-        $moved = $true
-        $script:disposition = 'moved'
+        else { $moved = $true; $script:disposition = 'moved' }
       } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer.pointer) }
     }
   }
+  } while ($false)
 } catch {
   if ($null -eq $script:failure) {
     $script:failure = @{ phase = $phase; kind = 'exception'; code = $null }
