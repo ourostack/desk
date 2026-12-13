@@ -560,6 +560,21 @@ jobs:
         run: npm ci
 
       - name: Collect the coverage shards
+        id: collect-coverage-shards
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desk-coverage-shard-*
+          path: ${{ runner.temp }}/desk-coverage-shards
+
+      - name: Clean partial coverage shards before retry
+        if: ${{ steps.collect-coverage-shards.outcome == 'failure' }}
+        run: rm -rf "$RUNNER_TEMP/desk-coverage-shards"
+
+      - name: Collect the coverage shards (retry)
+        if: ${{ steps.collect-coverage-shards.outcome == 'failure' }}
+        timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
           pattern: desk-coverage-shard-*
