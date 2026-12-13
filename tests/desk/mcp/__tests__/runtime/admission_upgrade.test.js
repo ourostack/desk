@@ -304,12 +304,8 @@ test("tiny intended assertion", () => {
   delete childEnv.NODE_TEST_CONTEXT
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", entry], { encoding: "utf8", timeout: 10000, env: childEnv })
   assert.equal(result.status, 1, "this synthetic assertion must remain a failure: " + result.stdout + result.stderr)
-  // Exercise the existing pure parser, not its runner (which would launch a suite).
-  const runner = readFileSync(new URL("../../../../../.github/scripts/run-suite-files.mjs", import.meta.url), "utf8")
-  const start = runner.indexOf("const failures = ")
-  const end = runner.indexOf("\n\nconst runFile", start)
-  assert.ok(start >= 0 && end > start)
-  const parse = new Function(runner.slice(start, end).replace("const failures = ", "return "))()
+  // Exercise the runner's pure failure parser directly (importing run-suite-files.mjs does not launch a suite).
+  const { failures: parse } = await import(new URL("../../../../../.github/scripts/run-suite-files.mjs", import.meta.url).href)
   const failures = parse(result.stdout)
   assert.equal(failures.length, 1)
   assert.match(failures[0].error, /\[readiness-failure .*coverage_unknown/u)

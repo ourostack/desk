@@ -72,14 +72,9 @@ $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\
 $out = Join-Path $LogDir 'stdout.log'
 $err = Join-Path $LogDir 'stderr.log'
 $exitCode = 1
-try {
-$p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/d', '/c', "`"$wrapper`"" `
-  -Credential $cred -WorkingDirectory $WorkDir -LoadUserProfile -PassThru `
-  -RedirectStandardOutput $out -RedirectStandardError $err
-# Keeps the exit code readable after the wait.
-$null = $p.Handle
-# The job log shows the run as it happens, so a job that is cancelled or stuck still shows the file it was on. Only whole lines are printed while it runs.
+$p = $null
 $printed = 0L
+$printedErr = $false
 function Show-NewOutput([bool]$final) {
   if (-not (Test-Path $out)) { return }
   $stream = [IO.File]::Open($out, 'Open', 'Read', 'ReadWrite')
@@ -93,11 +88,34 @@ function Show-NewOutput([bool]$final) {
     if ($end -gt 0) { Write-Host -NoNewline ([Text.Encoding]::UTF8.GetString($bytes, 0, $end)); $script:printed += $end }
   } finally { $stream.Dispose() }
 }
-while (-not $p.WaitForExit(2000)) { Show-NewOutput $false }
+try {
+$p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/d', '/c', "`"$wrapper`"" `
+  -Credential $cred -WorkingDirectory $WorkDir -LoadUserProfile -PassThru `
+  -RedirectStandardOutput $out -RedirectStandardError $err
+# Keeps the exit code readable after the wait.
+$null = $p.Handle
+# The job log shows the run as it happens, so a job that is cancelled or stuck still shows the file it was on. Only whole lines are printed while it runs.
+while (-not $p.WaitForExit(500)) { Show-NewOutput $false }
 Show-NewOutput $true
 Get-Content $err | ForEach-Object { Write-Host "[stderr] $_" }
+$printedErr = $true
 $exitCode = $p.ExitCode
 } finally {
+  # Stop the standard-user process tree before exiting so a cancelled shard leaves no orphaned cmd, node, or conhost processes racing with artifact upload.
+  $ErrorActionPreference = 'Continue'
+  if ($null -ne $p) {
+    try {
+      if (-not $p.HasExited) {
+        & taskkill /PID $p.Id /T /F 2>$null | Out-Null
+        $p.WaitForExit(5000) | Out-Null
+      }
+    } catch {}
+    try { Show-NewOutput $true } catch {}
+  }
+  if (-not $printedErr -and (Test-Path $err)) {
+    try { Get-Content $err | ForEach-Object { Write-Host "[stderr] $_" } } catch {}
+  }
+  try { & taskkill /FI "USERNAME eq $env:COMPUTERNAME\$userName" /F 2>$null | Out-Null } catch {}
   Remove-LocalUser -Name $userName -ErrorAction SilentlyContinue
 }
 exit $exitCode
