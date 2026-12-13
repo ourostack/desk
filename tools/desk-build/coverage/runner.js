@@ -351,11 +351,11 @@ function listLeftoverFiles(fsOps, directory) {
   }
 }
 
-/** CI retains each shard attempt under `desk-coverage-shard-<index>-attempt-<n>`, so a rerun never replaces the failed attempt's evidence; the bare `desk-coverage-shard-<index>` is the older layout, treated as attempt 0. Indexes and attempts carry no leading zeros, so one shard attempt has exactly one possible name and two directories can never claim the same one. */
-const SHARD_DIRECTORY_PATTERN = /^desk-coverage-shard-([1-9]\d*)(?:-attempt-([1-9]\d*))?$/u
+/** CI retains each shard attempt under `desk-coverage-shard-<index>-attempt-<n>` (and `-retry` when the primary upload failed after reserving the name), so reruns and upload retries keep earlier evidence intact; the bare `desk-coverage-shard-<index>` is the older layout, treated as attempt 0. Indexes and attempts carry no leading zeros, so one shard upload has exactly one possible name and two directories can never claim the same one. */
+const SHARD_DIRECTORY_PATTERN = /^desk-coverage-shard-([1-9]\d*)(?:-attempt-([1-9]\d*)(-retry)?)?$/u
 
 /**
- * Per shard, the newest attempt directory is the one merged; older attempts stay as retained evidence and are never combined with it, and are not read, so a damaged old one cannot block a healthy newer recovery. The newest must hold a readable manifest: a newer attempt that left only diagnostics fails the merge instead of falling back to older evidence. The directory's own name and path are authoritative; a manifest that disagrees about its shard is refused.
+ * Per shard, the newest attempt directory is the one merged (with `-retry` ranked after the primary upload of the same attempt); older attempts stay as retained evidence and are never combined with it, and are not read, so a damaged old one cannot block a healthy newer recovery. The newest must hold a readable manifest: a newer attempt that left only diagnostics fails the merge instead of falling back to older evidence. The directory's own name and path are authoritative; a manifest that disagrees about its shard is refused.
  */
 function selectNewestShardAttempts(input) {
   const issues = []
@@ -364,14 +364,14 @@ function selectNewestShardAttempts(input) {
     if (!entry.isDirectory()) continue
     const match = SHARD_DIRECTORY_PATTERN.exec(entry.name)
     if (!match) {
-      if (existsSync(path.join(input, entry.name, "shard.json"))) issues.push(`coverage shard directory ${entry.name} is not named desk-coverage-shard-<index>[-attempt-<n>]`)
+      if (existsSync(path.join(input, entry.name, "shard.json"))) issues.push(`coverage shard directory ${entry.name} is not named desk-coverage-shard-<index>[-attempt-<n>[-retry]]`)
       continue
     }
-    // BigInt keeps long numeric attempts exact; the canonical pattern makes each (index, attempt) one name.
-    candidates.push({ index: match[1], attempt: BigInt(match[2] ?? 0), name: entry.name, directory: path.join(input, entry.name) })
+    // BigInt keeps long numeric attempts exact; the canonical pattern makes each (index, attempt, retry) one name.
+    candidates.push({ index: match[1], attempt: BigInt(match[2] ?? 0), retry: match[3] ? 1 : 0, name: entry.name, directory: path.join(input, entry.name) })
   }
-  // Ascending by attempt, so the last write per shard is its newest whatever order the directory listing came in.
-  candidates.sort((left, right) => Number(left.attempt > right.attempt) - Number(left.attempt < right.attempt))
+  // Ascending by (attempt, retry), so the last write per shard is its newest whatever order the directory listing came in.
+  candidates.sort((left, right) => Number(left.attempt > right.attempt) - Number(left.attempt < right.attempt) || left.retry - right.retry)
   const newest = new Map()
   for (const candidate of candidates) newest.set(candidate.index, candidate)
   const manifests = []

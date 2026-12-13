@@ -158,6 +158,7 @@ jobs:
         id: keep-per-file-results
         if: always()
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           # One name per run attempt, so a rerun of only the failed shards keeps the earlier attempt's results; the verdict judges each shard by its latest attempt.
@@ -166,17 +167,19 @@ jobs:
           if-no-files-found: warn
       - name: Keep the per-file results (retry)
         if: always() && steps.keep-per-file-results.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: windows-${{ matrix.mode }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          # Distinct name: an unfinalized primary upload still reserves its name on the run, and actions/upload-artifact@v4 overwrite: true cannot delete unfinalized artifacts (409 Conflict).
+          name: windows-${{ matrix.mode }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-retry
           path: results.json
           if-no-files-found: warn
-          overwrite: true
 
       - name: Keep bounded owned archive observations when present
         id: keep-archive-race
         if: ${{ always() && (hashFiles('windows-archive-race-observations.json') != '' || hashFiles('windows-archive-identity-observations.json') != '' || hashFiles('windows-archive-receipt-control-observations.json') != '') }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: windows-archive-race-${{ matrix.mode }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
@@ -187,15 +190,15 @@ jobs:
           if-no-files-found: error
       - name: Keep bounded owned archive observations when present (retry)
         if: ${{ always() && (hashFiles('windows-archive-race-observations.json') != '' || hashFiles('windows-archive-identity-observations.json') != '' || hashFiles('windows-archive-receipt-control-observations.json') != '') && steps.keep-archive-race.outcome == 'failure' }}
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: windows-archive-race-${{ matrix.mode }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          name: windows-archive-race-${{ matrix.mode }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-retry
           path: |
             windows-archive-race-observations.json
             windows-archive-identity-observations.json
             windows-archive-receipt-control-observations.json
           if-no-files-found: error
-          overwrite: true
 
   # One check that stands for the whole Windows suite, so a branch rule can require a single name. It judges the per-file results the
   # standard-user shards uploaded (not the shards' job conclusions), so a shard that never ran, was cancelled or reported a failed test

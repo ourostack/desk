@@ -38,6 +38,7 @@ test("archive handoff and identity observations cannot overwrite each other and 
   assert.deepEqual(new Set([handoffPath, identityPath, controlPath]).size, 3, "control receipts stay apart from qualification evidence")
   assert.equal(path.dirname(controlPath), path.dirname(handoffPath), "uploads read the repository root")
   assert.equal(uploads.length, 2, "primary and retry uploads must retain every producer")
+  assert.equal(uploads[1].with.name, `${uploads[0].with.name}-retry`, "retry upload must use a distinct -retry name to avoid 409 Conflict on unfinalized uploads")
   for (const step of uploads) {
     assert.deepEqual(step.with.path.trim().split(/\s+/u).sort(),
       [path.basename(handoffPath), path.basename(identityPath), path.basename(controlPath)].sort())
@@ -46,6 +47,7 @@ test("archive handoff and identity observations cannot overwrite each other and 
     }
     assert.match(step.if, /\|\|/u)
     assert.ok(step.with.name.includes("github.run_attempt"), "a retry cannot overwrite the original attempt")
+    assert.notEqual(step.with.overwrite, true, "uploads must not rely on overwrite: true")
   }
 })
 

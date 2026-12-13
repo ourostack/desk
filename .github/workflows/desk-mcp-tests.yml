@@ -210,6 +210,7 @@ jobs:
         id: keep-results
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: blackbox-${{ runner.os }}
@@ -218,13 +219,13 @@ jobs:
           retention-days: 14
       - name: Keep the results (retry)
         if: ${{ !cancelled() && steps.keep-results.outcome == 'failure' }}
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: blackbox-${{ runner.os }}
+          name: blackbox-${{ runner.os }}-retry
           path: ${{ runner.temp }}/blackbox
           if-no-files-found: warn
           retention-days: 14
-          overwrite: true
       - name: Show the results table
         if: ${{ !cancelled() }}
         shell: bash
@@ -327,22 +328,22 @@ jobs:
         id: retain-coverage
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desk-coverage-shard
           if-no-files-found: error
           retention-days: 1
-          overwrite: true
       - name: Retain the shard's raw coverage (retry)
         if: ${{ !cancelled() && steps.retain-coverage.outcome == 'failure' }}
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-retry
           path: ${{ runner.temp }}/desk-coverage-shard
           if-no-files-found: error
           retention-days: 1
-          overwrite: true
 
   # The offline evaluation's own unit tests (evals/offline/__tests__, 907 tests, pure Node, no agent runs). They took about five
   # minutes in one process, so Node splits the files across four runners. No coverage gate applies: they are not Desk MCP code.
@@ -668,6 +669,7 @@ jobs:
       - name: Retain verified runtime dependency pack
         id: retain-runtime-deps
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: desk-runtime-deps-${{ runner.os }}-${{ runner.arch }}
@@ -676,13 +678,13 @@ jobs:
           retention-days: 7
       - name: Retain verified runtime dependency pack (retry)
         if: ${{ steps.retain-runtime-deps.outcome == 'failure' }}
+        timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: desk-runtime-deps-${{ runner.os }}-${{ runner.arch }}
+          name: desk-runtime-deps-${{ runner.os }}-${{ runner.arch }}-retry
           path: ${{ runner.temp }}/desk-runtime-deps
           if-no-files-found: error
           retention-days: 7
-          overwrite: true
 
   desk-runtime-packs:
     name: desk runtime pack (${{ matrix.target }})

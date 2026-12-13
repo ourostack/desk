@@ -2760,10 +2760,13 @@ test("CI retains only its verified runtime pack for source-bound consumption", (
   const [upload, retry] = uploads
   assert.equal(steps.at(-1), retry, "retention follows every existing validation step")
   assert.match(upload, /^\s*continue-on-error: true\s*$/mu, "the first upload must not fail the job so the retry can run")
+  assert.match(upload, /^\s*timeout-minutes: [1-9]\d*\s*$/mu, "the first upload must time out before blocking the retry")
   assert.match(retry, /^\s*if: \$\{\{ steps\.retain-runtime-deps\.outcome == 'failure' \}\}\s*$/mu)
   assert.doesNotMatch(retry, /^\s*continue-on-error:/mu, "a failed retry must fail the job")
+  assert.match(upload, /^\s*name: desk-runtime-deps-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}\s*$/mu)
+  assert.match(retry, /^\s*name: desk-runtime-deps-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-retry\s*$/mu)
   for (const block of [upload, retry]) {
-    assert.match(block, /^\s*name: desk-runtime-deps-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}\s*$/mu)
+    assert.doesNotMatch(block, /^\s*overwrite:\s*true\s*$/mu)
     assert.match(block, /^\s*path: \$\{\{ runner\.temp \}\}\/desk-runtime-deps\s*$/mu)
     assert.match(block, /^\s*if-no-files-found: error\s*$/mu)
     assert.match(block, /^\s*retention-days: 7\s*$/mu)
