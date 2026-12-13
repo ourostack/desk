@@ -12,9 +12,18 @@ import { endingsDir, progressOf, readEndings } from "../../../../../plugins/desk
 
 const GATE = fileURLToPath(new URL("../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs", import.meta.url))
 const PR = "https://github.com/o/r/pull/9"
-const run = (output, prExists) => {
+const run = (output, prExists, extra = {}) => {
   const home = mkdtempSync(path.join(tmpdir(), "gate-"))
-  const r = headlessCheck({ session: "s1", output, repo: "o/r", head: "lane/x", card: "work/task", prExists, env: { HOME: home } })
+  if (extra.gitUser) writeFileSync(path.join(home, ".gitconfig"), `[user]\n\tname = ${extra.gitUser}\n`)
+  if (extra.roster) {
+    const desk = path.join(home, "desk")
+    mkdirSync(path.join(desk, "_meta"), { recursive: true })
+    mkdirSync(path.join(desk, "desks"), { recursive: true })
+    writeFileSync(path.join(desk, "_meta", "desks.md"), ["| alias | identity |", "| --- | --- |", ...extra.roster.map(([a, id]) => `| ${a} | ${id} |`)].join("\n") + "\n")
+    extra.deskRoot = desk
+  }
+  const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig") }
+  const r = headlessCheck({ session: "s1", output, repo: "o/r", head: "lane/x", card: "work/task", prExists, env, deskRoot: extra.deskRoot ?? null })
   const ledger = readFileSync(path.join(home, ".local/state/ouroboros-skills/desk/turn-ends/s1.jsonl"), "utf8").trim().split("\n").map(JSON.parse)
   return { ...r, ledger }
 }
@@ -29,16 +38,28 @@ test("done passes only when GitHub shows a PR for the lane branch, and is record
   assert.equal(no.ledger[0].ending.kind, "unverified")
 })
 
-test("a headless lane cannot end waiting, or blocked on itself, or with no Ending line", () => {
+test("a headless lane cannot end waiting, or blocked on a system or unverified name, or with no Ending line (#2062)", () => {
   const wait = run("Ending: waiting; on: CI; wake: abcd1234; expires: 2999-01-01T00:00:00Z; blocks: all", () => PR)
   assert.equal(wait.code, 10)
   assert.match(wait.text, /cannot register a wake/)
-  assert.equal(run("Ending: blocked; on: CI; resume: rerun the whole thing", () => PR).code, 10)
+  // No authoritative person source: fails closed for both system actors and unverified names.
+  for (const actor of ["CI", "GitHub Actions", "the CI pipeline", "release workflow", "Ari"]) {
+    assert.equal(run(`Ending: blocked; on: ${actor}; resume: approve the deployment in console`, () => PR).code, 10, actor)
+  }
+  // Even with a real person source, system actors remain rejected.
+  for (const actor of ["GitHub Actions", "the CI pipeline", "release workflow"]) {
+    assert.equal(run(`Ending: blocked; on: ${actor}; resume: approve the deployment in console`, () => PR, { gitUser: "Ari Mendelow" }).code, 10, actor)
+  }
   assert.equal(run("all done, trust me", () => PR).code, 10)
 })
 
-test("blocked on a person and no ready work are valid recorded endings", () => {
-  assert.equal(run("Ending: blocked; on: Ari; resume: grant the privacy permission then rerun", () => null).code, 0)
+test("blocked on a verified person and no ready work are valid recorded endings (#2062)", () => {
+  const viaGit = run("Ending: blocked; on: Ari; resume: grant the privacy permission then rerun", () => null, { gitUser: "Ari Mendelow" })
+  assert.equal(viaGit.code, 0)
+  assert.equal(viaGit.ledger[0].ending.person_source, "git_user")
+  const viaRoster = run("Ending: blocked; on: @arimendelow; resume: grant the privacy permission then rerun", () => null, { roster: [["ari", "arimendelow"]] })
+  assert.equal(viaRoster.code, 0)
+  assert.equal(viaRoster.ledger[0].ending.person_source, "crew_roster")
   const idle = run("Ending: no ready work; checked: roadmap ready list and issue queue", () => null)
   assert.equal(idle.code, 0)
   assert.equal(idle.ledger[0].ending.kind, "no_ready_work")
@@ -219,4 +240,22 @@ test("end-to-end producer and reader: valid recorded endings count while forged 
   assert.equal(after.length, 2)
   assert.equal(progressOf({ card: "work/task", endings: after, lookup: () => ({ merged: true, mergedAt: "2026-12-01T11:31:00Z" }) }).count, 1)
   assert.deepEqual(findings({ endings: after, leases: [], now: Date.parse("2026-12-01T12:00:00.000Z") }), [])
+})
+
+test("the CLI check verifies blocked endings against --desk crew roster and rejects system actors (#2062)", async () => {
+  const home = await mkTempRoot("gate-cli-people-")
+  const desk = path.join(home, "crew-desk")
+  mkdirSync(path.join(desk, "_meta"), { recursive: true })
+  mkdirSync(path.join(desk, "desks"), { recursive: true })
+  writeFileSync(path.join(desk, "_meta", "desks.md"), "| alias | identity |\n| --- | --- |\n| ari | arimendelow |\n")
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_STATE_HOME: path.join(home, "state"), XDG_CONFIG_HOME: path.join(home, ".config"), GH_CONFIG_DIR: path.join(home, ".config", "gh"), GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig") }
+  delete env.APPDATA
+  delete env.DESK_REGISTRY
+  const file = path.join(home, "out.txt")
+  writeFileSync(file, "Ending: blocked; on: GitHub Actions; resume: approve the release deployment")
+  const bad = spawnSync(process.execPath, [GATE, "check", "--session", "s4", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--since", "2026-11-29T12:00:00Z", "--repo", "o/r", "--desk", desk], { cwd: home, env, encoding: "utf8" })
+  assert.equal(bad.status, 10)
+  writeFileSync(file, "Ending: blocked; on: Ari; resume: approve the release deployment")
+  const ok = spawnSync(process.execPath, [GATE, "check", "--session", "s4", "--evidence-file", file, "--pr-head", "lane/x", "--card", "work/task", "--since", "2026-11-29T12:00:00Z", "--repo", "o/r", "--desk", desk], { cwd: home, env, encoding: "utf8" })
+  assert.equal(ok.status, 0, ok.stderr || ok.stdout)
 })

@@ -38,6 +38,7 @@ const TURN_END_REQUIRED = Object.freeze({
 })
 const TURN_END_OPTIONAL = Object.freeze({
   done: ["fixes"],
+  waiting: ["condition"],
 })
 
 function normalizeTurnEnd(raw) {
@@ -53,7 +54,8 @@ function normalizeTurnEnd(raw) {
   const allowed = new Set(["kind", ...required, ...optional])
   const extra = Object.keys(raw).filter((key) => raw[key] !== undefined && !allowed.has(key))
   if (extra.length > 0) {
-    throw Object.assign(new Error(`task_focus: Remove unexpected \`turn_end\` fields (${extra.join(", ")}): \`turn_end\` for \`${kind}\` accepts only ${[...required, ...optional].map((k) => `\`${k}\``).join(", ")}`), { code: "task_focus_unexpected_turn_end_field" })
+    const accepted = [...required, ...optional].map((k) => `\`${k}\``).join(", ")
+    throw Object.assign(new Error(`task_focus: Remove unexpected \`turn_end\` fields (${extra.join(", ")}): \`turn_end\` for \`${kind}\` accepts only ${accepted}`), { code: "task_focus_unexpected_turn_end_field" })
   }
   const out = { kind }
   for (const field of required) {

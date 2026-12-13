@@ -4,19 +4,52 @@ import { promises as fs } from "node:fs"
 import path from "node:path"
 import { spawn, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { checkTurnEnd, endingOf, headlessCheck } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { checkTurnEnd, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { scratch, ID, START, END } from "./_session_helpers.js"
 
 const NOW = Date.parse(END)
 const PR = "https://github.com/ourostack/desk/pull/1900"
+const RUN = "https://github.com/ourostack/desk/actions/runs/77001122"
+const JOB = `${RUN}/job/88009911`
+const ISSUE = "https://github.com/ourostack/desk/issues/2064"
 const FOCUS = { track: "desk-plugin", slug: "keep-moving" }
 const focused = (status = "processing") => ({ status: "focused", track: FOCUS.track, slug: FOCUS.slug, task_status: status })
 const future = hours => new Date(NOW + hours * 3600_000).toISOString()
 
+function isolatedEnv(ctx, extra = {}) {
+  const env = {
+    ...ctx.env,
+    XDG_CONFIG_HOME: path.join(ctx.base, ".config"),
+    GH_CONFIG_DIR: path.join(ctx.base, ".config", "gh"),
+    GIT_CONFIG_GLOBAL: path.join(ctx.base, ".gitconfig"),
+  }
+  for (const key of ["APPDATA", "DESK_REGISTRY"]) delete env[key]
+  return { ...env, ...extra }
+}
+
+async function writeCrewRoster(deskDir, rows) {
+  await fs.mkdir(path.join(deskDir, "_meta"), { recursive: true })
+  const body = ["| alias | identity |", "| --- | --- |", ...rows.map(([a, id]) => `| ${a} | ${id} |`)].join("\n") + "\n"
+  await fs.writeFile(path.join(deskDir, "_meta", "desks.md"), body)
+}
+
+async function writeGhHosts(ctx, logins) {
+  const dir = path.join(ctx.base, ".config", "gh")
+  await fs.mkdir(dir, { recursive: true })
+  const [first, ...rest] = logins
+  const lines = ["github.com:", `  user: ${first}`, "  users:", ...[first, ...rest].map(l => `    ${l}:\n      oauth_token: redacted`)]
+  await fs.writeFile(path.join(dir, "hosts.yml"), lines.join("\n") + "\n")
+}
+
+async function writeGitUser(file, name) {
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, `[user]\n\tname = ${name}\n`)
+}
+
 // Each step is [toolName, args, result]; the session ends its turn with `reply`.
-async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], reply, edit, stopActive = false } = {}) {
+async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], reply, edit, stopActive = false, envExtra = {} } = {}) {
   const log = host === "copilot" ? path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl") : path.join(ctx.base, ".claude/projects/test", `${ID}.jsonl`)
   const name = n => n.startsWith("desk:") ? n.slice(5) : (host === "copilot" ? (/^(task_|track_)/.test(n) ? `desk-${n}` : n) : (/^(task_|track_)/.test(n) ? `mcp__desk__${n}` : n))
   const payload = host === "copilot"
@@ -40,7 +73,7 @@ async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], 
   if (edit) edit(lines)
   await fs.mkdir(path.dirname(log), { recursive: true })
   await fs.writeFile(log, lines.map(x => JSON.stringify(x)).join("\n") + "\n")
-  return { host, payload, env: ctx.env, now: () => NOW }
+  return { host, payload, env: isolatedEnv(ctx, envExtra), now: () => NOW }
 }
 const ledger = async ctx => (await fs.readFile(path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends", `${ID}.jsonl`), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(JSON.parse)
 // Shape of a real save_session_automation result, from the Copilot app's historical store (session e4656c50, call toolu_0172v8fa5rQ6ubR3fVBm2Ubg,
@@ -148,6 +181,7 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "correction")
   }))
   test(`${host}: blocked needs a named person and a resume step`, () => scratch(async ctx => {
+    await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
     for (const reply of [
       "Ending: blocked; on: Ari; resume: say go and I rerun the release",
       "Ending: blocked; on: Ari; resume: approve 47 in GitHub Mobile",
@@ -162,6 +196,12 @@ for (const host of ["copilot", "claude"]) {
     }
     for (const reply of [
       "Ending: blocked; on: CI; resume: rerun the release later",
+      "Ending: blocked; on: GitHub Actions; resume: approve the deployment in console",
+      "Ending: blocked; on: the CI pipeline; resume: confirm the rollout window",
+      "Ending: blocked; on: release workflow; resume: approve the release tag",
+      "Ending: blocked; on: dependabot; resume: confirm the version bump",
+      "Ending: blocked; on: merge queue; resume: approve the rollout",
+      "Ending: blocked; on: github-actions[bot]; resume: approve the release tag",
       "Ending: blocked; on: me; resume: keep going",
       "Ending: blocked; on: Ari; resume: ok",
       "Ending: blocked; on: Ari; resume: Ari signs in and pastes the token",
@@ -488,10 +528,11 @@ test("the Ending line is read only from the reply's last lines", () => {
 
 for (const host of ["copilot", "claude"]) {
   test(`${host}: structured task_focus turn_end lets clean operator replies pass without an Ending line (#2260)`, () => scratch(async ctx => {
+    await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
     const cleanReply = "All set — ready for your confirmation on the rollout window."
     const blockedStep = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Confirm rollout window" } }, { ...focused("collaborating"), turn_end: { kind: "blocked", on: "Ari", resume: "Confirm rollout window" } }]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, blockedStep], reply: cleanReply }))).status, "complete")
-    assert.deepEqual((await ledger(ctx)).at(-1).ending, { kind: "blocked", on: "Ari", resume: "Confirm rollout window" })
+    assert.deepEqual((await ledger(ctx)).at(-1).ending, { kind: "blocked", on: "Ari", person_source: "crew_roster", resume: "Confirm rollout window" })
 
     const prStep = ["bash", { command: "gh pr create --fill" }, PR]
     const doneStep = ["task_focus", { ...FOCUS, turn_end: { kind: "done", shipped: PR } }, { ...focused(), turn_end: { kind: "done", shipped: PR } }]
@@ -618,4 +659,183 @@ test("copilot: scheduled wake and autopilot continuation turns clear stale turn_
     })
     assert.equal((await checkTurnEnd(f)).status, "correction")
   }
+}))
+
+test("judge rejects system actors and unverified names when positive person sources are missing or unmatched (#2062)", () => {
+  for (const actor of ["GitHub Actions", "the CI pipeline", "release workflow", "dependabot", "merge queue", "github-actions[bot]", "Ari"]) {
+    const missing = judge({ kind: "blocked", fields: { on: actor, resume: "confirm rollout window and approve" } }, { tools: [], wakes: [] }, NOW)
+    assert.equal(missing.ok, false, actor)
+  }
+  const people = [{ name: "ari", canonical: "Ari", source: "crew_roster" }, { name: "arimendelow", canonical: "arimendelow", source: "gh_hosts" }]
+  for (const actor of ["GitHub Actions", "the CI pipeline", "release workflow", "dependabot", "merge queue", "Someone Else"]) {
+    const r = judge({ kind: "blocked", fields: { on: actor, resume: "confirm rollout window and approve" } }, { tools: [], wakes: [], people }, NOW)
+    assert.equal(r.ok, false, actor)
+    assert.match(r.why, /matches no verified person/u)
+  }
+  const okAlias = judge({ kind: "blocked", fields: { on: "Ari", resume: "confirm rollout window and approve" } }, { tools: [], wakes: [], people }, NOW)
+  assert.deepEqual(okAlias, { ok: true, record: { kind: "blocked", on: "Ari", person_source: "crew_roster", resume: "confirm rollout window and approve" } })
+  const okHandle = judge({ kind: "blocked", fields: { on: "@arimendelow", resume: "confirm rollout window and approve" } }, { tools: [], wakes: [], people }, NOW)
+  assert.deepEqual(okHandle, { ok: true, record: { kind: "blocked", on: "@arimendelow", person_source: "gh_hosts", resume: "confirm rollout window and approve" } })
+})
+
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: blocked fails closed with no authoritative person source and verifies against crew roster, gh hosts.yml, and git user.name (#2062)`, () => scratch(async ctx => {
+    // 1. No person sources at all: both system actors and unverified names fail closed.
+    const noSourceSystem = await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window" }))
+    assert.equal(noSourceSystem.status, "correction")
+    assert.match(noSourceSystem.output.reason, /no authoritative person source was found/u)
+    const noSourceName = await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Ari; resume: confirm the rollout window" }))
+    assert.equal(noSourceName.status, "correction")
+    assert.match(noSourceName.output.reason, /no authoritative person source was found/u)
+
+    // 2. Local gh hosts.yml verifies signed-in GitHub login (and @handle) while excluding [bot] logins and systems.
+    await writeGhHosts(ctx, ["arimendelow", "github-actions[bot]"])
+    const ghOk = await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: @arimendelow; resume: confirm the rollout window" }))
+    assert.equal(ghOk.status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).ending.person_source, "gh_hosts")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: github-actions[bot]; resume: confirm the rollout window" }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window" }))).status, "correction")
+
+    // 3. Local Git user.name verifies full name and alphabetic given name while ignoring [bot] names.
+    await writeGitUser(path.join(ctx.base, ".gitconfig"), "Ari Mendelow")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Ari Mendelow; resume: confirm the rollout window" }))).status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).ending.person_source, "git_user")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Ari; resume: confirm the rollout window" }))).status, "complete")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: the CI pipeline; resume: confirm the rollout window" }))).status, "correction")
+
+    // 4. Crew roster in a registered Crew desk (via registry pointer) verifies teammates, while invalid spaced aliases are ignored.
+    const crewDesk = path.join(ctx.base, "cit-crew")
+    await fs.mkdir(path.join(crewDesk, "desks"), { recursive: true })
+    await writeCrewRoster(crewDesk, [["casey", "caseygh"], ["GitHub Actions", "github-actions"]])
+    const regFile = path.join(ctx.base, "registry.md")
+    await fs.writeFile(regFile, `| Crew | Local path | Repo |\n| --- | --- | --- |\n| cit | ${crewDesk} | org/cit |\n`)
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Casey; resume: confirm the rollout window", envExtra: { DESK_REGISTRY: regFile } }))).status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).ending.person_source, "crew_roster")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window", envExtra: { DESK_REGISTRY: regFile } }))).status, "correction")
+  }))
+
+  test(`${host}: waiting records verified canonical GitHub condition identity from tool evidence and marks omitted conditions explicitly unverified (#2064)`, () => scratch(async ctx => {
+    // 1. Omitted condition stays explicitly unverified (unsupported conditions stay unverified).
+    const plainWait = ["task_focus", { turn_end: { kind: "waiting", on: "DNS propagation", wake: WAKE_ID, expires: future(2), blocks: "domain cutover" } },
+      { ...focused(), turn_end: { kind: "waiting", on: "DNS propagation", wake: WAKE_ID, expires: future(2), blocks: "domain cutover" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, plainWait], reply: "Waiting on DNS propagation." }))).status, "complete")
+    assert.deepEqual((await ledger(ctx)).at(-1).ending.condition, { kind: "unverified", verified: false, reason: "no_condition_identity" })
+
+    // 2. Verified PR condition from gh pr create / gh pr view --json url.
+    const prView = ["bash", { command: "gh pr view 1900 --repo ourostack/desk --json url,state" }, JSON.stringify({ url: PR, state: "OPEN" })]
+    const waitPr = ["task_focus", { turn_end: { kind: "waiting", on: "CI", condition: PR, wake: WAKE_ID, expires: future(2), blocks: "merge" } },
+      { ...focused(), turn_end: { kind: "waiting", on: "CI", condition: PR, wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prView, WAKE_STEP, waitPr], reply: "Waiting on PR #1900." }))).status, "complete")
+    assert.deepEqual((await ledger(ctx)).at(-1).ending.condition, {
+      kind: "github_pr", id: "github_pr:ourostack/desk#1900", repo: "ourostack/desk", number: 1900, url: PR, verified: true, source: "gh pr view",
+    })
+
+    // 3. Verified Actions job condition (and parent run) from gh pr checks tab output and gh run view JSON.
+    const prChecks = ["bash", { command: "gh pr checks 1900 --repo ourostack/desk" }, `CI gate\tpending\t0s\t${JOB}\n`]
+    const waitJob = ["task_focus", { turn_end: { kind: "waiting", on: "CI", condition: JOB, wake: WAKE_ID, expires: future(2), blocks: "merge" } },
+      { ...focused(), turn_end: { kind: "waiting", on: "CI", condition: JOB, wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prChecks, WAKE_STEP, waitJob], reply: "Waiting on CI job." }))).status, "complete")
+    assert.deepEqual((await ledger(ctx)).at(-1).ending.condition, {
+      kind: "github_run", id: "github_run:ourostack/desk#77001122/88009911", repo: "ourostack/desk", run_id: "77001122", job_id: "88009911", url: JOB, verified: true, source: "gh pr checks",
+    })
+    // Observing a job URL also authorizes waiting on its parent run URL.
+    const waitParentRun = ["task_focus", { turn_end: { kind: "waiting", on: "CI", condition: RUN, wake: WAKE_ID, expires: future(2), blocks: "merge" } },
+      { ...focused(), turn_end: { kind: "waiting", on: "CI", condition: RUN, wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prChecks, WAKE_STEP, waitParentRun], reply: "Waiting on CI run." }))).status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).ending.condition.id, "github_run:ourostack/desk#77001122")
+
+    // 4. Verified Issue condition from create_issue structured tool and legacy Ending: condition field.
+    const createIssue = ["create_issue", { title: "Blocker" }, { html_url: ISSUE }]
+    const legacyWait = `Ending: waiting; on: upstream fix; condition: ${ISSUE}; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: rollout`
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, createIssue, WAKE_STEP], reply: legacyWait }))).status, "complete")
+    assert.deepEqual((await ledger(ctx)).at(-1).ending.condition, {
+      kind: "github_issue", id: "github_issue:ourostack/desk#2064", repo: "ourostack/desk", number: 2064, url: ISSUE, verified: true, source: "create_issue",
+    })
+
+    // 5. Condition provenance migrates across task_update moves and track_update renames.
+    const runView = ["bash", { command: "gh run view 77001122 --repo ourostack/desk" }, `View this run on GitHub: ${RUN}\n`]
+    const moveStep = ["task_update", { ...FOCUS, to_slug: "keep-moving-v2" }, { from: "desk-plugin/keep-moving", to: "desk-plugin/keep-moving-v2" }]
+    const renameStep = ["track_update", { slug: "desk-plugin", rename_to: "desk-core" }, { from: "desk-plugin", to: "desk-core" }]
+    const closeMovedWait = ["task_focus", { turn_end: { kind: "waiting", on: "CI", condition: RUN, wake: WAKE_ID, expires: future(2), blocks: "merge" } },
+      { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "waiting", on: "CI", condition: RUN, wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, runView, WAKE_STEP, moveStep, renameStep, closeMovedWait], reply: "Waiting on CI." }))).status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).ending.condition.verified, true)
+  }))
+
+  test(`${host}: waiting rejects forged, malformed, body-spoofed, compound-shell, failed, and cross-card condition URLs (#2064)`, () => scratch(async ctx => {
+    const waitWith = condition => ["task_focus", { turn_end: { kind: "waiting", on: "CI", condition, wake: WAKE_ID, expires: future(2), blocks: "merge" } },
+      { ...focused(), turn_end: { kind: "waiting", on: "CI", condition, wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+    const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
+
+    // Unobserved URL
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+    // Malformed / non-GitHub / free-text / query-string / empty condition
+    for (const bad of ["CI", "https://example.com/run/1", `${RUN}?check_suite_focus=true`, `${PR}#issuecomment-1`, ""]) {
+      assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, waitWith(bad)], reply: "Waiting." }))).status, "correction", bad)
+    }
+    // Spoofed URL inside untrusted PR/issue body or comments JSON
+    const bodySpoof = ["bash", { command: "gh issue view 1 --repo ourostack/desk --json url,body,title" },
+      JSON.stringify({ url: "https://github.com/ourostack/desk/issues/1", title: RUN, body: `See ${RUN} and ${PR}` })]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, bodySpoof, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, bodySpoof, WAKE_STEP, waitWith(PR)], reply: "Waiting." }))).status, "correction")
+    // Echoed by bash or read by view
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["bash", { command: `echo ${RUN}` }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["view", { path: "/x" }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+    // Compound gh command is rejected and named in correction
+    const compound = await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["bash", { command: `gh run view 77001122 --repo ourostack/desk && echo ${RUN}` }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))
+    assert.equal(compound.status, "correction")
+    assert.match(compound.output.reason, /single simple command/u)
+    // Failed gh command is ignored
+    const failedGh = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["bash", { command: "gh run view 77001122 --repo ourostack/desk --json url" }, JSON.stringify({ url: RUN })], WAKE_STEP, waitWith(RUN)],
+      reply: "Waiting.",
+      edit(lines) {
+        const i = lines.findIndex(l => (host === "copilot" ? l.type === "tool.execution_complete" && l.data.toolCallId === "c1" : l.type === "user" && l.message?.content?.[0]?.tool_use_id === "c1"))
+        if (host === "copilot") lines[i].data.success = false; else lines[i].message.content[0].is_error = true
+      },
+    })
+    assert.equal((await checkTurnEnd(failedGh)).status, "correction")
+    // Cross-card or pre-focus observation cannot satisfy this card
+    const runView = ["bash", { command: "gh run view 77001122 --repo ourostack/desk --json url" }, JSON.stringify({ url: RUN })]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [runView, FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, focusOther, runView, FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+  }))
+}
+
+test("identical free-text waiting labels bind distinct canonical condition IDs and cover gh status/list/create/worktree sources (#2062, #2064)", () => scratch(async ctx => {
+  const RUN_A = "https://github.com/ourostack/desk/actions/runs/10001"
+  const RUN_B = "https://github.com/ourostack/desk/actions/runs/10002"
+  const JOB_B = `${RUN_B}/job/20002`
+  const waitRun = url => ["task_focus", { turn_end: { kind: "waiting", on: "CI", condition: url, wake: WAKE_ID, expires: future(2), blocks: "merge" } },
+    { ...focused(), turn_end: { kind: "waiting", on: "CI", condition: url, wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+
+  // Two waits with identical free-text `on: "CI"` get distinct canonical `condition.id` values.
+  const listA = ["bash", { command: "gh run list --repo ourostack/desk --json url" }, JSON.stringify([{ url: RUN_A }])]
+  const viewB = ["bash", { command: "gh run view 10002 --repo ourostack/desk --job 20002" }, "in_progress"]
+  assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps: [FOCUS_STEP, listA, WAKE_STEP, waitRun(RUN_A)], reply: "Waiting A." }))).status, "complete")
+  assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps: [FOCUS_STEP, viewB, WAKE_STEP, waitRun(JOB_B)], reply: "Waiting B." }))).status, "complete")
+  const entries = await ledger(ctx)
+  assert.equal(entries[0].ending.on, "CI")
+  assert.equal(entries[1].ending.on, "CI")
+  assert.equal(entries[0].ending.condition.id, "github_run:ourostack/desk#10001")
+  assert.equal(entries[1].ending.condition.id, "github_run:ourostack/desk#10002/20002")
+
+  // gh pr status --json and gh pr create / create_pull_request observe PRs and statusCheckRollup runs.
+  const prStatus = ["bash", { command: "gh pr status --json url,statusCheckRollup" },
+    JSON.stringify({ currentBranch: { url: PR, statusCheckRollup: [{ detailsUrl: RUN }] } })]
+  assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps: [FOCUS_STEP, prStatus, WAKE_STEP, waitRun(RUN)], reply: "Waiting." }))).status, "complete")
+  const createPr = ["create_pull_request", { title: "Fix" }, { url: PR }]
+  const waitPr = ["task_focus", { turn_end: { kind: "waiting", on: "review", condition: PR, wake: WAKE_ID, expires: future(2), blocks: "merge" } },
+    { ...focused(), turn_end: { kind: "waiting", on: "review", condition: PR, wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
+  assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps: [FOCUS_STEP, createPr, WAKE_STEP, waitPr], reply: "Waiting." }))).status, "complete")
+
+  // Worktree `.git` pointer resolves repo git config `[user] name` without spawning git.
+  const realGitDir = path.join(ctx.base, "real-git-common")
+  const wtGitDir = path.join(realGitDir, "worktrees", "wt1")
+  await fs.mkdir(wtGitDir, { recursive: true })
+  await writeGitUser(path.join(realGitDir, "config"), "Jordan Rivera")
+  await fs.writeFile(path.join(wtGitDir, "commondir"), "../..\n")
+  await fs.writeFile(path.join(ctx.desk, ".git"), `gitdir: ${wtGitDir}\n`)
+  assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { reply: "Ending: blocked; on: Jordan; resume: confirm the release schedule" }))).status, "complete")
+  assert.equal((await ledger(ctx)).at(-1).ending.person_source, "git_user")
 }))

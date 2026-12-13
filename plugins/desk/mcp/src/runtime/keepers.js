@@ -21,22 +21,62 @@ const OWNED_SYSTEM = /\b(ci|checks?|actions?|workflows?|merge[- ]?queue|auto[- ]
 const squash = (value) => String(value).trim().replace(/\s+/gu, " ")
 const isOwnedWait = (ending) => ending.kind === "waiting" && OWNED_SYSTEM.test(String(ending.on))
 const fixesOf = (ending) => (Array.isArray(ending.fixes) ? ending.fixes : typeof ending.fixes === "string" ? [ending.fixes] : []).map(squash).filter(Boolean)
+const verifiedConditionOf = (ending) => {
+  const c = ending?.condition
+  return c && typeof c === "object" && c.verified === true && typeof c.id === "string" && c.id ? c : null
+}
 
-/** Owned-system wait slots matching the obligations named in `fixes`: exact whitespace-collapsed label first, else case-folded label. */
+/** Independently checks GitHub for whether a verified waiting condition (`github_pr`, `github_run`, `github_issue`) recovered. */
+function ghConditionRecovery(condition) {
+  const runGh = (args) => {
+    const r = spawnSync("gh", args, { encoding: "utf8", timeout: 20_000, windowsHide: true })
+    if (r.status !== 0) return null
+    try { return JSON.parse(r.stdout) } catch { return null }
+  }
+  if (condition.kind === "github_pr") {
+    const data = runGh(["pr", "view", condition.url, "--json", "state,statusCheckRollup"])
+    if (!data) return { recovered: false, why: "GitHub could not confirm the waited pull request recovered" }
+    if (data.state === "MERGED") return { recovered: true }
+    const checks = Array.isArray(data.statusCheckRollup) ? data.statusCheckRollup : []
+    const green = checks.length > 0 && checks.every((c) => c.conclusion === "SUCCESS" || c.conclusion === "SKIPPED" || c.conclusion === "NEUTRAL" || c.state === "SUCCESS")
+    return green ? { recovered: true } : { recovered: false, why: "the waited pull request is neither merged nor green on GitHub" }
+  }
+  if (condition.kind === "github_run") {
+    const data = runGh(["run", "view", String(condition.run_id), "--repo", condition.repo, "--json", "status,conclusion,jobs"])
+    if (!data) return { recovered: false, why: "GitHub could not confirm the waited Actions run recovered" }
+    if (condition.job_id) {
+      const jobs = Array.isArray(data.jobs) ? data.jobs : []
+      const job = jobs.find((j) => String(j.databaseId) === String(condition.job_id) || String(j.url).endsWith(`/job/${condition.job_id}`))
+      return job?.status === "completed" && job.conclusion === "success" ? { recovered: true } : { recovered: false, why: "the waited Actions job has not succeeded on GitHub" }
+    }
+    return data.status === "completed" && data.conclusion === "success" ? { recovered: true } : { recovered: false, why: "the waited Actions run has not succeeded on GitHub" }
+  }
+  if (condition.kind === "github_issue") {
+    const data = runGh(["issue", "view", condition.url, "--json", "state,stateReason"])
+    if (!data) return { recovered: false, why: "GitHub could not confirm the waited issue recovered" }
+    return data.state === "CLOSED" && data.stateReason !== "NOT_PLANNED" ? { recovered: true } : { recovered: false, why: "the waited issue is not closed as completed on GitHub" }
+  }
+  return { recovered: false, why: `unsupported condition kind ${String(condition.kind)}` }
+}
+
+/** Owned-system wait slots matching the obligations named in `fixes`: verified condition id/URL first, then exact label, then case-folded label. */
 function matchingSlots(owned, targets) {
   const matched = []
   for (const target of targets) {
-    const exact = [...owned.entries()].filter(([, w]) => w.label === target)
-    const hits = exact.length > 0 ? exact : [...owned.entries()].filter(([, w]) => w.normOn === target.toLowerCase())
+    const folded = target.toLowerCase()
+    const byCondition = [...owned.entries()].filter(([, w]) => w.verifiedCondition && (w.verifiedCondition.id === target || w.verifiedCondition.url.toLowerCase() === folded))
+    const exact = byCondition.length > 0 ? byCondition : [...owned.entries()].filter(([, w]) => w.label === target)
+    const hits = exact.length > 0 ? exact : [...owned.entries()].filter(([, w]) => w.normOn === folded)
     for (const hit of hits) if (!matched.some(([k]) => k === hit[0])) matched.push(hit)
   }
   return matched
 }
 
 /** Last endings and outstanding owned-system waits, ordered by the ledger's times. */
-function lastPerCard(endings, { now, lookup }) {
+function lastPerCard(endings, { now, lookup, conditionLookup = ghConditionRecovery }) {
   const cards = new Map()
   const checks = new Map()
+  const conditionChecks = new Map()
   for (const e of [...endings].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     if (typeof e.card !== "string" || !e.ending) continue
     const before = cards.get(e.card)
@@ -55,19 +95,32 @@ function lastPerCard(endings, { now, lookup }) {
         else {
           owned = new Map(owned)
           let blocked = false
+          let unrecoveredWhy = null
           for (const [key, wait] of matched) {
             const latestExpired = Date.parse(wait.expires) <= now ? wait.waitAt : wait.latestExpiredStart
             const requiredSince = Math.max(wait.startedAt, latestExpired ?? wait.startedAt)
-            if (requiredSince <= mergedAt) owned.delete(key)
-            else blocked = true
+            if (requiredSince > mergedAt) { blocked = true; continue }
+            if (wait.verifiedCondition) {
+              const cid = wait.verifiedCondition.id
+              if (!conditionChecks.has(cid)) conditionChecks.set(cid, conditionLookup(wait.verifiedCondition))
+              const recovery = conditionChecks.get(cid)
+              if (!recovery?.recovered) {
+                unrecoveredWhy ??= recovery?.why ?? "the waited condition has not independently recovered"
+                continue
+              }
+            }
+            owned.delete(key)
           }
-          if (blocked) doneProblem = "the pull request merged before an outstanding wait began"
+          if (unrecoveredWhy) doneProblem = unrecoveredWhy
+          else if (blocked) doneProblem = "the pull request merged before an outstanding wait began"
         }
       }
     } else if (isOwnedWait(e.ending)) {
       const label = squash(e.ending.on)
       const normOn = label.toLowerCase()
-      const slotKey = `${label}\0${squash(e.ending.blocks ?? "").toLowerCase()}`
+      const verifiedCondition = verifiedConditionOf(e.ending)
+      const slotKey = verifiedCondition ? `condition:${verifiedCondition.id}` : `${label}\0${squash(e.ending.blocks ?? "").toLowerCase()}`
+      const groupKey = verifiedCondition ? `condition:${verifiedCondition.id}` : normOn
       const previous = owned.get(slotKey)
       const atMs = Date.parse(e.at)
       const prevExpired = previous && Date.parse(previous.expires) <= atMs
@@ -77,6 +130,8 @@ function lastPerCard(endings, { now, lookup }) {
         ...e.ending,
         label,
         normOn,
+        groupKey,
+        verifiedCondition,
         startedAt: previous?.startedAt ?? atMs,
         waitAt: atMs,
         chained: (previous?.chained ?? 0) + 1,
@@ -90,29 +145,34 @@ function lastPerCard(endings, { now, lookup }) {
 }
 
 /** What needs a job, from the ledger and the leases alone. A session's "busy" flag is not an input, so it can't hide anything. */
-export function findings({ endings = [], leases = [], inputs = null, now, lookup }) {
+export function findings({ endings = [], leases = [], inputs = null, now, lookup, conditionLookup = ghConditionRecovery }) {
   const out = []
-  for (const [card, e] of lastPerCard(endings, { now, lookup })) {
-    const expiredNorms = new Set()
-    const byNorm = new Map()
+  for (const [card, e] of lastPerCard(endings, { now, lookup, conditionLookup })) {
+    const expiredGroups = new Set()
+    const byGroup = new Map()
     for (const w of e.owned.values()) {
       const expired = w.missedExpiry ?? (Date.parse(w.expires) <= now ? w.expires : null)
+      const fixRef = w.verifiedCondition ? w.verifiedCondition.id : w.on
+      const conditionField = w.condition ? { condition: w.condition } : {}
       if (expired) {
-        expiredNorms.add(w.normOn)
-        out.push({ kind: "fix_system", card, on: w.on, blocks: w.blocks, why: `its wait on ${w.on} expired ${expired}; ${w.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${w.on}\`` })
+        expiredGroups.add(w.groupKey)
+        out.push({ kind: "fix_system", card, on: w.on, blocks: w.blocks, ...conditionField, why: `its wait on ${w.on} expired ${expired}; ${w.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${fixRef}\`` })
       }
-      const group = byNorm.get(w.normOn)
-      byNorm.set(w.normOn, { count: (group?.count ?? 0) + w.chained, latest: w })
+      const group = byGroup.get(w.groupKey)
+      byGroup.set(w.groupKey, { count: (group?.count ?? 0) + w.chained, latest: w })
     }
-    for (const [normOn, { count, latest }] of byNorm) {
-      if (!expiredNorms.has(normOn) && count >= RENEWED_WAITS) {
-        out.push({ kind: "fix_system", card, on: latest.on, blocks: latest.blocks, why: `it has waited on ${latest.on} ${count} times; ${latest.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${latest.on}\`` })
+    for (const [groupKey, { count, latest }] of byGroup) {
+      if (!expiredGroups.has(groupKey) && count >= RENEWED_WAITS) {
+        const fixRef = latest.verifiedCondition ? latest.verifiedCondition.id : latest.on
+        const conditionField = latest.condition ? { condition: latest.condition } : {}
+        out.push({ kind: "fix_system", card, on: latest.on, blocks: latest.blocks, ...conditionField, why: `it has waited on ${latest.on} ${count} times; ${latest.on} is ours, so the job is to fix it and end \`done\` with a merged pull request and \`fixes: ${fixRef}\`` })
       }
     }
-    const { kind, on, blocks, expires } = e.ending
+    const { kind, on, blocks, expires, condition } = e.ending
+    const conditionField = condition ? { condition } : {}
     if (kind === "waiting" && isOwnedWait(e.ending)) continue
-    if (kind === "waiting" && Date.parse(expires) <= now) out.push({ kind: "wait_expired", card, on, blocks, why: `its wait on ${on} expired ${expires}` })
-    else if (kind === "waiting" && e.chained >= RENEWED_WAITS) out.push({ kind: "wait_renewed", card, on, blocks, why: `it has waited on ${on} ${e.chained} times in a row; a wait that keeps moving is not a wait` })
+    if (kind === "waiting" && Date.parse(expires) <= now) out.push({ kind: "wait_expired", card, on, blocks, ...conditionField, why: `its wait on ${on} expired ${expires}` })
+    else if (kind === "waiting" && e.chained >= RENEWED_WAITS) out.push({ kind: "wait_renewed", card, on, blocks, ...conditionField, why: `it has waited on ${on} ${e.chained} times in a row; a wait that keeps moving is not a wait` })
     else if (kind === "unverified") out.push({ kind: "unverified_end", card, why: e.ending.why ?? "its last ending could not be verified" })
     else if (kind === "done" && e.doneProblem) out.push({ kind: "unverified_end", card, why: `its claimed fix was not verified: ${e.doneProblem}; check the card with drains progress` })
   }
@@ -296,14 +356,14 @@ export function readKeeperConfig(file) {
 const findingLine = (f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`
 
 /** One keeper run: show this host's heartbeat, then list what needs a job. Idempotent, so a rerun reports the same findings until someone acts. */
-export async function keepersCheck({ config, heartbeatDir, endings, leases, inputs = null, now, read: readSsh, identity = null, lookup }) {
+export async function keepersCheck({ config, heartbeatDir, endings, leases, inputs = null, now, read: readSsh, identity = null, lookup, conditionLookup }) {
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
   const shared = host !== null && config.repo ? publish({ repo: config.repo, host, now, identity, context: config.context }) : null
   const read = readSsh ?? ((peer, name) => (peer.ssh ? sshRead(peer, name) : gitRead(config.repo, name)))
   const own = host !== null && (!identity || shared === false) ? [{ kind: "own_heartbeat_unpublished", card: null, peer: host, why: identity ? `this keeper's signed heartbeat did not reach the shared repo, so its peer cannot see ${host}` : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity` }] : []
-  const all = [...findings({ endings, leases, inputs, now, lookup }), ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
+  const all = [...findings({ endings, leases, inputs, now, lookup, conditionLookup }), ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
   return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
 }
 
@@ -324,7 +384,7 @@ function writeKeeperState(file, state) {
   renameSync(tmp, file)
 }
 
-const findingKey = (f) => f.id ?? [f.kind, f.desk ?? "", f.card ?? "", f.peer ?? "", f.on ?? ""].join("|")
+const findingKey = (f) => f.id ?? [f.kind, f.desk ?? "", f.card ?? "", f.peer ?? "", f.on ?? "", f.condition?.id ?? ""].join("|")
 const findingsFingerprint = (list) => createHash("sha1").update(JSON.stringify([...new Set(list.map(findingKey))].sort())).digest("hex").slice(0, 16)
 
 function wakeMessage({ host, findings: list }) {
@@ -343,8 +403,8 @@ function wakeMessage({ host, findings: list }) {
  * when actionable findings are present and not yet acknowledged. Failed or unacknowledged wakes keep their wake id and
  * are retried on subsequent polls until `ackKeepers` records delivery.
  */
-export async function pollKeepers({ paths, config, heartbeatDir, endings, leases, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup }) {
-  const checked = await keepersCheck({ config, heartbeatDir, endings, leases, inputs, now, read, identity, lookup })
+export async function pollKeepers({ paths, config, heartbeatDir, endings, leases, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup }) {
+  const checked = await keepersCheck({ config, heartbeatDir, endings, leases, inputs, now, read, identity, lookup, conditionLookup })
   const state = readKeeperState(paths.state)
   const wakes = []
   const status = [...checked.status]

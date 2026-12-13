@@ -665,3 +665,117 @@ test("2046: pollKeepers bounds huge finding lists, reports missing owner session
     assert.throws(() => readKeeperConfig(cfgFile), (e) => /session must be a non-empty/.test(e.keepersConfigInvalid))
   }
 })
+
+test("2064: verified waiting conditions key slots by condition.id, match fixes by id/url, and require independent recovery before clearing", () => {
+  const condA = { kind: "github_run", id: "github_run:ourostack/desk#10001", repo: "ourostack/desk", run_id: "10001", url: "https://github.com/ourostack/desk/actions/runs/10001", verified: true, source: "gh run view" }
+  const condB = { kind: "github_run", id: "github_run:ourostack/desk#10002", repo: "ourostack/desk", run_id: "10002", url: "https://github.com/ourostack/desk/actions/runs/10002", verified: true, source: "gh run view" }
+  const condC = { kind: "github_pr", id: "github_pr:ourostack/desk#1900", repo: "ourostack/desk", number: 1900, url: "https://github.com/ourostack/desk/pull/1900", verified: true, source: "gh pr view" }
+  const prFix = "https://github.com/ourostack/desk/pull/2500"
+  const mergedLookup = () => ({ merged: true, mergedAt: at(-2) })
+
+  // Identical on + blocks labels on distinct verified conditions never conflate or overwrite each other.
+  const distinctWaits = [
+    { card: "t/a", at: at(-30), ending: { kind: "waiting", on: "CI", condition: condA, wake: "w1", expires: at(-10), blocks: "merge" } },
+    { card: "t/a", at: at(-20), ending: { kind: "waiting", on: "CI", condition: condB, wake: "w2", expires: at(-5), blocks: "merge" } },
+  ]
+  const both = findings({ endings: distinctWaits, now: NOW, lookup: mergedLookup, conditionLookup: () => ({ recovered: false, why: "still red" }) })
+  assert.deepEqual(both.map((f) => f.condition?.id), [condA.id, condB.id])
+
+  // A merged PR naming condA.id does NOT clear condA while independent recovery reports not recovered (and default message works when why is absent).
+  const doneA = { card: "t/a", at: at(-1), ending: { kind: "done", shipped: prFix, fixes: condA.id } }
+  const stillRed = findings({ endings: [...distinctWaits, doneA], now: NOW, lookup: mergedLookup, conditionLookup: () => ({ recovered: false }) })
+  assert.deepEqual(stillRed.map((f) => f.kind), ["fix_system", "fix_system", "unverified_end"])
+  assert.match(stillRed[2].why, /has not independently recovered/u)
+
+  // Once condA independently recovers, fixes: condA.id clears only condA and retains condB; fixes: condB.url clears condB.
+  const clearedA = findings({ endings: [...distinctWaits, doneA], now: NOW, lookup: mergedLookup, conditionLookup: (c) => ({ recovered: c.id === condA.id, why: "B still failing" }) })
+  assert.deepEqual(clearedA.map((f) => [f.kind, f.condition?.id]), [["fix_system", condB.id]])
+  const doneBByUrl = { card: "t/a", at: at(0), ending: { kind: "done", shipped: prFix, fixes: condB.url.toUpperCase() } }
+  const clearedBoth = findings({ endings: [...distinctWaits, doneA, doneBByUrl], now: NOW, lookup: mergedLookup, conditionLookup: () => ({ recovered: true }) })
+  assert.deepEqual(clearedBoth, [])
+
+  // Reworded waits on the same verified condition.id chain toward RENEWED_WAITS even when `on` text changes.
+  const reworded = [
+    { card: "t/b", at: at(-30), ending: { kind: "waiting", on: "CI", condition: condC, wake: "w1", expires: at(60), blocks: "merge" } },
+    { card: "t/b", at: at(-20), ending: { kind: "waiting", on: "desk checks", condition: condC, wake: "w2", expires: at(60), blocks: "merge" } },
+    { card: "t/b", at: at(-10), ending: { kind: "waiting", on: "CI pipeline", condition: condC, wake: "w3", expires: at(60), blocks: "merge" } },
+  ]
+  const renewed = findings({ endings: reworded, now: NOW })
+  assert.equal(renewed.length, 1)
+  assert.equal(renewed[0].kind, "fix_system")
+  assert.equal(renewed[0].condition.id, condC.id)
+  assert.match(renewed[0].why, /fixes: github_pr:ourostack\/desk#1900/u)
+
+  // Non-owned waits carry their condition metadata (verified or unverified) onto wait_expired and wait_renewed findings.
+  const unverifiedCond = { kind: "unverified", verified: false, reason: "no_condition_identity" }
+  const expiredExternal = findings({
+    endings: [{ card: "t/c", at: at(-20), ending: { kind: "waiting", on: "upstream vendor", condition: unverifiedCond, wake: "w", expires: at(-5), blocks: "launch" } }],
+    now: NOW,
+  })
+  assert.deepEqual(expiredExternal[0].condition, unverifiedCond)
+})
+
+test("2064: default ghConditionRecovery checks GitHub PR, Actions run/job, issue, and unsupported conditions", () => {
+  const dir = scratch("fakegh-cond-")
+  const handler = path.join(dir, "gh-stub.cjs")
+  writeFileSync(handler, `
+    const mode = process.env.FAKE_GH_MODE;
+    if (mode === "fail") process.exit(1);
+    if (mode === "badjson") { process.stdout.write("{nope"); process.exit(0); }
+    process.stdout.write(mode || "{}");
+  `)
+  if (process.platform === "win32") {
+    writeFileSync(path.join(dir, "gh.cmd"), `@echo off\r\n"${process.execPath}" "${handler}" %*\r\n`)
+  } else {
+    writeFileSync(path.join(dir, "gh"), `#!/bin/sh\nexec "${process.execPath}" "${handler}" "$@"\n`, { mode: 0o755 })
+  }
+  const beforePath = process.env.PATH
+  const beforeMode = process.env.FAKE_GH_MODE
+  process.env.PATH = `${dir}${path.delimiter}${beforePath}`
+  const mergedLookup = () => ({ merged: true, mergedAt: at(-2) })
+  const prFix = "https://github.com/ourostack/desk/pull/2500"
+  const probe = (condition, ghMode) => {
+    process.env.FAKE_GH_MODE = ghMode
+    return findings({
+      endings: [
+        { card: "t/a", at: at(-30), ending: { kind: "waiting", on: "CI", condition, wake: "w1", expires: at(-10), blocks: "merge" } },
+        { card: "t/a", at: at(-1), ending: { kind: "done", shipped: prFix, fixes: condition.id } },
+      ],
+      now: NOW,
+      lookup: mergedLookup,
+    })
+  }
+  try {
+    const prCond = { kind: "github_pr", id: "github_pr:o/r#1", repo: "o/r", number: 1, url: "https://github.com/o/r/pull/1", verified: true }
+    assert.deepEqual(probe(prCond, JSON.stringify({ state: "MERGED" })), [])
+    assert.deepEqual(probe(prCond, JSON.stringify({ state: "OPEN", statusCheckRollup: [{ conclusion: "SUCCESS" }, { conclusion: "SKIPPED" }, { conclusion: "NEUTRAL" }, { state: "SUCCESS" }] })), [])
+    assert.match(probe(prCond, JSON.stringify({ state: "OPEN", statusCheckRollup: [{ conclusion: "FAILURE" }] }))[1].why, /neither merged nor green/u)
+    assert.match(probe(prCond, JSON.stringify({ state: "OPEN", statusCheckRollup: null }))[1].why, /neither merged nor green/u)
+    assert.match(probe(prCond, "fail")[1].why, /could not confirm the waited pull request/u)
+    assert.match(probe(prCond, "badjson")[1].why, /could not confirm the waited pull request/u)
+
+    const runCond = { kind: "github_run", id: "github_run:o/r#55", repo: "o/r", run_id: "55", url: "https://github.com/o/r/actions/runs/55", verified: true }
+    assert.deepEqual(probe(runCond, JSON.stringify({ status: "completed", conclusion: "success" })), [])
+    assert.match(probe(runCond, JSON.stringify({ status: "completed", conclusion: "failure" }))[1].why, /run has not succeeded/u)
+    assert.match(probe(runCond, "fail")[1].why, /could not confirm the waited Actions run/u)
+
+    const jobCond = { kind: "github_run", id: "github_run:o/r#55/99", repo: "o/r", run_id: "55", job_id: "99", url: "https://github.com/o/r/actions/runs/55/job/99", verified: true }
+    assert.deepEqual(probe(jobCond, JSON.stringify({ status: "completed", conclusion: "failure", jobs: [{ databaseId: 99, status: "completed", conclusion: "success" }] })), [])
+    assert.deepEqual(probe(jobCond, JSON.stringify({ status: "completed", conclusion: "failure", jobs: [{ databaseId: 1, url: "https://github.com/o/r/actions/runs/55/job/99", status: "completed", conclusion: "success" }] })), [])
+    assert.match(probe(jobCond, JSON.stringify({ status: "completed", conclusion: "failure", jobs: null }))[1].why, /job has not succeeded/u)
+    assert.match(probe(jobCond, JSON.stringify({ status: "completed", conclusion: "failure", jobs: [{ databaseId: 99, status: "in_progress", conclusion: null }] }))[1].why, /job has not succeeded/u)
+
+    const issueCond = { kind: "github_issue", id: "github_issue:o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", verified: true }
+    assert.deepEqual(probe(issueCond, JSON.stringify({ state: "CLOSED", stateReason: "COMPLETED" })), [])
+    assert.match(probe(issueCond, JSON.stringify({ state: "CLOSED", stateReason: "NOT_PLANNED" }))[1].why, /not closed as completed/u)
+    assert.match(probe(issueCond, JSON.stringify({ state: "OPEN" }))[1].why, /not closed as completed/u)
+    assert.match(probe(issueCond, "fail")[1].why, /could not confirm the waited issue/u)
+
+    const weirdCond = { kind: "other", id: "other:1", url: "https://example.com/1", verified: true }
+    assert.match(probe(weirdCond, "{}")[1].why, /unsupported condition kind other/u)
+  } finally {
+    process.env.PATH = beforePath
+    if (beforeMode === undefined) delete process.env.FAKE_GH_MODE
+    else process.env.FAKE_GH_MODE = beforeMode
+  }
+})

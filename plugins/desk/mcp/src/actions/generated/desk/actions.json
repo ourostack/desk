@@ -477,7 +477,13 @@
             },
             "on": {
               "label": "On",
-              "description": "For waiting (named event) or blocked (named person).",
+              "description": "For waiting (named event) or blocked (verified person from this desk or host).",
+              "optional": true,
+              "kind": "string"
+            },
+            "condition": {
+              "label": "Condition",
+              "description": "For waiting (optional): canonical GitHub PR, Actions run/job, or issue URL observed by a tool in this session.",
               "optional": true,
               "kind": "string"
             },
