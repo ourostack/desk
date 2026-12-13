@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1109 — 2026-12-13
+
+### Harden `browser_context "mine"` cookie snapshots and missing-database diagnostics
+
+`browser_context open` with browser `mine` now retries live-browser mid-read cookie writes and companion journal unlinks instead of aborting with `COPY_SOURCE_POLICY`, discards any copied SQLite `-shm` index before WAL cookie recovery so SQLite rebuilds it cleanly from `Cookies` and `Cookies-wal`, reports torn cookie snapshots on Linux and Windows as well as macOS, flags an empty Safe Storage key as `empty`, and reports `COOKIES_MISSING` (while qualifying the open note) when the copied profile contains no `Cookies` database ([#1853](https://github.com/ourostack/desk/issues/1853)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1108 — 2026-12-13
 
 Unhobbled compulsory delegation and plan-review rules in [`coordinating-lanes`](skills/coordinating-lanes/SKILL.md) and [`work-orchestration`](skills/work-orchestration/SKILL.md): coordinators keep delegating real investigation, test runs, multi-step probes, code fixes and builds while handling quick 1–3 call direct reads, status checks or tiny inline routing edits directly, check for red quality, delivery or system bars with free capacity before ending a turn or going idle after a batch finishes, set up and rewrite their own safety-net automation prompt as bars turn green or bottlenecks shift, and reserve independent plan review for non-trivial, uncertain or risky designs instead of straightforward low-risk scoped tasks.
