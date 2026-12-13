@@ -1,0 +1,3 @@
+### Harden `browser_context "mine"` cookie snapshots and missing-database diagnostics
+
+`browser_context open` with browser `mine` now retries live-browser mid-read cookie writes and companion journal unlinks instead of aborting with `COPY_SOURCE_POLICY`, discards any copied SQLite `-shm` index before WAL cookie recovery so SQLite rebuilds it cleanly from `Cookies` and `Cookies-wal`, reports torn cookie snapshots on Linux and Windows as well as macOS, flags an empty Safe Storage key as `empty`, and reports `COOKIES_MISSING` (while qualifying the open note) when the copied profile contains no `Cookies` database ([#1853](https://github.com/ourostack/desk/issues/1853)).

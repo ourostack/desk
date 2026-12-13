@@ -242,12 +242,13 @@ function readProfileFile(file) {
     if (!sameFile(before, opened)) throw copyPolicyError();
     bytes = fs.readFileSync(fd);
     var after = fs.fstatSync(fd, { bigint: true });
-    if (!sameFile(opened, after) || !sameFile(after, fs.lstatSync(file, { bigint: true })) ||
-      opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) throw copyPolicyError();
+    if (!sameFile(opened, after) || !sameFile(after, fs.lstatSync(file, { bigint: true }))) throw copyPolicyError();
+    if (opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) throw Object.assign(copyPolicyError(), { concurrentWrite: true });
     return bytes;
   } catch (error) {
     if (bytes) bytes.fill(0);
     if (permissionDenied(error)) throw Object.assign(copyPolicyError(), { permissionDenied: true });
+    if (error.concurrentWrite || error.code === "ENOENT") throw Object.assign(copyPolicyError(), { concurrentWrite: true, missing: error.code === "ENOENT" });
     throw copyPolicyError();
   } finally {
     if (fd !== undefined) {
@@ -268,7 +269,12 @@ function keychainCookieKey(app, platform, run, report) {
   if (platform !== "darwin" || !item) return null;
   try {
     var secret = run("security", ["find-generic-password", "-w", "-s", item[0], "-a", item[1]], { timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-    return crypto.pbkdf2Sync(secret.toString("utf8").trim(), "saltysalt", 1003, 16, "sha1");
+    var value = secret.toString("utf8").trim();
+    if (!value) {
+      if (report) report.reason = "empty";
+      return null;
+    }
+    return crypto.pbkdf2Sync(value, "saltysalt", 1003, 16, "sha1");
   } catch (error) {
     if (report) report.reason = error && error.code === "ETIMEDOUT" ? "timeout" : error && Number.isInteger(error.status) ? "exit " + error.status : "unavailable";
     return null;
@@ -293,6 +299,8 @@ function decryptCookie(key, host, value) {
 // Without a key nothing is changed, only counted, so a copy that signs the person out can be told apart from one that does not.
 function transcodeCookies(file, key) {
   try {
+    // Discard any copied -shm index so SQLite rebuilds it cleanly from the copied Cookies and Cookies-wal bytes.
+    fs.rmSync(file + "-shm", { force: true });
     var db = new (require("node:sqlite").DatabaseSync)(file);
     try {
       var rows = db.prepare("SELECT rowid AS id, host_key AS host, encrypted_value AS value FROM cookies WHERE length(encrypted_value) > 0").all();
@@ -339,7 +347,8 @@ function copyProfileFile(src, dst, app, required) {
   var bytes;
   try { bytes = readProfileFile(src); } catch (error) {
     if (!required) return false;
-    throw error && error.permissionDenied ? copyPermissionError(app) : copyPolicyError();
+    if (error.permissionDenied) throw copyPermissionError(app);
+    throw error.concurrentWrite ? error : copyPolicyError();
   }
   try { fs.writeFileSync(dst, bytes, { mode: 384 }); }
   catch (error) { throw copyDestinationError(); }
@@ -352,6 +361,7 @@ function copyCookieGroup(from, to, app, statGroup) {
   for (var attempt = 0; attempt < 3; attempt++) {
     var before = statGroup(from, "Cookies");
     var hasMain = false;
+    var retry = false;
     for (var i = 0; i < COOKIE_GROUP_SUFFIXES.length; i++) {
       var name = "Cookies" + COOKIE_GROUP_SUFFIXES[i];
       var src = path.join(from, name);
@@ -360,10 +370,18 @@ function copyCookieGroup(from, to, app, statGroup) {
         fs.rmSync(dst, { force: true });
         continue;
       }
-      copyProfileFile(src, dst, app, true);
+      try {
+        copyProfileFile(src, dst, app, true);
+      } catch (error) {
+        if (error.concurrentWrite && (!error.missing || i > 0)) {
+          retry = true;
+          break;
+        }
+        throw error;
+      }
       if (i === 0) hasMain = true;
     }
-    if (before === statGroup(from, "Cookies")) return { coherent: true, hasMain: hasMain };
+    if (!retry && before === statGroup(from, "Cookies")) return { coherent: true, hasMain: hasMain };
   }
   return { coherent: false, hasMain: fs.existsSync(path.join(to, "Cookies")) };
 }
@@ -374,7 +392,7 @@ function copyProfile(source, dest, app, options) {
   var keyReport = {};
   var cookieKey = options && "cookieKey" in options ? options.cookieKey : keychainCookieKey(app, process.platform, options && options.run || childProcess.execFileSync, keyReport);
   var statGroup = options && options.statGroup || cookieGroupStamp;
-  var cookies = { encrypted: 0, readable: 0, uninspected: 0 };
+  var cookies = { found: 0, encrypted: 0, readable: 0, uninspected: 0 };
   var state;
   try { state = readProfileFile(path.join(source, "Local State")); } catch (error) {
     if (error && error.permissionDenied) throw copyPermissionError(app);
@@ -434,20 +452,24 @@ function copyProfile(source, dest, app, options) {
   copy(path.join(source, name), path.join(dest, name), "");
   cookieDirs.forEach(function (group) {
     var copiedGroup = copyCookieGroup(group.from, group.to, app, statGroup);
-    if ((cookieKey || process.platform === "darwin" && SAFE_STORAGE[app]) && copiedGroup.hasMain) {
-      if (!copiedGroup.coherent) cookies.uninspected++;
-      else {
-        var counted = transcodeCookies(path.join(group.to, "Cookies"), cookieKey);
-        if (counted) {
-          cookies.encrypted += counted.encrypted;
-          cookies.readable += counted.readable;
-        } else cookies.uninspected++;
-      }
+    if (!copiedGroup.coherent) {
+      cookies.uninspected++;
+      return;
+    }
+    if (!copiedGroup.hasMain) return;
+    cookies.found++;
+    if (cookieKey || process.platform === "darwin" && SAFE_STORAGE[app]) {
+      var counted = transcodeCookies(path.join(group.to, "Cookies"), cookieKey);
+      if (counted) {
+        cookies.encrypted += counted.encrypted;
+        cookies.readable += counted.readable;
+      } else cookies.uninspected++;
     }
   });
   var result = { name: name, skipped: skipped };
   if (cookies.encrypted > cookies.readable) result.unreadableCookies = { encrypted: cookies.encrypted, unreadable: cookies.encrypted - cookies.readable, keychain: cookieKey ? "key read" : keyReport.reason || "no key" };
   if (cookies.uninspected) result.uninspectedCookies = cookies.uninspected;
+  if (!cookies.found && !cookies.uninspected) result.missingCookies = true;
   return result;
 }
 
@@ -592,10 +614,11 @@ function loadAuthDriver(s) {
   return driver;
 }
 
-function sessionWarning(unreadable, uninspected) {
+function sessionWarning(unreadable, uninspected, missing) {
   var parts = [];
   if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " cookies in the copy are still encrypted and a newer browser may drop them, so GitHub and other sign-ins can show signed out (Safe Storage key: " + unreadable.keychain + ").");
-  if (uninspected) parts.push("COOKIES_NOT_INSPECTED: " + uninspected + " copied cookie file(s) could not be opened as a database here, so whether sign-ins carried is unknown.");
+  if (uninspected) parts.push("COOKIES_NOT_INSPECTED: " + uninspected + " copied cookie file(s) could not be copied coherently or opened as a database here, so whether sign-ins carried is unknown.");
+  if (missing) parts.push("COOKIES_MISSING: No Cookies database was found in the copied profile, so sign-ins did not carry over.");
   return parts.join(" ") + " Check the page before relying on this copy; Desk cannot grant keychain access, and no sign-in or approval was attempted.";
 }
 
@@ -629,8 +652,8 @@ async function openAuth(s) {
       contextId: id, browser: "mine", app: BROWSERS[browser.channel].name, files: outputDir, evidence: evidenceDir(s),
       note: "Owned native output: only real secrets are hidden (password and one-time-code fields, token-looking values) plus rich-text and shadow text that cannot be told from page text; typed values in ordinary fields show. Pages are read with their child frames, refs act in any frame, and screenshot blurs real secrets and paints nothing else, and it is the operator's own page, so do not crop or hide it from them; every command is yours to run. Screenshots are saved in the evidence folder, which stays after close. Close this context when done. GitHub shows the account that was active in the copied profile; this copy holds every GitHub account signed in there, so to use another one goto https://github.com/switch_account and click its \"Select <account>\" entry, with no sign-in."
     };
-    if (copied.unreadableCookies || copied.uninspectedCookies) {
-      opened.sessionWarning = sessionWarning(copied.unreadableCookies, copied.uninspectedCookies);
+    if (copied.unreadableCookies || copied.uninspectedCookies || copied.missingCookies) {
+      opened.sessionWarning = sessionWarning(copied.unreadableCookies, copied.uninspectedCookies, copied.missingCookies);
       opened.note = opened.note.replace("this copy holds every GitHub account signed in there, so to use another one", "if its sign-ins carried (see sessionWarning, which says they may not have), this copy holds every GitHub account signed in there, so to use another one");
     }
     if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were omitted because their regular-file identity, single-link ownership or readable bytes could not be qualified.";

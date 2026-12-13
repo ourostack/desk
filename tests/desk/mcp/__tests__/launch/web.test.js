@@ -287,6 +287,10 @@ test("keychainCookieKey reports why the keychain gave no key, without any secret
   assert.equal(why(Object.assign(new Error("x"), { status: 44 })), "exit 44")
   assert.equal(why(Object.assign(new Error("x"), { code: "ETIMEDOUT" })), "timeout")
   assert.equal(why(new Error("x")), "unavailable")
+  const emptyReport = {}
+  assert.equal(web.keychainCookieKey("Microsoft Edge", "darwin", () => Buffer.from("   \n"), emptyReport), null)
+  assert.equal(emptyReport.reason, "empty")
+  assert.equal(web.keychainCookieKey("Microsoft Edge", "darwin", () => Buffer.from("")), null)
 })
 
 test("keychainCookieKey derives the browser's cookie key on macOS and gives none anywhere else or when the keychain refuses", () => {
@@ -2413,7 +2417,201 @@ test("copyProfile copies SQLite Cookies with its WAL/SHM companions before trans
       statGroup: () => `tick-${++tick}`,
     })
     assert.equal(torn.uninspectedCookies, 1)
+
+    // Torn snapshot is reported on Linux/Windows too, not only macOS.
+    const platformDesc = Object.getOwnPropertyDescriptor(process, "platform")
+    Object.defineProperty(process, "platform", { value: "linux" })
+    let linuxTick = 0
+    let linuxTorn
+    try {
+      linuxTorn = web.copyProfile(source, path.join(root, "dest-wal-torn-linux"), "Microsoft Edge", {
+        cookieKey: null,
+        statGroup: () => `linux-${++linuxTick}`,
+      })
+    } finally { Object.defineProperty(process, "platform", platformDesc) }
+    assert.equal(linuxTorn.uninspectedCookies, 1)
+    assert.equal(linuxTorn.missingCookies, undefined)
   } finally {
     db.close()
   }
+})
+
+test("copyProfile discards a stale copied -shm index before WAL cookie recovery and retries mid-read cookie writes (#1853)", async () => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { root } = await setup()
+  const key = crypto.pbkdf2Sync("test-safe-storage-secret", "saltysalt", 1003, 16, "sha1")
+  const encrypt = (host, plain) => {
+    const digest = crypto.createHash("sha256").update(host).digest()
+    const cipher = crypto.createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20))
+    return Buffer.concat([Buffer.from("v10"), cipher.update(Buffer.concat([digest, Buffer.from(plain, "utf8")])), cipher.final()])
+  }
+
+  // Corrupt -shm alongside valid Cookies + Cookies-wal: discarding copied -shm forces clean WAL recovery.
+  const shmSource = path.join(root, "src-corrupt-shm")
+  makeProfile(shmSource)
+  const shmCookies = path.join(shmSource, "Profile 1", "Network", "Cookies")
+  fs.rmSync(shmCookies)
+  const shmDb = new DatabaseSync(shmCookies)
+  try {
+    shmDb.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB);")
+    shmDb.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?)").run(".github.com", "user_session", "", encrypt(".github.com", "gh-shm-recovered"))
+    const walBytes = fs.readFileSync(`${shmCookies}-wal`)
+    const dbBytes = fs.readFileSync(shmCookies)
+    const staged = path.join(root, "src-staged-shm")
+    makeProfile(staged)
+    fs.writeFileSync(path.join(staged, "Profile 1", "Network", "Cookies"), dbBytes)
+    fs.writeFileSync(path.join(staged, "Profile 1", "Network", "Cookies-wal"), walBytes)
+    fs.writeFileSync(path.join(staged, "Profile 1", "Network", "Cookies-shm"), Buffer.alloc(32768, 0xff))
+    const dest = path.join(root, "dest-staged-shm")
+    const copied = web.copyProfile(staged, dest, "Microsoft Edge", { cookieKey: key })
+    assert.equal(copied.unreadableCookies, undefined)
+    assert.equal(copied.uninspectedCookies, undefined)
+    const check = new DatabaseSync(path.join(dest, "Profile 1", "Network", "Cookies"))
+    try {
+      const row = check.prepare("SELECT value, length(encrypted_value) AS enc FROM cookies").get()
+      assert.equal(row.value, "gh-shm-recovered")
+      assert.equal(row.enc, 0)
+    } finally { check.close() }
+  } finally { shmDb.close() }
+
+  // Mid-read size or mtime change on Cookies retries cleanly; persistent mid-read write reports uninspectedCookies.
+  const writeSource = path.join(root, "src-midread")
+  makeProfile(writeSource)
+  const writeCookies = path.join(writeSource, "Profile 1", "Network", "Cookies")
+  fs.rmSync(writeCookies)
+  const writeDb = new DatabaseSync(writeCookies)
+  writeDb.exec("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB);")
+  writeDb.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?)").run(".github.com", "user_session", "", encrypt(".github.com", "gh-retried"))
+  writeDb.close()
+
+  for (const field of ["size", "mtimeNs"]) {
+    const origOpen = fs.openSync
+    const origFstat = fs.fstatSync
+    let cookieFd = -1
+    let fstatCalls = 0
+    fs.openSync = (file, ...args) => {
+      const fd = origOpen(file, ...args)
+      if (String(file) === writeCookies) cookieFd = fd
+      return fd
+    }
+    fs.fstatSync = (fd, ...args) => {
+      const stat = origFstat(fd, ...args)
+      if (fd === cookieFd && ++fstatCalls === 2) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { [field]: stat[field] + 1n })
+      }
+      return stat
+    }
+    try {
+      const ok = web.copyProfile(writeSource, path.join(root, `dest-midread-${field}`), "Microsoft Edge", { cookieKey: key })
+      assert.equal(ok.uninspectedCookies, undefined)
+      assert.equal(ok.unreadableCookies, undefined)
+    } finally {
+      fs.openSync = origOpen
+      fs.fstatSync = origFstat
+    }
+  }
+
+  // Persistent mid-read write across all retries reports uninspectedCookies without fabricating missingCookies.
+  {
+    const origOpen = fs.openSync
+    const origFstat = fs.fstatSync
+    let cookieFd = -1
+    let afterCalls = 0
+    fs.openSync = (file, ...args) => {
+      const fd = origOpen(file, ...args)
+      if (String(file) === writeCookies) { cookieFd = fd; afterCalls = 0 }
+      return fd
+    }
+    fs.fstatSync = (fd, ...args) => {
+      const stat = origFstat(fd, ...args)
+      if (fd === cookieFd && ++afterCalls === 2) {
+        return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { size: stat.size + 1n })
+      }
+      return stat
+    }
+    try {
+      const stuck = web.copyProfile(writeSource, path.join(root, "dest-midread-stuck"), "Microsoft Edge", { cookieKey: key })
+      assert.equal(stuck.uninspectedCookies, 1)
+      assert.equal(stuck.missingCookies, undefined)
+    } finally {
+      fs.openSync = origOpen
+      fs.fstatSync = origFstat
+    }
+  }
+
+  // Companion Cookies-journal unlinked mid-copy retries cleanly, while vanished main Cookies refuses with COPY_SOURCE_POLICY.
+  const journalPath = `${writeCookies}-journal`
+  fs.writeFileSync(journalPath, "synthetic-journal")
+  {
+    const origLstat = fs.lstatSync
+    let vanishedOnce = false
+    fs.lstatSync = (file, ...args) => {
+      if (String(file) === journalPath && !vanishedOnce) {
+        vanishedOnce = true
+        fs.rmSync(journalPath, { force: true })
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+      }
+      return origLstat(file, ...args)
+    }
+    try {
+      const retried = web.copyProfile(writeSource, path.join(root, "dest-journal-vanished"), "Microsoft Edge", { cookieKey: key })
+      assert.equal(retried.uninspectedCookies, undefined)
+      assert.equal(retried.unreadableCookies, undefined)
+    } finally { fs.lstatSync = origLstat }
+  }
+  {
+    const origOpen = fs.openSync
+    fs.openSync = (file, ...args) => {
+      if (String(file) === writeCookies) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+      return origOpen(file, ...args)
+    }
+    try {
+      assert.throws(() => web.copyProfile(writeSource, path.join(root, "dest-main-vanished"), "Microsoft Edge", { cookieKey: key }), /COPY_SOURCE_POLICY/u)
+    } finally { fs.openSync = origOpen }
+  }
+})
+
+test("mine open warns COOKIES_MISSING and qualifies its note when the copied profile has no Cookies database (#1853)", async () => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { options, profiles, root } = await setup()
+  const edge = path.join(profiles, "edge")
+  makeProfile(edge)
+  fs.rmSync(path.join(edge, "Profile 1", "Network", "Cookies"))
+  const controller = web.createController(options)
+  try {
+    const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
+    assert.equal(opened.isError, false, text(opened))
+    const reply = json(opened)
+    assert.match(reply.sessionWarning, /^COOKIES_MISSING: No Cookies database was found in the copied profile, so sign-ins did not carry over\./u)
+    assert.match(reply.note, /if its sign-ins carried \(see sessionWarning/u)
+    assert.doesNotMatch(reply.note, /GitHub shows the account that was active in the copied profile; this copy holds every/u)
+
+    // Clean SQLite Cookies database with zero unreadable cookies emits no sessionWarning on any platform.
+    const cleanCookies = path.join(edge, "Profile 1", "Network", "Cookies")
+    const db = new DatabaseSync(cleanCookies)
+    db.exec("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB)")
+    db.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?)").run(".github.com", "logged_in", "yes", Buffer.alloc(0))
+    db.close()
+    const clean = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+    assert.equal(clean.sessionWarning, undefined)
+    assert.match(clean.note, /GitHub shows the account that was active in the copied profile; this copy holds every/u)
+
+    // Unopenable Cookies file on macOS reports COOKIES_NOT_INSPECTED through the controller on every platform.
+    fs.writeFileSync(cleanCookies, "not a sqlite db")
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")
+    Object.defineProperty(process, "platform", { value: "darwin" })
+    let uninspected
+    try { uninspected = json(await controller.call("browser_context", { action: "open", browser: "mine" })) } finally { Object.defineProperty(process, "platform", platform) }
+    assert.match(uninspected.sessionWarning, /^COOKIES_NOT_INSPECTED: 1 copied cookie file\(s\)/u)
+    assert.match(uninspected.note, /if its sign-ins carried \(see sessionWarning/u)
+  } finally { await controller.closeAll() }
+
+  // Companion without main Cookies also reports missingCookies rather than clean zero unreadable cookies.
+  const orphan = path.join(root, "orphan-wal")
+  makeProfile(orphan)
+  fs.rmSync(path.join(orphan, "Profile 1", "Network", "Cookies"))
+  fs.writeFileSync(path.join(orphan, "Profile 1", "Network", "Cookies-wal"), "orphan-wal")
+  const copied = web.copyProfile(orphan, path.join(root, "orphan-wal-dest"), "Microsoft Edge", { cookieKey: null })
+  assert.equal(copied.missingCookies, true)
+  assert.equal(copied.uninspectedCookies, undefined)
 })
