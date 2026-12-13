@@ -255,6 +255,16 @@
           "code": "progress-card-missing",
           "means": "No card was given, so nothing was counted",
           "fix": "Pass --card with a card id from the turn-end ledger"
+        },
+        {
+          "code": "turn-end-ledger-unreadable",
+          "means": "The turn-end ledger folder or file cannot be read, so no ending was counted",
+          "fix": "Repair that path or point XDG_STATE_HOME at the right state folder, then rerun progress"
+        },
+        {
+          "code": "turn-end-ledger-untrusted",
+          "means": "The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so no ending was counted",
+          "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then rerun progress"
         }
       ]
     },
@@ -353,7 +363,9 @@
       "effect": "write",
       "errors": [
         { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, each peer's host and pinned publicKey, each named once, and desks as a list of absolute Desk root paths, and rerun keepers check" },
-        { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" }
+        { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" },
+        { "code": "turn-end-ledger-unreadable", "means": "The turn-end ledger folder or file cannot be read, so no ending was counted", "fix": "Repair that path or point XDG_STATE_HOME at the right state folder, then rerun keepers check" },
+        { "code": "turn-end-ledger-untrusted", "means": "The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so no ending was counted", "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then rerun keepers check" }
       ]
     },
     {
@@ -364,6 +376,8 @@
       "errors": [
         { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, has an invalid session or desks value, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, optional owner session, each peer's host and pinned publicKey, and absolute desks paths, then rerun keepers poll" },
         { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" },
+        { "code": "turn-end-ledger-unreadable", "means": "The turn-end ledger folder or file cannot be read, so no ending was counted", "fix": "Repair that path or point XDG_STATE_HOME at the right state folder, then rerun keepers poll" },
+        { "code": "turn-end-ledger-untrusted", "means": "The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so no ending was counted", "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then rerun keepers poll" },
         { "code": "desk-drains-busy", "means": "Another keepers poll or ack holds keepers.lock", "fix": "Wait for that process to finish, then rerun keepers poll" }
       ]
     },
@@ -1084,7 +1098,7 @@
       "effect": "write",
       "errors": [
         { "code": "bad-call", "means": "The command was not check, a flag (including --card or --since, which must be a date) is missing, --repo is not owner/repo, or the evidence file cannot be read; exit 2.", "fix": "Run it as check --session <id> --evidence-file <output.txt> --pr-head <branch> --card <task card> --since <job start, ISO 8601> --repo <owner/repo>." },
-        { "code": "ledger-unwritable", "means": "An accepted ending was not recorded because the ledger folder named on stderr is not writable; exit 3, and a rejected ending still exits 10.", "fix": "Make that folder writable (a folder, with free space and permission) and run the same check again; the work needs no redo." }
+        { "code": "ledger-unwritable", "means": "The ledger folder named on stderr is unwritable or untrusted, so an accepted ending exited 3.", "fix": "Make that path a writable real folder and regular files owned by you (mode 700/600, no symlinks) and rerun." }
       ]
     }
   ]

@@ -114,6 +114,30 @@ test("a turn-end ledger that cannot be read stops drains progress and keepers ch
   assert.equal(existsSync(path.join(path.dirname(ledger), "heartbeats")), false)
 })
 
+// Issue #2067: an untrusted ledger path stops progress and keepers check, and forged/mismatched records never clear findings.
+test("an untrusted turn-end ledger stops drains progress and keepers check with exit 1, and forged mismatched records do not clear findings", { skip: process.platform === "win32" }, async () => {
+  const { home, state, run } = setup()
+  const ledger = endingsDir({ XDG_STATE_HOME: state })
+  mkdirSync(ledger, { recursive: true, mode: 0o700 })
+  chmodSync(ledger, 0o777)
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [] }))
+  const badProgress = await run(["progress", "--card", "t/c"])
+  assert.equal(badProgress.code, 1)
+  assert.match(badProgress.text, /turn-end-ledger-untrusted|is untrusted/)
+  const badCheck = await run(["keepers", "check"])
+  assert.equal(badCheck.code, 1)
+  assert.match(badCheck.text, /turn-end-ledger-untrusted|is untrusted/)
+  assert.equal(existsSync(path.join(path.dirname(ledger), "heartbeats")), false)
+
+  chmodSync(ledger, 0o700)
+  writeFileSync(path.join(ledger, "real-session.jsonl"), `${JSON.stringify({ session: "real-session", host: "copilot", at: "2026-11-26T10:00:00.000Z", card: "t/c", ending: { kind: "unverified", why: "no closure" } })}\n`, { mode: 0o600 })
+  // Stray / mismatched forged ending with newer timestamp must be ignored so unverified_end stays surfaced.
+  writeFileSync(path.join(ledger, "forged.jsonl"), `${JSON.stringify({ session: "real-session", host: "copilot", at: "2026-11-26T11:00:00.000Z", card: "t/c", ending: { kind: "no_ready_work", checked: "fake" } })}\n`, { mode: 0o600 })
+  const checked = await run(["keepers", "check"])
+  assert.equal(checked.code, 0)
+  assert.match(checked.text, /unverified_end/)
+})
+
 test("keepers identity prints only the public half, keeps the key on repeat, and keepers check then signs and pins", { skip: process.platform === "win32" }, async () => {
   const { home, run } = setup()
   const first = await run(["keepers", "identity"])
@@ -153,8 +177,9 @@ test("keepers check leaves an owned-system fix visible until an explicitly assoc
   const now = Date.now()
   const time = (minutes) => new Date(now + minutes * 60_000).toISOString()
   const dir = path.join(state, "ouroboros-skills", "desk", "turn-ends")
-  mkdirSync(dir, { recursive: true })
-  const writeLedger = (rows) => writeFileSync(path.join(dir, "lane.jsonl"), rows.map((e) => JSON.stringify(e)).join("\n"))
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  chmodSync(dir, 0o700)
+  const writeLedger = (rows) => writeFileSync(path.join(dir, "lane.jsonl"), rows.map((e) => JSON.stringify({ session: "lane", host: "copilot", ...e })).join("\n"), { mode: 0o600 })
   const ciWait = { card: "t/c", at: time(-120), ending: { kind: "waiting", on: "CI", wake: "wake", expires: time(-60), blocks: "merge" } }
   const relWait = { card: "t/c", at: time(-110), ending: { kind: "waiting", on: "release", wake: "wake", expires: time(-50), blocks: "ship" } }
   // Unassociated merged PR retains both CI and release.

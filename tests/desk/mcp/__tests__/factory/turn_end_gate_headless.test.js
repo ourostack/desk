@@ -1,12 +1,14 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs"
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync, unlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { headlessCheck } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { headlessCheck, record } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
+import { endingsDir, progressOf, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 
 const GATE = fileURLToPath(new URL("../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs", import.meta.url))
 const PR = "https://github.com/o/r/pull/9"
@@ -103,4 +105,118 @@ test("an unwritable ledger is never a quiet exit 0: code 3 names the ledger fold
   assert.equal(cli.status, 3)
   assert.equal(cli.stdout, "")
   assert.ok(cli.stderr.includes(ledgerDir), cli.stderr)
+})
+
+// Issue #2067: writer rejects symlinked/junctioned directories, loose POSIX modes, wrong owners, FIFOs, read-only paths, and invalid session ids.
+test("record and headlessCheck reject symlinked or junctioned ledger folders and invalid session ids across platforms", async () => {
+  const root = await mkTempRoot("gate-link-")
+  const target = path.join(root, "outside")
+  mkdirSync(target, { recursive: true, mode: 0o700 })
+  const state = path.join(root, "state")
+  const parent = path.join(state, "ouroboros-skills", "desk")
+  mkdirSync(parent, { recursive: true })
+  symlinkSync(target, path.join(parent, "turn-ends"), process.platform === "win32" ? "junction" : "dir")
+  const env = { HOME: root, XDG_STATE_HOME: state }
+  const res = headlessCheck({ session: "s1", output: "Ending: no ready work; checked: roadmap ready list", repo: "o/r", head: "lane/x", card: "work/task", prExists: () => null, env })
+  assert.equal(res.code, 3)
+  assert.match(res.text, /symbolic link/)
+  assert.deepEqual(readdirSync(target), [])
+
+  for (const badSession of ["", "..", ".", "a/b", "s 1"]) {
+    const bad = record({ HOME: root, XDG_STATE_HOME: path.join(root, "ok-state") }, { session: badSession, host: "headless", at: "2026-12-01T10:00:00.000Z", card: "work/task", ending: { kind: "no_ready_work", checked: "roadmap" } })
+    assert.equal(bad.ok, false)
+    assert.equal(bad.code, "ledger_untrusted")
+  }
+})
+
+test("record and headlessCheck reject group/world-writable modes, wrong owners, symlinked files, FIFOs, and non-writable paths on POSIX", { skip: process.platform === "win32" }, async () => {
+  const root = await mkTempRoot("gate-posix-")
+  const state = path.join(root, "state")
+  const dir = endingsDir({ XDG_STATE_HOME: state })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const env = { HOME: root, XDG_STATE_HOME: state }
+  const call = () => headlessCheck({ session: "s1", output: "Ending: no ready work; checked: roadmap ready list", repo: "o/r", head: "lane/x", card: "work/task", prExists: () => null, env })
+
+  // Group/world-writable folder
+  chmodSync(dir, 0o777)
+  const looseDir = call()
+  assert.equal(looseDir.code, 3)
+  assert.match(looseDir.text, /writable by group or others/)
+  assert.deepEqual(readdirSync(dir), [])
+
+  // Read-only folder (W_OK check)
+  chmodSync(dir, 0o500)
+  const roDir = call()
+  assert.equal(roDir.code, 3)
+  assert.match(roDir.text, /not writable/)
+  chmodSync(dir, 0o700)
+
+  // Group/world-writable existing file
+  const file = path.join(dir, "s1.jsonl")
+  writeFileSync(file, "", { mode: 0o600 })
+  chmodSync(file, 0o666)
+  const looseFile = call()
+  assert.equal(looseFile.code, 3)
+  assert.match(looseFile.text, /writable by group or others/)
+  assert.equal(readFileSync(file, "utf8"), "")
+
+  // Read-only existing file (W_OK check)
+  chmodSync(file, 0o400)
+  const roFile = call()
+  assert.equal(roFile.code, 3)
+  assert.match(roFile.text, /not writable/)
+  chmodSync(file, 0o600)
+
+  // Wrong owner on dir or file
+  const wrongOwner = record(env, { session: "s1", host: "headless", at: "2026-12-01T10:00:00.000Z", card: "work/task", ending: { kind: "no_ready_work", checked: "roadmap" } }, { uid: process.getuid() + 1 })
+  assert.equal(wrongOwner.ok, false)
+  assert.equal(wrongOwner.code, "ledger_untrusted")
+  assert.match(wrongOwner.reason, /owned by uid/)
+
+  // Symlinked file inside ledger
+  unlinkSync(file)
+  const outsideFile = path.join(root, "outside.jsonl")
+  writeFileSync(outsideFile, "", { mode: 0o600 })
+  symlinkSync(outsideFile, file)
+  const symFile = call()
+  assert.equal(symFile.code, 3)
+  assert.match(symFile.text, /symbolic link/)
+  assert.equal(readFileSync(outsideFile, "utf8"), "")
+
+  // FIFO inside ledger fails immediately instead of hanging
+  unlinkSync(file)
+  execFileSync("mkfifo", [file])
+  const fifoRes = call()
+  assert.equal(fifoRes.code, 3)
+  assert.match(fifoRes.text, /not a regular file/)
+})
+
+test("end-to-end producer and reader: valid recorded endings count while forged mismatched or malformed lines are ignored", async () => {
+  const root = await mkTempRoot("gate-e2e-")
+  const state = path.join(root, "state")
+  const env = { HOME: root, XDG_STATE_HOME: state }
+  const dir = endingsDir({ XDG_STATE_HOME: state })
+  const shippedPr = "https://github.com/ourostack/desk/pull/99"
+  const unverified = headlessCheck({ session: "s-real", output: "still working", repo: "ourostack/desk", head: "lane/x", card: "work/task", prExists: () => null, env, now: () => Date.parse("2026-12-01T10:00:00.000Z") })
+  assert.equal(unverified.code, 10)
+
+  // Drop forged entries with mismatched session or missing host/schema into the ledger folder.
+  writeFileSync(path.join(dir, "forged.jsonl"), [
+    JSON.stringify({ session: "s-real", host: "headless", at: "2026-12-01T11:00:00.000Z", card: "work/task", ending: { kind: "done", shipped: shippedPr } }),
+    JSON.stringify({ at: "2026-12-01T11:05:00.000Z", card: "work/task", ending: { kind: "no_ready_work", checked: "fake" } }),
+  ].join("\n") + "\n", { mode: 0o600 })
+
+  const before = readEndings(dir)
+  assert.equal(before.length, 1)
+  assert.equal(before[0].ending.kind, "unverified")
+  assert.equal(progressOf({ card: "work/task", endings: before, lookup: () => ({ merged: true, mergedAt: "2026-12-01T10:30:00Z" }) }).count, 0)
+  assert.deepEqual(findings({ endings: before, leases: [], now: Date.parse("2026-12-01T12:00:00.000Z") }).map(f => f.kind), ["unverified_end"])
+
+  // Now the real producer records a valid done ending; reader admits it and progress counts it once verified.
+  const ok = headlessCheck({ session: "s-real", output: `Ending: done; shipped: ${shippedPr}`, repo: "ourostack/desk", head: "lane/x", card: "work/task", prExists: () => shippedPr, env, now: () => Date.parse("2026-12-01T11:30:00.000Z") })
+  assert.equal(ok.code, 0)
+  const after = readEndings(dir)
+  assert.equal(after.length, 2)
+  assert.equal(progressOf({ card: "work/task", endings: after, lookup: () => ({ merged: true, mergedAt: "2026-12-01T11:31:00Z" }) }).count, 1)
+  assert.deepEqual(findings({ endings: after, leases: [], now: Date.parse("2026-12-01T12:00:00.000Z") }), [])
 })

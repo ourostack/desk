@@ -508,6 +508,11 @@
           "code": "ledger-unwritable",
           "means": "Printed as ledger_unwritable: The ending could not be written to the turn-end ledger, so it is not reported verified.",
           "fix": "Make the Desk state folder writable, then end the turn again."
+        },
+        {
+          "code": "ledger-untrusted",
+          "means": "Printed as ledger_untrusted: The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so nothing was written.",
+          "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then end the turn again."
         }
       ],
       "uses": []
@@ -542,6 +547,11 @@
           "code": "ledger-unwritable",
           "means": "Printed as ledger_unwritable: The ending could not be written to the turn-end ledger, so it is not reported verified.",
           "fix": "Make the Desk state folder writable, then end the turn again."
+        },
+        {
+          "code": "ledger-untrusted",
+          "means": "Printed as ledger_untrusted: The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so nothing was written.",
+          "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then end the turn again."
         }
       ],
       "uses": []
