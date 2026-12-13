@@ -23,7 +23,7 @@ export const RESOURCE = "branch:qualification/owned#retained-fixture"
 export const digest = (value) => createHash("sha256").update(value).digest("hex")
 export const exists = (file) => fs.existsSync(file)
 const moveSourceHash = digest(fs.readFileSync(new URL("./_legacy_directory_move.mjs", import.meta.url)))
-const moveProgramHash = "4e41cc66ef0e98ec2cecb5ff6cb3a6b57a8c9f91759eecffc4c0372a88f7b2fa"
+const moveProgramHash = "7d33acecf1f5fce8e60e2a310206adbaa34813686db0d25185422c2c04cfd68c"
 const nativeStages = ["native-child-spawned", "native-ready-observed", "native-release-attempted",
   "native-result-observed", "native-child-exit", "native-child-close"]
 
@@ -188,6 +188,7 @@ export function realGit(file, args, options = {}) {
   record("git-completed", receipt)
   return result
 }
+realGit.real = spawnSync
 export function git(root, ...args) {
   const answer = realGit("git", ["-C", root, ...args], { encoding: "utf8" })
   if (answer.status !== 0) throw new Error(`fixture git ${args[0]} failed: ${answer.stderr}`)
