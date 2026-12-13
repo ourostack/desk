@@ -326,8 +326,8 @@
         },
         {
           "code": "leases-authority-unavailable",
-          "means": "The shared Git lease authority could not be reached or updated, so ownership could not be established",
-          "fix": "Check the repo clone and its origin remote in keepers.json and rerun leases take"
+          "means": "The lease authority could not be reached or updated (or claims.lock stayed busy), so ownership could not be established",
+          "fix": "Check the repo clone and its origin remote in keepers.json (or claims.lock in the drains folder) and rerun leases take"
         },
         {
           "code": "leases-authority-invalid",

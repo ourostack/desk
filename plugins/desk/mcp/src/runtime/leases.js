@@ -5,14 +5,17 @@
 // See docs/keep-the-work-moving.md.
 import { spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs"
+import { readFile as readFileAsync, stat } from "node:fs/promises"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { renameWithRetry } from "../util/rename-retry.js"
-import { drainsHome, withDrainLock } from "./drains.js"
+import { removeWithRetry } from "../util/remove-retry.js"
+import { readFileWithRetryAsync, renameWithRetry } from "../util/rename-retry.js"
+import { drainsHome } from "./drains.js"
 import { readKeeperConfig } from "./keepers.js"
 import { lastActivity, sessionStateDir } from "./session-activity.js"
+import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 
 export const LEASE_MS = 2 * 60 * 60 * 1000
 export const LEASE_REF_PREFIX = "refs/leases/"
@@ -81,13 +84,13 @@ export function assessLease({ claim, now, lastPushMs = null, push = null, ownerE
   if (Number.isFinite(since) && now - since < LEASE_MS) {
     const left = Math.floor((LEASE_MS - (now - since)) / 60_000)
     if (ownerInfo.state === "active") return { state: "held", why: `${left} minutes left unless something is pushed` }
-    const detail = ownerInfo.detail ?? "owner session liveness could not be verified"
+    const detail = ownerInfo.detail ?? "owner session liveness is unverified because no local active or shutdown history was confirmed"
     const uncertainty = [{ aspect: "owner", reason: ownerInfo.reason ?? "owner_unverified", detail }]
     return { state: "unknown", why: `owner liveness cannot be verified (${detail}); ${left} minutes left unless something is pushed`, uncertainty }
   }
   if (pushInfo.state === "unknown") {
-    const uncertainty = [{ aspect: "push", reason: pushInfo.reason ?? "push_unverified", detail: pushInfo.detail ?? "GitHub push history could not be verified" }]
-    if (ownerInfo.state === "unknown") uncertainty.push({ aspect: "owner", reason: ownerInfo.reason ?? "owner_unverified", detail: ownerInfo.detail ?? "owner session liveness could not be verified" })
+    const uncertainty = [{ aspect: "push", reason: pushInfo.reason ?? "push_unverified", detail: pushInfo.detail ?? "GitHub push history is unverified because the events lookup did not confirm push status" }]
+    if (ownerInfo.state === "unknown") uncertainty.push({ aspect: "owner", reason: ownerInfo.reason ?? "owner_unverified", detail: ownerInfo.detail ?? "owner session liveness is unverified because no local active or shutdown history was confirmed" })
     return { state: "unknown", why: `lease expiry cannot be verified (${uncertainty.map((u) => u.detail).join("; ")})`, uncertainty }
   }
   if (!Number.isFinite(since)) return { state: "lapsed", why: "it has no start time and no push" }
@@ -180,15 +183,18 @@ export async function inspectOwner(claim, { currentHost, env = process.env }) {
   if (typeof claim.owner !== "string" || !SAFE_OWNER_SEGMENT.test(claim.owner)) {
     return { state: "unknown", reason: "owner_history_unreadable", detail: `owner id ${JSON.stringify(claim.owner)} is not a valid local session id` }
   }
+  const history = path.join(sessionStateDir(env), claim.owner, "events.jsonl")
   try {
-    const activity = await lastActivity(path.join(sessionStateDir(env), claim.owner, "events.jsonl"))
+    const info = await stat(history)
+    if (!info.isFile()) return { state: "unknown", reason: "owner_history_unreadable", detail: `session history for ${claim.owner} is not a regular file` }
+    const activity = await lastActivity(history)
     return activity?.closed === true ? { state: "ended" } : { state: "active" }
   } catch (error) {
     if (error?.code === "ENOENT") {
       const where = claim.host ? `on ${currentHost}` : "(it may belong to another host or another COPILOT_HOME)"
       return { state: "unknown", reason: "owner_history_missing", detail: `no local session history was found for ${claim.owner} ${where}` }
     }
-    return { state: "unknown", reason: "owner_history_unreadable", detail: `session history for ${claim.owner} could not be read (${error.code})` }
+    return { state: "unknown", reason: "owner_history_unreadable", detail: `session history for ${claim.owner} is unreadable because reading events.jsonl returned ${error.code}` }
   }
 }
 
@@ -259,10 +265,10 @@ function readGitCardClaim({ repo, remote, card, env, spawn }) {
   const ref = leaseRef(card)
   const ls = runGit(repo, ["ls-remote", "--exit-code", remote, ref], { env, spawn })
   if (ls.status === 2) return { exists: false, oid: "", claim: null, cleanup: () => {} }
-  if (ls.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(ls, "git ls-remote failed") }
+  if (ls.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(ls, "git ls-remote exited non-zero without stderr output") }
   const tempRef = `refs/desk-lease-fetch/${process.pid}-${randomUUID()}`
   const fetched = runGit(repo, ["fetch", "--quiet", "--no-tags", "--refmap=", remote, `+${ref}:${tempRef}`], { env, spawn })
-  if (fetched.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(fetched, "git fetch failed") }
+  if (fetched.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(fetched, "git fetch exited non-zero without stderr output") }
   const cleanup = () => { runGit(repo, ["update-ref", "-d", tempRef], { env, spawn }) }
   try {
     const oid = runGit(repo, ["rev-parse", "--verify", "--quiet", `${tempRef}^{commit}`], { env, spawn }).stdout.trim()
@@ -280,10 +286,10 @@ function readGitCardClaim({ repo, remote, card, env, spawn }) {
 function readAllGitClaims({ repo, remote, env, spawn }) {
   const ls = runGit(repo, ["ls-remote", "--exit-code", remote, `${LEASE_REF_PREFIX}*`], { env, spawn })
   if (ls.status === 2) return []
-  if (ls.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(ls, "git ls-remote failed") }
+  if (ls.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(ls, "git ls-remote exited non-zero without stderr output") }
   const prefix = `refs/desk-lease-status/${process.pid}-${randomUUID()}`
   const fetched = runGit(repo, ["fetch", "--quiet", "--no-tags", "--refmap=", remote, `+${LEASE_REF_PREFIX}*:${prefix}/*`], { env, spawn })
-  if (fetched.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(fetched, "git fetch failed") }
+  if (fetched.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(fetched, "git fetch exited non-zero without stderr output") }
   const listed = runGit(repo, ["for-each-ref", "--format=%(objectname)\t%(refname)", prefix], { env, spawn })
   const lines = listed.stdout.split(/\r?\n/u).filter(Boolean)
   try {
@@ -314,7 +320,7 @@ function commitGitClaim({ repo, remote, card, oid, nextClaim, env, spawn }) {
   for (const step of steps) {
     const [args, input] = step(commit)
     const run = runGit(repo, args, { env, input, spawn })
-    if (run.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(run, "git plumbing failed") }
+    if (run.status !== 0) throw { leasesAuthorityUnavailable: gitFailure(run, "git object plumbing exited non-zero without stderr output") }
     commit = run.stdout.trim()
   }
   const pushed = runGit(repo, ["push", "--quiet", `--force-with-lease=${ref}:${oid}`, remote, `${commit}:${ref}`], { env, spawn })
@@ -324,12 +330,13 @@ function commitGitClaim({ repo, remote, card, oid, nextClaim, env, spawn }) {
     const check = runGit(repo, ["ls-remote", "--exit-code", remote, ref], { env, spawn })
     if (check.status === 0 && check.stdout.trim().startsWith(`${commit}\t`)) return { ok: true, commit }
   }
-  throw { leasesAuthorityUnavailable: gitFailure(pushed, "git push failed") }
+  throw { leasesAuthorityUnavailable: gitFailure(pushed, "git push exited non-zero without stderr output") }
 }
 
-function readClaims(paths) {
+async function readClaims(paths) {
   try {
-    const claims = JSON.parse(readFileSync(paths.claims, "utf8")).claims
+    const raw = await readFileWithRetryAsync(paths.claims, "utf8", { readFile: readFileAsync, sleep: delay, platform: process.platform })
+    const claims = JSON.parse(raw).claims
     return Array.isArray(claims) ? claims : []
   } catch (error) {
     if (error?.code === "ENOENT") return [] // no claims file means no claims
@@ -337,16 +344,31 @@ function readClaims(paths) {
   }
 }
 
-const isDrainLockBusy = (error) => typeof error?.message === "string" && error.message.includes('"error_code":"desk_drains_busy"')
-
-async function withLeaseLock(lockFile, work, { timeoutMs, pollMs }) {
+async function withLeaseLock(lockFile, work, { timeoutMs, pollMs, env }) {
+  assertNotRealStateUnderTest(path.dirname(lockFile), { env })
+  mkdirSync(path.dirname(lockFile), { recursive: true })
   const deadline = Date.now() + timeoutMs
   for (;;) {
+    let fd
     try {
-      return await withDrainLock(lockFile, work)
+      fd = openSync(lockFile, "wx", 0o600)
     } catch (error) {
-      if (!isDrainLockBusy(error) || Date.now() >= deadline) throw error
+      if (error?.code !== "EEXIST") throw error
+      if (Date.now() >= deadline) {
+        throw { leasesAuthorityUnavailable: `${lockFile} is held by another lease process and did not clear within ${timeoutMs} ms` }
+      }
       await delay(pollMs)
+      continue
+    }
+    try {
+      writeFileSync(fd, `${process.pid}\n`)
+    } finally {
+      closeSync(fd)
+    }
+    try {
+      return await work()
+    } finally {
+      removeWithRetry(lockFile, { force: true })
     }
   }
 }
@@ -415,12 +437,12 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
   }
   const lockFile = resolvedPaths.lock ?? `${resolvedPaths.claims}.lock`
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
-    const initialClaims = readClaims(resolvedPaths)
+    const initialClaims = await readClaims(resolvedPaths)
     const expected = initialClaims.find((c) => c.card === card) ?? null
     const decision = await decideClaim({ existing: expected, card, owner, host: auth.host, repo, branch, now, env, push, spawn })
     if (!decision.taken) return decision.reply
-    const committed = await withLeaseLock(lockFile, () => {
-      const latest = readClaims(resolvedPaths)
+    const committed = await withLeaseLock(lockFile, async () => {
+      const latest = await readClaims(resolvedPaths)
       const current = latest.find((c) => c.card === card) ?? null
       if (!sameClaim(current, expected)) return false
       const updated = [...latest.filter((c) => c.card !== card), decision.nextClaim]
@@ -429,7 +451,7 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
       writeFileSync(tmp, `${JSON.stringify({ claims: updated }, null, 1)}\n`)
       renameWithRetry(tmp, resolvedPaths.claims)
       return true
-    }, { timeoutMs: lockTimeoutMs, pollMs: lockPollMs })
+    }, { timeoutMs: lockTimeoutMs, pollMs: lockPollMs, env })
     if (committed) return decision.reply
   }
   throw { leasesAuthorityUnavailable: "local lease store remained under contention after repeated compare-and-swap attempts" }
@@ -441,7 +463,7 @@ export async function leaseStatus({ paths, authority, host, now = Date.now(), en
   const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
   const claims = auth.kind === "git"
     ? readAllGitClaims({ repo: auth.repo, remote: auth.remote, env, spawn })
-    : readClaims(resolvedPaths)
+    : await readClaims(resolvedPaths)
   const leases = []
   for (const claim of claims) {
     const ownerInfo = await inspectOwner(claim, { currentHost: auth.host, env })

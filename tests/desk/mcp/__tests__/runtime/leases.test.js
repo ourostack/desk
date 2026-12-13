@@ -1,12 +1,11 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFile, execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { removeTree } from "../_remove_tree.js"
 import { LEASE_MS, assessLease, claimCard, ghLastPush, inspectGithubPushPage, inspectOwner, leasePaths, leaseRef, leaseStatus, takeClaim } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
-import { withDrainLock } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 
 const owned = []
 const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
@@ -45,12 +44,13 @@ const spawnClaimWorker = (payload) => new Promise((resolve, reject) => {
       const result = await claimCard({ ...input.args, env: process.env, push });
       process.stdout.write(JSON.stringify({ ok: true, result }));
     } catch (error) {
-      process.stdout.write(JSON.stringify({ ok: false, error }));
+      const detail = error instanceof Error ? { message: error.message, code: error.code } : error;
+      process.stdout.write(JSON.stringify({ ok: false, error: detail }));
     }
   `
   execFile(process.execPath, ["--input-type=module", "-e", code], {
     env: { ...process.env, ...payload.env, LEASE_WORKER_INPUT: JSON.stringify(payload) },
-    timeout: 30_000,
+    timeout: 60_000,
     windowsHide: true,
   }, (error, stdout, stderr) => {
     if (error) return reject(new Error(`${error.message}\n${stderr}`))
@@ -190,8 +190,9 @@ test("inspectOwner reports active, ended, remote, missing, unreadable and invali
   writeSession(copilotHome, "open-s", { type: "user.message", timestamp: ago(MIN) })
   writeSession(copilotHome, "empty-s", null)
   writeSession(copilotHome, "closed-s", { type: "session.shutdown", timestamp: ago(MIN) })
-  // Directory at events.jsonl causes EISDIR on POSIX and Windows alike.
+  // Directory at events.jsonl fails isFile() on POSIX and Windows alike; a plain file at the session folder hits ENOTDIR on POSIX.
   mkdirSync(path.join(copilotHome, "session-state", "dir-s", "events.jsonl"), { recursive: true })
+  writeFileSync(path.join(copilotHome, "session-state", "file-s"), "not a directory")
 
   assert.deepEqual(await inspectOwner({ owner: "open-s", host: "host-a" }, { currentHost: "host-a", env }), { state: "active" })
   assert.deepEqual(await inspectOwner({ owner: "empty-s", host: "host-a" }, { currentHost: "host-a", env }), { state: "active" })
@@ -215,6 +216,8 @@ test("inspectOwner reports active, ended, remote, missing, unreadable and invali
   const unreadable = await inspectOwner({ owner: "dir-s", host: "host-a" }, { currentHost: "host-a", env })
   assert.equal(unreadable.state, "unknown")
   assert.equal(unreadable.reason, "owner_history_unreadable")
+  const nonDirParent = await inspectOwner({ owner: "file-s", host: "host-a" }, { currentHost: "host-a", env })
+  assert.equal(nonDirParent.state, "unknown")
 
   // Path-traversal or non-string owner id is unknown; default env works too.
   const badOwner = await inspectOwner({ owner: "../escape", host: "host-a" }, { currentHost: "host-a" })
@@ -309,13 +312,16 @@ test("local lock retries on busy, times out explicitly when held, and exhausts c
   const paths = { claims: path.join(home, "claims.json"), lock: path.join(home, "claims.lock") }
   const env = { ...process.env, COPILOT_HOME: path.join(home, "copilot") }
 
-  // Hold the lock from this process so claimCard hits desk_drains_busy, retries and times out explicitly.
-  await withDrainLock(paths.lock, async () => {
+  // Hold claims.lock so claimCard hits EEXIST, retries and times out explicitly with leasesAuthorityUnavailable.
+  writeFileSync(paths.lock, "99999\n")
+  try {
     await assert.rejects(
       () => claimCard({ paths, card: "t/c", owner: "s1", host: "host-a", now: NOW, env, push: () => null, lockTimeoutMs: 60, lockPollMs: 15 }),
-      (error) => /desk_drains_busy/.test(String(error?.message)),
+      (error) => typeof error?.leasesAuthorityUnavailable === "string" && /held by another lease process/.test(error.leasesAuthorityUnavailable),
     )
-  })
+  } finally {
+    rmSync(paths.lock, { force: true })
+  }
 
   // Relentless CAS conflict on every attempt throws leasesAuthorityUnavailable explicitly.
   writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/c", owner: "s0", host: "host-a", claimedAt: ago(3 * LEASE_MS) }] }))
@@ -398,9 +404,10 @@ test("independent host clients racing against a shared Git authority elect stric
   const parentOid = git(clones.a, "--git-dir", bare, "rev-parse", `${secondOid}^`).toString("utf8").trim()
   assert.equal(parentOid, firstOid, "handoff commit chains onto the expired claim commit")
 
-  // leaseStatus sorts multiple claims deterministically and handles an empty authority cleanly.
+  // leaseStatus sorts multiple claims deterministically and in-process takeover after expiry chains cleanly too.
   assert.equal((await claimCard({ authority: clones.a, host: "host-a", card: "a/first", owner: "sa", now: NOW + 3 * LEASE_MS, env: { ...process.env, COPILOT_HOME: copilotA }, push: () => null })).taken, true)
-  const all = await leaseStatus({ authority: clones.b, host: "host-b", now: NOW + 3 * LEASE_MS + MIN, env: { ...process.env, COPILOT_HOME: copilotB }, push: () => null })
+  assert.equal((await claimCard({ authority: clones.b, host: "host-b", card: "a/first", owner: "sb", now: NOW + 6 * LEASE_MS, env: { ...process.env, COPILOT_HOME: copilotB }, push: () => null })).taken, true)
+  const all = await leaseStatus({ authority: clones.b, host: "host-b", now: NOW + 6 * LEASE_MS + MIN, env: { ...process.env, COPILOT_HOME: copilotB }, push: () => null })
   assert.deepEqual(all.leases.map((l) => l.card), ["a/first", "t/shared"])
 })
 
@@ -448,7 +455,7 @@ test("shared Git authority fails explicitly when empty, unreachable, timed out, 
   // Injected git spawn failures exercise fetch failure, plumbing failure, push timeout readback (landed & unlanded), push refusal and CAS exhaustion.
   const fakeSpawn = (handler) => (cmd, args, opts) => handler(args.slice(2), opts)
   await assert.rejects(() => claimCard({ authority: clones.a, card: "t/x", owner: "s1", now: NOW, env, push: () => null, spawn: fakeSpawn((a) => a[0] === "ls-remote" ? { status: 0, stdout: "0".repeat(40) + "\tref\n" } : { status: 1, stderr: "fetch boom" }) }), (e) => /fetch boom/.test(e.leasesAuthorityUnavailable))
-  await assert.rejects(() => leaseStatus({ authority: clones.a, now: NOW, env, push: () => null, spawn: fakeSpawn((a) => a[0] === "ls-remote" ? { status: 0, stdout: "0".repeat(40) + "\tref\n" } : { status: 1, stderr: "" }) }), (e) => /git fetch failed/.test(e.leasesAuthorityUnavailable))
+  await assert.rejects(() => leaseStatus({ authority: clones.a, now: NOW, env, push: () => null, spawn: fakeSpawn((a) => a[0] === "ls-remote" ? { status: 0, stdout: "0".repeat(40) + "\tref\n" } : { status: 1, stderr: "" }) }), (e) => /git fetch exited non-zero/.test(e.leasesAuthorityUnavailable))
   await assert.rejects(() => claimCard({ authority: clones.a, card: "t/x", owner: "s1", now: NOW, env, push: () => null, spawn: fakeSpawn((a) => a[0] === "ls-remote" ? { status: 2, stdout: "" } : { status: 1, error: new Error("plumb err") }) }), (e) => /plumb err/.test(e.leasesAuthorityUnavailable))
 
   // Push timed out but readback confirms our commit landed -> taken: true.

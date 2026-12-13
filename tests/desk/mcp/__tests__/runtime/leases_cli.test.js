@@ -75,7 +75,7 @@ test("leases CLI surfaces coded errors for corrupt keepers.json, peers without s
   writeFileSync(customConfig, JSON.stringify({ host: "laptop", repo: notRepo, peers: [] }))
   const unreachable = await run(["leases", "take", "--card", "t/c", "--owner", "s1", "--config", customConfig])
   assert.equal(unreachable.code, 1)
-  assert.match(unreachable.text, /shared lease authority could not be reached/)
+  assert.match(unreachable.text, /lease authority is unreachable/)
 
   // Shared Git remote with a corrupt claim ref reports leases-authority-invalid.
   const root = scratch("cli-git-")
