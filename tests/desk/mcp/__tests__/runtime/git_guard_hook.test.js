@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { decide, FORCE_PUSH_FIRST_SENTENCE } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { decide, FORCE_PUSH_FIRST_SENTENCE, ASSOC_ARRAY_DENIAL } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const hookScript = path.join(plugin, "hooks", "git-guard.cjs")
@@ -434,4 +434,26 @@ test("git-guard.cjs CLI entry handles Copilot and Claude payloads end-to-end and
   const oversized = invokeHook(["copilot", "pre"], null, { env, raw: '{"data":"' + "x".repeat(262145) + '"}' })
   assert.deepEqual(oversized.out, {})
   assert.match(oversized.stderr, /input_too_large.*262144 bytes/u)
+})
+
+test("refuses bash associative arrays in Claude Code pre-tool calls only, since its parser stalls on them", () => {
+  const claude = (command, opts = {}) => decide({ tool_name: opts.tool ?? "Bash", tool_input: { command } }, { host: "claude", phase: opts.phase ?? "pre" })
+  for (const command of [
+    "declare -A seen",
+    "while true; do declare -A prev; sleep 90; done",
+    "f() { local -A m; m[k]=1; }",
+    "declare -gA cache=()",
+    "typeset -A x",
+    "for p in 1 2; do\n  declare -A s\ndone",
+  ]) {
+    const out = claude(command)
+    assert.equal(out.hookSpecificOutput?.permissionDecision, "deny", command)
+    assert.equal(out.hookSpecificOutput.permissionDecisionReason, ASSOC_ARRAY_DENIAL)
+  }
+  for (const command of ["declare -a list", "declare -r X=1", "local -i n=0", "echo declared -A", "ls -A", "grep -A 3 foo file"]) {
+    assert.deepEqual(claude(command), {}, command)
+  }
+  assert.deepEqual(claude("declare -A seen", { phase: "post" }), {})
+  assert.deepEqual(claude("declare -A seen", { tool: "PowerShell" }), {})
+  assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "declare -A seen" } }, { host: "copilot", phase: "pre" }), {})
 })

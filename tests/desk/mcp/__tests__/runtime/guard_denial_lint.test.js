@@ -107,6 +107,12 @@ test("the turn-end gate's correction opens with the fix", () => scratch(async ct
   assert.equal(judge(null, { tools: [], wakes: [] }, 0).ok, false)
 }))
 
+test("the git guard's associative-array refusal opens with the fix", () => {
+  const out = decideGitGuard({ tool_name: "Bash", tool_input: { command: "declare -A seen; seen[x]=1" } }, { host: "claude", phase: "pre" })
+  assert.equal(out.hookSpecificOutput.permissionDecision, "deny")
+  assertActionable(assert, out.hookSpecificOutput.permissionDecisionReason, "git guard associative array")
+})
+
 test("the git guard's open-PR and unknown-status force-push refusals open with the fix", () => {
   const spawnGit = (args) => {
     const joined = args.join(" ")
