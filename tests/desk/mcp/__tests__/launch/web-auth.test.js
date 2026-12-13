@@ -3703,3 +3703,204 @@ test("an SSO page that never leaves after Continue is reported as stalled, and a
     assert.equal(clicks(refused), 0)
   } finally { await refusedAdapter.close() }
 })
+
+test("goto safely retries once when a cross-origin redirect lands on about:blank, and explains persistent blank landings without leaking secrets (#2082)", async () => {
+  // 1. First goto emits a cross-origin redirect and lands on about:blank; safe retry lands on the destination on the first call.
+  const packet = nativeSnapshot()
+  const native = fakeDriver({ packet })
+  let currentUrl = "about:blank"
+  let gotoCount = 0
+  native.page.url = () => currentUrl
+  native.page.goto = async (target, opts) => {
+    native.calls.push(["goto", target, opts])
+    gotoCount++
+    native.page.emit("request", requestOn(native, "https://origin-b.example.test/app", { type: "document", main: true }))
+    currentUrl = gotoCount === 1 ? "about:blank" : "https://origin-b.example.test/app"
+  }
+  const adapter = adapterFor(native, await mkTempRoot("auth-blank-retry-"), 8000)
+  try {
+    const reply = await adapter.call(["goto", "https://origin-a.example.test/v2/"])
+    assert.equal(gotoCount, 2, "retried once when first goto landed on about:blank")
+    assert.equal(reply.page.url, "https://synthetic.invalid/")
+    assert.equal(reply.hint, undefined)
+
+    // Non-http goto (file:) does not break origin tracking.
+    currentUrl = "file:///synthetic/local.html"
+    const fileReply = await adapter.call(["goto", "file:///synthetic/local.html"])
+    assert.equal(fileReply.hint, undefined)
+
+    // Intentional goto about:blank does not retry and clears blank-after-navigation state.
+    const beforeIntentional = gotoCount
+    currentUrl = "about:blank"
+    const intentional = await adapter.call(["goto", "about:blank"])
+    assert.equal(gotoCount, beforeIntentional + 1, "intentional about:blank is never retried")
+    assert.equal(intentional.hint, undefined)
+  } finally { await adapter.close() }
+
+  // 2. Document snapshot reports about:blank even when page.url() stayed on origin B, and stays blank after the single retry.
+  const blankPacket = nativeSnapshot()
+  blankPacket.strings[blankPacket.documents[0].documentURL] = "about:blank"
+  const persistent = fakeDriver({ packet: blankPacket })
+  let persistentCalls = 0
+  persistent.page.url = () => "https://origin-b.example.test/app"
+  persistent.page.goto = async (target) => {
+    persistentCalls++
+    persistent.calls.push(["goto", target])
+  }
+  const persistentAdapter = adapterFor(persistent, await mkTempRoot("auth-blank-persist-"), 8000)
+  try {
+    const reply = await persistentAdapter.call(["goto", "https://origin-a.example.test/v2/?token=SECRET_QUERY"])
+    assert.equal(persistentCalls, 2, "retries at most once")
+    assert.match(reply.hint, /went blank \(about:\) after a cross-origin redirect from https:\/\/origin-a\.example\.test\/v2\//u)
+    assert.match(reply.hint, /run \["goto","https:\/\/origin-a\.example\.test\/v2\/"\] again \(a navigation-only retry is safe\)/u)
+    assert.equal(reply.hint.includes("SECRET_QUERY"), false)
+    assert.deepEqual(vagueFailuresIn(reply.hint), [])
+  } finally { await persistentAdapter.close() }
+
+  // 3. Same-origin persistent blank landing does not claim a cross-origin redirect.
+  const sameOrigin = fakeDriver({ packet: nativeSnapshot() })
+  let sameOriginUrl = "about:blank"
+  let sameCalls = 0
+  sameOrigin.page.url = () => sameOriginUrl
+  sameOrigin.page.goto = async () => { sameCalls++; sameOriginUrl = "about:blank" }
+  const sameAdapter = adapterFor(sameOrigin, await mkTempRoot("auth-blank-same-"), 8000)
+  try {
+    const reply = await sameAdapter.call(["goto", "https://origin-a.example.test/v2/"])
+    assert.equal(sameCalls, 2)
+    assert.match(reply.hint, /went blank \(about:\) after navigating to https:\/\/origin-a\.example\.test\/v2\//u)
+    assert.doesNotMatch(reply.hint, /cross-origin redirect/u)
+    assert.deepEqual(vagueFailuresIn(reply.hint), [])
+  } finally { await sameAdapter.close() }
+
+  // 4. External app launch leaving the tab at about:blank is handled by followLaunch, not retried as a blank navigation.
+  const appLaunch = fakeDriver({ packet: buttonSnapshot("Join from browser") })
+  let appGotoCalls = 0
+  appLaunch.page.url = () => "about:blank"
+  appLaunch.page.goto = async () => { appGotoCalls++; tryLaunch(appLaunch, "msteams://l/chat/0/0") }
+  appLaunch.page.waitForLoadState = () => new Promise(() => {})
+  const appAdapter = adapterFor(appLaunch, await mkTempRoot("auth-blank-launch-"), 8000)
+  try {
+    const reply = await appAdapter.call(["goto", "https://origin-a.example.test/join"])
+    assert.equal(appGotoCalls, 1, "does not retry goto when an external app launch fired")
+    assert.equal(reply.appLaunch.how, "followed")
+  } finally { await appAdapter.close() }
+})
+
+test("wait diagnoses about:blank after a cross-origin redirect or navigation and advises a safe goto retry (#2082)", async () => {
+  const away = /fresh|desktop app|another route|another profile/iu
+  // 1. Cross-origin redirect reported during goto, then tab goes blank to about:blank before wait runs.
+  const cross = fakeDriver({ packet: nativeSnapshot() })
+  let crossUrl = "https://origin-b.example.test/app"
+  cross.page.url = () => crossUrl
+  cross.page.goto = async () => { crossUrl = "https://origin-b.example.test/app" }
+  const crossAdapter = auth.create(cross.context, await mkTempRoot("auth-wait-blank-cross-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200 })
+  try {
+    await crossAdapter.call(["goto", "https://origin-a.example.test/v2/?token=SECRET_QUERY"])
+    crossUrl = "about:blank"
+    const stuck = await crossAdapter.call(["wait", "Chat"])
+    assert.equal(stuck.waited.found, false)
+    assert.ok(stuck.waited.stuck)
+    assert.equal(stuck.diagnosis.url, "about:")
+    assert.deepEqual(stuck.diagnosis.blankAfterNavigation, { url: "https://origin-a.example.test/v2/", crossOriginRedirect: true })
+    assert.match(stuck.hint, /Probably the page went blank \(about:\) after a cross-origin redirect from https:\/\/origin-a\.example\.test\/v2\//u)
+    assert.match(stuck.hint, /run \["goto","https:\/\/origin-a\.example\.test\/v2\/"\] again \(a navigation-only retry is safe\), then run \["wait","<text you expect>"\]/u)
+    assert.equal(JSON.stringify([stuck.diagnosis, stuck.hint]).includes("SECRET_QUERY"), false)
+    assert.equal(away.test(stuck.hint), false)
+    assert.deepEqual(vagueFailuresIn(stuck.hint), [])
+
+    // go-back and go-forward clear lastGoto so returning to an initial about:blank does not trigger blankAfterNavigation.
+    await crossAdapter.call(["go-back"])
+    const afterBack = await crossAdapter.call(["wait", "Chat"])
+    assert.equal(afterBack.diagnosis.blankAfterNavigation, undefined)
+    assert.match(afterBack.hint, /finished loading without that text/u)
+
+    await crossAdapter.call(["goto", "https://origin-a.example.test/v2/"])
+    await crossAdapter.call(["go-forward"])
+    const afterForward = await crossAdapter.call(["wait", "Chat"])
+    assert.equal(afterForward.diagnosis.blankAfterNavigation, undefined)
+  } finally { await crossAdapter.close() }
+
+  // 2. Same-origin navigation going blank before wait diagnoses without claiming a cross-origin redirect.
+  const same = fakeDriver({ packet: nativeSnapshot() })
+  let sameUrl = "https://origin-a.example.test/v2/"
+  same.page.url = () => sameUrl
+  same.page.goto = async () => { sameUrl = "https://origin-a.example.test/v2/" }
+  const sameAdapter = auth.create(same.context, await mkTempRoot("auth-wait-blank-same-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200 })
+  try {
+    await sameAdapter.call(["goto", "https://origin-a.example.test/v2/"])
+    sameUrl = "about:blank"
+    const stuck = await sameAdapter.call(["wait", "Chat"])
+    assert.deepEqual(stuck.diagnosis.blankAfterNavigation, { url: "https://origin-a.example.test/v2/", crossOriginRedirect: false })
+    assert.match(stuck.hint, /Probably the page went blank \(about:\) after navigating to https:\/\/origin-a\.example\.test\/v2\//u)
+    assert.doesNotMatch(stuck.hint, /cross-origin redirect/u)
+    assert.deepEqual(vagueFailuresIn(stuck.hint), [])
+  } finally { await sameAdapter.close() }
+})
+
+test("in a real page, cross-origin redirect blank landing auto-recovers on first goto and delayed blanking is diagnosed by wait (#2082)", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
+  const http = await import("node:http")
+  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
+  const discovery = require("../../../../../plugins/desk/mcp/web-browser-discovery.cjs")
+  const exists = (file) => { try { return fs.statSync(file).isFile() } catch { return false } }
+  const browser = discovery.channelBrowserSelection("msedge", process.platform, process.env, exists).executablePath
+    || discovery.channelBrowserSelection("chrome", process.platform, process.env, exists).executablePath
+  let appHits = 0
+  const dest = http.createServer((request, response) => {
+    response.setHeader("content-type", "text/html")
+    if (request.url === "/app") {
+      appHits++
+      if (appHits === 1) {
+        response.end(`<title>Redirecting</title><script>location.replace("about:blank")</script>`)
+        return
+      }
+      response.end(`<title>Chat Workspace</title><h1>Chat</h1><p>Loaded cleanly</p>`)
+      return
+    }
+    if (request.url === "/delayed") {
+      response.end(`<title>Loading</title><p>Starting</p><script>setTimeout(() => location.replace("about:blank"), 500)</script>`)
+      return
+    }
+    response.end(`<title>Ready</title><h1>Chat</h1>`)
+  })
+  await new Promise((resolve) => dest.listen(0, "127.0.0.1", resolve))
+  const origin = http.createServer((request, response) => {
+    const target = request.url === "/delayed" ? "/delayed" : request.url === "/ready" ? "/ready" : "/app"
+    response.writeHead(302, { location: `http://127.0.0.1:${dest.address().port}${target}` })
+    response.end()
+  })
+  await new Promise((resolve) => origin.listen(0, "127.0.0.1", resolve))
+  const root = await mkTempRoot("auth-cross-origin-blank-real-")
+  let context
+  let adapter
+  try {
+    context = await playwright.chromium.launchPersistentContext(path.join(root, "profile"), { headless: true, ...(browser ? { executablePath: browser } : {}) })
+    adapter = auth.create(context, root, 30000, () => {}, { stuckMs: 2000 })
+    const entry = `http://127.0.0.1:${origin.address().port}`
+    // 1. Cross-origin 302 whose first landing blanks to about:blank auto-recovers on the first goto call.
+    const landed = await adapter.call(["goto", `${entry}/v2/`])
+    assert.equal(appHits, 2, "auto-retried the navigation once after blank landing")
+    assert.equal(landed.page.title, "Chat Workspace")
+    assert.match(landed.text, /Chat/u)
+
+    // 2. Cross-origin 302 that settles on origin B and later goes blank to about:blank is accurately diagnosed by wait.
+    const delayed = await adapter.call(["goto", `${entry}/delayed`])
+    assert.equal(delayed.page.title, "Loading")
+    const stuck = await adapter.call(["wait", "Chat"])
+    assert.equal(stuck.waited.found, false)
+    assert.equal(stuck.diagnosis.url, "about:")
+    assert.deepEqual(stuck.diagnosis.blankAfterNavigation, { url: `${entry}/delayed`, crossOriginRedirect: true })
+    assert.match(stuck.hint, /went blank \(about:\) after a cross-origin redirect/u)
+    assert.match(stuck.hint, /a navigation-only retry is safe/u)
+
+    // 3. Repeating goto recovers cleanly.
+    const recovered = await adapter.call(["goto", `${entry}/ready`])
+    assert.match(recovered.text, /Chat/u)
+  } finally {
+    if (adapter) await adapter.close().catch(() => {})
+    else if (context) await context.close().catch(() => {})
+    origin.closeAllConnections()
+    origin.close()
+    dest.closeAllConnections()
+    dest.close()
+  }
+})

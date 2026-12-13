@@ -862,6 +862,15 @@ function addressOf(raw) {
   try { return new URL(String(raw)); } catch (error) { return null; }
 }
 
+function isAboutUrl(raw) {
+  var url = addressOf(raw);
+  return Boolean(url && url.protocol === "about:");
+}
+
+function originOf(url) {
+  return url && /^https?:$/u.test(url.protocol) ? url.origin : null;
+}
+
 // A host or path part that could be an address or a credential is never shown.
 function looksSecret(part) {
   return /@|%40/iu.test(part) || (part.length >= 32 && /\d/u.test(part) && /[A-Za-z]/u.test(part) && /^[\w.+=~%-]+$/u.test(part));
@@ -920,7 +929,13 @@ function isMainNavigation(page, request) {
 function recorderFor(page) {
   var known = recorders.get(page);
   if (known) return known;
-  var rec = { lastActivity: Date.now(), pending: new Map(), done: [], errors: 0, warnings: 0, pageErrors: 0, messages: [], mainStatus: null, mainFailed: undefined, mainIdentity: false, external: undefined, launches: [], launchCount: 0, moves: 0, reported: 0 };
+  var rec = { lastActivity: Date.now(), pending: new Map(), done: [], errors: 0, warnings: 0, pageErrors: 0, messages: [], mainStatus: null, mainFailed: undefined, mainIdentity: false, external: undefined, launches: [], launchCount: 0, moves: 0, reported: 0, lastGoto: null };
+  function noteOrigin(raw) {
+    if (!rec.lastGoto || !rec.lastGoto.origin) return;
+    var seen = originOf(addressOf(raw));
+    if (seen && seen !== rec.lastGoto.origin) rec.lastGoto.crossOriginRedirect = true;
+  }
+  rec.noteOrigin = noteOrigin;
   recorders.set(page, rec);
   function finish(request, code) {
     var entry = rec.pending.get(request);
@@ -942,7 +957,7 @@ function recorderFor(page) {
     var url = addressOf(request.url());
     var main = isMainNavigation(page, request);
     var scheme = externalScheme(url);
-    if (main) { rec.mainFailed = undefined; rec.mainIdentity = identityProvider(url); if (!scheme) { rec.external = undefined; rec.moves++; } }
+    if (main) { rec.mainFailed = undefined; rec.mainIdentity = identityProvider(url); noteOrigin(request.url()); if (!scheme) { rec.external = undefined; rec.moves++; } }
     rec.pending.set(request, { host: scheme || hostOf(url), type: resourceType(request), scheme: scheme, start: Date.now(), main: main });
   });
   page.on("response", function (response) {
@@ -988,15 +1003,30 @@ function discardPicture(file) {
   fs.promises.unlink(file).catch(function () {});
 }
 
+function blankAfterCause(blank) {
+  return {
+    probably: blank.crossOriginRedirect
+      ? "the page went blank (about:) after a cross-origin redirect from " + blank.url
+      : "the page went blank (about:) after navigating to " + blank.url,
+    keepWorking: "run [\"goto\"," + JSON.stringify(blank.url) + "] again (a navigation-only retry is safe), then run [\"wait\",\"<text you expect>\"]"
+  };
+}
+
+function blankNavigationHint(lastGoto) {
+  var cause = blankAfterCause(lastGoto);
+  return "The page landed blank (about:): probably " + cause.probably + "; " + cause.keepWorking + ".";
+}
+
 // The likeliest cause, first match wins, with what probably happened and how to keep working from it.
 function likelyCause(d, stuck) {
-  if (d.signIn) return { probably: "the page was waiting on a sign-in redirect", keepWorking: "complete sign-in in the person's own browser, then open a new context with browser_context so the profile copy has it" };
   if (d.externalScheme) {
     return {
       probably: "the page tried to open an app through its " + d.externalScheme + ": link; desk-web refused it, so the page stayed on its app prompt",
       keepWorking: "choose the page's own web option from [\"snapshot\",\"--interactive\"] (such as \"Join from browser\"); opening an app needs its own explicit route, which desk-web does not offer yet"
     };
   }
+  if (d.blankAfterNavigation) return blankAfterCause(d.blankAfterNavigation);
+  if (d.signIn) return { probably: "the page was waiting on a sign-in redirect", keepWorking: "complete sign-in in the person's own browser, then open a new context with browser_context so the profile copy has it" };
   if (d.mainFailed || d.status >= 400) {
     return { probably: d.status >= 400 ? "the page's main document returned HTTP " + d.status : "the page's main document did not arrive (" + d.mainFailed + ")", keepWorking: RELOAD_THEN_WAIT };
   }
@@ -1480,11 +1510,13 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var picture = reader && reader.ready && reader.alive ? await within(screenshot(reader, ["screenshot"], ms).then(function (result) {
       return result.screenshot;
     }), ms, discardPicture) : undefined;
+    var blank = isAboutUrl(page.url()) && Boolean(rec.lastGoto);
     return {
       url: pageAddress(page.url()),
       status: rec.mainStatus,
       mainFailed: rec.mainFailed,
       externalScheme: rec.external,
+      blankAfterNavigation: blank ? { url: rec.lastGoto.url, crossOriginRedirect: rec.lastGoto.crossOriginRedirect } : undefined,
       network: {
         failed: failed.map(function (entry) { return { host: entry.host, type: entry.type, code: entry.code }; }),
         pending: waiting.map(function (entry) { return { host: entry.host, type: entry.type, ageS: Math.round((now - entry.start) / 1000) }; }),
@@ -1792,17 +1824,24 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var applied = false;
     // What the agent last saw of this tab, before the action changes it.
     var seen = reader.last;
-    var mark = recorderFor(reader.page).launchCount;
+    var rec = recorderFor(reader.page);
+    var mark = rec.launchCount;
     try {
+      var arrival = { timeout: timeoutMs, waitUntil: "commit" };
       if (NAVIGATIONS.concat(["resize", "mousewheel"]).indexOf(command) !== -1) {
         checkRuntime();
         applied = true;
-        var arrival = { timeout: timeoutMs, waitUntil: "commit" };
-        if (command === "goto") await page.goto(args[1], arrival);
-        if (command === "go-back") await page.goBack(arrival);
-        if (command === "go-forward") await page.goForward(arrival);
+        if (command === "goto") {
+          rec.lastGoto = isAboutUrl(args[1]) ? null : { url: pageAddress(args[1]), origin: originOf(addressOf(args[1])), crossOriginRedirect: false };
+          await page.goto(args[1], arrival);
+        }
+        if (command === "go-back") { rec.lastGoto = null; await page.goBack(arrival); }
+        if (command === "go-forward") { rec.lastGoto = null; await page.goForward(arrival); }
         if (command === "reload") await page.reload(arrival);
-        if (NAVIGATIONS.indexOf(command) !== -1) await loaded(page, mark);
+        if (NAVIGATIONS.indexOf(command) !== -1) {
+          await loaded(page, mark);
+          rec.noteOrigin(page.url());
+        }
         if (command === "resize") await page.setViewportSize({ width: Number(args[1]), height: Number(args[2]) });
         if (command === "mousewheel") await page.mouse.wheel(Number(args[1]), Number(args[2]));
         checkRuntime();
@@ -1864,15 +1903,30 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
           try { await disposeRecords([bound]); } catch (cleanupError) { if (!actionError) throw cleanupError; }
         }
       }
-      var outcome;
-      try { outcome = await settled(reader, false, applied); }
-      catch (error) {
-        // A page still loading changes faster than it can be read. The navigation itself went through, so it says so
-        // and how to read the page, rather than refusing what already happened.
-        if (NAVIGATIONS.indexOf(command) === -1 || closed || RETRIED.indexOf(safeFailure(error).code) === -1) throw error;
-        var loading = pageAddress(page.url());
-        return { navigated: true, page: { url: loading }, change: "navigated", changeNote: "The " + command + " navigated: the page is now " + loading + ", still loading.", hint: "The page is still loading, so it was not read yet. Run [\"wait\",\"<text you expect>\"] (or [\"wait\",\"3\"]) to read it once it settles." };
+      async function readOutcome() {
+        try { return await settled(reader, false, applied); }
+        catch (error) {
+          // A page still loading changes faster than it can be read. The navigation itself went through, so it says so
+          // and how to read the page, rather than refusing what already happened.
+          if (NAVIGATIONS.indexOf(command) === -1 || closed || RETRIED.indexOf(safeFailure(error).code) === -1) throw error;
+          var loading = pageAddress(page.url());
+          return { navigated: true, page: { url: loading }, change: "navigated", changeNote: "The " + command + " navigated: the page is now " + loading + ", still loading.", hint: "The page is still loading, so it was not read yet. Run [\"wait\",\"<text you expect>\"] (or [\"wait\",\"3\"]) to read it once it settles." };
+        }
       }
+      function landedBlank(reply) {
+        return isAboutUrl(page.url()) || reply.page.url === "about:";
+      }
+      var outcome = await readOutcome();
+      // A first navigation that redirects across origins can leave a fresh context on about:blank; retry the navigation once.
+      if (command === "goto" && rec.lastGoto && rec.launchCount === mark && landedBlank(outcome)) {
+        checkRuntime();
+        await page.goto(args[1], arrival);
+        await loaded(page, mark);
+        rec.noteOrigin(page.url());
+        outcome = await readOutcome();
+        if (landedBlank(outcome)) outcome.hint = blankNavigationHint(rec.lastGoto);
+      }
+      if (outcome.navigated) return outcome;
       if (typed) outcome.typed = typed;
       if (!inner && (command === "click" || NAVIGATIONS.indexOf(command) !== -1)) outcome = await followLaunch(reader, command, outcome, mark);
       if (!inner && (command === "click" || NAVIGATIONS.indexOf(command) !== -1)) outcome = await followSso(reader, outcome);

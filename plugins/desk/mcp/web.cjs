@@ -170,6 +170,7 @@ function settings(o) {
     idleMs: idleMs(env, o.idleMs),
     evidenceId: new Date().toISOString().replace(/[:.]/g, "-") + "-" + process.pid,
     exitWaitMs: o.exitWaitMs || 5000,
+    killGraceMs: o.killGraceMs || 2000,
     closeMs: o.closeMs || 40000,
     recordMs: o.recordMs || 15000,
     keychainRun: o.keychainRun,
@@ -473,8 +474,9 @@ function copyProfile(source, dest, app, options) {
   return result;
 }
 
-function launchConfig(kind, browser, profileDir, profileName, outputDir) {
+function launchConfig(kind, browser, profileDir, profileName, outputDir, timeoutMs) {
   var launch = { channel: browser.channel, executablePath: browser.executablePath, headless: true, args: ["--no-first-run", "--no-default-browser-check", "--mute-audio"] };
+  if (timeoutMs) launch.timeout = timeoutMs;
   if (kind === "mine") {
     // Cookies still need the normal encryption backend; excluding saved-login stores does not change it.
     // Sync stays off so the copy never writes back to the person's account.
@@ -491,22 +493,48 @@ function cliPath(s) {
   return path.join(s.stateRoot, "playwright-core-" + PLAYWRIGHT_VERSION, "node_modules", "playwright-core", "lib", "tools", "cli-client", "cli.js");
 }
 
+function daemonDir(dir) {
+  return path.join(dir, ".playwright", "daemon");
+}
+
+function daemonErrorLog(dir) {
+  var root = daemonDir(dir);
+  if (!fs.existsSync(root)) return "";
+  var chunks = [];
+  fs.readdirSync(root).forEach(function (name) {
+    var file = path.join(root, name, SESSION + ".err");
+    if (exists(file)) {
+      var content = fs.readFileSync(file, "utf8").trim();
+      if (content) chunks.push(content);
+    }
+  });
+  return chunks.join("\n");
+}
+
 // Run the Playwright CLI in a context folder; resolves { code, text, timedOut }.
 // The CLI traps SIGTERM while it starts a daemon and then exits 0, so a stopped open looks like a success to execFile.
-// The stop is therefore noted here, and counts as a failure whatever the exit code says.
+// The stop is therefore noted here, and counts as a failure whatever the exit code says. If a stopped CLI or an inherited
+// grandchild still holds stdio open past killGraceMs, escalate to SIGKILL and close the pipes so the call always settles.
 function runCli(s, cwd, args, timeoutMs) {
   return new Promise(function (resolve) {
     var timedOut = false;
     var timer;
+    var killTimer;
     var child = childProcess.execFile(s.node, [cliPath(s), "--session=" + SESSION].concat(args), {
-      cwd: cwd, env: s.env, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: "utf8"
+      cwd: cwd, env: Object.assign({}, s.env, { PWTEST_DAEMON_SESSION_DIR: daemonDir(cwd) }), windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: "utf8"
     }, function (error, stdout, stderr) {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       resolve({ code: error || timedOut ? 1 : 0, text: (stdout + "\n" + stderr).trim(), timedOut: timedOut || Boolean(error && error.killed) });
     });
     timer = setTimeout(function () {
       timedOut = true;
       child.kill();
+      killTimer = setTimeout(function () {
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, s.killGraceMs);
     }, timeoutMs);
   });
 }
@@ -678,7 +706,9 @@ function startFresh(s, kind, browser, budgetMs) {
   var dir = contextDir(s, id);
   // Screenshots, snapshots and logs stay inside the private context folder, so they go when the context closes.
   var outputDir = path.join(dir, "files");
-  return ensurePlaywright(s).then(function () {
+  // Bound Playwright's own browser launch inside budgetMs so Chromium's startup log and Daemon pid are returned before SIGTERM.
+  var launchTimeout = Math.max(1, budgetMs - Math.min(5000, Math.floor(budgetMs / 4)));
+  return Promise.resolve().then(function () {
     fs.mkdirSync(dir, { mode: 448 });
     s.contexts[id] = { kind: "fresh", transport: "legacy-cli" };
     fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, browser: kind, profilePolicy: PROFILE_POLICY, transport: "legacy-cli" }) + "\n");
@@ -686,9 +716,14 @@ function startFresh(s, kind, browser, budgetMs) {
     fs.mkdirSync(outputDir);
     var profileDir = path.join(dir, "profile");
     fs.mkdirSync(profileDir, { mode: 448 });
-    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(launchConfig(kind, browser, profileDir, null, outputDir)));
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(launchConfig(kind, browser, profileDir, null, outputDir, launchTimeout)));
     return runCli(s, dir, ["open", "--config=config.json"], budgetMs);
   }).then(function (result) {
+    if (result.code !== 0) {
+      var errLog = daemonErrorLog(dir);
+      if (errLog && result.text.indexOf(errLog) === -1) result.text = (result.text ? result.text + "\n" : "") + errLog;
+      if (/\bTimeout \d+ms exceeded\b/.test(result.text)) result.timedOut = true;
+    }
     return recordProcesses(s, dir, result.text).then(function () {
       return { id: id, outputDir: outputDir, result: result };
     });
@@ -699,7 +734,7 @@ function startFresh(s, kind, browser, budgetMs) {
   });
 }
 
-// Replies with the opened context, or closes the failed one and throws. retry is { firstMs } when an earlier try timed out.
+// Replies with the opened context, or closes the failed one and throws. retry is { firstMs, firstText } when an earlier try timed out.
 function finishFresh(s, kind, browser, attempt, budgetMs, retry) {
   var result = attempt.result;
   if (result.code === 0) {
@@ -710,15 +745,18 @@ function finishFresh(s, kind, browser, attempt, budgetMs, retry) {
     if (retry) opened.retried = true;
     return opened;
   }
-  var details = result.text ? " Details: " + result.text.slice(-1500) : "";
+  var detailText = result.text && retry && retry.firstText && retry.firstText !== result.text
+    ? "first try: " + retry.firstText.slice(-700) + "; second try: " + result.text.slice(-700)
+    : result.text || (retry && retry.firstText) || "";
+  var details = detailText ? " Details: " + detailText.slice(-1500) : "";
   var message;
   if (retry) {
     var stalled = "the first try did not start within " + retry.firstMs / 1000 + " seconds and was stopped, and the second try ";
     message = result.timedOut ? "The browser did not start: " + stalled + "did not start within " + budgetMs / 1000 + " seconds and was stopped. Try again, or use a fresh browser." + details :
-      "The browser did not start: " + stalled + "failed. Try again, or use a fresh browser. Details: " + result.text.slice(-1500);
+      "The browser did not start: " + stalled + "failed. Try again, or use a fresh browser." + details;
   } else {
     message = result.timedOut ? "The browser did not start within " + budgetMs / 1000 + " seconds and was stopped. Try again, or use a fresh browser." + details :
-      "The browser did not start. Try again, or use a fresh browser. Details: " + result.text.slice(-1500);
+      "The browser did not start. Try again, or use a fresh browser." + details;
   }
   return close(s, attempt.id).then(function () {
     throw plain(message);
@@ -729,17 +767,19 @@ function open(s, kind) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
   if (kind === "mine") return openAuth(s);
   var browser = chooseBrowser(s, false);
-  var begun = Date.now();
-  var firstMs = Math.min(s.firstOpenMs, s.openMs);
-  return startFresh(s, kind, browser, firstMs).then(function (first) {
-    // Only a first try that left part of the budget unused is retried, so a start never runs past its budget.
-    if (!first.result.timedOut || firstMs >= s.openMs) return finishFresh(s, kind, browser, first, firstMs);
-    // A start that stalls is stopped and tried once more, within the same overall budget. Chrome prints warnings (D-Bus on Linux)
-    // even while it hangs, so output does not mean progress (#763).
-    return close(s, first.id).then(function () {
-      var secondMs = Math.max(s.retryMinMs, s.openMs - (Date.now() - begun));
-      return startFresh(s, kind, browser, secondMs).then(function (second) {
-        return finishFresh(s, kind, browser, second, secondMs, { firstMs: firstMs });
+  return ensurePlaywright(s).then(function () {
+    var begun = Date.now();
+    var firstMs = Math.min(s.firstOpenMs, s.openMs);
+    return startFresh(s, kind, browser, firstMs).then(function (first) {
+      // Only a first try that left part of the budget unused is retried, so a start never runs past its budget.
+      if (!first.result.timedOut || firstMs >= s.openMs) return finishFresh(s, kind, browser, first, firstMs);
+      // A start that stalls is stopped and tried once more, within the same overall budget. Chrome prints warnings (D-Bus on Linux)
+      // even while it hangs, so output does not mean progress (#763).
+      return close(s, first.id).then(function () {
+        var secondMs = Math.max(s.retryMinMs, s.openMs - (Date.now() - begun));
+        return startFresh(s, kind, browser, secondMs).then(function (second) {
+          return finishFresh(s, kind, browser, second, secondMs, { firstMs: firstMs, firstText: first.result.text });
+        });
       });
     });
   });
