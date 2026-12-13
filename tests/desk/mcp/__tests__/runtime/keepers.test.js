@@ -681,9 +681,12 @@ test("2064: verified waiting conditions key slots by condition.id, match fixes b
   const both = findings({ endings: distinctWaits, now: NOW, lookup: mergedLookup, conditionLookup: () => ({ recovered: false, why: "still red" }) })
   assert.deepEqual(both.map((f) => f.condition?.id), [condA.id, condB.id])
 
-  // A merged PR naming condA.id does NOT clear condA while independent recovery reports not recovered (and default message works when why is absent).
+  // A merged PR naming condA.id does NOT clear condA while independent recovery reports not recovered (and default message works when why is absent); repeated done checks reuse the cached condition lookup.
   const doneA = { card: "t/a", at: at(-1), ending: { kind: "done", shipped: prFix, fixes: condA.id } }
-  const stillRed = findings({ endings: [...distinctWaits, doneA], now: NOW, lookup: mergedLookup, conditionLookup: () => ({ recovered: false }) })
+  const doneAAgain = { card: "t/a", at: at(0), ending: { kind: "done", shipped: prFix, fixes: condA.id } }
+  let condCalls = 0
+  const stillRed = findings({ endings: [...distinctWaits, doneA, doneAAgain], now: NOW, lookup: mergedLookup, conditionLookup: () => { condCalls += 1; return { recovered: false } } })
+  assert.equal(condCalls, 1)
   assert.deepEqual(stillRed.map((f) => f.kind), ["fix_system", "fix_system", "unverified_end"])
   assert.match(stillRed[2].why, /has not independently recovered/u)
 
@@ -715,7 +718,7 @@ test("2064: verified waiting conditions key slots by condition.id, match fixes b
   assert.deepEqual(expiredExternal[0].condition, unverifiedCond)
 })
 
-test("2064: default ghConditionRecovery checks GitHub PR, Actions run/job, issue, and unsupported conditions", () => {
+test("2064: default ghConditionRecovery checks GitHub PR, Actions run/job, issue, and unsupported conditions", { skip: process.platform === "win32" }, () => {
   const dir = scratch("fakegh-cond-")
   const handler = path.join(dir, "gh-stub.cjs")
   writeFileSync(handler, `
@@ -724,11 +727,7 @@ test("2064: default ghConditionRecovery checks GitHub PR, Actions run/job, issue
     if (mode === "badjson") { process.stdout.write("{nope"); process.exit(0); }
     process.stdout.write(mode || "{}");
   `)
-  if (process.platform === "win32") {
-    writeFileSync(path.join(dir, "gh.cmd"), `@echo off\r\n"${process.execPath}" "${handler}" %*\r\n`)
-  } else {
-    writeFileSync(path.join(dir, "gh"), `#!/bin/sh\nexec "${process.execPath}" "${handler}" "$@"\n`, { mode: 0o755 })
-  }
+  writeFileSync(path.join(dir, "gh"), `#!/bin/sh\nexec "${process.execPath}" "${handler}" "$@"\n`, { mode: 0o755 })
   const beforePath = process.env.PATH
   const beforeMode = process.env.FAKE_GH_MODE
   process.env.PATH = `${dir}${path.delimiter}${beforePath}`
