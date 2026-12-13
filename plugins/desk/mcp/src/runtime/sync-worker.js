@@ -1297,7 +1297,7 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
  * commits are waiting and why, so no agent reports a push that is not happening. `{ desk_note, desk_unpushed?,
  * desk_push_blocked? }`. Local reads only; never throws.
  */
-export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, note }) {
+export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
   try {
     const state = syncStatusState({ root, env })
     const unrecorded = unrecordedStartFailures.get(root)
@@ -1313,7 +1313,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     if (listed === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
     const left = listed?.length ?? null
     // A stale record with nothing actually left local says nothing: the next push clears it.
-    if (left === 0) {
+    if (left === 0 && !hasPendingLocal) {
       unrecordedStartFailures.delete(root)
       return { desk_note: note }
     }
@@ -1323,6 +1323,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     const partial = recorded.partial_delivery === true
     const unreadableStatus = recorded.reason === "status_unreadable"
     const detail = recorded.error ?? why
+    const waitingMaybe = (uncounted) => left === null ? uncounted : left === 0 ? "local Desk changes are waiting on this machine" : `up to ${left} local Desk commit(s) may still be only on this machine`
     const desk_note = deskFailure({
       code: "desk_push_blocked",
       thing: "push",
@@ -1331,11 +1332,13 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
           ? `Desk committed this locally; admissible changes were partially delivered, while withheld work has not merged into the shared upstream: ${detail}`
           : `Desk committed this locally, but it has not merged into the shared upstream: ${detail}`
         : recorded.reason === "pending_unreadable"
-          ? `Desk committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push, so ${left === null ? "the commits waiting could not be counted" : `up to ${left} local Desk commit(s) may still be only on this machine`}`
+          ? `Desk committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push, so ${waitingMaybe("the commits waiting could not be counted")}`
         : unreadableStatus
-          ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${left === null ? "the commits waiting could not be counted either" : `up to ${left} local Desk commit(s) may still be only on this machine`}`
+          ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${waitingMaybe("the commits waiting could not be counted either")}`
         : left === null
           ? `Desk committed this, but it may not be on the remote yet: the last push failed because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
+        : left === 0
+          ? `Desk saved this locally, but it is not on the remote yet: the last push failed because ${why}, so local Desk changes are only on this machine`
           : partial
             ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because ${why}`
             : `Desk committed this, but it is not on the remote yet: the last push failed because ${why}, so ${left} local Desk commit(s) are only on this machine`,
@@ -1345,7 +1348,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     })
     return {
       desk_note,
-      ...(left === null || unreadableStatus ? {} : { desk_unpushed: left }),
+      ...(left === null || unreadableStatus || left === 0 ? {} : { desk_unpushed: left }),
       desk_push_blocked: recorded.reason ?? null,
       ...(partial ? { desk_partial_delivery: true } : {}),
       ...(blocking.length > 0 ? { desk_blocking: blocking } : {}),

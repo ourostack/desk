@@ -97,6 +97,7 @@ test("duplicate next-step markers: the first outside a fence is replaced and the
   const body = "Intro\n\n**Next step:** one\n\n**Next step:** two\nstill two\n\nTail\n\n**Next step:** three"
   assert.equal(replaceNextStep(body, "new"), "Intro\n\n**Next step:** new\n\nTail\n")
   assert.equal(replaceNextStep("**Next step:** a\n**Next step:** b\n", "n"), "**Next step:** n\n")
+  assert.equal(replaceNextStep("**Next step:** a\n**Next step:** b\n**Blocker:** waiting on review\n", "n"), "**Next step:** n\n**Blocker:** waiting on review\n")
 })
 
 test("CRLF cards stay CRLF", () => {

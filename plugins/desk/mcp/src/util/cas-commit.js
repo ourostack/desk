@@ -106,6 +106,31 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const held = (reason, extra = {}) => ({ state: "held", reason, ...extra })
 
 /**
+ * Reads the checked-out branch from `git symbolic-ref --short -q HEAD`, separating a branch (`branch`),
+ * a positively detached HEAD (`detached`, exit 1 without cut-off), a budget-skipped call (`not_run`),
+ * and any other Git read failure (`unreadable`, carrying `stderr`).
+ */
+function readCurrentBranch(spawnGit, root) {
+  const read = git(spawnGit, root, ["symbolic-ref", "--short", "-q", "HEAD"])
+  if (read.ok) {
+    const branch = read.stdout.trim()
+    return branch === "" ? { state: "unreadable", stderr: "git symbolic-ref returned an empty branch name" } : { state: "branch", branch }
+  }
+  if (read.notRun) return { state: "not_run", stderr: read.stderr }
+  if (!read.cut && read.status === 1) return { state: "detached" }
+  return { state: "unreadable", stderr: read.stderr }
+}
+
+function verifyBranch(spawnGit, root, branch, phase) {
+  const current = readCurrentBranch(spawnGit, root)
+  if (current.state === "not_run") return held("nothing was committed: the commit's time budget ran out before the branch was moved")
+  if (current.state === "unreadable") return { state: "unknown", reason: `git symbolic-ref could not read HEAD ${phase}: ${current.stderr}; the branch was not moved` }
+  if (current.state === "detached") return held(`nothing was committed: the checkout left ${branch} ${phase} (HEAD is now detached)`)
+  if (current.branch !== branch) return held(`nothing was committed: the checkout left ${branch} ${phase} (HEAD is now on ${current.branch})`)
+  return null
+}
+
+/**
  * The one commit of exactly `wanted` at `paths` on exactly `head` of `branch`. Two options a caller other than the hand finish
  * needs, both off by default so the hand finish is unchanged: `toolCommit` keeps Desk's own commit marker in what Git and the
  * hooks see (a Desk tool's commit, which the card guard lets through), and `deadline` holds every Git call it makes, the reads
@@ -138,8 +163,11 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const update = git(spawnGit, root, ["update-index", "-z", "--index-info"], { env: own, input: lines })
     if (!update.ok) return held(`nothing was committed: building the private index failed: ${update.stderr}`)
     // Read again before running anything: the private index is HEAD plus this change, so it is right only on that HEAD.
-    const branchNow = git(spawnGit, root, ["symbolic-ref", "--short", "-q", "HEAD"])
-    if (!branchNow.ok || branchNow.stdout.trim() !== branch || headOf(spawnGit, root, branch) !== head)
+    const leftBefore = verifyBranch(spawnGit, root, branch, "before the hooks ran")
+    if (leftBefore) return leftBefore
+    const headNow = headOf(spawnGit, root, branch)
+    if (headNow === null) return { state: "unknown", reason: "git rev-parse could not read HEAD: HEAD did not resolve; the branch was not moved" }
+    if (headNow !== head)
       return held(`nothing was committed: ${branch} moved after the checks; read back again from the start`, { moved: true })
     const tree = git(spawnGit, root, ["write-tree"], { env: own })
     if (!tree.ok) return held(`nothing was committed: git write-tree failed: ${tree.stderr}`)
@@ -183,8 +211,8 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     if (!made.ok) return held(`nothing was committed: git commit-tree failed: ${made.stderr}`)
     const commitId = made.stdout.trim()
     if (deadline !== null && Date.now() >= deadline.at) return held("nothing was committed: the commit's time budget ran out before the branch was moved")
-    const branchLast = git(spawnGit, root, ["symbolic-ref", "--short", "-q", "HEAD"])
-    if (!branchLast.ok || branchLast.stdout.trim() !== branch) return held(`nothing was committed: the checkout left ${branch} while the hooks ran`)
+    const leftAfter = verifyBranch(spawnGit, root, branch, "while the hooks ran")
+    if (leftAfter) return leftAfter
     const operationLast = operationAnswer(spawnGit, root)
     if (operationLast) return operationLast
     // The one dispatch that moves anything: a compare-and-swap of the branch from exactly the HEAD that was qualified. If any
@@ -265,4 +293,4 @@ function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
   return outside.length === 0 ? null : `outside the captured paths: ${outside.join(", ")}`
 }
 
-export { git, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted }
+export { git, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }

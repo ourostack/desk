@@ -34,7 +34,7 @@ import { spawnSync } from "node:child_process"
 import { indexEntries, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
-import { commitCaptured, git, headOf, held, operationAnswer, same, treeLines } from "./cas-commit.js"
+import { commitCaptured, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
@@ -55,9 +55,10 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   const wanted = [...expected].sort()
   const operation = operationAnswer(spawnGit, root)
   if (operation) return operation
-  const onBranch = git(spawnGit, root, ["symbolic-ref", "--short", "-q", "HEAD"])
-  if (!onBranch.ok) return held("the checkout is not on a branch now")
-  if (onBranch.stdout.trim() !== branch) return held(`the checkout is on ${onBranch.stdout.trim()} now, not ${branch}, where the change was made`)
+  const onBranch = readCurrentBranch(spawnGit, root)
+  if (onBranch.state === "unreadable") return { state: "unknown", reason: `git symbolic-ref could not read HEAD: ${onBranch.stderr}` }
+  if (onBranch.state === "detached") return held("the checkout is not on a branch now")
+  if (onBranch.branch !== branch) return held(`the checkout is on ${onBranch.branch} now, not ${branch}, where the change was made`)
   const head = headOf(spawnGit, root, branch)
   if (head === null) return { state: "unknown", reason: "Git could not read HEAD" }
   const now = head === "" ? [] : treeLines(spawnGit, root, head, paths)
