@@ -494,42 +494,120 @@ const isBotActor = (actor) => actor?.type === "Bot" || (actor?.login ?? "").toLo
  * (2026-12-07). Its answers take the REST shapes the judging reads; whatever it cannot answer whole is read over REST as before.
  */
 const NEWS_BATCH = 20
+const NEWS_MAX_PAGES = 5
 const ACTOR = "{ __typename login }"
 const SOURCE = "number body repository { nameWithOwner } labels(first: 100) { nodes { name } }"
-const NEWS_ITEMS = `pageInfo { hasNextPage } nodes { __typename
+const NEWS_COMMENTS = `totalCount pageInfo { hasNextPage endCursor } nodes { databaseId body createdAt updatedAt author ${ACTOR} }`
+const NEWS_ITEMS = `pageInfo { hasNextPage endCursor } nodes { __typename
   ... on LabeledEvent { createdAt actor ${ACTOR} label { name } } ... on UnlabeledEvent { createdAt actor ${ACTOR} label { name } }
   ... on ReopenedEvent { createdAt actor ${ACTOR} }
   ... on AssignedEvent { createdAt actor ${ACTOR} assignee { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } } }
   ... on UnassignedEvent { createdAt actor ${ACTOR} assignee { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } } }
   ... on CrossReferencedEvent { createdAt source { __typename ... on Issue { ${SOURCE} } ... on PullRequest { ${SOURCE} headRefName } } } }`
-const newsQuery = (items) => `query($owner: String!, $name: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { ${items.map(({ number, since }) => `i${number}: issue(number: ${number}) {
-  comments(last: 100) { totalCount nodes { databaseId body createdAt updatedAt author ${ACTOR} } }
-  timelineItems(since: ${JSON.stringify(since)}, first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) { ${NEWS_ITEMS} } }`).join(" ")} } }`
+const newsFields = ({ comments, timeline }) => [
+  ...(comments ? [`comments(first: ${PAGE}${comments.after ? `, after: ${JSON.stringify(comments.after)}` : ""}, orderBy: { field: UPDATED_AT, direction: DESC }) { ${NEWS_COMMENTS} }`] : []),
+  ...(timeline ? [`timelineItems(since: ${JSON.stringify(timeline.since)}, first: ${PAGE}${timeline.after ? `, after: ${JSON.stringify(timeline.after)}` : ""}, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CROSS_REFERENCED_EVENT]) { ${NEWS_ITEMS} }`] : []),
+].join(" ")
+const newsQuery = (entries) => `query($owner: String!, $name: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { ${entries.map((entry) => `i${entry.number}: issue(number: ${entry.number}) { ${newsFields(entry)} }`).join(" ")} } }`
 /** A GraphQL actor as REST names it: an app's login carries `[bot]` there and its type is Bot. A deleted account is null in both. */
 const restUser = (who) => (who ? { login: who.__typename === "Bot" ? `${who.login}[bot]` : who.login, type: who.__typename === "Bot" ? "Bot" : "User" } : null)
 const EVENT_NAMES = { LabeledEvent: "labeled", UnlabeledEvent: "unlabeled", ReopenedEvent: "reopened", AssignedEvent: "assigned", UnassignedEvent: "unassigned" }
+const validTime = (value) => typeof value === "string" && Number.isFinite(Date.parse(value))
+const beforeTime = (a, b) => validTime(a) && validTime(b) && Date.parse(a) < Date.parse(b)
+
+/** Alias names targeted by GraphQL errors under `repository.i<N>`, or null when any error is not scoped to a single issue alias. */
+function aliasFailures(errors) {
+  const failed = new Set()
+  for (const error of errors) {
+    const alias = Array.isArray(error?.path) && error.path[0] === "repository" && typeof error.path[1] === "string" && /^i\d+$/u.test(error.path[1]) ? error.path[1] : null
+    if (!alias) return null
+    failed.add(alias)
+  }
+  return failed
+}
+
+function applyCommentsPage(slot, conn) {
+  const nodes = Array.isArray(conn?.nodes) ? conn.nodes : null
+  const hasNext = conn?.pageInfo?.hasNextPage
+  const total = conn?.totalCount
+  if (!nodes || typeof hasNext !== "boolean" || !Number.isInteger(total)) {
+    slot.commentsDone = true
+    slot.commentsWhole = false
+    slot.commentsFloor = null
+    return
+  }
+  slot.commentsPages += 1
+  for (const n of nodes) {
+    if (!n) continue
+    const mapped = { id: n.databaseId, user: restUser(n.author), body: n.body, created_at: n.createdAt, updated_at: n.updatedAt }
+    const existing = slot.comments.get(mapped.id)
+    if (!existing || beforeTime(existing.updated_at, mapped.updated_at)) slot.comments.set(mapped.id, mapped)
+    if (validTime(mapped.updated_at) && (slot.commentsFloor === null || beforeTime(mapped.updated_at, slot.commentsFloor))) slot.commentsFloor = mapped.updated_at
+  }
+  if (!hasNext) {
+    slot.commentsDone = true
+    slot.commentsWhole = slot.comments.size >= total
+    return
+  }
+  // Comments are ordered by UPDATED_AT DESC, so once the oldest seen updatedAt is strictly before `slot.since`, every comment updated at or after `slot.since` (including edited older comments) is already in `slot.comments`.
+  const reached = beforeTime(slot.commentsFloor, slot.since)
+  const cursor = conn.pageInfo.endCursor
+  if (reached || slot.commentsPages >= NEWS_MAX_PAGES || typeof cursor !== "string" || !cursor || cursor === slot.commentsCursor) {
+    slot.commentsDone = true
+    if (!reached) slot.commentsFloor = null
+    return
+  }
+  slot.commentsCursor = cursor
+}
+
+function applyTimelinePage(slot, conn) {
+  const nodes = Array.isArray(conn?.nodes) ? conn.nodes : null
+  const hasNext = conn?.pageInfo?.hasNextPage
+  if (!nodes || typeof hasNext !== "boolean") {
+    slot.timelineDone = true
+    slot.eventsWhole = false
+    return
+  }
+  slot.timelinePages += 1
+  for (const n of nodes) if (n) slot.timeline.push(n)
+  if (!hasNext) {
+    slot.timelineDone = true
+    slot.eventsWhole = true
+    return
+  }
+  const cursor = conn.pageInfo.endCursor
+  if (slot.timelinePages >= NEWS_MAX_PAGES || typeof cursor !== "string" || !cursor || cursor === slot.timelineCursor) {
+    slot.timelineDone = true
+    slot.eventsWhole = false
+    return
+  }
+  slot.timelineCursor = cursor
+}
+
 /**
- * One issue's news as REST would have answered it, and whether each part is whole: every comment, every event since `since`.
- * A cross-reference whose source the token can't read comes as an empty source and is left out, as REST's timeline leaves it.
+ * One issue's news as REST would have answered it, and whether each part is whole: every comment (or every comment updated since
+ * `commentsFloor` under UPDATED_AT DESC), every event since `since`. A cross-reference whose source the token can't read comes as
+ * an empty source and is left out, as REST's timeline leaves it.
  */
-function restNews(found, since) {
-  const items = found.timelineItems.nodes
-  const sources = items.filter((n) => n.__typename === "CrossReferencedEvent" && n.source?.number)
+function restNews(slot) {
+  const items = slot.timeline
+  const sources = items.filter((n) => n.__typename === "CrossReferencedEvent" && n.source?.number && n.source.repository?.nameWithOwner)
   return {
-    since,
-    comments: found.comments.nodes.map((n) => ({ id: n.databaseId, user: restUser(n.author), body: n.body, created_at: n.createdAt, updated_at: n.updatedAt })),
-    commentsWhole: found.comments.totalCount <= found.comments.nodes.length,
-    eventsWhole: !found.timelineItems.pageInfo.hasNextPage,
+    since: slot.since,
+    comments: [...slot.comments.values()].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id),
+    commentsWhole: slot.commentsWhole,
+    commentsFloor: slot.commentsDone && !slot.commentsWhole ? slot.commentsFloor : null,
+    eventsWhole: slot.eventsWhole,
     // REST names an assignment's assignee as its actor and whoever made it as its assigner; GraphQL's actor is whoever made it.
     events: items.filter((n) => n.__typename in EVENT_NAMES).map((n) => ({ event: EVENT_NAMES[n.__typename], created_at: n.createdAt, ...("assignee" in n ? { actor: restUser(n.assignee), assignee: restUser(n.assignee), assigner: restUser(n.actor) } : { actor: restUser(n.actor) }), ...(n.label ? { label: { name: n.label.name } } : {}) })),
-    references: sources.map((n) => ({ event: "cross-referenced", created_at: n.createdAt, source: { type: "issue", issue: { number: n.source.number, body: n.source.body, repository_url: `https://api.github.com/repos/${n.source.repository.nameWithOwner}`, labels: n.source.labels.nodes.map((l) => ({ name: l.name })), ...(n.source.__typename === "PullRequest" ? { pull_request: {} } : {}) } } })),
+    references: sources.map((n) => ({ event: "cross-referenced", created_at: n.createdAt, source: { type: "issue", issue: { number: n.source.number, body: n.source.body, repository_url: `https://api.github.com/repos/${n.source.repository.nameWithOwner}`, labels: n.source.labels.nodes.filter(Boolean).map((l) => ({ name: l.name })), ...(n.source.__typename === "PullRequest" ? { pull_request: {} } : {}) } } })),
     heads: sources.filter((n) => n.source.__typename === "PullRequest").map((n) => [`${n.source.repository.nameWithOwner}#${n.source.number}`, n.source.headRefName]),
   }
 }
 /**
  * The API as the judging of `repo`'s changed issues sees it: their comments, events and cross-references from one GraphQL read
  * (`api.newsOf`, from a moment before the earliest any judging asks for), each REST read it cannot answer whole (more comments or
- * events than one page holds, another issue) asked over REST as before. A failed or unaffordable read leaves REST to answer everything.
+ * events than its pages hold, another issue) asked over REST as before. A failed or unaffordable read leaves REST to answer everything.
  */
 async function newsView(api, repo, items, affordable) {
   if (!api.newsOf || items.length === 0 || !affordable()) return api
@@ -542,11 +620,22 @@ async function newsView(api, repo, items, affordable) {
     comments: (r, n, since, stop) => {
       const x = of(r, n)
       if (x?.commentsWhole) return Promise.resolve(stop ? x.comments : x.comments.filter((c) => c.updated_at >= since))
-      if (x && stop?.(x.comments)) return Promise.resolve(x.comments)
+      if (x && !stop && beforeTime(x.commentsFloor, since)) return Promise.resolve(x.comments.filter((c) => c.updated_at >= since))
+      if (x && stop && validTime(x.commentsFloor)) {
+        // Every comment outside the UPDATED_AT DESC page(s) has createdAt <= updatedAt <= commentsFloor, so comments with createdAt > commentsFloor form a contiguous newest creation tail.
+        const tail = x.comments.filter((c) => beforeTime(x.commentsFloor, c.created_at))
+        if (tail.length > 0 && stop(tail)) return Promise.resolve(tail)
+      }
       return api.comments(r, n, since, stop)
     },
-    issueEvents: (r, n, since) => { const x = of(r, n); return x?.eventsWhole ? Promise.resolve(x.events) : api.issueEvents(r, n, since) },
-    timeline: (r, n, since) => { const x = of(r, n); return x?.eventsWhole ? Promise.resolve(x.references) : api.timeline(r, n, since) },
+    issueEvents: (r, n, since) => {
+      const x = of(r, n)
+      return x?.eventsWhole && beforeTime(x.since, since) ? Promise.resolve(x.events) : api.issueEvents(r, n, since)
+    },
+    timeline: (r, n, since) => {
+      const x = of(r, n)
+      return x?.eventsWhole && beforeTime(x.since, since) ? Promise.resolve(x.references) : api.timeline(r, n, since)
+    },
     pull: (r, n) => (heads.has(`${r}#${n}`) ? Promise.resolve({ head: { ref: heads.get(`${r}#${n}`) } }) : api.pull(r, n)),
   }
 }
@@ -1331,28 +1420,29 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     return { ok: response.ok, status: response.status, body: await response.json().catch(() => ({})) }
   }
   // GraphQL has its own quota window: its headers are kept apart from the REST reading, and a failure names this API.
-  const graphql = async (query, variables) => {
+  const graphql = async (query, variables, { allowPartial = false } = {}) => {
     const response = await readTwice("https://api.github.com/graphql", () => ({
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "desk-issue-drains", "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(30_000),
-    }))
+    })).catch(heldAsRateLimit)
     const remaining = response.headers.get("x-ratelimit-remaining")
     if (remaining !== null) meter.graphqlQuota = { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }
     const payload = response.ok ? await response.json().catch(() => null) : null
-    const limited = response.status === 429 || (response.status === 403 && remaining === "0") || (payload?.errors ?? []).some((error) => error?.type === "RATE_LIMITED")
+    const errors = Array.isArray(payload?.errors) ? payload.errors : []
+    const limited = response.status === 429 || (response.status === 403 && remaining === "0") || errors.some((error) => error?.type === "RATE_LIMITED")
     if (limited) {
       const reset = Number(response.headers.get("x-ratelimit-reset"))
       const until = Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000).toISOString() : "the next window"
       throw Object.assign(new Error(`Wait for the quota to reset: GitHub's hourly GraphQL limit is used up, rate limited until ${until} (HTTP ${response.status} for /graphql)`), { code: "drains_rate_limited", status: response.status, rateLimited: true })
     }
     if (!response.ok) throw failedAnswer(response.status, "/graphql")
-    if (!payload || (Array.isArray(payload.errors) && payload.errors.length > 0) || typeof payload.data !== "object" || payload.data === null) {
-      const said = Array.isArray(payload?.errors) ? payload.errors.map((error) => String(error?.message ?? "")).join("; ").slice(0, 160) : "no data"
+    if (!payload || typeof payload.data !== "object" || payload.data === null || (!allowPartial && errors.length > 0)) {
+      const said = errors.length > 0 ? errors.map((error) => String(error?.message ?? "")).join("; ").slice(0, 160) : "no data"
       throw Object.assign(new Error(`Read GitHub's answer, then retry on the next poll: its GraphQL answer for the issue's edit history was refused or unreadable (${said}); that is not by itself a credential problem`), { code: "drains_graphql_failed" })
     }
-    return payload.data
+    return allowPartial ? { data: payload.data, errors } : payload.data
   }
   // One page of an issue's edit history, from its start or, with `backward`, from its end, after `cursor`. `hasMore` says whether
   // more lies beyond in that direction; `total` and `updatedAt` are the issue's as this page saw them.
@@ -1401,18 +1491,52 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     editPage,
     graphqlCost: () => meter.graphqlCost,
     calls: () => ({ total: meter.total, notModified: meter.notModified }),
-    // A batch is read only while `affordable()` (the GraphQL quota above its reserve); a batch that fails ends the read, and what
-    // the batches before it answered is kept: the rest are read over REST.
+    // A batch is read only while `affordable()` (the GraphQL quota above its reserve). Each issue's comments and timeline follow
+    // independent cursors across bounded follow-up rounds; alias-scoped GraphQL errors leave only the failed issue(s) to REST while
+    // keeping sibling issues and remaining batches; a batch-wide or transport failure ends the read and keeps earlier completed answers.
     newsOf: async (repo, items, affordable = () => true) => {
       const [owner, name] = repo.split("/")
       const out = new Map()
       for (let at = 0; at < items.length && affordable(); at += NEWS_BATCH) {
-        const part = items.slice(at, at + NEWS_BATCH)
-        const data = await graphql(newsQuery(part), { owner, name }).catch(() => null)
-        if (!data) break
-        if (Number.isFinite(data.rateLimit.cost)) meter.graphqlCost = data.rateLimit.cost
-        // An issue gone since the list was read has no answer: it is read over REST, which says so.
-        for (const { number, since } of part) if (data.repository[`i${number}`]) out.set(number, restNews(data.repository[`i${number}`], since))
+        const batch = items.slice(at, at + NEWS_BATCH).map(({ number, since }) => ({
+          number, since,
+          comments: new Map(), commentsWhole: false, commentsFloor: null, commentsDone: false, commentsCursor: null, commentsPages: 0,
+          timeline: [], eventsWhole: false, timelineDone: false, timelineCursor: null, timelinePages: 0,
+          touched: false,
+        }))
+        const byNumber = new Map(batch.map((slot) => [slot.number, slot]))
+        let aborted = false
+        while (affordable()) {
+          const entries = batch
+            .filter((slot) => !slot.commentsDone || !slot.timelineDone)
+            .map((slot) => ({
+              number: slot.number,
+              comments: slot.commentsDone ? null : { after: slot.commentsCursor },
+              timeline: slot.timelineDone ? null : { since: slot.since, after: slot.timelineCursor },
+            }))
+          if (entries.length === 0) break
+          const answer = await graphql(newsQuery(entries), { owner, name }, { allowPartial: true }).catch(() => null)
+          if (!answer) { aborted = true; break }
+          if (Number.isFinite(answer.data.rateLimit?.cost)) meter.graphqlCost = answer.data.rateLimit.cost
+          const failed = aliasFailures(answer.errors)
+          const repository = answer.data.repository
+          if (!failed || !repository) { aborted = true; break }
+          for (const entry of entries) {
+            const slot = byNumber.get(entry.number)
+            const alias = `i${entry.number}`
+            const found = failed.has(alias) ? null : repository[alias]
+            if (!found) {
+              if (entry.comments) { slot.commentsDone = true; slot.commentsWhole = false; slot.commentsFloor = null }
+              if (entry.timeline) { slot.timelineDone = true; slot.eventsWhole = false }
+              continue
+            }
+            slot.touched = true
+            if (entry.comments) applyCommentsPage(slot, found.comments)
+            if (entry.timeline) applyTimelinePage(slot, found.timelineItems)
+          }
+        }
+        for (const slot of batch) if (slot.touched) out.set(slot.number, restNews(slot))
+        if (aborted) break
       }
       return out
     },

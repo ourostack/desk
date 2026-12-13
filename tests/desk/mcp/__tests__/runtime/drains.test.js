@@ -122,17 +122,17 @@ test("a poll reads its changed issues' comments, events and cross-references in 
   w.pull = async (_repo, n) => { rest.push(`pull ${n}`); return {} }
   const asked = []
   const reference = (number, extra = {}) => ({ event: "cross-referenced", created_at: T(5), source: { type: "issue", issue: { number, body: "", repository_url: `https://api.github.com/repos/${DRAIN.repo}`, labels: [], ...extra } } })
-  const whole = { since: "", commentsWhole: true, eventsWhole: true, events: [], references: [], heads: [] }
+  const whole = { since: "", commentsWhole: true, commentsFloor: null, eventsWhole: true, events: [], references: [], heads: [] }
   w.api.newsOf = async (repo, items) => {
     asked.push([repo, items])
     return new Map([
       [1, { ...whole, since: items[0].since, comments: [{ id: 9, user: { login: "someone", type: "User" }, body: "Still broken.", created_at: T(5), updated_at: T(5) }] }],
       [2, { ...whole, since: items[1].since, comments: [], events: [labelEvent(T(5), "bug")] }],
-      [3, { ...whole, since: items[2].since, comments: [], commentsWhole: false, eventsWhole: false }],
+      [3, { ...whole, since: items[2].since, comments: [], commentsWhole: false, commentsFloor: null, eventsWhole: false }],
       [4, { ...whole, since: items[3].since, comments: [], references: [reference(12, { pull_request: {} })], heads: [[`${DRAIN.repo}#12`, "drain/4"]] }],
       [5, { ...whole, since: items[4].since, comments: [], references: [reference(40)] }],
-      // More comments than one page: a bot's comment is compared with its previous one from the page the read holds.
-      [6, { ...whole, since: items[5].since, commentsWhole: false, comments: [{ ...bot, id: 60, body: "Build passed in run 1.", created_at: T(1), updated_at: T(1) }] }],
+      // More comments than one page: UPDATED_AT DESC reaches before T(0) (`commentsFloor: "2026-11-13T00:55:00Z"`), so both the new bot comment and its contiguous earlier comment (from before T(0)) are answered without REST.
+      [6, { ...whole, since: items[5].since, commentsWhole: false, commentsFloor: "2026-11-13T00:55:00Z", comments: [{ ...bot, id: 60, body: "Build passed in run 1.", created_at: "2026-11-13T00:58:00Z", updated_at: "2026-11-13T00:58:00Z" }, bot] }],
       [7, { ...whole, since: items[6].since, comments: [], references: [reference(41, { repository_url: "https://api.github.com/repos/other/repo" })] }],
     ])
   }
@@ -140,19 +140,20 @@ test("a poll reads its changed issues' comments, events and cross-references in 
   await w.poll()
   assert.deepEqual(asked, [[DRAIN.repo, [1, 2, 3, 4, 5, 6, 7].map((number) => ({ number, since: "2026-11-13T00:58:59Z" }))]], "one read for every changed issue, from a minute (and a second: GraphQL's since leaves its own second out) before it was last seen")
   assert.deepEqual(w.sent, [[DRAIN.session, "New or changed issues in acme/widgets: #1 Issue 1 (comment 9 by someone), #2 Issue 2 (labeled bug), #3 Issue 3 (cross-reference from acme/widgets#77), #5 Issue 5 (cross-reference from acme/widgets#40), #7 Issue 7 (cross-reference from other/repo#41). Drain them."]])
-  assert.deepEqual(rest, ["comments 3", "events 3", "timeline 3", "pull 77", "comments 3", "comments 77", "comments 40", "comments 6", "comments 41"], "over REST only what the read can't answer whole (#3's page-limited comments and events, a pull request it didn't name, #6's comments since its last revision) and other issues' comments; a drain pull request's branch, and a bot's previous comment within the page, come from the read")
+  assert.deepEqual(rest, ["comments 3", "events 3", "timeline 3", "pull 77", "comments 3", "comments 77", "comments 40", "comments 41"], "over REST only what the read can't answer whole (#3's page-limited comments and events, a pull request it didn't name) and other issues' comments; #6's >100-comment page, a drain pull request's branch, and a bot's previous comment within the contiguous tail all come from GraphQL")
   rest.length = 0
   w.api.graphqlQuota = () => ({ remaining: 10, limit: 5000, reset: NOW / 1000 + 600 })
   w.issues = [issue(1, T(9)), ...[2, 3, 4, 5, 6, 7].map((n) => issue(n, T(5)))]
   asked.length = 0
   await w.poll()
   assert.deepEqual([asked, rest], [[], ["comments 1", "events 1", "timeline 1"]], "a GraphQL quota at its reserve reads nothing over GraphQL")
-  delete w.api.graphqlQuota
-  w.api.newsOf = async () => { throw new Error("refused") }
+  w.api.graphqlQuota = () => ({ remaining: 5000, limit: 5000, reset: NOW / 1000 + 600 })
+  let failed = 0
+  w.api.newsOf = async () => { failed += 1; throw new Error("refused") }
   w.issues = [issue(1, T(12)), ...[2, 3, 4, 5, 6, 7].map((n) => issue(n, T(5)))]
   rest.length = 0
   await w.poll()
-  assert.deepEqual(rest, ["comments 1", "events 1", "timeline 1"], "a GraphQL read that fails leaves REST to answer, as before")
+  assert.deepEqual([failed, rest], [1, ["comments 1", "events 1", "timeline 1"]], "a GraphQL read that fails leaves REST to answer, as before")
 })
 
 test("does not wake when the drain's label changes land after its status comment, nor when it edits that comment again", async () => {
@@ -1424,16 +1425,17 @@ test("newsOf reads the changed issues in one GraphQL query and answers in REST's
   const spawn = () => ({ status: 0, stdout: "tok" })
   const bodies = []
   const answer = { data: { rateLimit: { cost: 1 }, repository: {
-    i7: { comments: { totalCount: 2, nodes: [{ databaseId: 70, body: "Report.", createdAt: "a", updatedAt: "b", author: { __typename: "Bot", login: "github-actions" } }, { databaseId: 71, body: "Old.", createdAt: "a", updatedAt: "a", author: null }] },
-      timelineItems: { pageInfo: { hasNextPage: false }, nodes: [
+    i7: { comments: { totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [null, { databaseId: 71, body: "Old.", createdAt: "a", updatedAt: "a", author: null }, { databaseId: 70, body: "Report.", createdAt: "a", updatedAt: "b", author: { __typename: "Bot", login: "github-actions" } }] },
+      timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+        null,
         { __typename: "LabeledEvent", createdAt: "c", actor: { __typename: "User", login: "ari" }, label: { name: "bug" } },
         { __typename: "AssignedEvent", createdAt: "d", actor: { __typename: "User", login: "ari" }, assignee: { __typename: "User", login: "lee" } },
-        { __typename: "CrossReferencedEvent", createdAt: "e", source: { __typename: "PullRequest", number: 12, body: "Fixes #7", headRefName: "drain/7", repository: { nameWithOwner: "o/r" }, labels: { nodes: [{ name: "drain: fixing" }] } } },
+        { __typename: "CrossReferencedEvent", createdAt: "e", source: { __typename: "PullRequest", number: 12, body: "Fixes #7", headRefName: "drain/7", repository: { nameWithOwner: "o/r" }, labels: { nodes: [null, { name: "drain: fixing" }] } } },
         { __typename: "CrossReferencedEvent", createdAt: "f", source: { __typename: "Issue", number: 3, body: "See #7", repository: { nameWithOwner: "o/s" }, labels: { nodes: [] } } },
         { __typename: "CrossReferencedEvent", createdAt: "g", source: {} },
         { __typename: "ReopenedEvent", createdAt: "h", actor: null },
       ] } },
-    i8: { comments: { totalCount: 101, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: true }, nodes: [] } },
+    i8: { comments: { totalCount: 101, pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } },
   } } }
   const fetchImpl = async (url, init) => { bodies.push([url, JSON.parse(init.body)]); return response(answer) }
   const api = await connectGithub("work", { spawn, fetchImpl, login: "work" })
@@ -1441,19 +1443,19 @@ test("newsOf reads the changed issues in one GraphQL query and answers in REST's
   assert.equal(bodies.length, 1)
   assert.equal(bodies[0][0], "https://api.github.com/graphql")
   assert.deepEqual(bodies[0][1].variables, { owner: "o", name: "r" })
-  assert.match(bodies[0][1].query, /i7: issue\(number: 7\)[\s\S]*timelineItems\(since: "2026-12-07T10:00:00Z"[\s\S]*i8: issue\(number: 8\)/u)
+  assert.match(bodies[0][1].query, /i7: issue\(number: 7\)[\s\S]*comments\(first: 100, orderBy: \{ field: UPDATED_AT, direction: DESC \}\)[\s\S]*timelineItems\(since: "2026-12-07T10:00:00Z"[\s\S]*i8: issue\(number: 8\)/u)
   assert.deepEqual(news.get(7), {
-    since: "2026-12-07T10:00:00Z", commentsWhole: true, eventsWhole: true,
+    since: "2026-12-07T10:00:00Z", commentsWhole: true, commentsFloor: null, eventsWhole: true,
     comments: [{ id: 70, user: { login: "github-actions[bot]", type: "Bot" }, body: "Report.", created_at: "a", updated_at: "b" }, { id: 71, user: null, body: "Old.", created_at: "a", updated_at: "a" }],
     events: [{ event: "labeled", created_at: "c", actor: { login: "ari", type: "User" }, label: { name: "bug" } }, { event: "assigned", created_at: "d", actor: { login: "lee", type: "User" }, assignee: { login: "lee", type: "User" }, assigner: { login: "ari", type: "User" } }, { event: "reopened", created_at: "h", actor: null }],
     references: [{ event: "cross-referenced", created_at: "e", source: { type: "issue", issue: { number: 12, body: "Fixes #7", repository_url: "https://api.github.com/repos/o/r", labels: [{ name: "drain: fixing" }], pull_request: {} } } }, { event: "cross-referenced", created_at: "f", source: { type: "issue", issue: { number: 3, body: "See #7", repository_url: "https://api.github.com/repos/o/s", labels: [] } } }],
     heads: [["o/r#12", "drain/7"]],
   })
-  matches(news.get(8), { commentsWhole: false, eventsWhole: false })
+  matches(news.get(8), { commentsWhole: false, commentsFloor: null, eventsWhole: false })
   assert.deepEqual(api.calls(), { total: 1, notModified: 0 })
   // 21 issues are two batches: a second that fails keeps what the first answered, and none is read while the quota says no.
   const many = Array.from({ length: 21 }, (_, i) => ({ number: 100 + i, since: "s" }))
-  const first = { data: { rateLimit: { cost: null }, repository: Object.fromEntries(many.slice(1, 20).map(({ number }) => [`i${number}`, { comments: { totalCount: 0, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] } }])) } }
+  const first = { data: { rateLimit: { cost: null }, repository: Object.fromEntries(many.slice(1, 20).map(({ number }) => [`i${number}`, { comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }])) } }
   const queue = [response(first), response({}, { status: 502 }), response({}, { status: 502 })]
   const batched = await connectGithub("work", { spawn, fetchImpl: async () => queue.shift(), login: "work" })
   assert.deepEqual([...(await batched.newsOf("o/r", many)).keys()], many.slice(1, 20).map(({ number }) => number), "an issue gone from the answer is left to REST")
@@ -3188,3 +3190,411 @@ test("a repository with no open issues still records a cursor on seed so later p
   assert.equal(opens, 1, "between hourly full syncs an empty repository uses changedIssues with ETag")
   assert.equal(deltas, 2)
 })
+
+test("batched GraphQL catches old-comment edits on >100-comment issues with zero REST calls, preserves chronological comment order, and refuses non-contiguous edited comments in repeatsPrevious (#2282)", async () => {
+  const spawn = () => ({ status: 0, stdout: "tok" })
+  const restCalls = []
+  let graphqlCalls = 0
+  const digest = (title, body) => createHash("sha1").update(`${title}\n${body}`).digest("hex").slice(0, 16)
+  const makeIssue = (number, updated_at, title = `Issue ${number}`) => ({ number, title, body: "body", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at })
+  const seed = (numbers, updatedAt) => Object.fromEntries(numbers.map((n) => [n, { updatedAt, digest: digest(`Issue ${n}`, "body"), title: `Issue ${n}` }]))
+
+  // Poll 1: 5 changed issues in one poll -> 1 GraphQL call, 0 REST comments/events/timeline/pulls calls:
+  // #1: >100 comments where comment #1 from 6 months ago was just edited; #2: two comments returned DESC by UPDATED_AT wake with oldest created first;
+  // #3: >100 comments where an edited old status comment suppresses PR #55 cross-ref via recentComments; #4: drain-branch PR cross-ref suppressed via headRefName; #5: quiet drain label.
+  const gqlReply1 = {
+    data: {
+      rateLimit: { cost: 1 },
+      repository: {
+        i1: {
+          comments: {
+            totalCount: 500,
+            pageInfo: { hasNextPage: true, endCursor: "c1" },
+            nodes: [
+              { databaseId: 1, body: "Edited old comment!", createdAt: "2026-05-01T00:00:00Z", updatedAt: T(5), author: { __typename: "User", login: "alice" } },
+              { databaseId: 499, body: "Older", createdAt: "2026-11-10T00:00:00Z", updatedAt: "2026-11-10T00:00:00Z", author: { __typename: "User", login: "bob" } },
+            ],
+          },
+          timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+        },
+        i2: {
+          comments: {
+            totalCount: 2,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              { databaseId: 20, body: "Second", createdAt: T(6), updatedAt: T(6), author: { __typename: "User", login: "carol" } },
+              { databaseId: 10, body: "First", createdAt: T(5), updatedAt: T(5), author: { __typename: "User", login: "bob" } },
+            ],
+          },
+          timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+        },
+        i3: {
+          comments: {
+            totalCount: 300,
+            pageInfo: { hasNextPage: true, endCursor: "c3" },
+            nodes: [
+              { databaseId: 2, body: `${DRAIN_STATUS_MARKER} linked PR #55`, createdAt: "2026-06-01T00:00:00Z", updatedAt: T(5), author: { __typename: "User", login: "maintainer" } },
+              { databaseId: 299, body: "Old", createdAt: "2026-11-10T00:00:00Z", updatedAt: "2026-11-10T00:00:00Z", author: { __typename: "User", login: "bob" } },
+            ],
+          },
+          timelineItems: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [{ __typename: "CrossReferencedEvent", createdAt: T(5), source: { __typename: "PullRequest", number: 55, body: "Fixes #3", headRefName: "feature/x", repository: { nameWithOwner: "o/r" }, labels: { nodes: [] } } }],
+          },
+        },
+        i4: {
+          comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          timelineItems: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [{ __typename: "CrossReferencedEvent", createdAt: T(5), source: { __typename: "PullRequest", number: 77, body: "Fixes #4", headRefName: "drain/4", repository: { nameWithOwner: "o/r" }, labels: { nodes: [] } } }],
+          },
+        },
+        i5: {
+          comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ __typename: "LabeledEvent", createdAt: T(5), actor: { __typename: "User", login: "maintainer" }, label: { name: "drain: triaged" } }] },
+        },
+      },
+    },
+  }
+  const fetchImpl = async (url) => {
+    const { pathname } = new URL(url)
+    if (pathname === "/graphql") {
+      graphqlCalls += 1
+      return response(gqlReply1, { headers: { "x-ratelimit-remaining": "4900", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "2000" } })
+    }
+    if (pathname === "/repos/o/r/issues") return response([1, 2, 3, 4, 5].map((n) => makeIssue(n, T(5))), { headers: { "x-ratelimit-remaining": "4800", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "2000" } })
+    restCalls.push(pathname)
+    return response([])
+  }
+  const states = { "o/r": { seeded: true, login: "maintainer", loginAt: new Date(NOW).toISOString(), seen: seed([1, 2, 3, 4, 5], T(0)), pending: [], turns: [] } }
+  await pollDrain({ repo: "o/r", account: "maintainer", session: "s" }, states, { connect: (account, { login }) => connectGithub(account, { spawn, fetchImpl, env: { PATH: "/bin" }, login }), now: NOW + 600_000 })
+  assert.equal(graphqlCalls, 1, "all 5 changed issues read in one batched GraphQL query")
+  assert.deepEqual(restCalls, [], "zero REST comments/events/timeline/pulls calls for all 5 issues")
+  assert.deepEqual(states["o/r"].pending.map((e) => [e.number, e.why]), [[1, "comment 1 by alice"], [2, "comment 10 by bob"]])
+  assert.equal(states["o/r"].quota.remaining, 4800, "REST quota stays separate from GraphQL quota")
+  assert.equal(states["o/r"].graphqlQuota.remaining, 4900, "GraphQL quota recorded separately")
+
+  // Poll 2: edited old bot comment on a >100-comment issue is excluded from the contiguous creation tail, so repeatsPrevious falls back to REST and finds the real previous comment ("Build FAILED") instead of falsely suppressing #501.
+  const restLookback = []
+  const fetchLookback = async (url) => {
+    const { pathname } = new URL(url)
+    if (pathname === "/graphql") {
+      return response({
+        data: {
+          rateLimit: { cost: 1 },
+          repository: {
+            i6: {
+              comments: {
+                totalCount: 501,
+                pageInfo: { hasNextPage: true, endCursor: "c6" },
+                nodes: [
+                  { databaseId: 501, body: "Build passed", createdAt: T(5), updatedAt: T(5), author: { __typename: "Bot", login: "ci" } },
+                  { databaseId: 10, body: "Build passed", createdAt: "2026-01-02T00:00:00Z", updatedAt: "2026-11-13T00:59:00Z", author: { __typename: "Bot", login: "ci" } },
+                  { databaseId: 490, body: "Noise", createdAt: "2026-11-12T00:00:00Z", updatedAt: "2026-11-12T00:00:00Z", author: { __typename: "User", login: "bob" } },
+                ],
+              },
+              timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            },
+          },
+        },
+      })
+    }
+    if (pathname === "/repos/o/r/issues") return response([makeIssue(6, T(5))])
+    restLookback.push(pathname)
+    return response([
+      { id: 10, user: { login: "ci[bot]", type: "Bot" }, body: "Build passed", created_at: "2026-01-02T00:00:00Z", updated_at: "2026-11-13T00:59:00Z" },
+      { id: 450, user: { login: "ci[bot]", type: "Bot" }, body: "Build FAILED", created_at: "2026-11-11T00:00:00Z", updated_at: "2026-11-11T00:00:00Z" },
+      { id: 501, user: { login: "ci[bot]", type: "Bot" }, body: "Build passed", created_at: T(5), updated_at: T(5) },
+    ])
+  }
+  const states2 = { "o/r": { seeded: true, login: "maintainer", loginAt: new Date(NOW).toISOString(), seen: seed([6], T(0)), pending: [], turns: [] } }
+  await pollDrain({ repo: "o/r", account: "maintainer", session: "s" }, states2, { connect: (account, { login }) => connectGithub(account, { spawn, fetchImpl: fetchLookback, env: { PATH: "/bin" }, login }), now: NOW + 600_000 })
+  assert.deepEqual(restLookback, ["/repos/o/r/issues/6/comments"], "edited old comment is not trusted as contiguous previous comment")
+  assert.deepEqual(states2["o/r"].pending.map((e) => [e.number, e.why]), [[6, "comment 501 by ci[bot]"]])
+})
+
+test("newsOf paginates comments and timelineItems on independent cursors and stops safely on stalled cursors, page caps, malformed pages, and quota exhaustion (#2282)", async () => {
+  const spawn = () => ({ status: 0, stdout: "tok" })
+  const queries = []
+  const rounds = [
+    // Round 1: #10 finishes comments & needs timeline page 2; #11 finishes timeline & needs comments page 2; #12 finishes both.
+    response({
+      data: {
+        rateLimit: { cost: 1 },
+        repository: {
+          i10: {
+            comments: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ databaseId: 1, body: "hi", createdAt: T(1), updatedAt: T(1), author: { __typename: "User", login: "a" } }] },
+            timelineItems: { pageInfo: { hasNextPage: true, endCursor: "t1" }, nodes: [{ __typename: "LabeledEvent", createdAt: T(2), actor: { __typename: "User", login: "a" }, label: { name: "l1" } }] },
+          },
+          i11: {
+            comments: { totalCount: 150, pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [{ databaseId: 11, body: "v1", createdAt: T(4), updatedAt: T(5), author: { __typename: "User", login: "a" } }, { databaseId: 12, body: "same", createdAt: T(3), updatedAt: T(4), author: { __typename: "User", login: "a" } }] },
+            timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+          i12: {
+            comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    }),
+    // Round 2: ONLY i10.timelineItems(after: "t1") and i11.comments(after: "c1") are requested; duplicate databaseIds keep newer updatedAt.
+    response({
+      data: {
+        rateLimit: { cost: 1 },
+        repository: {
+          i10: {
+            timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ __typename: "LabeledEvent", createdAt: T(5), actor: { __typename: "User", login: "a" }, label: { name: "l2" } }] },
+          },
+          i11: {
+            comments: {
+              totalCount: 150,
+              pageInfo: { hasNextPage: true, endCursor: "c2" },
+              nodes: [
+                { databaseId: 11, body: "v2", createdAt: T(4), updatedAt: T(6), author: { __typename: "User", login: "a" } },
+                { databaseId: 12, body: "same", createdAt: T(3), updatedAt: T(4), author: { __typename: "User", login: "a" } },
+                { databaseId: 13, body: "old", createdAt: "2026-11-13T00:55:00Z", updatedAt: "2026-11-13T00:55:00Z", author: { __typename: "User", login: "a" } },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  ]
+  const api = await connectGithub("work", {
+    spawn,
+    login: "work",
+    fetchImpl: async (_url, init) => { queries.push(JSON.parse(init.body).query); return rounds.shift() },
+  })
+  const news = await api.newsOf("o/r", [10, 11, 12].map((number) => ({ number, since: T(0) })))
+  assert.equal(queries.length, 2)
+  assert.match(queries[1], /i10: issue\(number: 10\) \{ timelineItems\(since: "[^"]+", first: 100, after: "t1"/u)
+  assert.doesNotMatch(queries[1], /i10: issue\(number: 10\) \{ comments/u)
+  assert.match(queries[1], /i11: issue\(number: 11\) \{ comments\(first: 100, after: "c1", orderBy: \{ field: UPDATED_AT, direction: DESC \}\)/u)
+  assert.doesNotMatch(queries[1], /i11: issue\(number: 11\) \{[^}]*timelineItems/u)
+  assert.doesNotMatch(queries[1], /i12:/u)
+  assert.equal(news.get(10).eventsWhole, true)
+  assert.deepEqual(news.get(10).events.map((e) => e.label.name), ["l1", "l2"])
+  assert.equal(news.get(11).commentsWhole, false)
+  assert.equal(news.get(11).commentsFloor, "2026-11-13T00:55:00Z")
+  assert.equal(news.get(11).comments.find((c) => c.id === 11).body, "v2")
+  assert.equal(news.get(11).comments.length, 3)
+
+  // Stalled cursors, malformed connections, page cap (5 pages), and mid-pagination quota stop all degrade to incomplete safely.
+  const guardRounds = [
+    response({
+      data: {
+        rateLimit: { cost: 1 },
+        repository: {
+          i1: { comments: { totalCount: 200, pageInfo: { hasNextPage: true, endCursor: "dup" }, nodes: [{ databaseId: 1, body: "x", createdAt: T(5), updatedAt: T(5), author: null }] }, timelineItems: { pageInfo: { hasNextPage: true, endCursor: "tdup" }, nodes: [] } },
+          i2: { comments: { totalCount: "bad" }, timelineItems: { nodes: null } },
+          i3: { comments: { totalCount: 600, pageInfo: { hasNextPage: true, endCursor: "p1" }, nodes: [{ databaseId: 31, body: "x", createdAt: T(5), updatedAt: T(5), author: null }] }, timelineItems: { pageInfo: { hasNextPage: true, endCursor: "tp1" }, nodes: [] } },
+        },
+      },
+    }),
+    response({
+      data: {
+        rateLimit: { cost: 1 },
+        repository: {
+          i1: { comments: { totalCount: 200, pageInfo: { hasNextPage: true, endCursor: "dup" }, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: true, endCursor: "tdup" }, nodes: [] } },
+          i3: { comments: { totalCount: 600, pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [{ databaseId: 32, body: "x", createdAt: T(5), updatedAt: T(5), author: null }] }, timelineItems: { pageInfo: { hasNextPage: true, endCursor: "tp2" }, nodes: [] } },
+        },
+      },
+    }),
+    ...[3, 4, 5].map((p) => response({
+      data: {
+        rateLimit: { cost: 1 },
+        repository: {
+          i3: { comments: { totalCount: 600, pageInfo: { hasNextPage: true, endCursor: `p${p}` }, nodes: [{ databaseId: 30 + p, body: "x", createdAt: T(5), updatedAt: T(5), author: null }] }, timelineItems: { pageInfo: { hasNextPage: true, endCursor: `tp${p}` }, nodes: [] } },
+        },
+      },
+    })),
+  ]
+  const guarded = await connectGithub("work", { spawn, login: "work", fetchImpl: async () => guardRounds.shift() })
+  const out = await guarded.newsOf("o/r", [1, 2, 3].map((number) => ({ number, since: T(0) })))
+  assert.equal(guardRounds.length, 0, "stops after 5 pages without looping")
+  for (const n of [1, 2, 3]) matches(out.get(n), { commentsWhole: false, commentsFloor: null, eventsWhole: false })
+
+  // Mid-pagination quota stop keeps round-1 finished connections and clears unfinished floor.
+  let checks = 0
+  const quotaApi = await connectGithub("work", {
+    spawn,
+    login: "work",
+    fetchImpl: async () => response({
+      data: {
+        rateLimit: { cost: 1 },
+        repository: {
+          i9: {
+            comments: { totalCount: 200, pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [{ databaseId: 1, body: "x", createdAt: T(5), updatedAt: T(5), author: null }] },
+            timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    }),
+  })
+  const partialQuota = await quotaApi.newsOf("o/r", [{ number: 9, since: T(0) }], () => ++checks <= 2)
+  matches(partialQuota.get(9), { commentsWhole: false, commentsFloor: null, eventsWhole: true })
+})
+
+test("partial-alias GraphQL errors retain the failed issue's seen marker while advancing siblings and continuing later batches (#2282)", async () => {
+  const spawn = () => ({ status: 0, stdout: "tok" })
+  const digest = (title, body) => createHash("sha1").update(`${title}\n${body}`).digest("hex").slice(0, 16)
+  const makeIssue = (number, updated_at) => ({ number, title: `Issue ${number}`, body: "body", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at })
+  const restCalls = []
+  const fetchImpl = async (url) => {
+    const { pathname } = new URL(url)
+    if (pathname === "/graphql") {
+      return response({
+        data: {
+          rateLimit: { cost: 1 },
+          repository: {
+            i1: { comments: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ databaseId: 91, body: "Needs work", createdAt: T(5), updatedAt: T(5), author: { __typename: "User", login: "alice" } }] }, timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+            i2: null,
+            i3: { comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ __typename: "LabeledEvent", createdAt: T(5), actor: { __typename: "User", login: "maintainer" }, label: { name: "drain: triaged" } }] } },
+          },
+        },
+        errors: [{ type: "NOT_FOUND", path: ["repository", "i2"], message: "Could not resolve to an Issue with the number of 2." }],
+      })
+    }
+    if (pathname === "/repos/o/r/issues") return response([1, 2, 3].map((n) => makeIssue(n, T(5))))
+    restCalls.push(pathname)
+    return response({}, { status: 404 })
+  }
+  const before2 = { updatedAt: T(0), digest: digest("Issue 2", "body"), title: "Issue 2" }
+  const states = {
+    "o/r": {
+      seeded: true,
+      login: "maintainer",
+      loginAt: new Date(NOW).toISOString(),
+      etag: { since: T(0), tag: '"old"' },
+      seen: {
+        1: { updatedAt: T(0), digest: digest("Issue 1", "body"), title: "Issue 1" },
+        2: before2,
+        3: { updatedAt: T(0), digest: digest("Issue 3", "body"), title: "Issue 3" },
+      },
+      pending: [],
+      turns: [],
+    },
+  }
+  await pollDrain({ repo: "o/r", account: "maintainer", session: "s" }, states, { connect: (account, { login }) => connectGithub(account, { spawn, fetchImpl, env: { PATH: "/bin" }, login }), now: NOW + 600_000 })
+  assert.deepEqual(restCalls, ["/repos/o/r/issues/2/comments"], "only the failed alias falls back to REST; siblings pay zero REST calls")
+  assert.deepEqual(states["o/r"].pending.map((e) => [e.number, e.why]), [[1, "comment 91 by alice"]])
+  assert.equal(states["o/r"].seen[1].updatedAt, T(5), "woken sibling advances seen marker")
+  assert.equal(states["o/r"].seen[3].updatedAt, T(5), "quiet sibling advances seen marker")
+  assert.deepEqual(states["o/r"].seen[2], before2, "failed issue retains its earlier seen marker")
+  assert.equal(states["o/r"].etag, undefined, "etag cleared while an issue is deferred")
+  assert.match(states["o/r"].lastError, /#2/u)
+
+  // Follow-up round alias errors invalidate only the failed connection while preserving the sibling connection,
+  // and a batch-1 alias error does not abort batch 2 whereas a batch-wide error does.
+  const many = Array.from({ length: 21 }, (_, i) => ({ number: 100 + i, since: T(0) }))
+  const batchQueue = [
+    response({
+      data: {
+        rateLimit: { cost: 1 },
+        repository: {
+          i100: null,
+          ...Object.fromEntries(many.slice(1, 20).map(({ number }) => [`i${number}`, {
+            comments: { totalCount: number === 101 ? 200 : 0, pageInfo: { hasNextPage: number === 101, endCursor: number === 101 ? "c1" : null }, nodes: number === 101 ? [{ databaseId: 1, body: "x", createdAt: T(5), updatedAt: T(5), author: null }] : [] },
+            timelineItems: { pageInfo: { hasNextPage: number === 102, endCursor: number === 102 ? "t1" : null }, nodes: [] },
+          }])),
+        },
+      },
+      errors: [{ type: "NOT_FOUND", path: ["repository", "i100"], message: "missing" }],
+    }),
+    response({
+      data: { rateLimit: { cost: 1 }, repository: { i101: null, i102: null } },
+      errors: [
+        { type: "FORBIDDEN", path: ["repository", "i101", "comments"], message: "denied" },
+        { type: "FORBIDDEN", path: ["repository", "i102", "timelineItems"], message: "denied" },
+      ],
+    }),
+    response({
+      data: { rateLimit: { cost: 1 }, repository: { i120: { comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }, timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } },
+    }),
+  ]
+  const batchApi = await connectGithub("work", { spawn, login: "work", fetchImpl: async () => batchQueue.shift() })
+  const batchOut = await batchApi.newsOf("o/r", many)
+  assert.equal(batchOut.has(100), false, "failed alias in batch 1 omitted")
+  assert.equal(batchOut.has(120), true, "batch 2 still runs after an alias-scoped error in batch 1")
+  matches(batchOut.get(101), { commentsWhole: false, commentsFloor: null, eventsWhole: true })
+  matches(batchOut.get(102), { commentsWhole: true, commentsFloor: null, eventsWhole: false })
+
+  // A batch-wide GraphQL error (no alias path) aborts that batch cleanly.
+  const globalErrApi = await connectGithub("work", { spawn, login: "work", fetchImpl: async () => response({ data: { rateLimit: { cost: 1 }, repository: {} }, errors: [{ message: "Internal failure" }] }) })
+  assert.equal((await globalErrApi.newsOf("o/r", [{ number: 1, since: T(0) }])).size, 0)
+})
+
+test("batched GraphQL preserves title-edit attribution without duplicate RENAMED_TITLE_EVENT wakes, claim-slack, and news priority (#2282)", async () => {
+  const spawn = () => ({ status: 0, stdout: "tok" })
+  const digest = (title, body) => createHash("sha1").update(`${title}\n${body}`).digest("hex").slice(0, 16)
+  const queries = []
+  const restCalls = []
+  const fetchImpl = async (url, init) => {
+    const { pathname } = new URL(url)
+    if (pathname === "/graphql") {
+      const q = JSON.parse(init.body).query
+      queries.push(q)
+      return response({
+        data: {
+          rateLimit: { cost: 1 },
+          repository: {
+            // #2: title was renamed and reverted (same title/body as before); a RenamedTitleEvent in timelineItems causes no wake.
+            i2: {
+              comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ __typename: "RenamedTitleEvent", createdAt: T(5), actor: { __typename: "User", login: "alice" } }] },
+            },
+            // #3: drain's own claim label within CLAIM_SLACK_MS before reopen stays quiet.
+            i3: {
+              comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              timelineItems: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  { __typename: "LabeledEvent", createdAt: "2026-11-13T00:59:30Z", actor: { __typename: "User", login: "maintainer" }, label: { name: "drain: in progress" } },
+                  { __typename: "ReopenedEvent", createdAt: "2026-11-13T01:00:10Z", actor: { __typename: "User", login: "maintainer" } },
+                ],
+              },
+            },
+            // #4: comment, label, and cross-reference all present -> comment wins (existing news priority).
+            i4: {
+              comments: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ databaseId: 44, body: "Priority comment", createdAt: T(5), updatedAt: T(5), author: { __typename: "User", login: "alice" } }] },
+              timelineItems: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  { __typename: "LabeledEvent", createdAt: T(5), actor: { __typename: "User", login: "alice" }, label: { name: "bug" } },
+                  { __typename: "CrossReferencedEvent", createdAt: T(5), source: { __typename: "Issue", number: 99, body: "Ref #4", repository: { nameWithOwner: "o/r" }, labels: { nodes: [] } } },
+                ],
+              },
+            },
+          },
+        },
+      })
+    }
+    if (pathname === "/repos/o/r/issues") {
+      return response([
+        { number: 1, title: "Renamed title", body: "body", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at: T(5) },
+        { number: 2, title: "Issue 2", body: "body", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at: T(5) },
+        { number: 3, title: "Issue 3", body: "body", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at: T(5) },
+        { number: 4, title: "Issue 4", body: "body", state: "open", created_at: "2026-01-01T00:00:00Z", updated_at: T(5) },
+      ])
+    }
+    restCalls.push(pathname)
+    return response([])
+  }
+  const states = {
+    "o/r": {
+      seeded: true,
+      login: "maintainer",
+      loginAt: new Date(NOW).toISOString(),
+      seen: Object.fromEntries([1, 2, 3, 4].map((n) => [n, { updatedAt: T(0), digest: digest(`Issue ${n}`, "body"), title: `Issue ${n}` }])),
+      pending: [],
+      turns: [],
+    },
+  }
+  await pollDrain({ repo: "o/r", account: "maintainer", session: "s" }, states, { connect: (account, { login }) => connectGithub(account, { spawn, fetchImpl, env: { PATH: "/bin" }, login }), now: NOW + 600_000 })
+  assert.equal(queries.length, 1)
+  assert.doesNotMatch(queries[0], /i1:/u, "title-edited issue is attributed directly without querying newsOf")
+  assert.doesNotMatch(queries[0], /RENAMED_TITLE_EVENT/u)
+  assert.deepEqual(restCalls, [])
+  assert.deepEqual(states["o/r"].pending.map((e) => [e.number, e.why]), [[1, "title or body edited"], [4, "comment 44 by alice"]])
+})
+
