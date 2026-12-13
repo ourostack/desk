@@ -9,7 +9,7 @@ description: Use at session start, before work in a repo, after every ref change
 
 > **overlay users**: consumer overlays may add their own state-sync workflow for the `$DESK/` repo, identity context (e.g. enterprise-managed git accounts), and overlay-specific anti-patterns. This skill stays generic.
 
-The agent's pushes must reach the remote intact and on the right branch. This skill covers source-as-evidence reads, the pre-push CI-parity gate, merge-conflict EOL/BOM rules, force-push safe-conditions, and the post-commit verify gate.
+The agent's pushes must reach the remote intact and on the right branch. This skill covers source-as-evidence reads, the pre-push CI-parity gate, merge-conflict EOL/BOM rules, force-push rules, and the post-commit verify gate.
 
 ## Code repos
 
@@ -233,7 +233,7 @@ Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for 
 
 ### Targeted staging — never `git add -A` in a shared or multi-track workspace
 
-Stage the explicit files your unit wrote (`git add <path> <path>`), never `git add -A` or `git add .` from a workspace root where other agents or tracks leave files: it sweeps their in-flight work into your commit and makes the message lie by omission. When in doubt, `git status` first and stage by name.
+Stage the explicit files your unit wrote (`git add <path> <path>`), never `git add -A` or `git add .` from a workspace root where other agents or tracks leave files: it sweeps their in-flight work into your commit and makes the message lie by omission. `git add -A` and `git add --all` (including scoped forms) can also stage symlinks (mode `120000`) or `node_modules` paths, for example a `node_modules` symlink that slips past a `node_modules/` directory ignore rule; Desk warns when `git add -A` introduces them without unstaging or deleting another writer's work. When in doubt, `git status` first and stage by name.
 
 ### Diff-scope scan
 
@@ -247,16 +247,20 @@ Before opening or syncing an authorized PR (through `desk:using-superpowers-with
 
 After every commit and before pushing or claiming it shipped, run `git show --stat HEAD` and check each thing the message claims ("feedback.md updates", "new friction entry", "regenerated artifacts") against the file list. If something is missing, stage it and make a new commit (do not amend a pushed commit), then re-check. `git status` shows the next state, not what the commit carried.
 
-## Force-push — safe-conditions procedure
+## Force-push — requires explicit operator permission
 
-Force-push is destructive; usually hand it to the operator. A version-file conflict between parallel PRs is better solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase"). The agent may force-push without asking again only when all of these hold:
+Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase").
 
-1. The branch is the operator's personal namespace (`user/<alias>/...`); never `main`, `master`, a shared feature branch or a release branch.
-2. It uses `git push --force-with-lease=<branch>:<expected-remote-sha> origin <branch>`, never `--force`.
-3. `git cherry origin/<branch>` shows no `+` line you did not mean to drop.
-4. For rewritten history (a mailmap rename, `git filter-repo`, an AI-attribution strip), `git fetch origin && git log HEAD..origin/<branch>` is empty right before the push, because a rewrite silently drops commits that landed after your last fetch. Prefer rewriting in a fresh `git clone --mirror`. If commits were dropped, fetch the orphaned tip by its hash (GitHub keeps it for about 90 days), rebase the chain onto the rewritten base and push again.
+Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk's git guard refuses open-PR and unknown-status force pushes unless the operator explicitly authorizes that exact destination in `DESK_ALLOW_OPEN_PR_FORCE_PUSH="<owner>/<repo>:<branch>"` (or `<host>/<owner>/<repo>:<branch>` for GHE, optionally `#<pr>`), without weakening server branch protections.
 
-Stop and hand the operator the exact command when any condition fails, the push would drop someone else's commit, or the push is denied for permissions; the denial is correct, so do not retry it. For an AI-attribution cleanup, verify `git log --format=%B origin/main..HEAD` passes the scan above before pushing.
+Even when a branch is confirmed to have no open pull request or the operator explicitly approves a force push, keep it safe:
+
+1. Never force-push `main`, `master`, a shared feature branch, or a release branch.
+2. Use `git push --force-with-lease=<branch>:<expected-remote-sha> origin <branch>`, not bare `--force`.
+3. Confirm `git cherry origin/<branch>` shows no `+` line you did not mean to drop.
+4. For rewritten history (a mailmap rename, `git filter-repo`, an AI-attribution strip), confirm `git fetch origin && git log HEAD..origin/<branch>` is empty right before the push, because a rewrite silently drops commits that landed after your last fetch. Prefer rewriting in a fresh `git clone --mirror`. If commits were dropped, fetch the orphaned tip by its hash (GitHub keeps it for about 90 days), rebase the chain onto the rewritten base, and push again.
+
+Stop and hand the operator the exact command when operator permission is missing, any condition fails, the push would drop someone else's commit, or the push is denied for permissions; the denial is correct, so do not retry it. For an AI-attribution cleanup, verify `git log --format=%B origin/main..HEAD` passes the scan above before pushing.
 
 ## PowerShell from bash
 

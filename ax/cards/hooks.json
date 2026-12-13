@@ -555,6 +555,102 @@
         }
       ],
       "uses": []
+    },
+    {
+      "id": "hook:desk claude PreToolUse git-guard.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "Before Claude Code runs Bash or PowerShell: refuses force pushes to open PR branches or unknown PR status unless operator-authorized, and warns when git add -A will stage symlinks or node_modules",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "open-pr-force-push",
+          "means": "The command force-pushes (--force, -f, --force-with-lease, --force-if-includes, --mirror, or +refspec) a branch with an open pull request without an exact DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
+          "fix": "Run git rm --cached <path>, commit the removal, and push normally, or have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+        },
+        {
+          "code": "open-pr-status-unknown",
+          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so Desk refused it instead of assuming no open pull request exists.",
+          "fix": "Use a normal commit and push, or verify the destination and have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+        },
+        {
+          "code": "staging-warning",
+          "means": "git add -A will stage a symlink (mode 120000) or a node_modules path; Desk allows the command and changes no staged files so another writer's work stays intact.",
+          "fix": "Unstage unintended paths with git restore --staged <path> before committing."
+        },
+        {
+          "code": "input-too-large",
+          "means": "The PreToolUse payload exceeded 256 KiB, so stderr reports input_too_large and the call is left unchanged.",
+          "fix": "Split the shell command into smaller calls."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk claude PostToolUse git-guard.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "After Claude Code runs a compound Bash or PowerShell command with git add -A: warns when the staged index or commit gained a symlink (mode 120000) or node_modules path",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "staging-warning",
+          "means": "A compound git add -A command staged a symlink (mode 120000) or a node_modules path; nothing was unstaged or deleted.",
+          "fix": "Unstage unintended paths with git restore --staged <path>, or remove a committed stray file with git rm --cached <path>, a new commit, and a normal push."
+        },
+        {
+          "code": "input-too-large",
+          "means": "The PostToolUse payload exceeded 256 KiB, so stderr reports input_too_large and no warning is added.",
+          "fix": "Run git status and git diff --cached --raw to inspect staged modes and paths."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk copilot preToolUse git-guard.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "Before Copilot CLI runs bash or powershell: refuses force pushes to open PR branches or unknown PR status unless operator-authorized, and warns when git add -A will stage symlinks or node_modules",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "open-pr-force-push",
+          "means": "The command force-pushes (--force, -f, --force-with-lease, --force-if-includes, --mirror, or +refspec) a branch with an open pull request without an exact DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
+          "fix": "Run git rm --cached <path>, commit the removal, and push normally, or have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+        },
+        {
+          "code": "open-pr-status-unknown",
+          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so Desk refused it instead of assuming no open pull request exists.",
+          "fix": "Use a normal commit and push, or verify the destination and have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+        },
+        {
+          "code": "staging-warning",
+          "means": "git add -A will stage a symlink (mode 120000) or a node_modules path; Desk allows the command and changes no staged files so another writer's work stays intact.",
+          "fix": "Unstage unintended paths with git restore --staged <path> before committing."
+        },
+        {
+          "code": "input-too-large",
+          "means": "The preToolUse payload exceeded 256 KiB, so stderr reports input_too_large and the call is left unchanged.",
+          "fix": "Split the shell command into smaller calls."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk copilot postToolUse git-guard.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "After Copilot CLI runs a compound bash or powershell command with git add -A: warns when the staged index or commit gained a symlink (mode 120000) or node_modules path",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "staging-warning",
+          "means": "A compound git add -A command staged a symlink (mode 120000) or a node_modules path; nothing was unstaged or deleted.",
+          "fix": "Unstage unintended paths with git restore --staged <path>, or remove a committed stray file with git rm --cached <path>, a new commit, and a normal push."
+        },
+        {
+          "code": "input-too-large",
+          "means": "The postToolUse payload exceeded 256 KiB, so stderr reports input_too_large and no warning is added.",
+          "fix": "Run git status and git diff --cached --raw to inspect staged modes and paths."
+        }
+      ],
+      "uses": []
     }
   ]
 }

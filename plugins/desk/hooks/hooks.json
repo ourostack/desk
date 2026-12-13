@@ -34,6 +34,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/git-guard.cjs\" claude pre",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "^mcp__(plugin_desk_)?desk__task_(focus|create)$",
@@ -43,6 +55,16 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/orca-session-title.cjs\"",
             "timeout": 15,
             "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/git-guard.cjs\" claude post",
+            "timeout": 10
           }
         ]
       }

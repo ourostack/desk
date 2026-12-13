@@ -16,6 +16,8 @@ import { assertNotRealStateUnderTest as assertNotRealFactoryState } from "../../
 import { hookScript } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
 import { checkDelivery } from "../../../../../plugins/desk/hooks/lib/delivery-stop.cjs"
 import { judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { decide as decideGitGuard } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/runtime/session-trailer.js"
 import { scratch, ID, START, END } from "../factory/_session_helpers.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -105,12 +107,76 @@ test("the turn-end gate's correction opens with the fix", () => scratch(async ct
   assert.equal(judge(null, { tools: [], wakes: [] }, 0).ok, false)
 }))
 
+test("the git guard's open-PR and unknown-status force-push refusals open with the fix", () => {
+  const spawnGit = (args) => {
+    const joined = args.join(" ")
+    if (joined.includes("symbolic-ref")) return { status: 0, stdout: "fix-5810\n", stderr: "" }
+    if (joined.includes("remote get-url")) return { status: 0, stdout: "https://github.com/ourostack/ouro-ui.git\n", stderr: "" }
+    return { status: 1, stdout: "", stderr: "" }
+  }
+  const openPr = decideGitGuard(
+    { toolName: "bash", toolArgs: { command: "git push --force-with-lease origin fix-5810" }, cwd: process.cwd() },
+    {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGit,
+      spawnGh: () => ({ status: 0, stdout: JSON.stringify([{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: "fix-5810" }]), stderr: "" }),
+    },
+  )
+  assert.equal(openPr.permissionDecision, "deny")
+  assertActionable(assert, openPr.permissionDecisionReason, "git guard open PR force push")
+  assert.match(openPr.permissionDecisionReason, /git rm --cached/u)
+
+  const unknownPr = decideGitGuard(
+    { tool_name: "Bash", tool_input: { command: "git push --force origin fix-5810" }, cwd: process.cwd() },
+    {
+      host: "claude",
+      phase: "pre",
+      env: {},
+      spawnGit,
+      spawnGh: () => ({ status: 1, stdout: "", stderr: "network unreachable" }),
+    },
+  )
+  assert.equal(unknownPr.hookSpecificOutput.permissionDecision, "deny")
+  assertActionable(assert, unknownPr.hookSpecificOutput.permissionDecisionReason, "git guard unknown PR force push")
+  assert.match(unknownPr.hookSpecificOutput.permissionDecisionReason, /git rm --cached/u)
+})
+
+test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-prepush-")))
+  t.after(() => removeTreeSync(root))
+  const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
+  git("init", "-q", "-b", "main")
+  git("config", "user.email", "fixture@example.invalid"); git("config", "user.name", "Fixture")
+  writeFileSync(path.join(root, "a.txt"), "1\n")
+  git("add", "a.txt")
+  git("commit", "-qm", "first")
+  const firstSha = git("rev-parse", "HEAD").stdout.trim()
+  writeFileSync(path.join(root, "a.txt"), "2\n")
+  git("add", "a.txt")
+  git("commit", "-qm", "second")
+  const secondSha = git("rev-parse", "HEAD").stdout.trim()
+  assert.equal(installSessionTrailerHooks(root).state, "ok")
+  const prePush = path.join(root, ".git", "hooks", "pre-push")
+  const res = spawnSync("sh", [prePush, "origin", path.join(root, "local-bare.git")], {
+    cwd: root,
+    input: `refs/heads/fix-5810 ${firstSha} refs/heads/fix-5810 ${secondSha}\n`,
+    encoding: "utf8",
+    env: { ...process.env, COPILOT_AGENT_SESSION_ID: "lint-sess" },
+  })
+  assert.notEqual(res.status, 0)
+  assertActionable(assert, res.stderr, "pre-push open-PR guard")
+  assert.match(res.stderr, /git rm --cached/u)
+})
+
 test("every file under plugins/desk that emits a denial is accounted for in this test", () => {
   const sites = /[^.\w]unresolved\(|decision: "block"|permissionDecision: "deny"|permissionDecisionReason: |unstage="git -C|echo "Desk refused this commit|new Error\(\s*`Resolve state/gmu
   // Files that build a denial's own text, with how many sites each has. A new guard adds its messages to the tests above
   // and its count here; a count that moves fails, so a message cannot be added or removed unnoticed.
   const expected = {
     "hooks/lib/delivery-stop.cjs": 1,
+    "hooks/lib/git-guard.cjs": 4,
     "hooks/lib/turn-end-gate.cjs": 1,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
     "mcp/src/desk/card-commit-guard.js": 2,

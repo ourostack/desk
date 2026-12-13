@@ -22,6 +22,13 @@
         "bash": "node \"${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs\"",
         "powershell": "node \"${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs\"",
         "timeoutSec": 5
+      },
+      {
+        "type": "command",
+        "matcher": "bash|powershell|Bash|PowerShell",
+        "bash": "node \"${PLUGIN_ROOT}/hooks/git-guard.cjs\" copilot post",
+        "powershell": "node \"${PLUGIN_ROOT}/hooks/git-guard.cjs\" copilot post",
+        "timeoutSec": 10
       }
     ],
     "preToolUse": [
@@ -38,6 +45,13 @@
         "bash": "node \"${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs\"",
         "powershell": "node \"${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs\"",
         "timeoutSec": 5
+      },
+      {
+        "type": "command",
+        "matcher": "bash|powershell|Bash|PowerShell",
+        "bash": "node \"${PLUGIN_ROOT}/hooks/git-guard.cjs\" copilot pre",
+        "powershell": "node \"${PLUGIN_ROOT}/hooks/git-guard.cjs\" copilot pre",
+        "timeoutSec": 10
       }
     ],
     "agentStop": [
