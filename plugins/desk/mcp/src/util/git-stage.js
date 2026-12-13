@@ -136,11 +136,26 @@ export function hasUnstagedWork(root, relPaths, spawnGit) {
  */
 export function whyNotSaved(root, relPath, spawnGit) {
   const answer = (result, yes, no) => result?.error || typeof result?.status !== "number" ? "unknown" : result.status === 0 ? yes : result.status === 1 ? no : "unknown"
-  const tracked = answer(run(spawnGit, root, ["ls-files", "--error-unmatch", "--", `:(literal)${relPath}`]), "tracked", "untracked")
+  const spec = relPath === "" ? "." : relPath
+  const tracked = answer(run(spawnGit, root, ["ls-files", "--error-unmatch", "--", `:(literal)${spec}`]), "tracked", "untracked")
   if (tracked === "tracked") return null
   if (tracked === "unknown") return "unknown"
+  if (relPath === "") return "not_in_git"
   const ignored = answer(run(spawnGit, root, ["check-ignore", "-q", "--no-index", "--", relPath]), "ignored", "not_in_git")
   return ignored
+}
+
+/**
+ * Ignored untracked paths under directory `relPath` (relative to `root`, `""` for the repository root), or `null` when Git cannot say.
+ * Collapses an ignored directory to one `dir/` entry and drops untracked parent directories that Git also expanded into their ignored files.
+ */
+export function ignoredUnder(root, relPath, spawnGit) {
+  const spec = relPath === "" ? "." : `:(literal)${relPath}`
+  const result = run(spawnGit, root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--", spec])
+  if (result?.error || result?.status !== 0) return null
+  const raw = nulList(result)
+  const leaves = raw.filter((entry) => !entry.endsWith("/") || !raw.some((other) => other !== entry && other.startsWith(entry)))
+  return relPath === "" ? leaves.filter((entry) => !entry.startsWith(".state/")) : leaves
 }
 
 /**

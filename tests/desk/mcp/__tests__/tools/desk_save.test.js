@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { whyNotSaved } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
+import { whyNotSaved, ignoredUnder } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { notCommitted, routedPaths } from "./_route_around.js"
 
@@ -481,4 +481,161 @@ test("desk_save commits nothing and says so when Git cannot tell whether a path 
   const only = await desk_save({ deskRoot: root, input: { paths: ["a.log"], message: "only" }, spawnGit: broken, schedulePush: () => {} })
   assert.equal(only.status, "commit_failed")
   assert.match(only.commit.reason, /could not tell whether a\.log/)
+})
+
+test("desk_save reports ignored files inside directory paths instead of calling the directory unchanged or wholly saved", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.writeFile(path.join(root, ".gitignore"), "*.log\nignored-sub/\nignored-dir/\n", "utf8")
+  await fs.writeFile(path.join(root, ".git", "info", "exclude"), "*.secret\n", "utf8")
+  await fs.writeFile(path.join(root, "kept.md"), "Kept.\n", "utf8")
+  await fs.mkdir(path.join(root, "evidence", "nested"), { recursive: true })
+  await fs.mkdir(path.join(root, "evidence", "ignored-sub"), { recursive: true })
+  await fs.mkdir(path.join(root, "clean-dir"), { recursive: true })
+  await fs.writeFile(path.join(root, "evidence", "tracked.md"), "Tracked.\n", "utf8")
+  await fs.writeFile(path.join(root, "clean-dir", "kept.md"), "Clean.\n", "utf8")
+  spawnSync("git", ["-C", root, "add", ".gitignore", "kept.md", "evidence/tracked.md", "clean-dir/kept.md"])
+  spawnSync("git", ["-C", root, "commit", "-q", "-m", "init"])
+
+  await fs.writeFile(path.join(root, "evidence", "run.log"), "log\n", "utf8")
+  await fs.writeFile(path.join(root, "evidence", "nested", "a.secret"), "secret\n", "utf8")
+  await fs.writeFile(path.join(root, "evidence", "ignored-sub", "deep.txt"), "deep\n", "utf8")
+  await fs.mkdir(path.join(root, "only-ignored", "sub"), { recursive: true })
+  await fs.writeFile(path.join(root, "only-ignored", "sub", "a.log"), "log\n", "utf8")
+  await fs.mkdir(path.join(root, "ignored-dir"), { recursive: true })
+  await fs.writeFile(path.join(root, "ignored-dir", "x.txt"), "x\n", "utf8")
+  await fs.mkdir(path.join(root, "empty-dir"), { recursive: true })
+
+  const expectedEvidence = [
+    { path: "evidence/ignored-sub/", reason: "ignored" },
+    { path: "evidence/nested/a.secret", reason: "ignored" },
+    { path: "evidence/run.log", reason: "ignored" },
+  ]
+
+  // Directory with tracked unchanged + ignored files alone
+  const dirAlone = await desk_save({ deskRoot: root, input: { paths: ["evidence"], message: "dir alone" }, schedulePush: () => {} })
+  assert.equal(dirAlone.status, "nothing_to_commit")
+  assert.equal(dirAlone.unchanged_paths, undefined)
+  assert.deepEqual(dirAlone.unsaved_paths, expectedEvidence)
+  assert.match(dirAlone.desk_note, /did not commit the paths in unsaved_paths/)
+
+  // Tracked unchanged file + ignored file (nothing changed) separates both explicitly
+  const unchangedAndIgnored = await desk_save({ deskRoot: root, input: { paths: ["kept.md", "evidence/run.log"], message: "unchanged and ignored" }, schedulePush: () => {} })
+  assert.equal(unchangedAndIgnored.status, "nothing_to_commit")
+  assert.deepEqual(unchangedAndIgnored.unchanged_paths, ["kept.md"])
+  assert.deepEqual(unchangedAndIgnored.unsaved_paths, [{ path: "evidence/run.log", reason: "ignored" }])
+
+  // Mixed save: changed file + directory containing tracked unchanged + ignored files
+  await fs.writeFile(path.join(root, "notes.md"), "Notes.\n", "utf8")
+  const dirMixed = await desk_save({ deskRoot: root, input: { paths: ["notes.md", "evidence", "clean-dir"], message: "mixed dir" }, schedulePush: () => {} })
+  assert.equal(dirMixed.status, "committed", JSON.stringify(dirMixed))
+  assert.deepEqual(lastCommitFiles(root), ["notes.md"])
+  assert.equal(dirMixed.partial, true)
+  assert.deepEqual(dirMixed.unchanged_paths, ["clean-dir"])
+  assert.deepEqual(dirMixed.unsaved_paths, expectedEvidence)
+
+  // Changed directory containing both a new file and ignored files
+  await fs.writeFile(path.join(root, "evidence", "summary.md"), "Summary.\n", "utf8")
+  const dirChanged = await desk_save({ deskRoot: root, input: { paths: ["evidence"], message: "save evidence" }, schedulePush: () => {} })
+  assert.equal(dirChanged.status, "committed", JSON.stringify(dirChanged))
+  assert.deepEqual(lastCommitFiles(root), ["evidence/summary.md"])
+  assert.equal(dirChanged.partial, true)
+  assert.equal(dirChanged.unchanged_paths, undefined)
+  assert.deepEqual(dirChanged.unsaved_paths, expectedEvidence)
+
+  // Deduplicates expanded ignored entries when a directory is repeated or an ignored child is also listed explicitly
+  const deduped = await desk_save({ deskRoot: root, input: { paths: ["evidence", "evidence/", "evidence/run.log"], message: "dedup" }, schedulePush: () => {} })
+  assert.equal(deduped.status, "nothing_to_commit")
+  assert.deepEqual(deduped.unsaved_paths, [
+    { path: "evidence/ignored-sub/", reason: "ignored" },
+    { path: "evidence/nested/a.secret", reason: "ignored" },
+    { path: "evidence/run.log", reason: "ignored" },
+  ])
+
+  // Untracked non-ignored folder holding only ignored files surfaces the ignored child
+  const onlyIgnoredDir = await desk_save({ deskRoot: root, input: { paths: ["only-ignored"], message: "only ignored dir" }, schedulePush: () => {} })
+  assert.equal(onlyIgnoredDir.status, "nothing_to_commit")
+  assert.deepEqual(onlyIgnoredDir.unsaved_paths, [{ path: "only-ignored/sub/a.log", reason: "ignored" }])
+
+  // Ignored directory itself, empty directory, and clean tracked directory
+  const ignoredDir = await desk_save({ deskRoot: root, input: { paths: ["ignored-dir"], message: "ignored dir" }, schedulePush: () => {} })
+  assert.equal(ignoredDir.status, "nothing_to_commit")
+  assert.deepEqual(ignoredDir.unsaved_paths, [{ path: "ignored-dir", reason: "ignored" }])
+
+  const emptyDir = await desk_save({ deskRoot: root, input: { paths: ["empty-dir"], message: "empty dir" }, schedulePush: () => {} })
+  assert.equal(emptyDir.status, "nothing_to_commit")
+  assert.deepEqual(emptyDir.unsaved_paths, [{ path: "empty-dir", reason: "not_in_git" }])
+
+  const cleanDir = await desk_save({ deskRoot: root, input: { paths: ["clean-dir"], message: "clean dir" }, schedulePush: () => {} })
+  assert.deepEqual(cleanDir, { status: "nothing_to_commit" })
+})
+
+test("desk_save classifies `.` without failing on an empty repo and skips internal `.state/` when scanning `.`", async () => {
+  const empty = await mkTempDeskRoot()
+  initGit(empty)
+  await fs.writeFile(path.join(empty, ".git", "info", "exclude"), "*.log\n", "utf8")
+  assert.equal(whyNotSaved(empty, "", spawnSync), "not_in_git")
+  const emptyDot = await desk_save({ deskRoot: empty, input: { paths: ["."], message: "empty dot" }, schedulePush: () => {} })
+  assert.equal(emptyDot.status, "nothing_to_commit")
+  assert.deepEqual(emptyDot.unsaved_paths, [{ path: ".", reason: "not_in_git" }])
+
+  await fs.writeFile(path.join(empty, "a.log"), "ignored\n", "utf8")
+  const emptyWithIgnored = await desk_save({ deskRoot: empty, input: { paths: ["."], message: "empty ignored" }, schedulePush: () => {} })
+  assert.equal(emptyWithIgnored.status, "nothing_to_commit")
+  assert.deepEqual(emptyWithIgnored.unsaved_paths, [{ path: "a.log", reason: "ignored" }])
+
+  const desk = await mkTempDeskRoot()
+  initGit(desk)
+  await fs.writeFile(path.join(desk, ".gitignore"), ".state/\n*.log\n", "utf8")
+  await fs.writeFile(path.join(desk, "kept.md"), "Kept.\n", "utf8")
+  spawnSync("git", ["-C", desk, "add", ".gitignore", "kept.md"])
+  spawnSync("git", ["-C", desk, "commit", "-q", "-m", "init"])
+  await fs.mkdir(path.join(desk, ".state"), { recursive: true })
+  await fs.writeFile(path.join(desk, ".state", "db.sqlite"), "db\n", "utf8")
+  await fs.writeFile(path.join(desk, "notes.md"), "Notes.\n", "utf8")
+
+  const rootSave = await desk_save({ deskRoot: desk, input: { paths: ["."], message: "save root" }, schedulePush: () => {} })
+  assert.equal(rootSave.status, "committed", JSON.stringify(rootSave))
+  assert.equal(rootSave.partial, undefined)
+  assert.equal(rootSave.unsaved_paths, undefined)
+
+  await fs.writeFile(path.join(desk, "report.log"), "log\n", "utf8")
+  const rootWithIgnored = await desk_save({ deskRoot: desk, input: { paths: ["."], message: "save root again" }, schedulePush: () => {} })
+  assert.equal(rootWithIgnored.status, "nothing_to_commit")
+  assert.deepEqual(rootWithIgnored.unsaved_paths, [{ path: "report.log", reason: "ignored" }])
+
+  const explicitState = await desk_save({ deskRoot: desk, input: { paths: [".state"], message: "save state" }, schedulePush: () => {} })
+  assert.equal(explicitState.status, "nothing_to_commit")
+  assert.deepEqual(explicitState.unsaved_paths, [{ path: ".state", reason: "ignored" }])
+})
+
+test("ignoredUnder and desk_save commit nothing when Git cannot list ignored paths under a directory", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.mkdir(path.join(root, "evidence"), { recursive: true })
+  await fs.writeFile(path.join(root, "evidence", "kept.md"), "Kept.\n", "utf8")
+  spawnSync("git", ["-C", root, "add", "evidence/kept.md"])
+  spawnSync("git", ["-C", root, "commit", "-q", "-m", "init"])
+  const before = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+
+  const failIgnored = (result) => (_git, args, options) => (args.includes("--ignored") ? result : spawnSync("git", args, options))
+  for (const result of [
+    { status: 128, stdout: "", stderr: "fatal" },
+    { status: null, signal: "SIGKILL", stdout: "", stderr: "" },
+    { status: null, error: Object.assign(new Error("spawn"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" },
+  ]) {
+    assert.equal(ignoredUnder(root, "evidence", failIgnored(result)), null)
+  }
+
+  const broken = failIgnored({ status: 128, stdout: "", stderr: "fatal: boom" })
+  const unchangedDir = await desk_save({ deskRoot: root, input: { paths: ["evidence"], message: "unchanged" }, spawnGit: broken, schedulePush: () => {} })
+  assert.equal(unchangedDir.status, "commit_failed")
+  assert.match(unchangedDir.commit.reason, /could not tell whether evidence/)
+  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, before)
+
+  await fs.writeFile(path.join(root, "evidence", "new.md"), "New.\n", "utf8")
+  const changedDir = await desk_save({ deskRoot: root, input: { paths: ["evidence"], message: "changed" }, spawnGit: broken, schedulePush: () => {} })
+  assert.equal(changedDir.status, "commit_failed")
+  assert.match(changedDir.commit.reason, /could not tell whether evidence/)
+  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, before, "nothing was committed")
 })
