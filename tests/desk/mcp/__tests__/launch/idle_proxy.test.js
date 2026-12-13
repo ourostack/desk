@@ -1481,3 +1481,586 @@ test("onSpawnError detaches listeners with a plain stdout object and ignores err
   assert.match(logs.join(""), /later EACCES/u)
 })
 
+const TOOLS_LIST = (id = 2) => ({ jsonrpc: "2.0", id, method: "tools/list" })
+
+test("a failing newer sibling copy falls back to the bundled Desk without failing initialize or tools/list (#2446)", async () => {
+  const s = sessions({ own: { version: "3.2.1022", abis: ["any"] }, mid: { version: "3.2.1023", abis: ["any"] }, broken: { version: "3.2.1024", abis: ["any"] } })
+  const brokenRoot = path.dirname(s.mcp("broken"))
+  assert.equal(bootstrap.newestDesk({ mcpRoot: s.mcp("own"), current: NODE, platform: process.platform, arch: process.arch, scanRoot: s.scanRoot, skipRoots: { [brokenRoot]: true } }).version, "3.2.1023")
+
+  const spawns = []
+  const logs = []
+  const sent = []
+  const children = []
+  const stdin = new PassThrough()
+  const stdout = Object.assign(new EventEmitter(), { write: (text) => sent.push(text) })
+  const run = runIdleProxy({
+    node: process.execPath,
+    indexFile: path.join(s.mcp("own"), "index.js"),
+    args: [],
+    idleMs: IDLE,
+    env: {},
+    exists: () => true,
+    // Always returns the broken copy to prove runIdleProxy also ignores blacklisted pluginRoots itself.
+    chooseIndex: () => ({ indexFile: path.join(s.mcp("broken"), "index.js"), pluginRoot: brokenRoot, version: "3.2.1024" }),
+    stdin,
+    stdout,
+    stderr: { write: (text) => logs.push(text) },
+    exit() {},
+    signals: new EventEmitter(),
+    kill() {},
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    spawn: (node, argv) => {
+      spawns.push([node, argv[0]])
+      const c = new EventEmitter()
+      c.pid = 200 + children.length
+      c.written = []
+      c.stdin = Object.assign(new EventEmitter(), {
+        write: (text) => c.written.push(...text.split("\n").filter(Boolean).map((line) => JSON.parse(line))),
+        end() {},
+      })
+      c.stdout = new PassThrough()
+      c.kill = () => {}
+      children.push(c)
+      return c
+    },
+  })
+  assert.equal(run.error, null)
+  stdin.write(`${JSON.stringify(INIT)}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  // The broken sibling copy exits before answering initialize.
+  children[0].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(sent.length, 0, "initialize must not receive a -32603 error on fallback")
+  assert.equal(spawns.length, 2)
+  assert.equal(spawns[0][1], path.join(s.mcp("broken"), "index.js"))
+  assert.equal(spawns[1][1], path.join(s.mcp("own"), "index.js"))
+  assert.deepEqual(children[1].written.map((m) => [m.method, m.id]), [["initialize", 1]], "fallback child receives initialize once with its original id")
+  children[1].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "desk-mcp" } } })}\n`)
+  stdin.write(`${JSON.stringify(INITIALIZED)}\n${JSON.stringify(TOOLS_LIST(2))}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  children[1].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [{ name: "desk_status" }] } })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  const replies = sent.map((line) => JSON.parse(line.trim()))
+  assert.equal(replies[0].id, 1)
+  assert.equal(replies[0].result.serverInfo.name, "desk-mcp")
+  assert.equal(replies[1].id, 2)
+  assert.equal(replies[1].result.tools[0].name, "desk_status")
+  assert.match(logs.join(""), /falling back to bundled copy/u)
+})
+
+test("a newer sibling copy that crashes during tools/list or after an idle stop falls back cleanly without poisoning tools/list (#2446)", async () => {
+  const spawns = []
+  const logs = []
+  const sent = []
+  const children = []
+  const stdin = new PassThrough()
+  const stdout = Object.assign(new EventEmitter(), { write: (text) => sent.push(text) })
+  let choice = { indexFile: "/broken/mcp/index.js", pluginRoot: "/broken", version: "3.2.1024" }
+  const run = runIdleProxy({
+    node: "/node",
+    indexFile: "/own/mcp/index.js",
+    args: [],
+    idleMs: IDLE,
+    env: {},
+    exists: () => true,
+    chooseIndex: (skipRoots) => (choice && !skipRoots[choice.pluginRoot] ? choice : null),
+    stdin,
+    stdout,
+    stderr: { write: (text) => logs.push(text) },
+    exit() {},
+    signals: new EventEmitter(),
+    kill() {},
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    spawn: (node, argv) => {
+      spawns.push(argv[0])
+      const c = new EventEmitter()
+      c.pid = 300 + children.length
+      c.written = []
+      c.stdin = Object.assign(new EventEmitter(), {
+        write: (text) => c.written.push(...text.split("\n").filter(Boolean).map((line) => JSON.parse(line))),
+        end() {},
+      })
+      c.stdout = new PassThrough()
+      c.kill = () => {}
+      children.push(c)
+      return c
+    },
+  })
+  assert.equal(run.error, null)
+  stdin.write(`${JSON.stringify(INIT)}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  children[0].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "desk-mcp" } } })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  stdin.write(`${JSON.stringify(INITIALIZED)}\n${JSON.stringify(TOOLS_LIST(2))}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  // Newer copy answered initialize, then crashed before answering tools/list.
+  children[0].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(spawns.length, 2)
+  assert.equal(spawns[1], "/own/mcp/index.js")
+  assert.equal(sent.length, 1, "tools/list must not receive a -32603 error")
+  children[1].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: RESUME, result: {} })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(children[1].written.at(-1).method, "tools/list")
+  children[1].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, result: { tools: [{ name: "desk_status" }] } })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(JSON.parse(sent[1]).result.tools[0].name, "desk_status")
+})
+
+test("a broken selected Node falls back to the compatible current Node on sync throw, async spawn error, and pre-handshake exit (#2446)", async () => {
+  // 1. Sync throw on selected Node falls back immediately to fallbackNode.
+  const syncNodes = []
+  const syncLogs = []
+  const syncRun = runIdleProxy({
+    node: "/bad-node",
+    fallbackNode: "/current-node",
+    indexFile: "/own/mcp/index.js",
+    args: [],
+    idleMs: IDLE,
+    env: {},
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: { write: (text) => syncLogs.push(text) },
+    exit() {},
+    signals: new EventEmitter(),
+    kill() {},
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    spawn: (node) => {
+      syncNodes.push(node)
+      if (node === "/bad-node") throw new Error("spawn EACCES")
+      return Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+    },
+  })
+  assert.equal(syncRun.error, null)
+  assert.deepEqual(syncNodes, ["/bad-node", "/current-node"])
+  assert.match(syncLogs.join(""), /falling back to \/current-node/u)
+
+  // 2. Async spawn error on selected Node falls back to fallbackNode; if fallbackNode throws synchronously, onSpawnError receives it.
+  const asyncNodes = []
+  const asyncErrors = []
+  const badChild = Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+  const stdin2 = new PassThrough()
+  const asyncRun = runIdleProxy({
+    node: "/bad-node",
+    fallbackNode: "/also-bad-node",
+    indexFile: "/own/mcp/index.js",
+    args: [],
+    idleMs: IDLE,
+    env: {},
+    stdin: stdin2,
+    stdout: new PassThrough(),
+    stderr: { write() {} },
+    exit() {},
+    signals: new EventEmitter(),
+    kill() {},
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    onSpawnError: (error, lines) => asyncErrors.push([error.message, lines]),
+    spawn: (node) => {
+      asyncNodes.push(node)
+      if (node === "/bad-node") return badChild
+      throw new Error("fallback EPERM")
+    },
+  })
+  assert.equal(asyncRun.error, null)
+  stdin2.write(`${JSON.stringify(INIT)}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  badChild.emit("error", new Error("bad ENOENT"))
+  assert.deepEqual(asyncNodes, ["/bad-node", "/also-bad-node"])
+  assert.equal(asyncErrors.length, 1)
+  assert.equal(asyncErrors[0][0], "fallback EPERM")
+  assert.equal(asyncErrors[0][1].length, 1)
+
+  // Async spawn fallback throwing synchronously without onSpawnError ends the proxy with exit(1).
+  const noHandlerExits = []
+  const badChild2 = Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+  runIdleProxy({
+    node: "/bad-node",
+    fallbackNode: "/also-bad-node",
+    indexFile: "/own/mcp/index.js",
+    args: [],
+    idleMs: IDLE,
+    env: {},
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: { write() {} },
+    exit: (code) => noHandlerExits.push(code),
+    signals: new EventEmitter(),
+    kill() {},
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    spawn: (node) => {
+      if (node === "/bad-node") return badChild2
+      throw new Error("fallback sync fail")
+    },
+  })
+  badChild2.emit("error", new Error("bad ENOENT"))
+  assert.deepEqual(noHandlerExits, [1])
+
+  // 3. Through bootstrap.cjs: non-current Node crashes before initialize while current Node is compatible -> falls back to current Node and checks newestDesk against current.
+  const s = sessions({ own: { version: "3.2.1022", abis: ["any"] }, newer: { version: "3.2.1023", abis: ["any"], package: { engines: { node: ">=24" } } } })
+  const fakeBin = path.join(s.scanRoot, "bin")
+  mkdirSync(fakeBin, { recursive: true })
+  const fake24 = path.join(fakeBin, process.platform === "win32" ? "node.exe" : "node")
+  writeFileSync(fake24, "")
+  if (process.platform !== "win32") chmodSync(fake24, 0o755)
+  const bootSpawns = []
+  const bootChildren = []
+  const bootIn = new PassThrough()
+  const bootOut = new PassThrough()
+  const bootReplies = []
+  bootOut.on("data", (chunk) => bootReplies.push(chunk.toString("utf8")))
+  bootstrap.run({
+    mcpRoot: s.mcp("own"),
+    scanRoot: s.scanRoot,
+    env: { PATH: fakeBin, HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" },
+    platform: process.platform,
+    arch: process.arch,
+    current: { path: "/current-22", version: "v22.18.0", abi: "127" },
+    probe: () => ({ version: "24.5.0", abi: "137" }),
+    args: [],
+    stdin: bootIn,
+    stdout: bootOut,
+    stderr: { write() {} },
+    signals: new EventEmitter(),
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    exit() {},
+    kill() {},
+    spawn: (node, argv) => {
+      bootSpawns.push([node, argv[0]])
+      const c = new EventEmitter()
+      c.pid = 400 + bootChildren.length
+      c.written = []
+      c.stdin = Object.assign(new EventEmitter(), { write: (t) => c.written.push(t), end() {} })
+      c.stdout = new PassThrough()
+      c.kill = () => {}
+      bootChildren.push(c)
+      return c
+    },
+  })
+  bootIn.write(`${JSON.stringify(INIT)}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  // Child 0 (Node 24 + newer copy) exits -> falls back to Node 24 + own copy.
+  bootChildren[0].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  // Child 1 (Node 24 + own copy) exits -> falls back to current Node 22 + own copy (newer requires >=24).
+  bootChildren[1].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(bootSpawns, [
+    [fake24, path.join(s.mcp("newer"), "index.js")],
+    [fake24, path.join(s.mcp("own"), "index.js")],
+    ["/current-22", path.join(s.mcp("own"), "index.js")],
+  ])
+  bootChildren[2].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "desk-mcp" } } })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(JSON.parse(bootReplies.join("").trim()).result.serverInfo.name, "desk-mcp")
+})
+
+test("chosen.current async spawn error and repeated pre-handshake crashes degrade cleanly to bootstrap_failed instead of hanging or dropping tools (#2446)", async () => {
+  const current = { path: process.execPath, version: process.version, abi: process.versions.modules }
+  const base = { env: { PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" }, args: [], current, mcpRoot: path.dirname(bootstrapPath) }
+
+  // 1. Async spawn error when chosen.current is true must hand off to degraded:bootstrap_failed with buffered lines.
+  const spawnIn = new PassThrough()
+  const spawnOut = new PassThrough()
+  const spawnChunks = []
+  spawnOut.on("data", (chunk) => spawnChunks.push(chunk.toString("utf8")))
+  const failedChild = Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+  const spawnDone = bootstrap.run({
+    ...base,
+    stdin: spawnIn,
+    stdout: spawnOut,
+    stderr: { write() {} },
+    signals: new EventEmitter(),
+    setTimer: () => 1,
+    clearTimer() {},
+    exit() {},
+    kill() {},
+    spawn: () => failedChild,
+  })
+  spawnIn.write(`${JSON.stringify(INIT)}\n${JSON.stringify(TOOLS_LIST(2))}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  failedChild.emit("error", new Error("spawn EAGAIN"))
+  spawnIn.end(`${JSON.stringify(CALL(3))}\n`)
+  await spawnDone
+  const [init1, list1, status1] = spawnChunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  assert.equal(init1.id, 1)
+  assert.equal(init1.result.serverInfo.name, "desk-mcp-bootstrap")
+  assert.ok(list1.result.tools.some((tool) => tool.name === "desk_status"))
+  assert.equal(JSON.parse(status1.result.content[0].text).state, "degraded:bootstrap_failed")
+
+  // 2. Repeated crashes before initialize answer hand off to degraded:bootstrap_failed (also skipping an already-answered pre-init ping).
+  const crashIn = new PassThrough()
+  const crashOut = new PassThrough()
+  const crashChunks = []
+  crashOut.on("data", (chunk) => crashChunks.push(chunk.toString("utf8")))
+  const crashChildren = []
+  const crashDone = bootstrap.run({
+    ...base,
+    stdin: crashIn,
+    stdout: crashOut,
+    stderr: { write() {} },
+    signals: new EventEmitter(),
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    exit() {},
+    kill() {},
+    spawn: () => {
+      const c = new EventEmitter()
+      c.pid = 500 + crashChildren.length
+      c.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} })
+      c.stdout = new PassThrough()
+      c.kill = () => {}
+      crashChildren.push(c)
+      return c
+    },
+  })
+  crashIn.write(`not json\n${JSON.stringify(INIT)}\n${JSON.stringify({ jsonrpc: "2.0", id: 0, method: "ping" })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  crashChildren[0].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 0, result: {} })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  crashChildren[0].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  crashChildren[1].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  crashChildren[2].emit("exit", 1, null)
+  crashIn.end(`${JSON.stringify(TOOLS_LIST(2))}\n${JSON.stringify(CALL(3))}\n`)
+  await crashDone
+  const replies2 = crashChunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  assert.equal(replies2.filter((r) => r.id === 0).length, 1, "already-answered pre-init ping is not replayed")
+  assert.equal(replies2.find((r) => r.id === 1).result.serverInfo.name, "desk-mcp-bootstrap")
+  assert.ok(replies2.find((r) => r.id === 2).result.tools.some((tool) => tool.name === "desk_status"))
+  assert.equal(JSON.parse(replies2.find((r) => r.id === 3).result.content[0].text).state, "degraded:bootstrap_failed")
+
+  // 3. Repeated crashes after initialize while tools/list is pending hand off tools/list cleanly to degraded:bootstrap_failed.
+  const listIn = new PassThrough()
+  const listOut = new PassThrough()
+  const listChunks = []
+  listOut.on("data", (chunk) => listChunks.push(chunk.toString("utf8")))
+  const listChildren = []
+  const listDone = bootstrap.run({
+    ...base,
+    stdin: listIn,
+    stdout: listOut,
+    stderr: { write() {} },
+    signals: new EventEmitter(),
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    exit() {},
+    kill() {},
+    spawn: () => {
+      const c = new EventEmitter()
+      c.pid = 600 + listChildren.length
+      c.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} })
+      c.stdout = new PassThrough()
+      c.kill = () => {}
+      listChildren.push(c)
+      return c
+    },
+  })
+  listIn.write(`${JSON.stringify(INIT)}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  listChildren[0].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "desk-mcp" } } })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  listIn.write(`${JSON.stringify(INITIALIZED)}\n${JSON.stringify(TOOLS_LIST(2))}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  listChildren[0].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  listChildren[1].emit("exit", 1, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  listChildren[2].emit("exit", 1, null)
+  listIn.end(`${JSON.stringify(CALL(3))}\n`)
+  await listDone
+  const replies3 = listChunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  assert.equal(replies3.filter((r) => r.id === 1).length, 1, "already-answered initialize is not repeated")
+  assert.ok(replies3.find((r) => r.id === 2).result.tools.some((tool) => tool.name === "desk_status"), "tools/list succeeds with all Desk tools")
+  assert.equal(JSON.parse(replies3.find((r) => r.id === 3).result.content[0].text).state, "degraded:bootstrap_failed")
+
+  // 4. Repeated post-handshake crashes with only non-tools/list messages queued end the proxy normally even when onStartupFailure is wired.
+  const postExits = []
+  const postChildren = []
+  const postIn = new PassThrough()
+  bootstrap.run({
+    ...base,
+    stdin: postIn,
+    stdout: new PassThrough(),
+    stderr: { write() {} },
+    signals: new EventEmitter(),
+    now: () => 0,
+    setTimer: () => 1,
+    clearTimer() {},
+    exit: (code) => postExits.push(code),
+    kill() {},
+    spawn: () => {
+      const c = new EventEmitter()
+      c.pid = 700 + postChildren.length
+      c.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} })
+      c.stdout = new PassThrough()
+      c.kill = () => {}
+      postChildren.push(c)
+      return c
+    },
+  })
+  postIn.write(`${JSON.stringify(INIT)}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  postChildren[0].stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} })}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  postChildren[0].emit("exit", 3, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  postIn.write(`not json\n${JSON.stringify(CALL(4))}\n`)
+  await new Promise((resolve) => setImmediate(resolve))
+  postChildren[1].emit("exit", 3, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  postChildren[2].emit("exit", 3, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(postExits, [3])
+})
+
+function isolatedNativeEnv(root) {
+  return {
+    PATH: path.dirname(process.execPath),
+    HOME: root,
+    USERPROFILE: root,
+    APPDATA: path.join(root, "appdata"),
+    LOCALAPPDATA: path.join(root, "localappdata"),
+    ProgramFiles: path.join(root, "pf"),
+    "ProgramFiles(x86)": path.join(root, "pf86"),
+    DESK_NODE_SYSTEM_PREFIX: path.join(root, "none"),
+    NODE_OPTIONS: "",
+    ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR } : {}),
+  }
+}
+
+test("native: a broken index.js under idle-proxy still answers initialize, tools/list, and desk_status via degraded:bootstrap_failed (#2446)", async () => {
+  const { spawn } = await import("node:child_process")
+  const { copyFileSync } = await import("node:fs")
+  const root = mkdtempSync(path.join(tmpdir(), "desk-broken-index-"))
+  try {
+    const mcp = path.join(root, "mcp")
+    mkdirSync(mcp, { recursive: true })
+    copyFileSync(bootstrapPath, path.join(mcp, "bootstrap.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(mcp, "idle-proxy.cjs"))
+    writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", type: "module", engines: { node: ">=22.18.0" } }))
+    writeFileSync(path.join(mcp, "index.js"), "import './src/missing-file.js'\n")
+    const child = spawn(process.execPath, [path.join(mcp, "bootstrap.cjs")], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: isolatedNativeEnv(root),
+    })
+    let out = ""
+    let err = ""
+    child.stdout.on("data", (chunk) => { out += chunk.toString("utf8") })
+    child.stderr.on("data", (chunk) => { err += chunk.toString("utf8") })
+    child.stdin.write(`${[INIT, INITIALIZED, TOOLS_LIST(2), CALL(3)].map((m) => JSON.stringify(m)).join("\n")}\n`)
+    const lines = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for degraded handshake; out=${out} err=${err}`)), 15000)
+      child.stdout.on("data", () => {
+        const got = out.split("\n").filter(Boolean)
+        if (got.length >= 3) {
+          clearTimeout(timer)
+          resolve(got)
+        }
+      })
+      child.on("exit", (code, signal) => {
+        clearTimeout(timer)
+        reject(new Error(`bootstrap exited early (${code}/${signal}); out=${out} err=${err}`))
+      })
+    })
+    child.stdin.end()
+    const exitCode = await new Promise((resolve) => child.on("exit", resolve))
+    assert.equal(exitCode, 0, err)
+    const [init, list, status] = lines.map((line) => JSON.parse(line))
+    assert.equal(init.result.serverInfo.name, "desk-mcp-bootstrap")
+    assert.equal(list.result.tools.length, bootstrap.TOOL_NAMES.length)
+    assert.ok(list.result.tools.some((tool) => tool.name === "desk_status"))
+    const payload = JSON.parse(status.result.content[0].text)
+    assert.equal(payload.state, "degraded:bootstrap_failed")
+    assert.match(payload.summary, /exited with code 1/u)
+  } finally {
+    removeTreeSync(root)
+  }
+})
+
+test("native: a broken newer sibling session copy falls back to the bundled copy end to end (#2446)", async () => {
+  const { spawn } = await import("node:child_process")
+  const { copyFileSync } = await import("node:fs")
+  const root = mkdtempSync(path.join(tmpdir(), "desk-sibling-fallback-"))
+  try {
+    const sessionsDir = path.join(root, "sessions")
+    const ownPlugin = path.join(sessionsDir, "session-own", "root-0", "desk")
+    const ownMcp = path.join(ownPlugin, "mcp")
+    const brokenPlugin = path.join(sessionsDir, "session-broken", "root-0", "desk")
+    const brokenMcp = path.join(brokenPlugin, "mcp")
+    mkdirSync(ownMcp, { recursive: true })
+    mkdirSync(brokenMcp, { recursive: true })
+    copyFileSync(bootstrapPath, path.join(ownMcp, "bootstrap.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(ownMcp, "idle-proxy.cjs"))
+    writeFileSync(path.join(ownPlugin, "plugin.json"), JSON.stringify({ name: "desk", repository: "https://github.com/ourostack/desk", version: "3.2.1022" }))
+    writeFileSync(path.join(ownMcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", toolProtocol: 1, type: "module", engines: { node: ">=22.18.0" } }))
+    writeFileSync(path.join(ownMcp, "index.js"), [
+      "let buf = ''",
+      "process.stdin.setEncoding('utf8')",
+      "process.stdin.on('data', (c) => {",
+      "  buf += c",
+      "  let nl",
+      "  while ((nl = buf.indexOf('\\n')) !== -1) {",
+      "    const m = JSON.parse(buf.slice(0, nl))",
+      "    buf = buf.slice(nl + 1)",
+      "    if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'desk-own-bundled', version: '3.2.1022' } } }) + '\\n')",
+      "    else if (m.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'desk_status' }] } }) + '\\n')",
+      "  }",
+      "})",
+      "process.stdin.resume()",
+    ].join("\n") + "\n")
+    writeFileSync(path.join(brokenPlugin, "plugin.json"), JSON.stringify({ name: "desk", repository: "https://github.com/ourostack/desk", version: "3.2.1023" }))
+    writeFileSync(path.join(brokenMcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", toolProtocol: 1, type: "module", engines: { node: ">=22.18.0" } }))
+    writeFileSync(path.join(brokenMcp, "index.js"), "import './src/missing-file.js'\n")
+
+    const child = spawn(process.execPath, [path.join(ownMcp, "bootstrap.cjs")], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: isolatedNativeEnv(root),
+    })
+    let out = ""
+    let err = ""
+    child.stdout.on("data", (chunk) => { out += chunk.toString("utf8") })
+    child.stderr.on("data", (chunk) => { err += chunk.toString("utf8") })
+    child.stdin.write(`${[INIT, INITIALIZED, TOOLS_LIST(2)].map((m) => JSON.stringify(m)).join("\n")}\n`)
+    const lines = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for fallback handshake; out=${out} err=${err}`)), 15000)
+      child.stdout.on("data", () => {
+        const got = out.split("\n").filter(Boolean)
+        if (got.length >= 2) {
+          clearTimeout(timer)
+          resolve(got)
+        }
+      })
+      child.on("exit", (code, signal) => {
+        clearTimeout(timer)
+        reject(new Error(`bootstrap exited early (${code}/${signal}); out=${out} err=${err}`))
+      })
+    })
+    child.stdin.end()
+    const exitCode = await new Promise((resolve) => child.on("exit", resolve))
+    assert.equal(exitCode, 0, err)
+    const [init, list] = lines.map((line) => JSON.parse(line))
+    assert.equal(init.result.serverInfo.name, "desk-own-bundled")
+    assert.equal(list.result.tools[0].name, "desk_status")
+    assert.match(err, /falling back to bundled copy/u)
+  } finally {
+    removeTreeSync(root)
+  }
+})
+
+

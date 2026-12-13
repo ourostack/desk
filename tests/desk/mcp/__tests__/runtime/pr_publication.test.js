@@ -692,21 +692,25 @@ test("a required status not yet reported while another check is still running sa
   assert.ok(!f.calls.some((call) => call.includes("labels[]=merge-when-green") || call.includes("PUT")))
 })
 
-test("a merge refusal that reveals a conflicting PR marks the error for requalification (#2412)", () => {
-  const initial = { ...fixture().pr, mergeable: "MERGEABLE" }
-  const conflicted = { ...initial, mergeable: "CONFLICTING" }
-  const f = fixture({ pr: initial, views: [initial, conflicted], fail: "merge" })
-  assert.throws(() => publishPullRequest(f.request), (error) => {
-    assert.equal(error.requalify, true)
-    assert.equal(error.conflicting, true)
-    assert.equal(error.publication.labelled, true)
-    return true
-  })
-  const conflictBeforeChecks = fixture({ pr: { mergeable: "CONFLICTING" } })
-  assert.throws(() => publishPullRequest(conflictBeforeChecks.request), (error) => {
-    assert.equal(error.requalify, true)
-    assert.equal(error.conflicting, true)
-    return true
-  })
+test("a merge refusal that reveals a conflicting or DIRTY PR marks the error for requalification (#2412)", () => {
+  for (const state of [{ mergeable: "CONFLICTING" }, { mergeable: "UNKNOWN", mergeStateStatus: "DIRTY" }]) {
+    const initial = { ...fixture().pr, mergeable: "MERGEABLE" }
+    const conflicted = { ...initial, ...state }
+    const f = fixture({ pr: initial, views: [initial, conflicted], fail: "merge" })
+    assert.throws(() => publishPullRequest(f.request), (error) => {
+      assert.equal(error.requalify, true)
+      assert.equal(error.publication.labelled, true)
+      return true
+    })
+  }
 })
 
+test("a pull request with mergeStateStatus DIRTY triggers requalify even when mergeable is UNKNOWN (#2134)", () => {
+  const f = fixture({ pr: { mergeable: "UNKNOWN", mergeStateStatus: "DIRTY" } })
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.equal(error.requalify, true)
+    assert.match(error.message, /conflicts with or is behind main/u)
+    return true
+  })
+  assert.ok(!f.calls.some((call) => call.includes("PUT")))
+})

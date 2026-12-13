@@ -21,12 +21,14 @@ import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { readOwnProcessStart, resetOwnProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
+import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import {
   DEFAULT_DEBOUNCE_MS,
   acquireSyncLock,
   aheadBehindCounts,
   aheadBehindCountsAsync,
   defaultSpawnWorker,
+  deskPushNote,
   finalUnpushedCheck,
   hasRemoteConfigured,
   hasRemoteConfiguredAsync,
@@ -40,6 +42,7 @@ import {
   runSyncPushCli,
   schedulePush,
   syncStatusPath,
+  updateSyncStatus,
   upstreamAbsent,
 } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
@@ -977,4 +980,162 @@ test("a non-Git folder has no upstream, skips the push worker cleanly, and never
   // Another status 128 error (not "not a git repository") is still treated as unreadable, not absent.
   const unreadable = () => ({ status: 128, stdout: "", stderr: "fatal: unreadable config" })
   assert.equal(upstreamAbsent(root, unreadable), false)
+})
+
+test("queueDeskProblemFiling defaults --fix-attempt to not recorded and scrubs explicit fixAttempt text (#2206)", (t) => {
+  const captured = []
+  const spawnImpl = (cmd, args) => {
+    captured.push({ cmd, args })
+    return { on: () => {}, unref: () => {} }
+  }
+  const env = fixtureFilerEnv(t)
+  queueDeskProblemFiling({ root: "/some/root", env, reason: "pending_unreadable: exit 128", host: "claude", spawnImpl })
+  const firstIdx = captured[0].args.indexOf("--fix-attempt")
+  assert.equal(captured[0].args[firstIdx + 1], "not recorded")
+
+  queueDeskProblemFiling({ root: "/some/root", env, reason: "pending_unreadable: blank fix", host: "claude", fixAttempt: "   ", spawnImpl })
+  const secondIdx = captured[1].args.indexOf("--fix-attempt")
+  assert.equal(captured[1].args[secondIdx + 1], "not recorded")
+
+  queueDeskProblemFiling({
+    root: "/some/root", env, reason: "pending_unreadable: explicit", host: "claude",
+    fixAttempt: "checked /Users/alice/secret-desk; no replay or push ran", spawnImpl,
+  })
+  const thirdIdx = captured[2].args.indexOf("--fix-attempt")
+  assert.doesNotMatch(captured[2].args[thirdIdx + 1], /\/Users\/alice|secret-desk/u)
+  assert.match(captured[2].args[thirdIdx + 1], /no replay or push ran/u)
+})
+
+test("pending_unreadable retains bounded scrubbed Git detail and truthfully reports no replay or push ran (#2206)", async () => {
+  const { cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "more.md", "more\n", "more")
+  let filed = null
+  const failRead = (cmd, args, opts) => (args.includes("--cherry-pick")
+    ? { status: 128, stdout: "", stderr: "fatal: unable to open '/Users/alice/secret-desk/.git/refs/remotes/origin/secret-branch': Permission denied\n" }
+    : spawnSync(cmd, args, opts))
+
+  const result = await runPushWorker({
+    root: cloneA, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: failRead,
+    fileProblem: (args) => { filed = args },
+  })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  const status = readSyncStatus({ root: cloneA, env: process.env })
+  assert.equal(status.blocked, true)
+  assert.equal(status.reason, "pending_unreadable")
+  assert.equal(status.unpushed, null)
+  assert.match(status.error, /^git rev-list exited 128: fatal: unable to open '<redacted path>': Permission denied$/u)
+  assert.doesNotMatch(status.error, /alice|secret-desk|secret-branch/u)
+  assert.equal(filed.reason, `pending_unreadable: ${status.error}`)
+  assert.equal(filed.fixAttempt, "checked whether the upstream was absent; no replay or push ran")
+  assert.doesNotMatch(filed.fixAttempt, /replayed the local commits|retried a rejected push/u)
+
+  const card = deskProblemCard({ mechanism: "desk-sync", deskVersion: "3.2.0", host: filed.host, rawText: filed.reason, fixAttempt: filed.fixAttempt })
+  assert.match(card.body, /Error: pending_unreadable: git rev-list exited 128:/u)
+  assert.match(card.body, /Fix attempted: checked whether the upstream was absent; no replay or push ran/u)
+  assert.doesNotMatch(card.body, /error text withheld|alice|secret-desk|secret-branch/u)
+
+  const withErrorNote = deskPushNote({ root: cloneA, env: process.env, spawnGit: failRead, note: "pushing" })
+  assert.match(withErrorNote.desk_note, /git rev-list exited 128/u)
+  updateSyncStatus(cloneA, process.env, { error: null })
+  const legacyNote = deskPushNote({ root: cloneA, env: process.env, spawnGit: failRead, note: "pushing" })
+  assert.doesNotMatch(legacyNote.desk_note, /\(\)/u)
+  // A subsequent unreadable read fills in missing detail on a legacy pending_unreadable block without changing its reason.
+  await runPushWorker({ root: cloneA, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: failRead, fileProblem: () => assert.fail("held block does not refile") })
+  assert.equal(readSyncStatus({ root: cloneA, env: process.env }).error, status.error)
+})
+
+test("pending_unreadable records timeout errno, signal, and retry truthfully on round 0 and post-delivery rounds (#2206)", async () => {
+  const { cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "more.md", "more\n", "more")
+  let filed = null
+  const timedOutRead = (cmd, args, opts) => (args.includes("--cherry-pick")
+    ? { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) }
+    : spawnSync(cmd, args, opts))
+  const first = await runPushWorker({
+    root: cloneA, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: timedOutRead,
+    fileProblem: (args) => { filed = args },
+  })
+  assert.deepEqual(first, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(readSyncStatus({ root: cloneA, env: process.env }).error, "git rev-list failed (ETIMEDOUT, signal SIGTERM, retried once)")
+  assert.equal(filed.fixAttempt, "retried the local git rev-list read once after timeout and checked whether the upstream was absent; no replay or push ran")
+
+  // Round > 0: an earlier delivery round completed, then re-reading remaining commits failed.
+  const { cloneA: secondClone } = await mkOriginWithClone()
+  await writeAndCommit(secondClone, "round0.md", "r0\n", "r0")
+  let listCalls = 0
+  let secondFiled = null
+  const failAfterRound0 = (cmd, args, opts) => {
+    if (args.includes("--cherry-pick")) {
+      listCalls += 1
+      // Call 1: deliverUntilDone round 0; Call 2: deliver() inner check; Call 3: deliverUntilDone round 1 -> fails.
+      if (listCalls >= 3) return { status: 128, stdout: "", stderr: "fatal: bad revision '@{u}...HEAD'\n" }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const second = await runPushWorker({
+    root: secondClone, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: failAfterRound0,
+    fileProblem: (args) => { secondFiled = args },
+  })
+  assert.deepEqual(second, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(secondFiled.fixAttempt, "completed an earlier delivery round, then checked whether the upstream was absent when re-reading remaining local commits")
+
+  // Post-fetch pending_unreadable returned from deliver(): truthful fetch-only fixAttempt.
+  const { cloneA: thirdClone } = await mkOriginWithClone()
+  await writeAndCommit(thirdClone, "postfetch.md", "pf\n", "pf")
+  let fetched = false
+  let postFetchFiled = null
+  const failPostFetch = (cmd, args, opts) => {
+    if (args.includes("fetch")) fetched = true
+    if (fetched && args.includes("--cherry-pick")) return { status: 128, stdout: "", stderr: "fatal: bad revision '@{u}...HEAD'\n" }
+    return spawnSync(cmd, args, opts)
+  }
+  const third = await runPushWorker({
+    root: thirdClone, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: failPostFetch,
+    fileProblem: (args) => { postFetchFiled = args },
+  })
+  assert.deepEqual(third, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(postFetchFiled.fixAttempt, "fetched upstream, then failed to list remaining local commits before replay or push")
+})
+
+test("replay_failed reports truthful replay-only fixAttempt and scrubbed detail (#2206)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  const cloneB = await mkTempRoot("desk-sync-worker-replay-b-")
+  git(cloneB, ["clone", "-q", origin, "."])
+  git(cloneB, ["config", "user.email", "b@example.com"])
+  git(cloneB, ["config", "user.name", "B"])
+  await writeAndCommit(cloneB, "remote.md", "remote\n", "remote")
+  git(cloneB, ["push", "-q", "origin", "main"])
+  await writeAndCommit(cloneA, "local.md", "local\n", "local")
+  let filed = null
+  const failWorktree = (cmd, args, opts) => (args.includes("worktree") && args.includes("add")
+    ? { status: 128, stdout: "", stderr: "fatal: could not create '/Users/alice/secret-desk/wt': no space left on device\n" }
+    : spawnSync(cmd, args, opts))
+  const result = await runPushWorker({
+    root: cloneA, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: failWorktree,
+    fileProblem: (args) => { filed = args },
+  })
+  assert.equal(result.result, "blocked")
+  assert.equal(result.reason, "replay_failed")
+  assert.match(filed.reason, /^replay_failed: fatal: could not create '<redacted path>': no space left on device$/u)
+  assert.doesNotMatch(filed.reason, /alice|secret-desk/u)
+  assert.equal(filed.fixAttempt, "fetched upstream and attempted to replay local commits onto upstream in a private worktree; push did not run")
+})
+
+test("upstreamAbsent treats missing branch.<name>.remote as absent and unreadable branch.<name>.merge config as unreadable (#2206)", async () => {
+  const { cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "more.md", "more\n", "more")
+  git(cloneA, ["config", "--unset", "branch.main.remote"])
+  assert.equal(upstreamAbsent(cloneA, spawnSync), true)
+  let filed = null
+  const skipped = await runPushWorker({
+    root: cloneA, env: process.env, debounceMs: 0, clock: instantClock,
+    fileProblem: (args) => { filed = args },
+  })
+  assert.deepEqual(skipped, { result: "skipped" })
+  assert.equal(filed, null)
+
+  const badMergeConfig = (cmd, args, opts) => (args.includes("config") && args.includes("--get") && args.some((a) => a.endsWith(".merge"))
+    ? { status: 128, stdout: "", stderr: "fatal: bad config line" }
+    : spawnSync(cmd, args, opts))
+  assert.equal(upstreamAbsent(cloneA, badMergeConfig), false)
 })

@@ -29,7 +29,7 @@ extension DeskStatusInput: ReinsInput {
 }
 
 extension DeskDoctorInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["format": .oneOf(["full", "preview"]), "repair": .oneOf(["switch_state_branch"]), "reindex": .boolean, "factoryConsent": .oneOf(["yes", "no"])], required: []) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["format": .oneOf(["full", "preview"]), "repair": .oneOf(["switch_state_branch", "repair_card_frontmatter"]), "reindex": .boolean, "factoryConsent": .oneOf(["yes", "no"])], required: []) }
 }
 
 extension ImprovementNextInput: ReinsInput {

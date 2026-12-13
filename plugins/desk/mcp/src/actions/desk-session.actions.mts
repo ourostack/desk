@@ -19,10 +19,10 @@ export const deskDoctor = defineAction({
   consent: "write",
   label: "Desk doctor",
   description: "Check Desk's runtime, and repair or reindex it when asked.",
-  agent: "Use when Desk misbehaves or its runtime needs checking: report whether Desk MCP started in healthy runtime mode; in diagnostic mode, the precise startup failure and offline remediation. `format: \"preview\"` returns only the local package/process snapshot. `repair: \"switch_state_branch\"` switches the desk checkout back to its state branch when that is safe. `reindex: true` re-reads the desk into the search engine when search misses what you just wrote. `factory_consent` records the operator's factory contribution answer and returns only that record.",
+  agent: "Use when Desk misbehaves or its runtime needs checking: report whether Desk MCP started in healthy runtime mode or its startup failure and remediation. `format: \"preview\"` returns only the local package/process snapshot. `repair` runs a named repair (`switch_state_branch` or `repair_card_frontmatter`). `reindex: true` re-reads the desk into search. `factory_consent` records the operator's factory contribution answer.",
   input: {
     format: field.enum({ label: "Format", description: "preview returns only the local package/process snapshot.", values: ["full", "preview"], optional: true }),
-    repair: field.enum({ label: "Repair", description: "A named repair to run.", values: ["switch_state_branch"], optional: true }),
+    repair: field.enum({ label: "Repair", description: "A named repair to run: `switch_state_branch` switches back to the state branch when safe; `repair_card_frontmatter` safely deduplicates repeated frontmatter keys in your own task cards.", values: ["switch_state_branch", "repair_card_frontmatter"], optional: true }),
     reindex: field.boolean({ label: "Reindex", description: "Pass true to re-read the desk into this session's search engine and wait until exact-word search is current.", optional: true }),
     factoryConsent: field.enum({ label: "Factory consent", description: "The operator's answer to the factory contribution question; Desk resolves the store and, for yes, the GitHub account.", values: ["yes", "no"], optional: true, wire: "factory_consent" }),
   },

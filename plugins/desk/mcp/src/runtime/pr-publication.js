@@ -8,7 +8,7 @@ import { hasStructuredAdmissionRefusal, summarizePushFailure } from "./admission
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
 
 const POLICY = ".desk/publication.json"
-const FIELDS = "number,url,state,isDraft,headRefOid,baseRefName,baseRefOid,mergeCommit,mergeable"
+const FIELDS = "number,url,state,isDraft,headRefOid,baseRefName,baseRefOid,mergeCommit,mergeable,mergeStateStatus"
 // The default label a merge-when-green relay (runtime/relays.js) polls for.
 const MERGE_LABEL = "merge-when-green"
 const WAIT_MS = 300_000
@@ -251,9 +251,9 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
       pr = view()
       verify(pr)
       if (pr.state === "MERGED") break
-      if (pr.baseRefOid !== onto || pr.mergeable === "CONFLICTING") {
+      if (pr.baseRefOid !== onto || pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") {
         throw Object.assign(new Error(`Run it again: The publication conflicts with or is behind ${base}; retry to rebuild it on the newest ${base}`), {
-          code: "pr_publication_run_it_again_the_publication", requalify: true, conflicting: pr.mergeable === "CONFLICTING",
+          code: "pr_publication_run_it_again_the_publication", requalify: true,
         })
       }
       const reported = loadChecks()
@@ -283,7 +283,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
           pr = view()
           verify(pr)
           if (pr.state !== "MERGED") {
-            if (pr.mergeable === "CONFLICTING") { error.requalify = true; error.conflicting = true }
+            if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") error.requalify = true
             if (!receipt.labelled) error.message += `. The merge relay label was not confirmed: ${receipt.label_error}`
             throw error
           }

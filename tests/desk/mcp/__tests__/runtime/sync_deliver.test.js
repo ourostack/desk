@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { blockedWords, deliver, mergeDeskText, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { blockedWords, deliver, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
@@ -887,6 +887,7 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
   const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: stuck, fileProblem: (args) => { filed = args } })
   assert.deepEqual(result, { result: "blocked", reason: "push_incomplete", unpushed: 1 })
   assert.equal(filed.reason, "push_incomplete")
+  assert.match(filed.fixAttempt, /ran delivery up to 10 rounds/u)
 
   let reads = 0
   const fadingRead = intercept((args) => args.includes("--cherry-pick"), () => (reads++ < 1 ? { status: 0, stdout: `${sha}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "" }))
@@ -1271,4 +1272,23 @@ test("#2187: deliver fails closed as pending_unreadable instead of throwing when
   assert.equal(outcome.state, "failed")
   assert.equal(outcome.reason, "pending_unreadable")
   assert.match(outcome.error, /git rev-list returned non-zero/u)
+})
+
+test("readUndeliveredCommits falls back to upstreamOf when remote fetch rules omit the branch, avoiding spurious pending_unreadable (#2206)", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/custom-refspec.md", "hello\n", "custom refspec")
+  const sha = git(desk, ["rev-parse", "HEAD"]).trim()
+  // Remote fetch rule no longer maps main, so `@{u}` fails even though `refs/remotes/origin/main` exists.
+  git(desk, ["config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"])
+  assert.deepEqual(readUndeliveredCommits({ root: desk }), { ok: true, commits: [sha] })
+  assert.deepEqual(undeliveredCommits({ root: desk }), [sha])
+  assert.deepEqual(await runPushWorker({ root: desk, env: process.env, clock: instantClock, fileProblem: () => assert.fail("must not file") }), { result: "ok" })
+  assert.equal(bare(origin, ["show", "main:tasks/custom-refspec.md"]), "hello\n")
+
+  // When the named tracking ref itself is also missing, readUndeliveredCommits reports failure detail instead of guessing.
+  git(desk, ["update-ref", "-d", "refs/remotes/origin/main"])
+  const missing = readUndeliveredCommits({ root: desk })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.failure.status, 128)
+  assert.match(missing.failure.stderr, /not stored as a remote-tracking branch/u)
 })

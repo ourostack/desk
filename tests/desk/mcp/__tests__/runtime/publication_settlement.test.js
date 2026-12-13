@@ -195,7 +195,7 @@ test("settlement rebases when a non-conflicting PR turns conflicting mid-poll, a
     return pr1Views === 1 ? { mergeable: "UNKNOWN" } : { mergeable: "CONFLICTING" }
   }
   const outcome = settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
-  assert.equal(pr1Views, 2, "settleList must view UNKNOWN first, then enter publishPullRequest and catch mid-poll CONFLICTING")
+  assert.equal(pr1Views, 3, "settleList views UNKNOWN, publishPullRequest hits CONFLICTING, and qualifySave confirms CONFLICTING before rebasing")
   assert.deepEqual(outcome.rebased, [gh.prs.get(1).url])
   assert.equal(gh.prs.get(1).state, "CLOSED")
   assert.equal(gh.prs.get(2).state, "MERGED")

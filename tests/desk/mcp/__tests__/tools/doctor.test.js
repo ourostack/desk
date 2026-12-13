@@ -360,3 +360,26 @@ test("doctor with reindex re-reads the desk into the session's search engine", a
   assert.equal(result.action, "reindexed")
   assert.equal((await engine.lexical({ query: "after" })).results.length, 1)
 })
+
+test("desk_doctor reports repeated-key task cards in diagnostics and repairs them when asked", async (t) => {
+  const root = makeRoot()
+  t.after(() => removeTreeSync(root))
+  const dir = path.join(root, "track-a", "repeated-card")
+  mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, "task.md")
+  writeFileSync(file, "---\ntitle: Repeated\nstatus: processing\ncreated: '2026-11-30T10:00:00Z'\ncreated: '2026-11-30T10:00:00Z'\nupdated: '2026-11-30T11:00:00Z'\ntrack: track-a\n---\n\nBody.\n", "utf8")
+
+  const diag = parseToolResult(await callTool({ deskRoot: root, name: "desk_doctor", input: {} }))
+  assert.match(diag.summary, /Card frontmatter/u)
+  assert.match(diag.summary, /repair_card_frontmatter/u)
+  assert.equal(diag.remediation.length, 1)
+  assert.match(diag.remediation[0], /track-a\/repeated-card\/task\.md/u)
+
+  const fixed = parseToolResult(await callTool({ deskRoot: root, name: "desk_doctor", input: { repair: "repair_card_frontmatter" } }))
+  assert.equal(fixed.status, "ok")
+  assert.equal(fixed.repaired.length, 1)
+  assert.equal(matter(readFileSync(file, "utf8"), {}).data.title, "Repeated")
+
+  const after = parseToolResult(await callTool({ deskRoot: root, name: "desk_doctor", input: {} }))
+  assert.deepEqual(after.remediation, [])
+})

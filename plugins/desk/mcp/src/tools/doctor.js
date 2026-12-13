@@ -4,6 +4,7 @@ import { organizationFindings } from "../desk/organization.js"
 import { operatorNames } from "../desk/naming.js"
 import { personPrefix } from "../util/paths.js"
 import { legacyLedgerPartitions, legacyLedgerSummary } from "../protected/legacy-ledger.js"
+import { CARD_FRONTMATTER_REPAIR, findRepeatedKeyCards, repairRepeatedKeyCards } from "../desk/card-frontmatter-repair.js"
 import { factoryStatus, factorySummary } from "./factory-context.js"
 import { recentFailures } from "../runtime/desk-failure.js"
 import { searchRouter } from "../search/files-router.js"
@@ -78,9 +79,12 @@ function collectOrganization({ deskRoot, person }) {
   return findings
 }
 
-export function doctorRuntime({ input, statusContext = {}, deskRoot, person = null, env = process.env, signal } = {}) {
+export function doctorRuntime({ input, statusContext = {}, deskRoot, person = null, env = process.env, signal, spawnGit, schedulePush } = {}) {
   // `reindex` re-reads the desk into the session's search engine and answers once exact-word search is current.
   if (input?.reindex === true) return searchRouter(statusContext.search).reindex({ deskRoot, signal })
+  if (input?.repair === CARD_FRONTMATTER_REPAIR) {
+    return repairRepeatedKeyCards({ deskRoot, person, env, spawnGit, schedulePush, search: statusContext.search ?? null })
+  }
   if (diagnosticFormat(input) === "preview") {
     return previewRuntimeSnapshot("ready")
   }
@@ -88,6 +92,13 @@ export function doctorRuntime({ input, statusContext = {}, deskRoot, person = nu
 
   const organizationResult = collectOrganization({ deskRoot, person })
   const organization = organizationResult ?? []
+  const repeatedCards = organizationResult === null ? [] : findRepeatedKeyCards(deskRoot, { person })
+  const repeatedSection = repeatedCards.length === 0
+    ? null
+    : [
+      "Card frontmatter",
+      ...repeatedCards.map((card) => `  ${card.displayPath} (handle ${card.handle}) — repeated frontmatter key; call desk_doctor with {"repair":"${CARD_FRONTMATTER_REPAIR}"} to repair safe duplicate keys`),
+    ].join("\n")
   // The factory section, like the organization one, needs a bound desk.
   const factory = organizationResult === null ? null : factoryStatus({ env, deskRoot })
   // The retired manual ledger's leftover private partitions, counted and never opened (M3-12).
@@ -96,10 +107,13 @@ export function doctorRuntime({ input, statusContext = {}, deskRoot, person = nu
   const sections = [
     "Desk MCP runtime dependencies are ready.",
     ...(failures.length === 0 ? [] : [["Recent Desk failures", ...failures.map(({ code, at, message }) => `  ${code} at ${at}: ${message}`)].join("\n")]),
-    ...(organizationResult === null ? [] : [organizationSection(organization), factorySummary(factory)]),
+    ...(organizationResult === null ? [] : [organizationSection(organization), repeatedSection, factorySummary(factory)]),
     legacyLedgerSummary(legacyLedger),
   ].filter((section) => section !== null)
   const summary = sections.join("\n\n")
+  const remediation = repeatedCards.length === 0
+    ? []
+    : [`Call desk_doctor with {"repair":"${CARD_FRONTMATTER_REPAIR}"} to repair repeated frontmatter keys in ${repeatedCards.map((card) => card.displayPath).join(", ")}.`]
 
   return {
     status: "ok",
@@ -117,6 +131,6 @@ export function doctorRuntime({ input, statusContext = {}, deskRoot, person = nu
     organization,
     ...(factory === null ? {} : { factory }),
     legacy_work_ledger: legacyLedger,
-    remediation: [],
+    remediation,
   }
 }
