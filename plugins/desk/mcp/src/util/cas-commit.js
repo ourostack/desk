@@ -23,9 +23,10 @@ const NO_HOOK_RUN = /'hook' is not a git command/u
 // The private-index commands that fetch a partial clone's absent blobs themselves.
 const LAZY_FETCHERS = new Set(["write-tree"])
 
-function git(spawnGit, root, args, { env, input, timeout = GIT_TIMEOUT_MS } = {}) {
+function git(spawnGit, root, args, { env, input, timeout } = {}) {
   if (env !== undefined && LAZY_FETCHERS.has(args[0])) env = remoteIdentityEnv({ root, args, env, spawn: spawnGit })
-  const answer = (spawnGit === spawnSync || spawnGit.real === spawnSync ? fastGitAnswer(root, args, input) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input })
+  const limit = timeout ?? (spawnGit.budgeted ? COMMIT_TIMEOUT_MS : GIT_TIMEOUT_MS)
+  const answer = (spawnGit === spawnSync || spawnGit.real === spawnSync ? fastGitAnswer(root, args, input) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: limit, env, input })
   const ok = !answer.error && answer.status === 0
   const stderr = String(answer.stderr ?? "").trim() || (ok ? "" : answer.error
     ? `${answer.error.code ? `${answer.error.code}: ` : ""}${answer.error.message || "Git process failed"}`
@@ -96,6 +97,7 @@ function budgeted(spawnGit, deadline) {
     return left <= 0 ? NOT_RUN : spawnGit(command, args, { ...options, windowsHide: true, timeout: Math.min(options.timeout, left) })
   }
   bounded.real = spawnGit
+  bounded.budgeted = true
   return bounded
 }
 
@@ -218,6 +220,9 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
 // commit, never on the private one this call removes. A start that fails is the same as a hook that failed to start under
 // git commit: the commit stands.
 function startPostCommit(root, env) {
+  if (fastGitAnswer(root, ["hook", "run", "--ignore-missing", "post-commit"])?.skipped === true) {
+    return { ok: true, cut: false, notRun: false, stdout: "", stderr: "" }
+  }
   const { GIT_INDEX_FILE: _private, ...clean } = env
   try {
     const child = spawn("git", ["-C", root, "hook", "run", "--ignore-missing", "post-commit"], { detached: true, stdio: "ignore", windowsHide: true, env: clean })

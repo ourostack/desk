@@ -100,8 +100,8 @@ test("desk_save reports nothing_to_commit for a path that was never written, and
     schedulePush,
   })
 
-  assert.equal(result.status, "nothing_to_commit")
-  assert.equal(result.commit, undefined)
+  assert.equal(result.status, "nothing_to_commit", JSON.stringify(result))
+  assert.equal(result.commit, undefined, JSON.stringify(result))
   assert.equal(commitCount(root), before, "no empty commit was created")
   assert.equal(gitStatus(root), "")
   assert.equal(calls.length, 0, "schedulePush is never called when there is nothing to commit")
@@ -111,7 +111,8 @@ test("desk_save reports nothing_to_commit for a path that is already committed a
   const root = await mkTempDeskRoot()
   initGit(root)
   await fs.writeFile(path.join(root, "notes.md"), "Hand-written notes.\n", "utf8")
-  await desk_save({ deskRoot: root, input: { paths: ["notes.md"], message: "save notes" }, schedulePush: () => {} })
+  const first = await desk_save({ deskRoot: root, input: { paths: ["notes.md"], message: "save notes" }, schedulePush: () => {} })
+  assert.equal(first.status, "committed", JSON.stringify(first))
   const before = commitCount(root)
 
   const result = await desk_save({
@@ -119,7 +120,7 @@ test("desk_save reports nothing_to_commit for a path that is already committed a
     input: { paths: ["notes.md"], message: "save notes again" },
   })
 
-  assert.equal(result.status, "nothing_to_commit")
+  assert.equal(result.status, "nothing_to_commit", JSON.stringify(result))
   assert.equal(commitCount(root), before, "no empty commit was created")
 })
 
@@ -433,11 +434,11 @@ test("desk_save tells a genuinely unchanged tracked file from an ignored or miss
   assert.deepEqual(mixed.unsaved_paths, [{ path: "a.log", reason: "ignored" }, { path: "typo.md", reason: "not_in_git" }])
 
   const only = await desk_save({ deskRoot: root, input: { paths: ["a.log"], message: "only ignored" }, schedulePush: () => {} })
-  assert.equal(only.status, "nothing_to_commit")
+  assert.equal(only.status, "nothing_to_commit", JSON.stringify(only))
   assert.deepEqual(only.unsaved_paths, [{ path: "a.log", reason: "ignored" }])
 
   const glob = await desk_save({ deskRoot: root, input: { paths: ["ke*.md"], message: "glob" }, schedulePush: () => {} })
-  assert.equal(glob.status, "nothing_to_commit")
+  assert.equal(glob.status, "nothing_to_commit", JSON.stringify(glob))
   assert.equal(glob.unchanged_paths, undefined, "a glob is not the tracked file it matches")
   assert.deepEqual(glob.unsaved_paths, [{ path: "ke*.md", reason: "not_in_git" }])
 

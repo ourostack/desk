@@ -334,3 +334,17 @@ test("fastGitAnswer and readUpstreamRefs work from nested subfolders and decline
     assert.equal(fastGitAnswer(path.join(root, "missing-sub"), ["rev-parse", "HEAD"]), null)
   })
 })
+
+test("fastGitAnswer answers absent partial-clone and promisor config from files and falls back when configured", async () => {
+  await quiet(() => {
+    const { root, git } = checkout()
+    const partial = ["config", "--get", "extensions.partialclone"]
+    const promisor = ["config", "--get", "remote.origin.promisor"]
+    assert.deepEqual([fastGitAnswer(root, partial).status, fastGitAnswer(root, partial).stdout], [1, ""])
+    assert.deepEqual([fastGitAnswer(root, promisor).status, fastGitAnswer(root, promisor).stdout], [1, ""])
+    writeFileSync(path.join(git, "config"), "[extensions]\n\tpartialClone = origin\n")
+    assert.equal(fastGitAnswer(root, partial), null)
+    writeFileSync(path.join(git, "config"), '[remote "origin"]\n\tpromisor = true\n')
+    assert.equal(fastGitAnswer(root, promisor), null)
+  })
+})

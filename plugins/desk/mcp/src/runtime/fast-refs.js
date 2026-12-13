@@ -191,6 +191,8 @@ export function fastGitAnswer(root, args, input) {
       return target === undefined ? null : answer(target)
     }
     if (same(args, "config", "--type=bool", "--get", "commit.gpgSign")) return configSilentOn(dirs, "gpgsign") ? { ...answer(""), status: 1, stdout: "" } : null
+    if (same(args, "config", "--get", "extensions.partialclone")) return configSilentOn(dirs, "partialclone") ? { ...answer(""), status: 1, stdout: "" } : null
+    if (same(args, "config", "--get", "remote.origin.promisor")) return configSilentOn(dirs, "promisor") ? { ...answer(""), status: 1, stdout: "" } : null
     if (args[0] === "hook" && args[1] === "run" && args[2] === "--ignore-missing" && /^[a-z-]+$/u.test(args[3] ?? "")) {
       const present = statSync(path.join(dirs.commonDir, "hooks", args[3]), { throwIfNoEntry: false }) !== undefined
       return present || !configSilentOn(dirs, "hookspath") ? null : { ...answer(""), stdout: "", skipped: true }

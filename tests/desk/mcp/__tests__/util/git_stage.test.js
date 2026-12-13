@@ -1467,3 +1467,64 @@ test("#2223: failed post-hook write-tree and failed stripspace report their own 
   assert.match(stripspaceFailed.stderr, /git stripspace failed: ETIMEDOUT/u)
   assert.doesNotMatch(stripspaceFailed.stderr, /message is empty/u)
 })
+
+test("#1820: read-only git-stage queries retry once with triple timeout after ETIMEDOUT", async () => {
+  const root = await repoWithChange()
+  const seen = []
+  const retryOnTimeout = (command, args, options) => {
+    seen.push({ verb: args[2], timeout: options.timeout })
+    if (options.timeout <= 10_000) return etimedoutResult()
+    return spawnSync(command, args, options)
+  }
+  assert.equal(isGitRepository(root, retryOnTimeout), true)
+  assert.equal(hasUnstagedWork(root, ["a.txt"], retryOnTimeout), true)
+  assert.deepEqual(
+    seen.map((entry) => entry.timeout),
+    [10_000, 30_000, 10_000, 30_000],
+    "each timed-out read-only call retries once with 30 s",
+  )
+})
+
+test("#1820: commitIndexPaths passes its explicit larger budget through to internal Git steps without cutting them off at 10 s", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  const root = await stagedChange()
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  const timeouts = new Map()
+  const spy = (command, args, options) => {
+    const verb = args[2]
+    if (!timeouts.has(verb)) timeouts.set(verb, options.timeout)
+    return spawnSync(command, args, options)
+  }
+  const result = commitIndexPaths(root, ["a.txt"], entries, "save", spy, undefined, { budgetMs: 60_000 })
+  assert.equal(result.ok, true, result.stderr)
+  for (const verb of ["read-tree", "update-index", "write-tree", "ls-tree", "diff-tree", "rev-parse"]) {
+    assert.ok(timeouts.get(verb) > 10_000 && timeouts.get(verb) <= 60_000, `${verb} timeout=${timeouts.get(verb)}`)
+  }
+})
+
+test("#1820: commitPaths reports underlying error, signal, or silent exit status when git commit fails without stderr", async () => {
+  const root = await repoWithChange()
+  git(root, ["add", "--", "a.txt"])
+  const cases = [
+    { fail: { status: null, signal: "SIGKILL", stdout: "", stderr: "" }, match: /^git commit was terminated by signal SIGKILL$/u },
+    { fail: { status: null, signal: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync git EAGAIN"), { code: "EAGAIN" }) }, match: /^git commit failed \(EAGAIN: spawnSync git EAGAIN\)$/u },
+    { fail: { status: null, signal: null, stdout: "", stderr: "", error: {} }, match: /^git commit failed \(Git process failed\)$/u },
+    { fail: { status: 128, signal: null, stdout: "", stderr: "" }, match: /^git commit exited with status 128 without stderr$/u },
+    { fail: { status: null, signal: null, stdout: "", stderr: undefined }, match: /^git commit exited with status none without stderr$/u },
+  ]
+  for (const { fail, match } of cases) {
+    let committed = false
+    const spawn = (command, args, options) => {
+      if (args[2] === "commit") {
+        committed = true
+        return fail
+      }
+      if (committed && args[2] === "rev-parse") return { status: 128, stdout: "", stderr: "fatal: unreadable" }
+      return spawnSync(command, args, options)
+    }
+    const result = commitPaths(root, ["a.txt"], "save", spawn)
+    assert.equal(result.ok, false)
+    assert.equal(result.readback, "unknown")
+    assert.match(result.stderr, match)
+  }
+})
