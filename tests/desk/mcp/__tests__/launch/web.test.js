@@ -1656,30 +1656,46 @@ const running = (pid) => {
   }
 }
 
-// Windows reads the table in stages, each announced on stderr with its wall-clock time, so a read that does not finish
-// names the stage it reached (shell start, CIM query or JSON) and how long each took. An unreadable table fails the
-// test; it is never taken for an empty one.
-const WINDOWS_TABLE_SCRIPT = [
-  "$ErrorActionPreference='Stop'",
-  "function mark($n){[Console]::Error.WriteLine('stage '+$n+' '+[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}",
-  "mark 'shell'",
-  "$rows=@(Get-CimInstance Win32_Process)",
-  "mark 'cim'",
-  "$json=$rows | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress",
-  "mark 'json'",
-  "[Console]::Out.Write($json)",
-].join(";")
+// Windows reads only the requested candidate PIDs (up to 32) and only ProcessId/CommandLine, encoding each CommandLine
+// as UTF-8 base64 with .NET BCL calls so PowerShell never loads Select-Object/ConvertTo-Json or scans every OS process.
+// Each stage is announced on stderr with its wall-clock time so a read that does not finish names the stage it reached.
+// An unreadable table fails the test; it is never taken for an empty one.
+function windowsFixtureTableScript(pids) {
+  const filtered = Array.isArray(pids) && pids.length > 0 && pids.length <= 32
+  const filter = filtered
+    ? ` -Filter '${pids.map((pid) => {
+      assert.ok(Number.isSafeInteger(pid) && pid > 0, `invalid fixture PID: ${pid}`)
+      return `ProcessId=${pid}`
+    }).join(" OR ")}'`
+    : ""
+  return [
+    "$ErrorActionPreference='Stop'",
+    "function mark($n){[Console]::Error.WriteLine('stage '+$n+' '+[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}",
+    "mark 'shell'",
+    `$rows=@(Get-CimInstance -ClassName Win32_Process -Property @('ProcessId','CommandLine')${filter})`,
+    "mark 'cim'",
+    "foreach($r in $rows){if($null -ne $r){[Console]::Out.WriteLine($r.ProcessId.ToString()+' '+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$r.CommandLine)))}}",
+    "mark 'out'",
+  ].join(";")
+}
+function parseWindowsFixtureTable(stdout) {
+  return stdout.split(/\r?\n/u).filter(Boolean).map((line) => {
+    const match = /^(\d+) ([A-Za-z0-9+/=]*)$/u.exec(line)
+    assert.ok(match, `unexpected Windows fixture process table row: ${JSON.stringify(line)}`)
+    return { pid: Number(match[1]), command: Buffer.from(match[2], "base64").toString("utf8") }
+  })
+}
 const tableStages = (stderr, began) => (stderr.match(/^stage \w+ \d+$/gmu) ?? []).map((line) => {
   const [, name, at] = line.split(" ")
   return `${name}+${Number(at) - began}ms`
 }).join(" ")
-const fixtureTableCommand = () => isWindows
-  ? [web.processTableCommand("win32", process.env)[0], ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_TABLE_SCRIPT]]
+const fixtureTableCommand = (pids) => isWindows
+  ? [web.processTableCommand("win32", process.env)[0], ["-NoProfile", "-NonInteractive", "-Command", windowsFixtureTableScript(pids)]]
   : ["ps", ["-A", "-o", "pid=", "-o", "command="]]
 
 function readFixtureTable([file, args], timeout = 20000) {
   const began = Date.now()
-  const result = spawnSync(file, args, { encoding: "utf8", timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+  const result = spawnSync(file, args, { encoding: "utf8", timeout, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 })
   const stages = tableStages(result.stderr ?? "", began)
   const took = Date.now() - began
   assert.equal(result.status, 0, `fixture process table failed (${result.error?.code ?? result.signal ?? "no signal"}) after ${took}ms; stages reached: ${stages || "none"}: ${result.stderr}`)
@@ -1687,24 +1703,20 @@ function readFixtureTable([file, args], timeout = 20000) {
 }
 
 // A first PowerShell start on a fresh Windows runner takes 1.5 to 6.3 s, 0.1 s once warm, and is the one stage that varies
-// (#1848: 27 fresh runners, whole read 2.8 to 7.9 s). Read once before any test so no assertion's read is the cold one; the read
-// that follows still has to succeed, and a failure here is reported by it, not hidden. The warm-up has the same 20 s bound as
-// every other read: it is a measured mitigation, not a wider wait, and the original 21 s stall is not explained by these samples.
+// (#1848: 27 fresh runners). Warm the PowerShell/CIM provider once for process.pid before any test so neither a live-PID
+// fixture check nor web.readProcessTable hits the cold start; every assertion read still has the same 20 s bound and fails explicitly.
 if (isWindows && !sourceOnly) {
   try {
-    const warm = readFixtureTable(fixtureTableCommand())
+    const warm = readFixtureTable(fixtureTableCommand([process.pid]))
     console.log(`# fixture process table warm-up: ${warm.took}ms, stages ${warm.stages}`)
   } catch (error) {
     console.log(`# fixture process table warm-up did not finish: ${error.message.split("\n")[0]}`)
   }
 }
 
-function fakeProcessTable() {
-  const { stdout } = readFixtureTable(fixtureTableCommand())
-  if (isWindows) {
-    const rows = JSON.parse(stdout)
-    return (Array.isArray(rows) ? rows : [rows]).map((row) => ({ pid: row.ProcessId, command: row.CommandLine ?? "" }))
-  }
+function fakeProcessTable(pids) {
+  const { stdout } = readFixtureTable(fixtureTableCommand(pids))
+  if (isWindows) return parseWindowsFixtureTable(stdout)
   return stdout.split(/\r?\n/u).flatMap((line) => {
     const match = /^\s*(\d+)\s+(.*)$/u.exec(line)
     return match ? [{ pid: Number(match[1]), command: match[2] }] : []
@@ -1717,13 +1729,69 @@ test("a fixture process table that does not finish fails and names the stage it 
   assert.throws(() => readFixtureTable([process.execPath, ["-e", "process.exit(3)"]]), /fixture process table failed \(no signal\) after \d+ms; stages reached: none:/u)
 })
 
+test("windowsFixtureTableScript filters candidate PIDs without JSON cmdlets and parses base64 command lines", () => {
+  const filtered = windowsFixtureTableScript([12, 34])
+  assert.match(filtered, /-ClassName Win32_Process -Property @\('ProcessId','CommandLine'\) -Filter 'ProcessId=12 OR ProcessId=34'/u)
+  assert.doesNotMatch(filtered, /ConvertTo-Json|Select-Object/u)
+  assert.doesNotMatch(windowsFixtureTableScript([]), /-Filter/u)
+  assert.throws(() => windowsFixtureTableScript([0]), /invalid fixture PID/u)
+  assert.throws(() => windowsFixtureTableScript([-5]), /invalid fixture PID/u)
+
+  const sample = `node "C:\\Users\\café\\fake-daemon.js"`
+  const encoded = Buffer.from(sample, "utf8").toString("base64")
+  assert.deepEqual(parseWindowsFixtureTable(""), [])
+  assert.deepEqual(parseWindowsFixtureTable(`4 \r\n1234 ${encoded}\r\n`), [
+    { pid: 4, command: "" },
+    { pid: 1234, command: sample },
+  ])
+  assert.throws(() => parseWindowsFixtureTable("not a row\n"), /unexpected Windows fixture process table row/u)
+
+  if (!sourceOnly) {
+    const selfRows = fakeProcessTable([process.pid])
+    const expectedToken = path.basename(process.argv[1] || process.execPath).toLowerCase()
+    assert.ok(selfRows.some((row) => row.pid === process.pid && row.command.toLowerCase().includes(expectedToken)), JSON.stringify(selfRows))
+    const missingRows = fakeProcessTable([2147483647])
+    if (isWindows) assert.deepEqual(missingRows, [])
+    else assert.equal(missingRows.some((row) => row.pid === 2147483647), false)
+  }
+})
+
 // The log's PIDs can be reused; only this fixture's unique script paths identify its fakes.
-const fakesRunning = (root, table = fakeProcessTable()) => {
+// Skip reading the native process table when no logged PID is alive (no log or every PID returns ESRCH);
+// whenever any logged PID is live (leaked or reused), qualify it against the native table and fail explicitly if unreadable.
+const fakesRunning = (root, table, readTable = fakeProcessTable) => {
   const log = path.join(root, "daemons.log")
-  const pids = new Set(fs.existsSync(log) ? fs.readFileSync(log, "utf8").split(/\s+/u).filter(Boolean).map(Number) : [])
+  const pids = new Set(fs.existsSync(log)
+    ? fs.readFileSync(log, "utf8").split(/\s+/u).filter(Boolean).map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 0)
+    : [])
+  if (pids.size === 0) return []
   const scripts = ["fake-daemon.js", "fake-browser.js"].map((file) => path.join(root, file))
+  if (table === undefined) {
+    const livePids = [...pids].filter(running)
+    if (livePids.length === 0) return []
+    table = readTable(livePids)
+  }
   return table.filter((row) => pids.has(row.pid) && scripts.some((script) => row.command.includes(script))).map((row) => row.pid)
 }
+
+test("fakesRunning skips the process table when no logged PID is alive and qualifies live PIDs explicitly", async () => {
+  const root = await mkTempRoot("desk-web-fakes-running-")
+  let reads = 0
+  const spy = (pids) => { reads += 1; return pids.map((pid) => ({ pid, command: "node unrelated.js" })) }
+  assert.deepEqual(fakesRunning(root, undefined, spy), [])
+  assert.equal(reads, 0, "no table read when daemons.log is absent")
+
+  fs.writeFileSync(path.join(root, "daemons.log"), "2147483647\n")
+  assert.deepEqual(fakesRunning(root, undefined, spy), [])
+  assert.equal(reads, 0, "no table read when every logged PID is already dead")
+
+  fs.writeFileSync(path.join(root, "daemons.log"), `${process.pid} 2147483647\n`)
+  const seen = []
+  assert.deepEqual(fakesRunning(root, undefined, (pids) => { seen.push(pids); return spy(pids) }), [])
+  assert.deepEqual(seen, [[process.pid]], "only live candidate PIDs are queried and unrelated live processes are refused")
+
+  assert.throws(() => fakesRunning(root, undefined, () => { throw new Error("table unreadable") }), /table unreadable/u)
+})
 
 test("a reused fixture PID does not identify another process as a fake browser", async () => {
   const root = await mkTempRoot("desk-web-reused-pid-")
@@ -1764,6 +1832,7 @@ test("close ends the browser and the CLI daemon the context started, even when t
   assert.deepEqual(json(await controller.call("browser_context", { action: "close", contextId: first })), { contextId: first, closed: true })
   assert.deepEqual([running(daemon), running(browser)], [false, false])
   assert.deepEqual([running(others.daemon), running(others.browser)], [true, true], "another context's processes are left alone")
+  assert.deepEqual(fakesRunning(root).sort((a, b) => a - b), [others.daemon, others.browser].sort((a, b) => a - b), "live fixture processes are qualified from the native table")
 
   // Server exit closes the rest the same way.
   await controller.closeAll()
