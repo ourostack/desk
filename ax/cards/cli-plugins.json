@@ -273,20 +273,35 @@
     {
       "id": "cli:drains leases status",
       "group": "drains-keep-moving",
-      "when": "Listing each card claim as held, lapsed after two hours with nothing pushed, or ownerless because its session ended",
+      "when": "Listing each card claim as held, lapsed after two hours with confirmed no pushes, ownerless because its session ended, or unknown when push history or owner liveness cannot be verified",
       "effect": "read",
       "errors": [
         {
           "code": "leases-file-invalid",
           "means": "claims.json cannot be read, so no claim was judged",
           "fix": "Repair or remove claims.json in the drains folder and rerun leases status"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be used, so no lease authority was read",
+          "fix": "Repair keepers.json in the drains folder and rerun leases status"
+        },
+        {
+          "code": "leases-authority-unavailable",
+          "means": "The shared Git lease authority could not be reached or read, so no claim was judged",
+          "fix": "Check the repo clone and its origin remote in keepers.json and rerun leases status"
+        },
+        {
+          "code": "leases-authority-invalid",
+          "means": "The shared Git lease authority holds unreadable claim data, so no claim was judged",
+          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases status"
         }
       ]
     },
     {
       "id": "cli:drains leases take",
       "group": "drains-keep-moving",
-      "when": "A session claiming a card to work on, starting its two-hour lease",
+      "when": "A session atomically claiming a card to work on, refusing takeover when the current claim is held or unverified",
       "effect": "write",
       "errors": [
         {
@@ -298,6 +313,26 @@
           "code": "leases-file-invalid",
           "means": "claims.json cannot be read, so the claim was not changed",
           "fix": "Repair or remove claims.json in the drains folder and rerun leases take"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be used, so no lease authority was read",
+          "fix": "Repair keepers.json in the drains folder and rerun leases take"
+        },
+        {
+          "code": "leases-authority-required",
+          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local claim was written",
+          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun leases take"
+        },
+        {
+          "code": "leases-authority-unavailable",
+          "means": "The lease authority could not be reached or updated (or claims.lock stayed busy), so ownership could not be established",
+          "fix": "Check the repo clone and its origin remote in keepers.json (or claims.lock in the drains folder) and rerun leases take"
+        },
+        {
+          "code": "leases-authority-invalid",
+          "means": "The shared Git lease authority holds unreadable claim data, so the claim was not changed",
+          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases take"
         }
       ]
     },

@@ -116,7 +116,7 @@ export function findings({ endings = [], leases = [], inputs = null, now, lookup
     else if (kind === "unverified") out.push({ kind: "unverified_end", card, why: e.ending.why ?? "its last ending could not be verified" })
     else if (kind === "done" && e.doneProblem) out.push({ kind: "unverified_end", card, why: `its claimed fix was not verified: ${e.doneProblem}; check the card with drains progress` })
   }
-  for (const l of leases) if (l.state !== "held") out.push({ kind: l.state === "ownerless" ? "no_owner" : "lease_lapsed", card: l.card, why: `${l.state}: ${l.why}` })
+  for (const l of leases) if (l.state !== "held") out.push({ kind: l.state === "ownerless" ? "no_owner" : l.state === "lapsed" ? "lease_lapsed" : "lease_unverified", card: l.card, why: `${l.state}: ${l.why}` })
   return inputs === null ? out : [...out, ...inputFindings({ endings, leases, inputs })]
 }
 

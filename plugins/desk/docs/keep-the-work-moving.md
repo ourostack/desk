@@ -44,14 +44,18 @@ Code: [outcomes.js](../mcp/src/runtime/outcomes.js), tests in [outcomes.test.js]
 
 ## 3. Ownership with expiring leases
 
-Code: [leases.js](../mcp/src/runtime/leases.js), tests in [leases.test.js](../../../tests/desk/mcp/__tests__/runtime/leases.test.js). `drains leases take --card <card> --owner <session> --repo <owner/name> --branch <branch>` records a claim in `claims.json`; `drains leases status` lists each as `held`, `lapsed` (nothing pushed for two hours since the claim or the last push) or `ownerless` (its session's history shows it ended or is gone). The last push is GitHub's own event time for the branch, which an agent cannot backdate the way it can a commit date.
+Code: [leases.js](../mcp/src/runtime/leases.js), tests in [leases.test.js](../../../tests/desk/mcp/__tests__/runtime/leases.test.js). `drains leases take --card <card> --owner <session> --repo <owner/name> --branch <branch>` atomically claims a card, and `drains leases status` lists each claim as `held`, `lapsed` (confirmed nothing pushed for two hours since the claim or last push), `ownerless` (the owning session's local history records `session.shutdown`) or `unknown` (push lookup failed, GitHub's event pages did not cover the two-hour window, or the owner's history is remote, missing or unreadable). Only `lapsed` or `ownerless` claims can be taken over; `held` and `unknown` claims refuse takeover and report what could not be verified. The last push comes from GitHub's event time for the branch, which an agent cannot backdate the way it can a commit date.
+
+When `keepers.json` names a shared Git clone in `repo`, every participating host stores and compares each card's claim atomically on `refs/leases/<sha256(card)>` of `origin` via `--force-with-lease`, so simultaneous claims across hosts and processes settle to at most one winner and unreachable or corrupt authority state fails explicitly instead of falling back to host-local files. When `keepers.json` names peer hosts without `repo`, `drains leases take` refuses to write a host-local claim. Single-host deployments without `repo` or peers serialize `claims.json` updates with an atomic lock and compare-and-swap on `claims.lock`.
 
 | How an agent could game it | What stops it |
 |---|---|
 | Send messages or rerun to keep a claim alive | Neither is an input; only a push GitHub recorded renews |
-| Claim the card again to restart the clock | A held card is not retaken and keeps its original start, for its owner and anyone else |
-| Write a later `claimedAt`, a future push time or a `renewedAt` into the file | Times in the future count for nothing, and unknown fields are ignored |
-| Keep a dead session's claim as a placeholder | An ended or missing owner history makes it `ownerless`, so it can be taken |
+| Claim the card again to restart the clock | A held or unverified card is not retaken and keeps its original start, for its owner and anyone else |
+| Write a later `claimedAt`, a future push time or a `renewedAt` into the claim | Times in the future count for nothing, and unknown fields are ignored |
+| Steal a live card during a GitHub outage, busy event stream or from another host without local history | Failed push lookups, truncated event history and remote, missing or unreadable owner history produce `unknown` and refuse takeover |
+| Race two processes or two hosts to double-claim a card | Local claims use an atomic lock and compare-and-swap; participating hosts push `refs/leases/<sha256(card)>` with `--force-with-lease` on the shared Git remote |
+| Keep a dead session's claim as a placeholder | A local session whose history records `session.shutdown` becomes `ownerless`, and any abandoned claim lapses two hours after its last confirmed push |
 
 ## 4. The keeper outside agent sessions
 
@@ -60,7 +64,7 @@ Code: [keepers.js](../mcp/src/runtime/keepers.js), tests in [keepers.test.js](..
 - `wait_expired`: a wait's expiry passed and nothing ended it afterwards.
 - `wait_renewed`: three waits in a row on the same thing, even unexpired.
 - `unverified_end`: the gate could not verify the last ending, or GitHub could not confirm a claimed owned-system fix merged after its wait began.
-- `lease_lapsed`, `no_owner`: see part 3.
+- `lease_lapsed`, `no_owner`, `lease_unverified`: see part 3.
 - `peer_silent`: a peer's heartbeat is correctly signed by the key pinned for it but older than 30 minutes.
 - `peer_unverifiable`: no heartbeat can be proven to come from that peer: no pinned key, a heartbeat that cannot be read or does not verify, one for another host or context, or one dated in the future. Unverifiable is never health.
 - `unattended_work`: an open card on a configured desk has ready steps, a step left in progress with nothing ready behind it (started and not finished), or a Next step on a step-less card (a wrapped paragraph counts), and no held claim for exactly that desk and card was verified. It says only that no verified active claim was found; it is not proof nobody is working on it and not permission to take it over.
