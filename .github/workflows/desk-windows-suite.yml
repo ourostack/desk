@@ -230,7 +230,22 @@ jobs:
             tests/desk/mcp/__tests__
 
       - name: Download every standard-user shard's results
+        id: download-shard-results
         if: needs.scope.outputs.code == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: windows-standard-shard-*
+          path: shard-results
+
+      - name: Clean partial standard-user shard results before retry
+        if: needs.scope.outputs.code == 'true' && steps.download-shard-results.outcome == 'failure'
+        run: rm -rf shard-results
+
+      - name: Download every standard-user shard's results (retry)
+        if: needs.scope.outputs.code == 'true' && steps.download-shard-results.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
           pattern: windows-standard-shard-*

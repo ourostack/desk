@@ -384,6 +384,64 @@ test("the workflow has a single job named Windows suite that needs the shards an
   }
 })
 
+test("required workflow artifact downloads bound attempt 1, clean partial files on failure, and retry without continue-on-error", () => {
+  const githubRoot = path.resolve(path.dirname(runner), "..")
+  const shellPathFor = (artifactPath) => {
+    const translated = artifactPath.replace(/\$\{\{\s*runner\.temp\s*\}\}/gu, "$RUNNER_TEMP")
+    return translated.includes("$") ? `"${translated}"` : translated
+  }
+  const unwrapExpression = (expr) => (typeof expr === "string" ? expr.replace(/^\$\{\{\s*|\s*\}\}$/gu, "").trim() : "")
+
+  for (const relative of ["workflows/desk-windows-suite.yml", "workflows/desk-mcp-tests.yml", "workflows/desk-release.yml"]) {
+    const doc = loadYaml(readFileSync(path.join(githubRoot, relative), "utf8"))
+    let downloadRetryPairs = 0
+    for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
+      const steps = job.steps ?? []
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i]
+        if (!/^actions\/download-artifact@/u.test(step.uses ?? "")) continue
+        if (/\(retry\)$/u.test(step.name ?? "")) {
+          // Every retry must belong to a primary + cleanup + retry triple checked below.
+          const primary = steps[i - 2]
+          assert.ok(primary && /^actions\/download-artifact@/u.test(primary.uses ?? ""), `${relative} (${jobId}): "${step.name}" must follow its primary download and cleanup step`)
+          continue
+        }
+
+        downloadRetryPairs += 1
+        assert.ok(typeof step.id === "string" && step.id.length > 0, `${relative} (${jobId}): primary "${step.name}" must set id`)
+        assert.equal(step["continue-on-error"], true, `${relative} (${jobId}): primary "${step.name}" must set continue-on-error: true`)
+        assert.equal(step["timeout-minutes"], 2, `${relative} (${jobId}): primary "${step.name}" must set timeout-minutes: 2`)
+        assert.ok(typeof step.with?.path === "string" && step.with.path.length > 0, `${relative} (${jobId}): primary "${step.name}" must set with.path`)
+
+        const cleanup = steps[i + 1]
+        const retry = steps[i + 2]
+        assert.ok(cleanup, `${relative} (${jobId}): "${step.name}" must be followed by a cleanup step`)
+        assert.equal(cleanup.uses, undefined, `${relative} (${jobId}): cleanup "${cleanup.name}" must be a shell step`)
+        assert.equal(cleanup["continue-on-error"], undefined, `${relative} (${jobId}): cleanup "${cleanup.name}" must not set continue-on-error`)
+        assert.equal(cleanup.run?.trim(), `rm -rf ${shellPathFor(step.with.path)}`, `${relative} (${jobId}): cleanup "${cleanup.name}" must remove only the download target path`)
+
+        assert.ok(retry, `${relative} (${jobId}): "${step.name}" must be followed by a retry step after cleanup`)
+        assert.equal(retry.name, `${step.name} (retry)`, `${relative} (${jobId}): retry step must be named "<primary> (retry)"`)
+        assert.equal(retry.uses, step.uses, `${relative} (${jobId}): retry "${retry.name}" must use the same action version`)
+        assert.deepEqual(retry.with, step.with, `${relative} (${jobId}): retry "${retry.name}" must use identical download inputs`)
+        assert.equal(retry["timeout-minutes"], 3, `${relative} (${jobId}): retry "${retry.name}" must set timeout-minutes: 3`)
+        assert.equal(retry["continue-on-error"], undefined, `${relative} (${jobId}): retry "${retry.name}" must not set continue-on-error`)
+
+        const primaryIf = unwrapExpression(step.if)
+        const expectedOutcomeCheck = `steps.${step.id}.outcome == 'failure'`
+        const expectedIf = primaryIf ? `${primaryIf} && ${expectedOutcomeCheck}` : expectedOutcomeCheck
+        assert.equal(unwrapExpression(cleanup.if), expectedIf, `${relative} (${jobId}): cleanup "${cleanup.name}" must preserve primary if and run only on failure`)
+        assert.equal(unwrapExpression(retry.if), expectedIf, `${relative} (${jobId}): retry "${retry.name}" must preserve primary if and run only on failure`)
+
+        if (Number.isInteger(job["timeout-minutes"])) {
+          assert.ok(step["timeout-minutes"] + retry["timeout-minutes"] < job["timeout-minutes"], `${relative} (${jobId}): job timeout (${job["timeout-minutes"]}m) must exceed combined download timeouts`)
+        }
+      }
+    }
+    assert.ok(downloadRetryPairs > 0, `${relative} should contain bounded download retry steps`)
+  }
+})
+
 test("run-as-standard-user uses D:\\deskstd-tmp only when D: is NTFS and falls back to C:\\deskstd-tmp otherwise", () => {
   const script = readFileSync(path.resolve(path.dirname(runner), "run-as-standard-user.ps1"), "utf8")
   assert.match(script, /\[IO\.DriveInfo\]::new\(\$Letter\)/u)
