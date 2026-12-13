@@ -53,7 +53,7 @@ async function gitContext(root, spawnGit, deskRoot = root) {
     if (dir === path.dirname(dir)) break
   }
   if (!marker) return null
-  const top = readGit(root, ["rev-parse", "--show-toplevel"], spawnGit).trim()
+  const top = readGit(physicalRoot, ["rev-parse", "--show-toplevel"], spawnGit).trim()
   const head = runGit(top, ["rev-parse", "--verify", "-q", "HEAD"], spawnGit)
   if (head.status !== 0 && head.status !== 1) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: HEAD could not be qualified; nothing was moved"), { code: "task_archive_head_could_not_be_qualified" })
   return { root: top, deskRoot, logicalRoot: path.resolve(root), physicalRoot, head: head.status === 0 ? head.stdout.trim() : null,

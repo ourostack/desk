@@ -257,7 +257,7 @@ export function fastGitAnswer(root, args, input, env) {
       return null
     }
     if (same(args, "rev-parse", "--is-inside-work-tree")) return answer("true")
-    if (same(args, "rev-parse", "--show-toplevel")) return answer(realpathSync(dirs.top).replaceAll("\\", "/"))
+    if (same(args, "rev-parse", "--show-toplevel")) return answer(realpathSync.native(dirs.top).replaceAll("\\", "/"))
     if (same(args, "rev-parse", "--show-prefix")) {
       const rel = path.relative(dirs.top, path.resolve(root)).replaceAll("\\", "/")
       return { ...answer(""), stdout: rel === "" ? "\n" : `${rel}/\n` }
