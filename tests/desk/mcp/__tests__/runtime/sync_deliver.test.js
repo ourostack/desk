@@ -14,6 +14,7 @@ import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from ".
 import { blockedWords, deliver, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
+import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 
 const instantClock = { sleep: () => Promise.resolve() }
 
@@ -687,6 +688,78 @@ test("deliver stops at once when the push fails for an unreachable remote, and r
   assert.equal(pushes, 1)
   const noWorktree = intercept((args) => args.includes("worktree") && args.includes("add"), () => ({ status: 128, stdout: "", stderr: "fatal: no space left on device\n" }))
   assert.deepEqual(deliver({ root: desk, spawnGit: noWorktree }), { state: "failed", reason: "replay_failed", error: "fatal: no space left on device", delivered: [], skipped: [] })
+})
+
+test("mergeDeskText repeated concurrent status/flow/returns merges never duplicate created, flow, or returns keys (#2464)", () => {
+  const union = (_base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
+  const cardOf = (fields, body = "\n# Leadership update deck\n") => serializeMarkdown(fields, body)
+
+  let currentData = {
+    schema_version: 1,
+    title: "Leadership update deck",
+    track: "tex-lt-review",
+    status: "validating",
+    created: "2026-11-30T16:45:41Z",
+    updated: "2026-12-01T10:00:00Z",
+    flow: {
+      since: "created",
+      rev: 1,
+      reached: "validating",
+      first_validating_at: "2026-12-01T09:00:00Z",
+      first_delivered_at: null,
+      delivered_at: null,
+      deliveries: 0,
+    },
+    returns: ["2026-12-01T09:30:00Z | validating -> processing | agent_error"],
+  }
+  let base = cardOf(currentData)
+
+  for (let round = 1; round <= 10; round += 1) {
+    const pad = String(round).padStart(2, "0")
+    const oursData = {
+      ...currentData,
+      status: round % 2 === 1 ? "done" : "processing",
+      updated: `2026-12-05T11:${pad}:00Z`,
+      flow: {
+        ...currentData.flow,
+        rev: currentData.flow.rev + 1,
+        reached: "done",
+        first_delivered_at: currentData.flow.first_delivered_at ?? `2026-12-05T11:${pad}:00Z`,
+        delivered_at: `2026-12-05T11:${pad}:00Z`,
+        deliveries: currentData.flow.deliveries + 1,
+      },
+      returns: [...currentData.returns, `2026-12-05T11:${pad}:00Z | done -> processing | changed_ask`],
+    }
+    const theirsData = {
+      ...currentData,
+      status: "validating",
+      updated: `2026-12-05T10:${pad}:00Z`,
+      flow: {
+        ...currentData.flow,
+        rev: currentData.flow.rev + 1,
+      },
+      returns: [...currentData.returns, `2026-12-05T10:${pad}:00Z | validating -> processing | external`],
+    }
+    const merged = mergeDeskText({
+      base,
+      ours: cardOf(oursData, `\n# Body\n- ours round ${round}\n`),
+      theirs: cardOf(theirsData, `\n# Body\n- theirs round ${round}\n`),
+      oursIsNewer: true,
+      union,
+    })
+    assert.notEqual(merged, null, `round ${round} merged cleanly`)
+    const parsed = parseMarkdownText(merged, "task.md")
+    assert.equal(parsed.data.created, "2026-11-30T16:45:41Z")
+    assert.equal((merged.match(/^created:/gmu) ?? []).length, 1, `round ${round}: single created key`)
+    assert.equal((merged.match(/^flow:/gmu) ?? []).length, 1, `round ${round}: single flow key`)
+    assert.equal((merged.match(/^returns:/gmu) ?? []).length, 1, `round ${round}: single returns key`)
+    currentData = parsed.data
+    base = merged
+  }
+
+  // Zero-indent block sequence under returns stays unresolved rather than corrupting or duplicating keys.
+  const zeroIndent = base.replace(/returns:\n {2}- /u, "returns:\n- ")
+  assert.equal(mergeDeskText({ base: zeroIndent, ours: base, theirs: zeroIndent, oursIsNewer: true, union }), null)
 })
 
 // A desk can be far larger than the disk it is cloned on has room to copy (#589: a 7 GB desk on a host with 2 GB free).

@@ -233,7 +233,7 @@ function splitTrailingComment(text) {
 function collectionFollows(patched, from) {
   let index = from
   while (index < patched.length && patched[index] === "") index += 1
-  return index < patched.length && /^\s/u.test(patched[index])
+  return index < patched.length && (/^\s/u.test(patched[index]) || /^-(?:\s|$)/u.test(patched[index]))
 }
 
 /**
@@ -298,8 +298,10 @@ export function patchFrontmatterFields(rawText, fields) {
     if (!match || !remaining.has(match[1])) continue
     const { value, comment } = splitTrailingComment(line.slice(match[0].length).trim())
     let dropEnd = index + 1
-    if (BLOCK_SCALAR_VALUE.test(value) || (value === "" && collectionFollows(patched, index + 1))) {
+    if (BLOCK_SCALAR_VALUE.test(value)) {
       while (dropEnd < patched.length && (patched[dropEnd] === "" || /^\s/u.test(patched[dropEnd]))) dropEnd += 1
+    } else if (value === "" && collectionFollows(patched, index + 1)) {
+      while (dropEnd < patched.length && (patched[dropEnd] === "" || /^\s/u.test(patched[dropEnd]) || /^-(?:\s|$)/u.test(patched[dropEnd]))) dropEnd += 1
     }
     const next = remaining.get(match[1])
     remaining.delete(match[1])

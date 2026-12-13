@@ -729,3 +729,61 @@ test("patchFrontmatterFields and patchMarkdownFrontmatter never repeat keys on q
   const patched = patchFrontmatterFields(zeroIndentList, { status: "done" })
   assert.equal(patched, "---\n# top comment\ntags:\n- alpha\n- beta\nstatus: done\n---\n\nBody.\n")
 })
+
+test("patchFrontmatterFields cleanly replaces and removes zero-indent YAML sequences (e.g. returns) across repeated status/flow/returns patches without corrupting YAML or duplicating keys (#2464)", () => {
+  const zeroIndent = [
+    "---",
+    "schema_version: 1",
+    "title: Leadership update deck",
+    "track: tex-lt-review",
+    "status: validating",
+    "created: '2026-11-30T16:45:41Z'",
+    "updated: '2026-12-01T10:00:00Z'",
+    "flow:",
+    "  since: created",
+    "  rev: 2",
+    "  reached: validating",
+    "  first_validating_at: '2026-12-01T09:00:00Z'",
+    "  first_delivered_at: null",
+    "  delivered_at: null",
+    "  deliveries: 0",
+    "returns:",
+    "- '2026-12-01T09:30:00Z | validating -> processing | agent_error'",
+    "---",
+    "",
+    "Body.",
+    "",
+  ].join("\n")
+
+  let current = zeroIndent
+  for (let round = 1; round <= 8; round += 1) {
+    const returns = Array.from({ length: round }, (_, idx) => `2026-12-0${idx + 1}T09:30:00Z | validating -> processing | agent_error`)
+    current = patchFrontmatterFields(current, {
+      status: round % 2 === 0 ? "done" : "validating",
+      updated: `2026-12-05T11:36:0${round}Z`,
+      flow: {
+        since: "created",
+        rev: 2 + round,
+        reached: round % 2 === 0 ? "done" : "validating",
+        first_validating_at: "2026-12-01T09:00:00Z",
+        first_delivered_at: round % 2 === 0 ? "2026-12-05T11:36:00Z" : null,
+        delivered_at: round % 2 === 0 ? `2026-12-05T11:36:0${round}Z` : null,
+        deliveries: Math.floor(round / 2),
+      },
+      returns,
+    })
+    assert.notEqual(current, null)
+    const parsed = parseMarkdownText(current, "task.md")
+    assert.equal(parsed.data.created, "2026-11-30T16:45:41Z")
+    assert.equal(parsed.data.returns.length, round)
+    assert.equal((current.match(/^created:/gmu) ?? []).length, 1)
+    assert.equal((current.match(/^flow:/gmu) ?? []).length, 1)
+    assert.equal((current.match(/^returns:/gmu) ?? []).length, 1)
+  }
+
+  const removed = patchFrontmatterFields(zeroIndent, { returns: undefined })
+  assert.notEqual(removed, null)
+  const parsedRemoved = parseMarkdownText(removed, "task.md")
+  assert.equal(parsedRemoved.data.returns, undefined)
+  assert.equal(parsedRemoved.data.created, "2026-11-30T16:45:41Z")
+})
