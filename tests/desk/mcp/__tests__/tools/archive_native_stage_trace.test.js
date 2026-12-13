@@ -11,7 +11,7 @@ import * as mcp from "../../../../../tests/blackbox/lib/mcp.mjs"
 
 const pair = { source: "C:\\owned\\PRIVATE_SOURCE", destination: "C:\\owned\\archive\\PRIVATE_SOURCE" }
 const GATE = { CI: "true", GITHUB_ACTIONS: "true", DESK_BLACKBOX_NATIVE_RECEIPT_TRACE: "1", DESK_BLACKBOX_NATIVE_STAGE_TRACE: "1" }
-const DEFAULT_SHA = "dda35c5729626c8499a568e9945ce3c4f8b2d0e80a43b2c9e04e521d746bc160"
+const DEFAULT_SHA = "1401b8d618d9c789e40b95b6fae82b82e7ade077b69a2b0ff7719c96a23092c5"
 const methods = ["CreateFileW", "GetFileInformationByHandleEx", "GetVolumeInformationByHandleW", "SetFileInformationByHandle", "CloseHandle"]
 const baseline = { role: "baseline", access: 0, share: 7, flags: 35651584, creation: 3, openSuccess: true, openError: null, volumeSuccess: true,
   volumeError: null, filesystem: "NTFS", idSuccess: true, idError: null, volumeHex: "8877665544332211", fileIdHex: "08070605040302011020304050607080",
