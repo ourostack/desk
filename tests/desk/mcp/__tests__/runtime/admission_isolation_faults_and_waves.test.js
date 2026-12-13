@@ -539,7 +539,7 @@ test("C2: pending isolated PR settled or relay-merged later promotes its quarant
   let rebasedPending = true
   let conflictPrHead = null
   const rebasedSpawn = (cmd, args, opts) => {
-    if (cmd === "gh" && args[0] === "pr" && args[1] === "view" && args.includes("state,mergeable,baseRefOid,headRefOid") && conflictPrHead !== null) {
+    if (cmd === "gh" && args[0] === "pr" && args[1] === "view" && args.includes("state,mergeable,mergeStateStatus,baseRefOid,headRefOid,author") && conflictPrHead !== null) {
       const res = rebasedServer.spawnGit(cmd, args, opts)
       const data = JSON.parse(res.stdout)
       if (data.headRefOid === conflictPrHead) return { ...res, stdout: JSON.stringify({ ...data, mergeable: "CONFLICTING" }) }
