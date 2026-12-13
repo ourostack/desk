@@ -145,11 +145,12 @@ test("a Node install warning leaves Copilot settings untouched", () => {
 test("the plugin registers only Desk's own boundary hooks for Copilot", () => {
   const hooks = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks
   const commands = (event) => hooks[event].map((entry) => entry.bash)
-  assert.deepEqual(commands("preToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-lane-model.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs"'], "the hooks on the host's tool calls name a lane's model and point durable files at the desk")
+  assert.deepEqual(commands("preToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-lane-model.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs"', 'node "${PLUGIN_ROOT}/hooks/git-guard.cjs" copilot pre'], "the hooks on the host's tool calls name a lane's model, point durable files at the desk, and guard git force-pushes and git add -A")
   assert.equal(hooks.preToolUse[0].matcher, "create_session|open_issue_session|open_pr_session")
   assert.equal(hooks.preToolUse[1].matcher, "create|edit|[a-z_]*image[a-z_]*")
-  assert.deepEqual(commands("postToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-intake-context.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-skill-current.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs"'])
-  assert.deepEqual(hooks.postToolUse.map((entry) => entry.matcher), ["skill", "skill", "task|create_session|open_issue_session|open_pr_session|read_agent|get_session|get_sessions_status|save_session_automation|get_session_automation"])
+  assert.equal(hooks.preToolUse[2].matcher, "bash|powershell|Bash|PowerShell")
+  assert.deepEqual(commands("postToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-intake-context.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-skill-current.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs"', 'node "${PLUGIN_ROOT}/hooks/git-guard.cjs" copilot post'])
+  assert.deepEqual(hooks.postToolUse.map((entry) => entry.matcher), ["skill", "skill", "task|create_session|open_issue_session|open_pr_session|read_agent|get_session|get_sessions_status|save_session_automation|get_session_automation", "bash|powershell|Bash|PowerShell"])
   assert.deepEqual(commands("agentStop"), ['node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot'], "the only per-turn hook is the gate-only turn-end entrypoint: the factory runs nothing after a turn")
   assert.deepEqual(commands("userPromptSubmitted"), ['node "${PLUGIN_ROOT}/hooks/copilot-boot-prompt.cjs"'])
 })
