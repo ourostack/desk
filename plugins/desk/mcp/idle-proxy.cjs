@@ -63,9 +63,12 @@ function createIdleProxy(options) {
   var clientEnded = false;
   var queue = [];
   var initRequest = null;
+  var initRequestId = null;
+  var initAnswered = false;
   var initialized = null;
   var logLevel = null;
   var clientCalls = {};
+  var inFlightToolsList = {};
   var serverCalls = {};
   var serverGens = {};
   var retiredServerIds = {};
@@ -81,8 +84,7 @@ function createIdleProxy(options) {
   var startedAt = 0;
   var quickCrashes = 0;
   var signalled = false;
-  var launches = 0;
-  var initialLines = [];
+  var pendingInitial = [];
   var detachListeners;
 
   function touch() {
@@ -111,6 +113,7 @@ function createIdleProxy(options) {
     if (message !== null && hasId(message) && message.method !== undefined) {
       track(clientCalls, message.id);
       if (message.method === "tools/call") gen.sawToolCall = true;
+      if (message.method === "tools/list") inFlightToolsList[JSON.stringify(message.id)] = entry;
     }
   }
 
@@ -238,22 +241,35 @@ function createIdleProxy(options) {
     endStdin(g);
   }
 
-  function start() {
+  function handoffToDegraded(fn, arg, entries) {
+    child = null;
+    gen = null;
+    finished = { code: 1 };
+    clearTimer();
+    detachListeners();
+    fn(arg, entries.map(function (entry) {
+      return entry.line;
+    }));
+  }
+
+  function start(isInitial) {
     var started;
     var token = options.makeToken();
     try {
       started = options.launchChild(token);
     } catch (error) {
+      if (options.onChildStartupFailed && options.onChildStartupFailed(String(error))) {
+        return start(isInitial);
+      }
       return error;
     }
-    launches += 1;
-    var first = launches === 1;
     child = started;
     var g = {
       child: started,
       token: token,
       ipcCapable: typeof started.send === "function",
       helloSeen: false,
+      answered: false,
       sawToolCall: false,
       carried: false,
       supportTimedOut: false,
@@ -281,14 +297,19 @@ function createIdleProxy(options) {
       // A child that is gone: its exit event says so.
     });
     started.on("error", function (error) {
-      if (first && started.pid === undefined && options.onSpawnError) {
-        child = null;
-        gen = null;
-        finished = { code: 1 };
-        clearTimer();
-        detachListeners();
-        options.onSpawnError(error, initialLines);
-        return;
+      if (isInitial && started.pid === undefined) {
+        if (options.onChildStartupFailed && options.onChildStartupFailed(String(error))) {
+          child = null;
+          gen = null;
+          clearTimer();
+          queue = pendingInitial.slice();
+          ensureChild(true);
+          return;
+        }
+        if (options.onSpawnError) {
+          handoffToDegraded(options.onSpawnError, error, pendingInitial);
+          return;
+        }
       }
       options.stderr.write("[desk-mcp] idle proxy: " + String(error) + "\n");
     });
@@ -305,7 +326,7 @@ function createIdleProxy(options) {
     }
     touch();
     armIdle(options.idleMs);
-    if (initRequest !== null) {
+    if (initAnswered) {
       resuming = true;
       hold = null;
       var replay = parse(initRequest);
@@ -437,6 +458,28 @@ function createIdleProxy(options) {
     serverGens = {};
   }
 
+  function requeueToolsList() {
+    var listEntries = [];
+    Object.keys(inFlightToolsList).forEach(function (key) {
+      delete clientCalls[key];
+      listEntries.push(inFlightToolsList[key]);
+    });
+    inFlightToolsList = {};
+    if (listEntries.length > 0) queue = listEntries.concat(queue);
+  }
+
+  function failLostCalls(reason) {
+    var lost = Object.keys(clientCalls);
+    clientCalls = {};
+    lost.forEach(function (key) {
+      toClient(JSON.stringify({
+        jsonrpc: "2.0",
+        id: JSON.parse(key),
+        error: { code: -32603, message: "The Desk server ended " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
+      }));
+    });
+  }
+
   function onExit(exited, code, signal) {
     if (exited !== child) return;
     var g = gen;
@@ -449,6 +492,7 @@ function createIdleProxy(options) {
     if (stopping) {
       stopping = false;
       clientCalls = {};
+      inFlightToolsList = {};
       if (g.retired) handoff = { unknown: "restore_timeout" };
       options.compact();
       if (clientEnded) return finish(code || 0);
@@ -457,28 +501,48 @@ function createIdleProxy(options) {
     }
     // A child that ended by itself or by a crash: the host keeps its tools. Calls it never answered get an error the host can retry, and the next message starts a new child, as after an idle stop.
     var reason = signal ? "ended on " + signal : "exited with code " + code;
+    var hasToolsList = Object.keys(inFlightToolsList).length > 0;
+    if (!clientEnded && !signalled && (!g.answered || hasToolsList) && options.onChildStartupFailed && options.onChildStartupFailed(reason)) {
+      if (!initAnswered) {
+        clientCalls = {};
+        inFlightToolsList = {};
+        queue = pendingInitial.slice();
+      } else {
+        requeueToolsList();
+        failLostCalls(reason);
+      }
+      ensureChild(!initAnswered);
+      return;
+    }
     quickCrashes = options.now() - startedAt < QUICK_CRASH_MS ? quickCrashes + 1 : 1;
+    if (!initAnswered) {
+      clientCalls = {};
+      inFlightToolsList = {};
+      queue = pendingInitial.slice();
+    } else {
+      requeueToolsList();
+    }
     if (clientEnded || signalled || quickCrashes >= MAX_QUICK_CRASHES) {
+      if (!clientEnded && !signalled && options.onStartupFailure && (!initAnswered || queue.some(function (entry) { return entry.message !== null && entry.message.method === "tools/list"; }))) {
+        handoffToDegraded(options.onStartupFailure, reason, queue);
+        return;
+      }
       options.stderr.write("[desk-mcp] idle proxy: the server " + reason + (clientEnded || signalled ? "\n" : " " + quickCrashes + " times in a row; not restarting it\n"));
       return finish(code === null || code === undefined ? 1 : code);
     }
     options.stderr.write("[desk-mcp] idle proxy: the server " + reason + "; it restarts on the next message\n");
     if (g.sawToolCall || g.carried) handoff = { unknown: "server_crashed" };
-    var lost = Object.keys(clientCalls);
-    clientCalls = {};
-    lost.forEach(function (key) {
-      toClient(JSON.stringify({
-        jsonrpc: "2.0",
-        id: JSON.parse(key),
-        error: { code: -32603, message: "The Desk server ended " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
-      }));
-    });
+    failLostCalls(reason);
     if (queue.length > 0) ensureChild();
   }
 
-  function ensureChild() {
-    var error = start();
+  function ensureChild(isInitial) {
+    var error = start(Boolean(isInitial));
     if (error !== null) {
+      if (isInitial && options.onSpawnError) {
+        handoffToDegraded(options.onSpawnError, error, pendingInitial);
+        return;
+      }
       options.stderr.write("[desk-mcp] idle proxy: could not start the server: " + String(error) + "\n");
       finish(1);
     }
@@ -490,6 +554,7 @@ function createIdleProxy(options) {
     touch();
     var message = parse(line);
     if (message !== null && hasId(message)) {
+      if (message.method === undefined) g.answered = true;
       if (message.id === RESUME_ID && resuming && hold === null && g === gen) {
         if (initialized !== null) writeToChild(initialized);
         if (logLevel !== null) writeToChild(logLevel);
@@ -499,26 +564,49 @@ function createIdleProxy(options) {
       if (message.method !== undefined) {
         track(serverCalls, message.id);
         serverGens[JSON.stringify(message.id)] = g;
-      } else delete clientCalls[JSON.stringify(message.id)];
+      } else {
+        var key = JSON.stringify(message.id);
+        delete clientCalls[key];
+        delete inFlightToolsList[key];
+        if (!initAnswered) {
+          if (initRequestId !== null && key === initRequestId) {
+            initAnswered = true;
+            pendingInitial = [];
+          } else {
+            pendingInitial = pendingInitial.filter(function (entry) {
+              return entry.idKey !== key;
+            });
+          }
+        }
+      }
     }
     toClient(line);
   }
 
   function fromClient(line) {
     if (line === "") return;
-    if (launches === 1 && options.onSpawnError && child !== null && child.pid === undefined) initialLines.push(line);
     touch();
     var message = parse(line);
+    if (!initAnswered) {
+      pendingInitial.push({
+        line: line,
+        message: message,
+        idKey: message !== null && hasId(message) ? JSON.stringify(message.id) : null
+      });
+    }
     if (message !== null) {
       if (message.method === "initialize" && hasId(message)) {
         initRequest = line;
+        initRequestId = JSON.stringify(message.id);
         initialized = null;
       } else if (message.method === "notifications/initialized") {
         initialized = line;
       } else if (message.method === "logging/setLevel") {
         logLevel = line;
       } else if (message.method === "notifications/cancelled" && message.params && message.params.requestId !== undefined) {
-        delete clientCalls[JSON.stringify(message.params.requestId)];
+        var cancelKey = JSON.stringify(message.params.requestId);
+        delete clientCalls[cancelKey];
+        delete inFlightToolsList[cancelKey];
       }
       if (hasId(message) && message.method === undefined) {
         // The host's answer to a request the server made belongs to that server alone: it is sent at once, even while the host's other messages are held, and never to another server.
@@ -555,7 +643,7 @@ function createIdleProxy(options) {
   }
 
   function begin() {
-    var initialError = start();
+    var initialError = start(true);
     if (initialError !== null) return initialError;
     var buffered = "";
     function onData(chunk) {
@@ -667,6 +755,10 @@ function runIdleProxy(o) {
   }
   var env = pick("env");
   var spawn = pick("spawn");
+  var stderr = pick("stderr");
+  var failedRoots = {};
+  var lastNewestRoot = null;
+  var usingFallbackNode = false;
   var proxy = createIdleProxy({
     makeToken: function () {
       return crypto.randomBytes(16).toString("hex");
@@ -677,25 +769,41 @@ function runIdleProxy(o) {
       // The child's parent is this proxy, not the host: the host's own pid is what "other sessions" must leave out.
       if (!childEnv.DESK_SESSION_HOST_PID) childEnv.DESK_SESSION_HOST_PID = String(process.ppid);
       var indexFile = o.indexFile;
+      lastNewestRoot = null;
       // Each new server runs the newest compatible installed Desk, so an idle session moves to the current Desk on its next message; no choice, or a failing one, keeps the copy this proxy came from.
       var newest = null;
       try {
-        newest = typeof o.chooseIndex === "function" ? o.chooseIndex() : null;
+        newest = typeof o.chooseIndex === "function" ? o.chooseIndex(failedRoots, usingFallbackNode) : null;
       } catch (error) {
         newest = null;
       }
-      if (newest) {
+      if (newest && !failedRoots[newest.pluginRoot]) {
+        lastNewestRoot = newest.pluginRoot;
         var ownRoot = path.dirname(path.dirname(o.indexFile));
         // A root the host set that no longer exists (a pruned version) is replaced too.
         if (!childEnv.DESK_PLUGIN_ROOT || childEnv.DESK_PLUGIN_ROOT === ownRoot || !o.exists(childEnv.DESK_PLUGIN_ROOT)) childEnv.DESK_PLUGIN_ROOT = newest.pluginRoot;
         indexFile = newest.indexFile;
-        pick("stderr").write("[desk-mcp] idle proxy: running Desk " + newest.version + " from " + newest.pluginRoot + "\n");
+        stderr.write("[desk-mcp] idle proxy: running Desk " + newest.version + " from " + newest.pluginRoot + "\n");
       }
-      return spawn(o.node, [indexFile].concat(o.args), { stdio: ["pipe", "pipe", "inherit", "ipc"], env: childEnv, windowsHide: true });
+      var nodePath = usingFallbackNode ? o.fallbackNode : o.node;
+      return spawn(nodePath, [indexFile].concat(o.args), { stdio: ["pipe", "pipe", "inherit", "ipc"], env: childEnv, windowsHide: true });
+    },
+    onChildStartupFailed: function (reason) {
+      if (lastNewestRoot !== null) {
+        failedRoots[lastNewestRoot] = true;
+        stderr.write("[desk-mcp] idle proxy: newer Desk copy at " + lastNewestRoot + " failed (" + reason + "); falling back to bundled copy\n");
+        return true;
+      }
+      if (!usingFallbackNode && o.fallbackNode) {
+        usingFallbackNode = true;
+        stderr.write("[desk-mcp] idle proxy: selected Node " + o.node + " failed (" + reason + "); falling back to " + o.fallbackNode + "\n");
+        return true;
+      }
+      return false;
     },
     stdin: pick("stdin"),
     stdout: pick("stdout"),
-    stderr: pick("stderr"),
+    stderr: stderr,
     idleMs: o.idleMs,
     now: pick("now"),
     setTimer: pick("setTimer"),
@@ -705,7 +813,8 @@ function runIdleProxy(o) {
     kill: pick("kill"),
     compact: pick("compact"),
     watchParent: pick("watchParent"),
-    onSpawnError: o.onSpawnError
+    onSpawnError: o.onSpawnError,
+    onStartupFailure: o.onStartupFailure
   });
   return { proxy: proxy, error: proxy.begin() };
 }

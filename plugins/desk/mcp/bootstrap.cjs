@@ -591,6 +591,7 @@ function newestDesk(options) {
   var best = null;
   var bestVersion = live ? ownVersion : null;
   folders.forEach(function (pluginRoot) {
+    if (options.skipRoots && options.skipRoots[pluginRoot]) return;
     var plugin = readJson(path.join(pluginRoot, "plugin.json"));
     if (!plugin || plugin.name !== ownPlugin.name || plugin.repository !== ownPlugin.repository) return;
     var version = parseVersion(plugin.version);
@@ -666,7 +667,7 @@ function reexec(options) {
   });
 }
 
-function bootstrapFailed(serve, stderr, what, error) {
+function bootstrapFailed(serve, stderr, what, error, initialLines) {
   var message = describeError(error);
   stderr.write("[desk-mcp] bootstrap: " + what + ": " + message + "\n");
   return serve(degraded(
@@ -674,7 +675,7 @@ function bootstrapFailed(serve, stderr, what, error) {
     "Desk " + what + ": " + message,
     reconnectFix("Refresh or reinstall the Desk plugin from its trusted source"),
     {}
-  ));
+  ), initialLines);
 }
 
 function start(o, stderr, serve) {
@@ -730,11 +731,14 @@ function start(o, stderr, serve) {
       // Read while this copy's folder is still there: a host may remove it later, and the copy that replaces it must be the same Desk.
       var ownCopy = readOwn(mcpRoot, platform, arch);
       var chosen = selection.node;
+      var fallbackNode = !chosen.current && satisfies(current.version, selection.range) ? current.path : null;
       var proxied = idle.runIdleProxy({
         node: chosen.path,
+        fallbackNode: fallbackNode,
         indexFile: indexFile,
-        chooseIndex: function () {
-          return newestDesk({ mcpRoot: mcpRoot, current: chosen, platform: platform, arch: arch, scanRoot: o.scanRoot, own: ownCopy });
+        chooseIndex: function (skipRoots, usingFallbackNode) {
+          var target = usingFallbackNode ? current : chosen;
+          return newestDesk({ mcpRoot: mcpRoot, current: target, platform: platform, arch: arch, scanRoot: o.scanRoot, own: ownCopy, skipRoots: skipRoots });
         },
         exists: fs.existsSync,
         args: args,
@@ -750,8 +754,11 @@ function start(o, stderr, serve) {
         now: o.now,
         setTimer: o.setTimer,
         clearTimer: o.clearTimer,
-        onSpawnError: chosen.current ? undefined : function (error, initialLines) {
-          resolve(onSpawnError(error, initialLines));
+        onSpawnError: function (error, initialLines) {
+          resolve(chosen.current ? bootstrapFailed(serve, stderr, "could not start index.js", error, initialLines) : onSpawnError(error, initialLines));
+        },
+        onStartupFailure: function (reason, initialLines) {
+          resolve(bootstrapFailed(serve, stderr, "could not complete the MCP handshake", reason, initialLines));
         }
       });
       if (proxied.error !== null) {
