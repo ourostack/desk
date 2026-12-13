@@ -202,9 +202,9 @@ test("gaming: the findings take no session status, so a session that is busy can
   assert.equal(findings({ endings: [wait("a", -5)], leases: [], now: NOW, busy: true, sessions: [{ running: true }] }).length, 1)
 })
 
-test("lapsed and ownerless claims are findings", () => {
-  const leases = [{ card: "a", state: "lapsed", why: "x" }, { card: "b", state: "ownerless", why: "y" }, { card: "c", state: "held", why: "z" }]
-  assert.deepEqual(findings({ leases, now: NOW }).map((f) => f.kind), ["lease_lapsed", "no_owner"])
+test("lapsed, ownerless and unknown claims map to distinct findings", () => {
+  const leases = [{ card: "a", state: "lapsed", why: "x" }, { card: "b", state: "ownerless", why: "y" }, { card: "c", state: "held", why: "z" }, { card: "d", state: "unknown", why: "u" }]
+  assert.deepEqual(findings({ leases, now: NOW }).map((f) => [f.kind, f.card]), [["lease_lapsed", "a"], ["no_owner", "b"], ["lease_unverified", "d"]])
 })
 
 test("two hosts check each other: a peer is verified only by a fresh heartbeat signed with its pinned key", () => {

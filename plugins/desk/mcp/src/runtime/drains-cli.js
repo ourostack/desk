@@ -61,10 +61,14 @@ const text = (result) => JSON.stringify(result, null, 1)
 const WHY_TARGET = /^([^#\s/]+\/[^#\s/]+)#(\d+)$/u
 const WHY_NEEDS = "why needs an issue such as owner/name#123 or --relay <relay name>"
 const usageError = (code, problem, fix) => new AxError({ code, exit: 2, thing: "why", problem, fix })
-/** Runs a lease read; an unreadable claims.json stops the call, because treating it as "no claims" would let a corrupted file drop every claim. */
+/** Runs a lease operation; corrupt files, broken configs and unreachable shared authorities stop the call instead of falling back to "no claims". */
 async function leaseFile(run) {
   try { return await run() } catch (error) {
     if (error?.leasesFileInvalid) throw new AxError({ code: "leases-file-invalid", exit: 1, thing: "leases", problem: `claims.json cannot be read (${error.leasesFileInvalid}), so no claim is judged`, fix: "Repair or remove claims.json in the drains folder, then run the leases command again." })
+    if (error?.keepersConfigInvalid) throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "leases", problem: `keepers.json cannot be used (${error.keepersConfigInvalid}), so no lease authority was read`, fix: "Repair keepers.json in the drains folder, then run the leases command again." })
+    if (error?.leasesAuthorityRequired) throw new AxError({ code: "leases-authority-required", exit: 1, thing: "leases", problem: `${error.leasesAuthorityRequired}, so no host-local claim was written`, fix: "Set \"repo\" in keepers.json to a clone of a shared Git repository reachable by every participating host, then run drains leases take again." })
+    if (error?.leasesAuthorityUnavailable) throw new AxError({ code: "leases-authority-unavailable", exit: 1, thing: "leases", problem: `the shared lease authority could not be reached or updated (${error.leasesAuthorityUnavailable}), so ownership could not be established`, fix: "Check the \"repo\" clone and its origin remote in keepers.json, then run the leases command again." })
+    if (error?.leasesAuthorityInvalid) throw new AxError({ code: "leases-authority-invalid", exit: 1, thing: "leases", problem: `the shared lease authority holds unreadable claim data (${error.leasesAuthorityInvalid}), so no claim is judged`, fix: "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, then run the leases command again." })
     throw error
   }
 }
@@ -106,7 +110,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     const t = now()
     let identity
     try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-    const { leases } = await leaseStatus({ paths: leasePaths({ env }), now: t, env })
+    const { leases } = await leaseFile(() => leaseStatus({ paths: leasePaths({ env, config: paths.config }), now: t, env }))
     const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), leases, inputs: readKeeperInputs({ desks: config.desks ?? [], now: t }), now: t, identity }
     try { return await run(args) } catch (error) {
       /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
@@ -185,14 +189,14 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         const result = progressOf({ card: input.card, endings: readEndings(endingsDir(env)) })
         return withDesk({ ...result, status: [`${input.card}: ${result.count} shipped, ${result.unverified.length} claimed but not confirmed`] }, { script, env })
       }),
-      command("leases status", { ...READ, summary: "List each card claim as held, lapsed (nothing pushed for two hours) or ownerless (its session ended).", flags: {} }, async () => {
-        return withDesk(await leaseFile(() => leaseStatus({ paths: leasePaths({ env }), now: now(), env })), { script, env })
+      command("leases status", { ...READ, summary: "List each card claim as held, lapsed (confirmed nothing pushed for two hours), ownerless (its session ended) or unknown (push or owner state unverified).", flags: { config: CONFIG } }, async (input) => {
+        return withDesk(await leaseFile(() => leaseStatus({ paths: leasePaths({ env, config: input.config }), now: now(), env })), { script, env })
       }),
-      command("leases take", { effect: "private", summary: "Claim a card for a session; a held card stays with its owner, and claiming again does not restart its lease.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card to claim." }, owner: { type: "string", required: true, placeholder: "<session id>", description: "The session that will own it." }, repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to." }, branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to." } } }, async (input) => {
+      command("leases take", { effect: "private", summary: "Atomically claim a card for a session; held and unverified claims stay with their current owner, and claiming again does not restart a lease.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card to claim." }, owner: { type: "string", required: true, placeholder: "<session id>", description: "The session that will own it." }, repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to." }, branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to." }, config: CONFIG } }, async (input) => {
         if (!String(input.card).trim() || !String(input.owner).trim()) throw usageError("lease-owner-missing", "a claim needs both a card and the session that owns it", "run drains leases take --card <card> --owner <session id>")
-        return withDesk(await leaseFile(() => claimCard({ paths: leasePaths({ env }), card: input.card, owner: input.owner, repo: input.repo, branch: input.branch, now: now(), env })), { script, env })
+        return withDesk(await leaseFile(() => claimCard({ paths: leasePaths({ env, config: input.config }), card: input.card, owner: input.owner, repo: input.repo, branch: input.branch, now: now(), env })), { script, env })
       }),
-      command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed or ownerless claims, unfinished card work without a verified active claim and a silent peer.", flags: { config: CONFIG } }, async (input) => {
+      command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed, ownerless or unverified claims, unfinished card work without a verified active claim and a silent peer.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
       }),
       command("keepers poll", { effect: "private", summary: "Run the keeper check, publish this host's heartbeat and print at most one bounded wake for the owner session when actionable findings are unacknowledged.", flags: { config: CONFIG, state: STATE } }, async (input) => {
