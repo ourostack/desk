@@ -592,7 +592,7 @@ test("production factory with synthetic transport selects the actual native sour
   await session.move(async () => {})
   await session.close()
   assert.equal(session.receipt.scope, "archive_native_preadmission_session")
-  assert.equal(session.receipt.programSha256, "1401b8d618d9c789e40b95b6fae82b82e7ade077b69a2b0ff7719c96a23092c5")
+  assert.equal(session.receipt.programSha256, "62e741756424deef482adb866441ac92f5630a842b8d022f214507579ca0764b")
   assert.equal(session.receipt.capturedValidated, true)
   assert.equal(session.receipt.admissionValidated, true)
   assert.equal(session.receipt.archiveMove.movement, "confirmed")
@@ -981,7 +981,7 @@ try {
     implementationPreserveSig: true })))
 })
 
-test("managed-only: refusal and close paths avoid PowerShell exceptions, JSON cmdlets, and host-teardown exit", async t => {
+test("managed-only: refusal and close paths avoid PowerShell exceptions, JSON cmdlets, and Environment.Exit", async t => {
   const script = `
 $ErrorActionPreference = 'Stop'
 $tokens = $null; $errors = $null
@@ -996,14 +996,14 @@ $refuseThrows = @($refuseFn[0].FindAll({ param($n) $n -is [Management.Automation
 $jsonCmdlets = @($ast.FindAll({ param($n)
   $n -is [Management.Automation.Language.CommandAst] -and
   $n.GetCommandName() -cin @('ConvertTo-Json', 'ConvertFrom-Json') }, $true)).Count
-$exitStmts = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ExitStatementAst] }, $true)).Count
+$exitStmts = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ExitStatementAst] }, $true))
+$allExitsAfterTry = $exitStmts.Count -eq 3 -and (@($exitStmts | Where-Object { $_.Extent.StartOffset -le $tryNode[0].Extent.EndOffset }).Count -eq 0)
 $envExits = @($ast.FindAll({ param($n)
   $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Static -and
   $n.Expression -is [Management.Automation.Language.TypeExpressionAst] -and
   $n.Expression.TypeName.Name -ceq 'Environment' -and
   $n.Member -is [Management.Automation.Language.StringConstantExpressionAst] -and
-  $n.Member.Value -ceq 'Exit' }, $true))
-$exitAfterTry = $envExits.Count -eq 1 -and $envExits[0].Extent.StartOffset -gt $tryNode[0].Extent.EndOffset
+  $n.Member.Value -ceq 'Exit' }, $true)).Count
 $Error.Clear()
 $script:failure = $null
 $script:disposition = 'closed'
@@ -1012,8 +1012,8 @@ Refuse 'delete_open' 'api' 32
 [Console]::WriteLine((@{
   refuseThrows = $refuseThrows
   jsonCmdlets = $jsonCmdlets
-  exitStmts = $exitStmts
-  exitAfterTry = $exitAfterTry
+  envExits = $envExits
+  allExitsAfterTry = $allExitsAfterTry
   errorCount = $Error.Count
   disposition = $script:disposition
   failure = $script:failure
@@ -1026,8 +1026,8 @@ Refuse 'delete_open' 'api' 32
   assert.deepEqual(JSON.parse(checked.stdout), {
     refuseThrows: 0,
     jsonCmdlets: 0,
-    exitStmts: 0,
-    exitAfterTry: true,
+    envExits: 0,
+    allExitsAfterTry: true,
     errorCount: 0,
     disposition: "refused",
     failure: { phase: "delete_open", kind: "api", code: 32 },

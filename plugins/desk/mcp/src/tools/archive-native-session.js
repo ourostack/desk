@@ -300,11 +300,9 @@ finally {
     handles = @{ opened = $script:opened; closeAttempts = $script:closeAttempts; closed = $script:closed
       closeFailures = $script:closeFailures; disposals = @($script:disposals.ToArray()) } }
 }
-$exitCode = 4
-if ($script:disposition -ceq 'moved' -or $script:disposition -ceq 'closed') { $exitCode = 0 }
-elseif ($script:disposition -ceq 'refused') { $exitCode = 3 }
-[Console]::Out.Flush()
-[Environment]::Exit($exitCode)
+if ($script:disposition -ceq 'moved' -or $script:disposition -ceq 'closed') { exit 0 }
+if ($script:disposition -ceq 'refused') { exit 3 }
+exit 4
 `
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex")
