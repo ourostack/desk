@@ -18,7 +18,8 @@
 import { flag, integer, list, oneOf, schema, text } from "./tool-schema-parts.js"
 import { ACTION_TOOLS } from "./actions/served.js"
 
-export const DOCTOR_REPAIRS = Object.freeze(["switch_state_branch"])
+export const CARD_FRONTMATTER_REPAIR = "repair_card_frontmatter"
+export const DOCTOR_REPAIRS = Object.freeze(["switch_state_branch", CARD_FRONTMATTER_REPAIR])
 
 // Tools that take no input at all. Only these may declare no properties.
 export const NO_INPUT_TOOLS = Object.freeze([])

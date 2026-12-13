@@ -707,3 +707,25 @@ test("patchMarkdownFrontmatter's full-write fallback also removes a field whose 
   const { data } = await readMarkdown(filePath)
   assert.deepEqual(data, { status: "done" })
 })
+
+test("patchFrontmatterFields and patchMarkdownFrontmatter never repeat keys on quoted keys, comments, 0-indent lists, or repeated writes (#2140)", async () => {
+  const root = await mkTempDeskRoot()
+  const filePath = path.join(root, "quoted.md")
+  const withQuotedKey = '---\n# comment\n"created": "2026-11-30T10:00:00Z"\n\'updated\': "2026-11-30T10:00:00Z"\nstatus: processing\n---\n\nBody.\n'
+  assert.equal(patchFrontmatterFields(withQuotedKey, { updated: "2026-11-30T12:00:00Z" }), null)
+  await fs.writeFile(filePath, withQuotedKey, "utf8")
+  for (let i = 0; i < 5; i += 1) {
+    await patchMarkdownFrontmatter(filePath, { updated: `2026-11-30T12:00:0${i}Z`, status: "done" })
+  }
+  const finalRaw = await fs.readFile(filePath, "utf8")
+  assert.equal((finalRaw.match(/^created:/gmu) ?? []).length, 1)
+  assert.equal((finalRaw.match(/^updated:/gmu) ?? []).length, 1)
+  const parsed = await readMarkdown(filePath)
+  assert.equal(parsed.data.created, "2026-11-30T10:00:00Z")
+  assert.equal(parsed.data.updated, "2026-11-30T12:00:04Z")
+
+  // Comments and 0-indent sequence lines still preserve surgical patching without false fallback.
+  const zeroIndentList = "---\n# top comment\ntags:\n- alpha\n- beta\nstatus: drafting\n---\n\nBody.\n"
+  const patched = patchFrontmatterFields(zeroIndentList, { status: "done" })
+  assert.equal(patched, "---\n# top comment\ntags:\n- alpha\n- beta\nstatus: done\n---\n\nBody.\n")
+})

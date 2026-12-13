@@ -10,6 +10,9 @@ import { randomUUID } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 
+import { localMember } from "../desk/crew-member.js"
+import { crewWorkspace } from "../desk/crew-roster.js"
+import { ghLogins } from "../desk/gh-logins.js"
 import { deliveryPaths, removeWorktree, replay, runner, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
@@ -86,7 +89,7 @@ function recordUnmerged({ root, env, receipt, at }) {
     updateSyncStatus(root, env, (current) => {
       const list = entries(current)
       if (list.some((save) => save.url === receipt.url)) return {}
-      return { [KEY]: [...list, { url: receipt.url, head: receipt.head, branch: receipt.branch, base: receipt.base, since: new Date(at).toISOString() }] }
+      return { [KEY]: [...list, { url: receipt.url, head: receipt.head, branch: receipt.branch, base: receipt.base, since: new Date(at).toISOString(), local: true }] }
     })
   } catch {
     // The record only makes a waiting save louder; losing it never fails the save.
@@ -166,13 +169,86 @@ function onFetchedMain({ root, save, spawnGit }) {
   }
 }
 
+const isConflictingPr = (pr) => pr?.mergeable === "CONFLICTING" || pr?.mergeStateStatus === "DIRTY"
+const prAuthorLogin = (pr) => (typeof pr?.author?.login === "string" && pr.author.login.trim() !== "" ? pr.author.login.trim().toLowerCase() : null)
+
+// Who owns publications for this desk checkout: in a Crew workspace, the resolved member and their roster login(s) (never a
+// peer's desk or an unresolved member); on a solo desk, this machine's signed-in gh login(s) when known. Local reads only.
+function ownPublicationScope({ root, env }) {
+  const workspace = crewWorkspace(root)
+  const member = localMember({ deskRoot: root, env, workspace })
+  if (member.crew) {
+    if (member.person === null) return { mode: "crew_unknown", ownLogins: new Set(), ownPrefix: null }
+    const ownLogins = new Set()
+    if (typeof member.identity === "string" && member.identity.trim() !== "") ownLogins.add(member.identity.trim().toLowerCase())
+    for (const row of workspace.roster) {
+      if (typeof row.alias === "string" && row.alias.trim().toLowerCase() === member.person.toLowerCase() &&
+          typeof row.identity === "string" && row.identity.trim() !== "") {
+        ownLogins.add(row.identity.trim().toLowerCase())
+      }
+    }
+    return { mode: "crew", person: member.person, ownLogins, ownPrefix: `desks/${member.person}/` }
+  }
+  const ownLogins = new Set(ghLogins({ env }).map((login) => login.trim().toLowerCase()).filter(Boolean))
+  return { mode: "solo", person: null, ownLogins, ownPrefix: null }
+}
+
+function prBaseCommit(git, head, main) {
+  const read = git(["merge-base", main, head])
+  const base = read.stdout.trim()
+  return read.status === 0 && OBJECT_ID.test(base) ? base : null
+}
+
+function prChangedPaths(git, head, main) {
+  const base = OBJECT_ID.test(String(head)) && OBJECT_ID.test(String(main)) ? prBaseCommit(git, head, main) : null
+  if (base === null) return null
+  const diff = git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", base, head])
+  return diff.status === 0 ? diff.stdout.split("\0").filter(Boolean) : null
+}
+
+function touchesPeerDesk(files, ownPrefix) {
+  return files.some((file) => file.startsWith("desks/") && !file.startsWith(ownPrefix))
+}
+
+function ownsPublication({ scope, pr, git, main }) {
+  if (scope.mode === "crew_unknown") return false
+  const author = prAuthorLogin(pr)
+  if (scope.mode === "crew") {
+    if (author !== null && !scope.ownLogins.has(author)) return false
+    const files = prChangedPaths(git, pr.headRefOid, main)
+    if (author === null) return files !== null && files.length > 0 && files.every((file) => file.startsWith(scope.ownPrefix))
+    return files === null || !touchesPeerDesk(files, scope.ownPrefix)
+  }
+  return author === null || scope.ownLogins.size === 0 || scope.ownLogins.has(author)
+}
+
+function isForeignSave({ save, scope, root, spawnGit }) {
+  if (save.local === true) return false
+  const author = typeof save.author === "string" && save.author.trim() !== "" ? save.author.trim().toLowerCase() : null
+  if (scope.mode === "crew_unknown") return save.adopted === true || author !== null
+  if (scope.mode === "crew") {
+    if (author !== null && !scope.ownLogins.has(author)) return true
+    try {
+      const git = runner(spawnGit, root)
+      const upstream = upstreamOf(git)
+      const main = upstream === null ? "" : git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
+      const files = prChangedPaths(git, save.head, main)
+      return files !== null && touchesPeerDesk(files, scope.ownPrefix)
+    } catch {
+      return false
+    }
+  }
+  return author !== null && scope.ownLogins.size > 0 && !scope.ownLogins.has(author)
+}
+
 /**
  * The desk's saves still unmerged after ten minutes, oldest first, each `{ url, head, branch, base, since, minutes }`. Local read.
- * A save the fetched main already holds (even as a different commit) is not listed: its pull request is closed by settlement.
+ * A save the fetched main already holds (even as a different commit), or a teammate's save, is not listed.
  */
 export function stuckSaves({ root, env, now, spawnGit = spawnSync }) {
+  const scope = ownPublicationScope({ root, env })
   return withWarnings(stuckOf(entries(readSyncStatus({ root, env })), now())
-    .filter((save) => !onFetchedMain({ root, save, spawnGit })), readSyncWarnings({ root, env }))
+    .filter((save) => !isForeignSave({ save, scope, root, spawnGit }) && !onFetchedMain({ root, save, spawnGit })), readSyncWarnings({ root, env }))
     .sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
 }
 
@@ -193,14 +269,25 @@ export function allStuckSaves({ env, now }) {
   }
 }
 
-/** Notes the files a save's pull request conflicts on with main, which Desk could not merge by itself. */
-function markConflict({ root, env, url, files }) {
+/** Notes that a save's pull request conflicts with main (naming files and/or why automatic rebase stopped). */
+function markConflict({ root, env, url, files, reason }) {
   updateSyncStatus(root, env, (current) => {
     const list = entries(current)
-    return { [KEY]: [...list.filter((save) => save.url !== url), { ...list.find((save) => save.url === url), conflict: { files } }] }
+    const target = list.find((save) => save.url === url)
+    if (target === undefined) return {}
+    return { [KEY]: [...list.filter((save) => save.url !== url), { ...target, conflict: { files, ...(reason ? { reason } : {}) } }] }
   })
 }
 
+/** Clears a recorded conflict marker once GitHub reports the pull request is mergeable again. */
+function clearConflict({ root, env, url }) {
+  updateSyncStatus(root, env, (current) => {
+    const list = entries(current)
+    return { [KEY]: list.map((save) => { if (save.url !== url) return save; const { conflict: _removed, ...rest } = save; return rest }) }
+  })
+}
+
+const hasConflict = (save) => save.conflict !== undefined
 const conflictFiles = (save) => save.conflict?.files ?? []
 
 // What settlement last measured of a save's size, or that it has not (yet) measured one; a missing measurement is never a normal size.
@@ -218,10 +305,12 @@ export const sizeClause = (save) => {
   return `; it has ${size.commits} commits (measured ${size.at}), over Desk's ${size.limit}-commit publication limit, and GitHub lists at most 250 commits for a pull request, so a check that reads its commits cannot see all of a larger one${recovery}. Publishing batches does not rerun a check that already failed on this pull request: whoever is authorized for that check must rerun it`
 }
 
-/** One plain sentence per stuck save, naming its PR link, and the files that conflict when Desk could not merge them. */
+/** One plain sentence per stuck save, naming its PR link, and the conflict or files when Desk could not merge them. */
 export const stuckLine = (save) => (conflictFiles(save).length > 0
   ? `Desk save not on main after ${save.minutes} min: ${save.url} conflicts with main in ${conflictFiles(save).join(", ")}, which Desk cannot merge by itself; open the pull request, resolve the conflict and merge it`
-  : `Desk save not on main after ${save.minutes} min: ${save.url} (the pull request is still open; Desk retries qualification and merges it or hands it to the merge-when-green relay only after its checks pass)`) + sizeClause(save)
+  : hasConflict(save)
+    ? `Desk save not on main after ${save.minutes} min: ${save.url} conflicts with main (DIRTY), which Desk could not rebase automatically${save.conflict.reason ? ` (${save.conflict.reason})` : ""}; open the pull request, resolve the conflict and merge it`
+    : `Desk save not on main after ${save.minutes} min: ${save.url} (the pull request is still open; Desk retries qualification and merges it or hands it to the merge-when-green relay only after its checks pass)`) + sizeClause(save)
 
 // What the owner is told about size warnings and unreadable records: null when there is nothing to say. An unreadable record is never "no saves".
 function warningFields(savesState, record) {
@@ -288,7 +377,11 @@ export function withStuckSaves(reply, { root, env, now }) {
       desk_unmerged_saves: stuck.map((save) => ({
         pr: save.url,
         minutes: save.minutes,
-        ...(conflictFiles(save).length > 0 ? { conflicts: conflictFiles(save) } : {}),
+        ...(conflictFiles(save).length > 0
+          ? { conflicts: conflictFiles(save) }
+          : hasConflict(save)
+            ? { conflicts: [], conflict_state: "dirty", ...(save.conflict.reason ? { conflict_reason: save.conflict.reason } : {}) }
+            : {}),
         ...(save.warning !== undefined
           ? { ...(Number.isInteger(size(save).commits) ? { commits: size(save).commits, limit: size(save).limit, size_measured_at: size(save).at } : {}), size_unverified: "measurement_not_saved" }
           : { ...(size(save).commits > size(save).limit ? { commits: size(save).commits, limit: size(save).limit, size_measured_at: size(save).at } : {}), ...(size(save).unverified === undefined ? {} : { size_unverified: size(save).unverified }) }),
@@ -321,8 +414,9 @@ function treeEntry(git, commit, file) {
  * main has since set differently.
  */
 function supersession(git, head, main, link) {
-  const parent = `${head}^`
-  const changed = git(["diff-tree", "--root", "-r", "--name-only", "--no-renames", "--no-commit-id", "-z", head])
+  const parent = prBaseCommit(git, head, main)
+  if (parent === null) return null
+  const changed = git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", parent, head])
   const files = changed.stdout.split("\0").filter(Boolean)
   // A failed or empty read of what the commit changes is no evidence at all.
   if (changed.status !== 0 || files.length === 0) return null
@@ -359,10 +453,12 @@ function supersession(git, head, main, link) {
   return evidence
 }
 
-// Whether every path the save's commit (a single commit on the commit it was published onto) changes has on `main` the same mode,
-// type and object, or is proven absent there when the commit deletes it. A failed read proves nothing.
+// Whether every path the save's pull request changes (across all commits since its merge-base with `main`) has on `main` the same
+// mode, type and object, or is proven absent there when deleted. A failed read proves nothing.
 function exactlyOnMain(git, head, main) {
-  const raw = git(["diff-tree", "--root", "-r", "--raw", "--no-renames", "--no-commit-id", "-z", head])
+  const base = prBaseCommit(git, head, main)
+  if (base === null) return false
+  const raw = git(["diff-tree", "-r", "--raw", "--no-renames", "-z", base, head])
   if (raw.status !== 0) return false
   const fields = raw.stdout.split("\0")
   let changes = 0
@@ -435,15 +531,23 @@ export const settlementDiagnostic = (outcome) => ((outcome?.errors ?? []).length
 // its machine is gone), so any desk may take it up and finish it. Younger ones are left to their publisher.
 const STRANDED_AFTER_MS = 10 * 60_000
 
-// Open desk/publish/* pull requests against `base` that this desk never recorded (another machine's save, or a record lost) and
-// that GitHub reports as conflicting or that have been open past STRANDED_AFTER_MS: recorded from the time they were opened, so
-// settlement requalifies and merges them, and they are as loud as any other waiting save.
-function adoptConflicting({ spawnGit, root, env, repo, base, known }) {
-  const listed = ghRun(spawnGit, root, ["pr", "list", "--repo", repo.full, "--state", "open", "--base", base, "--limit", "200", "--json", "url,headRefName,headRefOid,baseRefName,mergeable,createdAt"])
+// Open desk/publish/* pull requests against `base` owned by this person/machine that this desk never recorded (another machine's
+// save, or a record lost) and that GitHub reports as conflicting (CONFLICTING/DIRTY) or open past STRANDED_AFTER_MS: recorded
+// from the time they were opened, so settlement requalifies/rebases them and surfaces them only to their owner.
+function adoptConflicting({ spawnGit, root, env, repo, base, known, scope, git, main }) {
+  if (scope.mode === "crew_unknown") return
+  const listed = ghRun(spawnGit, root, ["pr", "list", "--repo", repo.full, "--state", "open", "--base", base, "--limit", "200", "--json", "url,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,createdAt,author"])
   for (const pr of JSON.parse(listed.stdout)) {
     if (!pr.headRefName.startsWith("desk/publish/") || known.has(pr.url)) continue
-    if (pr.mergeable !== "CONFLICTING" && !(Date.now() - Date.parse(pr.createdAt) > STRANDED_AFTER_MS)) continue
-    updateSyncStatus(root, env, (current) => ({ [KEY]: [...entries(current), { url: pr.url, head: pr.headRefOid, branch: pr.headRefName, base, since: pr.createdAt }] }))
+    if (!isConflictingPr(pr) && !(Date.now() - Date.parse(pr.createdAt) > STRANDED_AFTER_MS)) continue
+    if (!ownsPublication({ scope, pr, git, main })) continue
+    const author = prAuthorLogin(pr)
+    const entry = {
+      url: pr.url, head: pr.headRefOid, branch: pr.headRefName, base, since: pr.createdAt, adopted: true,
+      ...(author === null ? {} : { author }),
+      ...(isConflictingPr(pr) ? { conflict: { files: [] } } : {}),
+    }
+    updateSyncStatus(root, env, (current) => ({ [KEY]: [...entries(current), entry] }))
   }
 }
 
@@ -487,6 +591,7 @@ function settle({ root, env, spawnGit, clock, errors }) {
   const outcome = { closed: [], rebased: [], waiting: [], errors }
   const git = runner(spawnGit, root)
   const upstream = upstreamOf(git)
+  const scope = ownPublicationScope({ root, env })
   let list = entries(readSyncStatus({ root, env }))
   let repo = null
   if (upstream !== null) {
@@ -494,7 +599,8 @@ function settle({ root, env, spawnGit, clock, errors }) {
   }
   if (repo !== null) {
     try {
-      adoptConflicting({ spawnGit, root, env, repo, base: upstream.merge.replace(/^refs\/heads\//u, ""), known: new Set(list.map((save) => save.url)) })
+      const localMain = git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
+      adoptConflicting({ spawnGit, root, env, repo, base: upstream.merge.replace(/^refs\/heads\//u, ""), known: new Set(list.map((save) => save.url)), scope, git, main: localMain })
       list = entries(readSyncStatus({ root, env }))
     } catch {
       // Finding strays is best effort; the recorded saves are still settled.
@@ -508,7 +614,7 @@ function settle({ root, env, spawnGit, clock, errors }) {
     try { clearSizeWarnings({ root, env, observed, url }) } catch { /* the warning stays, which is the cautious side */ }
   }
   try {
-    return settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved })
+    return settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope })
   } finally {
     const sound = list.every((save) => covered.has(save.url)) && syncStatusState({ root, env }) === "present"
     if (sound) {
@@ -517,22 +623,61 @@ function settle({ root, env, spawnGit, clock, errors }) {
   }
 }
 
-function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved }) {
+function qualifySave({ git, spawnGit, root, env, upstream, save, main, clock, clearSave }) {
+  const tryOnce = (onto) => {
+    const policy = publicationPolicy(git, onto)
+    if (policy === null) return "waiting"
+    publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) })
+    return "merged"
+  }
+  try {
+    return tryOnce(main)
+  } catch (error) {
+    if (error?.requalify !== true) return "waiting"
+  }
+  if (git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) return "waiting"
+  const refreshedMain = git(["rev-parse", upstream.tracking]).stdout.trim()
+  const reviewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,mergeStateStatus,baseRefOid,headRefOid"])
+  let view
+  try { view = JSON.parse(reviewed.stdout) } catch { view = null }
+  if (reviewed.status !== 0 || view === null) return "waiting"
+  if (view.state !== "OPEN") { clearSave(save.url); return "merged" }
+  if (isConflictingPr(view)) return "conflicting"
+  try {
+    return tryOnce(refreshedMain)
+  } catch {
+    return "waiting"
+  }
+}
+
+function prReplayCommits(git, head, main) {
+  const base = prBaseCommit(git, head, main)
+  if (base === null) return { ok: false, reason: "could not determine base commit for pull request" }
+  const merges = git(["rev-list", "--merges", `${base}..${head}`])
+  if (merges.status !== 0 || merges.stdout.trim() !== "") return { ok: false, reason: "pull request contains merge commits that cannot be replayed automatically" }
+  const listed = git(["rev-list", "--reverse", `${base}..${head}`])
+  const commits = listed.status === 0 ? listed.stdout.split("\n").map((sha) => sha.trim()).filter((sha) => OBJECT_ID.test(sha)) : []
+  return commits.length > 0 ? { ok: true, commits } : { ok: false, reason: "could not list commits to replay" }
+}
+
+function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope }) {
   if (list.length === 0) return outcome
   if (upstream === null || git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) {
     for (const save of list) recordSize({ root, env, url: save.url, size: { unverified: "fetch_failed" }, outcome, previous: save.size })
     outcome.waiting.push(...list.map((save) => save.url))
     return outcome
   }
-  const main = git(["rev-parse", upstream.tracking]).stdout.trim()
+  let main = git(["rev-parse", upstream.tracking]).stdout.trim()
   const clearSave = (url) => { if (clearUnmerged({ root, env, url })) resolved(url) }
   for (const save of list) {
-    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,baseRefOid,headRefOid"])
+    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,mergeStateStatus,baseRefOid,headRefOid,author"])
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
     if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome, previous: save.size }); outcome.waiting.push(save.url); continue }
     if (view.state !== "OPEN") { clearSave(save.url); continue }
     if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) git(["fetch", "--quiet", "--no-tags", upstream.remote, `refs/heads/${save.branch}`], NETWORK_TIMEOUT_MS)
+    // Drop a non-local entry that belongs to another member (for example adopted by an earlier Desk version) without touching their PR.
+    if (save.local !== true && !ownsPublication({ scope, pr: { ...view, headRefOid: save.head }, git, main })) { clearSave(save.url); continue }
     const size = sizeOf({ git, save, view, root })
     if (recordSize({ root, env, url: save.url, size, outcome, previous: save.size }) && Number.isInteger(size.commits)) resolved(save.url)
     if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { clearSave(save.url); continue }
@@ -542,38 +687,52 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
       else outcome.waiting.push(save.url)
       continue
     }
-    if (view.mergeable !== "CONFLICTING") {
-      try {
-        const policy = publicationPolicy(git, main)
-        if (policy !== null) {
-          publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto: main, policy, clock, track: savesFor({ root, env, now: Date.now }) })
-          continue
-        }
-      } catch {
-        // Qualification still pending or refused: retain the receipt for the next settlement and status reply.
-      }
-      outcome.waiting.push(save.url)
-      continue
+    if (!isConflictingPr(view)) {
+      if (hasConflict(save)) clearConflict({ root, env, url: save.url })
+      const qualified = qualifySave({ git, spawnGit, root, env, upstream, save, main, clock, clearSave })
+      if (qualified === "merged") continue
+      if (qualified === "conflicting") main = git(["rev-parse", upstream.tracking]).stdout.trim()
+      else { outcome.waiting.push(save.url); continue }
     }
     const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome })
     if (rebased === "rebased") outcome.rebased.push(save.url)
+    else if (rebased === "closed") { outcome.closed.push(save.url); resolved(save.url) }
     else outcome.waiting.push(save.url)
   }
   return outcome
 }
 
-// Builds the save on the newest main (Desk's card and log conflict rules apply) and publishes it again; the old PR is closed
-// once the new one exists.
+// Builds the save (all of its commits since its base) on the newest main (Desk's card and log conflict rules apply) and publishes
+// it again; the old PR is closed once the new one exists. A conflicting PR that cannot be rebased keeps an explicit conflict record.
 function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome }) {
+  const mark = (files, reason) => markConflict({ root, env, url: save.url, files, reason })
   let policy
-  try { policy = publicationPolicy(git, main) } catch { return "waiting" }
-  if (policy === null) return "waiting"
+  try { policy = publicationPolicy(git, main) } catch { mark([], "publication policy could not be read"); return "waiting" }
+  if (policy === null) { mark([], "repository has no publication policy"); return "waiting" }
+  const plan = prReplayCommits(git, save.head, main)
+  if (!plan.ok) { mark(prChangedPaths(git, save.head, main) ?? [], plan.reason); return "waiting" }
   const paths = deliveryPaths({ root, env })
   const prefix = git(["rev-parse", "--show-prefix"]).stdout.trim()
-  const built = replay({ git, spawnGit, paths, onto: main, commits: [save.head], prefix })
+  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix })
   removeWorktree(git, paths)
-  if (built.skipped.length > 0) markConflict({ root, env, url: save.url, files: [...new Set(built.skipped.flatMap((skip) => skip.paths))] })
-  if (built.error !== undefined || built.skipped.length > 0 || !OBJECT_ID.test(built.head) || built.head === main) return "waiting"
+  if (built.error !== undefined) {
+    mark([], "could not build rebase worktree")
+    return "waiting"
+  }
+  if (built.skipped.length > 0) {
+    const files = [...new Set(built.skipped.flatMap((skip) => skip.paths))]
+    mark(files, files.length === 0 ? "cherry-pick could not apply cleanly" : undefined)
+    return "waiting"
+  }
+  if (!OBJECT_ID.test(built.head)) {
+    mark([], "could not read rebased commit")
+    return "waiting"
+  }
+  if (built.head === main) {
+    const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: abandonedComment({ target: main, branch: upstream.branch }) })
+    if (!closed) mark([], "superseded conflict could not be closed")
+    return closed ? "closed" : "waiting"
+  }
   // Carry forward any pending synthetic-candidate receipt bound to `save.head` BEFORE pushing; fail closed if the unresolved cap is full.
   const pendingMatch = readPendingIsolations({ root, env }).find((entry) => entry.candidate === save.head)
   if (pendingMatch !== undefined) {
@@ -583,6 +742,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
         ? `Desk already tracks ${recorded.count}/${recorded.limit} unresolved publication receipt(s)`
         : "Desk could not persist the publication receipt before pushing"
       ;(outcome.errors ??= []).push(`${save.url}: rebase deferred because ${reason}`)
+      mark([], "rebase deferred until pending publication receipts clear")
       return "waiting"
     }
   }
@@ -597,9 +757,11 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   if (receipt === undefined) {
     // Clear tentative rebased receipt ONLY on confirmed nonpublication (`pushRefused` or `beforePush`), NEVER on uncertain post-push/readback failures.
     if (pendingMatch !== undefined && confirmedUnpublishedError(publishError)) clearPendingIsolation({ root, env, candidate: built.head })
+    mark([], "rebased replacement could not be published")
     return "waiting"
   }
   const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` })
   if (closed && pendingMatch !== undefined && built.head !== save.head) clearPendingIsolation({ root, env, candidate: save.head })
+  if (!closed) mark([], `rebased as ${receipt.url} but could not close the conflicting pull request`)
   return closed ? "rebased" : "waiting"
 }

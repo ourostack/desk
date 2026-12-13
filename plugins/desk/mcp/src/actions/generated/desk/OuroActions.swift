@@ -643,9 +643,11 @@ public enum DeskDoctorFormatValue: String, Codable, Sendable, Hashable, CaseIter
 
 public enum DeskDoctorRepairValue: String, Codable, Sendable, Hashable, CaseIterable, AppEnum {
     case switchStateBranch = "switch_state_branch"
+    case repairCardFrontmatter = "repair_card_frontmatter"
     public static let typeDisplayRepresentation: TypeDisplayRepresentation = "Repair"
     public static let caseDisplayRepresentations: [DeskDoctorRepairValue: DisplayRepresentation] = [
         .switchStateBranch: "switch_state_branch",
+        .repairCardFrontmatter: "repair_card_frontmatter",
     ]
 }
 
@@ -699,7 +701,7 @@ public struct DeskDoctorIntent: AppIntent {
 
     @Parameter(title: "Format", description: "preview returns only the local package/process snapshot.")
     public var format: DeskDoctorFormatValue?
-    @Parameter(title: "Repair", description: "A named repair to run.")
+    @Parameter(title: "Repair", description: "A named repair to run: `switch_state_branch` switches back to the state branch when safe; `repair_card_frontmatter` safely deduplicates repeated frontmatter keys in your own task cards.")
     public var repair: DeskDoctorRepairValue?
     @Parameter(title: "Reindex", description: "Pass true to re-read the desk into this session's search engine and wait until exact-word search is current.")
     public var reindex: Bool?
