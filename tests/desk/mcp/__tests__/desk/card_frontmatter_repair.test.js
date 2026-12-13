@@ -28,6 +28,12 @@ function git(root, ...args) {
   }).trim()
 }
 
+function initRepo(root) {
+  git(root, "init", "-q", "-b", "main")
+  git(root, "config", "user.name", "Test")
+  git(root, "config", "user.email", "test@example.com")
+}
+
 test("inspectCardFrontmatterRepair deduplicates 41 repeated created: lines and mixed quoted/unquoted updated: preserving body bytes and EOL", () => {
   const repeatedCreated = Array.from({ length: 41 }, () => "created: 2026-11-30T10:00:00Z").join("\r\n")
   const body = "\r\n# Task\r\n\r\nExact body text.\r\n"
@@ -140,7 +146,7 @@ test("inspectCardFrontmatterRepair refuses conflicting values, unparseable times
 
 test("repairRepeatedKeyCards repairs only the owner's safe cards, commits on Git desks, skips peers and conflicts", async () => {
   const root = await mkTempRoot("desk-fm-repair-git-")
-  git(root, "init", "-q", "-b", "main")
+  initRepo(root)
   const write = (rel, content) => {
     const file = path.join(root, rel)
     mkdirSync(path.dirname(file), { recursive: true })
@@ -217,7 +223,7 @@ test("repairRepeatedKeyCards repairs only the owner's safe cards, commits on Git
 
   // Plural git commit (2 cards repaired) + singular skipped (1 card skipped) wording.
   const pluralRepo = await mkTempRoot("desk-fm-repair-plural-git-")
-  git(pluralRepo, "init", "-q", "-b", "main")
+  initRepo(pluralRepo)
   for (const slug of ["a", "b"]) {
     mkdirSync(path.join(pluralRepo, "t", slug), { recursive: true })
     writeFileSync(path.join(pluralRepo, "t", slug, "task.md"), "---\ntitle: T\ncreated: 1\ncreated: 1\n---\n\nBody.\n", "utf8")
@@ -249,7 +255,7 @@ test("repairRepeatedKeyCards skips Git-unmerged cards and handles non-Git desks,
 
   // Git desk with unmerged card and simulated stage/commit failures.
   const repo = await mkTempRoot("desk-fm-repair-gitfail-")
-  git(repo, "init", "-q", "-b", "main")
+  initRepo(repo)
   const dir = path.join(repo, "track", "card")
   mkdirSync(dir, { recursive: true })
   const card = path.join(dir, "task.md")
