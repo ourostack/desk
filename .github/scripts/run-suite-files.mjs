@@ -12,30 +12,13 @@ import { suiteFiles } from "./suite-files.mjs"
 import { assignShards, loadDurations } from "./suite-shards.mjs"
 import { driftedFiles } from "./suite-durations.mjs"
 
-const args = process.argv.slice(2)
-const arg = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
-const [index, total] = arg("--shard", "1/1").split("/").map(Number)
-const out = arg("--out", "suite-results.json")
-const timeoutMs = Number(arg("--timeout-ms", "600000"))
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const isolatedEnv = path.join(repoRoot, "tests", "desk", "mcp", "__tests__", "_isolated_env.mjs")
-// --tests-root points the runner at another folder of test files (the gate test uses a synthetic one).
-const testsRoot = path.resolve(arg("--tests-root", path.join(repoRoot, "tests", "desk", "mcp", "__tests__")))
 const mcpRoot = path.join(repoRoot, "plugins", "desk", "mcp")
 
-// The same file list the verdict job checks against (suite-files.mjs). Which shard runs which file comes from suite-shards.mjs: longest first by the measured times in suite-durations.json, so the shards finish together.
-// --only <regex> narrows the run to matching files (relative to the tests folder, forward slashes) for quick investigation runs.
-const only = String(arg("--only", "") ?? "")
-const durations = loadDurations(arg("--durations", undefined))
-const plan = assignShards(suiteFiles(testsRoot, only), total, durations)
-const mine = (plan[index - 1]?.files ?? []).map((file) => path.join(testsRoot, ...file.split("/")))
-console.log(`shard ${index}/${total}: ${mine.length} files, predicted ${Math.round(plan[index - 1].seconds / 60)} min; all shards predicted (min): ${plan.map((s) => Math.round(s.seconds / 60)).join(" ")}`)
-const unlisted = plan.flatMap((s) => s.files).filter((file) => !(file in durations.files))
-if (unlisted.length > 0) console.log(`::warning::${unlisted.length} test files are not in suite-durations.json and use the default weight of ${durations.defaultSeconds}s; refresh the table: ${unlisted.slice(0, 5).join(", ")}`)
-
-// What is still running under the test process when it hit its time limit, so a hang names the stuck command.
-const describeDescendants = (rootPid) => {
-  if (process.platform !== "win32") return ""
+// What is still running under the test process when it hit its time limit, so a hang names the stuck command and orphaned Windows descendants can be killed by PID even after the direct child exited.
+export const inspectDescendants = (rootPid) => {
+  if (process.platform !== "win32" || !Number.isInteger(rootPid) || rootPid <= 0) return { text: "", pids: [] }
   const probe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
     "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress"],
   { encoding: "utf8", timeout: 30000 })
@@ -46,17 +29,25 @@ const describeDescendants = (rootPid) => {
       grew = false
       for (const p of all) if (keep.has(p.ParentProcessId) && !keep.has(p.ProcessId)) { keep.add(p.ProcessId); grew = true }
     }
-    return all.filter((p) => keep.has(p.ProcessId)).map((p) => `${p.ProcessId}<-${p.ParentProcessId} ${p.Name} ${String(p.CommandLine ?? "").slice(0, 300)}`).join("\n")
-  } catch { return "(process list unavailable)" }
+    const matched = all.filter((p) => keep.has(p.ProcessId))
+    const pids = [...new Set(matched.map((p) => Number(p.ProcessId)).filter((id) => Number.isInteger(id) && id > 0 && id !== process.pid))]
+    const text = matched.map((p) => `${p.ProcessId}<-${p.ParentProcessId} ${p.Name} ${String(p.CommandLine ?? "").slice(0, 300)}`).join("\n")
+    return { text, pids }
+  } catch { return { text: "(process list unavailable)", pids: [] } }
 }
 
-const killTree = (pid) => {
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" })
-  else try { process.kill(-pid, "SIGKILL") } catch { /* already gone */ }
+export const killTree = (pid, extraPids = []) => {
+  if (process.platform === "win32") {
+    const targets = [...new Set([pid, ...extraPids].map(Number).filter((id) => Number.isInteger(id) && id > 0 && id !== process.pid))]
+    for (const target of targets) spawnSync("taskkill", ["/pid", String(target), "/T", "/F"], { stdio: "ignore", timeout: 30000 })
+  } else {
+    try { process.kill(-pid, "SIGKILL") } catch { /* already gone */ }
+    try { process.kill(pid, "SIGKILL") } catch { /* already gone */ }
+  }
 }
 
 // One compact record per failed test: its name, the assertion or error text and the first stack frames.
-const failures = (output, file) => [...output.matchAll(/^\s*not ok \d+ - ([^\n]+?)(?: # [^\n]*)?\n([\s\S]*?)(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].map((m) => {
+const failures = (output) => [...output.matchAll(/^\s*not ok \d+ - ([^\n]+?)(?: # [^\n]*)?\n([\s\S]*?)(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].map((m) => {
   const body = m[2]
   const error = /^\s*error: ([\s\S]*?)^\s*code:/m.exec(body)?.[1]?.trim() ?? ""
   const frames = (/^\s*stack: \|-\n([\s\S]*?)^\s*\.\.\./m.exec(body)?.[1] ?? "").split("\n").map((l) => l.trim().replace(/file:\/\/\/[A-Z]:\/a\/desk\/desk\//g, "")).filter(Boolean)
@@ -65,106 +56,166 @@ const failures = (output, file) => [...output.matchAll(/^\s*not ok \d+ - ([^\n]+
   return { name: m[1], error: error.slice(0, 3000), stack: stack.slice(0, 700) }
 })
 
-// The results file is replaced atomically as files start and finish, so a shard the job cancels (or a runner that dies) still uploads every finished file and names the one that was running. `complete: true` is written only after the last file.
-const writeResults = (body) => {
-  const staged = `${out}.${process.pid}.tmp`
-  fs.writeFileSync(staged, JSON.stringify({ shard: `${index}/${total}`, platform: process.platform, aclProbe, ...body }, null, 1))
-  fs.renameSync(staged, out)
-}
-
-// A progress write that fails (a scanner holding the file on Windows) must not stop the remaining files from running, but it is an error: the shard exits non-zero and the final write is not allowed to fail.
-let progressFailures = 0
-const writeProgress = (body) => {
-  for (let attempt = 1; ; attempt += 1) {
-    try { writeResults(body); return } catch (error) {
-      if (attempt < 3) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); continue }
-      progressFailures += 1
-      console.log(`::error::could not write progress to ${out}: ${error.message}`)
-      return
-    }
-  }
-}
-
-const runFile = (file) => new Promise((resolve) => {
+export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, settleGraceMs = Math.min(5000, Math.max(500, timeoutMs)) }) => new Promise((resolve) => {
   const started = Date.now()
-  const relativeFile = path.relative(testsRoot, file).split(path.sep).join("/")
-  const child = spawn(process.execPath, [
-    "--import", pathToFileURL(isolatedEnv).href, "--test", "--test-reporter=tap", file,
-  ], { cwd: mcpRoot, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }, detached: process.platform !== "win32" })
+  const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32" })
   let output = ""
-  child.stdout.on("data", (chunk) => { output += chunk })
-  child.stderr.on("data", (chunk) => { output += chunk })
   let timedOut = false
   let stuck = ""
-  const timer = setTimeout(() => { timedOut = true; stuck = describeDescendants(child.pid); killTree(child.pid) }, timeoutMs)
-  child.on("close", (code) => {
+  let exitCode = null
+  let settled = false
+  let settleTimer = null
+  const finish = (code) => {
+    if (settled) return
+    settled = true
     clearTimeout(timer)
+    if (settleTimer) clearTimeout(settleTimer)
+    child.stdout?.removeAllListeners("data")
+    child.stderr?.removeAllListeners("data")
+    child.stdout?.destroy()
+    child.stderr?.destroy()
     const failed = [...output.matchAll(/^\s*not ok \d+ - (.+?)(?: # .*)?$/gm)].map((m) => m[1])
     const count = (key) => Number(new RegExp(`^# ${key} (\\d+)`, "m").exec(output)?.[1] ?? 0)
+    const failedRun = code !== 0 || timedOut
     resolve({
       file: relativeFile,
       exitCode: code, timedOut, ms: Date.now() - started,
       pass: count("pass"), fail: count("fail"), skipped: count("skipped"), failedTests: [...new Set(failed)],
-      failures: failures(output, relativeFile),
+      failures: failures(output),
       stuck, tail: timedOut ? output.slice(-2500) : "",
       // A file that exits non-zero with no failing assertion (a native abort) leaves its reason only in the raw output.
       outputTail: code !== 0 && !timedOut ? output.slice(-4000) : "",
-      firstFailures: code === 0 ? "" : [...output.matchAll(/^\s*not ok \d+ - [\s\S]*?(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].slice(0, 3).map((m) => m[0].slice(0, 1500)).join("\n----\n") || output.slice(-1500),
+      firstFailures: !failedRun ? "" : [...output.matchAll(/^\s*not ok \d+ - [\s\S]*?(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].slice(0, 3).map((m) => m[0].slice(0, 1500)).join("\n----\n") || output.slice(-1500),
     })
-  })
+  }
+  child.stdout?.on("data", (chunk) => { if (!settled) output += chunk })
+  child.stderr?.on("data", (chunk) => { if (!settled) output += chunk })
+  child.on("exit", (code) => { exitCode = code })
+  child.on("error", (error) => { output += `\n${error.message}\n`; finish(exitCode) })
+  const timer = setTimeout(() => {
+    timedOut = true
+    const descendants = inspectDescendants(child.pid)
+    stuck = descendants.text
+    killTree(child.pid, descendants.pids)
+    // If a detached or orphaned descendant still holds stdout/stderr open after killTree, `close` never arrives; bound the wait so one leaking file cannot stall the shard until the 25-minute job limit.
+    settleTimer = setTimeout(() => {
+      child.unref()
+      finish(exitCode)
+    }, settleGraceMs)
+  }, timeoutMs)
+  child.on("close", (code) => finish(code))
 })
 
-// How long Windows PowerShell and Desk's own ACL provider take here, because every protected write starts one.
-const probeAcl = async () => {
-  if (process.platform !== "win32") return null
-  const timed = (fn) => { const t = Date.now(); const value = fn(); return [Date.now() - t, value] }
-  const plain = Array.from({ length: 3 }, () => timed(() => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "1"], { encoding: "utf8" }).status)[0])
-  const { protectWindowsPaths } = await import(pathToFileURL(path.join(mcpRoot, "src", "factory", "windows-acl.js")).href)
-  const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? process.cwd(), "acl-probe-"))
-  const provider = []
-  for (let i = 0; i < 3; i += 1) {
-    const t = Date.now()
-    try { await protectWindowsPaths([{ path: dir, kind: "directory", created: false }]); provider.push(Date.now() - t) } catch (error) { provider.push(`${Date.now() - t}ms ${error.message.slice(0, 200)}`) }
-  }
-  fs.rmSync(dir, { recursive: true, force: true })
-  return { powershellStartMs: plain, desk_acl_provider_ms: provider }
-}
-const aclProbe = args.includes("--probe-acl") ? await probeAcl() : null
-console.log("acl probe:", JSON.stringify(aclProbe))
+const failedRun = (result) => result.exitCode !== 0 || result.timedOut
 
-const repeat = Math.max(1, Number(arg("--repeat", "1")) || 1)
-const results = []
-const expectedFiles = mine.map((file) => path.relative(testsRoot, file).split(path.sep).join("/"))
-for (const file of mine) {
-  const relative = path.relative(testsRoot, file).split(path.sep).join("/")
-  writeProgress({ complete: false, expectedFiles, running: { file: relative, startedAt: new Date().toISOString() }, results })
-  console.log(`start   ${relative} (${results.length + 1} of ${mine.length})`)
-  const runs = []
-  for (let i = 0; i < repeat; i += 1) runs.push(await runFile(file))
-  const result = { ...(runs.find((r) => r.exitCode !== 0) ?? runs.at(-1)), ...(repeat > 1 ? { runs: runs.map(({ exitCode, timedOut, ms, fail, failedTests }) => ({ exitCode, timedOut, ms, fail, failedTests })) } : {}) }
-  results.push(result)
-  writeProgress({ complete: false, expectedFiles, results })
-  if (repeat > 1) console.log(`        ${result.file}: ${runs.filter((r) => r.exitCode === 0).length} of ${repeat} runs passed`)
-  console.log(`${result.timedOut ? "TIMEOUT" : result.exitCode === 0 ? "ok     " : "FAIL   "} ${result.file} pass=${result.pass} fail=${result.fail} ${result.ms}ms`)
-  // The failure itself goes in the log too: a full rerun replaces the run's artifacts, and with them the earlier attempt's results.json.
-  for (const f of result.failures) console.log(`        not ok: ${f.name}\n          ${f.error.replace(/\s+/gu, " ").slice(0, 800)}\n          at ${f.stack}`)
+async function main() {
+  const args = process.argv.slice(2)
+  const arg = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
+  const [index, total] = arg("--shard", "1/1").split("/").map(Number)
+  const out = arg("--out", "suite-results.json")
+  const timeoutMs = Number(arg("--timeout-ms", "600000"))
+  // --tests-root points the runner at another folder of test files (the gate test uses a synthetic one).
+  const testsRoot = path.resolve(arg("--tests-root", path.join(repoRoot, "tests", "desk", "mcp", "__tests__")))
+
+  // The same file list the verdict job checks against (suite-files.mjs). Which shard runs which file comes from suite-shards.mjs: longest first by the measured times in suite-durations.json, so the shards finish together.
+  // --only <regex> narrows the run to matching files (relative to the tests folder, forward slashes) for quick investigation runs.
+  const only = String(arg("--only", "") ?? "")
+  const durations = loadDurations(arg("--durations", undefined))
+  const plan = assignShards(suiteFiles(testsRoot, only), total, durations)
+  const mine = (plan[index - 1]?.files ?? []).map((file) => path.join(testsRoot, ...file.split("/")))
+  console.log(`shard ${index}/${total}: ${mine.length} files, predicted ${Math.round(plan[index - 1].seconds / 60)} min; all shards predicted (min): ${plan.map((s) => Math.round(s.seconds / 60)).join(" ")}`)
+  const unlisted = plan.flatMap((s) => s.files).filter((file) => !(file in durations.files))
+  if (unlisted.length > 0) console.log(`::warning::${unlisted.length} test files are not in suite-durations.json and use the default weight of ${durations.defaultSeconds}s; refresh the table: ${unlisted.slice(0, 5).join(", ")}`)
+
+  // The results file is replaced atomically as files start and finish, so a shard the job cancels (or a runner that dies) still uploads every finished file and names the one that was running. `complete: true` is written only after the last file.
+  const writeResults = (body) => {
+    const staged = `${out}.${process.pid}.tmp`
+    fs.writeFileSync(staged, JSON.stringify({ shard: `${index}/${total}`, platform: process.platform, aclProbe, ...body }, null, 1))
+    fs.renameSync(staged, out)
+  }
+
+  // A progress write that fails (a scanner holding the file on Windows) must not stop the remaining files from running, but it is an error: the shard exits non-zero and the final write is not allowed to fail.
+  let progressFailures = 0
+  const writeProgress = (body) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try { writeResults(body); return } catch (error) {
+        if (attempt < 3) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); continue }
+        progressFailures += 1
+        console.log(`::error::could not write progress to ${out}: ${error.message}`)
+        return
+      }
+    }
+  }
+
+  const runFile = (file) => runChild({
+    command: process.execPath,
+    args: ["--import", pathToFileURL(isolatedEnv).href, "--test", "--test-reporter=tap", file],
+    cwd: mcpRoot,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+    timeoutMs,
+    relativeFile: path.relative(testsRoot, file).split(path.sep).join("/"),
+  })
+
+  // How long Windows PowerShell and Desk's own ACL provider take here, because every protected write starts one.
+  const probeAcl = async () => {
+    if (process.platform !== "win32") return null
+    const timed = (fn) => { const t = Date.now(); const value = fn(); return [Date.now() - t, value] }
+    const plain = Array.from({ length: 3 }, () => timed(() => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "1"], { encoding: "utf8" }).status)[0])
+    const { protectWindowsPaths } = await import(pathToFileURL(path.join(mcpRoot, "src", "factory", "windows-acl.js")).href)
+    const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? process.cwd(), "acl-probe-"))
+    const provider = []
+    for (let i = 0; i < 3; i += 1) {
+      const t = Date.now()
+      try { await protectWindowsPaths([{ path: dir, kind: "directory", created: false }]); provider.push(Date.now() - t) } catch (error) { provider.push(`${Date.now() - t}ms ${error.message.slice(0, 200)}`) }
+    }
+    fs.rmSync(dir, { recursive: true, force: true })
+    return { powershellStartMs: plain, desk_acl_provider_ms: provider }
+  }
+  const aclProbe = args.includes("--probe-acl") ? await probeAcl() : null
+  console.log("acl probe:", JSON.stringify(aclProbe))
+
+  const repeat = Math.max(1, Number(arg("--repeat", "1")) || 1)
+  const results = []
+  const expectedFiles = mine.map((file) => path.relative(testsRoot, file).split(path.sep).join("/"))
+  for (const file of mine) {
+    const relative = path.relative(testsRoot, file).split(path.sep).join("/")
+    writeProgress({ complete: false, expectedFiles, running: { file: relative, startedAt: new Date().toISOString() }, results })
+    console.log(`start   ${relative} (${results.length + 1} of ${mine.length})`)
+    const runs = []
+    for (let i = 0; i < repeat; i += 1) runs.push(await runFile(file))
+    const result = { ...(runs.find(failedRun) ?? runs.at(-1)), ...(repeat > 1 ? { runs: runs.map(({ exitCode, timedOut, ms, fail, failedTests }) => ({ exitCode, timedOut, ms, fail, failedTests })) } : {}) }
+    results.push(result)
+    writeProgress({ complete: false, expectedFiles, results })
+    if (repeat > 1) console.log(`        ${result.file}: ${runs.filter((r) => !failedRun(r)).length} of ${repeat} runs passed`)
+    console.log(`${result.timedOut ? "TIMEOUT" : result.exitCode === 0 ? "ok     " : "FAIL   "} ${result.file} pass=${result.pass} fail=${result.fail} ${result.ms}ms`)
+    // The failure itself goes in the log too: a full rerun replaces the run's artifacts, and with them the earlier attempt's results.json.
+    for (const f of result.failures) console.log(`        not ok: ${f.name}\n          ${f.error.replace(/\s+/gu, " ").slice(0, 800)}\n          at ${f.stack}`)
+  }
+  writeResults({ complete: true, expectedFiles, results })
+  const drifted = driftedFiles(results, durations)
+  if (drifted.length > 0) console.log(`::warning::${drifted.length} files took far longer or shorter than their weight in suite-durations.json, so the shards no longer finish together; refresh the table: ${drifted.slice(0, 5).map((d) => `${d.file} ${Math.round(d.actual)}s vs ${Math.round(d.weight)}s`).join(", ")}`)
+  const bad = results.filter(failedRun)
+  const timeouts = results.filter((r) => r.timedOut)
+  const sum = (key) => results.reduce((n, r) => n + r[key], 0)
+  const summary = `files=${results.length} failing-files=${bad.length} timeouts=${timeouts.length} tests-pass=${sum("pass")} tests-fail=${sum("fail")}`
+  console.log(`\n${summary}`)
+  // Written beside the results; the workflow appends it to the job summary, because a standard user cannot write the runner's summary file.
+  const lines = [
+    "| Files | Files with a failure | Timeouts | Tests passed | Tests failed |",
+    "|---|---|---|---|---|",
+    `| ${results.length} | ${bad.length} | ${timeouts.length} | ${sum("pass")} | ${sum("fail")} |`,
+    "",
+  ]
+  if (timeouts.length > 0) lines.push(`Timed out: ${timeouts.map((r) => `\`${r.file}\``).join(", ")}`, "")
+  fs.writeFileSync(out.replace(/\.json$/u, "") + "-summary.md", lines.join("\n") + "\n")
+  // The job result is the gate: any failing file, timeout or failed test makes it red. The results and summary are written first so a red job still shows what failed.
+  process.exit(bad.length > 0 || timeouts.length > 0 || sum("fail") > 0 || progressFailures > 0 ? 1 : 0)
 }
-writeResults({ complete: true, expectedFiles, results })
-const drifted = driftedFiles(results, durations)
-if (drifted.length > 0) console.log(`::warning::${drifted.length} files took far longer or shorter than their weight in suite-durations.json, so the shards no longer finish together; refresh the table: ${drifted.slice(0, 5).map((d) => `${d.file} ${Math.round(d.actual)}s vs ${Math.round(d.weight)}s`).join(", ")}`)
-const bad = results.filter((r) => r.exitCode !== 0)
-const timeouts = results.filter((r) => r.timedOut)
-const sum = (key) => results.reduce((n, r) => n + r[key], 0)
-const summary = `files=${results.length} failing-files=${bad.length} timeouts=${timeouts.length} tests-pass=${sum("pass")} tests-fail=${sum("fail")}`
-console.log(`\n${summary}`)
-// Written beside the results; the workflow appends it to the job summary, because a standard user cannot write the runner's summary file.
-const lines = [
-  "| Files | Files with a failure | Timeouts | Tests passed | Tests failed |",
-  "|---|---|---|---|---|",
-  `| ${results.length} | ${bad.length} | ${timeouts.length} | ${sum("pass")} | ${sum("fail")} |`,
-  "",
-]
-if (timeouts.length > 0) lines.push(`Timed out: ${timeouts.map((r) => `\`${r.file}\``).join(", ")}`, "")
-fs.writeFileSync(out.replace(/\.json$/u, "") + "-summary.md", lines.join("\n") + "\n")
-// The job result is the gate: any failing file, timeout or failed test makes it red. The results and summary are written first so a red job still shows what failed.
-process.exit(bad.length > 0 || timeouts.length > 0 || sum("fail") > 0 || progressFailures > 0 ? 1 : 0)
+
+const canonical = (file) => { try { return fs.realpathSync(file) } catch { return path.resolve(file) } }
+const isDirectRun = Boolean(process.argv[1]) && (
+  process.platform === "win32"
+    ? canonical(process.argv[1]).toLowerCase() === canonical(fileURLToPath(import.meta.url)).toLowerCase()
+    : canonical(process.argv[1]) === canonical(fileURLToPath(import.meta.url))
+)
+if (isDirectRun) await main()

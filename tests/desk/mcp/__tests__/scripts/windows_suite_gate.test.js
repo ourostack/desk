@@ -6,13 +6,14 @@ import { createRequire } from "node:module"
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
 const { load: loadYaml } = require("js-yaml")
 
 const runner = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts", "run-suite-files.mjs")
+const { runChild } = await import(pathToFileURL(runner).href)
 
 const PASSING = `import { test } from "node:test"\ntest("passes", () => {})\n`
 const FAILING = `import { test } from "node:test"\nimport assert from "node:assert/strict"\ntest("fails", () => { assert.equal(1, 2) })\n`
@@ -52,6 +53,92 @@ test("a file that hangs past its time limit makes the job exit non-zero", () => 
   const { status, results } = run({ "a.test.js": HANGING }, ["--timeout-ms", "1500"])
   assert.equal(status, 1)
   assert.equal(results[0].timedOut, true)
+})
+
+test("runChild settles as timedOut when a child exits 0 while a detached grandchild still holds stdout open", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "desk-suite-orphan-child-"))
+  const pidFile = path.join(dir, "grandchild.pid")
+  try {
+    const script = `
+      const { spawn } = require("node:child_process")
+      const { writeFileSync } = require("node:fs")
+      const g = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true })
+      writeFileSync(${JSON.stringify(pidFile)}, String(g.pid))
+      process.stdout.write("child exiting while grandchild holds pipe\\n")
+      g.unref()
+    `
+    const started = Date.now()
+    const result = await runChild({
+      command: process.execPath,
+      args: ["-e", script],
+      cwd: dir,
+      env: process.env,
+      timeoutMs: 800,
+      settleGraceMs: 400,
+      relativeFile: "orphan.test.js",
+    })
+    const elapsed = Date.now() - started
+    assert.equal(result.timedOut, true)
+    assert.equal(result.exitCode, 0)
+    assert.match(result.tail, /child exiting while grandchild holds pipe/u)
+    assert.match(result.firstFailures, /child exiting while grandchild holds pipe/u)
+    assert.ok(elapsed < 45000, `runChild took ${elapsed} ms instead of settling before the 90 s grandchild exits`)
+  } finally {
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, "utf8").trim())
+      if (Number.isInteger(pid) && pid > 0) {
+        if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" })
+        else try { process.kill(pid, "SIGKILL") } catch { /* already gone */ }
+      }
+    }
+    removeTreeSync(dir)
+  }
+})
+
+test("a test file that exits while a detached descendant holds stdout open still times out and does not stall later files", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "desk-suite-orphan-stdio-"))
+  const pidFile = path.join(dir, "grandchild.pid")
+  try {
+    const tests = path.join(dir, "tests")
+    mkdirSync(tests)
+    writeFileSync(path.join(tests, "a_leaks.test.js"), `
+import { test } from "node:test"
+import { spawn } from "node:child_process"
+import { writeFileSync } from "node:fs"
+test("spawns a detached grandchild inheriting stdout", () => {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], {
+    detached: true,
+    stdio: ["ignore", 1, 2],
+    windowsHide: true,
+  })
+  writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
+  child.unref()
+})
+`)
+    writeFileSync(path.join(tests, "b_after.test.js"), PASSING)
+    const out = path.join(dir, "results.json")
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const result = spawnSync(process.execPath, [runner, "--shard", "1/1", "--out", out, "--tests-root", tests, "--timeout-ms", "1000"], { encoding: "utf8", timeout: 60000, env })
+    assert.equal(result.error, undefined, `runner stalled instead of settling: ${result.error?.message}`)
+    assert.equal(result.status, 1)
+    const body = JSON.parse(readFileSync(out, "utf8"))
+    assert.equal(body.complete, true)
+    assert.deepEqual(body.results.map((r) => r.file), ["a_leaks.test.js", "b_after.test.js"])
+    assert.equal(body.results[0].timedOut, true)
+    assert.equal(body.results[1].exitCode, 0)
+    assert.equal(body.results[1].timedOut, false)
+    assert.match(readFileSync(path.join(dir, "results-summary.md"), "utf8"), /\| 2 \| 1 \| 1 \| 1 \| 0 \|/u)
+  } finally {
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, "utf8").trim())
+      if (Number.isInteger(pid) && pid > 0) {
+        if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" })
+        else try { process.kill(pid, "SIGKILL") } catch { /* already gone */ }
+      }
+    }
+    removeTreeSync(dir)
+  }
 })
 
 test("the results are on disk while a file runs, so a cancelled shard still reports what finished and names the file it was on", async () => {
@@ -303,4 +390,25 @@ test("run-as-standard-user uses D:\\deskstd-tmp only when D: is NTFS and falls b
   assert.match(script, /\(Test-Path 'D:\\'\)\s+-and\s+\(\$dFormat\s+-ceq\s+'NTFS'\)/u)
   assert.match(script, /'D:\\deskstd-tmp'\s*\}\s*else\s*\{\s*'C:\\deskstd-tmp'/u)
   assert.match(script, /Write-Host "standard-user temp dir: \$TempDir \(C:=\$cFormat, D:=\$dFormat\)"/u)
+})
+
+test("run-as-standard-user terminates its child tree and remaining standard-user processes in finally, and parses cleanly in PowerShell", (t) => {
+  const scriptPath = path.resolve(path.dirname(runner), "run-as-standard-user.ps1")
+  const script = readFileSync(scriptPath, "utf8")
+  const finallyIdx = script.lastIndexOf("finally {")
+  assert.ok(finallyIdx > 0, "run-as-standard-user.ps1 must have a finally cleanup block")
+  const cleanup = script.slice(finallyIdx)
+  assert.match(script, /\$p = \$null/u)
+  assert.match(cleanup, /& taskkill \/PID \$p\.Id \/T \/F/u)
+  assert.match(cleanup, /& taskkill \/FI "USERNAME eq \$env:COMPUTERNAME\\\$userName" \/F/u)
+  assert.ok(cleanup.indexOf("taskkill /FI") < cleanup.indexOf("Remove-LocalUser"), "remaining deskstd processes must be terminated before removing the local user")
+  const check = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command",
+    `$e = $null; $t = $null; [void][Management.Automation.Language.Parser]::ParseFile('${scriptPath.replaceAll("'", "''")}', [ref]$t, [ref]$e); if ($e.Count -gt 0) { $e | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }`],
+  { encoding: "utf8", timeout: 60000 })
+  if (check.error?.code === "ENOENT") {
+    if (process.platform === "win32") assert.fail("pwsh must be available on Windows runners")
+    t.diagnostic("pwsh not installed locally; native PowerShell syntax parse runs on Windows CI")
+    return
+  }
+  assert.equal(check.status, 0, check.stderr)
 })
