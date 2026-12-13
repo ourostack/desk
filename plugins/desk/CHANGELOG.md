@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1127 — 2026-12-13
+
+In Claude Code, the Bash guard ([`hooks/lib/git-guard.cjs`](hooks/lib/git-guard.cjs)) now refuses a command that declares a bash associative array (`declare -A`, `local -A`, `typeset -A`) and says how to rewrite it: keep seen keys in a file with `grep -qxF`, or use jq or a python3 script. Claude Code's shell safety parser can't rule out `rm` in associative-array expansions, so it stopped poll loops on a false "Dangerous rm operation not ruled out" prompt even with bypass permissions on. That stalled agents six times between 2026-11-07 and 2026-11-20 until someone answered the prompt. Notes in briefs didn't stop it; a refusal the agent sees at once does. Copilot CLI and PowerShell calls are unaffected.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1126 — 2026-12-13
 
 Desk's MCP server now vendors Ouro UI v1.3.1055, moved by Ouro Current.
