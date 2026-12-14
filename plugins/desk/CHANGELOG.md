@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1174 — 2026-12-14
+
+Desk's MCP server now vendors Ouro UI core v1.15.0, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1173 — 2026-12-14
 
 Extended Desk's durable-context `PreToolUse` guard ([`hooks/lib/durable-files.cjs`](hooks/lib/durable-files.cjs), registered via [`hooks/copilot-durable-files.cjs`](hooks/copilot-durable-files.cjs) and [`hooks/claude-durable-files.cjs`](hooks/claude-durable-files.cjs)) to cover host session SQL (`sql`) and host draft artifacts (`session-state/<id>/plan.md`, `checkpoints/`, `research/`, `apply_patch`, Claude Code `plans/` and `projects/`, and Codex `sessions/`) without banning or flagging scratch SQL calculations (`SELECT`, `todos`, `todo_deps`, counts, batch/CSV/cache tables, and operational `session_state` scratch). The non-blocking surface note directs durable decisions, changing preferences, scope, acceptance criteria, proposals, and pause state to the shared desk first (`task_update` `log` or `desk_save`), reminds agents to honor explicit no-write instructions, warns against auto-publishing sensitive content (secrets, credentials, raw private transcripts, and customer data) to Git, and distinguishes local pending writes (`desk_pushed: false` or queued commits) from verified publication on `main`. Updated [`skills/interaction-style/SKILL.md`](skills/interaction-style/SKILL.md) to state the same boundaries for session SQL and paused-execution durable notes ([#2666](https://github.com/ourostack/desk/issues/2666)).
