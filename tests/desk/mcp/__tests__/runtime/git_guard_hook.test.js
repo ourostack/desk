@@ -490,6 +490,7 @@ test("prepares host-scoped gh auth and ~/.local/bin PATH for microsoft.ghe.com o
         copilot_gh_account_microsoft_2e_ghe_2e_com_win_2d_user: "ghu_win_ghe_tok",
         copilot_gh_account_microsoft_2e_ghe_2e_com_other: "ghu_win_other_tok",
       },
+      spawnGit: (args, opts) => spawnSync("git", args, { ...opts, env: gitEnv, windowsHide: true }),
       spawnGh,
     })
     assert.deepEqual(out, {})
