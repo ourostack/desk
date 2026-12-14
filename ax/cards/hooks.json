@@ -250,23 +250,69 @@
     {
       "id": "hook:desk copilot preToolUse copilot-durable-files.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot's create, edit or image tools write a report, image or data file into the session's files/ or images/ folder",
-      "effect": "read",
+      "when": "Before Copilot's file, patch, image or sql tools write durable decisions or drafts into a host session folder or local SQL table: allows the call and adds shared-desk guidance",
+      "effect": "write",
       "errors": [
         {
           "code": "session-folder-file",
-          "means": "The call writes a durable file under session-state/<id>/files or images, which vanishes with the session; the note names the focused task's folder.",
-          "fix": "Write the file in the task's desk folder the note names if anyone else will read it."
+          "means": "The call writes a durable file or draft under a host session, plan or memory folder, which vanishes with the session; the note names the focused task's desk folder.",
+          "fix": "Record durable decisions via task_update log or desk_save in the focused task's desk folder first, skipping writes under explicit no-write and treating unpushed writes as local pending."
+        },
+        {
+          "code": "session-sql-decisions",
+          "means": "The sql call writes durable user decisions, preferences, scope, acceptance criteria, proposals or pause state to a local session SQLite table while scratch calculations stay quiet.",
+          "fix": "Keep scratch calculations in SQL and record durable decisions on the shared desk first with task_update log or desk_save, distinguishing local pending from verified publication on main."
+        },
+        {
+          "code": "sensitive-content",
+          "means": "The local draft or session SQL write matches credential, secret, raw transcript or customer-data markers, so the note warns against auto-publishing sensitive values to Git.",
+          "fix": "Keep secrets, credentials, raw private transcripts and customer data outside Git and record only a non-sensitive summary and pointer on the desk."
         },
         {
           "code": "no-task-focused",
-          "means": "The durable file goes to the session folder and this session has no focused task to point at.",
-          "fix": "Run start-task (task_create with focus: true), then write the file in that task's desk folder."
+          "means": "The durable draft or session SQL decision write occurs while this session has no focused task to point at.",
+          "fix": "Run start-task (task_create with focus: true), then record durable decisions on the shared desk via task_update log or desk_save."
+        },
+        {
+          "code": "input-too-large",
+          "means": "The preToolUse payload exceeded 256 KiB, so stderr reports input_too_large and the call is left unchanged.",
+          "fix": "Send a smaller tool call or record durable notes directly through task_update log or desk_save."
         }
       ],
       "uses": [
         "skill:desk:start-task",
-        "mcp:task_create"
+        "mcp:task_create",
+        "mcp:task_update",
+        "mcp:desk_save"
+      ]
+    },
+    {
+      "id": "hook:desk claude PreToolUse claude-durable-files.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "Before Claude Code's Write, Edit or MultiEdit writes a durable draft into a host session, plan or project memory folder: allows the call and adds shared-desk guidance",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "session-folder-file",
+          "means": "The call writes a durable file or draft under a host session, plan or project memory folder, which vanishes with the session or stays local to one machine.",
+          "fix": "Record durable decisions on the shared desk first with task_update log or desk_save, skipping writes under explicit no-write and treating unpushed writes as local pending."
+        },
+        {
+          "code": "sensitive-content",
+          "means": "The local draft write matches credential, secret, raw transcript or customer-data markers, so the note warns against auto-publishing sensitive values to Git.",
+          "fix": "Keep secrets, credentials, raw private transcripts and customer data outside Git and record only a non-sensitive summary and pointer on the desk."
+        },
+        {
+          "code": "input-too-large",
+          "means": "The PreToolUse payload exceeded 256 KiB, so stderr reports input_too_large and the call is left unchanged.",
+          "fix": "Send a smaller edit or record durable notes directly through task_update log or desk_save."
+        }
+      ],
+      "uses": [
+        "skill:desk:start-task",
+        "mcp:task_create",
+        "mcp:task_update",
+        "mcp:desk_save"
       ]
     },
     {

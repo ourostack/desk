@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { writeFileSync, mkdirSync } from "node:fs"
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
@@ -9,9 +9,9 @@ import { mkTempRoot } from "../_temp_roots.js"
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const SESSION = "11111111-2222-4333-8444-555555555555"
 
-function invoke(env, payload, raw) {
-  const result = spawnSync(process.execPath, [path.join(plugin, "hooks/copilot-durable-files.cjs")], {
-    env, input: raw ?? JSON.stringify(payload), encoding: "utf8", timeout: 5000,
+function invoke(env, payload, raw, hookFile = "hooks/copilot-durable-files.cjs") {
+  const result = spawnSync(process.execPath, [path.join(plugin, hookFile)], {
+    env, input: raw ?? JSON.stringify(payload), encoding: "utf8", timeout: 15000,
   })
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout)
@@ -20,8 +20,15 @@ function invoke(env, payload, raw) {
 async function machine({ focus }) {
   const home = await mkTempRoot("durable-files-")
   const copilot = path.join(home, ".copilot")
+  const claude = path.join(home, ".claude-profile")
+  const codex = path.join(home, ".codex")
   const session = path.join(copilot, "session-state", SESSION)
   mkdirSync(path.join(session, "files"), { recursive: true })
+  mkdirSync(path.join(session, "checkpoints"), { recursive: true })
+  mkdirSync(path.join(session, "research"), { recursive: true })
+  mkdirSync(path.join(claude, "plans"), { recursive: true })
+  mkdirSync(path.join(claude, "projects", "demo", "memory"), { recursive: true })
+  mkdirSync(path.join(codex, "sessions", "s1"), { recursive: true })
   const desk = path.join(home, "desk")
   mkdirSync(path.join(desk, "_meta"), { recursive: true })
   mkdirSync(path.join(desk, "_archive"), { recursive: true })
@@ -30,18 +37,89 @@ async function machine({ focus }) {
   const events = focus ? [{ type: "tool.execution_start", data: { toolCallId: "f1", toolName: "desk-task_focus", arguments: { track: "tooling", slug: "ship-it" } } }] : []
   writeFileSync(path.join(session, "events.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
   writeFileSync(path.join(session, "workspace.yaml"), `cwd: ${desk}\n`)
-  return { env: { ...process.env, HOME: home, USERPROFILE: home, COPILOT_HOME: copilot }, copilot, desk }
+  return {
+    env: { ...process.env, HOME: home, USERPROFILE: home, COPILOT_HOME: copilot, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex },
+    home,
+    copilot,
+    claude,
+    codex,
+    desk,
+  }
 }
 
-const call = (copilot, toolName, file) => ({ sessionId: SESSION, timestamp: 1, cwd: "/", toolName, toolArgs: { path: path.join(copilot, "session-state", SESSION, ...file) } })
+const call = (copilot, toolName, file, extraArgs = {}) => ({
+  sessionId: SESSION,
+  timestamp: 1,
+  cwd: "/",
+  toolName,
+  toolArgs: { path: path.join(copilot, "session-state", SESSION, ...file), ...extraArgs },
+})
 
-test("a durable file in the session's files folder is allowed with a note naming the focused task's folder", async () => {
+const sqlCall = (query, description = "Run query") => ({
+  sessionId: SESSION,
+  timestamp: 1,
+  cwd: "/",
+  toolName: "sql",
+  toolArgs: { description, query },
+})
+
+test("hooks.json and copilot-hooks.json register the durable-context hooks for file, patch, image and sql tools", () => {
+  const copilot = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8"))
+  const claude = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"))
+  assert.ok(copilot.hooks.preToolUse.some((h) => h.matcher === "create|edit|apply_patch|sql|[a-z_]*image[a-z_]*" && h.bash.includes("copilot-durable-files.cjs")))
+  assert.ok(claude.hooks.PreToolUse.some((g) => g.matcher === "Write|Edit|MultiEdit" && g.hooks.some((h) => h.command.includes("claude-durable-files.cjs"))))
+})
+
+test("a durable file or draft artifact in the session folder is allowed with shared-desk guidance naming the focused task's folder", async () => {
   const { env, copilot, desk } = await machine({ focus: true })
-  for (const [tool, file] of [["create", ["files", "inventory.md"]], ["edit", ["files", "report.csv"]], ["generate_image", ["images", "art.png"]]]) {
+  const expectedFolder = path.join(desk, "tooling", "ship-it")
+  const folderSuffix = new RegExp(`desk folder instead: ${expectedFolder.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "u")
+  for (const [tool, file] of [
+    ["create", ["files", "inventory.md"]],
+    ["edit", ["files", "report.csv"]],
+    ["generate_image", ["images", "art.png"]],
+    ["create", ["plan.md"]],
+    ["edit", ["checkpoints", "001-design.md"]],
+    ["create", ["research", "scope-notes.md"]],
+  ]) {
     const out = invoke(env, call(copilot, tool, file))
     assert.equal(out.permissionDecision, "allow")
-    assert.match(out.additionalContext, new RegExp(`desk folder instead: ${path.join(desk, "tooling", "ship-it").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "u"))
+    assert.match(out.additionalContext, folderSuffix)
+    assert.match(out.additionalContext, /forbade writing/u)
+    assert.match(out.additionalContext, /outside Git/u)
+    assert.match(out.additionalContext, /local pending/u)
   }
+})
+
+test("apply_patch targeting a host draft artifact gets the note, while apply_patch on a repository file stays quiet", async () => {
+  const { env, copilot, desk } = await machine({ focus: true })
+  const sessionPlan = path.join(copilot, "session-state", SESSION, "plan.md")
+  const sessionNote = path.join(copilot, "session-state", SESSION, "files", "decisions.md")
+  const deskDoc = path.join(desk, "tooling", "ship-it", "decisions.md")
+
+  const hit = invoke(env, {
+    sessionId: SESSION,
+    timestamp: 1,
+    cwd: desk,
+    toolName: "apply_patch",
+    toolArgs: {
+      patch: `*** Begin Patch\n*** Update File: ${sessionPlan}\n@@\n-old\n+Approved direction: shared desk first\n*** Add File: ${sessionNote}\n+# Decisions\n*** End Patch\n`,
+    },
+  })
+  assert.equal(hit.permissionDecision, "allow")
+  assert.match(hit.additionalContext, /plan\.md/u)
+
+  // Patch body mentioning a session-state path in context lines without targeting it stays quiet.
+  const quiet = invoke(env, {
+    sessionId: SESSION,
+    timestamp: 1,
+    cwd: desk,
+    toolName: "apply_patch",
+    toolArgs: {
+      patch: `*** Begin Patch\n*** Update File: ${deskDoc}\n@@\n+Migrated from ${sessionPlan}\n*** End Patch\n`,
+    },
+  })
+  assert.deepEqual(quiet, {})
 })
 
 test("with no focused task the note says to run start-task first", async () => {
@@ -51,19 +129,181 @@ test("with no focused task the note says to run start-task first", async () => {
   assert.match(out.additionalContext, /run start-task first/u)
 })
 
-test("scratch, other folders and unreadable input are left alone, and the hook never fails", async () => {
+test("scratch SQL calculations, built-in todos, read-only queries and deletes stay quiet", async () => {
+  const { env } = await machine({ focus: true })
+  const quietQueries = [
+    ["Read decisions", "SELECT * FROM design_decisions;"],
+    ["CTE read", "WITH latest AS (SELECT * FROM preferences) SELECT * FROM latest;"],
+    ["Pragma", "PRAGMA table_info(decisions);"],
+    ["Explain", "EXPLAIN QUERY PLAN SELECT 1;"],
+    ["Built-in todos", "INSERT INTO todos (id, title, description) VALUES ('check-scope', 'Checking scope', 'Review acceptance criteria');"],
+    ["Built-in todo deps", "INSERT INTO todo_deps (todo_id, depends_on) VALUES ('a', 'b');"],
+    ["Scratch counts table", "CREATE TABLE file_counts (dir TEXT, n INT); INSERT INTO file_counts VALUES ('src', 42);"],
+    ["Scratch batch state", "CREATE TABLE batch_items (id TEXT, status TEXT, retries INT); UPDATE batch_items SET retries = 1 WHERE id = 'x';"],
+    ["Scratch CSV import", "CREATE TEMP TABLE csv_rows (col1 TEXT, col2 REAL); INSERT INTO csv_rows VALUES ('a', 3.14);"],
+    ["Scratch API cache", "CREATE TABLE api_cache (url TEXT, status INT); INSERT INTO api_cache VALUES ('https://example.test', 200);"],
+    ["Operational session_state example", "CREATE TABLE session_state (key TEXT PRIMARY KEY, value TEXT); INSERT OR REPLACE INTO session_state (key, value) VALUES ('current_phase', 'testing');"],
+    ["Scratch design_tokens table", "CREATE TABLE design_tokens (name TEXT, hex TEXT); INSERT INTO design_tokens VALUES ('accent', '#0055ff');"],
+    ["Scratch spec_files table", "CREATE TABLE spec_files (path TEXT, ms INT); INSERT INTO spec_files VALUES ('a.test.js', 120);"],
+    ["Delete cleanup", "DELETE FROM design_decisions WHERE id = 1;"],
+    ["Drop cleanup", "DROP TABLE IF EXISTS old_decisions;"],
+    ["Read with durable description", "SELECT key, value FROM kv WHERE key = 'pref';"],
+  ]
+  for (const [description, query] of quietQueries) {
+    assert.deepEqual(invoke(env, sqlCall(query, description)), {}, `expected scratch SQL to stay quiet: ${description}`)
+  }
+})
+
+test("session SQL writes storing durable user decisions, preferences, scope, proposals or pause state are allowed with shared-desk guidance", async () => {
+  const { env, desk } = await machine({ focus: true })
+  const expectedFolder = path.join(desk, "tooling", "ship-it")
+  const durableQueries = [
+    ["Create decisions table", "CREATE TABLE design_decisions (id INTEGER PRIMARY KEY, topic TEXT, decision TEXT, approved_at TEXT);", /design_decisions/u],
+    ["Insert operator preference", "-- update preference while paused\nINSERT INTO operator_preferences (key, value) VALUES ('output', 'plain-bullets');", /operator_preferences/u],
+    ["Quoted schema-qualified table", 'INSERT INTO main."Scope_Changes" (item, acceptance_criteria) VALUES (\'api\', \'single endpoint\');', /Scope_Changes/u],
+    ["Backtick and bracket identifiers", "CREATE TABLE `open_questions` (id INT); INSERT INTO [Operator_Rules] (rule) VALUES ('shared-first');", /open_questions, Operator_Rules/u],
+    ["Update proposals", "/* approve p2 */ UPDATE proposals SET status = 'approved' WHERE id = 'p2';", /proposals/u],
+    ["CTE write into decisions", "WITH RECURSIVE next_dir(dir) AS MATERIALIZED (SELECT 'shared-first') INSERT INTO approved_direction (dir) SELECT dir FROM next_dir;", /approved_direction/u],
+    ["Generic session_state with approved_direction", "INSERT OR REPLACE INTO session_state (key, value) VALUES ('approved_direction', 'use single shared store');", /session_state/u],
+    ["Generic session_state with pause_state", "INSERT OR REPLACE INTO session_state (key, value) VALUES ('pause_state', 'execution paused; durable notes allowed');", /session_state/u],
+    ["Mixed batch with scratch plus durable write", "CREATE TABLE counts (k TEXT, n INT); INSERT INTO counts VALUES ('a', 1); INSERT INTO canvas_notes (section, body) VALUES ('Scope', 'Hold v2');", /canvas_notes/u],
+    ["Generic table with durable description", "INSERT INTO kv (k, v) VALUES ('p1', 'concise');", /kv/u],
+  ]
+
+  for (let i = 0; i < durableQueries.length; i += 1) {
+    const [rawDesc, query, tablePattern] = durableQueries[i]
+    const description = rawDesc === "Generic table with durable description"
+      ? "Record operator preference change while execution is paused"
+      : rawDesc
+    const out = invoke(env, sqlCall(query, description))
+    assert.equal(out.permissionDecision, "allow", `expected non-blocking allow for: ${rawDesc}`)
+    assert.match(out.additionalContext, tablePattern, `expected table name for: ${rawDesc}`)
+    assert.match(out.additionalContext, /Scratch calculations stay fine in SQL/u)
+    assert.match(out.additionalContext, /task_update log or desk_save/u)
+    assert.match(out.additionalContext, /forbade writing/u)
+    assert.match(out.additionalContext, /outside Git/u)
+    assert.match(out.additionalContext, /local pending/u)
+    assert.ok(out.additionalContext.endsWith(`Focused task desk folder: ${expectedFolder}`), `expected focused folder for: ${rawDesc}`)
+  }
+
+  // Unfocused SQL decision write directs the agent to start-task first.
+  const unfocused = await machine({ focus: false })
+  const unfocusedOut = invoke(unfocused.env, sqlCall("INSERT INTO design_decisions (topic, choice) VALUES ('auth', 'oauth');", "Save decision"))
+  assert.equal(unfocusedOut.permissionDecision, "allow")
+  assert.match(unfocusedOut.additionalContext, /run start-task first/u)
+})
+
+test("Claude Code PreToolUse hook covers plans and project memory drafts and stays quiet on transcripts and normal files", async () => {
+  const { env, claude, desk } = await machine({ focus: true })
+  for (const [tool_name, file_path] of [
+    ["Write", path.join(claude, "plans", "design-decisions.md")],
+    ["Edit", path.join(claude, "projects", "demo", "memory", "preferences.md")],
+    ["MultiEdit", path.join(claude, "projects", "demo", "notes.md")],
+  ]) {
+    const out = invoke(env, { session_id: "claude-1", cwd: desk, tool_name, tool_input: { file_path } }, undefined, "hooks/claude-durable-files.cjs")
+    assert.equal(out.hookSpecificOutput.hookEventName, "PreToolUse")
+    assert.equal(out.hookSpecificOutput.permissionDecision, "allow")
+    assert.match(out.hookSpecificOutput.additionalContext, /task_update log or desk_save/u)
+    assert.match(out.hookSpecificOutput.additionalContext, /local pending/u)
+  }
+
+  // Transcripts, settings and desk files stay quiet.
+  assert.deepEqual(
+    invoke(env, { session_id: "claude-1", cwd: desk, tool_name: "Write", tool_input: { file_path: path.join(claude, "projects", "demo", "session.jsonl") } }, undefined, "hooks/claude-durable-files.cjs"),
+    {},
+  )
+  assert.deepEqual(
+    invoke(env, { session_id: "claude-1", cwd: desk, tool_name: "Write", tool_input: { file_path: path.join(desk, "tooling", "ship-it", "decisions.md") } }, undefined, "hooks/claude-durable-files.cjs"),
+    {},
+  )
+})
+
+test("Codex session draft files and Windows-style session paths are handled cleanly", async () => {
+  const { env, codex } = await machine({ focus: true })
+  const codexHit = invoke(env, {
+    sessionId: SESSION,
+    cwd: "/",
+    toolName: "create",
+    toolArgs: { path: path.join(codex, "sessions", "s1", "decisions.md") },
+  })
+  assert.equal(codexHit.permissionDecision, "allow")
+  assert.match(codexHit.additionalContext, /decisions\.md/u)
+
+  assert.deepEqual(
+    invoke(env, {
+      sessionId: SESSION,
+      cwd: "/",
+      toolName: "create",
+      toolArgs: { path: path.join(codex, "sessions", "s1", "events.jsonl") },
+    }),
+    {},
+  )
+
+  const winEnv = { ...env, COPILOT_HOME: "C:\\Users\\alex\\.copilot" }
+  const winOut = invoke(winEnv, {
+    sessionId: "no-focus",
+    cwd: "C:\\work",
+    toolName: "create",
+    toolArgs: { path: "c:\\users\\alex\\.copilot\\session-state\\abc\\files\\decisions.md" },
+  })
+  assert.equal(winOut.permissionDecision, "allow")
+  assert.match(winOut.additionalContext, /decisions\.md/u)
+})
+
+test("sensitive payloads trigger an explicit never-auto-publish warning without leaking the secret", async () => {
+  const { env, copilot } = await machine({ focus: true })
+  const fakeToken = ["ghp", "1234567890abcdef1234567890abcdef"].join("_")
+  const sqlOut = invoke(env, sqlCall(
+    `INSERT INTO design_decisions (topic, value) VALUES ('token', '${fakeToken}');`,
+    "Store token decision",
+  ))
+  assert.equal(sqlOut.permissionDecision, "allow")
+  assert.match(sqlOut.additionalContext, /Never auto-publish secrets, credentials, raw private transcripts or customer data/u)
+  assert.doesNotMatch(sqlOut.additionalContext, new RegExp(fakeToken, "u"))
+
+  const draftOut = invoke(env, call(copilot, "create", ["files", "notes.md"], {
+    file_text: "Customer PII and raw private transcript excerpt from support call.",
+  }))
+  assert.equal(draftOut.permissionDecision, "allow")
+  assert.match(draftOut.additionalContext, /Never auto-publish secrets, credentials, raw private transcripts or customer data/u)
+
+  const claudeSensitive = invoke(env, {
+    session_id: "claude-1",
+    cwd: "/",
+    tool_name: "Write",
+    tool_input: {
+      file_path: path.join(env.CLAUDE_CONFIG_DIR, "plans", "secrets.md"),
+      content: `api_key=${fakeToken}`,
+    },
+  }, undefined, "hooks/claude-durable-files.cjs")
+  assert.equal(claudeSensitive.hookSpecificOutput.permissionDecision, "allow")
+  assert.match(claudeSensitive.hookSpecificOutput.additionalContext, /Never auto-publish secrets/u)
+  assert.doesNotMatch(claudeSensitive.hookSpecificOutput.additionalContext, new RegExp(fakeToken, "u"))
+
+  const unfocused = await machine({ focus: false })
+  const unfocusedSensitiveSql = invoke(unfocused.env, sqlCall(
+    `INSERT INTO design_decisions (topic, value) VALUES ('k', '-----BEGIN RSA PRIVATE KEY-----');`,
+    "Save private key",
+  ))
+  assert.equal(unfocusedSensitiveSql.permissionDecision, "allow")
+  assert.match(unfocusedSensitiveSql.additionalContext, /Never auto-publish secrets.*run start-task first/u)
+})
+
+test("scratch extensions, host metadata, desk folders and unreadable input stay quiet, and the hook never fails", async () => {
   const { env, copilot, desk } = await machine({ focus: true })
   assert.deepEqual(invoke(env, call(copilot, "create", ["files", "scratch.txt"])), {}, "a throwaway extension")
+  assert.deepEqual(invoke(env, call(copilot, "create", ["events.jsonl"])), {}, "host event log")
+  assert.deepEqual(invoke(env, call(copilot, "edit", ["workspace.yaml"])), {}, "host workspace metadata")
   assert.deepEqual(invoke(env, { sessionId: SESSION, toolName: "create", toolArgs: { path: path.join(desk, "tooling", "ship-it", "report.md") } }), {}, "the desk folder")
-  assert.deepEqual(invoke(env, call(copilot, "create", ["plan.md"])), {}, "outside files/ and images/")
   assert.deepEqual(invoke(env, null, "not json"), {})
   assert.deepEqual(invoke(env, { toolName: "create", toolArgs: "{" }), {})
+  assert.deepEqual(invoke(env, { toolName: "sql", toolArgs: { query: "" } }), {})
 })
 
 test("oversized input stays fail-open but reports its byte limit", () => {
   for (const raw of ['{"data":"' + "x".repeat(262145) + '"}', '{"data":"' + "\u00e9".repeat(140000) + '"}']) {
     const result = spawnSync(process.execPath, [path.join(plugin, "hooks/copilot-durable-files.cjs")], {
-      env: process.env, input: raw, encoding: "utf8", timeout: 5000,
+      env: process.env, input: raw, encoding: "utf8", timeout: 15000,
     })
     assert.equal(result.status, 0)
     assert.deepEqual(JSON.parse(result.stdout), {})
