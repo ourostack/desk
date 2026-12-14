@@ -2,12 +2,17 @@
 # Keeps one open "main is red: <check>" issue, labelled red-main, while a check that runs on main after the merge fails there, and closes it
 # when the check passes on main again. Pull requests run the same checks (AGENTS.md, "CI tiers"), so a failure here is a merge that interacts
 # badly with another; this issue is how a red main reaches its owner, the PR clock, the next agent and the Desk release, which refuses to build while it is open. Run only on pushes to main, with GH_TOKEN allowed to write issues.
-# Usage: report-main-health.sh "<check name>" <success|failure|cancelled|skipped> <run url> <commit sha>
+# Usage: report-main-health.sh "<check name>" <success|failure|cancelled|skipped> <run url> <commit sha> [workflow]
 set -euo pipefail
 check="$1"
 result="$2"
 run_url="$3"
 sha="$4"
+workflow="${5:-}"
+if [ -z "$workflow" ] && [ -n "${GITHUB_WORKFLOW_REF:-}" ]; then
+  ref_path="${GITHUB_WORKFLOW_REF%@*}"
+  workflow="${ref_path##*/}"
+fi
 repo="${GITHUB_REPOSITORY:?}"
 title="main is red: $check"
 label="red-main"
@@ -31,6 +36,54 @@ if [ "$result" = "success" ]; then
 fi
 # A cancelled or skipped gate is not a verdict on main; only a failure opens the issue.
 [ "$result" = "failure" ] || exit 0
+
+# Main's runs finish out of order: if a newer commit on main carrying this commit already passed this check in this workflow,
+# leave red-main untouched instead of opening a stale issue that the already-finished green run will never close.
+# Any API lookup failure falls through and reports the failure so a real red main is never missed.
+if [ -n "$workflow" ]; then
+  compare_json="$(gh api "repos/$repo/compare/$sha...main" 2> /dev/null || true)"
+  if [ -n "$compare_json" ] && printf '%s\n' "$compare_json" | jq -e '.status == "ahead"' > /dev/null 2>&1; then
+    ahead_shas="$(printf '%s\n' "$compare_json" | jq -c 'if ((.ahead_by // 0) > 0 and (.commits | length) == (.ahead_by // 0)) then [.commits[].sha] else null end')"
+    runs_json="$(gh api "repos/$repo/actions/workflows/$workflow/runs?branch=main&per_page=50" 2> /dev/null || true)"
+    if [ -n "$runs_json" ]; then
+      candidates="$(printf '%s\n' "$runs_json" | jq -r --arg sha "$sha" --argjson ahead "$ahead_shas" '
+        (.workflow_runs // [])
+        | map(select(
+            .head_sha != $sha
+            and (.head_branch == null or .head_branch == "main")
+            and ($ahead == null or (.head_sha as $h | $ahead | index($h) != null))
+            and (.event == "push" or (.event == "workflow_dispatch" and ((.display_title // "") | startswith("Partial:") | not)))
+          ))
+        | group_by(.head_sha)
+        | map(sort_by(.created_at, .id) | last)
+        | sort_by(.created_at, .id) | reverse
+        | (if $ahead == null then .[0:10] else . end)
+        | .[]
+        | select((.status == "completed" and .conclusion == "success") or .status == "in_progress")
+        | [.head_sha, (.id | tostring), .status, (.conclusion // "-"), (.html_url // "-")]
+        | @tsv
+      ' 2> /dev/null || true)"
+      while IFS=$'\t' read -r cand_sha cand_id cand_status cand_conclusion cand_url; do
+        [ -n "$cand_sha" ] || continue
+        cand_compare="$(gh api "repos/$repo/compare/$sha...$cand_sha" --jq .status 2> /dev/null || echo unknown)"
+        [ "$cand_compare" = "ahead" ] || continue
+        if [ "$cand_status" = "completed" ] && [ "$cand_conclusion" = "success" ]; then
+          echo "Failure on ${sha:0:12} is already superseded by green run on ${cand_sha:0:12}: $cand_url"
+          exit 0
+        fi
+        if [ "$cand_status" = "in_progress" ]; then
+          jobs_json="$(gh api --paginate "repos/$repo/actions/runs/$cand_id/jobs?per_page=100" 2> /dev/null || true)"
+          if [ -n "$jobs_json" ] && printf '%s\n' "$jobs_json" | jq -se --arg check "$check" '
+            [.[].jobs[]? | select(.name == $check)] | any(.status == "completed" and .conclusion == "success")
+          ' > /dev/null 2>&1; then
+            echo "Failure on ${sha:0:12} is already superseded by green $check job on ${cand_sha:0:12}: $cand_url"
+            exit 0
+          fi
+        fi
+      done <<< "$candidates"
+    fi
+  fi
+fi
 
 body="\`$check\` failed on main at \`${sha:0:12}\`: $run_url
 

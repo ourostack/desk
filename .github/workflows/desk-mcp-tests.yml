@@ -864,6 +864,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
@@ -877,4 +878,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.ci-gate.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash .github/scripts/report-main-health.sh "CI gate" "$RESULT" "$RUN_URL" "$GITHUB_SHA"
+        run: bash .github/scripts/report-main-health.sh "CI gate" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "desk-mcp-tests.yml"

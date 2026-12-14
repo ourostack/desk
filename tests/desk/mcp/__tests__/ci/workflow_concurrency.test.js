@@ -119,6 +119,9 @@ test("the Windows suite runs on every pull request and every push to main, and a
   assert.ok("workflow_dispatch" in workflow.on)
   const report = workflow.jobs["report-main-health"]
   assert.equal(report.if, "${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}")
-  assert.deepEqual(report.permissions, { contents: "read", issues: "write" })
-  assert.match(read("desk-mcp-tests.yml").jobs["report-main-health"].steps.at(-1).run, /report-main-health\.sh "CI gate"/u)
+  assert.deepEqual(report.permissions, { actions: "read", contents: "read", issues: "write" })
+  assert.match(report.steps.at(-1).run, /report-main-health\.sh "Windows suite" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "desk-windows-suite\.yml"/u)
+  const ciReport = read("desk-mcp-tests.yml").jobs["report-main-health"]
+  assert.deepEqual(ciReport.permissions, { actions: "read", contents: "read", issues: "write" })
+  assert.match(ciReport.steps.at(-1).run, /report-main-health\.sh "CI gate" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "desk-mcp-tests\.yml"/u)
 })
