@@ -668,7 +668,7 @@ test("fastGitAnswer answers ls-files -s, ls-tree, hash-object, diff --cached, ls
       rmSync(path.join(root, "t/card/link.txt"))
     }
     rmSync(path.join(root, "t/card/extra.txt"))
-    rmSync(path.join(root, "t/card/sub"), { recursive: true, force: true })
+    removeTreeSync(path.join(root, "t/card/sub"))
 
     // Submodule (160000) in loose tree object
     const subSha = "c".repeat(40)
@@ -858,7 +858,7 @@ test("fastGitAnswer defers index, tree, hash-object, diff, and untracked edge ca
       put(path.join(root, "t/card/subrepo/inner/u.txt"), "u\n")
       assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
       assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card/subrepo/inner"]), null)
-      rmSync(path.join(root, "t/card/subrepo"), { recursive: true, force: true })
+      removeTreeSync(path.join(root, "t/card/subrepo"))
 
       symlinkSync(path.join(root, "t/card"), path.join(root, "t/alias"))
       assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/alias/task.md"]), null)
@@ -869,11 +869,11 @@ test("fastGitAnswer defers index, tree, hash-object, diff, and untracked edge ca
       mkdirSync(realCard)
       put(path.join(realCard, "task.md"), "card\n")
       put(path.join(realCard, "companion.txt"), "peer\n")
-      rmSync(path.join(root, "t/card"), { recursive: true, force: true })
+      removeTreeSync(path.join(root, "t/card"))
       symlinkSync(realCard, path.join(root, "t/card"))
       assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
       rmSync(path.join(root, "t/card"))
-      rmSync(realCard, { recursive: true, force: true })
+      removeTreeSync(realCard)
       run(root, ["checkout", "-q", "--", "t/card"])
 
       put(path.join(root, "t/card/TASK.md"), "upper\n")
