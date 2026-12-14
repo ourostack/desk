@@ -42,16 +42,16 @@ const GIT_STDERR_MAX = 150
 const GIT_TEXT_MAX = 200
 const GIT_URL = /[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/giu
 const GIT_SCP_REMOTE = /\b[^\s@:/"'`<>()[\]{}]+@[A-Za-z0-9._-]+:[^\s"'`<>()[\]{}]+/gu
-const GIT_SECRET_ASSIGN = /\b((?:password|passwd|passphrase|pwd|secret|token|api[-_]?key)s?\s*[:=]\s*)\S+/giu
+const GIT_SECRET_ASSIGN = /\b(?:password|passwd|passphrase|pwd|secret|token|api[-_]?key)s?\s*[:=]\s*\S+/giu
 const GIT_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/gu
-const GIT_HOST = /(\b(?:resolve|connect to|for|from)\s+host:?\s+)[^\s"'`:,;()[\]{}]+/giu
+const GIT_HOST = /(\b(?:resolve|connect to|for|from)\s+host:?\s+)(?!<redacted host>)[^\s"'`:,;()[\]{}]+/giu
 const GIT_ANY_PATH = /(?:\\\\[^\s"'`<>()[\]{}]+|\b[A-Za-z]:[\\/][^\s"'`<>()[\]{}]*|(?<=^|[\s("'`=:])(?:~(?:[A-Za-z][A-Za-z0-9._-]*)?[\\/][^\s"'`<>()[\]{}]*|\$\{?(?:HOME|USERPROFILE)\}?[\\/][^\s"'`<>()[\]{}]*|%(?:USERPROFILE|HOMEPATH|APPDATA|LOCALAPPDATA)%(?:[\\/][^\s"'`<>()[\]{}]*)?|\/[^\s"'`<>()[\]{}:;]+))/giu
 const GIT_REF_PREFIX = /\brefs\/(?:heads|remotes|tags|stash|notes)\/[^\s"'`<>()[\]{}]+?(?=\.\.\.|\s|["'`<>()[\]{}]|$)/giu
 const GIT_UPSTREAM_REF = /@\{(?:u|upstream)\}/giu
 const GIT_QUOTED_BRANCH = /(\b(?:upstream\s+)?branch\s+['"`])(?!HEAD['"])[^'"]+(['"])/giu
 const GIT_QUOTED_REMOTE = /(\bremote\s+['"`])[^'"]+(['"])/giu
 const GIT_QUOTED_REPO = /(\brepository\s+(?:at\s+)?['"`])[^'"]+(['"])/giu
-const GIT_QUOTED_OP_PATH = /(\b(?:unable to (?:open|read|write|create|lock|stat|access)|cannot (?:open|read|write|create|lock)|failed to (?:open|read|write|lock))\s+['"`])[^'"]+(['"])/giu
+const GIT_QUOTED_OP_PATH = /(\b(?:unable to (?:open|read|write|create|lock|stat|access)|cannot (?:open|read|write|create|lock)|failed to (?:open|read|write|lock))\s+['"`])(?!<redacted(?: [^>]+)?>['"])[^'"]+(['"])/giu
 const GIT_QUOTED_REV = /(\b(?:ambiguous argument|bad revision|unknown revision|bad object)\s+['"`])(?!<upstream>(?:\.\.\.HEAD)?['"])(?!HEAD['"])[^'"]+(['"])/giu
 const GIT_QUOTED_OTHER = /(^|[\s(:=,])[`'](?!<upstream>(?:\.\.\.HEAD)?'|HEAD'|--'|<redacted(?: [^>]+)?>'|<oid>')[^']+'(?=$|[\s),:;.?])/gu
 const GIT_OID = /\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/giu
@@ -63,7 +63,7 @@ export function redactMachineText(text) {
 
 function firstMeaningfulLine(text) {
   const nonEmpty = String(text ?? "").split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "")
-  return nonEmpty.find((line) => !/^hint:/iu.test(line)) ?? nonEmpty[0] ?? ""
+  return nonEmpty.find((line) => !/^(?:hint|warning):/iu.test(line)) ?? nonEmpty.find((line) => !/^hint:/iu.test(line)) ?? nonEmpty[0] ?? ""
 }
 
 /**
@@ -79,7 +79,7 @@ export function scrubPublicGitText(text, { maxLength = GIT_TEXT_MAX } = {}) {
       .replace(GIT_UPSTREAM_REF, "<upstream>")
       .replace(GIT_URL, "<redacted url>")
       .replace(GIT_SCP_REMOTE, "<redacted remote>")
-      .replace(GIT_SECRET_ASSIGN, "$1<redacted secret>")
+      .replace(GIT_SECRET_ASSIGN, "<redacted secret>")
       .replace(GIT_EMAIL, "<redacted email>")
       .replace(GIT_HOST, "$1<redacted host>")
       .replace(GIT_ANY_PATH, "<redacted path>")

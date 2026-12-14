@@ -62,8 +62,9 @@ test("scrubPublicGitText strips private URLs, hosts, emails, paths, refs, and SH
   assert.equal(scrubPublicGitText(""), "")
   assert.equal(scrubPublicGitText(null), "")
   assert.equal(scrubPublicGitText("hint: only a hint line\n"), "hint: only a hint line")
+  assert.equal(scrubPublicGitText("warning: only a warning line\n"), "warning: only a warning line")
   assert.equal(
-    scrubPublicGitText("hint: skip me\nfatal: ambiguous argument '@{u}...HEAD': unknown revision or path not in the working tree.\nUse '--'"),
+    scrubPublicGitText("hint: skip me\nwarning: refname 'secret-branch' is ambiguous.\nfatal: ambiguous argument '@{u}...HEAD': unknown revision or path not in the working tree.\nUse '--'"),
     "fatal: ambiguous argument '<upstream>...HEAD': unknown revision or path not in the working tree.",
   )
   const fakeToken = ["ghp", "1234567890abcdef1234"].join("_")
@@ -78,8 +79,17 @@ test("scrubPublicGitText strips private URLs, hosts, emails, paths, refs, and SH
   for (const [input, forbidden] of cases) {
     const clean = scrubPublicGitText(input)
     assert.equal(isGeneric(clean), true, clean)
+    assert.equal(scrubPublicGitText(clean), clean, `scrubPublicGitText must be idempotent for: ${clean}`)
     for (const piece of forbidden) assert.equal(clean.includes(piece), false, `${piece} leaked in ${clean}`)
   }
+  assert.equal(
+    scrubPublicGitText("fatal: Unable to create '~/secret-desk/.git/index.lock' with token=supersecret123"),
+    "fatal: Unable to create '<redacted path>' with <redacted secret>",
+  )
+  assert.equal(
+    scrubPublicGitText("fatal: ambiguous argument '0123456789abcdef0123456789abcdef01234567...fedcba9876543210fedcba9876543210fedcba98': unknown revision or path not in the working tree."),
+    "fatal: ambiguous argument '<redacted ref>': unknown revision or path not in the working tree.",
+  )
   assert.equal(scrubPublicGitText("fatal: bad object 0123456789abcdef0123456789abcdef01234567"), "fatal: bad object <oid>")
   assert.equal(scrubPublicGitText("fatal: password is hunter2!"), "(stderr withheld by public-safe scrub)")
   const long = scrubPublicGitText(`fatal: ${"word ".repeat(60)}`, { maxLength: 80 })

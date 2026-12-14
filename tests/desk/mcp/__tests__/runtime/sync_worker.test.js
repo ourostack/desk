@@ -1093,14 +1093,14 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   assert.deepEqual(second, { result: "blocked", reason: "pending_unreadable", unpushed: null })
   assert.equal(secondFiled.fixAttempt, "completed an earlier delivery round, then checked whether the upstream was absent when re-reading remaining local commits")
 
-  // Post-fetch pending_unreadable returned from deliver(): truthful fetch-only fixAttempt.
+  // Post-fetch pending_unreadable returned from deliver(): retains scrubbed exit status/stderr and truthful fetch-only fixAttempt (#2674).
   const { cloneA: thirdClone } = await mkOriginWithClone()
   await writeAndCommit(thirdClone, "postfetch.md", "pf\n", "pf")
   let fetched = false
   let postFetchFiled = null
   const failPostFetch = (cmd, args, opts) => {
     if (args.includes("fetch")) fetched = true
-    if (fetched && args.includes("--cherry-pick")) return { status: 128, stdout: "", stderr: "fatal: bad revision '@{u}...HEAD'\n" }
+    if (fetched && args.includes("--cherry-pick")) return { status: 128, stdout: "", stderr: "fatal: bad revision '0123456789abcdef0123456789abcdef01234567...fedcba9876543210fedcba9876543210fedcba98'\n" }
     return spawnSync(cmd, args, opts)
   }
   const third = await runPushWorker({
@@ -1108,7 +1108,84 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
     fileProblem: (args) => { postFetchFiled = args },
   })
   assert.deepEqual(third, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(readSyncStatus({ root: thirdClone, env: process.env }).error, "git rev-list exited 128: fatal: bad revision '<redacted ref>'")
+  assert.equal(postFetchFiled.reason, "pending_unreadable: git rev-list exited 128: fatal: bad revision '<redacted ref>'")
   assert.equal(postFetchFiled.fixAttempt, "fetched upstream, then failed to list remaining local commits before replay or push")
+  const postFetchCard = deskProblemCard({ mechanism: "desk-sync", deskVersion: "3.2.0", host: postFetchFiled.host, rawText: postFetchFiled.reason, fixAttempt: postFetchFiled.fixAttempt })
+  assert.match(postFetchCard.body, /Error: pending_unreadable: git rev-list exited 128: fatal: bad revision '<redacted ref>'/u)
+
+  // Post-fetch timeout in deliver(): records ETIMEDOUT/SIGTERM/retried once and truthful retry fixAttempt (#2674).
+  const { cloneA: fourthClone } = await mkOriginWithClone()
+  await writeAndCommit(fourthClone, "postfetch-to.md", "pft\n", "pft")
+  let fetchedFourth = false
+  let postFetchTimeoutFiled = null
+  const timeoutPostFetch = (cmd, args, opts) => {
+    if (args.includes("fetch")) fetchedFourth = true
+    if (fetchedFourth && args.includes("--cherry-pick")) {
+      return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const fourth = await runPushWorker({
+    root: fourthClone, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: timeoutPostFetch,
+    fileProblem: (args) => { postFetchTimeoutFiled = args },
+  })
+  assert.deepEqual(fourth, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(postFetchTimeoutFiled.reason, "pending_unreadable: git rev-list failed (ETIMEDOUT, signal SIGTERM, retried once)")
+  assert.equal(postFetchTimeoutFiled.fixAttempt, "fetched upstream, then retried the local git read once after timeout while listing remaining local commits before replay or push")
+
+  // Pre-fetch HEAD read failure in deliver(): never claims upstream was fetched (#2674).
+  for (const [label, headFailure, expectedFix] of [
+    [
+      "exit 128",
+      { status: 128, stdout: "", stderr: "fatal: unable to read HEAD\n" },
+      "attempted to read HEAD before fetching upstream; no fetch, replay, or push ran",
+    ],
+    [
+      "timeout",
+      { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) },
+      "retried the local git rev-parse read once after timeout while reading HEAD before fetching upstream; no fetch, replay, or push ran",
+    ],
+  ]) {
+    const { cloneA: headClone } = await mkOriginWithClone()
+    await writeAndCommit(headClone, "head.md", `${label}\n`, label)
+    let headRevParseCalls = 0
+    let headFiled = null
+    const failDeliverHead = (cmd, args, opts) => {
+      if (args[2] === "rev-parse" && args[3] === "HEAD") {
+        headRevParseCalls += 1
+        // Call 1 is sync-worker's headBeforeDeliver; call 2+ is deliver()'s own HEAD read.
+        if (headRevParseCalls >= 2) return headFailure
+      }
+      return spawnSync(cmd, args, opts)
+    }
+    const res = await runPushWorker({
+      root: headClone, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: failDeliverHead,
+      fileProblem: (args) => { headFiled = args },
+    })
+    assert.deepEqual(res, { result: "blocked", reason: "pending_unreadable", unpushed: null }, label)
+    assert.equal(headFiled.fixAttempt, expectedFix, label)
+  }
+
+  // End-to-end: detaching HEAD during fetch inside runPushWorker delivers the captured commit and never files pending_unreadable (#2674).
+  const { origin: detachOrigin, cloneA: detachClone } = await mkOriginWithClone()
+  await writeAndCommit(detachClone, "detached-during-fetch.md", "delivered\n", "commit before detach")
+  let detached = false
+  const detachDuringFetch = (cmd, args, opts) => {
+    const out = spawnSync(cmd, args, opts)
+    if (!detached && args.includes("fetch")) {
+      detached = true
+      git(detachClone, ["checkout", "-q", "--detach", "HEAD"])
+    }
+    return out
+  }
+  const detachResult = await runPushWorker({
+    root: detachClone, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: detachDuringFetch,
+    fileProblem: (args) => assert.fail(`must not file desk-problem: ${JSON.stringify(args)}`),
+  })
+  assert.deepEqual(detachResult, { result: "skipped", reason: "upstream_gone" })
+  assert.equal(git(detachOrigin, ["show", "main:detached-during-fetch.md"]), "delivered\n")
+  assert.notEqual(readSyncStatus({ root: detachClone, env: process.env })?.blocked, true)
 })
 
 test("replay_failed reports truthful replay-only fixAttempt and scrubbed detail (#2206)", async () => {

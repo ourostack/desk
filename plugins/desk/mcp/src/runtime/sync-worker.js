@@ -800,6 +800,17 @@ function pendingUnreadableFixAttempt({ round, retried }) {
     : `completed an earlier delivery round, then ${check} when re-reading remaining local commits`
 }
 
+function postDeliverPendingUnreadableFixAttempt(outcome) {
+  if (outcome.fetched === false) {
+    return outcome.retried === true
+      ? "retried the local git rev-parse read once after timeout while reading HEAD before fetching upstream; no fetch, replay, or push ran"
+      : "attempted to read HEAD before fetching upstream; no fetch, replay, or push ran"
+  }
+  return outcome.retried === true
+    ? "fetched upstream, then retried the local git read once after timeout while listing remaining local commits before replay or push"
+    : "fetched upstream, then failed to list remaining local commits before replay or push"
+}
+
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved }) {
   let pushedAt = null
   let deliveredCount = 0
@@ -993,10 +1004,11 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
       quarantine: effectiveQuarantine,
+      ...(outcome.state === "failed" && outcome.reason === "pending_unreadable" ? { unpushed: null } : {}),
       fixAttempt: outcome.state === "failed" && outcome.reason === "replay_failed"
         ? "fetched upstream and attempted to replay local commits onto upstream in a private worktree; push did not run"
         : outcome.state === "failed" && outcome.reason === "pending_unreadable"
-          ? "fetched upstream, then failed to list remaining local commits before replay or push"
+          ? postDeliverPendingUnreadableFixAttempt(outcome)
           : "attempted delivery against upstream",
     })
   }
