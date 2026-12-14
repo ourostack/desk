@@ -4,9 +4,11 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { deflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
 import { waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
@@ -539,3 +541,522 @@ test("fastGitAnswer honors Git's GIT_CONFIG_COUNT boundary, ignoring stale entri
     assert.equal(fastGitAnswer(root, gpg), null)
   })
 })
+
+function signIndex(body) {
+  return Buffer.concat([body, createHash("sha1").update(body).digest()])
+}
+
+function makeIndexEntry(entryPath, { mode = 0o100644, sha = A, flags = 0 } = {}) {
+  const name = Buffer.from(entryPath, "utf8")
+  const rawLen = 62 + name.length
+  const total = (rawLen + 8) & ~7
+  const buf = Buffer.alloc(total)
+  buf.writeUInt32BE(mode, 24)
+  Buffer.from(sha, "hex").copy(buf, 40)
+  buf.writeUInt16BE(flags | (name.length & 0x0fff), 60)
+  name.copy(buf, 62)
+  return buf
+}
+
+function makeIndex(entries, { version = 2, count = entries.length, tail = Buffer.alloc(0) } = {}) {
+  const header = Buffer.alloc(12)
+  header.write("DIRC", 0, "ascii")
+  header.writeUInt32BE(version, 4)
+  header.writeUInt32BE(count, 8)
+  return signIndex(Buffer.concat([header, ...entries, tail]))
+}
+
+function writeLooseObject(gitDir, type, data) {
+  const payload = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8")
+  const raw = Buffer.concat([Buffer.from(`${type} ${payload.length}\0`, "ascii"), payload])
+  const sha = createHash("sha1").update(raw).digest("hex")
+  const file = path.join(gitDir, "objects", sha.slice(0, 2), sha.slice(2))
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, deflateSync(raw))
+  return sha
+}
+
+function initRepo(prefix) {
+  const root = mkTempRoot(prefix)
+  run(root, ["init", "-q", "-b", "main"])
+  run(root, ["config", "user.name", "T"])
+  run(root, ["config", "user.email", "t@example.com"])
+  return root
+}
+
+test("fastGitAnswer answers ls-files -s, ls-tree, hash-object, diff --cached, ls-files --others, and clean diff --name-only from .git", async () => {
+  await quiet((home) => {
+    const root = initRepo("fast-refs-preflight-")
+    const gitDir = path.join(root, ".git")
+    put(path.join(root, "t/card/task.md"), "card\n")
+    put(path.join(root, "t/card/companion.txt"), "peer\n")
+    put(path.join(root, "t/card/nested/deep.txt"), "deep\n")
+    put(path.join(root, "t/track.md"), "track\n")
+    put(path.join(root, "other/skip.txt"), "skip\n")
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "seed"])
+    const head = run(root, ["rev-parse", "HEAD"])
+    const headTree = run(root, ["rev-parse", "HEAD^{tree}"])
+
+    const real = (args, input) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", input, env: process.env })
+    const parity = (args, input) => {
+      const fast = fastGitAnswer(root, args, input)
+      assert.notEqual(fast, null, `expected fast answer for ${args.join(" ")}`)
+      const actual = real(args, input)
+      assert.equal(fast.status, actual.status, args.join(" "))
+      assert.equal(fast.stdout, actual.stdout, args.join(" "))
+    }
+
+    // ls-files -s -z
+    parity(["ls-files", "-s", "-z", "--", "t/card"])
+    parity(["ls-files", "-s", "-z", "--", "t/_archive/card"])
+    parity(["ls-files", "-s", "-z", "--", "t/track.md"])
+    parity(["ls-files", "-s", "-z", "--", "t/card", "t/track.md"])
+
+    // ls-tree -r -z (commit SHA and direct tree SHA, including missing archive path and sibling dir skip)
+    parity(["ls-tree", "-r", "-z", head, "--", "t/card"])
+    parity(["ls-tree", "-r", "-z", head, "--", "t/_archive/card"])
+    parity(["ls-tree", "-r", "-z", head, "--", "t/track.md"])
+    parity(["ls-tree", "-r", "-z", headTree, "--", "t/card"])
+    parity(["ls-tree", "-r", "-z", head, "--", "t/card/nested"])
+
+    // hash-object --stdin and --path --stdin (string and Buffer)
+    parity(["hash-object", "--stdin"], "card\n")
+    parity(["hash-object", "--stdin"], Buffer.from("peer\n"))
+    parity(["hash-object", "--path", "t/card/companion.txt", "--stdin"], Buffer.from("peer\n"))
+    parity(["hash-object", "--path", "t/card/companion.txt", "--stdin"], "peer\n")
+
+    // Comments and blank lines in attributes files do not disable the fast path.
+    put(path.join(root, ".gitattributes"), "\n# comment only\n")
+    put(path.join(gitDir, "info/attributes"), "# empty\n")
+    parity(["hash-object", "--path", "t/card/companion.txt", "--stdin"], "peer\n")
+
+    // Clean diff --cached, ls-files --others, and diff --name-only (-z and newline)
+    parity(["diff", "--cached", "--name-only", "-z", "--", "t/card"])
+    parity(["diff", "--cached", "--name-only", "--", "t/track.md"])
+    parity(["ls-files", "--others", "-z", "--", "t/card"])
+    parity(["ls-files", "--others", "--", "t/track.md"])
+    parity(["ls-files", "--others", "--", "t/absent.md"])
+    parity(["diff", "--name-only", "-z", "--", "t/card"])
+    parity(["diff", "--name-only", "--", "t/track.md"])
+    parity(["diff", "--name-only", "--", "t/_archive/card"])
+
+    // Staged modification, staged addition, and staged deletion in diff --cached
+    put(path.join(root, "t/card/task.md"), "card v2\n")
+    run(root, ["add", "t/card/task.md"])
+    parity(["diff", "--cached", "--name-only", "-z", "--", "t/card"])
+    parity(["diff", "--cached", "--name-only", "--", "t/card"])
+    put(path.join(root, "t/card/added.txt"), "new\n")
+    run(root, ["add", "t/card/added.txt"])
+    parity(["diff", "--cached", "--name-only", "-z", "--", "t/card"])
+    run(root, ["reset", "-q", "HEAD", "--", "t/card"])
+    rmSync(path.join(root, "t/card/added.txt"))
+    run(root, ["checkout", "-q", "--", "t/card/task.md"])
+    run(root, ["rm", "-q", "--cached", "t/card/companion.txt"])
+    parity(["diff", "--cached", "--name-only", "--", "t/card"])
+    run(root, ["reset", "-q", "HEAD", "--", "t/card/companion.txt"])
+
+    // Untracked files (including nested and symlink) in ls-files --others
+    put(path.join(root, "t/card/extra.txt"), "untracked\n")
+    put(path.join(root, "t/card/sub/b.txt"), "b\n")
+    put(path.join(root, "t/card/sub/a.txt"), "a\n")
+    parity(["ls-files", "--others", "-z", "--", "t/card"])
+    parity(["ls-files", "--others", "--", "t/card"])
+    if (process.platform !== "win32") {
+      symlinkSync("extra.txt", path.join(root, "t/card/link.txt"))
+      parity(["ls-files", "--others", "-z", "--", "t/card"])
+      rmSync(path.join(root, "t/card/link.txt"))
+    }
+    rmSync(path.join(root, "t/card/extra.txt"))
+    rmSync(path.join(root, "t/card/sub"), { recursive: true, force: true })
+
+    // Submodule (160000) in loose tree object
+    const subSha = "c".repeat(40)
+    const subTree = writeLooseObject(gitDir, "tree", Buffer.concat([
+      Buffer.from("160000 sub\0", "ascii"),
+      Buffer.from(subSha, "hex"),
+    ]))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", subTree, "--", "sub"])?.stdout, `160000 commit ${subSha}\tsub\0`)
+
+    // Unset core.filemode defaults to true; core.filemode = false ignores execute bit.
+    run(root, ["config", "--unset", "core.filemode"])
+    parity(["diff", "--name-only", "--", "t/card"])
+    run(root, ["config", "core.filemode", "false"])
+    if (process.platform !== "win32") chmodSync(path.join(root, "t/card/task.md"), 0o755)
+    parity(["diff", "--name-only", "--", "t/card"])
+    run(root, ["config", "core.filemode", "true"])
+    if (process.platform !== "win32") {
+      assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+      chmodSync(path.join(root, "t/card/task.md"), 0o644)
+    }
+
+    // XDG_CONFIG_HOME global attributes file check (empty/missing passes, rule defers to Git).
+    process.env.XDG_CONFIG_HOME = path.join(home, "xdg-attrs")
+    parity(["hash-object", "--path", "t/card/companion.txt", "--stdin"], "peer\n")
+    put(path.join(home, "xdg-attrs/git/attributes"), "*.txt text\n")
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/companion.txt", "--stdin"], "peer\n"), null)
+    delete process.env.XDG_CONFIG_HOME
+    put(path.join(home, ".config/git/attributes"), "*.txt text\n")
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/companion.txt", "--stdin"], "peer\n"), null)
+    rmSync(path.join(home, ".config/git/attributes"))
+  })
+})
+
+test("fastGitAnswer defers index, tree, hash-object, diff, and untracked edge cases to real Git", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-fallbacks-")
+    const gitDir = path.join(root, ".git")
+    put(path.join(root, "t/card/task.md"), "card\n")
+    put(path.join(root, "t/card/companion.txt"), "peer\n")
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "seed"])
+    const head = run(root, ["rev-parse", "HEAD"])
+
+    // Env overrides (process.env and per-call env)
+    assert.equal(fastGitAnswer(root, ["rev-parse", "HEAD"], undefined, { GIT_DIR: gitDir }), null)
+    assert.equal(fastGitAnswer(root, ["rev-parse", "HEAD"], undefined, { GIT_COMMON_DIR: gitDir }), null)
+    assert.equal(fastGitAnswer(root, ["rev-parse", "HEAD"], undefined, { GIT_WORK_TREE: root }), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "t/card"], undefined, { GIT_INDEX_FILE: path.join(gitDir, "index") }), null)
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", head, "--", "t/card"], undefined, { GIT_OBJECT_DIRECTORY: path.join(gitDir, "objects") }), null)
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", head, "--", "t/card"], undefined, { GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(gitDir, "objects") }), null)
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n", { GIT_ATTR_SOURCE: "HEAD" }), null)
+
+    // Non-plain pathspecs and subfolder cwd
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "t/*"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", ":(literal)t/card"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "../t"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "--", "t/card"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "t/card"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", head, "--", "t/*"]), null)
+    assert.equal(fastGitAnswer(path.join(root, "t"), ["ls-files", "-s", "-z", "--", "card"]), null)
+
+    // Clean-filter / attributes / CR-with-system-config fallbacks
+    put(path.join(root, "t/.gitattributes"), "*.md text\n")
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n"), null)
+    rmSync(path.join(root, "t/.gitattributes"))
+    put(path.join(root, ".gitattributes"), "*.md text\n")
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n"), null)
+    rmSync(path.join(root, ".gitattributes"))
+    put(path.join(gitDir, "info/attributes"), "*.md text\n")
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n"), null)
+    rmSync(path.join(gitDir, "info/attributes"))
+
+    const savedSys = process.env.GIT_CONFIG_SYSTEM
+    const savedHome = process.env.HOME
+    delete process.env.GIT_CONFIG_SYSTEM
+    delete process.env.GIT_CONFIG_NOSYSTEM
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "line\r\n"), null)
+    delete process.env.HOME
+    fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n")
+    process.env.HOME = savedHome
+    process.env.GIT_CONFIG_NOSYSTEM = "1"
+    assert.notEqual(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "line\r\n"), null)
+    process.env.GIT_CONFIG_SYSTEM = savedSys
+    delete process.env.GIT_CONFIG_NOSYSTEM
+
+    // Config guards (autocrlf, objectformat, filemode in outer config)
+    run(root, ["config", "core.autocrlf", "true"])
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n"), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+    run(root, ["config", "--unset", "core.autocrlf"])
+
+    const savedConfig = readFileSync(path.join(gitDir, "config"), "utf8")
+    writeFileSync(path.join(gitDir, "config"), `${savedConfig}\n[extensions]\n\tobjectformat = sha256\n`)
+    assert.equal(fastGitAnswer(root, ["hash-object", "--stdin"], "card\n"), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "t/card"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", head, "--", "t/card"]), null)
+    writeFileSync(path.join(gitDir, "config"), savedConfig)
+
+    // Dirty worktree, missing file, non-100644 mode, unmerged entry, potential rename, non-ASCII without -z
+    put(path.join(root, "t/card/task.md"), "dirty\n")
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+    rmSync(path.join(root, "t/card/task.md"))
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+    run(root, ["checkout", "-q", "--", "t/card/task.md"])
+
+    // Potential rename (both add and delete under same pathspec) defers diff --cached to Git
+    put(path.join(root, "t/card/moved.txt"), "peer\n")
+    run(root, ["add", "t/card/moved.txt"])
+    run(root, ["rm", "-q", "--cached", "t/card/companion.txt"])
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "-z", "--", "t/card"]), null)
+    run(root, ["reset", "-q", "HEAD", "--", "t/card"])
+    rmSync(path.join(root, "t/card/moved.txt"))
+
+    // Non-ASCII names without -z defer to Git (formatPaths); UTF-8 byte order matches Git (U+FF01 < U+1F600 in UTF-8, opposite in UTF-16).
+    put(path.join(root, "t/card/café.txt"), "x\n")
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "--", "t/card"]), null)
+    assert.notEqual(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
+    rmSync(path.join(root, "t/card/café.txt"))
+    put(path.join(root, "t/card/😀.txt"), "a\n")
+    put(path.join(root, "t/card/！.txt"), "b\n")
+    const utf8Others = fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"])
+    assert.equal(utf8Others?.stdout, spawnSync("git", ["-C", root, "ls-files", "--others", "-z", "--", "t/card"], { encoding: "utf8", env: process.env }).stdout)
+    run(root, ["add", "t/card/😀.txt", "t/card/！.txt"])
+    const utf8Cached = fastGitAnswer(root, ["diff", "--cached", "--name-only", "-z", "--", "t/card"])
+    assert.equal(utf8Cached?.stdout, spawnSync("git", ["-C", root, "diff", "--cached", "--name-only", "-z", "--", "t/card"], { encoding: "utf8", env: process.env }).stdout)
+    run(root, ["reset", "-q", "HEAD", "--", "t/card"])
+    rmSync(path.join(root, "t/card/😀.txt"))
+    rmSync(path.join(root, "t/card/！.txt"))
+
+    // Per-call env config overrides (including lowercase keys and empty-string overrides) and GIT_ICASE_PATHSPECS defer to Git.
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\r\n", { GIT_CONFIG_PARAMETERS: "'core.autocrlf=true'" }), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "t/card"], undefined, { git_index_file: "/nonexistent" }), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "t/card"], undefined, { GIT_INDEX_FILE: "" }), null)
+    assert.equal(fastGitAnswer(root, ["rev-parse", "HEAD"], undefined, { GIT_DIR: "" }), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "t/card"], undefined, { GIT_ICASE_PATHSPECS: "1" }), null)
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", head, "--", "t/card"], undefined, { GIT_ICASE_PATHSPECS: "1" }), null)
+
+    // Windows drive-letter pathspecs, attr.tree, diff.orderFile, core.worktree, core.bare, and NFD filenames defer to Git.
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "C:/repo/t/card"]), null)
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n", { GIT_CONFIG_PARAMETERS: `'attr.tree=${head}'` }), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"], undefined, { GIT_CONFIG_PARAMETERS: `'core.worktree=${root}'` }), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "--", "t/card"], undefined, { GIT_CONFIG_PARAMETERS: `'core.worktree=${root}'` }), null)
+    run(root, ["config", "core.bare", "true"])
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "--", "t/card"]), null)
+    run(root, ["config", "core.bare", "false"])
+
+    put(path.join(root, "t/card/z.txt"), "z\n")
+    put(path.join(root, "t/card/a.txt"), "a\n")
+    run(root, ["add", "t/card/z.txt", "t/card/a.txt"])
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "-z", "--", "t/card"], undefined, { GIT_CONFIG_PARAMETERS: "'diff.orderFile=order.txt'" }), null)
+    run(root, ["reset", "-q", "HEAD", "--", "t/card"])
+    rmSync(path.join(root, "t/card/z.txt"))
+    rmSync(path.join(root, "t/card/a.txt"))
+
+    // NFD pathspec or NFD on-disk entry defers fastUntracked to Git (macOS core.precomposeunicode).
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card/cafe\u0301.txt"]), null)
+    if (process.platform !== "win32") {
+      put(path.join(root, "t/card/cafe\u0301.txt"), "nfd\n")
+      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
+      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card/task.md"]), null)
+      rmSync(path.join(root, "t/card/cafe\u0301.txt"))
+    }
+
+    // .git pathspecs and case-differing untracked pathspecs defer to Git.
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "--", ".git/config"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "--", ".git"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "--", "T/Card"]), null)
+
+    // Index-only .gitattributes defers hash-object --path and diff --name-only to Git.
+    put(path.join(root, "t/.gitattributes"), "*.md ident\n")
+    run(root, ["add", "t/.gitattributes"])
+    rmSync(path.join(root, "t/.gitattributes"))
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "t/card/task.md", "--stdin"], "card\n"), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+    run(root, ["reset", "-q", "HEAD", "--", "t/.gitattributes"])
+
+    // Case-insensitive collision in ls-files -s, ls-files --others, diff --cached, diff --name-only
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "T/Card"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "T/Card/Task.md"]), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "T/Card"]), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "T/Card"]), null)
+    if (process.platform !== "win32") {
+      // Nested .git dir (child and ancestor), symlinked ancestor in others & worktree diff, case-differing untracked file, and FIFO
+      mkdirSync(path.join(root, "t/card/subrepo/.git"), { recursive: true })
+      put(path.join(root, "t/card/subrepo/inner/u.txt"), "u\n")
+      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
+      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card/subrepo/inner"]), null)
+      rmSync(path.join(root, "t/card/subrepo"), { recursive: true, force: true })
+
+      symlinkSync(path.join(root, "t/card"), path.join(root, "t/alias"))
+      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/alias/task.md"]), null)
+      rmSync(path.join(root, "t/alias"))
+
+      // Symlinked tracked directory in fastWorktreeCleanDiff must defer to Git.
+      const realCard = path.join(root, "real_card")
+      mkdirSync(realCard)
+      put(path.join(realCard, "task.md"), "card\n")
+      put(path.join(realCard, "companion.txt"), "peer\n")
+      rmSync(path.join(root, "t/card"), { recursive: true, force: true })
+      symlinkSync(realCard, path.join(root, "t/card"))
+      assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+      rmSync(path.join(root, "t/card"))
+      rmSync(realCard, { recursive: true, force: true })
+      run(root, ["checkout", "-q", "--", "t/card"])
+
+      put(path.join(root, "t/card/TASK.md"), "upper\n")
+      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
+      rmSync(path.join(root, "t/card/TASK.md"))
+
+      const fifo = path.join(root, "t/card/pipe")
+      if (spawnSync("mkfifo", [fifo]).status === 0) {
+        assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
+        rmSync(fifo)
+      }
+    }
+
+    // Detached HEAD and unborn HEAD defer diff --cached to Git
+    writeFileSync(path.join(gitDir, "HEAD"), `${head}\n`)
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "t/card"]), null)
+    writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/unborn\n")
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "t/card"]), null)
+    writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n")
+
+    // Unreadable outer config makes plainWorktree return null; malformed local core.filemode makes localCoreBool return null.
+    process.env.GIT_CONFIG = path.join(root, "missing")
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+    delete process.env.GIT_CONFIG
+    run(root, ["config", "core.filemode", "maybe"])
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "t/card"]), null)
+    run(root, ["config", "core.filemode", "true"])
+
+    // Packed objects (after git gc) defer ls-tree and diff --cached to Git
+    run(root, ["gc", "-q"])
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", head, "--", "t/card"]), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "t/card"]), null)
+  })
+})
+
+test("fastGitAnswer validates binary .git/index and loose object integrity before answering", async () => {
+  await quiet(() => {
+    const { root, git: gitDir } = checkout()
+    const indexPath = path.join(gitDir, "index")
+
+    // Missing index
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "a.txt"]), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "a.txt"]), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "a.txt"]), null)
+
+    // Short / bad magic / wrong version / corrupt checksum
+    writeFileSync(indexPath, "short")
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    writeFileSync(indexPath, signIndex(Buffer.alloc(12)))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    writeFileSync(indexPath, makeIndex([], { version: 4 }))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    const valid = makeIndex([makeIndexEntry("a.txt")])
+    valid[valid.length - 1] ^= 0xff
+    writeFileSync(indexPath, valid)
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+
+    // Truncated entry (count=1 with 0 bytes), extended flag bit, missing NUL before bodyEnd
+    writeFileSync(indexPath, makeIndex([], { count: 1 }))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    writeFileSync(indexPath, makeIndex([makeIndexEntry("a.txt", { flags: 0x4000 })]))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    const noNul = Buffer.alloc(64, 0x41)
+    noNul.writeUInt16BE(2, 60)
+    writeFileSync(indexPath, makeIndex([noNul]))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+
+    // Trailing extensions: safe TREE passes; truncated, unknown (link), and oversized fail closed
+    const safeExt = Buffer.concat([Buffer.from("TREE", "ascii"), Buffer.from([0, 0, 0, 2]), Buffer.from("ok")])
+    writeFileSync(indexPath, makeIndex([makeIndexEntry("a.txt")], { tail: safeExt }))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"])?.stdout, `100644 ${A} 0\ta.txt\0`)
+    writeFileSync(indexPath, makeIndex([], { tail: Buffer.from("TRE") }))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    const linkExt = Buffer.concat([Buffer.from("link", "ascii"), Buffer.from([0, 0, 0, 0])])
+    writeFileSync(indexPath, makeIndex([], { tail: linkExt }))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+    const bigExt = Buffer.concat([Buffer.from("TREE", "ascii"), Buffer.from([0, 0, 0, 99])])
+    writeFileSync(indexPath, makeIndex([], { tail: bigExt }))
+    assert.equal(fastGitAnswer(root, ["ls-files", "-s", "-z", "--", "a.txt"]), null)
+
+    // Stage != 0 (conflict), 160000 submodule, quoted names without -z, and non-100644 mode defer appropriately
+    const blob = writeLooseObject(gitDir, "blob", "x\n")
+    const tree = writeLooseObject(gitDir, "tree", Buffer.concat([Buffer.from("100644 a.txt\0", "ascii"), Buffer.from(blob, "hex")]))
+    const commit = writeLooseObject(gitDir, "commit", `tree ${tree}\n`)
+    writeFileSync(path.join(gitDir, "refs/heads/main"), `${commit}\n`)
+    writeFileSync(indexPath, makeIndex([makeIndexEntry("a.txt", { sha: blob, flags: 0x2000 })]))
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "a.txt"]), null)
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "a.txt"]), null)
+    writeFileSync(indexPath, makeIndex([makeIndexEntry("a.txt", { mode: 0o100755, sha: blob })]))
+    assert.equal(fastGitAnswer(root, ["diff", "--name-only", "--", "a.txt"]), null)
+    // Quoted path without -z tested cross-platform via synthetic index entry (no illegal Windows NTFS filename).
+    writeFileSync(indexPath, makeIndex([makeIndexEntry('a"b.txt', { sha: blob })]))
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", 'a"b.txt']), null)
+    // Tracked 160000 gitlink (exact and differing case) defers ls-files --others and diff --cached.
+    put(path.join(root, "mod/sub/u.txt"), "u\n")
+    writeFileSync(indexPath, makeIndex([makeIndexEntry("Mod", { mode: 0o160000, sha: A })]))
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "mod"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "mod/sub"]), null)
+    writeFileSync(indexPath, makeIndex([makeIndexEntry("mod", { mode: 0o160000, sha: A })]))
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "mod"]), null)
+    const subHeadTree = writeLooseObject(gitDir, "tree", Buffer.concat([Buffer.from("160000 mod\0", "ascii"), Buffer.from(A, "hex")]))
+    const subHeadCommit = writeLooseObject(gitDir, "commit", `tree ${subHeadTree}\n`)
+    writeFileSync(path.join(gitDir, "refs/heads/main"), `${subHeadCommit}\n`)
+    writeFileSync(indexPath, makeIndex([]))
+    assert.equal(fastGitAnswer(root, ["diff", "--cached", "--name-only", "--", "mod"]), null)
+    writeFileSync(path.join(gitDir, "refs/heads/main"), `${commit}\n`)
+    // Index-only root .gitattributes and missing index defer cleanFiltersSilent.
+    writeFileSync(indexPath, makeIndex([makeIndexEntry(".gitattributes", { sha: blob })]))
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "a.txt", "--stdin"], "x\n"), null)
+    rmSync(indexPath)
+    assert.equal(fastGitAnswer(root, ["hash-object", "--path", "a.txt", "--stdin"], "x\n"), null)
+
+    // Loose object integrity: wrong SHA, missing NUL, wrong size, blob OID, commit without tree, corrupt tree entries, non-tree child
+    const badSha = "d".repeat(40)
+    put(path.join(gitDir, "objects", badSha.slice(0, 2), badSha.slice(2)), deflateSync(Buffer.from("blob 1\0x")))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", badSha, "--", "a.txt"]), null)
+
+    const writeRaw = (raw) => {
+      const sha = createHash("sha1").update(raw).digest("hex")
+      put(path.join(gitDir, "objects", sha.slice(0, 2), sha.slice(2)), deflateSync(raw))
+      return sha
+    }
+    const noHeaderNul = writeRaw(Buffer.from("tree 0"))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", noHeaderNul, "--", "a.txt"]), null)
+    const wrongSize = writeRaw(Buffer.from("tree 99\0"))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", wrongSize, "--", "a.txt"]), null)
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", blob, "--", "a.txt"]), null)
+    const badCommit = writeLooseObject(gitDir, "commit", "not-a-tree-header\n")
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", badCommit, "--", "a.txt"]), null)
+    const badTreeNoSpace = writeLooseObject(gitDir, "tree", Buffer.from("nospace"))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", badTreeNoSpace, "--", "a.txt"]), null)
+    const badTreeTrunc = writeLooseObject(gitDir, "tree", Buffer.from("100644 a.txt\0short"))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", badTreeTrunc, "--", "a.txt"]), null)
+    const nonTreeChild = writeLooseObject(gitDir, "tree", Buffer.concat([Buffer.from("40000 dir\0", "ascii"), Buffer.from(blob, "hex")]))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", nonTreeChild, "--", "dir/a.txt"]), null)
+    const missingChild = writeLooseObject(gitDir, "tree", Buffer.concat([Buffer.from("40000 dir\0", "ascii"), Buffer.from("e".repeat(40), "hex")]))
+    assert.equal(fastGitAnswer(root, ["ls-tree", "-r", "-z", missingChild, "--", "dir/a.txt"]), null)
+  })
+})
+
+test("task_archive performs zero pre-rename Git spawns on a plain Git desk (#2657)", async () => {
+  await quiet(async () => {
+    const root = initRepo("fast-refs-archive-zero-prerename-")
+    mkdirSync(path.join(root, "_meta"), { recursive: true })
+    mkdirSync(path.join(root, "_archive"), { recursive: true })
+    put(path.join(root, "_meta/fixture.md"), "seed\n")
+    await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "S", status: "done" }, schedulePush: () => {} })
+    put(path.join(root, "t/s/companion.txt"), "peer\n")
+    put(path.join(root, "t/track.md"), "---\nschema_version: 1\ntitle: T\n---\n\n| Slug | State | Doing doc |\n|---|---|---|\n| `s` | done | [task](s/task.md) |\n")
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "baseline"])
+    assert.equal(installCardGuard(root).state, "installed")
+
+    let moved = false
+    const preMove = []
+    const postMove = []
+    const counted = (file, args, options) => {
+      const cmd = args.slice(2).join(" ")
+      ;(moved ? postMove : preMove).push(cmd)
+      return spawnSync(file, args, options)
+    }
+    counted.real = spawnSync
+
+    const archived = await task_archive({
+      deskRoot: root,
+      input: { track: "t", slug: "s" },
+      spawnGit: counted,
+      schedulePush: () => {},
+      async moveArchive(src, dst, atUse) {
+        await atUse()
+        moved = true
+        const { renameSync } = await import("node:fs")
+        mkdirSync(path.dirname(dst), { recursive: true })
+        renameSync(src, dst)
+      },
+    })
+    assert.equal(archived.status, "archived")
+    assert.deepEqual(preMove, [], `expected zero pre-rename git spawns, got: ${JSON.stringify(preMove)}`)
+    for (const forbidden of ["ls-files", "ls-tree", "hash-object", "diff ", "hook run", "rev-parse", "symbolic-ref", "config ", "stripspace"]) {
+      assert.equal(postMove.some((cmd) => cmd.startsWith(forbidden) || cmd === forbidden.trim()), false,
+        `unexpected post-move git spawn (${forbidden.trim()}): ${JSON.stringify(postMove)}`)
+    }
+  })
+})
+

@@ -12,7 +12,7 @@ import { setTaskArchiveLinks } from "./track-row.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
-  const fast = options.input === undefined && isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
+  const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args, options.input, options.env) : null
   return fast ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, ...options })
 }
 
