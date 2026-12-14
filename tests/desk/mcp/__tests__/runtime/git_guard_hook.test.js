@@ -86,17 +86,38 @@ const claudeCall = (command, cwd, toolName = "Bash") => ({
   tool_input: { command },
 })
 
-function fakeGh({ prs = [], exitCode = 0, stdout, stderr = "" } = {}) {
+function fakeGh({ prs = [], upstreamPrs = {}, repoMeta = { fork: false }, exitCode = 0, stdout, stderr = "" } = {}) {
   const calls = []
-  const spawnGh = (args) => {
+  const callEnvs = []
+  const spawnGh = (args, options) => {
     calls.push(args)
+    callEnvs.push(options?.env)
+    if (args[0] === "api") {
+      const endpoint = args[args.length - 1] || ""
+      if (endpoint.includes("/pulls?")) {
+        const repoKey = endpoint.replace(/^repos\//u, "").split("/pulls?")[0].toLowerCase()
+        const matched = upstreamPrs[repoKey] ?? upstreamPrs["*"]
+        if (matched && typeof matched === "object" && !Array.isArray(matched)) return matched
+        return {
+          status: 0,
+          stdout: JSON.stringify(Array.isArray(matched) ? matched : []),
+          stderr: "",
+        }
+      }
+      if (repoMeta && typeof repoMeta === "object" && "status" in repoMeta) return repoMeta
+      return {
+        status: 0,
+        stdout: JSON.stringify(repoMeta),
+        stderr: "",
+      }
+    }
     return {
       status: exitCode,
       stdout: stdout !== undefined ? stdout : JSON.stringify(prs),
       stderr,
     }
   }
-  return { spawnGh, calls }
+  return { spawnGh, calls, callEnvs }
 }
 
 test("hooks.json and copilot-hooks.json register git-guard.cjs for PreToolUse and PostToolUse on shell tools", () => {
@@ -299,6 +320,419 @@ test("allows normal non-force pushes, confirmed no-open-PR force pushes, and exa
     host: "copilot", phase: "pre", env: { DESK_ALLOW_OPEN_PR_FORCE_PUSH: "tenant.ghe.com/corp/app:feat" }, spawnGh: gheGh,
   })
   assert.deepEqual(gheAllow, {})
+})
+
+test("prepares host-scoped gh auth and ~/.local/bin PATH for microsoft.ghe.com on POSIX and Windows without leaking tokens", async () => {
+  const { root, dir } = await initRepo({
+    remoteUrl: "https://microsoft.ghe.com/arimendelow/lobster.git",
+    branch: "feat",
+  })
+
+  // 1. Inherited github.com GH_HOST/GH_TOKEN/GITHUB_TOKEN + COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_*:
+  //    must set GH_HOST=microsoft.ghe.com, GH_ENTERPRISE_TOKEN & GH_TOKEN to the GHE token, and strip GITHUB_TOKEN.
+  {
+    const { spawnGh, callEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const out = decide(copilotCall("git push --force-with-lease origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_github_com_token_secret",
+        GITHUB_TOKEN: "ghp_github_com_alt_secret",
+        COPILOT_GH_ACCOUNT_github_2E_com_arimendelow: "ghu_github_com_copilot",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: "ghu_ghe_copilot_secret",
+      },
+      spawnGh,
+    })
+    assert.deepEqual(out, {})
+    assert.equal(callEnvs.length, 2)
+    for (const env of callEnvs) {
+      assert.equal(env.GH_HOST, "microsoft.ghe.com")
+      assert.equal(env.GH_ENTERPRISE_TOKEN, "ghu_ghe_copilot_secret")
+      assert.equal(env.GH_TOKEN, "ghu_ghe_copilot_secret")
+      assert.equal(env.GITHUB_TOKEN, undefined)
+    }
+  }
+
+  // 2. Explicit GH_ENTERPRISE_TOKEN wins over COPILOT_GH_ACCOUNT_* and overrides github.com GH_TOKEN on *.ghe.com.
+  {
+    const { spawnGh, callEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const out = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_github_com_token",
+        GH_ENTERPRISE_TOKEN: "ghu_explicit_ent_token",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: "ghu_copilot_fallback",
+      },
+      spawnGh,
+    })
+    assert.deepEqual(out, {})
+    assert.equal(callEnvs[0].GH_HOST, "microsoft.ghe.com")
+    assert.equal(callEnvs[0].GH_ENTERPRISE_TOKEN, "ghu_explicit_ent_token")
+    assert.equal(callEnvs[0].GH_TOKEN, "ghu_explicit_ent_token")
+  }
+
+  // 3. No GH_ENTERPRISE_TOKEN and no COPILOT_GH_ACCOUNT_*: mismatched github.com GH_TOKEN/GITHUB_TOKEN are unset so gh uses stored credentials instead of 401.
+  {
+    const { spawnGh, callEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const out = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_github_only",
+        GITHUB_TOKEN: "ghp_github_only",
+      },
+      spawnGh,
+    })
+    assert.deepEqual(out, {})
+    assert.equal(callEnvs[0].GH_HOST, "microsoft.ghe.com")
+    assert.equal(callEnvs[0].GH_TOKEN, undefined)
+    assert.equal(callEnvs[0].GITHUB_TOKEN, undefined)
+  }
+
+  // 4. Explicit GH_HOST=microsoft.ghe.com + GH_TOKEN (without enterprise/copilot tokens) preserves GH_TOKEN.
+  {
+    const { spawnGh, callEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const out = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: { GH_HOST: "microsoft.ghe.com", GH_TOKEN: "ghu_direct_ghe_token" },
+      spawnGh,
+    })
+    assert.deepEqual(out, {})
+    assert.equal(callEnvs[0].GH_HOST, "microsoft.ghe.com")
+    assert.equal(callEnvs[0].GH_TOKEN, "ghu_direct_ghe_token")
+  }
+
+  // 5. Multiple COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_* entries: disambiguated by hosts.yml active user, then repo owner; ambiguous leaves token unset.
+  {
+    const ghCfg = path.join(root, "gh-cfg")
+    mkdirSync(ghCfg, { recursive: true })
+    writeFileSync(path.join(ghCfg, "hosts.yml"), "microsoft.ghe.com:\n    user: bob_corp\n    users:\n        bob_corp:\n        other:\n")
+    const { spawnGh, callEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const out = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_CONFIG_DIR: ghCfg,
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_github_only",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_bob_5F_corp: "ghu_bob_tok",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_other: "ghu_other_tok",
+      },
+      spawnGh,
+    })
+    assert.deepEqual(out, {})
+    assert.equal(callEnvs[0].GH_TOKEN, "ghu_bob_tok")
+    assert.equal(callEnvs[0].GH_ENTERPRISE_TOKEN, "ghu_bob_tok")
+
+    // Without hosts.yml match, falls back to destination repo owner (arimendelow).
+    const { spawnGh: ownerGh, callEnvs: ownerEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const ownerOut = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_CONFIG_DIR: path.join(root, "no-cfg"),
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_github_only",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: "ghu_ari_tok",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_someone: "ghu_someone_tok",
+      },
+      spawnGh: ownerGh,
+    })
+    assert.deepEqual(ownerOut, {})
+    assert.equal(ownerEnvs[0].GH_TOKEN, "ghu_ari_tok")
+
+    // Ambiguous multiple accounts with neither hosts.yml nor owner match: strips github.com token instead of guessing.
+    const { spawnGh: ambGh, callEnvs: ambEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const ambOut = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_CONFIG_DIR: path.join(root, "no-cfg"),
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_github_only",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_alice: "ghu_alice_tok",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_carol: "ghu_carol_tok",
+      },
+      spawnGh: ambGh,
+    })
+    assert.deepEqual(ambOut, {})
+    assert.equal(ambEnvs[0].GH_TOKEN, undefined)
+    assert.equal(ambEnvs[0].GH_ENTERPRISE_TOKEN, undefined)
+  }
+
+  // 6. Windows case-insensitive env vars, %APPDATA%\GitHub CLI\hosts.yml, and ;-delimited Path with ~/.local/bin/gh.exe.
+  {
+    const winHome = path.join(root, "win-home")
+    const winLocalBin = path.join(winHome, ".local", "bin")
+    const winAppData = path.join(winHome, "AppData", "Roaming")
+    mkdirSync(winLocalBin, { recursive: true })
+    mkdirSync(path.join(winAppData, "GitHub CLI"), { recursive: true })
+    writeFileSync(path.join(winLocalBin, "gh.exe"), "stub")
+    writeFileSync(path.join(winAppData, "GitHub CLI", "hosts.yml"), "microsoft.ghe.com:\r\n  user: win-user\r\n")
+
+    const { spawnGh, callEnvs } = fakeGh({ prs: [], repoMeta: { fork: false } })
+    const out = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      platform: "win32",
+      env: {
+        USERPROFILE: winHome,
+        AppData: winAppData,
+        Path: `C:\\Bundled\\gh;${winLocalBin};C:\\Windows\\System32`,
+        gh_host: "github.com",
+        gh_token: "gho_win_github_only",
+        github_token: "ghp_win_github_only",
+        copilot_gh_account_microsoft_2e_ghe_2e_com_win_2d_user: "ghu_win_ghe_tok",
+        copilot_gh_account_microsoft_2e_ghe_2e_com_other: "ghu_win_other_tok",
+      },
+      spawnGh,
+    })
+    assert.deepEqual(out, {})
+    const env = callEnvs[0]
+    assert.equal(env.GH_HOST, "microsoft.ghe.com")
+    assert.equal(env.GH_TOKEN, "ghu_win_ghe_tok")
+    assert.equal(env.GH_ENTERPRISE_TOKEN, "ghu_win_ghe_tok")
+    assert.equal(env.gh_token, undefined)
+    assert.equal(env.github_token, undefined)
+    assert.equal(env.GITHUB_TOKEN, undefined)
+    assert.equal(env.PATH, undefined, "must preserve Windows Path key name instead of adding duplicate PATH")
+    assert.deepEqual(env.Path.split(";"), [winLocalBin, "C:\\Bundled\\gh", "C:\\Windows\\System32"])
+  }
+
+  // 7. Zero token leakage and SSO authorization_request URL redaction when gh fails.
+  {
+    const secret = "ghu_never_leak_this_token_value"
+    const ssoUrl = "https://microsoft.ghe.com/enterprises/microsoft/sso?authorization_request=SECRETREQ123"
+    const { spawnGh } = fakeGh({
+      exitCode: 1,
+      stdout: "",
+      stderr: `GraphQL: Resource protected by SAML. Authorize in your web browser: ${ssoUrl}`,
+    })
+    const denied = decide(copilotCall("git push --force origin feat", dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_other_secret",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: secret,
+      },
+      spawnGh,
+    })
+    assert.equal(denied.permissionDecision, "deny")
+    assert.ok(!denied.permissionDecisionReason.includes(secret), "token value must never appear in denial")
+    assert.ok(!denied.permissionDecisionReason.includes("SECRETREQ123"), "expiring SSO URL must be redacted")
+    assert.match(denied.permissionDecisionReason, /<redacted-sso-url>/u)
+  }
+
+  // 8. End-to-end live POSIX subprocess: ~/.local/bin/gh wrapper wins even when bundled gh precedes it or ~/.local/bin is missing from PATH.
+  if (process.platform !== "win32") {
+    const fakeHome = path.join(root, "shim-home")
+    const localBin = path.join(fakeHome, ".local", "bin")
+    const bundledBin = path.join(root, "bundled-gh")
+    mkdirSync(localBin, { recursive: true })
+    mkdirSync(bundledBin, { recursive: true })
+    writeFileSync(path.join(bundledBin, "gh"), '#!/bin/sh\necho "HTTP 401: Bad credentials (https://api.microsoft.ghe.com/graphql)" >&2\nexit 1\n')
+    chmodSync(path.join(bundledBin, "gh"), 0o755)
+    writeFileSync(
+      path.join(localBin, "gh"),
+      '#!/bin/sh\n' +
+        '[ "$GH_HOST" = "microsoft.ghe.com" ] || { echo "wrong GH_HOST=$GH_HOST" >&2; exit 1; }\n' +
+        '[ "$GH_TOKEN" = "ghu_live_ghe_tok" ] || { echo "wrong GH_TOKEN" >&2; exit 1; }\n' +
+        '[ -z "${GITHUB_TOKEN:-}" ] || { echo "GITHUB_TOKEN still set" >&2; exit 1; }\n' +
+        'if [ "$1" = "api" ]; then printf \'{"fork":false}\\n\'; else printf \'[]\\n\'; fi\n',
+    )
+    chmodSync(path.join(localBin, "gh"), 0o755)
+
+    const baseSubEnv = {
+      ...gitEnv,
+      HOME: fakeHome,
+      GH_HOST: "github.com",
+      GH_TOKEN: "gho_wrong_github_com",
+      GITHUB_TOKEN: "ghp_wrong_github_com",
+      COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: "ghu_live_ghe_tok",
+    }
+    delete baseSubEnv.DESK_ALLOW_OPEN_PR_FORCE_PUSH
+
+    // Case A: bundled gh precedes ~/.local/bin on PATH.
+    const preceded = invokeHook(["copilot", "pre"], copilotCall("git push --force-with-lease origin feat", dir), {
+      env: { ...baseSubEnv, PATH: `${bundledBin}:${localBin}:${gitEnv.PATH ?? ""}` },
+    })
+    assert.deepEqual(preceded.out, {}, "must prefer ~/.local/bin/gh ahead of bundled gh")
+
+    // Case B: ~/.local/bin is missing from PATH completely.
+    const missing = invokeHook(["copilot", "pre"], copilotCall("git push --force-with-lease origin feat", dir), {
+      env: { ...baseSubEnv, PATH: `${bundledBin}:${gitEnv.PATH ?? ""}` },
+    })
+    assert.deepEqual(missing.out, {}, "must prepend ~/.local/bin/gh even when missing from PATH")
+  }
+})
+
+test("probes same-host upstream repositories on fork pushes (local remotes and GitHub fork parent) and fails closed on upstream errors", async () => {
+  const branch = "arimendelow/context-management-and-team-workspace"
+  const upstreamPr = {
+    number: 35309,
+    html_url: "https://microsoft.ghe.com/bic/lobster/pull/35309",
+    head: {
+      ref: branch,
+      user: { login: "arimendelow" },
+      repo: { full_name: "arimendelow/lobster" },
+    },
+  }
+
+  // 1. Fork remote + local upstream remote (`origin` = bic/lobster): fork has 0 PRs, upstream has #35309 -> REFUSED naming upstream PR URL!
+  {
+    const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/bic/lobster.git", branch })
+    okGit(dir, ["remote", "add", "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"])
+    okGit(dir, ["remote", "add", "unrelated-gh", "https://github.com/other/repo.git"])
+    const { spawnGh, calls } = fakeGh({
+      prs: [],
+      upstreamPrs: { "bic/lobster": [upstreamPr] },
+      repoMeta: { fork: true, parent: { full_name: "bic/lobster" } },
+    })
+    const out = decide(copilotCall(`git push --force-with-lease fork HEAD:${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGh,
+    })
+    assert.equal(out.permissionDecision, "deny")
+    assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE))
+    assert.match(out.permissionDecisionReason, /microsoft\.ghe\.com\/bic\/lobster#35309/u)
+    assert.match(out.permissionDecisionReason, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
+    // Stopped immediately on finding upstream PR via local remote: 1 fork pr list + 1 upstream pulls API call (no extra fork metadata call).
+    assert.equal(calls.length, 2)
+    assert.ok(calls[1].includes("microsoft.ghe.com"))
+    assert.match(calls[1][calls[1].length - 1], /^repos\/bic\/lobster\/pulls\?state=open&head=arimendelow%3A/u)
+
+    // PR-scoped operator allowance works with either upstream repo#PR or destination repo#PR, and rejects wrong PR numbers.
+    const allowByUpstream = decide(copilotCall(`git push --force-with-lease fork HEAD:${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: { DESK_ALLOW_OPEN_PR_FORCE_PUSH: `microsoft.ghe.com/bic/lobster:${branch}#35309` },
+      spawnGh: fakeGh({ prs: [], upstreamPrs: { "bic/lobster": [upstreamPr] } }).spawnGh,
+    })
+    assert.deepEqual(allowByUpstream, {})
+
+    const allowByDest = decide(copilotCall(`git push --force-with-lease fork HEAD:${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: { DESK_ALLOW_OPEN_PR_FORCE_PUSH: `microsoft.ghe.com/arimendelow/lobster:${branch}#35309` },
+      spawnGh: fakeGh({ prs: [], upstreamPrs: { "bic/lobster": [upstreamPr] } }).spawnGh,
+    })
+    assert.deepEqual(allowByDest, {})
+
+    const wrongPr = decide(copilotCall(`git push --force-with-lease fork HEAD:${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: { DESK_ALLOW_OPEN_PR_FORCE_PUSH: `microsoft.ghe.com/bic/lobster:${branch}#99999` },
+      spawnGh: fakeGh({ prs: [], upstreamPrs: { "bic/lobster": [upstreamPr] } }).spawnGh,
+    })
+    assert.equal(wrongPr.permissionDecision, "deny")
+  }
+
+  // 2. Standalone fork clone (NO local upstream remote): discovers parent via GitHub fork metadata and refuses!
+  {
+    const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/arimendelow/lobster.git", branch })
+    const { spawnGh, calls } = fakeGh({
+      prs: [],
+      upstreamPrs: { "bic/lobster": [upstreamPr] },
+      repoMeta: { fork: true, parent: { full_name: "bic/lobster" }, source: { full_name: "bic/lobster" } },
+    })
+    const out = decide(copilotCall(`git push --force-with-lease origin HEAD:${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGh,
+    })
+    assert.equal(out.permissionDecision, "deny")
+    assert.match(out.permissionDecisionReason, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
+    assert.equal(calls.length, 3)
+  }
+
+  // 3. Fork of a fork: parent has 0 PRs, source has open PR -> REFUSED naming source PR!
+  {
+    const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/arimendelow/lobster.git", branch })
+    const { spawnGh } = fakeGh({
+      prs: [],
+      upstreamPrs: { "mid/lobster": [], "root/lobster": [{ ...upstreamPr, number: 77, html_url: "https://microsoft.ghe.com/root/lobster/pull/77" }] },
+      repoMeta: { fork: true, parent: { full_name: "mid/lobster" }, source: { full_name: "root/lobster" } },
+    })
+    const out = decide(copilotCall(`git push --force origin ${branch}`, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
+    assert.equal(out.permissionDecision, "deny")
+    assert.match(out.permissionDecisionReason, /microsoft\.ghe\.com\/root\/lobster#77/u)
+  }
+
+  // 4. Fork push where NEITHER fork NOR upstream has an open PR -> ALLOWED (and upstream is not probed twice when also in parent metadata).
+  {
+    const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/bic/lobster.git", branch })
+    okGit(dir, ["remote", "add", "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"])
+    const { spawnGh, calls } = fakeGh({
+      prs: [],
+      upstreamPrs: { "bic/lobster": [] },
+      repoMeta: { fork: true, parent: { full_name: "bic/lobster" } },
+    })
+    const out = decide(copilotCall(`git push --force-with-lease fork HEAD:${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGh,
+    })
+    assert.deepEqual(out, {})
+    assert.equal(calls.length, 3, "fork pr list + bic/lobster pulls (once) + fork metadata (deduplicated)")
+  }
+
+  // 5. Upstream open PR with same branch name from a DIFFERENT fork repo does not cause a false positive.
+  {
+    const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/arimendelow/lobster.git", branch })
+    const { spawnGh } = fakeGh({
+      prs: [],
+      upstreamPrs: {
+        "bic/lobster": [{
+          number: 999,
+          html_url: "https://microsoft.ghe.com/bic/lobster/pull/999",
+          head: { ref: branch, user: { login: "arimendelow" }, repo: { full_name: "arimendelow/other-lobster" } },
+        }],
+      },
+      repoMeta: { fork: true, parent: { full_name: "bic/lobster" } },
+    })
+    const out = decide(copilotCall(`git push --force origin ${branch}`, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
+    assert.deepEqual(out, {})
+  }
+
+  // 6. Upstream probe error and fork metadata error BOTH fail closed!
+  {
+    const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/bic/lobster.git", branch })
+    okGit(dir, ["remote", "add", "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"])
+    const upFail = decide(copilotCall(`git push --force fork ${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGh: fakeGh({
+        prs: [],
+        upstreamPrs: { "bic/lobster": { status: 1, stdout: "", stderr: "HTTP 502 Bad Gateway" } },
+      }).spawnGh,
+    })
+    assert.equal(upFail.permissionDecision, "deny")
+    assert.match(upFail.permissionDecisionReason, /open-PR status is unknown.*bic\/lobster/u)
+
+    const metaFail = decide(copilotCall(`git push --force fork ${branch}`, dir), {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGh: fakeGh({
+        prs: [],
+        upstreamPrs: { "bic/lobster": [] },
+        repoMeta: { status: 1, stdout: "", stderr: "HTTP 503 Service Unavailable" },
+      }).spawnGh,
+    })
+    assert.equal(metaFail.permissionDecision, "deny")
+    assert.match(metaFail.permissionDecisionReason, /open-PR status is unknown.*fork metadata/u)
+  }
 })
 
 test("git add -A warns on symlinks and node_modules (including scoped forms) without unstaging or deleting another writer's work", async () => {

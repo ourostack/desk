@@ -20,7 +20,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import * as path from "node:path"
 
 const SESSION_MARKER = "# desk-session-trailer"
-const HOOK_VERSION = 3
+const HOOK_VERSION = 4
 const CHAINED_SUFFIX = ".desk-chained"
 const GIT_TIMEOUT_MS = 5000
 
@@ -104,63 +104,68 @@ exit 0
 `
 }
 
-// Step 1 of the non-fast-forward agent push check: validates the remote URL and unconditional DESK_ALLOW_OPEN_PR_FORCE_PUSH.
-// Exits 0 if explicitly allowed, 2 (printing repoArg) if gh open-PR lookup is needed, or 1 (printing refusal on stderr).
-// Written without single quotes so it sits inside a single-quoted shell word.
-const FORCE_PUSH_PRE_CHECK_SCRIPT = [
-  'const url=String(process.argv[1]||"").trim();',
-  'const br=String(process.argv[2]||"").trim();',
+// Non-fast-forward agent push guard: resolves destination repo, checks exact DESK_ALLOW_OPEN_PR_FORCE_PUSH, prepares
+// host-scoped gh env (including ~/.local/bin wrapper PATH preference, GH_HOST, GH_ENTERPRISE_TOKEN, and
+// COPILOT_GH_ACCOUNT_<encoded_host>_* for *.ghe.com), probes destination open PRs and same-host fork/upstream open PRs,
+// and fails closed on any error. Written without single quotes so it sits inside a single-quoted shell word.
+const FORCE_PUSH_GUARD_SCRIPT = [
+  'const cp=require("node:child_process"),fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
+  'const url=String(process.argv[1]||"").trim(),br=String(process.argv[2]||"").trim();',
   'const lead="Run git rm --cached <path>, commit the removal, and run a normal git push instead of force-pushing.";',
-  'let host="",rest="";',
-  'const pm=/^(?:https?|ssh|git):\\/\\/(?:[^\\/@]+@)?([^\\/:]+)(?::\\d+)?\\/(.+)$/i.exec(url);',
-  'if(pm){host=pm[1].toLowerCase();rest=pm[2];}else{const sm=/^(?:[^\\/@]+@)?([^\\/:]+):(.+)$/i.exec(url);if(sm){host=sm[1].toLowerCase();rest=sm[2];}}',
-  'if(host==="ssh.github.com")host="github.com";',
-  'const segs=rest.split(/[?#]/)[0].replace(/^\\/+|\\/+$/g,"").split("/").filter(Boolean);',
-  'const okHost=host==="github.com"||host.endsWith(".ghe.com");',
-  'const own=segs[0]||"",rep=(segs[1]||"").replace(/\\.git$/i,"");',
-  'if(!okHost||!own||!rep||!/^[A-Za-z0-9._-]+$/.test(own)||!/^[A-Za-z0-9._-]+$/.test(rep)||!br){',
-  'process.stderr.write(lead+" Desk refused this non-fast-forward push to branch "+(br||"<unknown>")+" because the destination repository could not be resolved for open-PR lookup. Set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch> only if the operator explicitly approved it.\\n");process.exit(1);}',
-  'const repoArg=host==="github.com"?own+"/"+rep:host+"/"+own+"/"+rep;',
-  'const allowRaw=String(process.env.DESK_ALLOW_OPEN_PR_FORCE_PUSH||"");',
-  'for(const item of allowRaw.split(/[\\s,]+/).map(s=>s.trim()).filter(Boolean)){',
+  'const deny=(b)=>{process.stderr.write(lead+" "+b+"\\n");process.exit(1);};',
+  'const plat=process.platform,isWin=plat==="win32";',
+  'const eg=(e,n)=>{if(typeof e[n]==="string")return e[n];if(!isWin)return "";const l=n.toLowerCase();const k=Object.keys(e).find(c=>c.toLowerCase()===l);return k&&typeof e[k]==="string"?e[k]:"";};',
+  'const ed=(e,n)=>{if(!isWin){delete e[n];return;}const l=n.toLowerCase();for(const k of Object.keys(e))if(k.toLowerCase()===l)delete e[k];};',
+  'const es=(e,n,v)=>{if(isWin)ed(e,n);e[n]=v;};',
+  'const mkRepo=(h,o,r)=>{const ch=String(h||"").toLowerCase(),co=String(o||"").trim(),cr=String(r||"").trim().replace(/\\.git$/i,"");if((ch!=="github.com"&&!ch.endsWith(".ghe.com"))||!co||!cr||!/^[A-Za-z0-9._-]+$/.test(co)||!/^[A-Za-z0-9._-]+$/.test(cr))return null;const nwo=co+"/"+cr;return{host:ch,owner:co,repo:cr,nwo,repoArg:ch==="github.com"?nwo:ch+"/"+nwo};};',
+  'const parseRemote=(u)=>{const t=String(u||"").trim();if(!t)return null;let h="",rest="";const pm=/^(?:https?|ssh|git):\\/\\/(?:[^\\/@]+@)?([^\\/:]+)(?::\\d+)?\\/(.+)$/i.exec(t);if(pm){h=pm[1].toLowerCase();rest=pm[2];}else{const sm=/^(?:[^\\/@]+@)?([^\\/:]+):(.+)$/i.exec(t);if(!sm)return null;h=sm[1].toLowerCase();rest=sm[2];}if(h==="ssh.github.com")h="github.com";const segs=rest.split(/[?#]/)[0].replace(/^\\/+|\\/+$/g,"").split("/").filter(Boolean);return segs.length>=2?mkRepo(h,segs[0],segs[1]):null;};',
+  'const repo=parseRemote(url);',
+  'if(!repo||!br)deny("Desk refused this non-fast-forward push to branch "+(br||"<unknown>")+" because the destination repository could not be resolved for open-PR lookup. Set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch> only if the operator explicitly approved it.");',
+  'const allow=[];',
+  'for(const item of eg(process.env,"DESK_ALLOW_OPEN_PR_FORCE_PUSH").split(/[\\s,]+/).map(s=>s.trim()).filter(Boolean)){',
   'if(item.includes("*"))continue;const c=item.indexOf(":");if(c<=0||c===item.length-1)continue;',
   'const rp=item.slice(0,c).split("/");let ah="github.com",ao="",ar="";',
   'if(rp.length===2){ao=rp[0];ar=rp[1];}else if(rp.length===3){ah=rp[0];ao=rp[1];ar=rp[2];}else continue;',
-  'ah=ah.toLowerCase();ao=ao.toLowerCase();ar=ar.replace(/\\.git$/i,"").toLowerCase();',
-  'const bp=item.slice(c+1);const h=bp.lastIndexOf("#");',
-  'if(!(h>0&&/^\\d+$/.test(bp.slice(h+1)))&&ah===host&&ao===own.toLowerCase()&&ar===rep.toLowerCase()&&bp===br)process.exit(0);}',
-  'process.stdout.write(repoArg);process.exit(2);',
-].join("")
-
-// Step 2 of the non-fast-forward agent push check: inspects gh pr list output and PR-scoped allowances; fails closed.
-const FORCE_PUSH_EVAL_SCRIPT = [
-  'const repoArg=String(process.argv[1]||"");',
-  'const br=String(process.argv[2]||"");',
-  'const rc=Number(process.argv[3]);',
-  'const out=String(process.argv[4]||"");',
-  'const lead="Run git rm --cached <path>, commit the removal, and run a normal git push instead of force-pushing.";',
-  'const deny=(body)=>{process.stderr.write(lead+" "+body+"\\n");process.exit(1);};',
-  'if(rc!==0){',
-  'const d=(out.replace(/[\\r\\n]+/g," ").trim()||("gh exited "+rc)).slice(0,160);',
-  'deny("Desk refused this non-fast-forward push to "+repoArg+" branch "+br+" because open-PR status is unknown ("+d+"). If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repoArg+":"+br+"\\".");}',
-  'let prs;try{prs=JSON.parse(out);}catch{prs=null;}',
-  'if(!Array.isArray(prs)){deny("Desk refused this non-fast-forward push to "+repoArg+" branch "+br+" because open-PR lookup returned unreadable output. If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repoArg+":"+br+"\\".");}',
-  'const open=prs.filter(p=>p&&typeof p==="object"&&(typeof p.headRefName!=="string"||p.headRefName===br));',
-  'if(open.length===0)process.exit(0);',
-  'const segs=repoArg.split("/");',
-  'const host=(segs.length===3?segs[0]:"github.com").toLowerCase();',
-  'const own=(segs.length===3?segs[1]:segs[0]||"").toLowerCase();',
-  'const rep=(segs.length===3?segs[2]:segs[1]||"").toLowerCase();',
-  'const allowedPrs=new Set();',
-  'for(const item of String(process.env.DESK_ALLOW_OPEN_PR_FORCE_PUSH||"").split(/[\\s,]+/).map(s=>s.trim()).filter(Boolean)){',
-  'if(item.includes("*"))continue;const c=item.indexOf(":");if(c<=0||c===item.length-1)continue;',
-  'const rp=item.slice(0,c).split("/");let ah="github.com",ao="",ar="";',
-  'if(rp.length===2){ao=rp[0];ar=rp[1];}else if(rp.length===3){ah=rp[0];ao=rp[1];ar=rp[2];}else continue;',
-  'const bp=item.slice(c+1);const h=bp.lastIndexOf("#");',
-  'if(h>0&&/^\\d+$/.test(bp.slice(h+1))&&ah.toLowerCase()===host&&ao.toLowerCase()===own&&ar.replace(/\\.git$/i,"").toLowerCase()===rep&&bp.slice(0,h)===br)allowedPrs.add(Number(bp.slice(h+1)));}',
-  'if(allowedPrs.size>0&&open.every(p=>allowedPrs.has(Number(p.number))))process.exit(0);',
-  'const list=open.map(p=>p.url?"#"+p.number+" ("+p.url+")":"#"+p.number).join(", ");',
-  'deny("Desk refused this non-fast-forward push to "+repoArg+" branch "+br+" because open PR "+list+" uses that branch. If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repoArg+":"+br+"\\".");',
+  'const bp=item.slice(c+1),h=bp.lastIndexOf("#");let b=bp,pn=null;',
+  'if(h>0&&/^\\d+$/.test(bp.slice(h+1))){b=bp.slice(0,h);pn=Number(bp.slice(h+1));}',
+  'if(b)allow.push({host:ah.toLowerCase(),owner:ao.toLowerCase(),repo:ar.replace(/\\.git$/i,"").toLowerCase(),branch:b,prNumber:pn});}',
+  'const matchAllow=(r,b)=>allow.filter(a=>a.host===r.host&&a.owner===r.owner.toLowerCase()&&a.repo===r.repo.toLowerCase()&&a.branch===b);',
+  'if(matchAllow(repo,br).some(a=>a.prNumber===null))process.exit(0);',
+  'const home=(isWin?(eg(process.env,"USERPROFILE").trim()||eg(process.env,"HOME").trim()):eg(process.env,"HOME").trim())||os.homedir();',
+  'const enc=(s)=>{let o="";for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122))o+=s[i];else if(c>=32&&c<127)o+="_"+c.toString(16).toUpperCase().padStart(2,"0")+"_";else return "";}return o;};',
+  'const ghCfg=()=>{const x=eg(process.env,"GH_CONFIG_DIR").trim();if(x)return x;const xg=eg(process.env,"XDG_CONFIG_HOME").trim();if(xg)return path.join(xg,"gh");if(isWin){const ad=eg(process.env,"APPDATA").trim();if(ad)return path.join(ad,"GitHub CLI");}return path.join(home,".config","gh");};',
+  'const activeLogin=(h)=>{let fd,raw=null;try{fd=fs.openSync(path.join(ghCfg(),"hosts.yml"),"r");const b=Buffer.alloc(65536);raw=b.toString("utf8",0,fs.readSync(fd,b,0,65536,0));}catch{return "";}finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{}}let ih=false,ci=null;for(const l of raw.split(/\\r?\\n/)){const t=l.trim();if(!t||t.startsWith("#"))continue;const ind=l.length-l.trimStart().length;if(ind===0){ih=false;ci=null;if(t.endsWith(":")){const k=t.slice(0,-1).trim().replace(/^["\\x27]|["\\x27]$/g,"");ih=k.toLowerCase()===h;}continue;}if(!ih)continue;if(ci===null)ci=ind;if(ind!==ci)continue;const m=/^user:\\s*(.+)$/.exec(t);if(m)return m[1].replace(/\\s+#.*$/,"").trim().replace(/^["\\x27]|["\\x27]$/g,"");}return "";};',
+  'const copilotTok=(h,own)=>{const eh=enc(h);if(!eh)return "";const pfx="COPILOT_GH_ACCOUNT_"+eh+"_",pl=pfx.toLowerCase(),cs=[];for(const[k,v]of Object.entries(process.env)){if(typeof v!=="string"||!v.trim())continue;if(!(isWin?k.toLowerCase().startsWith(pl):k.startsWith(pfx)))continue;const suf=k.slice(pfx.length);if(/^(?:[A-Za-z0-9]|_(?:2D|5F|2E|5B|5D)_)+$/i.test(suf))cs.push({suf,v:v.trim()});}if(cs.length===0)return "";if(cs.length===1)return cs[0].v;for(const lg of[activeLogin(h),own].filter(Boolean)){const el=enc(lg);if(!el)continue;const ex=cs.filter(c=>c.suf===el);if(ex.length===1)return ex[0].v;const fl=cs.filter(c=>c.suf.toLowerCase()===el.toLowerCase());if(fl.length===1)return fl[0].v;}return "";};',
+  'const ghEnv={...process.env};',
+  'const lb=path.join(home,".local","bin");',
+  'const isShb=(f)=>{let fd;try{if(!fs.statSync(f).isFile())return false;fd=fs.openSync(f,"r");const b=Buffer.alloc(2);return fs.readSync(fd,b,0,2,0)===2&&b[0]===35&&b[1]===33;}catch{return false;}finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{}}};',
+  'const hasLb=isWin?(["gh.exe","gh.com","gh.cmd","gh.bat"].some(n=>{try{return fs.statSync(path.join(lb,n)).isFile();}catch{return false;}})||isShb(path.join(lb,"gh"))):(()=>{const f=path.join(lb,"gh");try{if(!fs.statSync(f).isFile())return false;fs.accessSync(f,fs.constants.X_OK);return true;}catch{return false;}})();',
+  'if(hasLb){const pk=isWin?(Object.keys(ghEnv).find(k=>k.toLowerCase()==="path")||"Path"):"PATH";const dl=isWin?";":":";const nm=s=>{const t=s.replace(/[\\\\/]+$/,"");return isWin?t.toLowerCase():t;};const tn=nm(lb);const rest=String(ghEnv[pk]||"").split(dl).filter(e=>e&&nm(e)!==tn);ghEnv[pk]=[lb,...rest].join(dl);}',
+  'const incH=eg(process.env,"GH_HOST").trim().toLowerCase();',
+  'if(repo.host==="github.com"){if(incH&&incH!=="github.com")es(ghEnv,"GH_HOST","github.com");}else{es(ghEnv,"GH_HOST",repo.host);const ent=eg(process.env,"GH_ENTERPRISE_TOKEN").trim()||eg(process.env,"GITHUB_ENTERPRISE_TOKEN").trim();const tok=ent||copilotTok(repo.host,repo.owner);if(tok){es(ghEnv,"GH_ENTERPRISE_TOKEN",tok);ed(ghEnv,"GITHUB_TOKEN");if(repo.host.endsWith(".ghe.com"))es(ghEnv,"GH_TOKEN",tok);else ed(ghEnv,"GH_TOKEN");}else if(incH!==repo.host){ed(ghEnv,"GH_TOKEN");ed(ghEnv,"GITHUB_TOKEN");}}',
+  'const clean=(r)=>(r&&r.error&&(r.error.code||r.error.message)||String(r&&r.stderr||"").trim()||("gh exited "+(r&&r.status))).replace(/https?:\\/\\/\\S*authorization_request=\\S*/gi,"<redacted-sso-url>").replace(/[\\r\\n]+/g," ").trim().slice(0,160);',
+  'const runGh=(args)=>{if(isWin){const pk=Object.keys(ghEnv).find(k=>k.toLowerCase()==="path")||"Path";for(const rd of String(ghEnv[pk]||"").split(";")){const d=rd.trim().replace(/^"|"$/g,"");if(!d)continue;for(const n of["gh.exe","gh.com"]){const f=path.join(d,n);try{if(fs.statSync(f).isFile())return cp.spawnSync(f,args,{encoding:"utf8",timeout:4000,windowsHide:true,env:ghEnv});}catch{}}const sf=path.join(d,"gh");if(isShb(sf)){const sr=cp.spawnSync("sh",[sf,...args],{encoding:"utf8",timeout:4000,windowsHide:true,env:ghEnv});if(!sr||!sr.error||sr.error.code!=="ENOENT")return sr;}}}return cp.spawnSync("gh",args,{encoding:"utf8",timeout:4000,windowsHide:true,env:ghEnv});};',
+  'const matchPr=(p,sr)=>{if(!p||typeof p!=="object"||Array.isArray(p))return false;const rf=typeof p.headRefName==="string"?p.headRefName:(p.head&&typeof p.head.ref==="string"?p.head.ref:null);if(rf!==null&&rf!==br)return false;if(p.head&&p.head.repo&&typeof p.head.repo.full_name==="string")return p.head.repo.full_name.toLowerCase()===sr.nwo.toLowerCase();if(p.headRepository&&typeof p.headRepository.nameWithOwner==="string")return p.headRepository.nameWithOwner.toLowerCase()===sr.nwo.toLowerCase();if(p.isCrossRepository===true){const ow=(p.headRepositoryOwner&&typeof p.headRepositoryOwner.login==="string"?p.headRepositoryOwner.login:(p.head&&p.head.user&&typeof p.head.user.login==="string"?p.head.user.login:null));if(ow!==null&&ow.toLowerCase()!==sr.owner.toLowerCase())return false;if(p.headRepository&&typeof p.headRepository.name==="string"&&p.headRepository.name.toLowerCase()!==sr.repo.toLowerCase())return false;}if((!p.head||p.head.repo==null)&&p.head&&p.head.user&&typeof p.head.user.login==="string")return p.head.user.login.toLowerCase()===sr.owner.toLowerCase();return true;};',
+  'const checkFound=(prs)=>{if(prs.every(p=>matchAllow(repo,br).some(a=>a.prNumber===Number(p.number))||(p.repo.repoArg!==repo.repoArg&&matchAllow(p.repo,br).some(a=>a.prNumber===Number(p.number)))))process.exit(0);const list=prs.map(p=>{const ref=p.repo.repoArg!==repo.repoArg?p.repo.repoArg+"#"+p.number:"#"+p.number;return p.url?ref+" ("+p.url+")":ref;}).join(", ");deny("Desk refused this non-fast-forward push to "+repo.repoArg+" branch "+br+" because open PR "+list+" uses that branch. If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repo.repoArg+":"+br+"\\".");};',
+  'const denyUnk=(d)=>deny("Desk refused this non-fast-forward push to "+repo.repoArg+" branch "+br+" because open-PR status is unknown ("+d+"). If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repo.repoArg+":"+br+"\\".");',
+  'const dr=runGh(["pr","list","--repo",repo.repoArg,"--head",br,"--state","open","--json","number,url,headRefName,headRepositoryOwner,headRepository,isCrossRepository"]);',
+  'if(!dr||dr.error||dr.status!==0)denyUnk(clean(dr));',
+  'let dp;try{dp=JSON.parse(String(dr.stdout||""));}catch{dp=null;}',
+  'if(!Array.isArray(dp))denyUnk("open-PR lookup returned unreadable output");',
+  'const dOpen=dp.filter(p=>matchPr(p,repo)).map(p=>({number:p.number,url:p.url||p.html_url||null,repo}));',
+  'if(dOpen.length>0)checkFound(dOpen);',
+  'const probed=new Set([repo.nwo.toLowerCase()]);let pc=0;',
+  'const probeUp=(cand)=>{const k=cand.nwo.toLowerCase();if(probed.has(k)||pc>=5)return;probed.add(k);pc++;const q=encodeURIComponent(repo.owner+":"+br);const ur=runGh(["api","--hostname",cand.host,"repos/"+cand.owner+"/"+cand.repo+"/pulls?state=open&head="+q+"&per_page=100"]);if(!ur||ur.error||ur.status!==0)denyUnk("upstream "+cand.repoArg+": "+clean(ur));let up;try{up=JSON.parse(String(ur.stdout||""));}catch{up=null;}if(!Array.isArray(up))denyUnk("upstream "+cand.repoArg+" returned unreadable output");const uOpen=up.filter(p=>matchPr(p,repo)).map(p=>({number:p.number,url:p.html_url||p.url||null,repo:cand}));if(uOpen.length>0)checkFound(uOpen);};',
+  'const gr=cp.spawnSync("git",["config","--get-regexp","^remote\\\\..*\\\\.(push)?url$"],{encoding:"utf8",timeout:5000,windowsHide:true,env:{...process.env,GIT_TERMINAL_PROMPT:"0"}});',
+  'const byN=new Map();if(gr&&!gr.error&&gr.status===0){for(const l of String(gr.stdout||"").split(/\\r?\\n/)){const m=/^remote\\.(.+)\\.(?:push)?url\\s+(.+)$/i.exec(l.trim());if(!m)continue;const pr=parseRemote(m[2]);if(!pr||pr.host!==repo.host||pr.nwo.toLowerCase()===repo.nwo.toLowerCase())continue;const nm=m[1].toLowerCase();const arr=byN.get(nm)||[];arr.push(pr);byN.set(nm,arr);}}',
+  'for(const pn of["upstream","origin"])for(const c of(byN.get(pn)||[]))probeUp(c);',
+  'const mr=runGh(["api","--hostname",repo.host,"repos/"+repo.owner+"/"+repo.repo]);',
+  'if(!mr||mr.error||mr.status!==0)denyUnk("fork lookup "+repo.repoArg+": "+clean(mr));',
+  'let mp;try{mp=JSON.parse(String(mr.stdout||""));}catch{mp=null;}',
+  'if(!mp||typeof mp!=="object"||Array.isArray(mp))denyUnk("fork lookup "+repo.repoArg+" returned unreadable output");',
+  'if(mp.fork===true){for(const fn of[mp.parent&&mp.parent.full_name,mp.source&&mp.source.full_name]){if(typeof fn!=="string")continue;const ss=fn.trim().split("/").filter(Boolean);if(ss.length===2){const c=mkRepo(repo.host,ss[0],ss[1]);if(c)probeUp(c);}}}',
+  'for(const[nm,arr]of byN.entries()){if(nm==="upstream"||nm==="origin")continue;for(const c of arr)probeUp(c);}',
+  'process.exit(0);',
 ].join("")
 
 /** The `pre-push` hook text. */
@@ -182,13 +187,7 @@ guard_open_pr_force_push() {
     case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
     if git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then continue; fi
     remote_branch=\${remote_ref#refs/heads/}
-    repo_arg=$(node -e '${FORCE_PUSH_PRE_CHECK_SCRIPT}' "$remote_url" "$remote_branch")
-    pre_rc=$?
-    if [ "$pre_rc" -eq 0 ]; then continue; fi
-    if [ "$pre_rc" -ne 2 ]; then exit 1; fi
-    gh_out=$(gh pr list --repo "$repo_arg" --head "$remote_branch" --state open --json number,url,headRefName 2>&1)
-    gh_rc=$?
-    if ! node -e '${FORCE_PUSH_EVAL_SCRIPT}' "$repo_arg" "$remote_branch" "$gh_rc" "$gh_out"; then
+    if ! node -e '${FORCE_PUSH_GUARD_SCRIPT}' "$remote_url" "$remote_branch"; then
       exit 1
     fi
   done

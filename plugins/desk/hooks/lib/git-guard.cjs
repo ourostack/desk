@@ -19,6 +19,8 @@ const os = require("node:os");
 const path = require("node:path");
 
 const MAX_STDIN = 262144;
+const MAX_HOSTS_BYTES = 64 * 1024;
+const MAX_UPSTREAM_PROBES = 5;
 const GIT_TIMEOUT_MS = 5000;
 const GH_TIMEOUT_MS = 4000;
 const MAX_INLINE_DEPTH = 4;
@@ -27,6 +29,8 @@ const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const SHELL_TOOL = /(?:^|[^a-z_])(?:bash|powershell)$/iu;
 const NODE_MODULES_RE = /(?:^|\/)node_modules(?:\/|$)/u;
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+const COPILOT_LOGIN_SUFFIX_RE = /^(?:[A-Za-z0-9]|_(?:2D|5F|2E|5B|5D)_)+$/iu;
+const AUTH_REQUEST_URL_RE = /https?:\/\/\S*authorization_request=\S*/giu;
 const POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const PWSH_SHELLS = new Set(["pwsh", "powershell", "powershell.exe", "pwsh.exe"]);
 const CD_COMMANDS = new Set(["cd", "pushd", "chdir", "set-location", "sl"]);
@@ -703,6 +707,17 @@ function parsePushArgs(subArgs) {
   };
 }
 
+function makeRepoRef(host, owner, repo) {
+  const cleanHost = String(host ?? "").trim().toLowerCase();
+  const cleanOwner = String(owner ?? "").trim();
+  const cleanRepo = String(repo ?? "").trim().replace(/\.git$/iu, "");
+  if (cleanHost !== "github.com" && !cleanHost.endsWith(".ghe.com")) return null;
+  if (!cleanOwner || !cleanRepo || !/^[A-Za-z0-9._-]+$/u.test(cleanOwner) || !/^[A-Za-z0-9._-]+$/u.test(cleanRepo)) return null;
+  const nwo = `${cleanOwner}/${cleanRepo}`;
+  const repoArg = cleanHost === "github.com" ? nwo : `${cleanHost}/${nwo}`;
+  return { host: cleanHost, owner: cleanOwner, repo: cleanRepo, nwo, repoArg };
+}
+
 /** Parses a GitHub or GitHub Enterprise remote URL into `{ host, owner, repo, nwo, repoArg }`, or null. */
 function parseGitHubRemote(rawUrl) {
   if (typeof rawUrl !== "string" || rawUrl.trim() === "") return null;
@@ -727,12 +742,281 @@ function parseGitHubRemote(rawUrl) {
   const cleanPath = rest.split(/[?#]/u)[0].replace(/^\/+/u, "").replace(/\/+$/u, "");
   const segments = cleanPath.split("/").filter(Boolean);
   if (segments.length < 2) return null;
-  const owner = segments[0];
-  const repo = segments[1].replace(/\.git$/iu, "");
-  if (!owner || !repo || !/^[A-Za-z0-9._-]+$/u.test(owner) || !/^[A-Za-z0-9._-]+$/u.test(repo)) return null;
-  const nwo = `${owner}/${repo}`;
-  const repoArg = host === "github.com" ? nwo : `${host}/${nwo}`;
-  return { host, owner, repo, nwo, repoArg };
+  return makeRepoRef(host, segments[0], segments[1]);
+}
+
+function parseFullNameOnHost(host, fullName) {
+  if (typeof fullName !== "string") return null;
+  const segments = fullName.trim().split("/").filter(Boolean);
+  if (segments.length !== 2) return null;
+  return makeRepoRef(host, segments[0], segments[1]);
+}
+
+function envGet(env, name, platform) {
+  if (!isRecord(env)) return "";
+  if (typeof env[name] === "string") return env[name];
+  if (platform !== "win32") return "";
+  const lower = name.toLowerCase();
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === lower);
+  return key !== undefined && typeof env[key] === "string" ? env[key] : "";
+}
+
+function envDelete(env, name, platform) {
+  if (platform !== "win32") {
+    delete env[name];
+    return;
+  }
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === lower) delete env[key];
+  }
+}
+
+function envSet(env, name, value, platform) {
+  if (platform === "win32") envDelete(env, name, platform);
+  env[name] = value;
+}
+
+function envHomeDir(env, platform) {
+  if (platform === "win32") {
+    return envGet(env, "USERPROFILE", platform).trim() || envGet(env, "HOME", platform).trim();
+  }
+  return envGet(env, "HOME", platform).trim();
+}
+
+function ghConfigDir(env, homeDir, platform) {
+  const explicit = envGet(env, "GH_CONFIG_DIR", platform).trim();
+  if (explicit) return explicit;
+  const xdg = envGet(env, "XDG_CONFIG_HOME", platform).trim();
+  if (xdg) return path.join(xdg, "gh");
+  if (platform === "win32") {
+    const appData = envGet(env, "APPDATA", platform).trim();
+    if (appData) return path.join(appData, "GitHub CLI");
+  }
+  return path.join(homeDir, ".config", "gh");
+}
+
+function yamlScalar(text) {
+  const cleaned = text.replace(/\s+#.*$/u, "").trim();
+  const quoted = /^(["'])(.*)\1$/u.exec(cleaned);
+  return quoted ? quoted[2] : cleaned;
+}
+
+/** Reads only the active `user:` login for `host` from gh's `hosts.yml` (bounded local read, tokens never read). */
+function readHostActiveLogin(host, env, homeDir, platform) {
+  const target = host.toLowerCase();
+  const hostsFile = path.join(ghConfigDir(env, homeDir, platform), "hosts.yml");
+  let fd;
+  let raw = null;
+  try {
+    fd = fs.openSync(hostsFile, "r");
+    const buf = Buffer.alloc(MAX_HOSTS_BYTES);
+    const bytes = fs.readSync(fd, buf, 0, MAX_HOSTS_BYTES, 0);
+    raw = buf.toString("utf8", 0, bytes);
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+  let inHost = false;
+  let childIndent = null;
+  for (const line of raw.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      inHost = false;
+      childIndent = null;
+      if (trimmed.endsWith(":")) {
+        inHost = yamlScalar(trimmed.slice(0, -1)).toLowerCase() === target;
+      }
+      continue;
+    }
+    if (!inHost) continue;
+    if (childIndent === null) childIndent = indent;
+    if (indent !== childIndent) continue;
+    const match = /^user:\s*(.+)$/u.exec(trimmed);
+    if (match) return yamlScalar(match[1]);
+  }
+  return "";
+}
+
+function encodeCopilotAccountPart(value) {
+  let out = "";
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      out += value[i];
+    } else if (code >= 32 && code < 127) {
+      out += `_${code.toString(16).toUpperCase().padStart(2, "0")}_`;
+    } else {
+      return "";
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves a host-scoped Copilot account token (`COPILOT_GH_ACCOUNT_<encoded_host>_<encoded_login>`) for `host`.
+ * Uses the sole non-empty entry, or disambiguates multiple entries by `hosts.yml` active login and then `preferredLogin`.
+ */
+function resolveCopilotHostToken(host, preferredLogin, env, homeDir, platform) {
+  if (!isRecord(env)) return "";
+  const encodedHost = encodeCopilotAccountPart(host.toLowerCase());
+  if (!encodedHost) return "";
+  const prefix = `COPILOT_GH_ACCOUNT_${encodedHost}_`;
+  const prefixLower = prefix.toLowerCase();
+  const candidates = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string" || value.trim() === "") continue;
+    const matchesPrefix = platform === "win32" ? key.toLowerCase().startsWith(prefixLower) : key.startsWith(prefix);
+    if (!matchesPrefix) continue;
+    const suffix = key.slice(prefix.length);
+    if (!COPILOT_LOGIN_SUFFIX_RE.test(suffix)) continue;
+    candidates.push({ suffix, value: value.trim() });
+  }
+  if (candidates.length === 0) return "";
+  if (candidates.length === 1) return candidates[0].value;
+
+  const loginHints = [readHostActiveLogin(host, env, homeDir, platform), preferredLogin].filter((v) => typeof v === "string" && v.trim() !== "");
+  for (const login of loginHints) {
+    const encodedLogin = encodeCopilotAccountPart(login.trim());
+    if (!encodedLogin) continue;
+    const exact = candidates.filter((c) => c.suffix === encodedLogin);
+    if (exact.length === 1) return exact[0].value;
+    const lowerLogin = encodedLogin.toLowerCase();
+    const folded = candidates.filter((c) => c.suffix.toLowerCase() === lowerLogin);
+    if (folded.length === 1) return folded[0].value;
+  }
+  return "";
+}
+
+function isShebangFile(filePath) {
+  let fd;
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.alloc(2);
+    return fs.readSync(fd, buf, 0, 2, 0) === 2 && buf[0] === 0x23 && buf[1] === 0x21;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function hasLocalGhWrapper(localBin, platform) {
+  if (platform === "win32") {
+    for (const name of ["gh.exe", "gh.com", "gh.cmd", "gh.bat"]) {
+      try {
+        if (fs.statSync(path.join(localBin, name)).isFile()) return true;
+      } catch {
+        // Try next candidate.
+      }
+    }
+    return isShebangFile(path.join(localBin, "gh"));
+  }
+  const candidate = path.join(localBin, "gh");
+  try {
+    if (!fs.statSync(candidate).isFile()) return false;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function prependLocalBinIfWrapperPresent(childEnv, homeDir, platform) {
+  if (!homeDir) return;
+  const localBin = path.join(homeDir, ".local", "bin");
+  if (!hasLocalGhWrapper(localBin, platform)) return;
+  const pathKey = platform === "win32"
+    ? (Object.keys(childEnv).find((k) => k.toLowerCase() === "path") ?? "Path")
+    : "PATH";
+  const delim = platform === "win32" ? ";" : ":";
+  const existing = typeof childEnv[pathKey] === "string" ? childEnv[pathKey] : "";
+  const norm = (entry) => {
+    const trimmed = entry.replace(/[\\/]+$/u, "");
+    return platform === "win32" ? trimmed.toLowerCase() : trimmed;
+  };
+  const targetNorm = norm(localBin);
+  const rest = existing.split(delim).filter((entry) => entry !== "" && norm(entry) !== targetNorm);
+  childEnv[pathKey] = [localBin, ...rest].join(delim);
+}
+
+/**
+ * Prepares the child environment for probing `repo.host` with `gh`:
+ * - prefers `<home>/.local/bin` on `PATH`/`Path` when an operator `gh` wrapper lives there (ahead of bundled `gh` or missing PATH entries);
+ * - sets `GH_HOST` for the target host;
+ * - on non-`github.com` hosts, resolves `GH_ENTERPRISE_TOKEN` / `GITHUB_ENTERPRISE_TOKEN` or `COPILOT_GH_ACCOUNT_<encoded_host>_*`
+ *   (also populating `GH_TOKEN` on `*.ghe.com`, where `gh` reads `GH_TOKEN` rather than `GH_ENTERPRISE_TOKEN`), and drops mismatched
+ *   `github.com` `GH_TOKEN` / `GITHUB_TOKEN` values that would otherwise trigger HTTP 401.
+ */
+function buildGhEnv(repo, ctx) {
+  const platform = ctx.platform;
+  const childEnv = { ...ctx.env };
+  prependLocalBinIfWrapperPresent(childEnv, ctx.homeDir, platform);
+
+  const host = repo.host.toLowerCase();
+  const incomingHost = envGet(ctx.env, "GH_HOST", platform).trim().toLowerCase();
+
+  if (host === "github.com") {
+    if (incomingHost && incomingHost !== "github.com") {
+      envSet(childEnv, "GH_HOST", "github.com", platform);
+    }
+    return childEnv;
+  }
+
+  envSet(childEnv, "GH_HOST", host, platform);
+  const explicitEnterprise =
+    envGet(ctx.env, "GH_ENTERPRISE_TOKEN", platform).trim() ||
+    envGet(ctx.env, "GITHUB_ENTERPRISE_TOKEN", platform).trim();
+
+  if (explicitEnterprise) {
+    envSet(childEnv, "GH_ENTERPRISE_TOKEN", explicitEnterprise, platform);
+    envDelete(childEnv, "GITHUB_TOKEN", platform);
+    if (host.endsWith(".ghe.com")) {
+      envSet(childEnv, "GH_TOKEN", explicitEnterprise, platform);
+    } else {
+      envDelete(childEnv, "GH_TOKEN", platform);
+    }
+    return childEnv;
+  }
+
+  const copilotToken = resolveCopilotHostToken(host, repo.owner, ctx.env, ctx.homeDir, platform);
+  if (copilotToken) {
+    envSet(childEnv, "GH_ENTERPRISE_TOKEN", copilotToken, platform);
+    envDelete(childEnv, "GITHUB_TOKEN", platform);
+    if (host.endsWith(".ghe.com")) {
+      envSet(childEnv, "GH_TOKEN", copilotToken, platform);
+    } else {
+      envDelete(childEnv, "GH_TOKEN", platform);
+    }
+    return childEnv;
+  }
+
+  if (incomingHost !== host) {
+    envDelete(childEnv, "GH_TOKEN", platform);
+    envDelete(childEnv, "GITHUB_TOKEN", platform);
+  }
+  return childEnv;
+}
+
+function sanitizeGhDetail(result) {
+  const rawDetail =
+    result?.error?.code ||
+    result?.error?.message ||
+    String(result?.stderr ?? "").trim() ||
+    `gh exited ${result?.status ?? "unknown"}`;
+  return rawDetail
+    .replace(AUTH_REQUEST_URL_RE, "<redacted-sso-url>")
+    .replace(/[\r\n]+/gu, " ")
+    .trim()
+    .slice(0, 160);
 }
 
 function defaultSpawnGit(args, options) {
@@ -740,6 +1024,28 @@ function defaultSpawnGit(args, options) {
 }
 
 function defaultSpawnGh(args, options) {
+  if (process.platform === "win32" && isRecord(options?.env)) {
+    const pathKey = Object.keys(options.env).find((k) => k.toLowerCase() === "path") ?? "Path";
+    for (const rawDir of String(options.env[pathKey] ?? "").split(";")) {
+      const dir = rawDir.trim().replace(/^"|"$/gu, "");
+      if (!dir) continue;
+      for (const name of ["gh.exe", "gh.com"]) {
+        const candidate = path.join(dir, name);
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            return spawnSync(candidate, args, { ...options, windowsHide: true });
+          }
+        } catch {
+          // Try next candidate.
+        }
+      }
+      const shCandidate = path.join(dir, "gh");
+      if (isShebangFile(shCandidate)) {
+        const shResult = spawnSync("sh", [shCandidate, ...args], { ...options, windowsHide: true });
+        if (!shResult?.error || shResult.error.code !== "ENOENT") return shResult;
+      }
+    }
+  }
   return spawnSync("gh", args, { ...options, windowsHide: true });
 }
 
@@ -953,16 +1259,81 @@ function matchingAllowEntries(allowEntries, repo, branch) {
   return allowEntries.filter((entry) => entry.host === host && entry.owner === owner && entry.repo === name && entry.branch === branch);
 }
 
-/** Queries GitHub via `gh` for open pull requests on `(repo, branch)`. Fails closed as `unknown`. */
-function lookupOpenPrs(repo, branch, { spawnGh, env }) {
+function matchesSourceRepoPr(pr, sourceRepo, branch) {
+  if (!isRecord(pr)) return false;
+  const ref = typeof pr.headRefName === "string"
+    ? pr.headRefName
+    : (typeof pr.head?.ref === "string" ? pr.head.ref : null);
+  if (ref !== null && ref !== branch) return false;
+  if (typeof pr.head?.repo?.full_name === "string") {
+    return pr.head.repo.full_name.toLowerCase() === sourceRepo.nwo.toLowerCase();
+  }
+  if (typeof pr.headRepository?.nameWithOwner === "string") {
+    return pr.headRepository.nameWithOwner.toLowerCase() === sourceRepo.nwo.toLowerCase();
+  }
+  if (pr.isCrossRepository === true) {
+    const owner = typeof pr.headRepositoryOwner?.login === "string"
+      ? pr.headRepositoryOwner.login
+      : (typeof pr.head?.user?.login === "string" ? pr.head.user.login : null);
+    if (owner !== null && owner.toLowerCase() !== sourceRepo.owner.toLowerCase()) return false;
+    if (typeof pr.headRepository?.name === "string" && pr.headRepository.name.toLowerCase() !== sourceRepo.repo.toLowerCase()) return false;
+  }
+  if (pr.head?.repo == null && typeof pr.head?.user?.login === "string") {
+    return pr.head.user.login.toLowerCase() === sourceRepo.owner.toLowerCase();
+  }
+  return true;
+}
+
+/** Discovers other configured git remotes on the same GitHub host, prioritizing `upstream` and `origin`. */
+function discoverLocalSameHostRemotes(inv, repo, ctx) {
+  const raw = gitText(inv, ["config", "--get-regexp", "^remote\\..*\\.(push)?url$"], ctx);
+  if (!raw) return { priority: [], other: [] };
+  const byName = new Map();
+  for (const line of raw.split(/\r?\n/u)) {
+    const match = /^remote\.(.+)\.(?:push)?url\s+(.+)$/iu.exec(line.trim());
+    if (!match) continue;
+    const name = match[1].toLowerCase();
+    const parsed = parseGitHubRemote(match[2]);
+    if (!parsed || parsed.host !== repo.host) continue;
+    if (parsed.nwo.toLowerCase() === repo.nwo.toLowerCase()) continue;
+    const list = byName.get(name) || [];
+    list.push(parsed);
+    byName.set(name, list);
+  }
+  const seen = new Set([repo.nwo.toLowerCase()]);
+  const priority = [];
+  const other = [];
+  const collect = (list, target) => {
+    for (const candidate of list) {
+      const key = candidate.nwo.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      target.push(candidate);
+    }
+  };
+  for (const preferred of ["upstream", "origin"]) {
+    if (byName.has(preferred)) collect(byName.get(preferred), priority);
+  }
+  for (const [name, list] of byName.entries()) {
+    if (name === "upstream" || name === "origin") continue;
+    collect(list, other);
+  }
+  return { priority, other };
+}
+
+function lookupDestinationOpenPrs(repo, branch, ghEnv, { spawnGh }) {
   const result = spawnGh(
-    ["pr", "list", "--repo", repo.repoArg, "--head", branch, "--state", "open", "--json", "number,url,headRefName"],
-    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env },
+    [
+      "pr", "list",
+      "--repo", repo.repoArg,
+      "--head", branch,
+      "--state", "open",
+      "--json", "number,url,headRefName,headRepositoryOwner,headRepository,isCrossRepository",
+    ],
+    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv },
   );
   if (!result || result.error || result.status !== 0) {
-    const rawDetail = result?.error?.code || result?.error?.message || String(result?.stderr ?? "").trim() || `gh exited ${result?.status ?? "unknown"}`;
-    const cleanDetail = rawDetail.replace(/[\r\n]+/gu, " ").slice(0, 160);
-    return { state: "unknown", detail: `gh pr list failed (${cleanDetail})` };
+    return { state: "unknown", detail: `gh pr list failed (${sanitizeGhDetail(result)})` };
   }
   let parsed;
   try {
@@ -973,20 +1344,146 @@ function lookupOpenPrs(repo, branch, { spawnGh, env }) {
   if (!Array.isArray(parsed)) {
     return { state: "unknown", detail: "gh pr list did not return a JSON array" };
   }
-  const matching = parsed.filter((pr) => isRecord(pr) && (typeof pr.headRefName !== "string" || pr.headRefName === branch));
+  const matching = parsed
+    .filter((pr) => matchesSourceRepoPr(pr, repo, branch))
+    .map((pr) => ({
+      number: pr.number,
+      url: pr.url || pr.html_url || null,
+      headRefName: pr.headRefName || pr.head?.ref || branch,
+      repo,
+    }));
   return matching.length > 0
     ? { state: "open_pr", prs: matching }
     : { state: "no_open_pr", prs: [] };
+}
+
+function lookupUpstreamOpenPrs(upstreamRepo, sourceRepo, branch, ghEnv, { spawnGh }) {
+  const headQuery = encodeURIComponent(`${sourceRepo.owner}:${branch}`);
+  const endpoint = `repos/${upstreamRepo.owner}/${upstreamRepo.repo}/pulls?state=open&head=${headQuery}&per_page=100`;
+  const result = spawnGh(
+    ["api", "--hostname", upstreamRepo.host, endpoint],
+    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv },
+  );
+  if (!result || result.error || result.status !== 0) {
+    return { state: "unknown", detail: `gh api failed probing upstream ${upstreamRepo.repoArg} (${sanitizeGhDetail(result)})` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(String(result.stdout ?? ""));
+  } catch {
+    return { state: "unknown", detail: `gh api returned invalid JSON probing upstream ${upstreamRepo.repoArg}` };
+  }
+  if (!Array.isArray(parsed)) {
+    return { state: "unknown", detail: `gh api did not return a JSON array probing upstream ${upstreamRepo.repoArg}` };
+  }
+  const matching = parsed
+    .filter((pr) => matchesSourceRepoPr(pr, sourceRepo, branch))
+    .map((pr) => ({
+      number: pr.number,
+      url: pr.html_url || pr.url || null,
+      headRefName: pr.head?.ref || pr.headRefName || branch,
+      repo: upstreamRepo,
+    }));
+  return matching.length > 0
+    ? { state: "open_pr", prs: matching }
+    : { state: "no_open_pr", prs: [] };
+}
+
+function lookupForkParentRepos(repo, ghEnv, { spawnGh }) {
+  const result = spawnGh(
+    ["api", "--hostname", repo.host, `repos/${repo.owner}/${repo.repo}`],
+    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv },
+  );
+  if (!result || result.error || result.status !== 0) {
+    return { ok: false, detail: `gh api failed checking fork metadata for ${repo.repoArg} (${sanitizeGhDetail(result)})` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(String(result.stdout ?? ""));
+  } catch {
+    return { ok: false, detail: `gh api returned invalid JSON checking fork metadata for ${repo.repoArg}` };
+  }
+  if (!isRecord(parsed)) {
+    return { ok: false, detail: `gh api did not return repository metadata object for ${repo.repoArg}` };
+  }
+  if (parsed.fork !== true) return { ok: true, upstreams: [] };
+  const upstreams = [];
+  const seen = new Set([repo.nwo.toLowerCase()]);
+  for (const fullName of [parsed.parent?.full_name, parsed.source?.full_name]) {
+    const candidate = parseFullNameOnHost(repo.host, fullName);
+    if (!candidate) continue;
+    const key = candidate.nwo.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    upstreams.push(candidate);
+  }
+  return { ok: true, upstreams };
+}
+
+/**
+ * Queries GitHub via `gh` for open pull requests on `(repo, branch)` and, when none exist directly on `repo`,
+ * probes same-host upstream repositories (local `upstream`/`origin`/other remotes plus GitHub fork `parent`/`source`).
+ * Fails closed as `unknown` on any probe error.
+ */
+function lookupOpenPrs(inv, repo, branch, ctx) {
+  const ghEnv = buildGhEnv(repo, ctx);
+  const direct = lookupDestinationOpenPrs(repo, branch, ghEnv, ctx);
+  if (direct.state !== "no_open_pr") return direct;
+
+  const probed = new Set([repo.nwo.toLowerCase()]);
+  let probeCount = 0;
+  const probeUpstream = (candidate) => {
+    const key = candidate.nwo.toLowerCase();
+    if (probed.has(key) || probeCount >= MAX_UPSTREAM_PROBES) return null;
+    probed.add(key);
+    probeCount += 1;
+    const res = lookupUpstreamOpenPrs(candidate, repo, branch, ghEnv, ctx);
+    return res.state === "no_open_pr" ? null : res;
+  };
+
+  const { priority, other } = discoverLocalSameHostRemotes(inv, repo, ctx);
+  for (const candidate of priority) {
+    const hit = probeUpstream(candidate);
+    if (hit) return hit;
+  }
+
+  const forkMeta = lookupForkParentRepos(repo, ghEnv, ctx);
+  if (!forkMeta.ok) return { state: "unknown", detail: forkMeta.detail };
+  for (const candidate of forkMeta.upstreams) {
+    const hit = probeUpstream(candidate);
+    if (hit) return hit;
+  }
+
+  for (const candidate of other) {
+    const hit = probeUpstream(candidate);
+    if (hit) return hit;
+  }
+
+  return { state: "no_open_pr", prs: [] };
 }
 
 function buildForcePushDenial({ repo, branch, prs, unknownDetail }) {
   const targetLabel = repo && branch ? `${repo.repoArg} branch ${branch}` : repo ? repo.repoArg : "an unresolved destination";
   const allowExample = repo && branch ? `${repo.repoArg}:${branch}` : "<owner>/<repo>:<branch>";
   if (prs && prs.length > 0) {
-    const prList = prs.map((pr) => (pr.url ? `#${pr.number} (${pr.url})` : `#${pr.number}`)).join(", ");
+    const prList = prs.map((pr) => {
+      const ref = pr.repo && repo && pr.repo.repoArg !== repo.repoArg ? `${pr.repo.repoArg}#${pr.number}` : `#${pr.number}`;
+      return pr.url ? `${ref} (${pr.url})` : ref;
+    }).join(", ");
     return `${FORCE_PUSH_FIRST_SENTENCE} Desk refused this force push to ${targetLabel} because open PR ${prList} uses that branch. To remove a stray committed file without rewriting PR history, run git rm --cached <path>, make a new commit, and push normally. If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH="${allowExample}" (server branch protections still apply).`;
   }
   return `${FORCE_PUSH_FIRST_SENTENCE} Desk refused this force push to ${targetLabel} because open-PR status is unknown (${unknownDetail}), and an unknown status is never treated as having no open PR. To remove a stray committed file without rewriting history, run git rm --cached <path>, make a new commit, and push normally. If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH="${allowExample}" (server branch protections still apply).`;
+}
+
+function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
+  const num = Number(pr.number);
+  const destMatches = matchingAllowEntries(allowEntries, destRepo, branch);
+  if (destMatches.some((entry) => entry.prNumber === num)) return true;
+  if (pr.repo && pr.repo.repoArg !== destRepo.repoArg) {
+    const prRepoMatches = matchingAllowEntries(allowEntries, pr.repo, branch);
+    if (prRepoMatches.some((entry) => entry.prNumber === num)) return true;
+  }
+  return false;
 }
 
 function checkForcePush(inv, ctx) {
@@ -994,7 +1491,7 @@ function checkForcePush(inv, ctx) {
   if (!parsed.isForcePush) return null;
 
   const { repo, targets } = resolvePushTargets(inv, parsed, ctx);
-  const allowEntries = parseAllowEntries(ctx.env.DESK_ALLOW_OPEN_PR_FORCE_PUSH);
+  const allowEntries = parseAllowEntries(envGet(ctx.env, "DESK_ALLOW_OPEN_PR_FORCE_PUSH", ctx.platform));
 
   for (const target of targets) {
     if (target.unknown || !repo) {
@@ -1004,11 +1501,10 @@ function checkForcePush(inv, ctx) {
     if (matches.some((entry) => entry.prNumber === null)) {
       continue;
     }
-    const lookup = lookupOpenPrs(repo, target.branch, ctx);
+    const lookup = lookupOpenPrs(inv, repo, target.branch, ctx);
     if (lookup.state === "no_open_pr") continue;
     if (lookup.state === "open_pr") {
-      const allowedPrNumbers = new Set(matches.map((entry) => entry.prNumber).filter((n) => n !== null));
-      if (allowedPrNumbers.size > 0 && lookup.prs.every((pr) => allowedPrNumbers.has(Number(pr.number)))) {
+      if (lookup.prs.every((pr) => prAllowedByEntries(allowEntries, repo, pr, target.branch))) {
         continue;
       }
       return buildForcePushDenial({ repo, branch: target.branch, prs: lookup.prs, unknownDetail: null });
@@ -1265,10 +1761,12 @@ function decide(payload, options = {}) {
     if (phase === "post" && postToolFailed(payload)) return {};
 
     const env = options.env ?? process.env;
-    const homeDir = options.homeDir ?? os.homedir();
+    const platform = options.platform ?? process.platform;
+    const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
     const initialCwd = typeof payload.cwd === "string" && payload.cwd.trim() !== "" ? payload.cwd : process.cwd();
     const ctx = {
       env,
+      platform,
       homeDir,
       spawnGit: options.spawnGit ?? defaultSpawnGit,
       spawnGh: options.spawnGh ?? defaultSpawnGh,

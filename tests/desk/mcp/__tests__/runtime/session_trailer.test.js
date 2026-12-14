@@ -312,12 +312,20 @@ test("a pre-push hook chained back to its own Desk copy by another tool ends ins
   assert.equal(result.status, 0, result.stderr)
 })
 
-function makeFakeGh(binDir, { exitCode = 0, stdout = "[]", stderr = "" }) {
+function makeFakeGh(binDir, { exitCode = 0, stdout = "[]", stderr = "", apiStdout = '{"fork":false}', apiExitCode = 0, pullsStdout = "[]", pullsExitCode = 0, pullsStderr = "", checkScript = "" }) {
   mkdirSync(binDir, { recursive: true })
+  const esc = (s) => s.replace(/'/gu, "'\\''")
   const script = [
-    `#!/bin/sh`,
-    stdout ? `printf '%s\\n' '${stdout.replace(/'/gu, "'\\''")}'` : "",
-    stderr ? `printf '%s\\n' '${stderr.replace(/'/gu, "'\\''")}' >&2` : "",
+    "#!/bin/sh",
+    checkScript,
+    'if [ "$1" = "api" ]; then',
+    '  case "$*" in',
+    `    */pulls\\?*) ${pullsStdout ? `printf '%s\\n' '${esc(pullsStdout)}'; ` : ""}${pullsStderr ? `printf '%s\\n' '${esc(pullsStderr)}' >&2; ` : ""}exit ${pullsExitCode} ;;`,
+    `    *) ${apiStdout ? `printf '%s\\n' '${esc(apiStdout)}'; ` : ""}exit ${apiExitCode} ;;`,
+    "  esac",
+    "fi",
+    stdout ? `printf '%s\\n' '${esc(stdout)}'` : "",
+    stderr ? `printf '%s\\n' '${esc(stderr)}' >&2` : "",
     `exit ${exitCode}`,
   ].filter(Boolean).join("\n") + "\n"
   writeFileSync(path.join(binDir, "gh"), script)
@@ -398,4 +406,82 @@ test("pre-push refuses non-fast-forward agent force pushes on open PRs and unkno
   // Human push (no session ID) -> untouched by pre-push guard.
   const humanPush = git(dir, ["push", "--force", "origin", "feature"])
   assert.equal(humanPush.status, 0, humanPush.stderr)
+})
+
+test("pre-push routes microsoft.ghe.com auth via COPILOT_GH_ACCOUNT_* and ~/.local/bin/gh and catches upstream fork open PRs", async () => {
+  const { dir, firstSha, secondSha } = await nonFastForwardFixture()
+  ok(git(dir, ["remote", "set-url", "origin", "https://microsoft.ghe.com/bic/lobster.git"]))
+  ok(git(dir, ["remote", "add", "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"]))
+  const prePush = path.join(dir, ".git", "hooks", "pre-push")
+  const stdinLine = `refs/heads/feature ${firstSha} refs/heads/feature ${secondSha}\n`
+
+  const fakeHome = path.join(dir, "..", "ghe-home")
+  const localBin = path.join(fakeHome, ".local", "bin")
+  const bundledBin = path.join(dir, "..", "bundled-gh")
+  makeFakeGh(bundledBin, { exitCode: 1, stdout: "", stderr: "HTTP 401: Bad credentials (https://api.microsoft.ghe.com/graphql)" })
+
+  const authCheck = [
+    '[ "$GH_HOST" = "microsoft.ghe.com" ] || { echo "bad GH_HOST=$GH_HOST" >&2; exit 1; }',
+    '[ "$GH_TOKEN" = "ghu_prepush_ghe_secret" ] || { echo "bad GH_TOKEN" >&2; exit 1; }',
+    '[ "$GH_ENTERPRISE_TOKEN" = "ghu_prepush_ghe_secret" ] || { echo "bad GH_ENTERPRISE_TOKEN" >&2; exit 1; }',
+    '[ -z "${GITHUB_TOKEN:-}" ] || { echo "GITHUB_TOKEN still set" >&2; exit 1; }',
+  ].join("\n")
+  const upstreamPrJson = JSON.stringify([{
+    number: 35309,
+    html_url: "https://microsoft.ghe.com/bic/lobster/pull/35309",
+    head: { ref: "feature", user: { login: "arimendelow" }, repo: { full_name: "arimendelow/lobster" } },
+  }])
+  makeFakeGh(localBin, {
+    stdout: "[]",
+    apiStdout: '{"fork":true,"parent":{"full_name":"bic/lobster"}}',
+    pullsStdout: upstreamPrJson,
+    checkScript: authCheck,
+  })
+
+  const userProfileKey = Object.keys(baseEnv).find((key) => key.toLowerCase() === "userprofile") ?? "USERPROFILE"
+  const gheEnv = envWithPathPrefix(bundledBin, {
+    HOME: fakeHome,
+    [userProfileKey]: fakeHome,
+    COPILOT_AGENT_SESSION_ID: "agent-ghe",
+    GH_HOST: "github.com",
+    GH_TOKEN: "gho_wrong_github_com",
+    GITHUB_TOKEN: "ghp_wrong_github_com",
+    COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: "ghu_prepush_ghe_secret",
+  })
+
+  // Upstream PR found via ~/.local/bin/gh (even though bundledBin precedes it on PATH) -> REFUSED naming upstream PR URL, zero token leak!
+  const upDeny = spawnSync("sh", [prePush, "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"], {
+    cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...gheEnv }, timeout: 60000,
+  })
+  assert.notEqual(upDeny.status, 0)
+  assert.match(upDeny.stderr, /microsoft\.ghe\.com\/bic\/lobster#35309/u)
+  assert.match(upDeny.stderr, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
+  assert.ok(!upDeny.stderr.includes("ghu_prepush_ghe_secret"), "must never leak token")
+
+  // Neither fork nor upstream has an open PR -> ALLOWED!
+  makeFakeGh(localBin, {
+    stdout: "[]",
+    apiStdout: '{"fork":true,"parent":{"full_name":"bic/lobster"}}',
+    pullsStdout: "[]",
+    checkScript: authCheck,
+  })
+  const upAllow = spawnSync("sh", [prePush, "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"], {
+    cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...gheEnv }, timeout: 60000,
+  })
+  assert.equal(upAllow.status, 0, upAllow.stderr)
+
+  // Upstream probe error fails closed without leaking tokens.
+  makeFakeGh(localBin, {
+    stdout: "[]",
+    pullsStdout: "",
+    pullsStderr: "HTTP 502 Bad Gateway",
+    pullsExitCode: 1,
+    checkScript: authCheck,
+  })
+  const upFail = spawnSync("sh", [prePush, "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"], {
+    cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...gheEnv }, timeout: 60000,
+  })
+  assert.notEqual(upFail.status, 0)
+  assert.match(upFail.stderr, /open-PR status is unknown.*bic\/lobster/u)
+  assert.ok(!upFail.stderr.includes("ghu_prepush_ghe_secret"), "must never leak token")
 })
