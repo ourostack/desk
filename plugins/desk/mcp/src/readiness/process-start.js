@@ -137,10 +137,19 @@ export function readProcessStartSync(pid, { platform = process.platform, ...deps
 
 let selfStart = null
 
-/** This process's own start time, read once. */
+/** This process's own start time, cached once a read succeeds; a failed or null read is cleared so later calls retry. */
 export function readOwnProcessStart({ pid = process.pid, read = readProcessStart } = {}) {
-  selfStart ??= Promise.resolve().then(() => read(pid)).catch(() => null)
-  return selfStart
+  if (selfStart !== null) return selfStart
+  const pending = Promise.resolve()
+    .then(() => read(pid))
+    .catch(() => null)
+    .then((value) => {
+      const start = typeof value === "string" && value !== "" ? value : null
+      if (start === null && selfStart === pending) selfStart = null
+      return start
+    })
+  selfStart = pending
+  return pending
 }
 
 /** Forget the cached value (tests only). */

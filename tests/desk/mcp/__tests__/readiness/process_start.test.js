@@ -144,7 +144,7 @@ test("the synchronous readers give the values the async ones do, from the same s
   assert.ok(ownWin32 === null || /^win32:/u.test(ownWin32))
 })
 
-test("this process's own start time is read once, and a failed read is no start time", async (t) => {
+test("this process's own start time is read once, and a failed read is not cached", async (t) => {
   t.after(resetOwnProcessStart)
   resetOwnProcessStart()
   let reads = 0
@@ -152,10 +152,32 @@ test("this process's own start time is read once, and a failed read is no start 
   assert.equal(await readOwnProcessStart({ pid: 5, read }), "test:5")
   assert.equal(await readOwnProcessStart({ pid: 6, read }), "test:5", "cached")
   assert.equal(reads, 1)
+
   resetOwnProcessStart()
-  assert.equal(await readOwnProcessStart({ read: async () => { throw new Error("boom") } }), null)
+  let attempts = 0
+  assert.equal(await readOwnProcessStart({ read: async () => { attempts += 1; return null } }), null)
+  assert.equal(await readOwnProcessStart({ read: async () => { attempts += 1; return "" } }), null)
+  assert.equal(await readOwnProcessStart({ read: async () => { attempts += 1; throw new Error("boom") } }), null)
+  assert.equal(await readOwnProcessStart({ read: () => { attempts += 1; throw new Error("sync boom") } }), null, "a reader that throws at once")
+  assert.equal(await readOwnProcessStart({ pid: 7, read: async (pid) => { attempts += 1; return `recovered:${pid}` } }), "recovered:7")
+  assert.equal(await readOwnProcessStart({ pid: 8, read: async () => { attempts += 1; return "should-not-run" } }), "recovered:7", "valid start stays cached")
+  assert.equal(attempts, 5)
+
+  // Concurrent callers share one in-flight read, and a stale failing read that settles after a reset never clears a newer cached read.
   resetOwnProcessStart()
-  assert.equal(await readOwnProcessStart({ read: () => { throw new Error("sync boom") } }), null, "a reader that throws at once")
+  let releaseFirst
+  const firstRead = new Promise((resolve) => { releaseFirst = resolve })
+  let concurrentReads = 0
+  const pendingA = readOwnProcessStart({ read: () => { concurrentReads += 1; return firstRead } })
+  const pendingB = readOwnProcessStart({ read: () => { concurrentReads += 1; return Promise.resolve("duplicate") } })
+  assert.equal(pendingA, pendingB, "in-flight read is shared")
+  resetOwnProcessStart()
+  assert.equal(await readOwnProcessStart({ read: async () => "replacement:1" }), "replacement:1")
+  releaseFirst(null)
+  assert.deepEqual(await Promise.all([pendingA, pendingB]), [null, null])
+  assert.equal(concurrentReads, 1, "only the first concurrent reader ran")
+  assert.equal(await readOwnProcessStart({ read: async () => "should-not-run" }), "replacement:1", "stale null settlement did not clear replacement")
+
   resetOwnProcessStart()
   assert.equal(await readOwnProcessStart(), await readProcessStart(process.pid), "the defaults read this process")
 })
