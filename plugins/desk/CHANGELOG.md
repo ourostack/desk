@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1144 — 2026-12-14
+
+Desk's MCP server now vendors Ouro UI v1.3.1071, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1143 — 2026-12-14
 
 **Mechanical safety-net vs watchdog guards, collective-fix rule, and non-parking guidance:** Replaced stale `"watchdog"` examples and labels in [docs/schedules.md](docs/schedules.md) with `"safety net"` and added a Watchdog vs Safety net contrast table (`30–60` min, default `45` min, zero-token `when` gate pointer) to both [docs/schedules.md](docs/schedules.md) and [coordinating-lanes](skills/coordinating-lanes/SKILL.md). Extended the Copilot `postToolUse` hook ([hooks/lib/safety-net.cjs](hooks/lib/safety-net.cjs)) with three fail-open Ouro AX guards — `<30` min recurring `save_session_automation` cadences, watchdog/heartbeat prompt phrasing without concrete recovery/launch/refill actions, and 2 consecutive read-only scheduled wakes — each explaining why clock-paced polling hurts and what to do instead (pull ready work immediately, use attached `bash(mode="async")` waiters or zero-token `when` gates, and keep a `45–60` min living crash/drop safety net). Added the collective-fix rule across [using-desk](skills/using-desk/SKILL.md), [coordinating-lanes](skills/coordinating-lanes/SKILL.md), and [lesson-capture](skills/lesson-capture/SKILL.md) (ship or file the durable guard rather than fixing only one session), and clarified in [coordinating-lanes](skills/coordinating-lanes/SKILL.md) that stopping to wait on subagents applies only when capacity is full or all authorized unblocked work is already running, with post-merge/CI/release checks kept on attached `bash(mode="async")` waiters rather than recurring timers.
