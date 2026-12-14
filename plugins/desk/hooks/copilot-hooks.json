@@ -41,7 +41,7 @@
       },
       {
         "type": "command",
-        "matcher": "create|edit|[a-z_]*image[a-z_]*",
+        "matcher": "create|edit|apply_patch|sql|[a-z_]*image[a-z_]*",
         "bash": "node \"${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs\"",
         "powershell": "node \"${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs\"",
         "timeoutSec": 5
