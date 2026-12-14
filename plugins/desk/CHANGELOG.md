@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1153 — 2026-12-14
+
+`readOwnProcessStart` now caches only a valid process start time and clears failed reads so later calls retry. This stops a cold Windows `Get-CimInstance` timeout from poisoning reused-PID sync lock takeovers for the rest of the process lifetime.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1152 — 2026-12-14
 
 Desk's MCP server now vendors Ouro UI v1.3.1077, moved by Ouro Current.
