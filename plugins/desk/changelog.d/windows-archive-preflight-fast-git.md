@@ -1,0 +1,1 @@
+Archive preflight now answers read-only `.git/index`, loose tree, blob hash, and clean-status checks (`ls-files -s`, `ls-tree`, `hash-object`, `diff --cached`, `ls-files --others`, and clean `diff --name-only`) directly through `fastGitAnswer` on plain checkouts, dropping `task_archive` pre-rename Git spawns on Windows from 15 to 0.
