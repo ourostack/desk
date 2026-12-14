@@ -32,6 +32,7 @@ import { replaceNextStep } from "../tools/task-body.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
+import { scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, publicationPolicy, publicationRecovery, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, clearPendingIsolation, closeSaved, readPendingIsolations, recordPendingIsolation, savesFor } from "./unmerged-saves.js"
@@ -150,32 +151,32 @@ export function blockedWords(reason, paths = [], blocking = []) {
 // Which local commits the remote does not have yet.
 // ---------------------------------------------------------------------------
 
+function readFailureOf(result) {
+  return {
+    status: result.status,
+    signal: result.signal,
+    code: typeof result.error?.code === "string" ? result.error.code : null,
+    message: typeof result.error?.message === "string" ? result.error.message : "",
+    stderr: result.stderr,
+    retried: result.retried,
+  }
+}
+
 /**
  * Like `undeliveredCommits`, but retains Git's exit status, signal, errno, stderr, and timeout-retry flag when the
- * read fails so callers can record and file bounded diagnostics instead of discarding the cause. Falls back to the
- * named tracking ref from `upstreamOf` when `@{u}` fails only because the remote's fetch rule omits this branch.
+ * read fails so callers can record and file bounded diagnostics instead of discarding the cause. When `upstream` is
+ * omitted, falls back to the named tracking ref from `upstreamOf` whenever `@{u}` itself fails to resolve (for example
+ * when the remote's fetch rule omits this branch, regardless of Git's locale).
  */
-export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD" }) {
+export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null }) {
   const git = runner(spawnGit, root)
   const list = (ref) => git(["rev-list", "--reverse", "--no-merges", "--right-only", "--cherry-pick", `${ref}...${head}`])
-  let result = list("@{u}")
-  if (result.status === 128 && /not stored as a remote-tracking branch/iu.test(result.stderr)) {
-    const upstream = upstreamOf(git)
-    if (upstream !== null) result = list(upstream.tracking)
+  let result = list(upstream ?? "@{u}")
+  if (upstream === null && result.status === 128 && git(["rev-parse", "--verify", "--quiet", "@{u}"]).status !== 0) {
+    const resolved = upstreamOf(git)
+    if (resolved !== null) result = list(resolved.tracking)
   }
-  if (result.status !== 0) {
-    return {
-      ok: false,
-      failure: {
-        status: result.status,
-        signal: result.signal,
-        code: typeof result.error?.code === "string" ? result.error.code : null,
-        message: typeof result.error?.message === "string" ? result.error.message : "",
-        stderr: result.stderr,
-        retried: result.retried,
-      },
-    }
-  }
+  if (result.status !== 0) return { ok: false, failure: readFailureOf(result) }
   const done = new Set(delivered)
   return { ok: true, commits: lines(result.stdout).filter((sha) => !done.has(sha)) }
 }
@@ -1108,13 +1109,21 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
   const topGit = top === root ? git : runner(spawnGit, top)
   const gitDir = git(["rev-parse", "--absolute-git-dir"]).stdout.trim()
-  const head = known?.head ?? git(["rev-parse", "HEAD"]).stdout.trim()
+  const headRead = known === null ? git(["rev-parse", "HEAD"]) : { status: 0, stdout: known.head, stderr: "", signal: null, error: null, retried: false }
+  const head = headRead.stdout.trim()
+  if (headRead.status !== 0 || !OBJECT_ID.test(head)) {
+    return failedState("pending_unreadable", scrubGitFailureDetail({ command: "git rev-parse", ...readFailureOf(headRead) }), { fetched: false, retried: headRead.retried })
+  }
   // Pull requests a rebuild replaced: closed once what replaced them is on main, with the evidence.
   const abandoned = []
   for (let attempt = 1; ; attempt += 1) {
     const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS)
     if (fetched.status !== 0) return failure(fetched, "fetch_failed")
-    const onto = git(["rev-parse", upstream.tracking]).stdout.trim()
+    const ontoRead = git(["rev-parse", upstream.tracking])
+    const onto = ontoRead.stdout.trim()
+    if (ontoRead.status !== 0 || !OBJECT_ID.test(onto)) {
+      return failedState("pending_unreadable", scrubGitFailureDetail({ command: "git rev-parse", ...readFailureOf(ontoRead) }), { fetched: true, retried: ontoRead.retried })
+    }
     let activeQuarantine = validQuarantineCheckpoint(topGit, quarantine, head, onto) ? quarantine : null
     let promoted = null
     const promo = promotePendingIsolation({ topGit, root, env, head, onto, activeQuarantine })
@@ -1132,11 +1141,20 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     }
 
     // Only commits inside the captured head are pushed, so only those may be acknowledged: HEAD can move during the fetch.
+    // Compare against the fetched `onto` commit directly rather than `@{u}`, so switching branches or detaching HEAD during
+    // fetch never breaks listing or compares against another branch's upstream.
     const effectiveDelivered = [...new Set([...delivered, ...(promoted?.delivered ?? [])])]
-    const commits = activeQuarantine === null ? undeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head }) : null
-    if (activeQuarantine === null && commits === null) {
-      return failedState("pending_unreadable", "Run the push again: git rev-list returned non-zero while listing local commits waiting to be pushed", promotedMeta(activeQuarantine, promoted))
+    const pending = activeQuarantine === null
+      ? readUndeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head, upstream: onto })
+      : null
+    if (activeQuarantine === null && !pending.ok) {
+      return failedState(
+        "pending_unreadable",
+        scrubGitFailureDetail({ command: "git rev-list", ...pending.failure }),
+        { ...promotedMeta(activeQuarantine, promoted), fetched: true, retried: pending.failure.retried },
+      )
     }
+    const commits = pending?.commits ?? null
     if (activeQuarantine === null && commits.length === 0) {
       if (promoted !== null) {
         return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: promoted.delivered, skipped: [], activeQuarantine: null, promoted })
@@ -1662,6 +1680,7 @@ function stageIdenticalTracked(git, target, stderr) {
  */
 function followsUpstream({ git, upstream, head, target }) {
   if (upstream.merge !== `refs/heads/${upstream.branch}`) return { state: "other_branch" }
+  if (git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== upstream.branch) return { state: "other_branch" }
   return catchUp({ git, upstream, head, target })
 }
 

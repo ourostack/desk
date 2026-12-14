@@ -1331,29 +1331,104 @@ test("#2187: repeated diverged task.md replays keep exactly one **Next step:** p
   assert.match(landed, /^- local 2$/mu)
 })
 
-test("#2187: deliver fails closed as pending_unreadable instead of throwing when rev-list fails after fetch", async () => {
+test("#2187 / #2674: deliver fails closed as pending_unreadable with scrubbed exit code and stderr when rev-list fails after fetch", async () => {
   const { desk } = await mkShared()
   await commit(desk, "tasks/a.md", "a\n", "a")
   let fetched = false
   const failAfterFetch = (cmd, args, opts) => {
     const out = spawnSync(cmd, args, opts)
     if (args.includes("fetch")) fetched = true
-    if (fetched && args.includes("--cherry-pick")) return { status: 128, stdout: "", stderr: "fatal: bad revision" }
+    if (fetched && args.includes("--cherry-pick")) {
+      return { status: 128, stdout: "", stderr: "fatal: unable to open '/Users/alice/secret-desk/.git/objects/pack/pack-1.idx': Permission denied\n" }
+    }
     return out
   }
   const outcome = deliver({ root: desk, spawnGit: failAfterFetch })
   assert.equal(outcome.state, "failed")
   assert.equal(outcome.reason, "pending_unreadable")
-  assert.match(outcome.error, /git rev-list returned non-zero/u)
+  assert.equal(outcome.fetched, true)
+  assert.equal(outcome.retried, false)
+  assert.equal(outcome.error, "git rev-list exited 128: fatal: unable to open '<redacted path>': Permission denied")
+  assert.doesNotMatch(outcome.error, /alice|secret-desk/u)
 })
 
-test("readUndeliveredCommits falls back to upstreamOf when remote fetch rules omit the branch, avoiding spurious pending_unreadable (#2206)", async () => {
+test("#2674: deliver compares against the fetched onto commit so detaching HEAD or switching branches during fetch still delivers without moving the new HEAD", async () => {
+  for (const switchDuringFetch of [
+    (desk) => git(desk, ["checkout", "-q", "--detach", "HEAD"]),
+    (desk) => git(desk, ["checkout", "-q", "-b", "untracked-wip"]),
+  ]) {
+    const { origin, desk, elsewhere } = await mkShared()
+    await commit(elsewhere, "tasks/remote.md", "remote\n", "remote change")
+    git(elsewhere, ["push", "-q", "origin", "main"])
+    await commit(desk, "tasks/local.md", "local\n", "local change")
+    const beforeHead = git(desk, ["rev-parse", "HEAD"]).trim()
+
+    let switched = false
+    const spawnGit = (cmd, args, opts) => {
+      const out = spawnSync(cmd, args, opts)
+      if (!switched && args.includes("fetch")) {
+        switched = true
+        switchDuringFetch(desk)
+      }
+      return out
+    }
+
+    const outcome = deliver({ root: desk, spawnGit })
+    assert.equal(outcome.state, "delivered", JSON.stringify(outcome))
+    assert.deepEqual(outcome.checkout, { state: "other_branch" })
+    assert.equal(bare(origin, ["show", "main:tasks/local.md"]), "local\n")
+    assert.equal(bare(origin, ["show", "main:tasks/remote.md"]), "remote\n")
+    assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), beforeHead, "switched or detached HEAD must not be moved")
+  }
+})
+
+test("#2674: deliver fails closed with scrubbed git rev-parse diagnostics when HEAD or fetched onto ref is unreadable or non-OID", async () => {
+  const { desk } = await mkShared()
+  await commit(desk, "tasks/a.md", "a\n", "a")
+
+  const badHeadExit = intercept((args) => args[2] === "rev-parse" && args[3] === "HEAD", () => ({ status: 128, stdout: "", stderr: "fatal: bad object HEAD\n" }))
+  const headFailed = deliver({ root: desk, spawnGit: badHeadExit })
+  assert.equal(headFailed.state, "failed")
+  assert.equal(headFailed.reason, "pending_unreadable")
+  assert.equal(headFailed.fetched, false)
+  assert.equal(headFailed.error, "git rev-parse exited 128: fatal: bad object HEAD")
+
+  const emptyHead = intercept((args) => args[2] === "rev-parse" && args[3] === "HEAD", () => ({ status: 0, stdout: "\n", stderr: "" }))
+  const headEmpty = deliver({ root: desk, spawnGit: emptyHead })
+  assert.equal(headEmpty.state, "failed")
+  assert.equal(headEmpty.reason, "pending_unreadable")
+  assert.equal(headEmpty.fetched, false)
+  assert.equal(headEmpty.error, "git rev-parse exited 0 (no stderr)")
+
+  const badOntoExit = intercept((args) => args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main", () => ({ status: 128, stdout: "", stderr: "fatal: ambiguous argument 'refs/remotes/origin/secret': unknown revision\n" }))
+  const ontoFailed = deliver({ root: desk, spawnGit: badOntoExit })
+  assert.equal(ontoFailed.state, "failed")
+  assert.equal(ontoFailed.reason, "pending_unreadable")
+  assert.equal(ontoFailed.fetched, true)
+  assert.equal(ontoFailed.error, "git rev-parse exited 128: fatal: ambiguous argument '<redacted ref>': unknown revision")
+  assert.doesNotMatch(ontoFailed.error, /secret/u)
+
+  const emptyOnto = intercept((args) => args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main", () => ({ status: 0, stdout: "\n", stderr: "" }))
+  const ontoEmpty = deliver({ root: desk, spawnGit: emptyOnto })
+  assert.equal(ontoEmpty.state, "failed")
+  assert.equal(ontoEmpty.reason, "pending_unreadable")
+  assert.equal(ontoEmpty.fetched, true)
+  assert.equal(ontoEmpty.error, "git rev-parse exited 0 (no stderr)")
+})
+
+test("readUndeliveredCommits falls back to upstreamOf when remote fetch rules omit the branch, even with localized @{u} errors (#2206, #2674)", async () => {
   const { origin, desk } = await mkShared()
   await commit(desk, "tasks/custom-refspec.md", "hello\n", "custom refspec")
   const sha = git(desk, ["rev-parse", "HEAD"]).trim()
   // Remote fetch rule no longer maps main, so `@{u}` fails even though `refs/remotes/origin/main` exists.
   git(desk, ["config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"])
   assert.deepEqual(readUndeliveredCommits({ root: desk }), { ok: true, commits: [sha] })
+  // Localized non-English stderr on `@{u}` still falls back because `rev-parse --verify --quiet @{u}` fails.
+  const localized = intercept(
+    (args) => args.includes("--cherry-pick") && args.some((arg) => arg.startsWith("@{u}...")),
+    () => ({ status: 128, stdout: "", stderr: "fatal: Upstream-Branch ist nicht als Remote-Tracking-Branch gespeichert\n" }),
+  )
+  assert.deepEqual(readUndeliveredCommits({ root: desk, spawnGit: localized }), { ok: true, commits: [sha] })
   assert.deepEqual(undeliveredCommits({ root: desk }), [sha])
   assert.deepEqual(await runPushWorker({ root: desk, env: process.env, clock: instantClock, fileProblem: () => assert.fail("must not file") }), { result: "ok" })
   assert.equal(bare(origin, ["show", "main:tasks/custom-refspec.md"]), "hello\n")
