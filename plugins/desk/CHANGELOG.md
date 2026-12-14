@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1150 — 2026-12-14
+
+Desk's MCP server now vendors Ouro UI v1.3.1075, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1149 — 2026-12-14
 
 Desk's open-PR force-push guards ([`hooks/lib/git-guard.cjs`](hooks/lib/git-guard.cjs) and the installed `pre-push` hook from [`mcp/src/runtime/session-trailer.js`](mcp/src/runtime/session-trailer.js)) now prepare host-scoped `gh` credentials and `PATH` routing for `*.ghe.com` repositories and probe same-host upstream repositories on fork pushes.
