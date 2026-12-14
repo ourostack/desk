@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1181 — 2026-12-14
+
+Desk's MCP server now vendors Ouro UI v1.3.1104, moved by Ouro Current.
+
+Delivery now compares captured local commits against the fetched upstream commit ID instead of `@{u}`, so switching branches or detaching `HEAD` during `git fetch` still pushes those commits and leaves the new `HEAD` untouched ([deliver](mcp/src/runtime/deliver.js)). `readUndeliveredCommits` falls back to `upstreamOf` whenever `@{u}` fails to resolve in any Git locale, and `deliver` validates `HEAD` and the fetched upstream commit ID while reporting bounded, public-safe Git exit codes and scrubbed stderr on `pending_unreadable` failures ([sync-worker](mcp/src/runtime/sync-worker.js), [argv-safe-reason](mcp/src/runtime/argv-safe-reason.js)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1180 — 2026-12-14
 
 Desk's MCP server now vendors Ouro UI v1.3.1103, moved by Ouro Current.
