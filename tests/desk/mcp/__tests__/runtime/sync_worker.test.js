@@ -247,6 +247,20 @@ test("acquireSyncLock reuses readOwnProcessStart for this process and reads othe
   otherDefaultLock.release()
 })
 
+test("a transient null readOwnProcessStart failure does not block later reused-pid lock takeover", async (t) => {
+  t.after(resetOwnProcessStart)
+  resetOwnProcessStart()
+  assert.equal(await readOwnProcessStart({ read: async () => null }), null)
+
+  const root = await mkTempRoot("desk-sync-worker-lock-")
+  writeLockFile(root, process.env, { token: "reused-pid", pid: process.pid, start: "not-the-real-start" })
+  const lock = await acquireSyncLock({ root, env: process.env })
+  assert.notEqual(lock, null)
+  assert.notEqual(readLockFile(root, process.env).token, "reused-pid")
+  assert.equal(typeof (await readOwnProcessStart()), "string")
+  lock.release()
+})
+
 test("a corrupt (unparseable) lock file is treated as already gone, and taken over", async () => {
   const root = await mkTempRoot("desk-sync-worker-lock-")
   const file = resolveSyncLockPath({ root, env: process.env })

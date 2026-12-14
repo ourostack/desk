@@ -1,0 +1,1 @@
+`readOwnProcessStart` now caches only a valid process start time and clears failed reads so later calls retry. This stops a cold Windows `Get-CimInstance` timeout from poisoning reused-PID sync lock takeovers for the rest of the process lifetime.
