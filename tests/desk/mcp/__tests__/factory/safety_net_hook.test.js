@@ -202,3 +202,159 @@ test("registered copilot-safety-net.cjs hook runs cleanly through copilot-hooks.
   const huge = await run("x".repeat(270000))
   assert.deepEqual([huge.code, JSON.parse(huge.stdout)], [0, {}])
 }))
+
+test("Guard A flags <30m recurring save_session_automation cadences with orienting WHY + WHAT-instead guidance and leaves 45m / clear / once clean", () => scratch(async ctx => {
+  await writeEvents(ctx, baseEvents(ctx))
+  const actionPrompt = "Safety net: recover stalled or dropped lanes, land green PRs, and launch the next ready work immediately."
+
+  const shortCall = await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 12, prompt: actionPrompt }, JSON.stringify(receipt()), { toolCallId: "save-12" }),
+    { env: ctx.env, now: () => NOW },
+  )
+  assert.match(shortCall.additionalContext, /\[DESK_SAFETY_NET\].*12-min recurring automation.*polling watchdog/u)
+  assert.match(shortCall.additionalContext, /Why that hurts:.*automatic completion notifications.*burns turns.*stalls unblocked work/u)
+  assert.match(shortCall.additionalContext, /What to do instead and why:.*desk_ready.*bash\(mode="async"\).*zero-token `when` gate.*45–60 min living safety net.*updated as work lands/u)
+
+  // Same toolCallId is deduplicated.
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 12, prompt: actionPrompt }, JSON.stringify(receipt()), { toolCallId: "save-12" }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+
+  // 45 min and 30 min with action-oriented prompt are clean.
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 45, prompt: actionPrompt }, JSON.stringify(receipt()), { toolCallId: "save-45" }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 30, prompt: actionPrompt }, JSON.stringify(receipt()), { toolCallId: "save-30" }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+
+  // clear: true, one-shot wakes, and failed calls stay silent.
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { clear: true }, JSON.stringify({ sessionId: ID }), { toolCallId: "save-clear" }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "once", run_at: future(1), prompt: actionPrompt }, JSON.stringify(receipt({ interval: "once" })), { toolCallId: "save-once" }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 10, prompt: actionPrompt }, "error", { toolCallId: "save-fail", toolResult: { resultType: "failure", textResultForLlm: "error" } }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+}))
+
+test("Guard B flags watchdog/heartbeat prompts with orienting WHY + WHAT-instead guidance, combines with Guard A on short cadence, and allows action-oriented safety nets", () => scratch(async ctx => {
+  const events = baseEvents(ctx)
+  await writeEvents(ctx, events)
+
+  const passiveWatchdog = await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 45, prompt: "Watchdog: check status and report if lanes are still busy." }, JSON.stringify(receipt()), { toolCallId: "p-1" }),
+    { env: ctx.env, now: () => NOW },
+  )
+  assert.match(passiveWatchdog.additionalContext, /\[DESK_SAFETY_NET\].*status-checking watchdog.*crash\/drop safety net/u)
+  assert.match(passiveWatchdog.additionalContext, /Why that hurts:.*automatic completion notifications/u)
+  assert.match(passiveWatchdog.additionalContext, /What to do instead and why:.*desk_ready.*bash\(mode="async"\).*zero-token `when` gate.*45–60 min living safety net/u)
+
+  const peekAndWait = await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 45, prompt: "Heartbeat: peek at children and wait for the next wake." }, JSON.stringify(receipt()), { toolCallId: "p-2" }),
+    { env: ctx.env, now: () => NOW },
+  )
+  assert.match(peekAndWait.additionalContext, /\[DESK_SAFETY_NET\].*status-checking watchdog.*Why that hurts:.*What to do instead and why:/u)
+
+  // Watchdog phrasing alongside short cadence flags both cadence and prompt shape with full WHY + WHAT-instead guidance.
+  const both = await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 12, prompt: "Watchdog: check lanes and launch next work." }, JSON.stringify(receipt()), { toolCallId: "p-3" }),
+    { env: ctx.env, now: () => NOW },
+  )
+  assert.match(both.additionalContext, /\[DESK_SAFETY_NET\].*12-min automation.*polling watchdog.*Why that hurts:.*What to do instead and why:.*45–60 min living safety net/u)
+
+  // Action-oriented safety-net prompts (including explicit negation of watchdog) are clean.
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 45, prompt: "Safety net: recover dead or stalled lanes, land green PRs, and launch the next ready work immediately." }, JSON.stringify(receipt()), { toolCallId: "p-4" }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+  assert.deepEqual(await checkSafetyNet(
+    hookPayload(ctx, "save_session_automation", { interval: "minutes", every_minutes: 45, prompt: "45m living safety net (NOT a passive watchdog; launch straight into active work on this same wake). Recover stalled lanes and refill free capacity." }, JSON.stringify(receipt()), { toolCallId: "p-5" }),
+    { env: ctx.env, now: () => NOW },
+  ), {})
+
+  // A prior Guard A/B hook.end warning does not suppress the parallel-lane attachment prompt after clearing.
+  events.push(
+    { type: "hook.end", timestamp: START, data: { hookType: "postToolUse", output: passiveWatchdog } },
+    ...toolPair("t1", "task", { mode: "background" }, { agent_id: "a1" }),
+    ...toolPair("t2", "task", { mode: "background" }, { agent_id: "a2" }),
+  )
+  await writeEvents(ctx, events)
+  const attach = await checkSafetyNet(hookPayload(ctx, "task", { mode: "background" }, JSON.stringify({ agent_id: "a2" }), { toolCallId: "t2" }), { env: ctx.env, now: () => NOW })
+  assert.match(attach.additionalContext, /\[DESK_SAFETY_NET\].*2 parallel lanes.*45–60 min living safety net/u)
+}))
+
+test("Guard C flags 2 consecutive read-only scheduled wakes with orienting WHY + WHAT-instead guidance and resets when a wake launches or mutates work", () => scratch(async ctx => {
+  // Real Copilot app scheduled wake shape: source "system", <session_automation> in transformedContent, reused interactionId across wakes.
+  const wakeEvent = (msgId, text = "Safety net wake.") => ({
+    type: "user.message",
+    timestamp: START,
+    data: {
+      source: "system",
+      messageId: msgId,
+      interactionId: "shared-automation-interaction",
+      agentMode: "autopilot",
+      content: text,
+      transformedContent: `<current_datetime>${START}</current_datetime>\n\n<session_automation>\nThis prompt was triggered by a scheduled automation, not written by the user.\n</session_automation>\n\n${text}`,
+    },
+  })
+
+  // 1st read-only wake -> silent.
+  const events = [
+    ...baseEvents(ctx),
+    wakeEvent("wake-1"),
+    ...toolPair("r1", "get_sessions_status", {}, { sessions: [] }),
+    { type: "assistant.turn_end", timestamp: START, data: {} },
+  ]
+  await writeEvents(ctx, events)
+  assert.deepEqual(await checkSafetyNet(hookPayload(ctx, "get_sessions_status", {}, JSON.stringify({ sessions: [] }), { toolCallId: "r1" }), { env: ctx.env, now: () => NOW }), {})
+
+  // 2nd consecutive read-only wake -> flagged once, deduplicated across subsequent peeks in the same wake.
+  events.push(
+    wakeEvent("wake-2"),
+    ...toolPair("r2", "get_sessions_status", {}, { sessions: [] }),
+  )
+  await writeEvents(ctx, events)
+  const warn = await checkSafetyNet(hookPayload(ctx, "get_sessions_status", {}, JSON.stringify({ sessions: [] }), { toolCallId: "r2" }), { env: ctx.env, now: () => NOW })
+  assert.match(warn.additionalContext, /\[DESK_SAFETY_NET\].*2 consecutive scheduled wakes.*peek-log-sleep watchdog/u)
+  assert.match(warn.additionalContext, /Why that hurts:.*automatic completion notifications.*empty heartbeats/u)
+  assert.match(warn.additionalContext, /What to do instead and why:.*desk_ready.*bash\(mode="async"\).*zero-token `when` gate.*45–60 min living safety net.*clear: true/u)
+  assert.deepEqual(await checkSafetyNet(hookPayload(ctx, "read_agent", { agent_id: "a1" }, JSON.stringify({ status: "running" }), { toolCallId: "r2b" }), { env: ctx.env, now: () => NOW }), {})
+
+  // Launching a lane in Wake 2 resets the streak, so Wake 3's read-only check is clean.
+  events.push(
+    ...toolPair("launch-1", "create_session", { name: "fix-lane" }, { project_session_id: "child-fix" }),
+    wakeEvent("wake-3"),
+    ...toolPair("r3", "get_sessions_status", {}, { sessions: [{ id: "child-fix", status: "busy" }] }),
+  )
+  await writeEvents(ctx, events)
+  assert.deepEqual(await checkSafetyNet(hookPayload(ctx, "get_sessions_status", {}, JSON.stringify({ sessions: [{ id: "child-fix", status: "busy" }] }), { toolCallId: "r3" }), { env: ctx.env, now: () => NOW }), {})
+
+  // Wake 4 also read-only after read-only Wake 3 -> flagged again (now with content-embedded <session_automation> too).
+  events.push(
+    { type: "user.message", timestamp: START, data: { source: "system", messageId: "wake-4", content: "<session_automation>\nSafety net wake.\n</session_automation>" } },
+    ...toolPair("r4", "get_sessions_status", {}, { sessions: [{ id: "child-fix", status: "busy" }] }),
+  )
+  await writeEvents(ctx, events)
+  const warnAgain = await checkSafetyNet(hookPayload(ctx, "get_sessions_status", {}, JSON.stringify({ sessions: [{ id: "child-fix", status: "busy" }] }), { toolCallId: "r4" }), { env: ctx.env, now: () => NOW })
+  assert.match(warnAgain.additionalContext, /\[DESK_SAFETY_NET\].*2 consecutive scheduled wakes.*Why that hurts:.*What to do instead and why:/u)
+
+  // Cross-session agent messages mentioning <session_automation> in prose do not count as scheduled wakes.
+  const proseOnly = [
+    ...baseEvents(ctx),
+    { type: "user.message", timestamp: START, data: { source: "agent-parent", messageId: "m1", content: "Track <session_automation> messages in foldEvent()." } },
+    ...toolPair("p1", "get_sessions_status", {}, { sessions: [] }),
+    { type: "user.message", timestamp: START, data: { source: "agent-parent", messageId: "m2", content: "Another message mentioning <session_automation>." } },
+    ...toolPair("p2", "get_sessions_status", {}, { sessions: [] }),
+  ]
+  await writeEvents(ctx, proseOnly)
+  assert.deepEqual(await checkSafetyNet(hookPayload(ctx, "get_sessions_status", {}, JSON.stringify({ sessions: [] }), { toolCallId: "p2" }), { env: ctx.env, now: () => NOW }), {})
+}))

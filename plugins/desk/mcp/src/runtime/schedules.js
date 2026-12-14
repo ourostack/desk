@@ -29,7 +29,7 @@ function problem(code, thing, probably, look, fix) {
 
 const isText = (value) => typeof value === "string" && value.trim() !== ""
 
-/** The schedules in a config file's text, validated. A bad entry is an error, never a silent drop: a dropped schedule would stop a watchdog. */
+/** The schedules in a config file's text, validated. A bad entry is an error, never a silent drop: a dropped schedule would stop a safety net. */
 export function parseScheduleConfig(raw, file) {
   const bad = (what) => problem("desk_schedules_config_invalid", "schedules config", `${file} ${what}, probably a hand edit`, "open the file and compare it with docs/schedules.md", "correct the entry and run the command again")
   let parsed

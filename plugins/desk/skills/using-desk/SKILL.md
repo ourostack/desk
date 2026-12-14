@@ -13,7 +13,7 @@ The human supplies intent, constraints, authority and endpoint. The agent owns e
 
 ## Alignment, then ownership
 
-Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A request to start, permission over a target, or a surface nobody can answer is not go: on new work, send that note ending "Say go and I'll start on <outcome>.", then stop without editing files. Use plain chat, no question forms. Answer a question; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates. How to ask: `interaction-style` §6.
+Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A start request, target permission, or unanswerable surface is not go: on new work, send that note ending "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates. How to ask: `interaction-style` §6.
 
 ## Delivery and sign-off
 
@@ -39,7 +39,7 @@ Every factual claim to a human or an agent, drafts included, carries an inline l
 
 ## Own the stack
 
-When tools or rules get in your way, work around them with ordinary tools, never past a safeguard or permission denial, then file the tool's bug with evidence: `friction_add` opens an issue on its repo for its drain. Ari's agents own those tools; others' agents file it and ping Ari. Start no unrequested repair work (`desk-problem`). If rules conflict or confuse, say so and log friction; you must not be silently confused.
+When tools or rules get in your way, work around them with ordinary tools, never past a safeguard or permission denial, then file the tool's bug with evidence: `friction_add` opens an issue on its repo for its drain. Never fix a systemic trap only for this session: ship or file the guard so every agent inherits it. Ari's agents own them; others' agents file it and ping Ari. Start no unrequested repair work (`desk-problem`). If rules conflict, say so and log friction; you must not be silently confused.
 
 ## Engineering work
 
@@ -51,8 +51,8 @@ Before the first write, verify the checkout matches the task's recorded source. 
 
 ## Durable context
 
-Durable state lives on `main` in the desk (card, `log`, `handoffs/`) or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`). One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`). One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; same if told not to boot; a read-only child only reads at startup. A brief's quoted go, relayed by the root, satisfies a project confirm-first rule for its scope only, never a managed safeguard or denial. The brief carries what it needs (`work-orchestration`); a child never calls task_focus.
+A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; same if told not to boot; read-only children read only. A root-relayed quoted go satisfies a confirm-first rule for its scope only, never a safeguard or denial. The brief carries what it needs (`work-orchestration`); a child never calls task_focus.

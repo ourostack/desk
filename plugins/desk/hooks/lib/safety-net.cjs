@@ -2,8 +2,9 @@
 
 // Copilot postToolUse safety-net check (#2375): when an unattended or autopilot coordinator spawns >=2 parallel lanes
 // (background `task` subagents and/or coordinated app children) without an active session safety-net automation, prompts
-// attachment once (atomically deduplicated across concurrent hook processes), reconciles attachment and clears, and
-// emits one terminal-cleanup reminder only when every tracked lane has positive terminal evidence.
+// attachment once (atomically deduplicated across concurrent hook processes), flags watchdog cadences (<30m), watchdog
+// prompt phrasing, and consecutive read-only scheduled wakes, reconciles attachment and clears, and emits one
+// terminal-cleanup reminder only when every tracked lane has positive terminal evidence.
 // Host-capability-aware, fail-open, read-only toward host APIs (never schedules or blocks from a hook).
 const fs = require("node:fs");
 const os = require("node:os");
@@ -16,16 +17,77 @@ const MAX_STDIN = 262144;
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_LINE = 2 * 1024 * 1024;
 const LANE_THRESHOLD = 2;
+const MIN_SAFETY_NET_MINUTES = 30;
+const NOOP_WAKE_THRESHOLD = 2;
 const CHILD_TOOLS = new Set(["create_session", "open_issue_session", "open_pr_session"]);
 const WATCHED_TOOLS = new Set(["task", "create_session", "open_issue_session", "open_pr_session", "read_agent", "get_session", "get_sessions_status", "save_session_automation", "get_session_automation"]);
+const READ_ONLY_WATCHED_TOOLS = new Set(["read_agent", "get_session", "get_sessions_status", "get_session_automation"]);
+const MUTATING_WAKE_TOOLS = new Set([
+  "create_session", "open_issue_session", "open_pr_session", "task",
+  "edit", "create", "bash", "powershell", "Bash", "PowerShell",
+  "send_session_message", "relay_user_message", "write_agent",
+  "archive_session", "create_pull_request", "create_issue",
+  "reply_to_review_thread", "reply_and_resolve_review_thread",
+  "answer_session_input", "respond_to_session_plan_v2",
+]);
+const DESK_WRITE_TOOLS = new Set([
+  "task_create", "task_update", "task_archive", "task_focus", "task_signoff",
+  "track_create", "track_update", "friction_add", "lesson_add", "desk_save",
+  "note", "improvement_open", "improvement_next", "improvement_update",
+]);
 const UNATTENDED_INTENT = /\b(?:overnight|logging off|stepping away|go to sleep|going to bed|unattended|while i(?:'m| am) away|autonomous(?:ly)?)\b/iu;
 const NO_SCHEDULE = /\b(?:no safety[- ]?net|don['’]?t schedule|do not schedule|no schedule|no (?:session )?automation|stop scheduling|without a safety[- ]?net|skip(?:ping)? (?:the )?safety[- ]?net|don['’]?t attach a safety[- ]?net|stop coordinating|stop all lanes)\b/iu;
 const ALLOW_SCHEDULE = /\b(?:attach|set|add|enable|use|turn on)\s+(?:a\s+|the\s+)?(?:safety[- ]?net|session automation|schedule)\b/iu;
+const SCHEDULED_SOURCE = /^(?:schedule|automation)/iu;
+const AUTOMATION_TAG = /(?:^|\n)\s*<session_automation(?:\s[^>]*)?>/u;
+const NEGATED_WATCHDOG = /\b(?:not|never|no|avoid|don['’]?t\s+\w+)\s+(?:(?:be|act\s+as|run\s+as|send|emit|post|log|become|rot\s+into)\s+)?(?:a\s+|an\s+)?(?:(?:passive|idle|frozen|polling|periodic|all[- ]green|status)\s+){0,2}(?:watchdog|heartbeat|poll(?:ing)?|peek(?:ing)?)\b/giu;
+const PASSIVE_TIMER_PHRASE = /\b(?:check status and report|go back to sleep|wait for the next (?:wake|tick))\b/iu;
+const WATCHDOG_PHRASE = /\b(?:watchdog|heartbeat|poll(?:ing)?|peek(?:ing)?|check status and report|wait for the next (?:wake|tick)|go back to sleep)\b/iu;
+const RECOVERY_ACTION_PHRASE = /\b(?:recover(?:y|ing)?|launch(?:ing)?|refill(?:ing)?|restart(?:ing)?|resume|resuming|fix(?:ing)?|repair(?:ing)?|merge|merging|land(?:ing)?|ship(?:ping)?|spawn(?:ing)?|start(?:ing)?|dispatch(?:ing)?|re-?queue|escalat(?:e|ing)|unblock(?:ing)?|act(?:ing)?\s+immediately|take\s+action)\b/iu;
+const SHORT_POLL_FRAMING = /\bevery\s+(?:[1-9]|1\d|2\d)\s*(?:m|min(?:ute)?s?)\b|\b(?:[1-9]|1\d|2\d)\s*(?:m|min(?:ute)?)\s+(?:poll|tick|watchdog|heartbeat|check)\b/iu;
 const TERMINAL_AGENT = new Set(["completed", "failed", "cancelled", "canceled"]);
 const TERMINAL_CHILD = new Set(["idle", "completed", "done", "archived", "failed", "cancelled", "canceled"]);
 
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function safeKey(value) {
+  return String(value).replace(/[^a-zA-Z0-9._-]/gu, "_").slice(0, 80);
+}
+
+function isScheduledWake(d) {
+  if (d.isAutopilotContinuation === true) return false;
+  if (text(d.source) && /^agent-/iu.test(d.source)) return false;
+  if (text(d.source) && SCHEDULED_SOURCE.test(d.source)) return true;
+  if (text(d.transformedContent) && AUTOMATION_TAG.test(d.transformedContent)) return true;
+  if (text(d.content) && AUTOMATION_TAG.test(d.content)) return true;
+  return false;
+}
+
+function isMutatingWakeTool(name, args) {
+  if (!text(name)) return false;
+  if (MUTATING_WAKE_TOOLS.has(name)) return true;
+  if (name === "save_session_automation") return plain(args) && args.clear === true;
+  const bare = name.replace(/^(?:mcp__desk__|desk-)/u, "");
+  return DESK_WRITE_TOOLS.has(bare);
+}
+
+function shortWatchdogMinutes(args) {
+  if (!plain(args) || args.clear === true) return null;
+  const interval = text(args.interval) ? args.interval.toLowerCase() : null;
+  if (interval !== null && interval !== "minutes") return null;
+  if (args.every_minutes === undefined || args.every_minutes === null || args.every_minutes === "") return null;
+  const minutes = Number(args.every_minutes);
+  return Number.isFinite(minutes) && minutes > 0 && minutes < MIN_SAFETY_NET_MINUTES ? minutes : null;
+}
+
+function hasWatchdogPrompt(prompt, shortCadence) {
+  if (!text(prompt) || !prompt.trim()) return false;
+  const cleaned = prompt.replace(NEGATED_WATCHDOG, " ");
+  if (PASSIVE_TIMER_PHRASE.test(cleaned)) return true;
+  if (!WATCHDOG_PHRASE.test(cleaned)) return false;
+  return !RECOVERY_ACTION_PHRASE.test(cleaned) || shortCadence || SHORT_POLL_FRAMING.test(cleaned);
+}
 
 function parseJson(value) {
   if (plain(value)) return value;
@@ -81,6 +143,10 @@ function readStatus(raw) {
 }
 
 function applyToolComplete(s, { toolCallId, name, args, seq, failed, content, eventTime }) {
+  if (!failed && isMutatingWakeTool(name, args)) {
+    if (s.activeWake) s.activeWake.acted = true;
+    s.consecutiveNoOpWakes = 0;
+  }
   if (name === "save_session_automation" || name === "get_session_automation") {
     if (failed) { s.capability = "unavailable"; return; }
     s.capability = "available";
@@ -152,10 +218,24 @@ function foldEvent(s, e, sessionId, cwd, eventTime) {
   if (e.type === "user.message") {
     if (text(d.agentMode)) s.mode = d.agentMode.toLowerCase();
     if (d.isAutopilotContinuation === true) s.mode = "autopilot";
-    if (!d.source && !d.isAutopilotContinuation && text(d.content)) {
-      if (UNATTENDED_INTENT.test(d.content)) s.unattendedIntent = true;
-      if (NO_SCHEDULE.test(d.content)) s.noSchedule = true;
-      else if (ALLOW_SCHEDULE.test(d.content)) s.noSchedule = false;
+    if (isScheduledWake(d)) {
+      const msgId = text(d.messageId) ? d.messageId : text(e.id) ? e.id : null;
+      if (!msgId || !s.activeWake || s.activeWake.msgId !== msgId) {
+        if (s.activeWake) s.consecutiveNoOpWakes = s.activeWake.acted ? 0 : s.consecutiveNoOpWakes + 1;
+        s.wakeSeq += 1;
+        s.activeWake = { msgId, seq: s.wakeSeq, acted: false };
+      }
+    } else if (d.isAutopilotContinuation !== true) {
+      if (!d.source && text(d.content)) {
+        if (UNATTENDED_INTENT.test(d.content)) s.unattendedIntent = true;
+        if (NO_SCHEDULE.test(d.content)) s.noSchedule = true;
+        else if (ALLOW_SCHEDULE.test(d.content)) s.noSchedule = false;
+        s.activeWake = null;
+        s.consecutiveNoOpWakes = 0;
+      } else if (text(d.source) && s.activeWake) {
+        s.consecutiveNoOpWakes = s.activeWake.acted ? 0 : s.consecutiveNoOpWakes + 1;
+        s.activeWake = null;
+      }
     }
   }
   if (e.type === "subagent.completed" || e.type === "subagent.failed") {
@@ -177,7 +257,7 @@ function foldEvent(s, e, sessionId, cwd, eventTime) {
       advanceEpisode(s);
     }
   }
-  if (e.type === "hook.end" && d.hookType === "postToolUse" && text(d.output?.additionalContext) && d.output.additionalContext.includes(TAG)) {
+  if (e.type === "hook.end" && d.hookType === "postToolUse" && text(d.output?.additionalContext) && d.output.additionalContext.includes(TAG) && d.output.additionalContext.includes("parallel lanes")) {
     s.promptedEpisode = true;
   }
 }
@@ -205,6 +285,9 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
     episodeSafetyNetId: null,
     episodeCleared: false,
     promptedEpisode: false,
+    wakeSeq: 0,
+    activeWake: null,
+    consecutiveNoOpWakes: 0,
   };
   let bytes = 0;
   try {
@@ -236,6 +319,31 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
   applyToolComplete(s, { toolCallId: text(payload.toolCallId) ? payload.toolCallId : `hook-${until}`, name: payload.toolName, args: toolArgs, seq: currentSeq, failed, content: currentContent, eventTime: until });
   if (s.capability === "unavailable") return {};
 
+  // Guard A (watchdog cadence) and Guard B (watchdog prompt phrasing) on save_session_automation.
+  if (payload.toolName === "save_session_automation" && !failed && toolArgs.clear !== true) {
+    const minutes = shortWatchdogMinutes(toolArgs);
+    const shortCadence = minutes !== null;
+    const watchdogPrompt = hasWatchdogPrompt(toolArgs.prompt, shortCadence);
+    if (shortCadence || watchdogPrompt) {
+      if (text(payload.toolCallId) && !claimOnce(env, payload.sessionId, `watchdog-${safeKey(payload.toolCallId)}`)) return {};
+      const whyItHurts = "Why that hurts: background subagents and child sessions already deliver automatic completion notifications, so clock-paced polling burns turns printing heartbeats and stalls unblocked work behind timer ticks.";
+      const insteadAndWhy = "What to do instead and why: keep pulling ready work right now (desk_ready or the repo's pull queue) so capacity stays full; use an attached bash(mode=\"async\") waiter for bounded CI/post-merge waits (wakes immediately on completion with zero wasted turns) or a deterministic zero-token `when` gate for pure checks (plugins/desk/docs/schedules.md); and keep a 45–60 min living safety net strictly for crash/drop recovery that acts or refills capacity immediately on wake, stays quiet when live lanes already own every open bar, and gets its prompt updated as work lands.";
+      if (shortCadence && watchdogPrompt) {
+        return {
+          additionalContext: `${TAG} This ${minutes}-min automation is set up as a polling watchdog rather than a crash/drop safety net. ${whyItHurts} ${insteadAndWhy}`,
+        };
+      }
+      if (shortCadence) {
+        return {
+          additionalContext: `${TAG} A ${minutes}-min recurring automation acts as a polling watchdog rather than a safety net. ${whyItHurts} ${insteadAndWhy}`,
+        };
+      }
+      return {
+        additionalContext: `${TAG} This automation prompt is phrased like a status-checking watchdog rather than a crash/drop safety net. ${whyItHurts} ${insteadAndWhy}`,
+      };
+    }
+  }
+
   const at = now();
   const totalLanes = s.subagents.size + s.children.size;
   const openLanes = [...s.subagents.values()].filter(x => !x.done).length + [...s.children.values()].filter(x => !x.done).length;
@@ -245,7 +353,7 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
     if (!claimOnce(env, payload.sessionId, `attach-ep${s.episode}`)) return {};
     const reason = s.mode === "autopilot" ? "autopilot mode" : "an unattended run";
     return {
-      additionalContext: `${TAG} You are coordinating ${openLanes} parallel lanes in ${reason} with no active session safety-net automation. Call save_session_automation once to attach a safety net (for catching dropped handoffs or stalled lanes, not periodic idle polling), and clear it with save_session_automation({ clear: true }) once all lanes finish.`,
+      additionalContext: `${TAG} You are coordinating ${openLanes} parallel lanes in ${reason} with no active session safety-net automation. Why add one: background subagents and child sessions already deliver automatic completion notifications, so a 45–60 min living safety net is strictly a crash/drop backstop outside the control loop (not a short polling watchdog). Call save_session_automation once at 45–60 min naming the concrete recovery or capacity-refill action to take on wake, update its prompt as work lands, and clear it with save_session_automation({ clear: true }) once all lanes finish.`,
     };
   }
 
@@ -254,6 +362,17 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
     return {
       additionalContext: `${TAG} All ${totalLanes} coordinated lanes have finished while safety-net automation ${liveWake.id} is still active. Once no ready work remains, clear it with save_session_automation({ clear: true }).`,
     };
+  }
+
+  // Guard C: consecutive read-only / no-op scheduled wakes signal the safety net devolved into a watchdog.
+  if (READ_ONLY_WATCHED_TOOLS.has(payload.toolName) && !failed && s.activeWake && !s.activeWake.acted) {
+    const noOpStreak = s.consecutiveNoOpWakes + 1;
+    if (noOpStreak >= NOOP_WAKE_THRESHOLD) {
+      if (!claimOnce(env, payload.sessionId, `noop-wake-${s.activeWake.seq}`)) return {};
+      return {
+        additionalContext: `${TAG} ${noOpStreak} consecutive scheduled wakes ran read-only with no mutating or launching action, which means this safety net is behaving like a peek-log-sleep watchdog. Why that hurts: background subagents and child sessions already deliver automatic completion notifications, so clock-paced status peeks burn turns on empty heartbeats while unblocked work waits behind timer ticks. What to do instead and why: pull and launch or fix ready work right now on this wake (desk_ready or the repo's pull queue); move bounded CI/post-merge waits onto an attached bash(mode="async") waiter (wakes immediately on completion with zero wasted turns) or pure checks behind a deterministic zero-token \`when\` gate (plugins/desk/docs/schedules.md); and keep a 45–60 min living safety net strictly for crash/drop recovery (updating its prompt as work lands, staying quiet while live lanes own every open bar, or clearing it with save_session_automation({ clear: true }) once no work remains).`,
+      };
+    }
   }
 
   return {};
