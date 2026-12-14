@@ -1716,7 +1716,11 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["coordinating-lanes", /## Safety nets, never watchdogs \(Ain't no rest for the wicked\)\n\nA coordinator's recurring schedule is a safety net, never a watchdog[\s\S]+Ain't no rest for the wicked: never pace work by a timer[\s\S]+never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u],
     ["coordinating-lanes", /stay quiet only when every authorized item is already moving in live lanes and authorized factory-improvement lanes are already working the top defects[\s\S]+A wake that finds no reds[\s\S]+pulls the number one weakness in that system[\s\S]+never an "all green" heartbeat/u],
     ["coordinating-lanes", /A lane that is only waiting on someone outside[\s\S]+is not dead or stalled: don't restart it[\s\S]+Wake it when the pull request gets new review activity/u],
-    ["coordinating-lanes", /safety-net automations, queue refills, gates/u, "Mechanisms, not reminders"],
+    ["coordinating-lanes", /\| \*\*Watchdog \(forbidden\)\*\* \| 5–15 min polling timer \|[\s\S]+\| \*\*Safety net \(required\)\*\* \| 30–60 min \(default `45` min\) \|[\s\S]+zero-token `when` gate in \[schedules\]\(\.\.\/\.\.\/docs\/schedules\.md#gating-a-schedule-with-when\)/u, "Safety nets, never watchdogs (Ain't no rest for the wicked)"],
+    ["coordinating-lanes", /"say you're waiting and stop" applies only when host capacity is full or every authorized unblocked work item is already moving in live lanes[\s\S]+never park to wait on subagents while unblocked prioritized queue work sits ready[\s\S]+never pace post-merge, CI, or release checks behind a recurring timer[\s\S]+bash\(mode="async"\)/u, "Never park"],
+    ["coordinating-lanes", /safety-net automations, queue refills, gates[\s\S]+We are a collective: when you catch a systemic trap or mistake[\s\S]+never fix only your own session or prompt[\s\S]+every future cold-started agent inherits it automatically/u, "Mechanisms, not reminders"],
+    ["using-desk", /Never fix a systemic trap only for this session: ship or file the guard so every agent inherits it\./u, "Own the stack"],
+    ["lesson-capture", /we are a collective: when you catch a systemic trap or mistake[\s\S]+never fix only your own session or prompt[\s\S]+every future cold-started agent inherits it automatically/u, "Output: lessons that take effect"],
     ["work-orchestration", /In autopilot or autonomous coordinator and worker runs, never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u, "Waiting for children"],
     ["interaction-style", /before reporting an auth, permission, fork\/PR or click blocker, probe every credential and tool path already on the host unread[\s\S]+COPILOT_GH_ACCOUNT_\*[\s\S]+git credential helpers[\s\S]+Never paste short-lived or expiring auth links[\s\S]+authorization_request=/u],
     ["work-orchestration", /A merge hold on a shared repository[\s\S]+names who lifts it and when\. Whoever lifts it restores everything the hold changed/u, "Merging and the terminal state"],
@@ -1760,8 +1764,14 @@ contract("every general operator rule is stated in the skill that owns its topic
   for (const [file, pattern] of [
     ["plugins/plain-language/skills/plain-language/SKILL.md", /Never hard-wrap authored prose/u],
     ["SETUP.md", /say "set this up"/u],
+    ["plugins/desk/docs/schedules.md", /## Safety nets, never watchdogs[\s\S]+\| \*\*Watchdog \(forbidden\)\*\* \| 5–15 min polling timer \|[\s\S]+\| \*\*Safety net \(required\)\*\* \| 30–60 min \(default `45` min\) \|/u],
+    ["plugins/desk/hooks/lib/safety-net.cjs", /MIN_SAFETY_NET_MINUTES = 30[\s\S]+NOOP_WAKE_THRESHOLD = 2[\s\S]+shortWatchdogMinutes[\s\S]+hasWatchdogPrompt/u],
   ]) {
     if (!pattern.test(text(file))) failures.push(`${file}: ${pattern}`);
+  }
+  const schedulesDoc = text("plugins/desk/docs/schedules.md");
+  for (const stale of [/epoch 3 watchdog/iu, /"Watchdog:/u, /coordinator's watchdog/iu, /stop a watchdog/iu, /silences a watchdog/iu, /not the watchdog/iu, /a watchdog can arrive/iu, /<session name> watchdog/iu]) {
+    if (stale.test(schedulesDoc)) failures.push(`plugins/desk/docs/schedules.md: stale watchdog wording matched ${stale}`);
   }
   assert.deepEqual(failures, [], `a general operator rule lost its wording:\n${failures.join("\n")}`);
 });

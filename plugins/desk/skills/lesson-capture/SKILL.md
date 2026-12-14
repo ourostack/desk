@@ -43,6 +43,8 @@ when the job reported to a factory store, its job report there carries the evalu
 
 ## Output: lessons that take effect
 
+we are a collective: when you catch a systemic trap or mistake (watchdog polling, timer-paced verification, a missing pull queue, or a broken check), never fix only your own session or prompt — ship or file the durable mechanical guard in Desk or repository tooling so every future cold-started agent inherits it automatically.
+
 when a lesson's fix can be a check in a repository (code, a type, a lint or CI check whose error names the fix, a test: `curator`'s `encode-as-check`), ship the check there through its pull request and record no prose line (to hold a repository's AGENTS.md to a size that only falls, copy [`agents-md-budget.mjs`](agents-md-budget.mjs) into it and run it in CI); a check in Desk's own repository is a desk lesson, which its improvement card ships. every other lesson worth keeping lands through `lesson_add`, which puts it where something loads it. pick the scope by whose behaviour it changes:
 
 - **personal** — this operator's preference. it goes to the LESSONS.md shelf beside their AGENTS.md, never into AGENTS.md itself, so an always-on file cannot grow from lessons. session start lists every shelved topic and `task_focus` returns the shelved lessons for the task you focus. a same-topic line left in AGENTS.md by an earlier version is removed when the desk is current with its remote.

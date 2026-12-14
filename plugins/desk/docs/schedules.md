@@ -2,7 +2,16 @@
 
 A schedule sends one prompt to a session every N minutes without the app's session automations. The app queues every run it misses while a session is busy and replays them back to back, and each replay is a full model turn. A schedule is due once however many intervals went by. Like [issue drains](issue-drains.md) and [webhooks](webhooks.md), Desk owns the part that decides and spends no model turn: `schedule poll` prints the wakes that are due, and whatever runs it (an always-on agent runtime) delivers them and reports back. The code is [schedules.js](../mcp/src/runtime/schedules.js) and the `schedule` command of [drains.js](../mcp/scripts/drains.js).
 
-**To move a coordinator's watchdog off its app automation:** add `{ "name": "<session name> watchdog", "session": "<session id>", "prompt": "<the automation's prompt text>", "everyMinutes": <N> }` to `schedules` in `schedules.json` (below), run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` to see its next run, and clear the app automation once the first prompt has landed.
+## Safety nets, never watchdogs
+
+A recurring schedule is a **safety net**, never a **watchdog** ([`coordinating-lanes`](../skills/coordinating-lanes/SKILL.md#safety-nets-never-watchdogs-aint-no-rest-for-the-wicked)).
+
+| Pattern | Cadence | Role | On wake |
+| --- | --- | --- | --- |
+| **Watchdog (forbidden)** | 5–15 min polling timer | Acts as the control loop | Stops working, wakes on a clock, peeks at status, logs "still waiting / all green", and goes back to sleep. |
+| **Safety net (required)** | 30–60 min (default `45` min) | Crash/drop backstop outside the event-driven control loop | Catches dead lanes, dropped handoffs, or silent holds and **acts or refills capacity immediately** (use a zero-token `when` gate for pure checks; never an "all green" heartbeat). |
+
+**To move a coordinator's safety net off its app automation:** add `{ "name": "<session name> safety net", "session": "<session id>", "prompt": "<the automation's prompt text>", "everyMinutes": 45 }` to `schedules` in `schedules.json` (below), run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` to see its next run, and clear the app automation once the first prompt has landed.
 
 ```sh
 node <state>/ouroboros-skills/desk/drains/run.mjs schedule poll     # print the prompts that are due
@@ -18,11 +27,11 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 
 ```json
 { "schedules": [
-  { "name": "epoch 3 watchdog", "session": "<session id>", "prompt": "Watchdog: check the lanes and the open pull requests.", "everyMinutes": 60 }
+  { "name": "epoch 3 safety net", "session": "<session id>", "prompt": "Safety net: recover stalled or dropped lanes, land green pull requests, and launch the next ready work immediately.", "everyMinutes": 45 }
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would stop a watchdog. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more; `30`–`60`, default `45`, for a safety net) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would stop a safety net. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
 
 ## How a schedule runs
 
@@ -33,10 +42,10 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 
 ## Gating a schedule with `when`
 
-A watchdog that wakes a session every N minutes spends a full model turn even when nothing changed. Give the schedule a `when` command and the poll, which is plain code, decides first whether the prompt is worth a turn:
+A safety net that wakes a session every N minutes spends a full model turn even when nothing changed. Give the schedule a `when` command and the poll, which is plain code, decides first whether the prompt is worth a turn:
 
 ```json
-{ "name": "epoch 3 watchdog", "session": "<session id>", "prompt": "Watchdog: check the lanes.", "everyMinutes": 30,
+{ "name": "epoch 3 safety net", "session": "<session id>", "prompt": "Safety net: recover stalled or dropped lanes and refill free capacity immediately.", "everyMinutes": 45,
   "when": ["node", "<state>/ouroboros-skills/desk/drains/gates/epoch-3.mjs"], "whenEveryMinutes": 5, "whenTimeoutSeconds": 30 }
 ```
 
@@ -46,17 +55,17 @@ A watchdog that wakes a session every N minutes spends a full model turn even wh
 | --- | --- |
 | 0 | Delivers the prompt with the command's stdout, trimmed and cut at 2048 characters, appended as `Why now: …`. Empty output adds nothing. |
 | 1 (with empty stderr) | Skips quietly: nothing is sent, status records `skipped (when: nothing to do)` and the time, and the gate runs again one interval on. |
-| 1 with stderr, anything else, a timeout, or a command that cannot start | Delivers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a watchdog. |
+| 1 with stderr, anything else, a timeout, or a command that cannot start | Delivers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a safety net. |
 
 `schedule status` shows the gate's last result on the schedule's line, such as `last gate: skipped (when: nothing to do) 3m ago`.
 
-`whenEveryMinutes` (a whole number, 1 or more) runs the gate more often than the prompt may go out: with `"everyMinutes": 30, "whenEveryMinutes": 5` the gate is checked every 5 minutes, and the prompt goes out at most every 30. After a delivery the gate is not run again until `everyMinutes` have passed, then it is checked every `whenEveryMinutes` until it says go. Without it, the gate runs once per `everyMinutes`.
+`whenEveryMinutes` (a whole number, 1 or more) runs the gate more often than the prompt may go out: with `"everyMinutes": 45, "whenEveryMinutes": 5` the gate is checked every 5 minutes, and the prompt goes out at most every 45. After a delivery the gate is not run again until `everyMinutes` have passed, then it is checked every `whenEveryMinutes` until it says go. Without it, the gate runs once per `everyMinutes`.
 
-The rest is unchanged: a delivered prompt is one wake with one id until the runner reports it landed, and a runner that holds it gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the watchdog.
+The rest is unchanged: a delivered prompt is one wake with one id until the runner reports it landed, and a runner that holds it gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
 
 ## Running it from Ouroboros
 
-Give the always-on runtime a [wake runner](https://github.com/ourostack/ouroboros/blob/main/docs/app-sessions-sense.md#wake-runners) in the app-sessions sense's `wakeRunners`, with `"delivery": "immediate"`: a prompt lands at the next turn boundary without interrupting a turn in flight, and the runner still sends at most one prompt per session. Don't use `"enqueue"`, because it waits for the session's whole run to end, and a coordinator with a long-running background subagent counts as busy for that whole run, so a watchdog can arrive hours late.
+Give the always-on runtime a [wake runner](https://github.com/ourostack/ouroboros/blob/main/docs/app-sessions-sense.md#wake-runners) in the app-sessions sense's `wakeRunners`, with `"delivery": "immediate"`: a prompt lands at the next turn boundary without interrupting a turn in flight, and the runner still sends at most one prompt per session. Don't use `"enqueue"`, because it waits for the session's whole run to end, and a coordinator with a long-running background subagent counts as busy for that whole run, so a safety net can arrive hours late.
 
 ```json
 { "name": "schedules", "command": ["<node>", "<state>/ouroboros-skills/desk/drains/run.mjs", "schedule", "poll"], "everySeconds": 60, "delivery": "immediate" }

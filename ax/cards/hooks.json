@@ -187,13 +187,28 @@
     {
       "id": "hook:desk copilot postToolUse copilot-safety-net.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "After Copilot spawns parallel lanes or checks lane/automation state: prompts an unattended coordinator once to attach a safety-net automation and reconciles terminal cleanup",
+      "when": "After Copilot spawns parallel lanes or checks lane/automation state: nudges safety-net setup, orients away from watchdog cadences/prompts/no-op wakes, and reconciles cleanup",
       "effect": "write",
       "errors": [
         {
           "code": "safety-net-missing",
           "means": "Two or more parallel lanes are running in autopilot or unattended mode with no active session automation.",
-          "fix": "Call save_session_automation once to attach a safety net, then clear it with save_session_automation({ clear: true }) when all lanes finish."
+          "fix": "Call save_session_automation once at 45–60 minutes as a crash/drop safety net, then clear it with save_session_automation({ clear: true }) when all lanes finish."
+        },
+        {
+          "code": "watchdog-cadence",
+          "means": "save_session_automation saved a <30 min recurring timer, which polls on a clock instead of letting completion events drive work.",
+          "fix": "Keep pulling ready work now, use an attached async waiter or zero-token when gate for checks, and set the crash/drop safety net to 45–60 min."
+        },
+        {
+          "code": "watchdog-prompt",
+          "means": "save_session_automation used status-peeking watchdog phrasing instead of naming a concrete crash/drop recovery or refill action.",
+          "fix": "Pull ready work directly or use an async waiter/when gate, and update the 45–60 min safety-net prompt with a concrete action on wake."
+        },
+        {
+          "code": "noop-wake-streak",
+          "means": "Two or more consecutive scheduled wakes ran read-only checks with no action, burning turns on empty heartbeats.",
+          "fix": "Pull ready work now, use an attached async waiter or zero-token when gate for checks, or clear the automation with save_session_automation({ clear: true })."
         },
         {
           "code": "safety-net-cleanup-due",
