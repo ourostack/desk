@@ -742,9 +742,15 @@ async function openAuth(s) {
     s.contexts[id].context = context;
     checkAuthLogging(s);
     s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, function () { checkAuthLogging(s); }, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies) });
+    var githubNote = copied.lockedCookies
+      ? "Site cookies stayed in the running browser (see sessionWarning); use gh or the GitHub API for GitHub actions, or switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for signed-in GitHub pages."
+      : (copied.unreadableCookies || copied.uninspectedCookies || copied.missingCookies
+        ? "GitHub uses whatever account carried in the copied profile (see sessionWarning, which says sign-ins may not have carried); "
+        : "GitHub uses the account already active in the copied profile; ") +
+        "switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine because rotating shared session cookies signs out the person's live browser. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or SAML SSO, or open browser: \"fresh\" for an independent sign-in.";
     var opened = {
       contextId: id, browser: "mine", headless: true, app: BROWSERS[browser.channel].name, files: outputDir, evidence: evidenceDir(s),
-      note: "Owned native output: only real secrets are hidden (password and one-time-code fields, token-looking values) plus rich-text and shadow text that cannot be told from page text; typed values in ordinary fields show. Pages are read with their child frames, refs act in any frame, and screenshot blurs real secrets and paints nothing else, and it is the operator's own page, so do not crop or hide it from them; every command is yours to run. Screenshots are saved in the evidence folder, which stays after close. Close this context when done. GitHub shows the account that was active in the copied profile; this copy holds every GitHub account signed in there, so to use another one goto https://github.com/switch_account and click its \"Select <account>\" entry, with no sign-in."
+      note: "Owned native output: only real secrets are hidden (password and one-time-code fields, token-looking values) plus rich-text and shadow text that cannot be told from page text; typed values in ordinary fields show. Pages are read with their child frames, refs act in any frame, and screenshot blurs real secrets and paints nothing else, and it is the operator's own page, so do not crop or hide it from them; every command is yours to run. Screenshots are saved in the evidence folder, which stays after close. Close this context when done. " + githubNote
     };
     if (copied.lockedCookies) {
       opened.cookiesLocked = true;
@@ -752,7 +758,6 @@ async function openAuth(s) {
     }
     if (copied.unreadableCookies || copied.uninspectedCookies || copied.missingCookies || copied.lockedCookies) {
       opened.sessionWarning = sessionWarning(copied.unreadableCookies, copied.uninspectedCookies, copied.missingCookies, copied.lockedCookies);
-      opened.note = opened.note.replace("this copy holds every GitHub account signed in there, so to use another one", "if its sign-ins carried (see sessionWarning, which says they may not have), this copy holds every GitHub account signed in there, so to use another one");
     }
     if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were omitted because their regular-file identity, single-link ownership or readable bytes could not be qualified.";
     return opened;

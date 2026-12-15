@@ -5,6 +5,7 @@ var path = require("path");
 var crypto = require("crypto");
 var launch = require("./web-launch.cjs");
 var sso = require("./web-sso.cjs");
+var githubSession = require("./web-github-session.cjs");
 var failures = new WeakMap();
 // Each read's look (see lookOf), for telling what an action or a wait changed. Never part of a reply.
 var looks = new WeakMap();
@@ -149,6 +150,7 @@ var CHANGING = "the page was changing while it was read";
 // and any page script: these are only things that went wrong.
 var FAILURES = {
   AUTH_COMMAND_UNKNOWN: { thing: "browser command", probably: "mine has no command by that name", look: "the commands mine runs are " + COMMANDS, keepWorking: "run one of them, or use eval or run-code for anything they do not cover" },
+  AUTH_GITHUB_SESSION_PROTECTED: { thing: "GitHub session", probably: "this disposable mine copy shares the person's live GitHub session cookies, so switching accounts, signing in or out, or running GitHub SAML SSO here would rotate or invalidate those cookies and sign out their live browser; the request was blocked before reaching GitHub", look: SNAPSHOT_LOOK + " to see which GitHub account is already active here", keepWorking: "use gh or the GitHub API for GitHub actions, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another GitHub account or SAML SSO so rotated cookies stay in the live browser, or open browser: \"fresh\" for an independent sign-in" },
   AUTH_SCRIPT_FAILED: { thing: "browser script", probably: "the script you ran threw an error or did not finish", look: "the error the script gave follows, and " + SNAPSHOT_LOOK, keepWorking: "fix the script and run it again; this context is still open" },
   AUTH_ARGUMENTS_REFUSED: { thing: "browser command", probably: "the arguments do not fit that command", look: "check them against the commands mine runs: " + COMMANDS + ". A wait is 1 to 60 seconds (or 100 to 60000 ms), or up to 200 characters of text", keepWorking: "run the command again with corrected arguments" },
   AUTH_TARGET_REFUSED: { thing: "browser element", probably: "that ref is not from one of the last " + REF_READS + " reads of this tab, or its element has gone", look: SNAPSHOT_LOOK, keepWorking: SNAPSHOT_AGAIN },
@@ -202,7 +204,8 @@ function fail(code, applied, detail) {
     (codes.length > 1 ? " (retained cleanup uncertainty: " + codes.slice(1).join(", ") + ")" : "");
   var problem = probably + "; to look further, " + entry.look + "; to file a bug with its evidence, call friction_add with {\"error_code\":\"" +
     primary.toLowerCase() + "\"}; " + entry.keepWorking;
-  var message = (primary + ": desk-web: " + entry.thing + ": " + sentence(problem) + "." + (detail ? " The script said: " + String(detail).slice(0, 1000) : "")).replace(/\s*[\r\n]+\s*/g, " ");
+  var detailNote = detail ? (primary === "AUTH_SCRIPT_FAILED" ? " The script said: " : " Blocked target: ") + String(detail).slice(0, 1000) : "";
+  var message = (primary + ": desk-web: " + entry.thing + ": " + sentence(problem) + "." + detailNote).replace(/\s*[\r\n]+\s*/g, " ");
   var error = new Error(message);
   error.plain = true;
   error.authCode = code;
@@ -1126,6 +1129,9 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
   // Where screenshots are kept: a folder the context's close does not delete. Without one they go in the context's files folder.
   var evidenceDir = options && typeof options.evidenceDir === "string" && options.evidenceDir ? options.evidenceDir : undefined;
   var cookiesLocked = Boolean(options && options.cookiesLocked);
+  var protectGitHubSession = !cookiesLocked;
+  var githubHosts = options && Array.isArray(options.githubSessionHosts) ? options.githubSessionHosts : undefined;
+  var guard = { ready: null, cdp: null, listener: null, blocked: 0, lastTarget: null };
   var closed = false;
   // Set once a command timed out: its context is closed, but its evidence is still read before the close.
   var evidencing = false;
@@ -1147,6 +1153,50 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
   var contextClosing;
   function checkRuntime() {
     try { runtimePolicy(); } catch (error) { throw fail("AUTH_RUNTIME_POLICY_REFUSED"); }
+  }
+  function checkGitHubTarget(rawUrl) {
+    if (protectGitHubSession && githubSession.isProtectedTarget(addressOf(rawUrl), githubHosts)) {
+      throw fail("AUTH_GITHUB_SESSION_PROTECTED", false, pageAddress(rawUrl));
+    }
+  }
+  function throwIfGitHubBlocked(mark) {
+    if (guard.blocked > mark) throw fail("AUTH_GITHUB_SESSION_PROTECTED", false, guard.lastTarget);
+  }
+  // Browser-level CDP Fetch interception blocks GitHub session-mutating requests (including form POSTs, scripts,
+  // popups, child frames and HTTP 3xx redirects) before a byte reaches GitHub, keeping the live browser's session intact.
+  function ensureGuard() {
+    if (!protectGitHubSession) return Promise.resolve();
+    if (!guard.ready) {
+      guard.ready = Promise.resolve().then(async function () {
+        var browser = typeof context.browser === "function" ? context.browser() : null;
+        requireTrue(browser && typeof browser.newBrowserCDPSession === "function", "AUTH_READER_SETUP_FAILED");
+        var session = await browser.newBrowserCDPSession();
+        var listener = function (event) {
+          var rawUrl = event && event.request && event.request.url;
+          if (githubSession.isProtectedTarget(addressOf(rawUrl), githubHosts)) {
+            guard.blocked++;
+            guard.lastTarget = pageAddress(rawUrl);
+            session.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "Aborted" }).catch(function () {});
+            return;
+          }
+          session.send("Fetch.continueRequest", { requestId: event.requestId }).catch(function () {});
+        };
+        session.on("Fetch.requestPaused", listener);
+        try {
+          await session.send("Fetch.enable", { patterns: githubSession.fetchPatterns(githubHosts) });
+        } catch (error) {
+          session.off("Fetch.requestPaused", listener);
+          try { await session.detach(); } catch (detachError) { /* setup already failed */ }
+          throw error;
+        }
+        guard.cdp = session;
+        guard.listener = listener;
+      }).catch(function (error) {
+        guard.ready = null;
+        throw knownFailure(error) ? error : fail("AUTH_READER_SETUP_FAILED");
+      });
+    }
+    return guard.ready;
   }
   async function send(reader, method, params) {
     checkRuntime();
@@ -1783,6 +1833,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     requireTrue(page && !page.isClosed(), "AUTH_CONTEXT_REFUSED");
     var reply = {};
     var scripted = command === "eval" || command === "run-code";
+    var guardMark = guard.blocked;
     var onRef = async function (ref, run) {
       requireTrue(/^e[1-9]\d*$/.test(ref), "AUTH_TARGET_REFUSED");
       var reader = await readerFor(page);
@@ -1827,12 +1878,14 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         value = await page.evaluate(STORE, [parts[0] === "localstorage" ? "local" : "session", parts[1], args[1], args[2]]);
       }
       checkRuntime();
+      throwIfGitHubBlocked(guardMark);
       dataOnly(value);
       if (value !== undefined) reply.result = value;
       reply.page = { url: pageAddress(page.url()) };
       return reply;
     } catch (error) {
       if (knownFailure(error)) throw error;
+      throwIfGitHubBlocked(guardMark);
       throw fail(scripted ? "AUTH_SCRIPT_FAILED" : "AUTH_ACTION_FAILED", !scripted, scripted && error ? error.message : undefined);
     }
   }
@@ -1840,6 +1893,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     checkRuntime();
     checkArgs(args);
     requireTrue(!closed, "AUTH_CONTEXT_REFUSED");
+    await ensureGuard();
     var pages = context.pages();
     var page = selected;
     var command = args[0];
@@ -1882,7 +1936,10 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     if (command === "wait") {
       // The polls move reader.last, so the read to compare with is taken first.
       var before = reader.last;
-      return reportChange(command, before, reportSignIn(reader, reportLaunch(reader, await wait(reader, waitPlan(args)))));
+      var waitGuardMark = guard.blocked;
+      var waited = await wait(reader, waitPlan(args));
+      throwIfGitHubBlocked(waitGuardMark);
+      return reportChange(command, before, reportSignIn(reader, reportLaunch(reader, waited)));
     }
     if (command === "screenshot") return screenshot(reader, args);
     var applied = false;
@@ -1890,10 +1947,12 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var seen = reader.last;
     var rec = recorderFor(reader.page);
     var mark = rec.launchCount;
+    var guardMark = guard.blocked;
     try {
       var arrival = { timeout: timeoutMs, waitUntil: "commit" };
       if (NAVIGATIONS.concat(["resize", "mousewheel"]).indexOf(command) !== -1) {
         checkRuntime();
+        if (command === "goto") checkGitHubTarget(args[1]);
         applied = true;
         if (command === "goto") {
           rec.lastGoto = isAboutUrl(args[1]) ? null : { url: pageAddress(args[1]), origin: originOf(addressOf(args[1])), crossOriginRedirect: false };
@@ -1968,14 +2027,18 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         }
       }
       async function readOutcome() {
-        try { return await settled(reader, false, applied); }
+        var reply;
+        try { reply = await settled(reader, false, applied); }
         catch (error) {
           // A page still loading changes faster than it can be read. The navigation itself went through, so it says so
           // and how to read the page, rather than refusing what already happened.
           if (NAVIGATIONS.indexOf(command) === -1 || closed || RETRIED.indexOf(safeFailure(error).code) === -1) throw error;
           var loading = pageAddress(page.url());
-          return { navigated: true, page: { url: loading }, change: "navigated", changeNote: "The " + command + " navigated: the page is now " + loading + ", still loading.", hint: "The page is still loading, so it was not read yet. Run [\"wait\",\"<text you expect>\"] (or [\"wait\",\"3\"]) to read it once it settles." };
+          reply = { navigated: true, page: { url: loading }, change: "navigated", changeNote: "The " + command + " navigated: the page is now " + loading + ", still loading.", hint: "The page is still loading, so it was not read yet. Run [\"wait\",\"<text you expect>\"] (or [\"wait\",\"3\"]) to read it once it settles." };
         }
+        throwIfGitHubBlocked(guardMark);
+        checkGitHubTarget(page.url());
+        return reply;
       }
       function landedBlank(reply) {
         return isAboutUrl(page.url()) || reply.page.url === "about:";
@@ -1992,13 +2055,16 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       }
       if (outcome.navigated) return outcome;
       if (typed) outcome.typed = typed;
-      if (!inner && (command === "click" || NAVIGATIONS.indexOf(command) !== -1)) outcome = await followLaunch(reader, command, outcome, mark);
-      if (!inner && (command === "click" || NAVIGATIONS.indexOf(command) !== -1)) outcome = await followSso(reader, outcome);
-      else if (!inner) reportLaunch(reader, outcome);
+      if (!inner && (command === "click" || NAVIGATIONS.indexOf(command) !== -1)) {
+        outcome = await followLaunch(reader, command, outcome, mark);
+        if (!protectGitHubSession) outcome = await followSso(reader, outcome);
+      } else if (!inner) reportLaunch(reader, outcome);
       if (!inner) reportSignIn(reader, outcome);
       reportChange(command, seen, outcome);
       return outcome;
     } catch (error) {
+      if (knownFailure(error) && safeFailure(error).code === "AUTH_GITHUB_SESSION_PROTECTED") throw error;
+      throwIfGitHubBlocked(guardMark);
       throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_ACTION_FAILED", applied);
     }
   }
@@ -2044,6 +2110,10 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         refs.clear();
         await disposeRecords(Array.from(cleanupRecords));
         // Closing the owned persistent context closes its CDP targets; stale detach calls can fail after that.
+        if (guard.cdp && guard.listener) {
+          guard.cdp.off("Fetch.requestPaused", guard.listener);
+          guard.listener = null;
+        }
         readers.forEach(unwatch);
         readers.clear();
       } catch (error) {
