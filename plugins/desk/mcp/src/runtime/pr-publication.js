@@ -12,15 +12,20 @@ const FIELDS = "number,url,state,isDraft,headRefOid,baseRefName,baseRefOid,merge
 // The default label a merge-when-green relay (runtime/relays.js) polls for.
 const MERGE_LABEL = "merge-when-green"
 const WAIT_MS = 300_000
+export const PUBLICATION_SLO_MS = 60_000
+const CHECK_POLL_DELAYS_MS = [5000, 5000, 10_000, 10_000, 10_000, 10_000, 10_000]
+const BAD_CHECK_STATES = ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"]
+const PASSING_CHECK_STATES = ["SUCCESS", "NEUTRAL", "SKIPPED"]
 const CLOCK = {
   now: Date.now,
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
 }
 
 // Each pass re-reads the PR and its checks over REST, a quota every agent on the login shares:
-// wait 5 s, 10 s, 20 s, then 30 s between passes, so a quick check is seen soon and a long wait reads little.
+// poll every 5 s then 10 s inside the 60 s shared-workspace push SLO so typical checks merge promptly,
+// then back off to 30 s for long waits (16 passes over a full 300 s wait).
 export function checkPollDelay(pass) {
-  return Math.min(30_000, 5000 * 2 ** pass)
+  return CHECK_POLL_DELAYS_MS[pass] ?? 30_000
 }
 
 export function publicationPolicy(git, commit) {
@@ -54,17 +59,20 @@ export function repository(remote) {
   return { host, name, full: `${host}/${name}` }
 }
 
-// `required` is the published floor and must succeed; `ruled` comes from the base branch's rules and protection, which GitHub
-// satisfies with any passing completion. Every other reported check must also finish passing, so a repository's own
-// validation is never skipped because the policy did not name it.
+// `required` is the published `.desk/publication.json` floor and must succeed; `ruled` comes from the base branch's
+// GitHub rules and protection, which GitHub satisfies with any passing completion. Only checks in `required ∪ ruled`
+// gate publication so unrelated optional checks (such as CodeQL `Analyze (...)`) never stall a save once required
+// checks pass; when neither declares any check, every reported check is gated as a fail-closed fallback.
 function checkState(checks, required, observed, ruled) {
-  for (const check of checks) observed.set(check.id, check.name)
-  const bad = checks.find((check) => ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(check.state))
+  const gated = new Set([...required, ...ruled])
+  const relevant = gated.size === 0 ? checks : checks.filter((check) => gated.has(check.name))
+  for (const check of relevant) observed.set(check.id, check.name)
+  const bad = relevant.find((check) => BAD_CHECK_STATES.includes(check.state))
   if (bad) throw Object.assign(new Error(`Fix the failing check, then try again: PR check ${bad.name} failed (${bad.state})`), { code: "pr_publication_fix_the_failing_check_then" })
-  const waiting = [...required.filter((name) => !checks.some((check) => check.name === name && check.state === "SUCCESS")),
-    ...ruled.filter((name) => !checks.some((check) => check.name === name))]
-  const missing = [...observed].filter(([id]) => !checks.some((check) => check.id === id)).map(([, name]) => name)
-  return [...new Set([...waiting, ...missing, ...checks.filter((check) => !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.state)).map((check) => check.name)])]
+  const waiting = [...required.filter((name) => !relevant.some((check) => check.name === name && check.state === "SUCCESS")),
+    ...ruled.filter((name) => !relevant.some((check) => check.name === name))]
+  const missing = [...observed].filter(([id]) => !relevant.some((check) => check.id === id)).map(([, name]) => name)
+  return [...new Set([...waiting, ...missing, ...relevant.filter((check) => !PASSING_CHECK_STATES.includes(check.state)).map((check) => check.name)])]
 }
 
 export function commandArgument(value, platform = process.platform) {
@@ -134,6 +142,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   if (!OBJECT_ID.test(String(head)) || !OBJECT_ID.test(String(onto))) {
     throw Object.assign(new Error("Run it again: Desk has no readable commit to publish, so nothing was pushed"), { code: "pr_publication_run_it_again_desk_has_no", beforePush: true })
   }
+  const startedAt = clock.now()
   // `get-url` names a configured remote's address; `ls-remote --get-url` also takes an address as the remote and reads rewrite rules, still without the network.
   let remote = git(["remote", "get-url", upstream.remote])
   if (remote.status !== 0 || remote.stdout.trim() === "") remote = git(["ls-remote", "--get-url", upstream.remote])
@@ -241,16 +250,38 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
       throw Object.assign(new Error("Review the pull request, then merge it yourself or run it again: The publication PR was changed, closed, or made draft; it will not be merged automatically"), { code: "pr_publication_review_the_pull_request_then" })
     }
   }
+  let checkWaitStart = null
+  let checkWaitEnd = null
+  let lastWaiting = []
+  const recordTiming = () => {
+    const durationMs = Math.max(0, Math.round(clock.now() - startedAt))
+    receipt.duration_ms = durationMs
+    if (checkWaitStart !== null) receipt.check_wait_ms = Math.max(0, Math.round((checkWaitEnd ?? clock.now()) - checkWaitStart))
+    if (durationMs > PUBLICATION_SLO_MS) {
+      receipt.slo_ms = PUBLICATION_SLO_MS
+      receipt.slo_exceeded = true
+      if (lastWaiting.length > 0) receipt.slow_checks = lastWaiting
+    }
+  }
   try {
     verify(pr)
     const observed = new Map()
     const ruled = pr.state === "MERGED" ? [] : loadRuledChecks()
-    if (pr.state !== "MERGED") for (const check of loadChecks()) observed.set(check.id, check.name)
-    const deadline = clock.now() + WAIT_MS
+    const gated = new Set([...policy.required_checks, ...ruled])
+    if (pr.state !== "MERGED") {
+      for (const check of loadChecks()) {
+        if (gated.size === 0 || gated.has(check.name)) observed.set(check.id, check.name)
+      }
+    }
+    checkWaitStart = clock.now()
+    const deadline = checkWaitStart + WAIT_MS
     for (let pass = 0; ; pass++) {
       pr = view()
       verify(pr)
-      if (pr.state === "MERGED") break
+      if (pr.state === "MERGED") {
+        checkWaitEnd = clock.now()
+        break
+      }
       if (pr.baseRefOid !== onto || pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") {
         throw Object.assign(new Error(`Run it again: The publication conflicts with or is behind ${base}; retry to rebuild it on the newest ${base}`), {
           code: "pr_publication_run_it_again_the_publication", requalify: true,
@@ -259,6 +290,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
       const reported = loadChecks()
       const waiting = checkState(reported, policy.required_checks, observed, ruled)
       if (waiting.length === 0) {
+        checkWaitEnd = clock.now()
         // A relay label can trigger a merge too. Arm it only after policy qualification; gh --auto can merge immediately.
         const attempt = (args) => { try { gh(args, false); return true } catch { return false } }
         attempt(["label", "create", MERGE_LABEL, "--repo", repo.full, "--force", "--description", "Merge when the required checks are green"])
@@ -290,9 +322,11 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
         }
         break
       }
+      lastWaiting = waiting
       if (clock.now() >= deadline) {
+        checkWaitEnd = clock.now()
         const unreported = policy.required_checks.filter((name) => !reported.some((check) => check.name === name))
-        const stillRunning = reported.some((check) => !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(check.state))
+        const stillRunning = reported.some((check) => !PASSING_CHECK_STATES.includes(check.state))
         const unreportedNote = unreported.length === 0
           ? ""
           : stillRunning
@@ -310,9 +344,11 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
     receipt.merge ??= pr.mergeCommit?.oid ?? target
     // The merge is done with the branch; a failed delete only leaves it behind.
     try { gh(["api", "--hostname", repo.host, "--method", "DELETE", `repos/${repo.name}/git/refs/heads/${branch}`], false) } catch { /* best effort */ }
+    recordTiming()
     track?.clear(receipt)
     return { head: target, receipt }
   } catch (error) {
+    recordTiming()
     error.publication = receipt
     error.message += `. Fix: gh pr checks ${receipt.url}; after resolving it, run ${publicationRecovery(root)}`
     throw error

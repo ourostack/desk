@@ -526,6 +526,7 @@ export function settleSaves(options) {
   try {
     const outcome = settle({ ...options, errors })
     if (errors.length === 0) delete outcome.errors
+    if (outcome.merged.length === 0) delete outcome.merged
     if (outcome.pending.length === 0) delete outcome.pending
     return outcome
   } catch {
@@ -598,7 +599,7 @@ function sizeOf({ git, save, view, root }) {
 }
 
 function settle({ root, env, spawnGit, clock, errors }) {
-  const outcome = { closed: [], rebased: [], waiting: [], pending: [], errors }
+  const outcome = { closed: [], rebased: [], waiting: [], merged: [], pending: [], errors }
   const git = runner(spawnGit, root)
   const upstream = upstreamOf(git)
   const scope = ownPublicationScope({ root, env })
@@ -646,7 +647,8 @@ function qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clo
   const tryOnce = (policyCommit, onto) => {
     const policy = publicationPolicy(git, policyCommit)
     if (policy === null) return "waiting"
-    publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) })
+    const published = publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) })
+    outcome.merged.push(published.receipt)
     return "merged"
   }
   const recordPending = (error) => {
@@ -713,12 +715,12 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     if (!isConflictingPr(view)) {
       if (hasConflict(save)) clearConflict({ root, env, url: save.url })
       const qualified = qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clock, clearSave, outcome })
-      if (qualified === "merged") continue
+      if (qualified === "merged") { main = git(["rev-parse", upstream.tracking]).stdout.trim(); continue }
       if (qualified === "conflicting") main = git(["rev-parse", upstream.tracking]).stdout.trim()
       else { outcome.waiting.push(save.url); continue }
     }
     const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome })
-    if (rebased === "rebased") outcome.rebased.push(save.url)
+    if (rebased === "rebased") { outcome.rebased.push(save.url); main = git(["rev-parse", upstream.tracking]).stdout.trim() }
     else if (rebased === "closed") { outcome.closed.push(save.url); resolved(save.url) }
     else outcome.waiting.push(save.url)
   }
@@ -782,6 +784,10 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
     if (pendingMatch !== undefined && confirmedUnpublishedError(publishError)) clearPendingIsolation({ root, env, candidate: built.head })
     mark([], "rebased replacement could not be published")
     return "waiting"
+  }
+  if (publishError === null) outcome.merged.push(receipt)
+  else if (receipt.pending_checks === true) {
+    outcome.pending.push({ url: receipt.url, replaces: save.url, head: built.head, publication: receipt, error: publishError.message })
   }
   const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` })
   if (closed && pendingMatch !== undefined && built.head !== save.head) clearPendingIsolation({ root, env, candidate: save.head })

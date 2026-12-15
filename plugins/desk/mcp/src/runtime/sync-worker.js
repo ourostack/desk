@@ -65,7 +65,7 @@ import { renameWithRetry } from "../util/rename-retry.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
 import { deskFailure } from "./desk-failure.js"
-import { publicationRecovery } from "./pr-publication.js"
+import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication } from "../util/main-publish.js"
 import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
@@ -766,7 +766,18 @@ const DELIVERED_CAP = 5000
 // A delivery that reports success while the same commits stay undelivered is a defect, not a reason to spin.
 const MAX_ROUNDS = 10
 const RETRY_DELAYS_MS = [2000, 5000, 15000, 60000]
+// Pending checks already polled for WAIT_MS inside publishPullRequest; keep inter-round sleeps short so a save that
+// goes green right after a window ends merges promptly without a 60 s dead gap.
+const PENDING_RETRY_DELAYS_MS = [2000, 5000, 10_000, 15_000]
 const RETRYABLE = new Set(["unreachable", "fetch_failed", "push_rejected", "deadline"])
+
+function sloBreachPatch(current, publication) {
+  if (publication?.slo_exceeded !== true || current?.last_slo_breach_url === publication.url) return {}
+  return {
+    publication_slo_breaches: (typeof current?.publication_slo_breaches === "number" ? current.publication_slo_breaches : 0) + 1,
+    last_slo_breach_url: publication.url,
+  }
+}
 
 function deliveredSoFar(root, env) {
   const recorded = readSyncStatus({ root, env })?.delivered
@@ -822,6 +833,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   const settled = settleSaves({ root, env, spawnGit, clock: publicationClock })
   const diagnostic = settlementDiagnostic(settled)
   if (diagnostic !== "") stderr.write(diagnostic)
+  let settledPublication = settled.merged?.at(-1) ?? null
+  if (settledPublication !== null) pushedAt = new Date().toISOString()
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const statusBefore = readSyncStatus({ root, env })
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
@@ -871,6 +884,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
         unpushed: 0, error: null, error_detail: null, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? { delivered: [], checkout } : {}),
+        ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current?.pending_isolations)
           ? { pending_isolations: current.pending_isolations.filter((item) => !confirmedMerged.has(item?.candidate)) }
           : {}),
@@ -880,16 +894,21 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     const headBeforeDeliver = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
     onHeadObserved?.(headBeforeDeliver)
-    // When settlement already polled this checkout's open non-conflicting PR and its checks are still pending with no new local commits,
-    // keep qualifying that PR on the next worker retry instead of replaying onto moved main and opening duplicate PRs.
+    // When settlement already polled this checkout's open non-conflicting PR (or its rebased replacement) and its required
+    // checks are still pending, keep qualifying that PR instead of spawning a competing duplicate PR while it finishes;
+    // as soon as it merges on a retry, the loop immediately delivers any queued local commits on top of the merged main.
     const tracked = statusBefore?.publication
-    const settledPending = tracked ? settled.pending?.find((item) => item.url === tracked.url && (item.head === headBeforeDeliver || tracked.source_head === headBeforeDeliver)) : undefined
+    const settledPending = tracked
+      ? settled.pending?.find((item) => item.url === tracked.url || item.replaces === tracked.url)
+      : undefined
     if (settledPending !== undefined) {
-      updateSyncStatus(root, env, {
+      const publication = { ...settledPending.publication, source_head: headBeforeDeliver }
+      updateSyncStatus(root, env, (current) => ({
         blocked: true, reason: "publication_blocked", unpushed: pending.commits.length,
-        error: settledPending.error, publication: { ...settledPending.publication, source_head: headBeforeDeliver },
+        error: settledPending.error, publication,
+        ...sloBreachPatch(current, publication),
         at: new Date().toISOString(),
-      })
+      }))
       return { result: "blocked", reason: "publication_blocked", unpushed: pending.commits.length }
     }
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
@@ -945,11 +964,15 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           ? { quarantine: outcome.quarantine }
           : {}
     const retireSet = new Set(Array.isArray(outcome.retire_pending) ? outcome.retire_pending : [])
+    const recordedPublication = outcome.publication ? { ...outcome.publication, source_head: headBeforeDeliver } : null
+    const breachReceipt = recordedPublication?.slo_exceeded === true ? recordedPublication : settledPublication
+    settledPublication = null
     // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
     updateSyncStatus(root, env, (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
-      publication: outcome.publication ? { ...outcome.publication, source_head: headBeforeDeliver } : null,
+      publication: recordedPublication,
+      ...sloBreachPatch(current, breachReceipt),
       ...quarantinePatch,
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
         ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
@@ -1066,7 +1089,8 @@ export async function runPushWorker(options) {
     if (result?.result !== "blocked") return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env: options.env })?.publication?.pending_checks === true
     if (!pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
-    await sleep(delays[Math.min(attempt, delays.length - 1)] ?? 60_000)
+    const effectiveDelays = pending && options.retryDelaysMs === undefined ? PENDING_RETRY_DELAYS_MS : delays
+    await sleep(effectiveDelays[Math.min(attempt, effectiveDelays.length - 1)] ?? 60_000)
   }
 }
 
@@ -1224,12 +1248,21 @@ function describeBusy(root, env) {
   return `sync-push.js: busy: another push worker${holder} already holds the sync lock for ${root}; nothing was pushed in this run. Wait for it to finish, then call desk_status or rerun sync-push.js.`
 }
 
+function sloWarning(publication) {
+  if (publication?.slo_exceeded !== true || typeof publication.duration_ms !== "number") return ""
+  const seconds = Math.round(publication.duration_ms / 1000)
+  const sloSeconds = Math.round((publication.slo_ms ?? PUBLICATION_SLO_MS) / 1000)
+  const checks = Array.isArray(publication.slow_checks) && publication.slow_checks.length > 0 ? `; waited on ${publication.slow_checks.join(", ")}` : ""
+  return ` Warning: publication took ${seconds}s (over the ${sloSeconds}s SLO${checks}).`
+}
+
 function describeOk(before, after) {
   const pushedNow = typeof after?.last_push_at === "string" && after.last_push_at !== before?.last_push_at
   const deliveredCommits = typeof after?.last_delivered_count === "number" ? after.last_delivered_count : 0
-  if (pushedNow && deliveredCommits > 0) return `sync-push.js: ok: delivered ${deliveredCommits} local commit(s) to the remote; desk is up to date.`
-  if (before?.blocked === true && after?.blocked === false) return "sync-push.js: ok: reconciled local commits with the remote; earlier block cleared."
-  return "sync-push.js: ok: nothing to push (desk is up to date with the remote)."
+  const warning = pushedNow ? sloWarning(after?.publication) : ""
+  if (pushedNow && deliveredCommits > 0) return `sync-push.js: ok: delivered ${deliveredCommits} local commit(s) to the remote; desk is up to date.${warning}`
+  if (before?.blocked === true && after?.blocked === false) return `sync-push.js: ok: reconciled local commits with the remote; earlier block cleared.${warning}`
+  return `sync-push.js: ok: nothing to push (desk is up to date with the remote).${warning}`
 }
 
 // Strips an embedded recovery prefix (`Resolve/Inspect ..., then run node <script> --root <root>: `)
