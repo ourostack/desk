@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs"
 import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { checkPollDelay, publicationPolicy, publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
+import { checkPollDelay, PUBLICATION_SLO_MS, publicationPolicy, publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 
 const head = "a".repeat(40)
 const onto = "b".repeat(40)
@@ -13,6 +13,9 @@ const merged = "c".repeat(40)
 const policy = { schema_version: 1, mode: "pull-request", required_checks: ["workspace-policy"] }
 const ok = (value) => ({ status: 0, stdout: JSON.stringify(value) })
 const success = { name: "workspace-policy", status: "COMPLETED", conclusion: "SUCCESS" }
+const ruleset = (...contexts) => [[{ type: "deletion" }, { type: "required_status_checks", parameters: { required_status_checks: contexts.map((context) => ({ context, integration_id: 1 })) } }]]
+const protectedBranch = (...contexts) => ({ protected: true, protection: { enabled: true, required_status_checks: { contexts, checks: [] } } })
+const run = (name, conclusion) => conclusion === undefined ? { name, status: "IN_PROGRESS" } : { name, status: "COMPLETED", conclusion }
 
 function fixture(options = {}) {
   const calls = []
@@ -311,20 +314,20 @@ test("already-merged PRs still require actual upstream proof and return the reco
   }
 })
 
-test("context checks, optional skipped/neutral checks and an observed pending check are qualified", () => {
+test("context checks, optional skipped/neutral checks and an observed pending gated check are qualified", () => {
   const optional = [{ context: "optional", state: "NEUTRAL" }, { name: "skipped", status: "COMPLETED", conclusion: "SKIPPED" }]
   const initial = { ...fixture().pr, statusCheckRollup: [{ context: "workspace-policy", state: "SUCCESS" }, ...optional, { context: "later", state: "PENDING" }] }
   const ready = { ...initial, statusCheckRollup: [{ context: "workspace-policy", state: "SUCCESS" }, ...optional, { context: "later", state: "SUCCESS" }] }
-  const server = fixture({ pr: initial, views: [initial, ready] })
+  const server = fixture({ pr: initial, views: [initial, ready], rules: ruleset("later") })
   assert.equal(publishPullRequest(server.request).receipt.merge, merged)
 })
 
-test("disappearing observed checks cannot authorize a merge, including checks seen in the initial lookup", () => {
+test("disappearing observed gated checks cannot authorize a merge, including checks seen in the initial lookup", () => {
   const pending = { context: "later", state: "PENDING" }
   const initial = { ...fixture().pr, statusCheckRollup: [success, pending] }
   const missing = { ...initial, statusCheckRollup: [success] }
   for (const views of [[initial, missing], [missing]]) {
-    const f = fixture({ pr: initial, views })
+    const f = fixture({ pr: initial, views, rules: ruleset("later") })
     assert.throws(() => publishPullRequest(f.request), /still missing or pending: later/u)
     assert.ok(!f.calls.some((call) => call.includes("PUT")))
   }
@@ -342,34 +345,35 @@ test("a required check no one ever reported names the commit and the writer-side
   assert.throws(() => publishPullRequest(pending.request), (error) => /still missing or pending: workspace-policy\. Fix:/u.test(error.message) && !/Never reported/u.test(error.message))
 })
 
-test("observed job identities stay pending when another job with the same name succeeds", () => {
+test("observed gated job identities stay pending when another job with the same name succeeds", () => {
   const pending = { name: "same-name", detailsUrl: "https://github.example/jobs/1", status: "IN_PROGRESS" }
   const replacement = { ...pending, detailsUrl: "https://github.example/jobs/2", status: "COMPLETED", conclusion: "SUCCESS" }
   const initial = { ...fixture().pr, statusCheckRollup: [success, pending] }
   const requiredRun = { id: 99, name: "workspace-policy", status: "completed", conclusion: "success" }
   const f = fixture({
     pr: initial, views: [{ ...initial, statusCheckRollup: [success, replacement] }],
+    rules: ruleset("same-name"),
     checkPages: [[{ check_runs: [requiredRun, { id: 1, name: pending.name, status: "in_progress", conclusion: null }] }], [{ check_runs: [requiredRun, { id: 2, name: replacement.name, status: "completed", conclusion: "success" }] }]],
   })
   assert.throws(() => publishPullRequest(f.request), /still missing or pending: same-name/u)
   assert.ok(!f.calls.some((call) => call.includes("PUT")))
 })
 
-test("an observed context can disappear temporarily and then complete before merging", () => {
+test("an observed gated context can disappear temporarily and then complete before merging", () => {
   const pending = { context: "later", targetUrl: "https://github.example/status/1", state: "PENDING" }
   const initial = { ...fixture().pr, statusCheckRollup: [success, pending] }
   const missing = { ...initial, statusCheckRollup: [success] }
   const ready = { ...initial, statusCheckRollup: [success, { ...pending, state: "SUCCESS" }] }
-  const f = fixture({ views: [initial, missing, ready] })
+  const f = fixture({ views: [initial, missing, ready], rules: ruleset("later") })
   assert.equal(publishPullRequest(f.request).receipt.merge, merged)
   assert.equal(f.calls.filter((call) => call[2] === "view").length, 3)
 })
 
-test("contexts sharing a target URL keep independent observed identities", () => {
+test("gated contexts sharing a target URL keep independent observed identities", () => {
   const pending = { context: "later", targetUrl: "https://github.example/status", state: "PENDING" }
   const required = { context: "workspace-policy", targetUrl: pending.targetUrl, state: "SUCCESS" }
   const initial = { ...fixture().pr, statusCheckRollup: [pending, required] }
-  const f = fixture({ pr: initial, views: [{ ...initial, statusCheckRollup: [required] }] })
+  const f = fixture({ pr: initial, views: [{ ...initial, statusCheckRollup: [required] }], rules: ruleset("later") })
   assert.throws(() => publishPullRequest(f.request), /still missing or pending: later/u)
   assert.ok(!f.calls.some((call) => call.includes("PUT")))
 })
@@ -379,7 +383,7 @@ test("status contexts can complete when their results URL appears or changes", (
     const pending = { context: "later", targetUrl: before, state: "PENDING" }
     const initial = { ...fixture().pr, statusCheckRollup: [success, pending] }
     const ready = { ...initial, statusCheckRollup: [success, { ...pending, targetUrl: "https://github.example/status/completed", state: "SUCCESS" }] }
-    const f = fixture({ views: [initial, ready] })
+    const f = fixture({ views: [initial, ready], rules: ruleset("later") })
     assert.equal(publishPullRequest(f.request).receipt.merge, merged)
   }
 })
@@ -389,7 +393,7 @@ test("the same check run can complete when its results URL appears or changes", 
     const pending = { name: "later", detailsUrl: before, status: "IN_PROGRESS" }
     const initial = { ...fixture().pr, statusCheckRollup: [success, pending] }
     const ready = { ...initial, statusCheckRollup: [success, { ...pending, detailsUrl: "https://github.example/jobs/completed", status: "COMPLETED", conclusion: "SUCCESS" }] }
-    const f = fixture({ views: [initial, ready] })
+    const f = fixture({ views: [initial, ready], rules: ruleset("later") })
     assert.equal(publishPullRequest(f.request).receipt.merge, merged)
   }
 })
@@ -436,19 +440,27 @@ test("recovery commands preserve simple and metacharacter paths in POSIX shells 
   }
 })
 
-test("a pending check is re-read after 5 s, then less often, at most 13 times in the 300 s wait", () => {
-  assert.deepEqual([0, 1, 2, 3, 9].map(checkPollDelay), [5000, 10_000, 20_000, 30_000, 30_000])
+test("a pending check polls every 5-10 s inside the 60 s SLO then backs off to 30 s, at most 16 times in 300 s (#2683)", () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 9].map(checkPollDelay), [5000, 5000, 10_000, 10_000, 10_000, 10_000, 10_000, 30_000, 30_000])
   const f = fixture({ pr: { statusCheckRollup: [{ name: "workspace-policy", status: "IN_PROGRESS" }] } })
   const sleeps = []
   const { sleep } = f.request.clock
   f.request.clock.sleep = (ms) => { sleeps.push(ms); sleep(ms) }
-  assert.throws(() => publishPullRequest(f.request), /still missing or pending: workspace-policy/u)
+  assert.throws(() => publishPullRequest(f.request), (error) => {
+    assert.match(error.message, /still missing or pending: workspace-policy/u)
+    assert.equal(error.publication.duration_ms, 300_000)
+    assert.equal(error.publication.check_wait_ms, 300_000)
+    assert.equal(error.publication.slo_ms, PUBLICATION_SLO_MS)
+    assert.equal(error.publication.slo_exceeded, true)
+    assert.deepEqual(error.publication.slow_checks, ["workspace-policy"])
+    return true
+  })
   assert.equal(sleeps[0], 5000)
   assert.equal(sleeps.reduce((sum, ms) => sum + ms, 0), 300_000)
   const reads = (operation) => f.calls.filter((call) => call[1] === operation || call.some((arg) => arg.includes(operation))).length
-  assert.equal(reads("view"), 13)
-  assert.equal(reads("/check-runs?"), 14)
-  assert.equal(reads("/status?"), 14)
+  assert.equal(reads("view"), 16)
+  assert.equal(reads("/check-runs?"), 17)
+  assert.equal(reads("/status?"), 17)
 })
 
 test("the production clock waits once for a pending check before exact-head publication", () => {
@@ -459,24 +471,109 @@ test("the production clock waits once for a pending check before exact-head publ
   assert.equal(publishPullRequest(f.request).receipt.merge, merged)
 })
 
-const ruleset = (...contexts) => [[{ type: "deletion" }, { type: "required_status_checks", parameters: { required_status_checks: contexts.map((context) => ({ context, integration_id: 1 })) } }]]
-const protectedBranch = (...contexts) => ({ protected: true, protection: { enabled: true, required_status_checks: { contexts, checks: [] } } })
-const run = (name, conclusion) => conclusion === undefined ? { name, status: "IN_PROGRESS" } : { name, status: "COMPLETED", conclusion }
+test("non-required checks (such as CodeQL) do not block once declared required_checks and branch rules pass (#2683)", () => {
+  const citPolicy = { schema_version: 1, mode: "pull-request", required_checks: ["no-tandem-source", "cit-check"] }
+  const requiredGreen = [run("no-tandem-source", "SUCCESS"), { context: "cit-check", state: "SUCCESS" }]
+  const codeqlPending = [
+    { name: "Analyze (actions)", status: "QUEUED" },
+    run("Analyze (javascript-typescript)"),
+    run("Analyze (python)"),
+  ]
+  const pending = fixture({ pr: { statusCheckRollup: [...requiredGreen, ...codeqlPending] } })
+  pending.request.policy = citPolicy
+  const mergedPending = publishPullRequest(pending.request)
+  assert.equal(mergedPending.receipt.merge, merged)
+  assert.equal(mergedPending.receipt.labelled, true)
+  assert.equal(mergedPending.receipt.slo_exceeded, undefined)
+  assert.equal(pending.calls.filter((call) => call[2] === "view").length, 1)
 
-test("a reported check the policy does not name blocks the merge while it is pending or failing", () => {
-  const pending = fixture({ pr: { statusCheckRollup: [success, run("repository-validation")] } })
+  const codeqlFailing = fixture({ pr: { statusCheckRollup: [...requiredGreen, run("Analyze (python)", "FAILURE")] } })
+  codeqlFailing.request.policy = citPolicy
+  assert.equal(publishPullRequest(codeqlFailing.request).receipt.merge, merged)
+
+  // Branch ruleset / protection checks are still strictly enforced alongside declared required_checks.
+  const ruledPending = fixture({ rules: ruleset("ci-gate"), pr: { statusCheckRollup: [...requiredGreen, ...codeqlPending, run("ci-gate")] } })
+  ruledPending.request.policy = citPolicy
+  assert.throws(() => publishPullRequest(ruledPending.request), /still missing or pending: ci-gate/u)
+  assert.ok(!ruledPending.calls.some((call) => call.includes("PUT")))
+
+  const ruledFailing = fixture({ rules: ruleset("ci-gate"), pr: { statusCheckRollup: [...requiredGreen, run("ci-gate", "FAILURE")] } })
+  ruledFailing.request.policy = citPolicy
+  assert.throws(() => publishPullRequest(ruledFailing.request), /PR check ci-gate failed \(FAILURE\)/u)
+  assert.ok(!ruledFailing.calls.some((call) => call.includes("PUT")))
+})
+
+test("when neither policy nor branch rules declare any check, every reported check gates publication as a fail-closed fallback (#2683)", () => {
+  const emptyPolicy = { schema_version: 1, mode: "pull-request", required_checks: [] }
+  const pending = fixture({ pr: { statusCheckRollup: [run("repository-validation")] } })
+  pending.request.policy = emptyPolicy
   assert.throws(() => publishPullRequest(pending.request), /still missing or pending: repository-validation/u)
   assert.ok(!pending.calls.some((call) => call.includes("PUT")))
-  const failing = fixture({ pr: { statusCheckRollup: [success, { context: "repository-validation", state: "FAILURE" }] } })
+
+  const failing = fixture({ pr: { statusCheckRollup: [{ context: "repository-validation", state: "FAILURE" }] } })
+  failing.request.policy = emptyPolicy
   assert.throws(() => publishPullRequest(failing.request), /PR check repository-validation failed \(FAILURE\)/u)
   assert.ok(!failing.calls.some((call) => call.includes("PUT")))
 })
 
+test("publication measures duration_ms and check_wait_ms and flags >60s SLO breaches with slow check names (#2683)", () => {
+  // A 36 s required check is caught at the 40 s poll, staying within the 60 s SLO.
+  let nowFast = 0
+  const fastPending = { ...fixture().pr, statusCheckRollup: [run("workspace-policy")] }
+  const fastReady = { ...fastPending, statusCheckRollup: [success] }
+  const fast = fixture({ pr: fastPending })
+  fast.request.clock = { now: () => nowFast, sleep: (ms) => { nowFast += ms } }
+  const fastBase = fast.request.spawnGit
+  fast.request.spawnGit = (cmd, args, opts) => {
+    if (args[0] === "pr" && args[1] === "view") return ok(nowFast >= 36_000 ? fastReady : fastPending)
+    if (args[0] === "api" && args.some((arg) => arg.includes("/check-runs?"))) {
+      return ok([{ check_runs: [{ id: 1, name: "workspace-policy", status: nowFast >= 36_000 ? "completed" : "in_progress", conclusion: nowFast >= 36_000 ? "success" : null }] }])
+    }
+    return fastBase(cmd, args, opts)
+  }
+  const fastResult = publishPullRequest(fast.request)
+  assert.equal(fastResult.receipt.duration_ms, 40_000)
+  assert.equal(fastResult.receipt.check_wait_ms, 40_000)
+  assert.equal(fastResult.receipt.slo_exceeded, undefined)
+
+  // A 70 s required check breaches the 60 s SLO and names the slow required check.
+  let nowSlow = 0
+  const slow = fixture({ pr: fastPending })
+  slow.request.clock = { now: () => nowSlow, sleep: (ms) => { nowSlow += ms } }
+  const slowBase = slow.request.spawnGit
+  slow.request.spawnGit = (cmd, args, opts) => {
+    if (args[0] === "pr" && args[1] === "view") return ok(nowSlow >= 70_000 ? fastReady : fastPending)
+    if (args[0] === "api" && args.some((arg) => arg.includes("/check-runs?"))) {
+      return ok([{ check_runs: [{ id: 1, name: "workspace-policy", status: nowSlow >= 70_000 ? "completed" : "in_progress", conclusion: nowSlow >= 70_000 ? "success" : null }] }])
+    }
+    return slowBase(cmd, args, opts)
+  }
+  const slowResult = publishPullRequest(slow.request)
+  assert.equal(slowResult.receipt.duration_ms, 90_000)
+  assert.equal(slowResult.receipt.check_wait_ms, 90_000)
+  assert.equal(slowResult.receipt.slo_ms, PUBLICATION_SLO_MS)
+  assert.equal(slowResult.receipt.slo_exceeded, true)
+  assert.deepEqual(slowResult.receipt.slow_checks, ["workspace-policy"])
+
+  // A slow push/merge with 0 check wait still flags slo_exceeded without fabricating slow_checks.
+  let nowPush = 0
+  const slowPush = fixture({ create: true })
+  const baseGit = slowPush.request.git
+  slowPush.request.git = (args) => {
+    if (args[0] === "push") nowPush += 65_000
+    return baseGit(args)
+  }
+  slowPush.request.clock = { now: () => nowPush, sleep: (ms) => { nowPush += ms } }
+  const slowPushResult = publishPullRequest(slowPush.request)
+  assert.equal(slowPushResult.receipt.duration_ms, 65_000)
+  assert.equal(slowPushResult.receipt.check_wait_ms, 0)
+  assert.equal(slowPushResult.receipt.slo_exceeded, true)
+  assert.equal(slowPushResult.receipt.slow_checks, undefined)
+})
+
 test("publication never arms an external merge before its policy checks pass", () => {
   for (const earlyMerge of ["auto", "label"]) {
-    for (const checks of [[], [run("workspace-policy")], [run("workspace-policy", "FAILURE")],
-      [success, run("optional", "FAILURE")]]) {
-      // Server checks, if present, do not cover the policy-only floor or every optional failure.
+    for (const checks of [[], [run("workspace-policy")], [run("workspace-policy", "FAILURE")]]) {
       for (const rules of [[[]], ruleset("server-check")]) {
         const f = fixture({ earlyMerge, rules, pr: { statusCheckRollup: [...checks, run("server-check", "SUCCESS")] } })
         assert.throws(() => publishPullRequest(f.request), /still missing or pending|PR check .* failed/u)
@@ -484,6 +581,10 @@ test("publication never arms an external merge before its policy checks pass", (
         assert.ok(!f.calls.some((call) => call.includes("--auto") || call.includes("--add-label") || call.includes("labels[]=merge-when-green") || call.includes("PUT")))
       }
     }
+    const ruledFail = fixture({ earlyMerge, rules: ruleset("server-check"), pr: { statusCheckRollup: [success, run("server-check", "FAILURE")] } })
+    assert.throws(() => publishPullRequest(ruledFail.request), /PR check server-check failed \(FAILURE\)/u)
+    assert.equal(ruledFail.pr.state, "OPEN")
+    assert.ok(!ruledFail.calls.some((call) => call.includes("--auto") || call.includes("--add-label") || call.includes("labels[]=merge-when-green") || call.includes("PUT")))
   }
 })
 

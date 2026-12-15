@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
-import { runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { savesFor, settleSaves, stuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 
@@ -328,4 +328,135 @@ test("session sync schedules settlement for unconflicted saves stuck past ten mi
   updateSyncStatus(desk, env, (current) => ({ unmerged_saves: current.unmerged_saves.map((save) => ({ ...save, conflict: { files: ["app.json"] } })) }))
   await syncWorkspace({ scheduleDelivery: (call) => scheduled.push(call), root: desk, env, now: () => started + 30 * MINUTE })
   assert.equal(scheduled.length, 1, "a save already marked with a content conflict does not respawn workers on every sync")
+})
+
+test("queued local commits wait for the active pending PR without spawning duplicates, use short pending-check sleeps, and drain immediately on merge (#2683)", async () => {
+  const { origin, desk, env } = await world("worker-queued-drain")
+  await fs.writeFile(path.join(desk, "first.md"), "first\n")
+  git(desk, ["add", "first.md"])
+  git(desk, ["commit", "-q", "-m", "first"])
+  const options = { pending: true }
+  const gh = pinnedBaseGh(origin, options)
+  const retrySleeps = []
+  const result = await runPushWorker({
+    root: desk, env, spawnGit: gh, debounceMs: 0,
+    publicationClock: clockOf(),
+    clock: {
+      now: Date.now,
+      sleep: async (ms) => {
+        if (ms <= 100) return
+        retrySleeps.push(ms)
+        if (retrySleeps.length === 1) {
+          // A second local commit arrives while PR #1 is still pending checks.
+          await fs.writeFile(path.join(desk, "second.md"), "second\n")
+          git(desk, ["add", "second.md"])
+          git(desk, ["commit", "-q", "-m", "second"])
+        }
+        if (retrySleeps.length === 4) options.pending = false
+      },
+    },
+    fileProblem: () => assert.fail("pending checks are not a Desk defect"),
+  })
+  assert.equal(result.result, "ok")
+  // Production pending-check retries cap at 15 s (never 60 s).
+  assert.deepEqual(retrySleeps, [2000, 5000, 10_000, 15_000])
+  // Exactly 2 PRs total: PR #1 for first.md, then PR #2 for second.md opened immediately once PR #1 merged (no duplicate while pending!).
+  assert.equal(gh.prs.size, 2)
+  assert.equal(gh.prs.get(1).state, "MERGED")
+  assert.equal(gh.prs.get(2).state, "MERGED")
+  assert.equal(git(origin, ["show", "refs/heads/main:first.md"]), "first")
+  assert.equal(git(origin, ["show", "refs/heads/main:second.md"]), "second")
+  const status = readSyncStatus({ root: desk, env })
+  assert.equal(status.blocked, false)
+  assert.equal(status.unpushed, 0)
+  // Both PRs exceeded 60 s under clockOf(), each counted once (never inflated across PR #1's retries).
+  assert.equal(status.publication_slo_breaches, 2)
+  assert.equal(status.publication.url, gh.prs.get(2).url)
+})
+
+test("settlement tracks pending rebased replacements without spawning duplicates and refreshes main across multi-save sweeps (#2683)", async () => {
+  const { origin, seed, desk, env } = await world("worker-rebased-pending")
+  await fs.writeFile(path.join(desk, "a.md"), "a\n")
+  git(desk, ["add", "a.md"])
+  git(desk, ["commit", "-q", "-m", "a"])
+  let pr1Conflicting = false
+  const options = {
+    pending: true,
+    viewOverride: (pr) => (pr.number === 1 && pr1Conflicting ? { mergeable: "CONFLICTING" } : {}),
+  }
+  const gh = pinnedBaseGh(origin, options)
+  // Initial pending PR #1, then main advances conflictingly with PR #1 so settlement rebases PR #1 -> PR #2 (still pending!).
+  let round = 0
+  const result = await runPushWorker({
+    root: desk, env, spawnGit: gh, debounceMs: 0, retryDelaysMs: [1],
+    publicationClock: clockOf(),
+    clock: {
+      now: Date.now,
+      sleep: async (ms) => {
+        if (ms !== 1) return
+        round += 1
+        if (round === 1) {
+          await appendTo(seed, "- remote", "remote move")
+          git(seed, ["push", "-q", "origin", "HEAD:main"])
+          pr1Conflicting = true
+        }
+        if (round === 2) {
+          // PR #1 was rebased into PR #2 (still pending); worker must keep qualifying PR #2, not open PR #3.
+          assert.equal(gh.prs.size, 2)
+          assert.equal(gh.prs.get(1).state, "CLOSED")
+          assert.equal(gh.prs.get(2).state, "OPEN")
+          options.pending = false
+        }
+      },
+    },
+    fileProblem: () => assert.fail("not a Desk defect"),
+  })
+  assert.equal(result.result, "ok")
+  assert.equal(gh.prs.size, 2, "must not spawn PR #3 while rebased PR #2 is pending")
+  assert.equal(gh.prs.get(2).state, "MERGED")
+  assert.equal(git(origin, ["show", "refs/heads/main:a.md"]), "a")
+  const status = readSyncStatus({ root: desk, env })
+  assert.equal(status.publication.url, gh.prs.get(2).url)
+  assert.equal(typeof status.last_push_at, "string")
+})
+
+test("multi-save settlement refreshes main after merging save #1 before checking save #2 (#2683)", async () => {
+  const { origin, desk, env } = await world("multi-save-refresh-main")
+  const onto = git(desk, ["rev-parse", "HEAD"])
+  const head1 = await appendTo(desk, "- first save", "first")
+  const options = { pending: true }
+  const gh = pinnedBaseGh(origin, options)
+  assert.throws(() => publish({ desk, env, gh, head: head1, onto }), /checks still missing or pending/u)
+  const head2 = await appendTo(desk, "- second save", "second")
+  assert.throws(() => publish({ desk, env, gh, head: head2, onto }), /checks still missing or pending/u)
+  options.pending = false
+  const settled = settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
+  assert.equal(settled.merged.length, 2)
+  assert.equal(gh.prs.get(1).state, "MERGED")
+  assert.equal(gh.prs.get(2).state, "MERGED")
+  const log = git(origin, ["show", "refs/heads/main:log.md"])
+  assert.match(log, /- first save/u)
+  assert.match(log, /- second save/u)
+
+  // A rebased replacement whose check fails (not pending) does not enter outcome.pending.
+  const wFail = await world("rebase-failed-check")
+  const ontoFail = git(wFail.desk, ["rev-parse", "HEAD"])
+  const headFail = await appendTo(wFail.desk, "- mine", "mine")
+  const ghFail = pinnedBaseGh(wFail.origin, { pending: true })
+  assert.throws(() => publish({ desk: wFail.desk, env: wFail.env, gh: ghFail, head: headFail, onto: ontoFail }), /checks still missing or pending/u)
+  await appendTo(wFail.seed, "- theirs", "theirs")
+  git(wFail.seed, ["push", "-q", "origin", "HEAD:main"])
+  const failingReplacement = (cmd, args, opts) => {
+    if (cmd === "gh" && args[0] === "api" && args.some((arg) => arg.includes("/check-runs"))) {
+      return { status: 0, stdout: JSON.stringify([{ check_runs: [{ id: 7, name: "workspace-policy", status: "completed", conclusion: "failure" }] }]) }
+    }
+    if (cmd === "gh" && args[0] === "pr" && args[1] === "view" && args[2] === ghFail.prs.get(1).url) {
+      const res = ghFail(cmd, args, opts)
+      return { ...res, stdout: JSON.stringify({ ...JSON.parse(res.stdout), mergeable: "CONFLICTING" }) }
+    }
+    return ghFail(cmd, args, opts)
+  }
+  const failOutcome = settleSaves({ root: wFail.desk, env: wFail.env, spawnGit: failingReplacement, clock: clockOf() })
+  assert.deepEqual(failOutcome.rebased, [ghFail.prs.get(1).url])
+  assert.equal(failOutcome.pending, undefined)
 })

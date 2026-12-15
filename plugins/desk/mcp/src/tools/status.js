@@ -37,6 +37,7 @@ async function syncStatus({ deskRoot, env, signal }) {
   const lastPull = pullStillFailing({ lastPull: recorded?.last_pull, lastPushAt: recorded?.last_push_at ?? null, fetchedAt: readFetchOkAt({ root: deskRoot, env }) })
     ? { last_pull: recorded.last_pull }
     : {}
+  const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
   if (recorded?.blocked) {
     const paths = Array.isArray(recorded.paths) ? recorded.paths : []
     const blocking = blockingEntriesFor(recorded)
@@ -52,6 +53,7 @@ async function syncStatus({ deskRoot, env, signal }) {
         : recorded.reason === "pending_unreadable" && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: recorded.error }
           : {}),
+      ...sloBreaches,
       ...lastPull,
     }
   }
@@ -62,6 +64,7 @@ async function syncStatus({ deskRoot, env, signal }) {
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
+    ...sloBreaches,
     ...lastPull,
   }
 }

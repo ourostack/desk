@@ -119,6 +119,17 @@ test("desk_status exposes checked-publication receipts and missing-receipt recov
   }
   seedStatus(cloneA, { blocked: false, publication })
   assert.deepEqual((await desk_status({ deskRoot: cloneA, env })).sync.publication, publication)
+  assert.equal((await desk_status({ deskRoot: cloneA, env })).sync.publication_slo_breaches, undefined)
+
+  const slowPub = { ...publication, duration_ms: 75_000, check_wait_ms: 72_000, slo_ms: 60_000, slo_exceeded: true, slow_checks: ["no-tandem-source"] }
+  seedStatus(cloneA, { blocked: false, publication: slowPub, publication_slo_breaches: 2 })
+  const slowOk = await desk_status({ deskRoot: cloneA, env })
+  assert.equal(slowOk.sync.publication_slo_breaches, 2)
+  assert.deepEqual(slowOk.sync.publication, slowPub)
+
+  seedStatus(cloneA, { blocked: true, reason: "publication_blocked", error: "still pending", publication: slowPub, publication_slo_breaches: 3 })
+  const slowBlocked = await desk_status({ deskRoot: cloneA, env })
+  assert.equal(slowBlocked.sync.publication_slo_breaches, 3)
 })
 
 test("desk_status treats a blocked status with no reason, paths or count recorded as blocked: true, reason: null, paths: [], unpushed: null", async () => {

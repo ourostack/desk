@@ -11,6 +11,7 @@ import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
 import { blockingEntriesFor, formatBlockingSummary } from "./admission-isolation.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
+import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 
 const DETAIL_POINTER =
   "Call desk_status with { detail: true } for the full payload (index, snapshots, vector packs, admission internals), or desk_doctor for diagnostics and repairs."
@@ -104,6 +105,13 @@ function notesFor(payload) {
     const label = sync.partial_delivery === true ? "Pushing the desk is partially delivered and blocked" : "Pushing the desk is blocked"
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${blockingClause}`)
+  }
+  if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
+    const seconds = Math.round(sync.publication.duration_ms / 1000)
+    const sloSeconds = Math.round((sync.publication.slo_ms ?? PUBLICATION_SLO_MS) / 1000)
+    const checks = Array.isArray(sync.publication.slow_checks) && sync.publication.slow_checks.length > 0 ? `; waited on ${sync.publication.slow_checks.join(", ")}` : ""
+    const count = sync.publication_slo_breaches > 1 ? `; ${sync.publication_slo_breaches} slow publications recorded` : ""
+    notes.push(`Last workspace publication took ${seconds}s (over the ${sloSeconds}s SLO${checks}${count}).`)
   }
   // The latest thing Desk repaired by itself in this session (at its start, the checkout switched back to the state branch, for example), in the repair log's own words: the agent was not there to see it.
   if (typeof payload.repair === "string") notes.push(payload.repair)
