@@ -434,7 +434,7 @@ function copyCookieGroup(from, to, app, statGroup, platform) {
 function copyProfile(source, dest, app, options) {
   var platform = options && options.platform || process.platform;
   var keyReport = {};
-  var cookieKey = options && "cookieKey" in options ? options.cookieKey : keychainCookieKey(app, platform, options && options.run || childProcess.execFileSync, keyReport);
+  var cookieKey = options && "cookieKey" in options ? options.cookieKey : keychainCookieKey(app, process.platform, options && options.run || childProcess.execFileSync, keyReport);
   var statGroup = options && options.statGroup || cookieGroupStamp;
   var cookies = { found: 0, encrypted: 0, readable: 0, uninspected: 0, locked: null };
   var state;
@@ -516,7 +516,7 @@ function copyProfile(source, dest, app, options) {
     }
     if (!copiedGroup.hasMain) return;
     cookies.found++;
-    if (cookieKey || platform === "darwin" && SAFE_STORAGE[app]) {
+    if (cookieKey || process.platform === "darwin" && SAFE_STORAGE[app]) {
       var counted = transcodeCookies(path.join(group.to, "Cookies"), cookieKey);
       if (counted) {
         cookies.encrypted += counted.encrypted;
