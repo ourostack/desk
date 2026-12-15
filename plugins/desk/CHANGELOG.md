@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1196 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1117, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1195 — 2026-12-15
 
 `desk-web` now handles Windows' exclusive browser cookie lock (`EBUSY` on `Network\Cookies`) cleanly in `browser: "mine"`, attaches live sign-in guidance when a headless page hits an auth wall, and adds sanitized diagnostics to `COPY_SOURCE_POLICY`.
