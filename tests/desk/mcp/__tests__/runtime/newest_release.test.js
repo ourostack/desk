@@ -9,9 +9,10 @@ import { gzipSync } from "node:zlib"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { checkStaleDesk } from "../../../../../plugins/desk/mcp/src/runtime/stale-desk.js"
-import { ensureNewestRelease, extractRelease, healReleaseCopies, newestReleaseLine, tarFiles } from "../../../../../plugins/desk/mcp/src/runtime/newest-release.js"
+import { ensureNewestRelease, extractRelease, findNewerReleaseScript, healReleaseCopies, newestReleaseLine, tarFiles } from "../../../../../plugins/desk/mcp/src/runtime/newest-release.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { mkTempRoot } from "../_temp_roots.js"
+import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { idleSearchEngine } from "./_in_process_desk.js"
 import { osEnv } from "../_os_env.js"
 
@@ -638,4 +639,111 @@ test("a pinned activation, or a custom importer with no newest-release step, is 
   }
   const { finish } = await startWith({ importer: engine })
   await finish()
+})
+
+function seedReleaseCopy(copiesDir, version, { complete = true, index = true, script = true, manifestVersion = version } = {}) {
+  const dir = path.join(copiesDir, version)
+  mkdirSync(path.join(dir, "mcp", "scripts"), { recursive: true })
+  if (manifestVersion !== null) writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "desk", version: manifestVersion }))
+  if (complete) writeFileSync(path.join(dir, ".complete.json"), JSON.stringify({ version }))
+  if (index) writeFileSync(path.join(dir, "mcp", "index.js"), "// server\n")
+  if (script) writeFileSync(path.join(dir, "mcp", "scripts", "sync-push.js"), "// worker\n")
+  return dir
+}
+
+test("findNewerReleaseScript selects the highest strictly newer verified copy for packaged layouts and skips damaged or older copies (#2683)", async () => {
+  const { base, pluginRoot, env, copiesDir } = await install("newest-script-handoff-")
+  writeFileSync(path.join(pluginRoot, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.116" }))
+  const agencyScript = path.join(pluginRoot, "mcp", "scripts", "sync-push.js")
+  mkdirSync(path.dirname(agencyScript), { recursive: true })
+  writeFileSync(agencyScript, "// agency worker\n")
+
+  // Missing copies directory returns null cleanly without throwing.
+  assert.equal(findNewerReleaseScript({ env, scriptPath: agencyScript, relativeEntry: "mcp/scripts/sync-push.js", homeDir: base }), null)
+
+  seedReleaseCopy(copiesDir, "3.2.115")
+  seedReleaseCopy(copiesDir, "3.2.116")
+  const v117 = seedReleaseCopy(copiesDir, "3.2.117")
+  const v118 = seedReleaseCopy(copiesDir, "3.2.118")
+  // Higher versions that fail verification must be skipped in favor of verified 3.2.118.
+  seedReleaseCopy(copiesDir, "3.2.119", { script: false })
+  seedReleaseCopy(copiesDir, "3.2.120", { complete: false })
+  seedReleaseCopy(copiesDir, "3.2.121", { manifestVersion: "3.2.999" })
+  seedReleaseCopy(copiesDir, "3.2.122", { index: false })
+  mkdirSync(path.join(copiesDir, ".stage-999"), { recursive: true })
+
+  // From an Agency session copy (using default copiesDir derived from env.XDG_CACHE_HOME).
+  assert.deepEqual(
+    findNewerReleaseScript({ env, scriptPath: agencyScript, relativeEntry: "mcp/scripts/sync-push.js", homeDir: base }),
+    { version: "3.2.118", pluginRoot: v118, script: path.join(v118, "mcp", "scripts", "sync-push.js") },
+  )
+
+  // From a cached release copy: reads its own sibling plugin.json (3.2.118), ignoring a stale DESK_PLUGIN_ROOT (3.2.116), so it never loops.
+  const v118Script = path.join(v118, "mcp", "scripts", "sync-push.js")
+  assert.equal(
+    findNewerReleaseScript({ env: { ...env, DESK_PLUGIN_ROOT: pluginRoot }, scriptPath: v118Script, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }),
+    null,
+  )
+  // From an older cached release copy (3.2.117), it still sees strictly newer 3.2.118.
+  assert.deepEqual(
+    findNewerReleaseScript({ env, scriptPath: path.join(v117, "mcp", "scripts", "sync-push.js"), relativeEntry: "mcp/scripts/sync-push.js", copiesDir }),
+    { version: "3.2.118", pluginRoot: v118, script: v118Script },
+  )
+
+  // From a runtime source mirror launched from an Agency session copy via DESK_PLUGIN_ROOT or CLAUDE_PLUGIN_ROOT.
+  const mirrorScript = path.join(base, "cache", "ouroboros-skills", "desk", "1.4.0", "darwin-arm64", "lock", "source-mirror", "abc123", "scripts", "sync-push.js")
+  mkdirSync(path.dirname(mirrorScript), { recursive: true })
+  writeFileSync(mirrorScript, "// mirrored worker\n")
+  assert.deepEqual(
+    findNewerReleaseScript({ env: { ...env, DESK_PLUGIN_ROOT: pluginRoot }, scriptPath: mirrorScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }),
+    { version: "3.2.118", pluginRoot: v118, script: v118Script },
+  )
+  assert.deepEqual(
+    findNewerReleaseScript({ env: { ...env, CLAUDE_PLUGIN_ROOT: pluginRoot }, scriptPath: mirrorScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }),
+    { version: "3.2.118", pluginRoot: v118, script: v118Script },
+  )
+
+  // Off switches and unreadable running version return null; DESK_FACTORY_HEADLESS=0 stays active.
+  assert.equal(findNewerReleaseScript({ env: { ...env, DESK_NEWEST_RELEASE: "0" }, scriptPath: agencyScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }), null)
+  assert.equal(findNewerReleaseScript({ env: { ...env, DESK_FACTORY_HEADLESS: "1" }, scriptPath: agencyScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }), null)
+  assert.equal(findNewerReleaseScript({ env: { ...env, DESK_FACTORY_HEADLESS: "0" }, scriptPath: agencyScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir })?.version, "3.2.118")
+  removeTreeSync(path.join(pluginRoot, "plugin.json"))
+  assert.equal(findNewerReleaseScript({ env, scriptPath: agencyScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }), null)
+})
+
+test("findNewerReleaseScript refuses developer checkouts and never reads a release cache outside os.tmpdir() under node:test (#2683)", async (t) => {
+  const { base, pluginRoot, env, copiesDir } = await install("newest-script-guard-")
+  writeFileSync(path.join(pluginRoot, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.116" }))
+  seedReleaseCopy(copiesDir, "3.2.118")
+
+  // Developer checkout directly (even when AGENCY_SESSION_ID and DESK_PLUGIN_ROOT exist in the terminal env).
+  const devPlugin = path.join(base, "code", "desk", "plugins", "desk")
+  const devScript = path.join(devPlugin, "mcp", "scripts", "sync-push.js")
+  mkdirSync(path.dirname(devScript), { recursive: true })
+  writeFileSync(path.join(devPlugin, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.116" }))
+  writeFileSync(devScript, "// dev worker\n")
+  assert.equal(findNewerReleaseScript({ env: { ...env, DESK_PLUGIN_ROOT: pluginRoot }, scriptPath: devScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }), null)
+
+  // Source mirror without a packaged plugin root (neither DESK_PLUGIN_ROOT nor CLAUDE_PLUGIN_ROOT, or pointing at dev checkout).
+  const mirrorScript = path.join(base, "source-mirror", "deadbeef", "scripts", "sync-push.js")
+  mkdirSync(path.dirname(mirrorScript), { recursive: true })
+  assert.equal(findNewerReleaseScript({ env, scriptPath: mirrorScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }), null)
+  assert.equal(findNewerReleaseScript({ env: { ...env, DESK_PLUGIN_ROOT: devPlugin }, scriptPath: mirrorScript, relativeEntry: "mcp/scripts/sync-push.js", copiesDir }), null)
+
+  // Under node:test, a cache outside os.tmpdir() (stand-in for a real user home) is refused before reading anything.
+  const fakeReal = mkFakeRealRoot("desk-newest-script-fake-real-")
+  t.after(() => removeTreeSync(fakeReal))
+  const fakeRealCopies = path.join(fakeReal, ".cache", "ouroboros-skills", "desk", "release-copies")
+  const fakeRealOld = seedReleaseCopy(fakeRealCopies, "3.2.116")
+  seedReleaseCopy(fakeRealCopies, "3.2.118")
+  const fakeRealEnv = osEnv({ HOME: fakeReal })
+  assert.equal(
+    findNewerReleaseScript({
+      env: fakeRealEnv,
+      scriptPath: path.join(fakeRealOld, "mcp", "scripts", "sync-push.js"),
+      relativeEntry: "mcp/scripts/sync-push.js",
+      homeDir: fakeReal,
+    }),
+    null,
+  )
 })

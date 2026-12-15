@@ -1271,3 +1271,235 @@ test("upstreamAbsent treats missing branch.<name>.remote as absent and unreadabl
     : spawnSync(cmd, args, opts))
   assert.equal(upstreamAbsent(cloneA, badMergeConfig), false)
 })
+
+// ---------------------------------------------------------------------------
+// Newer verified release handoff (#2683).
+// ---------------------------------------------------------------------------
+
+async function mkPendingPublicationRepo() {
+  const origin = await mkBareOrigin()
+  const cloneA = await mkClone(origin, "pub-handoff")
+  mkdirSync(path.join(cloneA, ".desk"), { recursive: true })
+  writeFileSync(path.join(cloneA, ".desk", "publication.json"), JSON.stringify({ schema_version: 1, mode: "pull-request", required_checks: ["workspace-policy"] }))
+  git(cloneA, ["add", ".desk/publication.json"])
+  git(cloneA, ["commit", "-q", "-m", "seed policy"])
+  git(cloneA, ["push", "-q", "-u", "origin", "main"])
+  await writeAndCommit(cloneA, "change.md", "hello\n", "local save")
+  return { origin, cloneA }
+}
+
+function pendingPublicationSpawnGit(origin, { pendingUntilRound = Number.POSITIVE_INFINITY } = {}) {
+  const prs = new Map()
+  let checkPass = 0
+  const mainTip = () => git(origin, ["rev-parse", "refs/heads/main"]).trim()
+  const view = (pr) => ({
+    number: pr.number, url: pr.url, state: pr.state, isDraft: false, headRefOid: pr.head,
+    baseRefName: "main", baseRefOid: pr.base,
+    mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
+    mergeable: "MERGEABLE",
+  })
+  return (cmd, args, opts) => {
+    if (cmd === "git") {
+      if (args.includes("get-url")) return { status: 0, stdout: "https://github.example/team/workspace.git\n", stderr: "" }
+      return spawnSync(cmd, args, opts)
+    }
+    const ok = (value) => ({ status: 0, stdout: typeof value === "string" ? value : JSON.stringify(value), stderr: "" })
+    const byBranch = (branch) => [...prs.values()].find((pr) => pr.branch === branch)
+    const byRef = (ref) => [...prs.values()].find((pr) => pr.url === ref || String(pr.number) === ref)
+    if (args[0] === "label") return ok("")
+    if (args[0] === "pr" && args[1] === "list" && !args.includes("--head")) {
+      return ok([...prs.values()].filter((pr) => pr.state === "OPEN").map((pr) => ({ ...view(pr), headRefName: pr.branch, createdAt: new Date().toISOString() })))
+    }
+    if (args[0] === "pr" && args[1] === "list") return ok(byBranch(args[args.indexOf("--head") + 1]) ? [view(byBranch(args[args.indexOf("--head") + 1]))] : [])
+    if (args[0] === "pr" && args[1] === "create") {
+      const branch = args[args.indexOf("--head") + 1]
+      const number = prs.size + 1
+      prs.set(number, { number, branch, url: `https://github.example/team/workspace/pull/${number}`, state: "OPEN", head: git(origin, ["rev-parse", `refs/heads/${branch}`]).trim(), base: mainTip(), mergeCommit: null })
+      return ok(prs.get(number).url)
+    }
+    if (args[0] === "pr" && args[1] === "view") return ok(view(byRef(args[2])))
+    if (args[0] === "api" && args.some((arg) => /\/issues\/\d+\/labels$/u.test(arg))) return ok([{ name: "merge-when-green" }])
+    if (args[0] === "api" && args.some((arg) => arg.includes("/rules/branches/"))) return ok([[]])
+    if (args[0] === "api" && args.some((arg) => /\/branches\/[^/]+$/u.test(arg))) return ok({ protected: false })
+    if (args[0] === "api" && args.some((arg) => arg.includes("/status?"))) return ok([{ statuses: [] }])
+    if (args[0] === "api" && args.some((arg) => arg.includes("/check-runs"))) {
+      checkPass += 1
+      const green = checkPass >= pendingUntilRound
+      return ok([{ check_runs: [{ id: 1, name: "workspace-policy", status: green ? "completed" : "in_progress", conclusion: green ? "success" : null }] }])
+    }
+    if (args[0] === "api" && args.includes("PUT")) {
+      const pr = byRef(args[args.findIndex((arg) => /\/pulls\/\d+\/merge$/u.test(arg))].match(/pulls\/(\d+)/u)[1])
+      git(origin, ["update-ref", "refs/heads/main", pr.head])
+      pr.state = "MERGED"
+      pr.mergeCommit = pr.head
+      return ok({ sha: pr.head, merged: true })
+    }
+    if (args[0] === "api" && args.includes("DELETE")) return ok("")
+    return ok("")
+  }
+}
+
+const fastPublicationClock = () => { let now = 0; return { now: () => (now += 400_000), sleep: () => {} } }
+
+test("runPushWorker sleeps, releases sync.lock, and hands off to a strictly newer verified release copy during pending_checks retries (#2683)", async () => {
+  const { origin, cloneA } = await mkPendingPublicationRepo()
+  const state = await mkTempRoot("desk-sync-handoff-state-")
+  const env = { ...process.env, XDG_STATE_HOME: state }
+  const lockPath = resolveSyncLockPath({ root: cloneA, env })
+  const waits = []
+  let spawned = null
+  let lockExistedAtSpawn = null
+  let unrefed = false
+  let errorListenerRan = false
+
+  const newerRoot = "/fake/release-copies/3.2.1188"
+  const newerScript = path.join(newerRoot, "mcp", "scripts", "sync-push.js")
+  const result = await runPushWorker({
+    root: cloneA,
+    env,
+    debounceMs: 0,
+    clock: { sleep: (ms) => { waits.push(ms); return Promise.resolve() } },
+    publicationClock: fastPublicationClock(),
+    spawnGit: pendingPublicationSpawnGit(origin),
+    findNewerScript: () => ({ version: "3.2.1188", pluginRoot: newerRoot, script: newerScript }),
+    spawnHandoff: (cmd, args, opts) => {
+      lockExistedAtSpawn = existsSync(lockPath)
+      spawned = { cmd, args, opts }
+      return {
+        on: (event, handler) => { if (event === "error") { handler(new Error("unused")); errorListenerRan = true } },
+        unref: () => { unrefed = true },
+      }
+    },
+  })
+
+  assert.deepEqual(result, { result: "handed_off", to: "3.2.1188" })
+  assert.deepEqual(waits, [0, 2000], "waits the retry delay before handing off so retries never tight-loop")
+  assert.equal(lockExistedAtSpawn, false, "sync.lock is released before the newer worker is spawned")
+  assert.equal(spawned.cmd, process.execPath)
+  assert.deepEqual(spawned.args, [newerScript, "--root", cloneA, "--debounce-ms", "0"])
+  assert.equal(spawned.opts.detached, true)
+  assert.equal(spawned.opts.stdio, "ignore")
+  assert.equal(spawned.opts.windowsHide, true)
+  assert.equal(spawned.opts.env.DESK_PLUGIN_ROOT, newerRoot)
+  assert.equal(unrefed, true)
+  assert.equal(errorListenerRan, true)
+})
+
+test("runPushWorker spawns a real detached newer sync-push.js end-to-end on handoff (#2683)", async () => {
+  const { cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "handoff-e2e.md", "e2e\n", "e2e commit")
+  const state = await mkTempRoot("desk-sync-handoff-e2e-state-")
+  const fakeRelease = await mkTempRoot("desk-sync-handoff-e2e-release-")
+  const marker = path.join(fakeRelease, "handed-off.json")
+  const newerScript = path.join(fakeRelease, "mcp", "scripts", "sync-push.js")
+  mkdirSync(path.dirname(newerScript), { recursive: true })
+  writeFileSync(
+    newerScript,
+    `const { writeFileSync } = require("node:fs");\nwriteFileSync(${JSON.stringify(marker)}, JSON.stringify({ argv: process.argv.slice(2), pluginRoot: process.env.DESK_PLUGIN_ROOT }));\n`,
+  )
+  const env = { ...process.env, XDG_STATE_HOME: state }
+  const offlineOnce = (cmd, args, opts) => (args.includes("fetch")
+    ? { status: 128, stdout: "", stderr: "fatal: unable to access 'https://example.invalid/desk.git/': Could not resolve host: example.invalid\n" }
+    : spawnSync(cmd, args, opts))
+
+  const result = await runPushWorker({
+    root: cloneA,
+    env,
+    debounceMs: 0,
+    retryDelaysMs: [0],
+    clock: instantClock,
+    spawnGit: offlineOnce,
+    fileProblem: () => assert.fail("unreachable is not filed as a Desk defect"),
+    findNewerScript: () => ({ version: "3.2.1188", pluginRoot: fakeRelease, script: newerScript }),
+  })
+  assert.deepEqual(result, { result: "handed_off", to: "3.2.1188" })
+
+  const deadline = Date.now() + 15_000
+  while (!existsSync(marker) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(existsSync(marker), true, "the detached newer release script ran on its own")
+  const receipt = JSON.parse(readFileSync(marker, "utf8"))
+  assert.deepEqual(receipt.argv, ["--root", cloneA, "--debounce-ms", "0"])
+  assert.equal(receipt.pluginRoot, fakeRelease)
+})
+
+test("runPushWorker keeps retrying in the current process when no newer release exists, lookup throws, or handoff spawn throws (#2683)", async () => {
+  const { origin, cloneA } = await mkPendingPublicationRepo()
+  const state = await mkTempRoot("desk-sync-handoff-fallback-")
+  const env = { ...process.env, XDG_STATE_HOME: state }
+  let handoffChecks = 0
+  let spawnAttempts = 0
+  const result = await runPushWorker({
+    root: cloneA,
+    env,
+    debounceMs: 0,
+    clock: instantClock,
+    publicationClock: fastPublicationClock(),
+    // Each pending round checks /check-runs twice (initial + pass 0); round 4 (checkPass >= 7) turns green.
+    spawnGit: pendingPublicationSpawnGit(origin, { pendingUntilRound: 7 }),
+    findNewerScript: () => {
+      handoffChecks += 1
+      if (handoffChecks === 1) return null
+      if (handoffChecks === 2) throw new Error("disk unreadable")
+      return { version: "3.2.1188", pluginRoot: "/fake/3.2.1188", script: "/fake/3.2.1188/mcp/scripts/sync-push.js" }
+    },
+    spawnHandoff: () => {
+      spawnAttempts += 1
+      throw new Error("EACCES")
+    },
+  })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(handoffChecks, 3, "checked after all three pending rounds (null, lookup throw, spawn throw)")
+  assert.equal(spawnAttempts, 1, "attempted handoff spawn once and continued retrying when it threw")
+  assert.equal(readSyncStatus({ root: cloneA, env }).blocked, false)
+})
+
+test("defaultSpawnWorker launches a strictly newer verified release copy when present and falls back cleanly otherwise (#2683)", () => {
+  const captured = []
+  const spawnImpl = (cmd, args, opts) => {
+    captured.push({ cmd, args, opts })
+    return { on: () => {}, unref: () => {} }
+  }
+  const newerRoot = "/fake/release-copies/3.2.1188"
+  const newerScript = path.join(newerRoot, "mcp", "scripts", "sync-push.js")
+  defaultSpawnWorker({
+    root: "/some/root",
+    env: { A: "1", DESK_PLUGIN_ROOT: "/old/3.2.1185" },
+    debounceMs: 500,
+    spawnImpl,
+    findNewerScript: () => ({ version: "3.2.1188", pluginRoot: newerRoot, script: newerScript }),
+  })
+  assert.equal(captured[0].args[0], newerScript)
+  assert.equal(captured[0].opts.env.DESK_PLUGIN_ROOT, newerRoot)
+  assert.equal(captured[0].opts.windowsHide, true)
+
+  defaultSpawnWorker({
+    root: "/some/root",
+    env: { A: "1" },
+    debounceMs: 500,
+    spawnImpl,
+    findNewerScript: () => { throw new Error("lookup failed") },
+  })
+  assert.match(captured[1].args[0], /sync-push\.js$/u)
+  assert.notEqual(captured[1].args[0], newerScript)
+})
+
+test("runSyncPushCli treats handed_off cleanly as exit code 0 with a descriptive line (#2683)", async () => {
+  const { out: withVersion, io: io1 } = cliIo()
+  assert.equal(await runSyncPushCli({
+    argv: ["--root", "/made-up/workspace"],
+    env: {},
+    io: io1,
+    runWorker: async () => ({ result: "handed_off", to: "3.2.1188" }),
+  }), 0)
+  assert.match(withVersion.stdout, /^sync-push\.js: handed off: started newer Desk 3\.2\.1188 push worker for \/made-up\/workspace; exiting this older worker\.\n$/u)
+  assert.equal(withVersion.stderr, "")
+
+  const { out: withoutVersion, io: io2 } = cliIo()
+  assert.equal(await runSyncPushCli({
+    argv: ["--root", "/made-up/workspace"],
+    env: {},
+    io: io2,
+    runWorker: async () => ({ result: "handed_off" }),
+  }), 0)
+  assert.match(withoutVersion.stdout, /^sync-push\.js: handed off: started newer Desk push worker for \/made-up\/workspace; exiting this older worker\.\n$/u)
+})
