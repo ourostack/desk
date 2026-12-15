@@ -1365,7 +1365,10 @@ test("mine refuses unreadable essential cookies and may omit a nonessential lock
   const original = fs.openSync
   let locked = /(?:Cookies|Preferences\.lock)$/u
   fs.openSync = (from, ...rest) => {
-    if (locked.test(from)) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" })
+    if (locked.test(from)) {
+      const code = /Cookies$/u.test(from) ? "EIO" : "EBUSY"
+      throw Object.assign(new Error(`${code}: unreadable or locked`), { code })
+    }
     return original(from, ...rest)
   }
   try {
