@@ -96,9 +96,14 @@ test("fresh direct lexical search matches indexed paths, filters, ranking, snipp
   const directBeforeIndex = await directLexicalSearch({ deskRoot: root, query: "quartz", now })
   assert.equal(existsSync(path.join(root, ".state", "desk-index.sqlite")), false)
   assert.equal(directBeforeIndex.results.length, 6)
-  assert.equal(directBeforeIndex.results[0].path, p("beta", "blocked", "task.md"))
+  // Pinned active iteration (`doing.md`) now carries a populated `updated_at`, so its +0.30 pin puts it first ahead of `beta/blocked/task.md`.
+  assert.equal(directBeforeIndex.results[0].path, p("alpha", "work", "iteration", "doing.md"))
+  assert.equal(directBeforeIndex.results[1].path, p("beta", "blocked", "task.md"))
   assert.equal(directBeforeIndex.results.find((r) =>
     r.path === p("alpha", "work", "iteration", "doing.md")).score_breakdown.pin, 0.3)
+  assert.equal(directBeforeIndex.results.find((r) =>
+    r.path === p("alpha", "work", "iteration", "doing.md")).task_status, "processing")
+  assert.ok(directBeforeIndex.results.every((r) => typeof r.updated_at === "string" && r.updated_at.length > 0))
   assert.ok(directBeforeIndex.results.some((r) => r.path === p("desks", "sam", "gamma", "item", "planning.md")))
   assert.ok(directBeforeIndex.results.find((r) => r.kind === "shared").snippet.includes("quartz"))
   await buildFixtureIndex(root)

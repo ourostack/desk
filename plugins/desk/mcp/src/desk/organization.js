@@ -79,6 +79,17 @@ import { TERMINAL_STATES } from "./lifecycle.js"
 import { folderHandle } from "./handles.js"
 import { requireFromRuntime } from "./runtime-resolver.js"
 import { isCredentialLike, validateName, validateTrackName, validateScope } from "./naming.js"
+import { toDeskPath } from "../util/paths.js"
+import {
+  CANONICAL_TASK_FILES,
+  SNAPSHOT_EXCLUDED_SHARED_SEGMENTS,
+  assessSiblingDraftFreshness,
+  assessSnapshotFreshness,
+  extractDeclaredSnapshotDate,
+  parseLogEntryHeadings,
+  readGitTimestampContext,
+  resolveFileUpdatedAt,
+} from "./freshness.js"
 
 const requireFromHere = createRequire(import.meta.url)
 
@@ -295,7 +306,7 @@ function nameFinding({ result, deskRoot, absPath, kind, moveHint }) {
   }
 }
 
-function processTaskDir({ taskDirAbs, deskRoot, archived, findings, liveTaskCards, now }) {
+function processTaskDir({ taskDirAbs, deskRoot, archived, findings, liveTaskCards, siblingCheckTasks, now }) {
   const slug = path.basename(taskDirAbs)
   const taskMdPath = path.join(taskDirAbs, "task.md")
   const taskDirRel = redactedRelPath(deskRoot, taskDirAbs)
@@ -331,6 +342,21 @@ function processTaskDir({ taskDirAbs, deskRoot, archived, findings, liveTaskCard
 
   if (!archived) {
     liveTaskCards.push({ path: taskDirRel, prUrls: extractPrUrls(parsed) })
+    if (!TERMINAL_STATUSES.has(status)) {
+      const entries = safeReaddir(taskDirAbs)
+      let hasLogMd = false
+      const siblingNames = []
+      for (const entry of entries) {
+        if (!entry.isFile()) continue
+        if (entry.name === "log.md") hasLogMd = true
+        else if (entry.name.endsWith(".md") && !CANONICAL_TASK_FILES.has(entry.name)) {
+          siblingNames.push(entry.name)
+        }
+      }
+      if (hasLogMd && siblingNames.length > 0) {
+        siblingCheckTasks.push({ taskDirAbs, taskDirRel, taskStatus: status, siblingNames })
+      }
+    }
   }
 }
 
@@ -373,7 +399,7 @@ function trackOperatingFiles(parsed, trackDirRel, findings) {
   return new Set(valid ? entries : [])
 }
 
-function walkTrackRoot({ trackDirAbs, deskRoot, findings, liveTaskCards, now, operatingFiles }) {
+function walkTrackRoot({ trackDirAbs, deskRoot, findings, liveTaskCards, siblingCheckTasks, now, operatingFiles }) {
   let liveTaskCount = 0
   let archivedTaskCount = 0
 
@@ -401,6 +427,7 @@ function walkTrackRoot({ trackDirAbs, deskRoot, findings, liveTaskCards, now, op
           archived: true,
           findings,
           liveTaskCards,
+          siblingCheckTasks,
           now,
         })
       }
@@ -423,6 +450,7 @@ function walkTrackRoot({ trackDirAbs, deskRoot, findings, liveTaskCards, now, op
       archived: false,
       findings,
       liveTaskCards,
+      siblingCheckTasks,
       now,
     })
   }
@@ -430,7 +458,7 @@ function walkTrackRoot({ trackDirAbs, deskRoot, findings, liveTaskCards, now, op
   return { liveTaskCount, archivedTaskCount }
 }
 
-function processTrackDir({ trackDirAbs, deskRoot, operatorNames, findings, liveTaskCards, now }) {
+function processTrackDir({ trackDirAbs, deskRoot, operatorNames, findings, liveTaskCards, siblingCheckTasks, now }) {
   const trackName = path.basename(trackDirAbs)
   const trackMdPath = path.join(trackDirAbs, "track.md")
   const trackDirRel = redactedRelPath(deskRoot, trackDirAbs)
@@ -465,6 +493,7 @@ function processTrackDir({ trackDirAbs, deskRoot, operatorNames, findings, liveT
     deskRoot,
     findings,
     liveTaskCards,
+    siblingCheckTasks,
     now,
     operatingFiles: trackOperatingFiles(parsed, trackDirRel, findings),
   })
@@ -478,7 +507,7 @@ function processTrackDir({ trackDirAbs, deskRoot, operatorNames, findings, liveT
   }
 }
 
-function walkDeskLevel({ scanRoot, deskRoot, operatorNames, findings, liveTaskCards, now }) {
+function walkDeskLevel({ scanRoot, deskRoot, operatorNames, findings, liveTaskCards, siblingCheckTasks, now }) {
   for (const entry of safeReaddir(scanRoot)) {
     const entryAbs = path.join(scanRoot, entry.name)
 
@@ -521,6 +550,7 @@ function walkDeskLevel({ scanRoot, deskRoot, operatorNames, findings, liveTaskCa
       operatorNames,
       findings,
       liveTaskCards,
+      siblingCheckTasks,
       now,
     })
   }
@@ -554,6 +584,107 @@ function findDuplicateJobs(liveTaskCards) {
   return findings
 }
 
+function frontmatterUpdatedValue(data) {
+  const value = data?.updated ?? data?.updated_at ?? null
+  if (value instanceof Date) return value.toISOString()
+  return typeof value === "string" ? value : null
+}
+
+function findStaleSiblingDrafts(deskRoot, siblingCheckTasks) {
+  if (siblingCheckTasks.length === 0) return []
+  const candidateRelPaths = []
+  for (const task of siblingCheckTasks) {
+    candidateRelPaths.push(toDeskPath(path.relative(deskRoot, path.join(task.taskDirAbs, "log.md"))))
+    for (const name of task.siblingNames) {
+      candidateRelPaths.push(toDeskPath(path.relative(deskRoot, path.join(task.taskDirAbs, name))))
+    }
+  }
+  const gitContext = readGitTimestampContext(deskRoot, candidateRelPaths)
+  const findings = []
+
+  for (const task of siblingCheckTasks) {
+    const logAbs = path.join(task.taskDirAbs, "log.md")
+    let logStat
+    try {
+      logStat = lstatSync(logAbs)
+    } catch {
+      continue
+    }
+    const logParsed = readCard(logAbs)
+    const logUpdatedAt = resolveFileUpdatedAt({
+      frontmatterUpdated: null,
+      relPath: toDeskPath(path.relative(deskRoot, logAbs)),
+      mtimeMs: logStat.mtimeMs,
+      gitContext,
+    })
+    const logEntries = logParsed ? parseLogEntryHeadings(logParsed.content) : []
+
+    for (const name of task.siblingNames) {
+      const siblingAbs = path.join(task.taskDirAbs, name)
+      let siblingStat
+      try {
+        siblingStat = lstatSync(siblingAbs)
+      } catch {
+        continue
+      }
+      const siblingParsed = readCard(siblingAbs)
+      const fileUpdatedAt = resolveFileUpdatedAt({
+        frontmatterUpdated: frontmatterUpdatedValue(siblingParsed?.data),
+        relPath: toDeskPath(path.relative(deskRoot, siblingAbs)),
+        mtimeMs: siblingStat.mtimeMs,
+        gitContext,
+      })
+      const assessment = assessSiblingDraftFreshness({
+        fileUpdatedAt,
+        taskPath: `${task.taskDirRel}/task.md`,
+        taskStatus: task.taskStatus,
+        logPath: `${task.taskDirRel}/log.md`,
+        logUpdatedAt,
+        logEntries,
+      })
+      if (assessment) {
+        findings.push({
+          code: "stale_sibling_draft",
+          path: redactedRelPath(deskRoot, siblingAbs),
+          hint: `sibling draft untouched since ${assessment.fileDate} while log.md moved on (${assessment.logDate}) — verify against task.md and log.md, or archive with task_archive (track, slug, file)`,
+        })
+      }
+    }
+  }
+  return findings
+}
+
+function findAgingSharedSnapshots(deskRoot, now) {
+  const sharedRoot = path.join(deskRoot, "_shared")
+  const findings = []
+  function walk(dir) {
+    for (const entry of safeReaddir(dir)) {
+      if (isDotfile(entry.name)) continue
+      const entryAbs = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (SNAPSHOT_EXCLUDED_SHARED_SEGMENTS.has(entry.name) || entry.name.startsWith("_archive")) continue
+        walk(entryAbs)
+        continue
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue
+      const parsed = readCard(entryAbs)
+      if (!parsed) continue
+      const snapshotDate = extractDeclaredSnapshotDate(parsed.data, parsed.content)
+      if (snapshotDate === null) continue
+      const assessment = assessSnapshotFreshness({ snapshotDate, now })
+      if (assessment) {
+        findings.push({
+          code: "aging_snapshot",
+          path: redactedRelPath(deskRoot, entryAbs),
+          hint: `declared snapshot date ${assessment.snapshotDate} is ${assessment.ageDays} days old (threshold: ${assessment.thresholdDays} days) — refresh the snapshot or archive it`,
+        })
+      }
+    }
+  }
+  walk(sharedRoot)
+  return findings
+}
+
 // A single composite key per finding, so the comparator itself is branch-free.
 function sortKey(finding) {
   return `${finding.code}\u0000${finding.path}`
@@ -569,13 +700,14 @@ function sortFindings(findings) {
  *
  * Read-only. `personPrefix` is the absolute subtree root to scan (defaults
  * to `deskRoot` — a solo desk); `operatorNames` feeds `track_person_name`;
- * `now` (epoch ms, defaults to `Date.now()`) drives `stale_task`.
+ * `now` (epoch ms, defaults to `Date.now()`) drives `stale_task` and `aging_snapshot`.
  */
 export function organizationFindings(deskRoot, { personPrefix, operatorNames = [], now } = {}) {
   const scanRoot = personPrefix ?? deskRoot
   const effectiveNow = now ?? Date.now()
   const findings = []
   const liveTaskCards = []
+  const siblingCheckTasks = []
 
   walkDeskLevel({
     scanRoot,
@@ -583,10 +715,13 @@ export function organizationFindings(deskRoot, { personPrefix, operatorNames = [
     operatorNames,
     findings,
     liveTaskCards,
+    siblingCheckTasks,
     now: effectiveNow,
   })
 
   findings.push(...findDuplicateJobs(liveTaskCards))
+  findings.push(...findStaleSiblingDrafts(deskRoot, siblingCheckTasks))
+  findings.push(...findAgingSharedSnapshots(deskRoot, effectiveNow))
 
   return sortFindings(findings)
 }

@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS docs (
   status TEXT,                              -- task status field (null for non-task)
   schema_version INTEGER DEFAULT 0,
   created_at TEXT,                          -- ISO 8601, from frontmatter
-  updated_at TEXT,                          -- ISO 8601, from frontmatter
+  updated_at TEXT,                          -- ISO 8601, from frontmatter or git/mtime fallback
+  snapshot_date TEXT,                       -- YYYY-MM-DD declared snapshot date for shared docs
+  log_entries TEXT,                         -- JSON array of dated heading stamps for task log.md files
   hash TEXT NOT NULL,                       -- sha256 of file content for dirty-detection
   mtime INTEGER NOT NULL,                   -- filesystem mtime for fast first-pass dirty check
   is_archived INTEGER NOT NULL DEFAULT 0,   -- 1 if the doc lives under any _archive/ ancestor

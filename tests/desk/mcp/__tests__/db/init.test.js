@@ -11,6 +11,7 @@ import {
   closeDb,
   runMigrations,
 } from "../../../../../plugins/desk/mcp/src/db/init.js"
+import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 async function tmpRoot() {
@@ -105,4 +106,17 @@ test("closeDb is safe with no handle and on a handle already closed", async () =
   closeDb(db)
   closeDb(db)
   assert.equal(db.open, false)
+})
+
+test("runMigrations adds snapshot_date and log_entries to an older docs table", () => {
+  const db = new Database(":memory:")
+  try {
+    db.exec("CREATE TABLE docs (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, track TEXT, task_slug TEXT, status TEXT, updated_at TEXT, hash TEXT NOT NULL, mtime INTEGER NOT NULL, is_archived INTEGER NOT NULL DEFAULT 0)")
+    runMigrations(db)
+    const cols = new Set(db.prepare("PRAGMA table_info(docs)").all().map((c) => c.name))
+    assert.ok(cols.has("snapshot_date"))
+    assert.ok(cols.has("log_entries"))
+  } finally {
+    closeDb(db)
+  }
 })

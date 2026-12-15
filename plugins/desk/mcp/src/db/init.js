@@ -65,6 +65,10 @@ export function openDb(deskRoot, opts = {}) {
 /** Apply schema.sql; every statement is idempotent (IF NOT EXISTS). */
 export function runMigrations(db) {
   db.exec(readSchemaSql())
+  const cols = new Set(db.prepare("PRAGMA table_info(docs)").all().map((col) => col.name))
+  for (const col of ["snapshot_date", "log_entries"]) {
+    if (!cols.has(col)) db.exec(`ALTER TABLE docs ADD COLUMN ${col} TEXT`)
+  }
 }
 
 /** Clean shutdown — close DB handle. Safe to call multiple times. */
