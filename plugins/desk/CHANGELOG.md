@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1191 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1111, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1112, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1190 — 2026-12-15
 
 Background push workers (`sync-push.js`) now check for a strictly newer verified cached Desk release copy when scheduling a push or between retry rounds (after releasing `sync.lock` and waiting the retry delay), hand off cleanly to that newer release's worker, and exit with status `0` instead of staying pinned on an older Desk release during long `pending_checks` waits (#2683).
