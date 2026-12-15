@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1221 — 2026-12-15
+
+The [turn-end gate](hooks/lib/turn-end-gate.cjs) now preserves deliberate pauses on the focused card across subsequent conversational and read-only turns until an explicit resume, mutating work, or a focus switch to another task ([#2734](https://github.com/ourostack/desk/issues/2734)). Because Copilot's `agentStop` hook has no private correction channel and renders a `block` reason as a follow-up user turn, handling explicit pauses and verified `blocked` closures on `blocked` or `paused` cards before emitting a correction keeps `[DESK_TURN_END_GATE]` reminders and closure schemas out of the human transcript and stops duplicate assistant replies while keeping abandoned-work protection active after resume and isolated from newly focused tasks.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1220 — 2026-12-15
 
 Desk's MCP server now vendors Ouro UI v1.3.1140, moved by Ouro Current.
