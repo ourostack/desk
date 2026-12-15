@@ -86,13 +86,95 @@ const claudeCall = (command, cwd, toolName = "Bash") => ({
   tool_input: { command },
 })
 
-function fakeGh({ prs = [], upstreamPrs = {}, repoMeta = { fork: false }, exitCode = 0, stdout, stderr = "" } = {}) {
+function makeGraphqlPrPayload({
+  viewer = "arimendelow",
+  defaultBranch = "main",
+  number = 5810,
+  state = "OPEN",
+  url = "https://github.com/ourostack/ouro-ui/pull/5810",
+  baseRefName = "main",
+  headRefName = "fix-5810",
+  headRefOid = "0123456789abcdef0123456789abcdef01234567",
+  isMergeQueueEnabled = true,
+  mergeMethod = "REBASE",
+  author = viewer,
+  commits,
+  errors,
+} = {}) {
+  const defaultCommits = {
+    totalCount: 1,
+    pageInfo: { hasNextPage: false },
+    nodes: [
+      {
+        commit: {
+          oid: headRefOid,
+          committedViaWeb: false,
+          author: { user: author ? { login: author } : null },
+          authors: {
+            totalCount: 1,
+            pageInfo: { hasNextPage: false },
+            nodes: [{ user: author ? { login: author } : null }],
+          },
+          committer: {
+            user: author ? { login: author } : null,
+            email: author ? `${author}@users.noreply.github.com` : "",
+          },
+        },
+      },
+    ],
+  }
+  const payload = {
+    data: {
+      viewer: viewer === null ? null : { login: viewer },
+      repository: {
+        defaultBranchRef: defaultBranch === null ? null : { name: defaultBranch },
+        pullRequest: {
+          number,
+          state,
+          url,
+          baseRefName,
+          headRefName,
+          headRefOid,
+          isMergeQueueEnabled,
+          mergeQueue: mergeMethod ? { configuration: { mergeMethod } } : null,
+          author: author === null ? null : { login: author },
+          commits: commits ?? defaultCommits,
+        },
+      },
+    },
+  }
+  if (errors !== undefined) payload.errors = errors
+  return payload
+}
+
+function fakeGh({ prs = [], upstreamPrs = {}, repoMeta = { fork: false }, graphql, graphqlByNumber, exitCode = 0, stdout, stderr = "" } = {}) {
   const calls = []
   const callEnvs = []
   const spawnGh = (args, options) => {
     calls.push(args)
     callEnvs.push(options?.env)
     if (args[0] === "api") {
+      if (args[1] === "graphql") {
+        const numArg = args.find((a) => typeof a === "string" && a.startsWith("number="))
+        const prNum = numArg ? Number(numArg.slice("number=".length)) : null
+        const target = (graphqlByNumber && prNum !== null && prNum in graphqlByNumber)
+          ? graphqlByNumber[prNum]
+          : graphql
+        if (typeof target === "function") return target(args, options)
+        if (target && typeof target === "object" && "status" in target) return target
+        if (target !== undefined) {
+          return {
+            status: 0,
+            stdout: typeof target === "string" ? target : JSON.stringify(target),
+            stderr: "",
+          }
+        }
+        return {
+          status: 0,
+          stdout: JSON.stringify(makeGraphqlPrPayload({ isMergeQueueEnabled: false, mergeMethod: null })),
+          stderr: "",
+        }
+      }
       const endpoint = args[args.length - 1] || ""
       if (endpoint.includes("/pulls?")) {
         const repoKey = endpoint.replace(/^repos\//u, "").split("/pulls?")[0].toLowerCase()
@@ -169,11 +251,14 @@ test("refuses every force-push spelling on an open PR branch and names git rm --
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
     assert.equal(out.permissionDecision, "deny", `must deny: ${command}`)
     assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must open with fix: ${command}`)
-    assert.match(out.permissionDecisionReason, /git rm --cached/u, `must name git rm --cached: ${command}`)
+    assert.match(out.permissionDecisionReason, /replacement PR/u, `must name replacement-PR route: ${command}`)
+    assert.match(out.permissionDecisionReason, /git rm --cached/u, `must name git rm --cached for stray files: ${command}`)
     assert.match(out.permissionDecisionReason, /#5810/u, `must name open PR: ${command}`)
-    assert.equal(calls.length, 1, `must query gh once for: ${command}`)
+    assert.equal(calls.length, 2, `must query gh pr list + batched graphql once for: ${command}`)
     assert.ok(calls[0].includes("ourostack/ouro-ui"), `must resolve repo for: ${command}`)
     assert.ok(calls[0].includes("fix-5810"), `must resolve branch for: ${command}`)
+    assert.equal(calls[1][0], "api")
+    assert.equal(calls[1][1], "graphql")
   }
 
   // Claude Code wire format and PowerShell tool spelling.
@@ -605,10 +690,12 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
     assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE))
     assert.match(out.permissionDecisionReason, /microsoft\.ghe\.com\/bic\/lobster#35309/u)
     assert.match(out.permissionDecisionReason, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
-    // Stopped immediately on finding upstream PR via local remote: 1 fork pr list + 1 upstream pulls API call (no extra fork metadata call).
-    assert.equal(calls.length, 2)
+    // Stopped immediately on finding upstream PR via local remote: 1 fork pr list + 1 upstream pulls API call + 1 batched GraphQL eligibility check (no extra fork metadata call).
+    assert.equal(calls.length, 3)
     assert.ok(calls[1].includes("microsoft.ghe.com"))
     assert.match(calls[1][calls[1].length - 1], /^repos\/bic\/lobster\/pulls\?state=open&head=arimendelow%3A/u)
+    assert.equal(calls[2][1], "graphql")
+    assert.ok(calls[2].includes("microsoft.ghe.com"))
 
     // PR-scoped operator allowance works with either upstream repo#PR or destination repo#PR, and rejects wrong PR numbers.
     const allowByUpstream = decide(copilotCall(`git push --force-with-lease fork HEAD:${branch}`, dir), {
@@ -652,7 +739,7 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
     })
     assert.equal(out.permissionDecision, "deny")
     assert.match(out.permissionDecisionReason, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
-    assert.equal(calls.length, 3)
+    assert.equal(calls.length, 4)
   }
 
   // 3. Fork of a fork: parent has 0 PRs, source has open PR -> REFUSED naming source PR!
@@ -891,4 +978,357 @@ test("refuses bash associative arrays in Claude Code pre-tool calls only, since 
   assert.deepEqual(claude("declare -A seen", { phase: "post" }), {})
   assert.deepEqual(claude("declare -A seen", { tool: "PowerShell" }), {})
   assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "declare -A seen" } }, { host: "copilot", phase: "pre" }), {})
+})
+
+test("allows explicit --force-with-lease=<branch>:<expected-sha> on single-writer open PRs targeting a REBASE merge queue", async () => {
+  const headOid = "abcdef0123456789abcdef0123456789abcdef01"
+  const prevOid = "1111111111111111111111111111111111111111"
+  const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: "fix-2703" })
+  const openPr = [{ number: 42, url: "https://github.com/ourostack/linear-repo/pull/42", headRefName: "fix-2703" }]
+  const rebasePayload = makeGraphqlPrPayload({
+    viewer: "arimendelow",
+    number: 42,
+    url: "https://github.com/ourostack/linear-repo/pull/42",
+    headRefName: "fix-2703",
+    headRefOid: headOid,
+    mergeMethod: "REBASE",
+    author: "AriMendelow",
+    commits: {
+      totalCount: 2,
+      pageInfo: { hasNextPage: false },
+      nodes: [
+        {
+          commit: {
+            oid: prevOid,
+            committedViaWeb: false,
+            author: { user: { login: "arimendelow" } },
+            authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] },
+            committer: { user: { login: "AriMendelow" }, email: "16390116+arimendelow@users.noreply.github.com" },
+          },
+        },
+        {
+          // GitHub web-flow merge commit (e.g. "Update branch") authored solely by the viewer.
+          commit: {
+            oid: headOid,
+            committedViaWeb: true,
+            author: { user: { login: "arimendelow" } },
+            authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] },
+            committer: { user: null, email: "noreply@github.com" },
+          },
+        },
+      ],
+    },
+  })
+
+  for (const command of [
+    `git push --force-with-lease=fix-2703:${headOid} origin fix-2703`,
+    `git push --force-with-lease=refs/heads/fix-2703:${headOid} origin HEAD:refs/heads/fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid.slice(0, 7)} origin fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid.toUpperCase()} origin HEAD:fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid}`,
+    `git push --force-with-lease=fix-2703:${headOid} --force-if-includes origin fix-2703`,
+    `git push --force-with-lease --no-force-with-lease --force-with-lease=fix-2703:${headOid} origin fix-2703`,
+  ]) {
+    const { spawnGh } = fakeGh({ prs: openPr, graphql: rebasePayload })
+    const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
+    assert.deepEqual(out, {}, `must allow safe rebase-queue leased push: ${command}`)
+  }
+
+  // Fork PR on microsoft.ghe.com targeting an upstream REBASE merge queue -> ALLOWED with GHE token routing!
+  {
+    const branch = "feat-ghe-rebase"
+    const forkDir = (await initRepo({ remoteUrl: "https://microsoft.ghe.com/bic/lobster.git", branch })).dir
+    okGit(forkDir, ["remote", "add", "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"])
+    const upstreamPr = {
+      number: 35310,
+      html_url: "https://microsoft.ghe.com/bic/lobster/pull/35310",
+      head: { ref: branch, user: { login: "arimendelow" }, repo: { full_name: "arimendelow/lobster" } },
+    }
+    const gheGraphql = makeGraphqlPrPayload({
+      viewer: "arimendelow",
+      number: 35310,
+      url: upstreamPr.html_url,
+      headRefName: branch,
+      headRefOid: headOid,
+      mergeMethod: "REBASE",
+      author: "arimendelow",
+    })
+    const { spawnGh, callEnvs } = fakeGh({
+      prs: [],
+      upstreamPrs: { "bic/lobster": [upstreamPr] },
+      graphql: gheGraphql,
+    })
+    const out = decide(copilotCall(`git push --force-with-lease=${branch}:${headOid} fork HEAD:${branch}`, forkDir), {
+      host: "copilot",
+      phase: "pre",
+      env: {
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_github_only",
+        COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: "ghu_ghe_tok",
+      },
+      spawnGh,
+    })
+    assert.deepEqual(out, {}, "must allow single-writer fork PR on GHE rebase merge queue")
+    assert.equal(callEnvs.length, 3)
+    for (const env of callEnvs) {
+      assert.equal(env.GH_HOST, "microsoft.ghe.com")
+      assert.equal(env.GH_TOKEN, "ghu_ghe_tok")
+    }
+  }
+
+  // Multiple open PRs on the same branch: ALLOWED only when EVERY open PR passes and agrees on headRefOid.
+  {
+    const twoPrs = [
+      { number: 42, url: "https://github.com/ourostack/linear-repo/pull/42", headRefName: "fix-2703" },
+      { number: 43, url: "https://github.com/ourostack/linear-repo/pull/43", headRefName: "fix-2703" },
+    ]
+    const pr42 = makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "REBASE" })
+    const pr43 = makeGraphqlPrPayload({ number: 43, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "REBASE" })
+    const bothOk = decide(copilotCall(`git push --force-with-lease=fix-2703:${headOid} origin fix-2703`, dir), {
+      host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: twoPrs, graphqlByNumber: { 42: pr42, 43: pr43 } }).spawnGh,
+    })
+    assert.deepEqual(bothOk, {})
+
+    // Second open PR has a different headRefOid -> fail closed!
+    const pr43Moved = makeGraphqlPrPayload({ number: 43, headRefName: "fix-2703", headRefOid: prevOid, mergeMethod: "REBASE" })
+    const movedOut = decide(copilotCall(`git push --force-with-lease=fix-2703:${headOid} origin fix-2703`, dir), {
+      host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: twoPrs, graphqlByNumber: { 42: pr42, 43: pr43Moved } }).spawnGh,
+    })
+    assert.equal(movedOut.permissionDecision, "deny")
+    assert.match(movedOut.permissionDecisionReason, /different head commit SHAs/u)
+
+    // Second open PR targets a non-rebase queue -> fail closed!
+    const pr43Squash = makeGraphqlPrPayload({ number: 43, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "SQUASH" })
+    const squashOut = decide(copilotCall(`git push --force-with-lease=fix-2703:${headOid} origin fix-2703`, dir), {
+      host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: twoPrs, graphqlByNumber: { 42: pr42, 43: pr43Squash } }).spawnGh,
+    })
+    assert.equal(squashOut.permissionDecision, "deny")
+    assert.match(squashOut.permissionDecisionReason, /squash merge queue/u)
+  }
+
+  // Multi-refspec push where BOTH branches have valid matching leases and pass rebase-queue verification -> ALLOWED.
+  {
+    const oid2 = "2222222222222222222222222222222222222222"
+    const spawnGh = (args) => {
+      if (args[0] === "pr") {
+        const headIdx = args.indexOf("--head")
+        const br = args[headIdx + 1]
+        if (br === "fix-2703") return { status: 0, stdout: JSON.stringify([{ number: 42, headRefName: "fix-2703" }]), stderr: "" }
+        if (br === "fix-2704") return { status: 0, stdout: JSON.stringify([{ number: 44, headRefName: "fix-2704" }]), stderr: "" }
+        return { status: 0, stdout: "[]", stderr: "" }
+      }
+      if (args[0] === "api" && args[1] === "graphql") {
+        const numArg = args.find((a) => a.startsWith("number="))
+        const n = Number(numArg.slice("number=".length))
+        const payload = n === 42
+          ? makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "REBASE" })
+          : makeGraphqlPrPayload({ number: 44, headRefName: "fix-2704", headRefOid: oid2, mergeMethod: "REBASE" })
+        return { status: 0, stdout: JSON.stringify(payload), stderr: "" }
+      }
+      return { status: 0, stdout: JSON.stringify({ fork: false }), stderr: "" }
+    }
+    const bothLeased = decide(
+      copilotCall(`git push --force-with-lease=fix-2703:${headOid} --force-with-lease=fix-2704:${oid2} origin fix-2703 fix-2704`, dir),
+      { host: "copilot", phase: "pre", env: {}, spawnGh },
+    )
+    assert.deepEqual(bothLeased, {})
+  }
+})
+
+test("refuses unleased, mismatched, or unsafe force pushes on rebase-merge-queue PRs and names the exact --force-with-lease=<branch>:<head-sha> command", async () => {
+  const headOid = "abcdef0123456789abcdef0123456789abcdef01"
+  const wrongOid = "9999999999999999999999999999999999999999"
+  const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: "fix-2703" })
+  const openPr = [{ number: 42, url: "https://github.com/ourostack/linear-repo/pull/42", headRefName: "fix-2703" }]
+  const rebasePayload = makeGraphqlPrPayload({
+    viewer: "arimendelow",
+    number: 42,
+    url: "https://github.com/ourostack/linear-repo/pull/42",
+    headRefName: "fix-2703",
+    headRefOid: headOid,
+    mergeMethod: "REBASE",
+    author: "arimendelow",
+  })
+
+  const exactCmd = `git push --force-with-lease=fix-2703:${headOid} origin fix-2703`
+  const unsafeCommands = [
+    "git push --force origin fix-2703",
+    "git push -f origin fix-2703",
+    "git push -uf origin fix-2703",
+    "git push origin +fix-2703",
+    "git push origin +HEAD:fix-2703",
+    "git push --force-with-lease origin fix-2703",
+    "git push --force-with-lease=fix-2703 origin fix-2703",
+    "git push --force-with-lease=fix-2703: origin fix-2703",
+    "git push --force-with-lease=fix-2703:origin/fix-2703 origin fix-2703",
+    "git push --force-with-lease=fix-2703:HEAD origin fix-2703",
+    "git push --force-with-lease=fix-2703:abcdef origin fix-2703",
+    `git push --force-with-lease=fix-2703:${wrongOid} origin fix-2703`,
+    `git push --force-with-lease=other-branch:${headOid} origin fix-2703`,
+    `git push --force --force-with-lease=fix-2703:${headOid} origin fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} origin +fix-2703`,
+    `git push --force-with-lease --force-with-lease=fix-2703:${headOid} origin fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} --force-with-lease=fix-2703:${headOid} origin fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} origin fix-2703 second-branch`,
+    `git push --force-with-lease=fix-2703:${headOid} origin second-branch fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} origin fix-2703 refs/tags/v1.0.0`,
+    `git push --force-with-lease=fix-2703:${headOid} --delete origin fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} -d origin fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} origin :fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} --prune origin fix-2703`,
+    `git push --force-with-lease=fix-2703:${headOid} --all origin`,
+    `git push --force-with-lease=fix-2703:${headOid} --mirror origin`,
+    `git push --force-if-includes origin fix-2703`,
+    `git push --repo=https://github.com/ourostack/linear-repo.git --force-with-lease fix-2703`,
+  ]
+
+  for (const command of unsafeCommands) {
+    const spawnGh = (args) => {
+      if (args[0] === "pr") {
+        const br = args[args.indexOf("--head") + 1]
+        return { status: 0, stdout: JSON.stringify(br === "fix-2703" ? openPr : []), stderr: "" }
+      }
+      if (args[0] === "api" && args[1] === "graphql") {
+        return { status: 0, stdout: JSON.stringify(rebasePayload), stderr: "" }
+      }
+      return { status: 0, stdout: JSON.stringify({ fork: false }), stderr: "" }
+    }
+    const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
+    assert.equal(out.permissionDecision, "deny", `must deny unsafe command: ${command}`)
+    assert.match(out.permissionDecisionReason, new RegExp(`--force-with-lease=fix-2703:${headOid}`, "u"), `must show exact leased push for: ${command}`)
+    if (command.includes(" origin ")) {
+      assert.ok(out.permissionDecisionReason.includes(exactCmd), `must include exact command for: ${command}`)
+    }
+  }
+
+  // Space-separated `--force-with-lease <branch>:<sha>` (with or without `--repo=...`) is parsed by real Git as a bare unleased flag -> REFUSED with `=` hint!
+  for (const spacedCmd of [
+    `git push --force-with-lease fix-2703:${headOid} origin fix-2703`,
+    `git push --repo=https://github.com/ourostack/linear-repo.git --force-with-lease fix-2703:${headOid}`,
+    `git push --repo=https://github.com/ourostack/linear-repo.git --force-with-lease fix-2703:${headOid} fix-2703`,
+  ]) {
+    const { spawnGh } = fakeGh({ prs: openPr, graphql: rebasePayload })
+    const spaced = decide(copilotCall(spacedCmd, dir), {
+      host: "copilot", phase: "pre", env: {}, spawnGh,
+    })
+    assert.equal(spaced.permissionDecision, "deny", `must refuse space-separated lease: ${spacedCmd}`)
+    assert.match(spaced.permissionDecisionReason, /requires '='/u, `must give '=' hint for: ${spacedCmd}`)
+  }
+
+  // Long branch name: first sentence stays <= 120 chars and exact command appears on the next line.
+  {
+    const longBranch = "arimendelow/very-long-feature-branch-name-that-would-exceed-one-hundred-twenty-characters"
+    const longRepo = (await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: longBranch })).dir
+    const longPr = [{ number: 99, url: "https://github.com/ourostack/linear-repo/pull/99", headRefName: longBranch }]
+    const longGraphql = makeGraphqlPrPayload({
+      number: 99,
+      url: "https://github.com/ourostack/linear-repo/pull/99",
+      headRefName: longBranch,
+      headRefOid: headOid,
+      mergeMethod: "REBASE",
+    })
+    const out = decide(copilotCall(`git push --force origin ${longBranch}`, longRepo), {
+      host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: longPr, graphql: longGraphql }).spawnGh,
+    })
+    assert.equal(out.permissionDecision, "deny")
+    const firstLine = out.permissionDecisionReason.split("\n")[0]
+    assert.ok(firstLine.length <= 120, `first line too long (${firstLine.length}): ${firstLine}`)
+    assert.match(out.permissionDecisionReason, new RegExp(`Command: git push --force-with-lease=${longBranch}:${headOid} origin ${longBranch}`, "u"))
+  }
+})
+
+test("fails closed on shared PRs, non-rebase queues, API errors, and protected default branches with replacement-PR guidance", async () => {
+  const headOid = "abcdef0123456789abcdef0123456789abcdef01"
+  const prevOid = "1111111111111111111111111111111111111111"
+  const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: "fix-2703" })
+  const openPr = [{ number: 42, url: "https://github.com/ourostack/linear-repo/pull/42", headRefName: "fix-2703" }]
+  const leasedCmd = `git push --force-with-lease=fix-2703:${headOid} origin fix-2703`
+
+  const failCases = [
+    ["PR authored by another user", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, author: "other-dev", viewer: "arimendelow" }), /authored by other-dev/u],
+    ["commit authored by another user", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: {
+        totalCount: 2, pageInfo: { hasNextPage: false },
+        nodes: [
+          { commit: { oid: prevOid, committedViaWeb: false, author: { user: { login: "other-dev" } }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "other-dev" } }] }, committer: { user: { login: "arimendelow" }, email: "a@x" } } },
+          { commit: { oid: headOid, committedViaWeb: false, author: { user: { login: "arimendelow" } }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] }, committer: { user: { login: "arimendelow" }, email: "a@x" } } },
+        ],
+      },
+    }), /authored by other-dev/u],
+    ["commit with co-author", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: {
+        totalCount: 1, pageInfo: { hasNextPage: false },
+        nodes: [{ commit: { oid: headOid, committedViaWeb: false, author: { user: { login: "arimendelow" } }, authors: { totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }, { user: { login: "teammate" } }] }, committer: { user: { login: "arimendelow" }, email: "a@x" } } }],
+      },
+    }), /includes author teammate/u],
+    ["commit with unlinked author", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: {
+        totalCount: 1, pageInfo: { hasNextPage: false },
+        nodes: [{ commit: { oid: headOid, committedViaWeb: false, author: { user: null }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: null }] }, committer: { user: { login: "arimendelow" }, email: "a@x" } } }],
+      },
+    }), /unlinked author/u],
+    ["commit with different committer", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: {
+        totalCount: 1, pageInfo: { hasNextPage: false },
+        nodes: [{ commit: { oid: headOid, committedViaWeb: false, author: { user: { login: "arimendelow" } }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] }, committer: { user: { login: "other-committer" }, email: "o@x" } } }],
+      },
+    }), /committed by other-committer/u],
+    ["local commit with unlinked committer even with noreply@github.com", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: {
+        totalCount: 1, pageInfo: { hasNextPage: false },
+        nodes: [{ commit: { oid: headOid, committedViaWeb: false, author: { user: { login: "arimendelow" } }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] }, committer: { user: null, email: "noreply@github.com" } } }],
+      },
+    }), /unlinked committer/u],
+    ["truncated commits page", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: {
+        totalCount: 120, pageInfo: { hasNextPage: true },
+        nodes: [{ commit: { oid: headOid, committedViaWeb: false, author: { user: { login: "arimendelow" } }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] }, committer: { user: { login: "arimendelow" }, email: "a@x" } } }],
+      },
+    }), /120 commits/u],
+    ["zero commits edge case", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+    }), /no verifiable commits/u],
+    ["headRefOid missing from inspected commits", makeGraphqlPrPayload({
+      number: 42, headRefName: "fix-2703", headRefOid: headOid,
+      commits: {
+        totalCount: 1, pageInfo: { hasNextPage: false },
+        nodes: [{ commit: { oid: prevOid, committedViaWeb: false, author: { user: { login: "arimendelow" } }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] }, committer: { user: { login: "arimendelow" }, email: "a@x" } } }],
+      },
+    }), /not present in the inspected commits/u],
+    ["SQUASH merge queue", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "SQUASH" }), /squash merge queue/u],
+    ["MERGE merge queue", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "MERGE" }), /merge merge queue/u],
+    ["no merge queue", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, isMergeQueueEnabled: false, mergeMethod: null }), /does not have a rebase merge queue/u],
+    ["GraphQL errors array with exit 0", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, errors: [{ message: "FORBIDDEN" }] }), /GraphQL returned errors/u],
+    ["GraphQL command failure", { status: 1, stdout: "", stderr: "HTTP 502 Bad Gateway" }, /gh api graphql failed/u],
+    ["GraphQL invalid JSON", "<html>503</html>", /invalid JSON/u],
+    ["custom protected default branch", makeGraphqlPrPayload({ number: 42, defaultBranch: "fix-2703", headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "REBASE" }), /protected default branch/u],
+  ]
+
+  for (const [label, graphqlResponse, expectedReason] of failCases) {
+    const { spawnGh } = fakeGh({ prs: openPr, graphql: graphqlResponse })
+    const out = decide(copilotCall(leasedCmd, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
+    assert.equal(out.permissionDecision, "deny", `must fail closed for: ${label}`)
+    assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must start with actionable lead for: ${label}`)
+    assert.match(out.permissionDecisionReason, expectedReason, `reason mismatch for: ${label}`)
+    assert.match(out.permissionDecisionReason, /replacement PR/u, `must name replacement-PR route for: ${label}`)
+    assert.match(out.permissionDecisionReason, /DESK_ALLOW_OPEN_PR_FORCE_PUSH/u, `must name env override for: ${label}`)
+  }
+
+  // Protected default branches `main` and `master` are ALWAYS refused even with `--force-with-lease=<branch>:<sha>` and zero open PRs!
+  for (const protectedBranch of ["main", "master"]) {
+    const { spawnGh, calls } = fakeGh({ prs: [] })
+    const out = decide(copilotCall(`git push --force-with-lease=${protectedBranch}:${headOid} origin ${protectedBranch}`, dir), {
+      host: "copilot", phase: "pre", env: {}, spawnGh,
+    })
+    assert.equal(out.permissionDecision, "deny", `must refuse protected branch ${protectedBranch}`)
+    assert.match(out.permissionDecisionReason, /protected default branch/u)
+    assert.equal(calls.length, 0, `must refuse ${protectedBranch} immediately without querying PRs`)
+  }
 })

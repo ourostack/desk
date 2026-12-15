@@ -2,9 +2,16 @@
 
 // PreToolUse / PostToolUse git guard for Copilot CLI and Claude Code:
 //   1. Refuses force pushes (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, `+refspec`)
-//      to any branch with an open PR — or whose open-PR status is unknown — unless the operator explicitly authorized
-//      that exact `<owner>/<repo>:<branch>` (or `<host>/<owner>/<repo>:<branch>`) in `DESK_ALLOW_OPEN_PR_FORCE_PUSH`.
-//      The refusal names `git rm --cached <path>` + a new commit + a normal push for removing a stray committed file.
+//      to protected default branches (`main`/`master`) or any branch with an open PR — or whose open-PR status is
+//      unknown — unless either:
+//        (a) the operator explicitly authorized that exact `<owner>/<repo>:<branch>` (or `<host>/<owner>/<repo>:<branch>`)
+//            in `DESK_ALLOW_OPEN_PR_FORCE_PUSH`, or
+//        (b) the command is a clean explicit `--force-with-lease=<branch>:<expected-sha>` push covering every pushed
+//            branch, targeting a non-protected open-PR branch whose base branch has a verified `REBASE` merge queue,
+//            whose remote PR commits are all verified as exclusively the authenticated pusher's, and whose remote PR
+//            `headRefOid` matches `<expected-sha>` (fail-closed on any ambiguity or API error).
+//      Refusals name the exact `--force-with-lease=<branch>:<head-sha>` command when eligible, or accurate normal-push,
+//      replacement-PR, and operator-override routes when refused.
 //   2. Warns (without blocking, unstaging, or deleting anything) when `git add -A` / `git add --all` (including scoped
 //      forms) introduces a symlink (mode `120000`) or a `node_modules` path component.
 //   3. Refuses, in Claude Code only, a Bash command that declares a bash associative array (`declare -A`, `local -A`):
@@ -38,7 +45,26 @@ const READONLY_GIT_SUBS = new Set(["status", "diff", "log", "branch", "rev-parse
 const GIT_GLOBAL_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 const PUSH_VALUE_OPTS = new Set(["--repo", "--receive-pack", "--exec", "-o", "--push-option"]);
 const ADD_VALUE_OPTS = new Set(["--chmod", "--pathspec-from-file"]);
-const FORCE_PUSH_FIRST_SENTENCE = "Run git rm --cached <path>, commit the removal, and run a normal git push instead of force-pushing.";
+const PROTECTED_BRANCH_NAMES = new Set(["main", "master"]);
+const HEX_SHA_RE = /^[0-9a-f]{7,64}$/iu;
+const FULL_OID_RE = /^[0-9a-f]{40,64}$/iu;
+const GITHUB_WEB_FLOW_EMAIL_RE = /^noreply@(?:github\.com|[a-z0-9.-]+\.ghe\.com)$/iu;
+const REBASE_QUEUE_PR_QUERY =
+  "query($owner: String!, $repo: String!, $number: Int!) { " +
+  "viewer { login } " +
+  "repository(owner: $owner, name: $repo) { " +
+  "defaultBranchRef { name } " +
+  "pullRequest(number: $number) { " +
+  "number state url baseRefName headRefName headRefOid isMergeQueueEnabled " +
+  "mergeQueue { configuration { mergeMethod } } " +
+  "author { login } " +
+  "commits(first: 100) { " +
+  "totalCount pageInfo { hasNextPage } " +
+  "nodes { commit { oid committedViaWeb author { user { login } } " +
+  "authors(first: 10) { totalCount pageInfo { hasNextPage } nodes { user { login } } } " +
+  "committer { user { login } email } } } " +
+  "} } } }";
+const FORCE_PUSH_FIRST_SENTENCE = "Use a normal push or open a replacement PR from a fresh branch instead of force-pushing.";
 
 const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
 const ASSOC_ARRAY_DENIAL =
@@ -605,6 +631,16 @@ function extractGitInvocations(command, { isPowerShell = false, initialCwd = pro
   return invocations;
 }
 
+function normalizeBranchRef(rawRef) {
+  if (typeof rawRef !== "string" || rawRef === "") return null;
+  if (rawRef.startsWith("refs/heads/")) {
+    const branch = rawRef.slice("refs/heads/".length);
+    return branch || null;
+  }
+  if (rawRef.startsWith("refs/")) return null;
+  return rawRef;
+}
+
 /**
  * Parses `git push` arguments for every force-push spelling:
  * `--force`, `-f` (and bundled short flags like `-uf`/`-fu`), `--force-with-lease[=...]`,
@@ -613,10 +649,13 @@ function extractGitInvocations(command, { isPowerShell = false, initialCwd = pro
 function parsePushArgs(subArgs) {
   let forceFlag = false;
   let forceWithLease = false;
+  let bareForceWithLease = false;
   let forceIfIncludes = false;
   let mirrorFlag = false;
   let allFlag = false;
   let branchesFlag = false;
+  let deleteFlag = false;
+  let pruneFlag = false;
   let explicitRepo = null;
   let explicitRepoDynamic = false;
   let remotePositional = null;
@@ -624,6 +663,7 @@ function parsePushArgs(subArgs) {
   const refspecs = [];
   const forcedRefspecs = [];
   const leaseRefs = [];
+  const leaseSpecs = [];
   let afterDoubleDash = false;
 
   for (let i = 0; i < subArgs.length; i += 1) {
@@ -637,20 +677,58 @@ function parsePushArgs(subArgs) {
       }
       if (v === "--force") { forceFlag = true; continue; }
       if (v === "--no-force") { forceFlag = false; continue; }
-      if (v === "--force-with-lease") { forceWithLease = true; continue; }
+      if (v === "--force-with-lease") {
+        forceWithLease = true;
+        bareForceWithLease = true;
+        continue;
+      }
       if (v.startsWith("--force-with-lease=")) {
         forceWithLease = true;
         const spec = v.slice("--force-with-lease=".length);
-        const refPart = spec.split(":")[0];
-        if (refPart) leaseRefs.push({ value: refPart, dynamic: t.dynamic });
+        const colon = spec.indexOf(":");
+        if (colon === -1) {
+          bareForceWithLease = true;
+          if (spec) leaseRefs.push({ value: spec, dynamic: t.dynamic });
+          leaseSpecs.push({
+            rawSpec: spec,
+            rawRef: spec,
+            normalizedBranch: normalizeBranchRef(spec),
+            expectedSha: null,
+            hasColon: false,
+            extraColon: false,
+            dynamic: t.dynamic,
+          });
+        } else {
+          const rawRef = spec.slice(0, colon);
+          const rawExpect = spec.slice(colon + 1);
+          if (rawRef) leaseRefs.push({ value: rawRef, dynamic: t.dynamic });
+          leaseSpecs.push({
+            rawSpec: spec,
+            rawRef,
+            normalizedBranch: normalizeBranchRef(rawRef),
+            expectedSha: rawExpect,
+            hasColon: true,
+            extraColon: rawExpect.includes(":"),
+            dynamic: t.dynamic,
+          });
+        }
         continue;
       }
-      if (v === "--no-force-with-lease") { forceWithLease = false; continue; }
+      if (v === "--no-force-with-lease") {
+        forceWithLease = false;
+        bareForceWithLease = false;
+        leaseRefs.length = 0;
+        leaseSpecs.length = 0;
+        continue;
+      }
       if (v === "--force-if-includes") { forceIfIncludes = true; continue; }
       if (v === "--no-force-if-includes") { forceIfIncludes = false; continue; }
       if (v === "--mirror") { mirrorFlag = true; continue; }
       if (v === "--all") { allFlag = true; continue; }
       if (v === "--branches") { branchesFlag = true; continue; }
+      if (v === "--delete") { deleteFlag = true; continue; }
+      if (v === "--prune") { pruneFlag = true; continue; }
+      if (v === "--no-prune") { pruneFlag = false; continue; }
       if (v === "--repo") {
         const next = subArgs[i + 1];
         explicitRepo = next?.value ?? "";
@@ -669,11 +747,12 @@ function parsePushArgs(subArgs) {
       }
       if (v.startsWith("--")) continue;
       if (v.startsWith("-") && v.length > 1) {
-        // Short flag or bundled short flags (e.g. `-f`, `-uf`, `-fu`, `-fv`). Stop at `o` because `-o<val>` takes a value.
+        // Short flag or bundled short flags (e.g. `-f`, `-uf`, `-fu`, `-fv`, `-d`). Stop at `o` because `-o<val>` takes a value.
         for (let j = 1; j < v.length; j += 1) {
           const flag = v[j];
           if (flag === "o") break;
           if (flag === "f") forceFlag = true;
+          if (flag === "d") deleteFlag = true;
         }
         continue;
       }
@@ -695,15 +774,19 @@ function parsePushArgs(subArgs) {
     globalForce,
     forceFlag,
     forceWithLease,
+    bareForceWithLease,
     forceIfIncludes,
     mirrorFlag,
     allFlag,
     branchesFlag,
+    deleteFlag,
+    pruneFlag,
     remoteArg: explicitRepo !== null ? explicitRepo : remotePositional,
     remoteDynamic: explicitRepo !== null ? explicitRepoDynamic : remotePositionalDynamic,
     refspecs,
     forcedRefspecs,
     leaseRefs,
+    leaseSpecs,
   };
 }
 
@@ -1087,11 +1170,22 @@ function resolveHeadPushBranch(inv, curBranch, ctx) {
  * Any unresolvable directory, remote, or branch yields an `unknown` target so the guard fails closed.
  */
 function resolvePushTargets(inv, parsed, ctx) {
+  const emptyResolved = (detail) => ({
+    repo: null,
+    remoteName: null,
+    targets: [{ unknown: true, detail }],
+    pushedBranches: [],
+    hasUnknownPushedTarget: true,
+    hasNonBranchRefspec: false,
+    hasDeletionRefspec: false,
+    pushDefaultMatching: false,
+  });
+
   if (inv.cwdUnknown) {
-    return { repo: null, targets: [{ unknown: true, detail: "target repository path could not be resolved statically" }] };
+    return emptyResolved("target repository path could not be resolved statically");
   }
   if (parsed.remoteDynamic) {
-    return { repo: null, targets: [{ unknown: true, detail: "target remote depends on a runtime shell variable" }] };
+    return emptyResolved("target remote depends on a runtime shell variable");
   }
 
   let curBranchLoaded = false;
@@ -1124,23 +1218,34 @@ function resolvePushTargets(inv, parsed, ctx) {
 
   const repo = parseGitHubRemote(remoteUrl);
   if (!repo) {
-    return {
-      repo: null,
-      targets: [{
-        unknown: true,
-        detail: remoteUrl
-          ? `destination remote ${remoteName} does not resolve to a supported GitHub repository for PR lookup`
-          : `destination remote ${remoteName} URL could not be resolved`,
-      }],
-    };
+    const leaseSpaceHint = parsed.bareForceWithLease && remoteName && remoteName.includes(":")
+      ? " (git requires '=' in --force-with-lease=<branch>:<expected-sha>, not a space)"
+      : "";
+    return emptyResolved(
+      remoteUrl
+        ? `destination remote ${remoteName} does not resolve to a supported GitHub repository for PR lookup${leaseSpaceHint}`
+        : `destination remote ${remoteName} URL could not be resolved${leaseSpaceHint}`,
+    );
   }
 
   const targets = [];
   const seen = new Set();
-  const addBranch = (branch) => {
+  const pushedBranches = [];
+  const pushedSeen = new Set();
+  let hasUnknownPushedTarget = false;
+  let hasNonBranchRefspec = false;
+  let hasDeletionRefspec = false;
+  let pushDefaultMatching = false;
+
+  const addBranch = (branch, { isPushed = false } = {}) => {
     if (!branch) {
       targets.push({ unknown: true, detail: "destination branch could not be determined" });
+      if (isPushed) hasUnknownPushedTarget = true;
       return;
+    }
+    if (isPushed && !pushedSeen.has(branch)) {
+      pushedSeen.add(branch);
+      pushedBranches.push(branch);
     }
     if (seen.has(branch)) return;
     seen.add(branch);
@@ -1153,48 +1258,65 @@ function resolvePushTargets(inv, parsed, ctx) {
     for (const specToken of specsToCheck) {
       if (specToken.dynamic) {
         targets.push({ unknown: true, detail: "destination refspec depends on a runtime shell variable" });
+        hasUnknownPushedTarget = true;
         continue;
       }
       const raw = specToken.value.startsWith("+") ? specToken.value.slice(1) : specToken.value;
       const colon = raw.indexOf(":");
       if (colon !== -1) {
+        if (colon === 0) hasDeletionRefspec = true;
+        const src = raw.slice(0, colon);
         const dst = raw.slice(colon + 1);
         if (!dst) {
           targets.push({ unknown: true, detail: `refspec ${specToken.value} has an empty destination ref` });
+          hasUnknownPushedTarget = true;
+        } else if (parsed.bareForceWithLease && src && src !== "HEAD" && HEX_SHA_RE.test(dst)) {
+          targets.push({
+            unknown: true,
+            detail: `refspec ${specToken.value} after bare --force-with-lease looks like a space-separated lease (git requires '=' in --force-with-lease=<branch>:<expected-sha>)`,
+          });
+          hasUnknownPushedTarget = true;
         } else if (dst === "HEAD") {
-          addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx));
+          addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), { isPushed: true });
         } else if (dst.startsWith("refs/tags/")) {
-          // Tags do not host pull requests.
+          // Tags do not host pull requests, but still mark non-branch refspec so multi-refspec pushes fail closed.
+          hasNonBranchRefspec = true;
         } else if (dst.startsWith("refs/heads/")) {
-          addBranch(dst.slice("refs/heads/".length));
+          addBranch(dst.slice("refs/heads/".length), { isPushed: true });
         } else if (dst.startsWith("refs/")) {
           targets.push({ unknown: true, detail: `destination ref ${dst} is outside refs/heads/` });
+          hasUnknownPushedTarget = true;
         } else {
-          addBranch(dst);
+          addBranch(dst, { isPushed: true });
         }
       } else if (raw === "HEAD") {
-        addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx));
+        addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), { isPushed: true });
       } else if (raw.startsWith("refs/tags/")) {
-        // Tags do not host pull requests.
+        // Tags do not host pull requests, but still mark non-branch refspec so multi-refspec pushes fail closed.
+        hasNonBranchRefspec = true;
       } else if (raw.startsWith("refs/heads/")) {
-        addBranch(raw.slice("refs/heads/".length));
+        addBranch(raw.slice("refs/heads/".length), { isPushed: true });
       } else if (raw.startsWith("refs/")) {
         targets.push({ unknown: true, detail: `destination ref ${raw} is outside refs/heads/` });
+        hasUnknownPushedTarget = true;
       } else {
-        addBranch(raw);
+        addBranch(raw, { isPushed: true });
       }
     }
   } else if (parsed.allFlag || parsed.branchesFlag || parsed.mirrorFlag) {
     const branchList = gitText(inv, ["for-each-ref", "--format=%(refname:short)", "refs/heads"], ctx);
     if (!branchList) {
       targets.push({ unknown: true, detail: "local branches for --all/--branches/--mirror push could not be listed" });
+      hasUnknownPushedTarget = true;
     } else {
       for (const branch of branchList.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
-        addBranch(branch);
+        addBranch(branch, { isPushed: true });
       }
     }
   } else {
-    addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx));
+    const pushDefault = (gitText(inv, ["config", "--get", "push.default"], ctx) || "simple").toLowerCase();
+    if (pushDefault === "matching") pushDefaultMatching = true;
+    addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), { isPushed: true });
   }
 
   for (const lease of parsed.leaseRefs) {
@@ -1206,7 +1328,16 @@ function resolvePushTargets(inv, parsed, ctx) {
     }
   }
 
-  return { repo, targets };
+  return {
+    repo,
+    remoteName,
+    targets,
+    pushedBranches,
+    hasUnknownPushedTarget,
+    hasNonBranchRefspec,
+    hasDeletionRefspec,
+    pushDefaultMatching,
+  };
 }
 
 /**
@@ -1462,17 +1593,346 @@ function lookupOpenPrs(inv, repo, branch, ctx) {
   return { state: "no_open_pr", prs: [] };
 }
 
-function buildForcePushDenial({ repo, branch, prs, unknownDetail }) {
+function normalizeLogin(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isProtectedBranchName(branch) {
+  return typeof branch === "string" && PROTECTED_BRANCH_NAMES.has(branch.toLowerCase());
+}
+
+function shaMatchesOid(expectedSha, headRefOid) {
+  if (typeof expectedSha !== "string" || typeof headRefOid !== "string") return false;
+  if (!HEX_SHA_RE.test(expectedSha) || !FULL_OID_RE.test(headRefOid)) return false;
+  if (expectedSha.length > headRefOid.length) return false;
+  return headRefOid.toLowerCase().startsWith(expectedSha.toLowerCase());
+}
+
+/**
+ * Verifies whether a `git push` invocation uses ONLY explicit `--force-with-lease=<branch>:<expected-sha>`
+ * leases covering every pushed branch, with no unleased force flags (`--force`, `-f`, `+refspec`, `--mirror`,
+ * `--all`, `--branches`, `--delete`, `--prune`, or bare `--force-with-lease`).
+ */
+function inspectLeaseShape(parsed, resolved) {
+  if (parsed.forceFlag) {
+    return { ok: false, problem: "the command uses --force/-f, which overrides --force-with-lease" };
+  }
+  if (parsed.forcedRefspecs.length > 0) {
+    return { ok: false, problem: "the command uses a +refspec, which overrides --force-with-lease" };
+  }
+  if (parsed.mirrorFlag) {
+    return { ok: false, problem: "the command uses --mirror instead of an explicit branch lease" };
+  }
+  if (parsed.allFlag || parsed.branchesFlag) {
+    return { ok: false, problem: "the command pushes multiple branches with --all/--branches instead of an explicit branch lease" };
+  }
+  if (parsed.deleteFlag || resolved.hasDeletionRefspec) {
+    return { ok: false, problem: "the command deletes a remote branch rather than pushing a rebased branch" };
+  }
+  if (parsed.pruneFlag) {
+    return { ok: false, problem: "the command uses --prune, which can delete other remote branches" };
+  }
+  if (resolved.pushDefaultMatching) {
+    return { ok: false, problem: "push.default=matching can push multiple branches without explicit leases" };
+  }
+  if (resolved.hasNonBranchRefspec) {
+    return { ok: false, problem: "the command mixes non-branch refspecs into a force push" };
+  }
+  if (resolved.hasUnknownPushedTarget || resolved.pushedBranches.length === 0) {
+    return { ok: false, problem: "not all pushed refs could be resolved statically" };
+  }
+  if (parsed.bareForceWithLease) {
+    return { ok: false, problem: "bare --force-with-lease omits :<expected-sha> (use --force-with-lease=<branch>:<expected-sha> with '=')" };
+  }
+  if (!parsed.forceWithLease || parsed.leaseSpecs.length === 0) {
+    return { ok: false, problem: "the command omits --force-with-lease=<branch>:<expected-sha>" };
+  }
+
+  const leaseByBranch = new Map();
+  for (const spec of parsed.leaseSpecs) {
+    if (spec.dynamic) {
+      return { ok: false, problem: "--force-with-lease uses a dynamic shell variable" };
+    }
+    if (!spec.hasColon || spec.extraColon || !spec.normalizedBranch) {
+      return { ok: false, problem: "--force-with-lease must use --force-with-lease=<branch>:<expected-sha>" };
+    }
+    if (!spec.expectedSha) {
+      return { ok: false, problem: `--force-with-lease=${spec.rawRef}: has an empty expected SHA` };
+    }
+    if (!HEX_SHA_RE.test(spec.expectedSha)) {
+      return { ok: false, problem: `--force-with-lease expected value ${spec.expectedSha} is not an explicit hex commit SHA` };
+    }
+    if (leaseByBranch.has(spec.normalizedBranch)) {
+      return { ok: false, problem: `duplicate --force-with-lease flags target branch ${spec.normalizedBranch}` };
+    }
+    leaseByBranch.set(spec.normalizedBranch, spec.expectedSha);
+  }
+
+  const pushedSet = new Set(resolved.pushedBranches);
+  for (const branch of resolved.pushedBranches) {
+    if (!leaseByBranch.has(branch)) {
+      if (resolved.pushedBranches.length > 1) {
+        return { ok: false, problem: `multi-refspec push leaves branch ${branch} without an explicit --force-with-lease=${branch}:<expected-sha>` };
+      }
+      return { ok: false, problem: `--force-with-lease does not cover pushed branch ${branch}` };
+    }
+  }
+  for (const leasedBranch of leaseByBranch.keys()) {
+    if (!pushedSet.has(leasedBranch)) {
+      return { ok: false, problem: `--force-with-lease names branch ${leasedBranch}, which is not being pushed` };
+    }
+  }
+
+  return { ok: true, leaseByBranch };
+}
+
+function isCommitByViewerOnly(commit, viewerLogin) {
+  if (!isRecord(commit)) {
+    return { ok: false, reasonKind: "verification_failed", detail: "PR commit payload is malformed" };
+  }
+  const shortOid = typeof commit.oid === "string" && commit.oid.length >= 7 ? commit.oid.slice(0, 12) : "unknown";
+
+  const primaryAuthor = normalizeLogin(commit.author?.user?.login);
+  if (!primaryAuthor) {
+    return { ok: false, reasonKind: "shared_pr", detail: `commit ${shortOid} has an unlinked author` };
+  }
+  if (primaryAuthor !== viewerLogin) {
+    return { ok: false, reasonKind: "shared_pr", detail: `commit ${shortOid} was authored by ${primaryAuthor}, not ${viewerLogin}` };
+  }
+
+  const authors = commit.authors;
+  if (!isRecord(authors) || typeof authors.totalCount !== "number" || !Array.isArray(authors.nodes)) {
+    return { ok: false, reasonKind: "verification_failed", detail: `commit ${shortOid} is missing author metadata` };
+  }
+  if (authors.totalCount < 1 || authors.nodes.length < authors.totalCount || authors.pageInfo?.hasNextPage === true) {
+    return { ok: false, reasonKind: "shared_pr", detail: `commit ${shortOid} has incomplete or truncated author metadata` };
+  }
+  for (const actor of authors.nodes) {
+    const login = normalizeLogin(actor?.user?.login);
+    if (!login) {
+      return { ok: false, reasonKind: "shared_pr", detail: `commit ${shortOid} has an unlinked co-author` };
+    }
+    if (login !== viewerLogin) {
+      return { ok: false, reasonKind: "shared_pr", detail: `commit ${shortOid} includes author ${login}, not only ${viewerLogin}` };
+    }
+  }
+
+  if (!isRecord(commit.committer)) {
+    return { ok: false, reasonKind: "verification_failed", detail: `commit ${shortOid} is missing committer metadata` };
+  }
+  const committerLogin = normalizeLogin(commit.committer.user?.login);
+  if (committerLogin === viewerLogin) return { ok: true };
+
+  const committerEmail = typeof commit.committer.email === "string" ? commit.committer.email.trim() : "";
+  const isVerifiedWebFlow =
+    commit.committedViaWeb === true &&
+    (committerLogin === "web-flow" || (commit.committer.user === null && GITHUB_WEB_FLOW_EMAIL_RE.test(committerEmail)));
+  if (isVerifiedWebFlow) return { ok: true };
+
+  if (committerLogin) {
+    return { ok: false, reasonKind: "shared_pr", detail: `commit ${shortOid} was committed by ${committerLogin}, not ${viewerLogin}` };
+  }
+  return { ok: false, reasonKind: "shared_pr", detail: `commit ${shortOid} has an unlinked committer` };
+}
+
+function lookupPrRebaseEligibility(pr, branch, ghEnv, { spawnGh }) {
+  const prNumber = Number(pr.number);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    return { eligible: false, reasonKind: "verification_failed", detail: "open PR number could not be verified" };
+  }
+  const result = spawnGh(
+    [
+      "api", "graphql",
+      "--hostname", pr.repo.host,
+      "-f", `query=${REBASE_QUEUE_PR_QUERY}`,
+      "-f", `owner=${pr.repo.owner}`,
+      "-f", `repo=${pr.repo.repo}`,
+      "-F", `number=${prNumber}`,
+    ],
+    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv },
+  );
+  if (!result || result.error || result.status !== 0) {
+    return { eligible: false, reasonKind: "verification_failed", detail: `gh api graphql failed (${sanitizeGhDetail(result)})` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(String(result.stdout ?? ""));
+  } catch {
+    return { eligible: false, reasonKind: "verification_failed", detail: "gh api graphql returned invalid JSON" };
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.data)) {
+    return { eligible: false, reasonKind: "verification_failed", detail: "gh api graphql response is missing data" };
+  }
+  if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+    const firstMsg = String(parsed.errors[0]?.message ?? "GraphQL error")
+      .replace(AUTH_REQUEST_URL_RE, "<redacted-sso-url>")
+      .replace(/[\r\n]+/gu, " ")
+      .trim()
+      .slice(0, 160);
+    return { eligible: false, reasonKind: "verification_failed", detail: `GraphQL returned errors (${firstMsg})` };
+  }
+
+  const viewerLogin = normalizeLogin(parsed.data.viewer?.login);
+  if (!viewerLogin) {
+    return { eligible: false, reasonKind: "verification_failed", detail: "authenticated GitHub login could not be verified" };
+  }
+  const repoNode = parsed.data.repository;
+  const prNode = repoNode?.pullRequest;
+  if (!isRecord(repoNode) || !isRecord(prNode)) {
+    return { eligible: false, reasonKind: "verification_failed", detail: `PR #${pr.number} details could not be loaded` };
+  }
+  if (prNode.state !== "OPEN") {
+    return { eligible: false, reasonKind: "verification_failed", detail: `PR #${pr.number} state is ${String(prNode.state ?? "unknown")}, not OPEN` };
+  }
+  if (typeof prNode.headRefName !== "string" || prNode.headRefName !== branch) {
+    return { eligible: false, reasonKind: "verification_failed", detail: `PR #${pr.number} head branch is ${String(prNode.headRefName ?? "unknown")}, not ${branch}` };
+  }
+
+  const defaultBranch = typeof repoNode.defaultBranchRef?.name === "string" ? repoNode.defaultBranchRef.name : "";
+  const baseRefName = typeof prNode.baseRefName === "string" ? prNode.baseRefName : "";
+  if (isProtectedBranchName(branch) || (defaultBranch && branch === defaultBranch)) {
+    return { eligible: false, reasonKind: "protected_branch", detail: `branch ${branch} is the repository's protected default branch` };
+  }
+  if (baseRefName && branch === baseRefName) {
+    return { eligible: false, reasonKind: "protected_branch", detail: `branch ${branch} is the PR's own base branch` };
+  }
+
+  const mergeMethod = typeof prNode.mergeQueue?.configuration?.mergeMethod === "string"
+    ? prNode.mergeQueue.configuration.mergeMethod.trim().toUpperCase()
+    : "";
+  if (prNode.isMergeQueueEnabled !== true || mergeMethod !== "REBASE") {
+    const queueDetail = mergeMethod
+      ? `base branch ${baseRefName || "target"} uses a ${mergeMethod.toLowerCase()} merge queue, not a rebase merge queue`
+      : `base branch ${baseRefName || "target"} does not have a rebase merge queue`;
+    return { eligible: false, reasonKind: "non_rebase_queue", detail: queueDetail };
+  }
+
+  const headRefOid = typeof prNode.headRefOid === "string" ? prNode.headRefOid.trim() : "";
+  if (!FULL_OID_RE.test(headRefOid)) {
+    return { eligible: false, reasonKind: "verification_failed", detail: `PR #${pr.number} head commit OID is missing or invalid` };
+  }
+
+  const prAuthor = normalizeLogin(prNode.author?.login);
+  if (!prAuthor || prAuthor !== viewerLogin) {
+    return {
+      eligible: false,
+      reasonKind: "shared_pr",
+      detail: `PR #${pr.number} is authored by ${prAuthor || "an unknown user"}, not ${viewerLogin}`,
+    };
+  }
+
+  const commits = prNode.commits;
+  if (!isRecord(commits) || typeof commits.totalCount !== "number" || !Array.isArray(commits.nodes)) {
+    return { eligible: false, reasonKind: "verification_failed", detail: `PR #${pr.number} commits could not be inspected` };
+  }
+  if (commits.totalCount === 0 || commits.nodes.length === 0) {
+    return { eligible: false, reasonKind: "shared_pr", detail: `PR #${pr.number} has no verifiable commits` };
+  }
+  if (commits.pageInfo?.hasNextPage === true || commits.nodes.length < commits.totalCount) {
+    return {
+      eligible: false,
+      reasonKind: "shared_pr",
+      detail: `PR #${pr.number} has ${commits.totalCount} commits and only ${commits.nodes.length} were fetched, so other writers cannot be ruled out`,
+    };
+  }
+
+  let sawHeadOid = false;
+  for (const node of commits.nodes) {
+    const commit = node?.commit;
+    if (typeof commit?.oid === "string" && commit.oid.toLowerCase() === headRefOid.toLowerCase()) {
+      sawHeadOid = true;
+    }
+    const check = isCommitByViewerOnly(commit, viewerLogin);
+    if (!check.ok) {
+      return { eligible: false, reasonKind: check.reasonKind, detail: check.detail };
+    }
+  }
+  if (!sawHeadOid) {
+    return {
+      eligible: false,
+      reasonKind: "verification_failed",
+      detail: `PR #${pr.number} head commit ${headRefOid.slice(0, 12)} was not present in the inspected commits`,
+    };
+  }
+
+  return { eligible: true, headRefOid, baseRefName, viewerLogin };
+}
+
+function inspectRebaseQueueEligibility(destRepo, branch, prs, ctx) {
+  let sharedHeadRefOid = null;
+  let sharedBaseRefName = "";
+  let sharedViewerLogin = "";
+  for (const pr of prs) {
+    const authRepo = pr.repo.host === destRepo.host ? destRepo : pr.repo;
+    const prGhEnv = buildGhEnv(authRepo, ctx);
+    const check = lookupPrRebaseEligibility(pr, branch, prGhEnv, ctx);
+    if (!check.eligible) return check;
+    if (sharedHeadRefOid === null) {
+      sharedHeadRefOid = check.headRefOid;
+      sharedBaseRefName = check.baseRefName;
+      sharedViewerLogin = check.viewerLogin;
+    } else if (sharedHeadRefOid.toLowerCase() !== check.headRefOid.toLowerCase()) {
+      return {
+        eligible: false,
+        reasonKind: "verification_failed",
+        detail: "matching open PRs reported different head commit SHAs",
+      };
+    }
+  }
+  if (!sharedHeadRefOid) {
+    return { eligible: false, reasonKind: "verification_failed", detail: "no matching open PR head commit SHA was verified" };
+  }
+  return { eligible: true, headRefOid: sharedHeadRefOid, baseRefName: sharedBaseRefName, viewerLogin: sharedViewerLogin };
+}
+
+function formatPrList(repo, prs) {
+  return prs.map((pr) => {
+    const ref = pr.repo && repo && pr.repo.repoArg !== repo.repoArg ? `${pr.repo.repoArg}#${pr.number}` : `#${pr.number}`;
+    return pr.url ? `${ref} (${pr.url})` : ref;
+  }).join(", ");
+}
+
+function buildLeasedPushGuidanceDenial({ repo, remoteName, branch, prs, headRefOid, leaseProblem }) {
+  const targetLabel = `${repo.repoArg} branch ${branch}`;
+  const prList = formatPrList(repo, prs);
+  const remoteLabel = remoteName || "origin";
+  const remoteToken = /\s/u.test(remoteLabel) ? JSON.stringify(remoteLabel) : remoteLabel;
+  const cmd = `git push --force-with-lease=${branch}:${headRefOid} ${remoteToken} ${branch}`;
+  const directLead = `Run ${cmd}.`;
+  const detail =
+    `Desk refused this force push to ${targetLabel} (open PR ${prList}) because ${leaseProblem}. ` +
+    `This open PR targets a rebase merge queue and all its commits are yours, so retry with that exact --force-with-lease=<branch>:<head-sha> command matching remote HEAD ${headRefOid}.`;
+  if (directLead.length <= 120 && !/\.(?:\s|$)/u.test(cmd)) {
+    return `${directLead} ${detail}`;
+  }
+  return `Run the leased push command below with --force-with-lease=<branch>:<head-sha>.\nCommand: ${cmd}\n${detail}`;
+}
+
+function buildForcePushDenial({ repo, branch, prs, unknownDetail, reasonKind, detail }) {
   const targetLabel = repo && branch ? `${repo.repoArg} branch ${branch}` : repo ? repo.repoArg : "an unresolved destination";
   const allowExample = repo && branch ? `${repo.repoArg}:${branch}` : "<owner>/<repo>:<branch>";
-  if (prs && prs.length > 0) {
-    const prList = prs.map((pr) => {
-      const ref = pr.repo && repo && pr.repo.repoArg !== repo.repoArg ? `${pr.repo.repoArg}#${pr.number}` : `#${pr.number}`;
-      return pr.url ? `${ref} (${pr.url})` : ref;
-    }).join(", ");
-    return `${FORCE_PUSH_FIRST_SENTENCE} Desk refused this force push to ${targetLabel} because open PR ${prList} uses that branch. To remove a stray committed file without rewriting PR history, run git rm --cached <path>, make a new commit, and push normally. If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH="${allowExample}" (server branch protections still apply).`;
+  const routes =
+    `For a normal update, merge the base branch or add a forward commit and push (to remove a stray committed file without rewriting history, run git rm --cached <path>, commit, and push). ` +
+    `When history must stay linear, cut a fresh branch from the base branch, cherry-pick your own commits onto it, and open a replacement PR linking back to the old PR. ` +
+    `If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH="${allowExample}" (server branch protections still apply).`;
+
+  if (reasonKind === "protected_branch") {
+    const prNote = prs && prs.length > 0 ? ` (open PR ${formatPrList(repo, prs)})` : "";
+    return `${FORCE_PUSH_FIRST_SENTENCE} Desk refused this force push to ${targetLabel}${prNote} because ${detail}, and protected default branches cannot be force-pushed. ${routes}`;
   }
-  return `${FORCE_PUSH_FIRST_SENTENCE} Desk refused this force push to ${targetLabel} because open-PR status is unknown (${unknownDetail}), and an unknown status is never treated as having no open PR. To remove a stray committed file without rewriting history, run git rm --cached <path>, make a new commit, and push normally. If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH="${allowExample}" (server branch protections still apply).`;
+  if (prs && prs.length > 0) {
+    const prList = formatPrList(repo, prs);
+    let why = `open PR ${prList} uses that branch`;
+    if (reasonKind === "non_rebase_queue" && detail) {
+      why = `open PR ${prList} uses that branch and ${detail}`;
+    } else if (reasonKind === "shared_pr" && detail) {
+      why = `open PR ${prList} uses that branch and its commits are not verified as exclusively yours (${detail})`;
+    } else if (reasonKind === "verification_failed" && detail) {
+      why = `open PR ${prList} uses that branch and rebase-merge-queue eligibility could not be verified (${detail})`;
+    }
+    return `${FORCE_PUSH_FIRST_SENTENCE} Desk refused this force push to ${targetLabel} because ${why}. ${routes}`;
+  }
+  return `${FORCE_PUSH_FIRST_SENTENCE} Desk refused this force push to ${targetLabel} because open-PR status is unknown (${unknownDetail}), and an unknown status is never treated as having no open PR. ${routes}`;
 }
 
 function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
@@ -1490,8 +1950,10 @@ function checkForcePush(inv, ctx) {
   const parsed = parsePushArgs(inv.subArgs);
   if (!parsed.isForcePush) return null;
 
-  const { repo, targets } = resolvePushTargets(inv, parsed, ctx);
+  const resolved = resolvePushTargets(inv, parsed, ctx);
+  const { repo, targets } = resolved;
   const allowEntries = parseAllowEntries(envGet(ctx.env, "DESK_ALLOW_OPEN_PR_FORCE_PUSH", ctx.platform));
+  const leaseShape = inspectLeaseShape(parsed, resolved);
 
   for (const target of targets) {
     if (target.unknown || !repo) {
@@ -1501,13 +1963,55 @@ function checkForcePush(inv, ctx) {
     if (matches.some((entry) => entry.prNumber === null)) {
       continue;
     }
+    if (isProtectedBranchName(target.branch)) {
+      return buildForcePushDenial({
+        repo,
+        branch: target.branch,
+        prs: null,
+        unknownDetail: null,
+        reasonKind: "protected_branch",
+        detail: `branch ${target.branch} is a protected default branch`,
+      });
+    }
     const lookup = lookupOpenPrs(inv, repo, target.branch, ctx);
     if (lookup.state === "no_open_pr") continue;
     if (lookup.state === "open_pr") {
       if (lookup.prs.every((pr) => prAllowedByEntries(allowEntries, repo, pr, target.branch))) {
         continue;
       }
-      return buildForcePushDenial({ repo, branch: target.branch, prs: lookup.prs, unknownDetail: null });
+      const eligibility = inspectRebaseQueueEligibility(repo, target.branch, lookup.prs, ctx);
+      if (eligibility.eligible) {
+        if (!leaseShape.ok) {
+          return buildLeasedPushGuidanceDenial({
+            repo,
+            remoteName: resolved.remoteName,
+            branch: target.branch,
+            prs: lookup.prs,
+            headRefOid: eligibility.headRefOid,
+            leaseProblem: leaseShape.problem,
+          });
+        }
+        const expectedSha = leaseShape.leaseByBranch.get(target.branch);
+        if (!shaMatchesOid(expectedSha, eligibility.headRefOid)) {
+          return buildLeasedPushGuidanceDenial({
+            repo,
+            remoteName: resolved.remoteName,
+            branch: target.branch,
+            prs: lookup.prs,
+            headRefOid: eligibility.headRefOid,
+            leaseProblem: `expected lease SHA ${expectedSha} does not match remote PR HEAD ${eligibility.headRefOid}`,
+          });
+        }
+        continue;
+      }
+      return buildForcePushDenial({
+        repo,
+        branch: target.branch,
+        prs: lookup.prs,
+        unknownDetail: null,
+        reasonKind: eligibility.reasonKind,
+        detail: eligibility.detail,
+      });
     }
     return buildForcePushDenial({ repo, branch: target.branch, prs: null, unknownDetail: lookup.detail });
   }
