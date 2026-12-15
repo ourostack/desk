@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1184 — 2026-12-15
+
+`task_update` and `task_archive` now compare a card's status against committed `HEAD` rather than the working tree before deciding whether a write moves the task into `done` ([`#2680`](https://github.com/ourostack/desk/issues/2680)). A call carrying `status: "done"` and `evidence` now runs full done validation (unfinished `## Steps`, code-repo matching, and delivery rules) and records `evidence:` even when an out-of-band writer already left `status: done` on disk, while a `note`-only update refuses to sweep in an uncommitted `status: done` edit instead of committing it without evidence. `desk_save` also refuses directory and pattern paths that cover dirty, untracked, or staged live task cards.
+
+Desk's card guard ([`mcp/src/desk/card-commit-guard.js`](mcp/src/desk/card-commit-guard.js)) now enforces `status: done` with non-empty `evidence:` in both `pre-commit` and `pre-push` hooks on Desk repositories, catching out-of-band commits and `--no-verify` pushes while still allowing updates and archive moves of cards already committed as `done`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1183 — 2026-12-14
 
 Desk's MCP server now vendors Ouro UI core v1.15.3, moved by Ouro Current.
