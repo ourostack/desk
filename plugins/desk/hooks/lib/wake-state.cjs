@@ -12,6 +12,24 @@ const RECURRING = new Set(["minutes", "daily", "weekly", "cron"]);
 const INACTIVE = new Set(["cancelled", "canceled", "disabled", "paused", "stopped", "inactive", "deleted"]);
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const SCHEDULED_SOURCE = /^(?:schedule|automation)/iu;
+const AUTOMATION_TAG = /(?:^|\n)\s*<session_automation(?:\s[^>]*)?>/u;
+
+// Copilot can omit sessionId on resume. Only a previously verified session can supply it.
+function matchesCopilotSession(event, verified, sessionId, cwd) {
+  const d = event.data ?? {};
+  const inherited = event.type === "session.resume" && verified && !Object.hasOwn(d, "sessionId");
+  return (inherited || d.sessionId === sessionId) && d.context?.cwd === cwd;
+}
+
+function isScheduledWake(d) {
+  if (d.isAutopilotContinuation === true) return false;
+  if (text(d.source) && /^agent-/iu.test(d.source)) return false;
+  if (text(d.source) && SCHEDULED_SOURCE.test(d.source)) return true;
+  if (text(d.transformedContent) && AUTOMATION_TAG.test(d.transformedContent)) return true;
+  if (text(d.content) && AUTOMATION_TAG.test(d.content)) return true;
+  return false;
+}
 
 function createWakeTracker(sessionId) {
   return { session: sessionId, wakes: new Map(), owners: new Map(), seq: 0, lastMutationSeq: 0 };
@@ -105,6 +123,8 @@ function renameWakeCard(tracker, fromCard, toCard) {
 module.exports = {
   MAX_WAIT_MS,
   UUID,
+  matchesCopilotSession,
+  isScheduledWake,
   createWakeTracker,
   nextWakeSeq,
   recordWakeTool,

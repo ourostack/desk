@@ -1,0 +1,1 @@
+Copilot now checks the [focused assignment](docs/keep-the-work-moving.md#1-the-turn-end-gate) when a coordinator ends through `task_complete`, even after a restart or a peer update. A scheduled wake cannot reuse the previous turn's closure. A verified resume also keeps the safety-net check active. Genuine stops, completed tasks and documented waits keep their existing behavior.

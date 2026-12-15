@@ -69,6 +69,20 @@ test("prompts once when an autopilot coordinator spawns >=2 background task suba
   assert.deepEqual(await checkSafetyNet(hookPayload(ctx, "task", { mode: "background", name: "lane-3" }, JSON.stringify({ agent_id: "agent-3" }), { toolCallId: "t3" }), { env: ctx.env, now: () => NOW }), {})
 }))
 
+test("an id-less resume keeps a verified coordinator's safety net checks, never a foreign session's", () => scratch(async ctx => {
+  const events = [
+    ...baseEvents(ctx),
+    { type: "session.resume", timestamp: START, data: { context: { cwd: ctx.desk } } },
+    ...toolPair("t1", "task", { mode: "background" }, { agent_id: "a1" }),
+    ...toolPair("t2", "task", { mode: "background" }, { agent_id: "a2" }),
+  ]
+  const check = () => checkSafetyNet(hookPayload(ctx, "get_sessions_status"), { env: ctx.env, now: () => NOW })
+  await writeEvents(ctx, events.slice(1))
+  assert.deepEqual(await check(), {})
+  await writeEvents(ctx, events)
+  assert.match((await check()).additionalContext, /2 parallel lanes/u)
+}))
+
 test("covers app children (create_session / open_issue_session) and mixed subagent + app child lanes, ignoring detached children", () => scratch(async ctx => {
   const events = [
     ...baseEvents(ctx),
