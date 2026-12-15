@@ -1,5 +1,0 @@
-`desk_search`, `desk_recall` and `desk_doctor` now track document freshness and flag stale sibling drafts and aging snapshots:
-
-- `desk_search` and `desk_recall` populate `updated_at` from batched Git last-commit timestamps (or filesystem modification time for uncommitted and non-Git files) whenever a document has no frontmatter `updated` field, surface the owning `task.md`'s `task_status` and `task_updated_at` on task-folder files, and rank canonical `task.md` and `log.md` files ahead of sibling drafts.
-- Direct sibling `.md` drafts untouched across newer `log.md` revisions and active `_shared/` docs whose declared snapshot date (`as of YYYY-MM-DD`, `as_of`, `snapshot_date`) is older than 30 days are flagged with `stale: true` and `stale_reason` in search results and reported by `desk_doctor` as `stale_sibling_draft` and `aging_snapshot` findings.
-- `task_archive` accepts an optional `file` parameter to move a superseded sibling file from `<track>/<slug>/<file>` to `<track>/<slug>/_archive/<file>`, committing the move on Git desks while keeping the task active.
