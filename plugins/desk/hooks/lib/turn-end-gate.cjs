@@ -29,11 +29,55 @@ const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_updat
 // A wake exists only if a supported registrar returned a confirmed registration (see wake-state.cjs). Any other tool that looks like one is reported as unsupported.
 const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
 const SHELL = new Set(["bash", "Bash"]);
+const SHELL_RUNNERS = new Set(["bash", "Bash", "powershell", "PowerShell"]);
 const PR_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+$/u;
 const MENTIONS_MUTATOR = /\bgh\s+(?:pr\s+create|ouro-pr)\b|\bgit\s+commit\b/u;
+const SHELL_MUTATOR = /\b(?:git\s+(?:commit|push|merge|rebase|cherry-pick|apply|am)|gh\s+(?:pr\s+(?:create|merge|edit)|issue\s+create|ouro-pr))\b/u;
 const MENTIONS_GH_CONDITION = /\bgh\s+(?:pr|run|issue|ouro-pr)\b/u;
 const CLOSED = new Set(["done", "cancelled", "archived", "drafting"]);
+const PAUSABLE_STATUSES = new Set(["blocked", "paused"]);
+const ACTIVE_STATUSES = new Set(["processing", "validating"]);
 const STRUCTURED_KINDS = new Set(["done", "waiting", "blocked", "no_ready_work"]);
+const MUTATING_TOOLS = new Set([
+  "edit", "Edit", "MultiEdit", "create", "Write", "apply_patch", "str_replace_editor", "NotebookEdit",
+  "task", "Agent", "create_session", "open_issue_session", "open_pr_session",
+  "create_pull_request", "create_issue", "send_session_message", "write_agent",
+  "reply_to_review_thread", "reply_and_resolve_review_thread",
+  "run_workflow", "run_dynamic_workflow",
+]);
+// Explicit operator pause / resume directives on human turns; avoids code nouns such as "the pause button" or "the resume step".
+const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off))\b/iu;
+const PAUSE_PHRASE = new RegExp(
+  [
+    "(?:^|[.!?;:,\\n]\\s*|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and)\\s+)pause(?:\\s+(?:execution|work(?:ing)?|for\\s+now|here|this(?:\\s+(?:task|card|work))?|it|on\\s+(?:this|it)|everything|all\\s+(?:work|execution)|until\\b)|\\s*[.!?;:,]|\\s*$)",
+    "\\b(?:stay|keep|leave\\s+(?:this|it|the\\s+(?:task|card|work))|remain)\\s+paused\\b",
+    "\\bkeep\\s+(?:execution|work|this|it)\\s+paused\\b",
+    "\\bpausing\\s+(?:execution|work|this|for\\s+now)\\b",
+    "\\b(?:hold\\s+off|hold\\s+execution|hold\\s+everything|hold\\s+on\\s+(?:this|it)|(?:put|keep|leave)\\s+(?:this|it|the\\s+(?:task|card|work)|execution)\\s+on\\s+hold|on\\s+hold\\s+for\\s+now)\\b",
+    "\\b(?:stop\\s+(?:working|execution|for\\s+now|here)|stand\\s+down|(?:let['’]?s\\s+)?park\\s+(?:this|it|the\\s+(?:task|card|work))|freeze\\s+(?:execution|this|work))\\b",
+    "\\b(?:don['’]?t|do\\s+not)\\s+(?:continue|proceed|resume|execute|keep\\s+going|work\\s+on\\s+(?:this|it|the\\s+(?:task|card))|start\\s+yet|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)\\b",
+    "\\bwait\\s+(?:for\\s+my\\s+(?:go[- ]?ahead|signal|word|ok(?:ay)?)|until\\s+i\\s+(?:say|tell\\s+you|resume|unblock|confirm))\\b",
+  ].join("|"),
+  "iu",
+);
+const RESUME_PHRASE = new RegExp(
+  [
+    "(?:^|[.!?;:,\\n—-]\\s*|\\b(?:please|ok(?:ay)?,?|now,?|let['’]?s|let\\s+us|you\\s+can|ready\\s+to|time\\s+to|go\\s+ahead\\s+and)\\s+)resume(?!\\s*[:=]|\\s+(?:field|step|button|text|line|value|param|key|logic|handler)\\b)\\b",
+    "\\b(?:you(?:['’]re|\\s+are)|we(?:['’]re|\\s+are)|this\\s+is|it(?:['’]s|\\s+is)|(?:the\\s+)?(?:card|task)\\s+is)\\s+unblocked\\b",
+    "(?:^|[.!?;:,\\n—-]\\s*|\\b(?:please|ok(?:ay)?,?|now,?|let['’]?s|let\\s+us|you\\s+can|ready\\s+to)\\s+)(?:continue|proceed)(?:\\s+(?:working|execution|with\\b|the\\s+(?:task|card|work)\\b|now\\b)|\\s*[.!]?\\s*$)",
+    "\\b(?:go\\s+ahead(?:\\s+and\\b|\\s+with\\b|[.!?,;:]|$)|carry\\s+on|keep\\s+going|pick\\s+(?:this|it|the\\s+(?:task|card|work))\\s+(?:back\\s+)?up|start\\s+working\\s+(?:on\\s+(?:this|it|the\\s+(?:task|card))\\s+)?again|get\\s+back\\s+to\\s+(?:work|this|the\\s+(?:task|card))|ship\\s+it|green\\s+light)\\b",
+    "(?:^|[.!?;:,\\n—-]\\s*)approved(?:\\s*[.!?,;:]|\\s+(?:—|-|and|please|go|let)|\\s*$)|\\bi\\s+approved\\b|^\\s*go\\s*[.!]?\\s*$",
+  ].join("|"),
+  "iu",
+);
+
+function classifyPauseIntent(content) {
+  if (!text(content)) return null;
+  if (UNPAUSE_PHRASE.test(content)) return "resume";
+  if (PAUSE_PHRASE.test(content)) return "pause";
+  if (RESUME_PHRASE.test(content)) return "resume";
+  return null;
+}
 // Chores a deterministic tool can do; a person is never the step that restarts them.
 const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
 const FORK_OR_PR_ACTION = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/giu;
@@ -179,7 +223,48 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, interrupted: false, corrected: false, final: null, turnEnd: null, turnEndAttempted: false, envelope: false };
+    human: null, interrupted: false, corrected: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+}
+
+function clearPause(s) {
+  s.pausedCard = null;
+  s.priorBlockedClosure = null;
+}
+
+function captureBlockedPause(s) {
+  if (!s.target || !PAUSABLE_STATUSES.has(s.status)) return;
+  const prior = s.turnEndAttempted ? s.turnEnd : endingOf(s.final);
+  if (prior?.kind === "blocked") s.priorBlockedClosure = { card: s.target, ending: prior };
+  else if (prior) s.priorBlockedClosure = null;
+}
+
+function onHumanTurn(s, content, human) {
+  captureBlockedPause(s);
+  s.human = human;
+  s.interrupted = false;
+  s.corrected = false;
+  s.final = null;
+  s.turnEnd = null;
+  s.turnEndAttempted = false;
+  const intent = classifyPauseIntent(content);
+  s.turnPause = intent === "pause";
+  s.turnResume = intent === "resume";
+  if (s.turnPause && s.target) s.pausedCard = s.target;
+  else if (s.turnResume) clearPause(s);
+}
+
+function onAutomatedTurn(s, human) {
+  s.priorBlockedClosure = null;
+  s.turnEnd = null;
+  s.turnEndAttempted = false;
+  s.turnPause = false;
+  s.turnResume = false;
+  if (text(human)) {
+    s.human = human;
+    s.interrupted = false;
+    s.corrected = false;
+    s.final = null;
+  }
 }
 
 // The words of a shell command when it is ONE simple command: no operators, substitutions, redirection, escapes or newlines outside quotes.
@@ -223,6 +308,8 @@ function producedBy(words, raw) {
 
 function migrateCard(s, fromCard, toCard) {
   s.target = toCard;
+  if (s.pausedCard === fromCard) s.pausedCard = toCard;
+  if (s.priorBlockedClosure?.card === fromCard) s.priorBlockedClosure.card = toCard;
   for (const item of s.produced) if (item.card === fromCard) item.card = toCard;
   for (const item of s.observedConditions) if (item.card === fromCard) item.card = toCard;
   renameWakeCard(s.wake, fromCard, toCard);
@@ -236,16 +323,20 @@ function toolDone(s, call, failed, content, eventTime) {
     const ref = producedBy(words, raw);
     if (ref && call.card) s.produced.push({ ref, card: call.card });
     else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
+    if (call.card === s.target && (ref || SHELL_MUTATOR.test(call.command ?? ""))) clearPause(s);
     const conds = words ? observedConditionsFromShell(words, raw) : [];
     if (conds.length && call.card) {
       for (const cond of conds) s.observedConditions.push({ ...cond, card: call.card });
     } else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) {
       s.unrecognizedCondition = true;
     }
+  } else if (SHELL_RUNNERS.has(call.name)) {
+    if (call.card === s.target && SHELL_MUTATOR.test(call.command ?? "")) clearPause(s);
   } else if (call.name === "save_session_automation" || call.name === "get_session_automation") {
     recordWakeTool(s.wake, { name: call.name, clear: call.clear, card: call.card, seq: call.seq, eventTime, value: parse(content) });
   } else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) s.unsupported.add(call.name);
   else if (!call.kind) {
+    if (call.card === s.target && MUTATING_TOOLS.has(call.name)) clearPause(s);
     const conds = observedConditionsFromTool(call.name, parse(content));
     if (conds.length && call.card) {
       for (const cond of conds) s.observedConditions.push({ ...cond, card: call.card });
@@ -254,13 +345,14 @@ function toolDone(s, call, failed, content, eventTime) {
   if (!call.kind) return;
   const value = deskResult(raw);
   if (call.kind === "task_focus") {
-    if (call.clear) { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; return; }
+    if (call.clear) { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); return; }
     if (value?.status !== "focused") return;
     const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
     if (call.target) {
-      if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; }
+      if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
       s.target = call.target;
       s.status = value.task_status ?? null;
+      if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
       if (Object.hasOwn(value, "turn_end") && (resultCard === null || resultCard === call.target)) {
         s.turnEndAttempted = true;
         s.turnEnd = structuredEnding(value.turn_end);
@@ -269,6 +361,7 @@ function toolDone(s, call, failed, content, eventTime) {
     }
     if (!resultCard || call.card !== resultCard || s.target !== resultCard) return;
     s.status = value.task_status ?? null;
+    if (s.status === "paused" && !s.turnResume) s.pausedCard = s.target;
     if (Object.hasOwn(value, "turn_end")) {
       s.turnEndAttempted = true;
       s.turnEnd = structuredEnding(value.turn_end);
@@ -283,16 +376,21 @@ function toolDone(s, call, failed, content, eventTime) {
   }
   if (!call.target) return;
   if (call.kind === "task_create" && call.focus && value?.status === "created") {
-    if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; }
+    if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
     s.target = call.target; s.status = call.status ?? "drafting";
+    if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
     return;
   }
   if (call.target !== s.target) return;
   if (call.kind === "task_archive") { s.status = "archived"; return; }
-  if (call.kind === "task_signoff") { s.status = value?.signoff?.state === "refused" ? "processing" : "done"; return; }
+  if (call.kind === "task_signoff") { s.status = value?.signoff?.state === "refused" ? "processing" : "done"; clearPause(s); return; }
   if (call.kind === "task_update") {
     if (call.moveTo) { migrateCard(s, call.target, call.moveTo); return; }
-    if (call.status) s.status = call.status;
+    if (call.status) {
+      s.status = call.status;
+      if (call.status === "paused") s.pausedCard = s.target;
+      else if (ACTIVE_STATUSES.has(call.status)) clearPause(s);
+    }
   }
 }
 
@@ -322,12 +420,15 @@ function copilot(s, e, payload, eventTime) {
   if (e.type === "session.start" || e.type === "session.resume") s.envelope = matchesCopilotSession(e, s.envelope, payload.sessionId, payload.cwd);
   if (e.type === "user.message") {
     const handoff = (text(d.source) && /^agent-/iu.test(d.source)) || isScheduledWake(d);
-    if (!handoff && text(d.content) && d.content.includes(TAG)) s.corrected = true;
-    else if (d.isAutopilotContinuation === true) {
-      s.turnEnd = null; s.turnEndAttempted = false;
-      if (text(d.interactionId)) { s.human = d.interactionId; s.interrupted = false; s.corrected = false; s.final = null; }
-    } else if ((!d.source || handoff) && text(d.content) && text(d.interactionId)) {
-      s.human = d.interactionId; s.interrupted = false; s.corrected = false; s.final = null; s.turnEnd = null; s.turnEndAttempted = false;
+    if (!handoff && text(d.content) && d.content.includes(TAG)) {
+      s.corrected = true;
+      if (text(d.interactionId)) s.human = d.interactionId;
+    } else if (d.isAutopilotContinuation === true) {
+      onAutomatedTurn(s, d.interactionId);
+    } else if (handoff && text(d.content) && text(d.interactionId)) {
+      onAutomatedTurn(s, d.interactionId);
+    } else if (!d.source && text(d.content) && text(d.interactionId)) {
+      onHumanTurn(s, d.content, d.interactionId);
     }
   }
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
@@ -354,13 +455,17 @@ function claude(s, e, payload, eventTime) {
     if (content.includes(TAG) && (e.isMeta || e.promptSource === "system" || e.origin?.kind === "system")) s.corrected = true;
     else if (!e.isMeta && !e.isCompactSummary && !["system", "sdk"].includes(e.promptSource) && e.origin?.kind === "human"
       && (text(blocks) || Array.isArray(blocks) && blocks.some(x => ["text", "image"].includes(x?.type)))) {
-      s.human = "human"; s.interrupted = false; s.corrected = false; s.final = null; s.turnEnd = null; s.turnEndAttempted = false;
+      onHumanTurn(s, content, "human");
     }
     if (content.startsWith("[Request interrupted by user")) s.interrupted = true;
   }
   if (e.toolUseResult?.interrupted || e.message?.stop_reason === "refusal") s.interrupted = true;
   if (e.type === "assistant" && Array.isArray(blocks)) {
     for (const b of blocks) if (b.type === "tool_use") s.calls.set(b.id, started(s, callOf(b.name, b.input)));
+    if (["end_turn", "stop_sequence"].includes(e.message?.stop_reason)) {
+      const replyText = blocks.filter(x => x?.type === "text" && text(x.text)).map(x => x.text).join("\n");
+      if (replyText.trim()) s.final = replyText;
+    }
   }
   if (e.type === "user" && Array.isArray(blocks)) for (const b of blocks) {
     if (b.type === "text" && text(b.text) && b.text.includes(TAG)) s.corrected = true;
@@ -498,12 +603,14 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   if (!text(final)) return failure("final_reply_unavailable");
   const at = now();
   const ending = s.turnEndAttempted ? s.turnEnd : endingOf(final);
+  let resolvedPeople = null;
+  const people = () => (resolvedPeople ??= resolveAuthoritativePeople({ cwd: payload.cwd, env }));
   // Only what was produced, observed, or registered under the card now focused counts: another card's output, or output before any focus, is not this job's proof.
   const evidence = {
     tools: s.produced.filter(x => x.card === s.target).map(x => x.ref),
     wakes: activeWakesForCard(s.wake, s.target, at),
     conditions: s.observedConditions.filter(x => x.card === s.target),
-    people: ending?.kind === "blocked" ? resolveAuthoritativePeople({ cwd: payload.cwd, env }) : [],
+    people: ending?.kind === "blocked" ? people() : [],
   };
   const verdict = judge(ending, evidence, at, true);
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
@@ -514,6 +621,12 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
     const res = record(env, { ...entry, ending: verdict.record });
     return res.ok ? { status: "complete" } : failure(res.code);
   }
+  const paused = s.pausedCard === s.target
+    || (s.priorBlockedClosure !== null
+      && s.priorBlockedClosure.card === s.target
+      && PAUSABLE_STATUSES.has(s.status)
+      && judge(s.priorBlockedClosure.ending, { ...evidence, people: people() }, at, true).ok);
+  if (paused) return { status: "paused" };
   if (payload.stop_hook_active === true || s.corrected) {
     const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
     return res.ok ? { status: "unverified", diagnostic: "turn_end_gate_exhausted" } : failure(res.code);
@@ -574,4 +687,4 @@ function cli(argv) {
   return r.code;
 }
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));
-module.exports = { checkTurnEnd, endingOf, judge, headlessCheck, record };
+module.exports = { checkTurnEnd, classifyPauseIntent, endingOf, judge, headlessCheck, record };
