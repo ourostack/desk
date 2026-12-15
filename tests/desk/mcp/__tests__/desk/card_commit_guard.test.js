@@ -10,13 +10,19 @@ import * as path from "node:path"
 import {
   CHAINED_NAME,
   HOOK_MARKER,
+  PRE_PUSH_CHAINED_NAME,
   RECOVERY_POINTER_NAME,
   TOOL_COMMIT_ENV,
+  cardCounterpartPath,
+  cardDoneEvidenceState,
   hookScript,
   installCardGuard,
+  isCardPath,
   isLiveCardPath,
+  prePushHookScript,
   uninstallCardGuard,
 } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
+import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/runtime/session-trailer.js"
 import { commitPaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeWithRetry } from "../../../../../plugins/desk/mcp/src/util/remove-retry.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -399,7 +405,7 @@ test("a merge, cherry-pick or revert in progress passes: resolving a card confli
     writeFileSync(cardPath(root), CARD.replace("processing", "validating"))
     assert.equal(commitAll(root, "other side", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
     sh(root, ["checkout", "-q", "main"])
-    writeFileSync(cardPath(root), CARD.replace("processing", "done"))
+    writeFileSync(cardPath(root), CARD.replace("processing", "paused"))
     assert.equal(commitAll(root, "main side", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
     assert.notEqual(sh(root, ["merge", "other", "-m", "merge"]).status, 0, "the merge conflicts on the card")
     writeFileSync(cardPath(root), CARD)
@@ -603,5 +609,273 @@ test("install treats a top-level it cannot resolve as different from the desk", 
     assert.notEqual(same.state, "skipped", "unresolvable paths compare as written")
   } finally {
     removeWithRetry(root, { recursive: true, force: true })
+  }
+})
+
+// ── #2680: done-evidence pre-commit & pre-push guards ────────────────────────
+
+const CARD_DONE_NO_EVIDENCE = "---\ntitle: x\nstatus: done\n---\n\nbody\n"
+const CARD_DONE_WITH_EVIDENCE = "---\ntitle: x\nstatus: done\nevidence:\n  kind: pr\n  ref: https://github.com/org/repo/pull/1\n  recorded_at: '2026-12-14T22:00:00Z'\n---\n\nbody\n"
+
+test("isCardPath and cardCounterpartPath classify live and archived task cards and pair counterparts", () => {
+  assert.equal(isCardPath("greenhouse/watering-api/task.md"), true)
+  assert.equal(isCardPath("greenhouse/_archive/watering-api/task.md"), true)
+  assert.equal(isCardPath("desks/ari/greenhouse/watering-api/task.md"), true)
+  assert.equal(isCardPath("desks/ari/greenhouse/_archive/watering-api/task.md"), true)
+  assert.equal(isCardPath("greenhouse/other/watering-api/task.md"), false)
+  assert.equal(isCardPath("_meta/x/task.md"), false)
+  assert.equal(isCardPath("greenhouse/watering-api/notes.md"), false)
+  assert.equal(isCardPath("task.md"), false)
+
+  assert.equal(cardCounterpartPath("Greenhouse/Watering-API/task.md"), "Greenhouse/_archive/Watering-API/task.md")
+  assert.equal(cardCounterpartPath("Greenhouse/_archive/Watering-API/task.md"), "Greenhouse/Watering-API/task.md")
+  assert.equal(cardCounterpartPath("desks/ari/greenhouse/watering-api/task.md"), "desks/ari/greenhouse/_archive/watering-api/task.md")
+  assert.equal(cardCounterpartPath("desks/ari/greenhouse/_archive/watering-api/task.md"), "desks/ari/greenhouse/watering-api/task.md")
+  assert.equal(cardCounterpartPath("README.md"), null)
+  assert.equal(cardCounterpartPath("_meta/a/task.md"), null)
+})
+
+test("cardDoneEvidenceState parses YAML frontmatter shapes consistently with DONE_EVIDENCE_AWK", () => {
+  assert.equal(cardDoneEvidenceState("no fence\n"), "not_done")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\n"), "not_done")
+  assert.equal(cardDoneEvidenceState("---\n---\n"), "not_done")
+  assert.equal(cardDoneEvidenceState("---\nstatus: processing\n---\n"), "not_done")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\r\nstatus: \"done\" # comment\r\n---\r\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: 'done'\nevidence: null\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: ~\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: \"\"\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: ''\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: {}\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: []\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { kind: pr, ref: \"\" }\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { kind: pr }\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: [null, \"\"]\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: # comment only\n  # indented comment\n  kind: pr\n  ref: \"\"\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence:\n  kind: pr\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: # unclosed\n  - null\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { broken\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: [ broken\n---\n"), "done_without_evidence")
+
+  assert.equal(cardDoneEvidenceState(CARD_DONE_WITH_EVIDENCE), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: https://example.com/proof # note\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: \"escaped \\\"quote\\\" # hash\"\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: 'it''s proved'\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: \"unclosed quote\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { kind: pr, ref: \"https://github.com/o/r/pull/1#c\", note: \"a, \\\"b\\\"\" } # tail\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { kind: pr, ref: 'it''s/ok', bare }\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { url: \"https://example.com/1\" }\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: [\"https://example.com/1\", 'it''s', \"a\\\"\"] # comment\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence:\n  kind: pr\n  ref:\n    https://github.com/o/r/pull/2\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence:\n  - https://example.com/1\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence:\n  custom: proof\n  continued text\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence:\n  ref: # wrapped after comment\n    https://example.com/wrapped\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: \"# not a comment\"\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: # bare comment\nupdated: 2026-12-14\n---\n"), "done_without_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: # empty\n---\n"), "not_done")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { kind: pr, ref: 'a''b' }\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence: { kind: pr, ref: \"x\", }\n---\n"), "done_with_evidence")
+  assert.equal(cardDoneEvidenceState("---\nstatus: done\nevidence:\n  ref:\n    null\n---\n"), "done_without_evidence")
+})
+
+test("pre-commit refuses moving a task card to status: done without evidence even with DESK_TOOL_COMMIT=1, while allowing evidence and legacy already-done cards", () => {
+  const root = makeDesk()
+  try {
+    installCardGuard(root)
+    // Out-of-band edit to status: done without evidence -> refused with and without DESK_TOOL_COMMIT=1.
+    writeFileSync(cardPath(root), CARD_DONE_NO_EVIDENCE)
+    const rawRefused = commitAll(root, "heartbeat done")
+    assert.notEqual(rawRefused.status, 0)
+    assert.match(rawRefused.stderr, /status: done without an evidence field/)
+    assert.match(rawRefused.stderr, /greenhouse\/watering-api\/task\.md/)
+    assert.doesNotMatch(rawRefused.stderr, /DESK_TOOL_COMMIT/)
+
+    const toolRefused = commitAll(root, "swept done", { [TOOL_COMMIT_ENV]: "1" })
+    assert.notEqual(toolRefused.status, 0)
+    assert.match(toolRefused.stderr, /status: done without an evidence field/)
+
+    // Empty evidence mapping is also refused.
+    writeFileSync(cardPath(root), "---\ntitle: x\nstatus: done\nevidence:\n  kind: pr\n  ref: ''\n---\n\nbody\n")
+    assert.notEqual(commitAll(root, "empty ref", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+
+    // Valid evidence with DESK_TOOL_COMMIT=1 succeeds (including CRLF).
+    writeFileSync(cardPath(root), CARD_DONE_WITH_EVIDENCE.replace(/\n/gu, "\r\n"))
+    const okWithEvidence = commitAll(root, "close with evidence", { [TOOL_COMMIT_ENV]: "1" })
+    assert.equal(okWithEvidence.status, 0, okWithEvidence.stderr)
+
+    // Legacy already-done card (committed without evidence via --no-verify) can still be updated and archived with DESK_TOOL_COMMIT=1.
+    mkdirSync(path.join(root, "greenhouse", "legacy-done"), { recursive: true })
+    const legacy = path.join(root, "greenhouse", "legacy-done", "task.md")
+    writeFileSync(legacy, CARD_DONE_NO_EVIDENCE)
+    assert.equal(sh(root, ["add", "-A"]).status, 0)
+    assert.equal(sh(root, ["commit", "-q", "-m", "seed legacy", "--no-verify"]).status, 0)
+
+    writeFileSync(legacy, `${CARD_DONE_NO_EVIDENCE}follow-up note\n`)
+    assert.equal(commitAll(root, "edit legacy done", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+
+    // Archiving a legacy done card even with heavy body edits (breaking git -M similarity -> D + A) passes via counterpart lookup.
+    mkdirSync(path.join(root, "greenhouse", "_archive", "legacy-done"), { recursive: true })
+    rmSync(legacy)
+    writeFileSync(path.join(root, "greenhouse", "_archive", "legacy-done", "task.md"), `${CARD_DONE_NO_EVIDENCE}${"relinked ".repeat(60)}\n`)
+    assert.equal(commitAll(root, "archive legacy done", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+
+    // Directly adding a new archived card as status: done without evidence is refused.
+    mkdirSync(path.join(root, "greenhouse", "_archive", "fake-archived"), { recursive: true })
+    writeFileSync(path.join(root, "greenhouse", "_archive", "fake-archived", "task.md"), CARD_DONE_NO_EVIDENCE)
+    assert.notEqual(commitAll(root, "fake archive", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+    assert.equal(sh(root, ["reset", "-q"]).status, 0)
+    removeTreeSync(path.join(root, "greenhouse", "_archive", "fake-archived"))
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+  }
+})
+
+function makeDeskWithRemote() {
+  const root = makeDesk()
+  const remote = realpathSync(mkdtempSync(path.join(tmpdir(), "card-guard-remote-")))
+  assert.equal(sh(remote, ["init", "-q", "--bare", "-b", "main"]).status, 0)
+  assert.equal(sh(root, ["remote", "add", "origin", remote]).status, 0)
+  assert.equal(sh(root, ["push", "-q", "-u", "origin", "main"]).status, 0)
+  installCardGuard(root)
+  return { root, remote }
+}
+
+test("pre-push refuses pushing --no-verify commits that move a card to status: done without evidence, while allowing evidence, legacy done, renames, and deletes", () => {
+  const { root, remote } = makeDeskWithRemote()
+  try {
+    // 1. Out-of-band --no-verify commit moving card to status: done without evidence -> pre-push refuses!
+    writeFileSync(cardPath(root), CARD_DONE_NO_EVIDENCE)
+    assert.equal(sh(root, ["add", "-A"]).status, 0)
+    assert.equal(sh(root, ["commit", "-q", "-m", "bypass commit", "--no-verify"]).status, 0)
+    const refused = sh(root, ["push", "origin", "main"])
+    assert.notEqual(refused.status, 0)
+    assert.match(refused.stderr, /status: done without an evidence field/)
+    assert.match(refused.stderr, /greenhouse\/watering-api\/task\.md/)
+
+    // 2. Pushing a new branch carrying the bad commit (remote_sha = 0000...) is also refused.
+    assert.equal(sh(root, ["checkout", "-q", "-b", "bad-branch"]).status, 0)
+    const refusedNewBranch = sh(root, ["push", "origin", "bad-branch"])
+    assert.notEqual(refusedNewBranch.status, 0)
+    assert.match(refusedNewBranch.stderr, /status: done without an evidence field/)
+
+    // Pushing by raw path URL (unconfigured remote name) is also refused.
+    const refusedUrl = sh(root, ["push", remote, "bad-branch"])
+    assert.notEqual(refusedUrl.status, 0)
+    assert.match(refusedUrl.stderr, /status: done without an evidence field/)
+
+    // 3. Reset back, commit with valid evidence, and push -> allowed!
+    assert.equal(sh(root, ["checkout", "-q", "main"]).status, 0)
+    assert.equal(sh(root, ["branch", "-D", "bad-branch"]).status, 0)
+    assert.equal(sh(root, ["reset", "-q", "--hard", "origin/main"]).status, 0)
+    writeFileSync(cardPath(root), CARD_DONE_WITH_EVIDENCE)
+    assert.equal(commitAll(root, "valid done", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+    const allowed = sh(root, ["push", "origin", "main"])
+    assert.equal(allowed.status, 0, allowed.stderr)
+
+    // 4. Pushing a commit that edits or archives an already-committed legacy done card (no evidence) -> allowed!
+    mkdirSync(path.join(root, "greenhouse", "legacy"), { recursive: true })
+    const legacy = path.join(root, "greenhouse", "legacy", "task.md")
+    writeFileSync(legacy, CARD_DONE_NO_EVIDENCE)
+    assert.equal(sh(root, ["add", "-A"]).status, 0)
+    assert.equal(sh(root, ["commit", "-q", "-m", "legacy seed", "--no-verify"]).status, 0)
+    assert.equal(sh(root, ["push", "-q", "--no-verify", "origin", "main"]).status, 0)
+
+    mkdirSync(path.join(root, "greenhouse", "_archive"), { recursive: true })
+    assert.equal(sh(root, ["mv", "greenhouse/legacy", "greenhouse/_archive/legacy"]).status, 0)
+    assert.equal(sh(root, ["commit", "-q", "-m", "archive legacy"]).status, 0)
+    assert.equal(sh(root, ["push", "origin", "main"]).status, 0)
+
+    // 5. Deleting a remote branch and pushing non-card commits both pass.
+    assert.equal(sh(root, ["checkout", "-q", "-b", "temp-branch"]).status, 0)
+    writeFileSync(path.join(root, "README.md"), "updated\n")
+    assert.equal(commitAll(root, "readme edit").status, 0)
+    assert.equal(sh(root, ["push", "origin", "temp-branch"]).status, 0)
+    assert.equal(sh(root, ["push", "origin", "--delete", "temp-branch"]).status, 0)
+    assert.equal(sh(root, ["checkout", "-q", "main"]).status, 0)
+
+    // 6. Merge commit that introduces evidence-free done when neither parent was done -> refused; merge of already-done parent -> allowed!
+    mkdirSync(path.join(root, "greenhouse", "merge-card"), { recursive: true })
+    const mergeCard = path.join(root, "greenhouse", "merge-card", "task.md")
+    writeFileSync(mergeCard, CARD)
+    assert.equal(commitAll(root, "seed merge-card", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+    assert.equal(sh(root, ["push", "origin", "main"]).status, 0)
+    assert.equal(sh(root, ["checkout", "-q", "-b", "side-a"]).status, 0)
+    writeFileSync(mergeCard, CARD.replace("processing", "validating"))
+    assert.equal(commitAll(root, "side-a validating", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+    assert.equal(sh(root, ["checkout", "-q", "main"]).status, 0)
+    writeFileSync(mergeCard, CARD.replace("processing", "paused"))
+    assert.equal(commitAll(root, "main paused", { [TOOL_COMMIT_ENV]: "1" }).status, 0)
+    assert.notEqual(sh(root, ["merge", "side-a", "-m", "conflict"]).status, 0)
+    writeFileSync(mergeCard, CARD_DONE_NO_EVIDENCE)
+    assert.equal(sh(root, ["add", "-A"]).status, 0)
+    assert.equal(sh(root, ["commit", "-q", "-m", "bad merge resolution"]).status, 0)
+    assert.notEqual(sh(root, ["push", "origin", "main"]).status, 0, "merge introducing evidence-free done is refused at pre-push")
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+    removeWithRetry(remote, { recursive: true, force: true })
+  }
+})
+
+test("pre-push installation chains foreign hooks, updates outdated hooks, interoperates with session-trailer without churn, and uninstalls cleanly", () => {
+  const { root, remote } = makeDeskWithRemote()
+  try {
+    const hooks = path.join(root, ".git", "hooks")
+    const prePush = path.join(hooks, "pre-push")
+    const pushChained = path.join(hooks, PRE_PUSH_CHAINED_NAME)
+    assert.equal(readFileSync(prePush, "utf8"), prePushHookScript())
+    assert.equal(prePushHookScript().includes("\r"), false)
+
+    // Upgrading an older pre-push hook while pre-commit is current returns "updated".
+    writeFileSync(prePush, `#!/bin/sh\n${HOOK_MARKER} pre-push v0\nexit 0\n`, { mode: 0o755 })
+    assert.equal(installCardGuard(root).state, "updated")
+    assert.equal(readFileSync(prePush, "utf8"), prePushHookScript())
+
+    // Foreign pre-push hook is chained and receives stdin + args; a second foreign rewrite rotates backup.
+    uninstallCardGuard(root)
+    const log = path.join(root, "..", `push-chain-${path.basename(root)}.log`)
+    writeFileSync(prePush, `#!/bin/sh\ncat >> "${log}"\nexit 0\n`, { mode: 0o755 })
+    assert.equal(installCardGuard(root).state, "installed")
+    assert.equal(existsSync(pushChained), true)
+    writeFileSync(path.join(root, "README.md"), "chained push\n")
+    assert.equal(commitAll(root, "readme").status, 0)
+    assert.equal(sh(root, ["push", "origin", "main"]).status, 0)
+    assert.match(readFileSync(log, "utf8"), /refs\/heads\/main/)
+    rmSync(log)
+
+    // A second foreign overwrite of pre-push backs up the previous chained hook.
+    writeFileSync(prePush, "#!/bin/sh\n# foreign-2\nexit 0\n", { mode: 0o755 })
+    assert.equal(installCardGuard(root).state, "updated")
+    assert.equal(readdirSync(hooks).filter((name) => name.startsWith(`${PRE_PUSH_CHAINED_NAME}.bak-`)).length, 1)
+
+    // Uninstall puts the foreign pre-push hook back.
+    assert.equal(uninstallCardGuard(root).state, "removed")
+    assert.match(readFileSync(prePush, "utf8"), /foreign-2/)
+    assert.equal(existsSync(pushChained), false)
+    rmSync(prePush)
+
+    // Interop order 1: cardGuard -> sessionTrailer -> cardGuard -> sessionTrailer (zero backups, both stay active).
+    assert.equal(installCardGuard(root).state, "installed")
+    assert.equal(installSessionTrailerHooks(root).state, "ok")
+    assert.equal(existsSync(pushChained), true)
+    assert.equal(installCardGuard(root).state, "current")
+    assert.equal(installSessionTrailerHooks(root).hooks[2].state, "current")
+    // Outdated chained card-guard pre-push updates in place without churning.
+    writeFileSync(pushChained, `#!/bin/sh\n${HOOK_MARKER} pre-push v0\nexit 0\n`, { mode: 0o755 })
+    assert.equal(installCardGuard(root).state, "updated")
+    assert.equal(readFileSync(pushChained, "utf8"), prePushHookScript())
+    assert.equal(readdirSync(hooks).filter((name) => name.startsWith(`${PRE_PUSH_CHAINED_NAME}.bak-`)).length, 1, "no extra backup created")
+
+    // Uninstall removes the chained card-guard pre-push while keeping session-trailer's pre-push intact.
+    assert.equal(uninstallCardGuard(root).state, "removed")
+    assert.equal(existsSync(pushChained), false)
+    assert.match(readFileSync(prePush, "utf8"), /desk-session-trailer/)
+
+    // Interop order 2: sessionTrailer already at pre-push -> cardGuard -> sessionTrailer -> cardGuard.
+    assert.equal(installCardGuard(root).state, "installed")
+    assert.equal(installSessionTrailerHooks(root).hooks[2].state, "current")
+    assert.equal(installCardGuard(root).state, "current")
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+    removeWithRetry(remote, { recursive: true, force: true })
   }
 })

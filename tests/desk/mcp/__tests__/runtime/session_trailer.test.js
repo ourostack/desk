@@ -485,3 +485,17 @@ test("pre-push routes microsoft.ghe.com auth via COPILOT_GH_ACCOUNT_* and ~/.loc
   assert.match(upFail.stderr, /open-PR status is unknown.*bic\/lobster/u)
   assert.ok(!upFail.stderr.includes("ghu_prepush_ghe_secret"), "must never leak token")
 })
+
+test("installSessionTrailerHooks updates its chained hook in place when another hook sits in front of it", async () => {
+  const dir = await repo()
+  const hooks = path.join(dir, ".git", "hooks")
+  const prePush = path.join(hooks, "pre-push")
+  const chained = path.join(hooks, "pre-push.desk-chained")
+  const original = readFileSync(prePush, "utf8")
+  writeFileSync(chained, original, { mode: 0o755 })
+  writeFileSync(prePush, "#!/bin/sh\n# desk-card-commit-guard pre-push v9\nexit 0\n", { mode: 0o755 })
+  assert.equal(installSessionTrailerHooks(dir).hooks[2].state, "current")
+  writeFileSync(chained, original.replace(/ v\d+\n/u, " v0\n"), { mode: 0o755 })
+  assert.equal(installSessionTrailerHooks(dir).hooks[2].state, "updated")
+  assert.equal(readFileSync(chained, "utf8"), original)
+})

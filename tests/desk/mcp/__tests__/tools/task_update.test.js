@@ -1359,3 +1359,244 @@ test("a return whose job identity cannot be resolved hands the finalize request 
     assert.equal(spy.calls[0].identity, null)
   })
 })
+
+// ── #2680: done-evidence guard compares against committed (HEAD) status ─────
+
+test("task_update validates and writes evidence when working tree already has uncommitted status: done (#2680)", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const trackFile = path.join(root, "t", "track.md")
+  await fs.mkdir(path.join(root, "t"), { recursive: true })
+  await fs.writeFile(trackFile, "---\nschema_version: 1\ntitle: T\n---\n\n| Slug | State | Doing doc |\n|---|---|---|\n| `heartbeat-card` | processing | [task](heartbeat-card/task.md) |\n", "utf8")
+  spawnSync("git", ["-C", root, "add", "t/track.md"], { encoding: "utf8" })
+  spawnSync("git", ["-C", root, "commit", "-q", "-m", "seed track"], { encoding: "utf8" })
+  await task_create({ deskRoot: root, input: { track: "t", slug: "heartbeat-card", title: "Heartbeat card", status: "processing" }, schedulePush: () => {} })
+  const filePath = path.join(root, "t", "heartbeat-card", "task.md")
+
+  // Simulate heartbeat script editing task.md directly to status: done without evidence (uncommitted).
+  await fs.writeFile(filePath, (await fs.readFile(filePath, "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
+
+  // Delivery gate preflight still runs when seen.data.status is already done on disk.
+  await assert.rejects(
+    task_update({
+      deskRoot: root,
+      input: { track: "t", slug: "heartbeat-card", status: "done", evidence: PR_EVIDENCE },
+      fetchFn: async () => ({ status: 200, text: async () => JSON.stringify({ merged_at: null, state: "open", labels: [] }) }),
+      schedulePush: () => {},
+    }),
+    /is not merged/,
+  )
+
+  // Missing evidence is refused even though working tree already says done.
+  await assert.rejects(
+    task_update({ deskRoot: root, input: { track: "t", slug: "heartbeat-card", status: "done" }, schedulePush: () => {} }),
+    /needs evidence/,
+  )
+
+  // Valid evidence runs the done gate, writes evidence/flow/signoff, updates track.md, and commits.
+  const result = await task_update({
+    deskRoot: root,
+    input: { track: "t", slug: "heartbeat-card", status: "done", evidence: PR_EVIDENCE },
+    schedulePush: () => {},
+  })
+  assert.equal(result.status, "updated")
+  assert.equal(result.signoff, "delivered_unsigned")
+  assert.match(result.included_uncommitted_changes, /this commit includes them/u)
+  const { data } = await readFront(filePath)
+  assert.equal(data.status, "done")
+  assert.equal(data.evidence.kind, "pr")
+  assert.equal(data.evidence.ref, PR_EVIDENCE.ref)
+  assert.equal(data.flow.reached, "done")
+  assert.equal(data.flow.deliveries, 1)
+  assert.equal(data.signoff.state, "delivered_unsigned")
+  assert.match(await fs.readFile(trackFile, "utf8"), /\| `heartbeat-card` \| done \|/u)
+  assert.equal(gitStatus(root), "")
+})
+
+test("task_update refuses unfinished ## Steps and out-of-repo PRs even when working tree already has uncommitted status: done (#2680)", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  // 1. Unfinished ## Steps table.
+  await task_create({
+    deskRoot: root,
+    input: {
+      track: "t",
+      slug: "unfinished-steps",
+      title: "Steps task",
+      status: "processing",
+      repos: ["widgets"],
+      steps: [{ id: "step-1", depends_on: [], repo: "widgets" }],
+    },
+    schedulePush: () => {},
+  })
+  const stepsFile = path.join(root, "t", "unfinished-steps", "task.md")
+  await fs.writeFile(stepsFile, (await fs.readFile(stepsFile, "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
+  const headBeforeSteps = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+  await assert.rejects(
+    task_update({ deskRoot: root, input: { track: "t", slug: "unfinished-steps", status: "done", evidence: { kind: "steps" } }, schedulePush: () => {} }),
+    /1 step is not delivered or dropped/,
+  )
+  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, headBeforeSteps)
+
+  // 2. PR outside card's repos (including when uncommitted edit stripped repos from disk, and with string + object repos deduplicated).
+  await task_create({
+    deskRoot: root,
+    input: {
+      track: "t",
+      slug: "repo-scoped",
+      title: "Repo task",
+      status: "processing",
+      repos: ["plain-repo", { name: "acme/widgets" }],
+    },
+    schedulePush: () => {},
+  })
+  const repoFile = path.join(root, "t", "repo-scoped", "task.md")
+  const card = await readFront(repoFile)
+  card.data.status = "done"
+  delete card.data.repos
+  await writeMarkdown(repoFile, card.data, card.content)
+  const headBeforeRepo = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+  await assert.rejects(
+    task_update({
+      deskRoot: root,
+      input: { track: "t", slug: "repo-scoped", status: "done", evidence: { kind: "pr", ref: "https://github.com/other/unrelated/pull/9" } },
+      schedulePush: () => {},
+    }),
+    /not in this task's repos.*plain-repo.*acme\/widgets/u,
+  )
+  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, headBeforeRepo)
+  // Valid PR in committed repo succeeds cleanly and deduplicates repeated repo entries.
+  const closed = await task_update({
+    deskRoot: root,
+    input: { track: "t", slug: "repo-scoped", status: "done", frontmatter: { repos: ["plain-repo", { name: "acme/widgets" }] }, evidence: { kind: "pr", ref: "https://github.com/acme/widgets/pull/12" } },
+    schedulePush: () => {},
+  })
+  assert.equal(closed.status, "updated")
+  assert.equal((await readFront(repoFile)).data.evidence.ref, "https://github.com/acme/widgets/pull/12")
+})
+
+test("task_update carrying only a note refuses to sweep in uncommitted status: done, and restoring committed status needs no return_reason (#2680)", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "swept-done", title: "Swept", status: "processing" }, schedulePush: () => {} })
+  const filePath = path.join(root, "t", "swept-done", "task.md")
+  await fs.writeFile(
+    filePath,
+    (await fs.readFile(filePath, "utf8")).replace(/^status: processing$/mu, "status: done\nevidence:\n  kind: pr\n  ref: https://github.com/bogus/fake/pull/1"),
+    "utf8",
+  )
+  const beforeBytes = await fs.readFile(filePath, "utf8")
+  const headBefore = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+
+  await assert.rejects(
+    task_update({ deskRoot: root, input: { track: "t", slug: "swept-done", note: "follow-up note" }, schedulePush: () => {} }),
+    /committed HEAD is `processing`.*task_update_uncommitted_done.*Fix: call task_update with `status: "done"` and `evidence`.*`status: "processing"`/u,
+  )
+  assert.equal(await fs.readFile(filePath, "utf8"), beforeBytes, "nothing written on refusal")
+  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, headBefore, "nothing committed on refusal")
+
+  // Reverting the stray status: done back to committed processing succeeds without demanding return_reason and strips forged evidence.
+  const reverted = await task_update({
+    deskRoot: root,
+    input: { track: "t", slug: "swept-done", status: "processing", note: "reverted stray heartbeat edit" },
+    schedulePush: () => {},
+  })
+  assert.equal(reverted.status, "updated")
+  const after = await readFront(filePath)
+  assert.equal(after.data.status, "processing")
+  assert.equal(after.data.evidence, undefined)
+})
+
+test("task_update allows note-only updates on a card already committed as legacy status: done at HEAD (#2680)", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const filePath = path.join(root, "t", "legacy-done", "task.md")
+  await fs.mkdir(path.dirname(filePath), { recursive: true })
+  await fs.writeFile(filePath, "---\nschema_version: 1\ntitle: Legacy\nstatus: done\n---\n\nBody\n", "utf8")
+  spawnSync("git", ["-C", root, "add", "--", "t/legacy-done/task.md"], { encoding: "utf8" })
+  spawnSync("git", ["-C", root, "commit", "-q", "-m", "seed legacy done"], { encoding: "utf8" })
+
+  const result = await task_update({
+    deskRoot: root,
+    input: { track: "t", slug: "legacy-done", note: "post-close note" },
+    schedulePush: () => {},
+  })
+  assert.equal(result.status, "updated")
+  const { data, content } = await readFront(filePath)
+  assert.equal(data.status, "done")
+  assert.equal(data.evidence, undefined)
+  assert.match(content, /post-close note/)
+})
+
+test("task_update refuses uncommitted status: done on unborn HEAD, untracked cards, missing committed status, and unreadable HEAD reads (#2680)", async () => {
+  // 1. Unborn HEAD + untracked status: done card.
+  const unborn = await mkTempDeskRoot()
+  initGit(unborn)
+  const unbornFile = path.join(unborn, "t", "brand-new", "task.md")
+  await fs.mkdir(path.dirname(unbornFile), { recursive: true })
+  await fs.writeFile(unbornFile, "---\nschema_version: 1\ntitle: New\nstatus: done\n---\n\nBody\n", "utf8")
+  await assert.rejects(
+    task_update({ deskRoot: unborn, input: { track: "t", slug: "brand-new", note: "note" }, schedulePush: () => {} }),
+    /committed HEAD is absent \(not committed yet\).*a non-done `status`/u,
+  )
+  const unbornOk = await task_update({
+    deskRoot: unborn,
+    input: { track: "t", slug: "brand-new", status: "done", evidence: PR_EVIDENCE },
+    schedulePush: () => {},
+  })
+  assert.equal(unbornOk.status, "updated")
+  assert.equal((await readFront(unbornFile)).data.evidence.ref, PR_EVIDENCE.ref)
+
+  // 2. Non-unborn HEAD + untracked status: done card.
+  const untrackedFile = path.join(unborn, "t", "second-new", "task.md")
+  await fs.mkdir(path.dirname(untrackedFile), { recursive: true })
+  await fs.writeFile(untrackedFile, "---\nschema_version: 1\ntitle: Second\nstatus: done\n---\n\nBody\n", "utf8")
+  await assert.rejects(
+    task_update({ deskRoot: unborn, input: { track: "t", slug: "second-new", note: "note" }, schedulePush: () => {} }),
+    /committed HEAD is absent \(not committed yet\)/u,
+  )
+
+  // 3. Committed card missing a status field, edited on disk to status: done.
+  const noStatusFile = path.join(unborn, "t", "no-status-head", "task.md")
+  await fs.mkdir(path.dirname(noStatusFile), { recursive: true })
+  await fs.writeFile(noStatusFile, "---\nschema_version: 1\ntitle: Missing status\n---\n\nBody\n", "utf8")
+  spawnSync("git", ["-C", unborn, "add", "--", "t/no-status-head/task.md"], { encoding: "utf8" })
+  spawnSync("git", ["-C", unborn, "commit", "-q", "-m", "seed no-status"], { encoding: "utf8" })
+  await fs.writeFile(noStatusFile, "---\nschema_version: 1\ntitle: Missing status\nstatus: done\n---\n\nBody\n", "utf8")
+  await assert.rejects(
+    task_update({ deskRoot: unborn, input: { track: "t", slug: "no-status-head", note: "note" }, schedulePush: () => {} }),
+    /committed HEAD is missing a status/u,
+  )
+
+  // 4. Corrupt YAML in committed HEAD fails closed as unreadable.
+  const corruptFile = path.join(unborn, "t", "corrupt-head", "task.md")
+  await fs.mkdir(path.dirname(corruptFile), { recursive: true })
+  await fs.writeFile(corruptFile, "---\ntitle: [unclosed\n---\n\nBody\n", "utf8")
+  spawnSync("git", ["-C", unborn, "add", "--", "t/corrupt-head/task.md"], { encoding: "utf8" })
+  spawnSync("git", ["-C", unborn, "commit", "-q", "-m", "seed corrupt"], { encoding: "utf8" })
+  await fs.writeFile(corruptFile, "---\nschema_version: 1\ntitle: Fixed\nstatus: done\n---\n\nBody\n", "utf8")
+  await assert.rejects(
+    task_update({ deskRoot: unborn, input: { track: "t", slug: "corrupt-head", note: "note" }, schedulePush: () => {} }),
+    /committed HEAD is unreadable/u,
+  )
+
+  // 5. Git read failures (rev-parse HEAD error, --show-toplevel, ls-tree, non-blob entry, cat-file) all fail closed as unreadable.
+  const doneCard = path.join(unborn, "t", "brand-new", "task.md")
+  const intercept = (predicate, fake) => (cmd, args, opts) => (predicate(args) ? fake : spawnSync(cmd, args, opts))
+  for (const [label, fn] of [
+    ["head fail", intercept((a) => a.includes("HEAD"), { status: 128, stdout: "", stderr: "boom" })],
+    ["toplevel fail", intercept((a) => a.includes("--show-toplevel"), { status: 128, stdout: "", stderr: "boom" })],
+    ["prefix fail", intercept((a) => a.includes("--show-prefix"), { status: 128, stdout: "", stderr: "boom" })],
+    ["ls-tree fail", intercept((a) => a.includes("ls-tree"), { status: 128, stdout: "", stderr: "boom" })],
+    ["non-blob entry", intercept((a) => a.includes("ls-tree"), { status: 0, stdout: `160000 commit ${"a".repeat(40)}\tt/brand-new/task.md\0`, stderr: "" })],
+    ["cat-file fail", intercept((a) => a.includes("cat-file"), { status: 128, stdout: "", stderr: "boom" })],
+  ]) {
+    await assert.rejects(
+      task_update({ deskRoot: unborn, input: { track: "t", slug: "brand-new", note: "note" }, spawnGit: fn, schedulePush: () => {} }),
+      /committed HEAD is unreadable/u,
+      label,
+    )
+  }
+  // Confirm card itself stayed valid and committed.
+  assert.equal((await readFront(doneCard)).data.status, "done")
+})
