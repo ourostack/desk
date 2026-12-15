@@ -542,7 +542,7 @@
     {
       "id": "hook:desk claude Stop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Claude Code ends an agent turn: the turn-end gate corrects an open task once with the Ending lines, otherwise prints at most an unverified diagnostic",
+      "when": "Claude Code ends an agent turn: preserves deliberate pauses until resume or focus change, otherwise asks once for task_focus turn_end or prints unverified",
       "effect": "write",
       "errors": [
         {
@@ -581,7 +581,7 @@
     {
       "id": "hook:desk copilot agentStop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Copilot ends a turn with a reply or task_complete: the gate asks once for a missing or unsupported task_focus turn_end, otherwise prints at most an unverified diagnostic",
+      "when": "Copilot ends a turn: preserves deliberate pauses until resume or focus change so no correction leaks into chat, otherwise asks once for task_focus turn_end",
       "effect": "write",
       "errors": [
         {

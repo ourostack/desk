@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs"
 import path from "node:path"
 import { spawn, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { checkTurnEnd, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { scratch, ID, START, END } from "./_session_helpers.js"
@@ -939,4 +939,471 @@ test("identical free-text waiting labels bind distinct canonical condition IDs a
   await fs.writeFile(path.join(ctx.desk, ".git"), `gitdir: ${wtGitDir}\n`)
   assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { reply: "Ending: blocked; on: Jordan; resume: confirm the release schedule" }))).status, "complete")
   assert.equal((await ledger(ctx)).at(-1).ending.person_source, "git_user")
+}))
+
+test("classifyPauseIntent distinguishes explicit operator pause and resume directives from neutral questions and code nouns (#2734)", () => {
+  assert.equal(classifyPauseIntent(null), null)
+  for (const prompt of [
+    "Pause",
+    "Pause for now.",
+    "Pause execution on this card for now — I'll let you know when to resume.",
+    "Let's pause here.",
+    "Hold off until we're ready to resume.",
+    "Put this on hold.",
+    "Stop working on this for now.",
+    "Don't resume yet.",
+    "Don't keep going.",
+    "Wait for my go-ahead before proceeding.",
+    "Stay paused; I'll tell you when to continue.",
+    "Stand down for now.",
+    "Park this for now.",
+  ]) assert.equal(classifyPauseIntent(prompt), "pause", prompt)
+
+  for (const prompt of [
+    "Resume.",
+    "Resume work on this.",
+    "Okay, resume now.",
+    "Unpause and continue.",
+    "Don't pause, keep going.",
+    "Take this off hold.",
+    "Go ahead and finish it.",
+    "Continue working on this.",
+    "Proceed with the implementation.",
+    "Pick this back up.",
+    "Start working on it again.",
+    "You're unblocked — finish it up.",
+    "Approved, please proceed.",
+    "I approved it — fix the bug.",
+    "Go.",
+    "Keep going.",
+  ]) assert.equal(classifyPauseIntent(prompt), "resume", prompt)
+
+  for (const prompt of [
+    "Fix the pause button in the audio player.",
+    "Add a pause state to the state machine.",
+    "What did you put in the resume step?",
+    "When should we resume?",
+    "Quick question: what does line 12 of README.md say?",
+    "Was the PR approved?",
+    "Thanks, that makes sense.",
+    'task_focus({ turn_end: { kind: "blocked", on: "Ari", resume: "say go" } })',
+  ]) assert.equal(classifyPauseIntent(prompt), null, prompt)
+})
+
+function appendTurn(lines, host, ctx, { id, prompt, tools = [], reply }) {
+  const name = n => (host === "copilot" ? (/^(task_|track_)/.test(n) ? `desk-${n}` : n) : (/^(task_|track_)/.test(n) ? `mcp__desk__${n}` : n))
+  if (host === "copilot") {
+    lines.push({ type: "user.message", timestamp: END, data: { content: prompt, interactionId: id } })
+    tools.forEach(([tool, args, result], i) => {
+      const content = typeof result === "string" ? result : JSON.stringify(result)
+      lines.push(
+        { type: "tool.execution_start", timestamp: END, data: { toolCallId: `${id}_c${i}`, toolName: name(tool), arguments: args } },
+        { type: "tool.execution_complete", timestamp: END, data: { toolCallId: `${id}_c${i}`, success: true, interactionId: id, result: { content } } },
+      )
+    })
+    lines.push({ type: "assistant.message", timestamp: END, data: { content: reply, interactionId: id, toolRequests: [] } })
+  } else {
+    lines.push({ type: "user", sessionId: ID, cwd: ctx.desk, timestamp: END, origin: { kind: "human" }, message: { role: "user", content: prompt } })
+    tools.forEach(([tool, args, result], i) => {
+      const content = typeof result === "string" ? result : JSON.stringify(result)
+      lines.push(
+        { type: "assistant", sessionId: ID, timestamp: END, message: { content: [{ type: "tool_use", id: `${id}_c${i}`, name: name(tool), input: args }] } },
+        { type: "user", sessionId: ID, timestamp: END, message: { content: [{ type: "tool_result", tool_use_id: `${id}_c${i}`, content }] } },
+      )
+    })
+    lines.push({ type: "assistant", sessionId: ID, timestamp: END, message: { stop_reason: "end_turn", content: [{ type: "text", text: reply }] } })
+  }
+}
+
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: blocked card + explicit pause + blocked closure stays silent across conversational and read-only turns until explicit resume or new task (#2734)`, () => scratch(async ctx => {
+    await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
+    const blockedCard = ["task_focus", FOCUS, focused("blocked")]
+    const blockedClosure = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Ari says resume execution" } },
+      { ...focused("blocked"), turn_end: { kind: "blocked", on: "Ari", resume: "Ari says resume execution" } }]
+    const readTool = host === "copilot"
+      ? ["view", { path: path.join(ctx.desk, "README.md") }, "line 12: timeout = 1500"]
+      : ["Read", { file_path: path.join(ctx.desk, "README.md") }, "line 12: timeout = 1500"]
+    const readShell = host === "copilot"
+      ? ["bash", { command: "git status --short" }, ""]
+      : ["Bash", { command: "git status --short" }, ""]
+
+    // Turn 1: explicit pause on an ALREADY-focused blocked card BEFORE any task_focus turn_end is handled quietly without emitting [DESK_TURN_END_GATE].
+    const t1PauseOnly = await fixture(ctx, host, {
+      steps: [blockedCard],
+      reply: "Paused execution on desk-plugin/keep-moving. I'll wait until you say resume.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Check on this blocked card."
+        else lines[0].message.content = "Check on this blocked card."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Pause execution on this card for now — I'll let you know when to resume.", reply: "Paused execution on desk-plugin/keep-moving. I'll wait until you say resume." })
+      },
+    })
+    const pauseOnlyHook = await runHook(host, t1PauseOnly)
+    assert.deepEqual([pauseOnlyHook.code, pauseOnlyHook.stdout, pauseOnlyHook.stderr], [0, "", ""])
+    assert.equal((await checkTurnEnd(t1PauseOnly)).status, "paused")
+    assert.deepEqual(await ledger(ctx), [])
+
+    // Turn 1b: explicit pause WITH a successful blocked closure records the blocked ending cleanly with zero correction.
+    const t1Closed = await fixture(ctx, host, {
+      steps: [blockedCard, blockedClosure],
+      reply: "Recorded the blocked pause; waiting for your go-ahead.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution on this card for now."
+        else lines[0].message.content = "Pause execution on this card for now."
+      },
+    })
+    const closedHook = await runHook(host, t1Closed)
+    assert.deepEqual([closedHook.code, closedHook.stdout, closedHook.stderr], [0, "", ""])
+    assert.equal((await ledger(ctx)).at(-1).ending.kind, "blocked")
+
+    // Turn 2: conversational turn (no tools, no explicit resume) preserves the pause with zero correction and zero duplicate reply.
+    const t2Reply = "That card stays blocked on the upstream confirmation; nothing changed."
+    const t2 = await fixture(ctx, host, {
+      steps: [blockedCard, blockedClosure],
+      reply: t2Reply,
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution on this card for now."
+        else lines[0].message.content = "Pause execution on this card for now."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Thanks, good to know where it stands.", reply: t2Reply })
+      },
+    })
+    const t2Hook = await runHook(host, t2)
+    assert.deepEqual([t2Hook.code, t2Hook.stdout, t2Hook.stderr], [0, "", ""])
+    assert.equal((await checkTurnEnd(t2)).status, "paused")
+
+    // Turn 3: read-only question turn (with read-only file and shell tools, no explicit resume) still preserves the pause.
+    const t3Reply = "Line 12 sets the timeout to 1500 ms and git status is clean."
+    const t3 = await fixture(ctx, host, {
+      steps: [blockedCard, blockedClosure],
+      reply: t3Reply,
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution on this card for now."
+        else lines[0].message.content = "Pause execution on this card for now."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Thanks, good to know where it stands.", reply: t2Reply })
+        appendTurn(lines, host, ctx, { id: "h3", prompt: "Quick read-only question: what does line 12 of README.md say?", tools: [readTool, readShell], reply: t3Reply })
+      },
+    })
+    const t3Hook = await runHook(host, t3)
+    assert.deepEqual([t3Hook.code, t3Hook.stdout, t3Hook.stderr], [0, "", ""])
+    assert.equal((await checkTurnEnd(t3)).status, "paused")
+
+    // Turn 4 (after explicit resume): genuinely abandoned assignment IS caught by the turn-end gate.
+    const t4Reply = "Working on it now, more soon."
+    const t4ResumeAbandon = await fixture(ctx, host, {
+      steps: [blockedCard, blockedClosure],
+      reply: t4Reply,
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution on this card for now."
+        else lines[0].message.content = "Pause execution on this card for now."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Thanks, good to know where it stands.", reply: t2Reply })
+        appendTurn(lines, host, ctx, { id: "h3", prompt: "Quick read-only question: what does line 12 of README.md say?", tools: [readTool], reply: t3Reply })
+        appendTurn(lines, host, ctx, { id: "h4", prompt: "Okay, resume work on this now.", reply: t4Reply })
+      },
+    })
+    const t4Res = await checkTurnEnd(t4ResumeAbandon)
+    assert.equal(t4Res.status, "correction")
+    assert.equal(t4Res.output.decision, "block")
+    assert.match(t4Res.output.reason, /\[DESK_TURN_END_GATE\]/u)
+
+    // Alternative Turn 4 (new task focus): switching to a NEW task never inherits the previous task's pause (even if the new task is also blocked).
+    const focusOtherBlocked = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "blocked" }]
+    const newTaskReply = "Looking at the new card now."
+    const t4NewTask = await fixture(ctx, host, {
+      steps: [blockedCard, blockedClosure],
+      reply: newTaskReply,
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution on this card for now."
+        else lines[0].message.content = "Pause execution on this card for now."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Switch to the other card.", tools: [focusOtherBlocked], reply: newTaskReply })
+      },
+    })
+    assert.equal((await checkTurnEnd(t4NewTask)).status, "correction")
+
+    // task_create({ focus: true }) also never inherits the previous task's pause.
+    const createNewFocused = ["task_create", { track: OTHER.track, slug: "fresh-card", focus: true, status: "processing" }, { status: "created" }]
+    const t4CreateTask = await fixture(ctx, host, {
+      steps: [blockedCard, blockedClosure],
+      reply: newTaskReply,
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution on this card for now."
+        else lines[0].message.content = "Pause execution on this card for now."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Start a fresh card.", tools: [createNewFocused], reply: newTaskReply })
+      },
+    })
+    assert.equal((await checkTurnEnd(t4CreateTask)).status, "correction")
+  }))
+
+  test(`${host}: verified blocked closure on a blocked card holds across side questions without an explicit pause word, while forged closures and active work still fail closed (#2734)`, () => scratch(async ctx => {
+    await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
+    const blockedCard = ["task_focus", FOCUS, focused("blocked")]
+    const validBlocked = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } },
+      { ...focused("blocked"), turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } }]
+    const forgedBlocked = ["task_focus", { turn_end: { kind: "blocked", on: "GitHub Actions", resume: "approve rollout" } },
+      { ...focused("blocked"), turn_end: { kind: "blocked", on: "GitHub Actions", resume: "approve rollout" } }]
+    const readTool = host === "copilot"
+      ? ["grep", { pattern: "timeout" }, "turn-end.cjs:10"]
+      : ["Grep", { pattern: "timeout" }, "turn-end.cjs:10"]
+
+    // Verified blocked closure (no "pause" keyword in Turn 1) holds across a read-only question on Turn 2.
+    const held = await fixture(ctx, host, {
+      steps: [blockedCard, validBlocked],
+      reply: "It's on line 10 of turn-end.cjs.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Let's check where this stands."
+        else lines[0].message.content = "Let's check where this stands."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Where is timeout configured?", tools: [readTool], reply: "It's on line 10 of turn-end.cjs." })
+      },
+    })
+    assert.equal((await checkTurnEnd(held)).status, "paused")
+
+    // Legacy Ending: blocked; on a blocked card also holds across a conversational turn.
+    const legacyHeld = await fixture(ctx, host, {
+      steps: [blockedCard],
+      reply: "Nothing else changed.",
+      edit(lines) {
+        if (host === "copilot") {
+          lines[1].data.content = "Check status."
+          lines.at(-1).data.content = "Blocked for now.\nEnding: blocked; on: Ari; resume: Ari approves rollout"
+        } else {
+          lines[0].message.content = "Check status."
+          lines.at(-1).message.content[0].text = "Blocked for now.\nEnding: blocked; on: Ari; resume: Ari approves rollout"
+        }
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Got it, thanks.", reply: "Nothing else changed." })
+      },
+    })
+    assert.equal((await checkTurnEnd(legacyHeld)).status, "paused")
+
+    // Forged blocked closure on Turn 1 cannot launder into a pause on Turn 2.
+    const laundered = await fixture(ctx, host, {
+      steps: [blockedCard, forgedBlocked],
+      reply: "Still checking.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Check status."
+        else lines[0].message.content = "Check status."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Quick question?", reply: "Still checking." })
+      },
+    })
+    assert.equal((await checkTurnEnd(laundered)).status, "correction")
+
+    // A processing card (not blocked/paused) with a blocked closure and no explicit pause does NOT auto-pause Turn 2.
+    const processingClosure = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Ari picks option" } },
+      { ...focused("processing"), turn_end: { kind: "blocked", on: "Ari", resume: "Ari picks option" } }]
+    const activeTurn2 = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, processingClosure],
+      reply: "Sure, working on option B.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Check options."
+        else lines[0].message.content = "Check options."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Use option B.", reply: "Sure, working on option B." })
+      },
+    })
+    assert.equal((await checkTurnEnd(activeTurn2)).status, "correction")
+
+    // A later non-blocked closure (no_ready_work) clears priorBlockedClosure.
+    const noWork = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "issue queue" } },
+      { ...focused("blocked"), turn_end: { kind: "no_ready_work", checked: "issue queue" } }]
+    const superseded = await fixture(ctx, host, {
+      steps: [blockedCard, validBlocked],
+      reply: "Checking again.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Check status."
+        else lines[0].message.content = "Check status."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Anything else?", tools: [noWork], reply: "Nothing ready." })
+        appendTurn(lines, host, ctx, { id: "h3", prompt: "What about now?", reply: "Checking again." })
+      },
+    })
+    assert.equal((await checkTurnEnd(superseded)).status, "correction")
+  }))
+
+  test(`${host}: mutating work, active status transitions, card status paused, moves/renames, and focus-after-pause behave cleanly (#2734)`, () => scratch(async ctx => {
+    const blockedCard = ["task_focus", FOCUS, focused("blocked")]
+    const editTool = host === "copilot"
+      ? ["edit", { path: "a.js", old_str: "1", new_str: "2" }, "ok"]
+      : ["Edit", { file_path: "a.js", old_string: "1", new_string: "2" }, "ok"]
+    const mutatingShell = host === "copilot"
+      ? ["bash", { command: "git push origin branch" }, "pushed"]
+      : ["Bash", { command: "git push origin branch" }, "pushed"]
+    const mutatingPs = ["powershell", { command: "git push origin branch" }, "pushed"]
+
+    // Mutating tools (edit, git push via bash or powershell, task_update to processing) clear an explicit pause so abandonment is caught.
+    for (const activeTool of [
+      editTool,
+      mutatingShell,
+      mutatingPs,
+      ["task_update", { ...FOCUS, status: "processing" }, { status: "updated" }],
+      ["task_signoff", FOCUS, { status: "signed", signoff: { state: "refused" } }],
+    ]) {
+      const f = await fixture(ctx, host, {
+        steps: [blockedCard],
+        reply: "Made a partial edit, more soon.",
+        edit(lines) {
+          if (host === "copilot") lines[1].data.content = "Pause execution for now."
+          else lines[0].message.content = "Pause execution for now."
+          appendTurn(lines, host, ctx, { id: "h2", prompt: "One more thing.", tools: [activeTool], reply: "Made a partial edit, more soon." })
+        },
+      })
+      assert.equal((await checkTurnEnd(f)).status, "correction", JSON.stringify(activeTool[0]))
+    }
+
+    // Focusing a paused card without resume stays paused; focusing it on an explicit resume turn activates the gate.
+    const pausedCard = ["task_focus", FOCUS, focused("paused")]
+    const quietPaused = await fixture(ctx, host, {
+      steps: [pausedCard],
+      reply: "This card is currently paused.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "What is the status of this card?"
+        else lines[0].message.content = "What is the status of this card?"
+      },
+    })
+    assert.equal((await checkTurnEnd(quietPaused)).status, "paused")
+
+    const resumedPaused = await fixture(ctx, host, {
+      steps: [pausedCard],
+      reply: "Starting work on it now.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Resume work on this card."
+        else lines[0].message.content = "Resume work on this card."
+      },
+    })
+    assert.equal((await checkTurnEnd(resumedPaused)).status, "correction")
+
+    // task_update setting status: "paused" pauses the focused card; shorthand task_focus seeing paused also holds; moves & renames preserve pause.
+    const movedPaused = await fixture(ctx, host, {
+      steps: [
+        FOCUS_STEP,
+        ["task_update", { ...FOCUS, status: "paused" }, { status: "updated" }],
+        ["task_update", { ...FOCUS, to_slug: "keep-moving-v2" }, { from: "desk-plugin/keep-moving", to: "desk-plugin/keep-moving-v2" }],
+        ["track_update", { slug: "desk-plugin", rename_to: "desk-core" }, { from: "desk-plugin", to: "desk-core" }],
+      ],
+      reply: "Still paused after rename.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Check on this card."
+        else lines[0].message.content = "Check on this card."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "What is its new slug?", reply: "Still paused after rename." })
+      },
+    })
+    assert.equal((await checkTurnEnd(movedPaused)).status, "paused")
+
+    // Same-turn pause before first task_focus still pauses that newly focused card, as does task_create({ focus: true, status: "paused" }) and shorthand task_focus seeing paused.
+    const pauseBeforeFocus = await fixture(ctx, host, {
+      steps: [blockedCard],
+      reply: "Focused and paused as requested.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution on desk-plugin/keep-moving for now."
+        else lines[0].message.content = "Pause execution on desk-plugin/keep-moving for now."
+      },
+    })
+    assert.equal((await checkTurnEnd(pauseBeforeFocus)).status, "paused")
+
+    const createPaused = await fixture(ctx, host, {
+      steps: [["task_create", { track: OTHER.track, slug: "held-card", focus: true, status: "paused" }, { status: "created" }]],
+      reply: "Created paused card.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Create a parked card."
+        else lines[0].message.content = "Create a parked card."
+      },
+    })
+    assert.equal((await checkTurnEnd(createPaused)).status, "paused")
+
+    const shorthandPaused = await fixture(ctx, host, {
+      steps: [
+        FOCUS_STEP,
+        ["task_focus", { turn_end: { kind: "blocked", on: "GitHub Actions", resume: "approve" } }, { ...focused("paused"), turn_end: { kind: "blocked", on: "GitHub Actions", resume: "approve" } }],
+      ],
+      reply: "Card is now paused.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Check card state."
+        else lines[0].message.content = "Check card state."
+      },
+    })
+    assert.equal((await checkTurnEnd(shorthandPaused)).status, "paused")
+
+    // Moving and renaming a card also migrates a prior verified blocked closure.
+    await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
+    const validBlocked = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } },
+      { ...focused("blocked"), turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } }]
+    const movedBlocked = await fixture(ctx, host, {
+      steps: [blockedCard, validBlocked],
+      reply: "Renamed while staying blocked.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Check blocked card."
+        else lines[0].message.content = "Check blocked card."
+        appendTurn(lines, host, ctx, {
+          id: "h2",
+          prompt: "What is its renamed slug?",
+          tools: [
+            ["task_update", { ...FOCUS, to_slug: "keep-moving-v2" }, { from: "desk-plugin/keep-moving", to: "desk-plugin/keep-moving-v2" }],
+            ["track_update", { slug: "desk-plugin", rename_to: "desk-core" }, { from: "desk-plugin", to: "desk-core" }],
+          ],
+          reply: "Renamed while staying blocked.",
+        })
+      },
+    })
+    assert.equal((await checkTurnEnd(movedBlocked)).status, "paused")
+
+    // Read-only powershell command keeps pause intact.
+    const roPs = await fixture(ctx, host, {
+      steps: [blockedCard],
+      reply: "Status checked.",
+      edit(lines) {
+        if (host === "copilot") lines[1].data.content = "Pause execution for now."
+        else lines[0].message.content = "Pause execution for now."
+        appendTurn(lines, host, ctx, { id: "h2", prompt: "Check git status.", tools: [["powershell", { command: "git status" }, "clean"]], reply: "Status checked." })
+      },
+    })
+    assert.equal((await checkTurnEnd(roPs)).status, "paused")
+  }))
+}
+
+test("copilot: a prior [DESK_TURN_END_GATE] correction turn followed by blocked closure never re-fires on later read-only turns (#2734)", () => scratch(async ctx => {
+  await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
+  const blockedCard = ["task_focus", FOCUS, focused("blocked")]
+  const validBlocked = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } },
+    { ...focused("blocked"), turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } }]
+  const f = await fixture(ctx, "copilot", {
+    steps: [blockedCard],
+    reply: "Line 12 sets timeout to 1500 ms.",
+    edit(lines) {
+      lines[1].data.content = "Where does this card stand?"
+      lines.at(-1).data.content = "Still blocked on Ari."
+      lines.push(
+        { type: "user.message", timestamp: END, data: { content: "Keep working the card. [DESK_TURN_END_GATE] ...", interactionId: "h1-corr" } },
+        { type: "tool.execution_start", timestamp: END, data: { toolCallId: "corr_c0", toolName: "desk-task_focus", arguments: validBlocked[1] } },
+        { type: "tool.execution_complete", timestamp: END, data: { toolCallId: "corr_c0", success: true, interactionId: "h1-corr", result: { content: JSON.stringify(validBlocked[2]) } } },
+        { type: "assistant.message", timestamp: END, data: { content: "Recorded the blocked closure.", interactionId: "h1-corr", toolRequests: [] } },
+      )
+      appendTurn(lines, "copilot", ctx, {
+        id: "h2",
+        prompt: "Quick read-only question: what is on line 12?",
+        tools: [["view", { path: path.join(ctx.desk, "README.md") }, "timeout = 1500"]],
+        reply: "Line 12 sets timeout to 1500 ms.",
+      })
+    },
+  })
+  const hook = await runHook("copilot", f)
+  assert.deepEqual([hook.code, hook.stdout, hook.stderr], [0, "", ""])
+  assert.equal((await checkTurnEnd(f)).status, "paused")
+}))
+
+test("copilot: a peer update or scheduled wake still clears a prior blocked-closure pause (#2698, #2734)", () => scratch(async ctx => {
+  await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
+  const blockedCard = ["task_focus", FOCUS, focused("blocked")]
+  const validBlocked = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } },
+    { ...focused("blocked"), turn_end: { kind: "blocked", on: "Ari", resume: "Ari approves rollout" } }]
+  for (const autoMsg of [
+    { type: "user.message", timestamp: END, data: { content: "Peer lane finished.", source: `agent-${ID}`, interactionId: "h2" } },
+    { type: "user.message", timestamp: END, data: { content: "Scheduled check.", source: "schedule-tick", interactionId: "h2" } },
+    { type: "user.message", timestamp: END, data: { content: "Continue.", isAutopilotContinuation: true, interactionId: "h2" } },
+  ]) {
+    const f = await fixture(ctx, "copilot", {
+      steps: [blockedCard, validBlocked],
+      reply: "Noted the update.",
+      edit(lines) {
+        lines[1].data.content = "Check card status."
+        lines.pop()
+        lines.push(autoMsg, { type: "assistant.message", timestamp: END, data: { content: "Noted the update.", interactionId: "h2", toolRequests: [] } })
+      },
+    })
+    assert.equal((await checkTurnEnd(f)).status, "correction", JSON.stringify(autoMsg.data))
+  }
 }))
