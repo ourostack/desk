@@ -16,7 +16,7 @@ export function runtimeIdentity({ env, runtime, fallbackVersion = null }) {
   const diskVersion = deskVersion({ DESK_PLUGIN_ROOT: pluginRoot })
   const retainedVersion = typeof runtime?.plugin_version === "string" && runtime.plugin_version !== ""
     ? runtime.plugin_version
-    : (loadedRoot === null && typeof fallbackVersion === "string" && fallbackVersion !== "" ? fallbackVersion : null)
+    : (typeof fallbackVersion === "string" && fallbackVersion !== "" ? fallbackVersion : null)
   const version = diskVersion ?? retainedVersion
   return {
     plugin: { name: "desk", version },

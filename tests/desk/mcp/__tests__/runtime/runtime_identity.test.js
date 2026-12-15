@@ -45,12 +45,11 @@ test("when a serving copy's plugin.json disappears after load, its retained vers
       loaded: true,
     },
   )
-  // Before a runtime loads, fallbackVersion preserves the launching copy's version when its manifest vanishes.
+  // fallbackVersion preserves a version captured before the on-disk manifest vanished, while omitting it leaves version null.
   const preLoad = runtimeIdentity({ env: { DESK_PLUGIN_ROOT: gone }, fallbackVersion: "3.2.1198" })
   assert.equal(preLoad.plugin.version, "3.2.1198")
   assert.equal(preLoad.plugin_manifest, "missing")
-  // A loaded runtime with its own plugin_root never borrows the launching copy's fallbackVersion.
-  const loadedMissing = runtimeIdentity({ env: { DESK_PLUGIN_ROOT: "/elsewhere" }, runtime: { plugin_root: gone }, fallbackVersion: "3.2.1198" })
+  const loadedMissing = runtimeIdentity({ env: { DESK_PLUGIN_ROOT: "/elsewhere" }, runtime: { plugin_root: gone } })
   assert.equal(loadedMissing.plugin.version, null)
   assert.equal(loadedMissing.plugin_manifest, undefined)
 })

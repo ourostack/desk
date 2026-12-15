@@ -202,6 +202,7 @@ export function createDeskSession(deps) {
   } = deps
   const context = { pendingRepairs: [], exceptions: [], launcher, phase: null, search: null }
   const launchVersion = deskVersion(env)
+  let loadedVersion = null
   // The scope a focus was declared in, so a later change of person or authority cannot relabel it as the new owner's.
   // When focus is declared before authority settles (task_focus only needs a readable root and runtime), record the
   // pending binding so it settles only if authority admits that exact same root, policy and person.
@@ -279,16 +280,19 @@ export function createDeskSession(deps) {
     return previous.then(() => work(release)).finally(() => { operationsInFlight -= 1; release() })
   }
 
-  function withLoadedVersion(runtime) {
-    if (typeof runtime?.plugin_version === "string" && runtime.plugin_version !== "") return runtime
+  function rememberLoadedVersion(runtime) {
     const root = typeof runtime?.plugin_root === "string" && runtime.plugin_root !== "" ? runtime.plugin_root : deskPluginRoot(env)
-    const version = deskVersion({ DESK_PLUGIN_ROOT: root })
-    return version === null ? runtime : { ...runtime, plugin_version: version }
+    loadedVersion = typeof runtime?.plugin_version === "string" && runtime.plugin_version !== ""
+      ? runtime.plugin_version
+      : deskVersion({ DESK_PLUGIN_ROOT: root })
   }
 
   // Who is serving, as desk_status reports it: the runtime's own identity, and what the refresher knows of the last check and swap.
   function servingIdentity() {
-    return { ...runtimeIdentity({ env, runtime: context.runtime, fallbackVersion: launchVersion }), ...(runtimeRefresher?.describe() ?? {}) }
+    return {
+      ...runtimeIdentity({ env, runtime: context.runtime, fallbackVersion: context.runtime ? loadedVersion : launchVersion }),
+      ...(runtimeRefresher?.describe() ?? {}),
+    }
   }
 
   // Starts the background check for a newer release, once a runtime is serving. It never delays the call that started it.
@@ -323,7 +327,8 @@ export function createDeskSession(deps) {
       // The old runtime's search engine and authority stay with it; the next admission builds both with the new one.
       forgetAuthority()
       context.runtimeServer = next.loaded.runtimeServer
-      context.runtime = withLoadedVersion(next.loaded.runtimeStatus)
+      context.runtime = next.loaded.runtimeStatus
+      rememberLoadedVersion(context.runtime)
       runtimeRefresher.swapped({ from, to })
       log(`runtime swapped: ${from ?? "unreadable"} to ${to}`)
     })
@@ -508,7 +513,8 @@ export function createDeskSession(deps) {
       if (disposed) return null
       if (loaded.outcome) return loaded.outcome
       context.runtimeServer = loaded.runtimeServer
-      context.runtime = withLoadedVersion(loaded.runtimeStatus)
+      context.runtime = loaded.runtimeStatus
+      rememberLoadedVersion(context.runtime)
     }
 
     // The automatic switch runs only during the first admission attempt, and never for a HEAD change the watch saw.
