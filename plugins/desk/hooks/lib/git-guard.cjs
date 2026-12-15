@@ -30,7 +30,7 @@ const MAX_HOSTS_BYTES = 64 * 1024;
 const MAX_UPSTREAM_PROBES = 5;
 const GIT_TIMEOUT_MS = 5000;
 const GH_TIMEOUT_MS = 4000;
-const MAX_INLINE_DEPTH = 4;
+const MAX_INLINE_DEPTH = 8;
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const SHELL_TOOL = /(?:^|[^a-z_])(?:bash|powershell)$/iu;
@@ -40,6 +40,34 @@ const COPILOT_LOGIN_SUFFIX_RE = /^(?:[A-Za-z0-9]|_(?:2D|5F|2E|5B|5D)_)+$/iu;
 const AUTH_REQUEST_URL_RE = /https?:\/\/\S*authorization_request=\S*/giu;
 const POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const PWSH_SHELLS = new Set(["pwsh", "powershell", "powershell.exe", "pwsh.exe"]);
+const EXEC_COMMANDS = new Set([
+  "sh", "bash", "zsh", "dash", "ksh", "ksh93", "mksh", "pdksh", "ash", "busybox",
+  "csh", "tcsh", "fish", "rbash", "rksh", "rzsh", "nu", "elvish", "oil", "osh", "ysh", "ion",
+  "pwsh", "powershell", "powershell.exe", "pwsh.exe", "cmd", "cmd.exe", "wsl", "wsl.exe",
+  "eval", "source", ".", "fc", "builtin",
+  "xargs", "parallel", "sudo", "su", "doas", "ssh", "rsh", "mosh",
+  "docker", "podman", "kubectl", "helm", "vagrant", "nix-shell", "nix",
+  "chroot", "unshare", "nsenter", "screen", "tmux", "at", "batch", "script", "expect",
+  "make", "gmake", "just", "watch", "entr", "find",
+  "node", "deno", "bun", "tsx",
+  "python", "python3", "ruby", "perl", "php", "lua",
+  "awk", "gawk", "mawk", "nawk", "osascript", "tclsh",
+]);
+const EXEC_COMMAND_RE = /^(?:(?:ba|da|z|k|mk|pdk|a|c|tc|rba|rk|rz)?sh|fish|pwsh|powershell|cmd|python(?:\d+(?:\.\d+)*)?|ruby(?:\d+(?:\.\d+)*)?|perl(?:\d+(?:\.\d+)*)?|php(?:\d+(?:\.\d+)*)?|node(?:\d+)?)(?:\.exe)?$/iu;
+const VAR_SETTER_COMMANDS = new Set(["export", "local", "declare", "typeset", "readonly", "read", "mapfile", "readarray"]);
+const FILE_WRITE_COMMANDS = new Set(["tee", "dd", "cp", "install"]);
+const EXEC_GIT_SUBCOMMANDS = new Set(["rebase", "bisect", "submodule", "filter-branch", "alias", "difftool", "mergetool", "shell"]);
+const SHELL_KEYWORD_PREFIXES = new Set(["!", "if", "then", "elif", "else", "do", "while", "until", "coproc"]);
+const LEADING_REDIR_STANDALONE_RE = /^(?:\d*(?:>>?|>\|?|<>|>&|<&|<)|&>>?)$/u;
+const LEADING_REDIR_ATTACHED_RE = /^(?:\d*(?:>>?|>\|?|<>|>&|<&|<)|&>>?).+$/u;
+const OUTPUT_REDIR_STANDALONE_RE = /^(?:\d*(?:>>|>\||<>|>(?!&))|&>>?)$/u;
+const OUTPUT_REDIR_ATTACHED_RE = /^(?:\d*(?:>>|>\||<>|>(?!&))|&>>?)(.+)$/u;
+const SAFE_PATH_TOOL_NAMES = new Set([
+  "gh", "git", "cat", "rm", "mv", "cp", "mkdir", "ls", "echo", "printf",
+  "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sed", "tr", "sort", "uniq",
+  "diff", "stat", "touch", "test", "[", "true", "false", "jq", "yq", "curl", "wget",
+  "pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "clip", "clip.exe", "base64", "shasum", "sha256sum", "md5", "md5sum",
+]);
 const CD_COMMANDS = new Set(["cd", "pushd", "chdir", "set-location", "sl"]);
 const READONLY_GIT_SUBS = new Set(["status", "diff", "log", "branch", "rev-parse", "show", "ls-files", "remote", "config"]);
 const GIT_GLOBAL_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
@@ -87,16 +115,273 @@ function isGitBinary(token) {
 }
 
 /**
+ * Parses a POSIX heredoc redirection operator (`<<` or `<<-`) starting at `startIndex` (outside quotes).
+ * Returns `{ delimiter, quoted, stripTabs, nextIndex }`, or null when `<<<` (here-string) or syntax is invalid.
+ */
+function readHeredocRedirection(input, startIndex) {
+  if (input[startIndex] !== "<" || input[startIndex + 1] !== "<") return null;
+  if (input[startIndex + 2] === "<") return null;
+
+  const stripTabs = input[startIndex + 2] === "-";
+  let pos = startIndex + (stripTabs ? 3 : 2);
+  while (pos < input.length && (input[pos] === " " || input[pos] === "\t")) pos += 1;
+
+  let delimiter = "";
+  let quoted = false;
+  let hasWord = false;
+  let q = null;
+  let valid = true;
+
+  while (pos < input.length) {
+    const ch = input[pos];
+    const next = pos + 1 < input.length ? input[pos + 1] : "";
+
+    if (q === "'") {
+      if (ch === "'") q = null;
+      else delimiter += ch;
+      pos += 1;
+      continue;
+    }
+
+    if (q === '"') {
+      if (ch === '"') {
+        q = null;
+        pos += 1;
+        continue;
+      }
+      if (ch === "\\" && (next === '"' || next === "\\" || next === "$" || next === "`" || next === "\n")) {
+        if (next !== "\n") delimiter += next;
+        pos += 2;
+        continue;
+      }
+      delimiter += ch;
+      pos += 1;
+      continue;
+    }
+
+    if (
+      ch === " " || ch === "\t" || ch === "\n" || ch === "\r" ||
+      ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">" || ch === "(" || ch === ")"
+    ) {
+      break;
+    }
+    if (ch === "#" && !hasWord) break;
+
+    if (ch === "$" && next === "'") {
+      quoted = true;
+      hasWord = true;
+      pos += 2;
+      let closed = false;
+      while (pos < input.length) {
+        if (input[pos] === "\\") {
+          valid = false;
+          break;
+        }
+        if (input[pos] === "'") {
+          closed = true;
+          pos += 1;
+          break;
+        }
+        delimiter += input[pos];
+        pos += 1;
+      }
+      if (!closed || !valid) {
+        valid = false;
+        break;
+      }
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      quoted = true;
+      hasWord = true;
+      q = ch;
+      pos += 1;
+      continue;
+    }
+
+    if (ch === "\\") {
+      if (next === "") {
+        valid = false;
+        pos += 1;
+        break;
+      }
+      if (next === "\n") {
+        pos += 2;
+        continue;
+      }
+      if (next === "\r" && pos + 2 < input.length && input[pos + 2] === "\n") {
+        pos += 3;
+        continue;
+      }
+      quoted = true;
+      hasWord = true;
+      delimiter += next;
+      pos += 2;
+      continue;
+    }
+
+    hasWord = true;
+    delimiter += ch;
+    pos += 1;
+  }
+
+  if (!hasWord || q !== null || !valid) return null;
+  return { delimiter, quoted, stripTabs, nextIndex: pos };
+}
+
+/**
+ * Consumes pending POSIX heredoc bodies in FIFO order starting at `bodyStartIndex` (immediately after a line break).
+ * Populates `.body` and `.terminated` on each heredoc entry and returns the index where shell lexing resumes.
+ */
+function consumePendingHeredocs(input, bodyStartIndex, pendingHeredocs) {
+  let pos = bodyStartIndex;
+  for (const heredoc of pendingHeredocs) {
+    const bodyStart = pos;
+    let found = false;
+    while (pos < input.length) {
+      let lineEnd = pos;
+      while (lineEnd < input.length && input[lineEnd] !== "\n" && input[lineEnd] !== "\r") {
+        lineEnd += 1;
+      }
+      const line = input.slice(pos, lineEnd);
+      const candidate = heredoc.stripTabs ? line.replace(/^\t+/u, "") : line;
+      let nextPos = lineEnd;
+      if (nextPos < input.length) {
+        if (input[nextPos] === "\r" && input[nextPos + 1] === "\n") nextPos += 2;
+        else nextPos += 1;
+      }
+      if (candidate === heredoc.delimiter) {
+        heredoc.body = input.slice(bodyStart, pos);
+        heredoc.terminated = true;
+        pos = nextPos;
+        found = true;
+        break;
+      }
+      pos = nextPos;
+    }
+    if (!found) {
+      heredoc.body = input.slice(bodyStart, pos);
+      heredoc.terminated = false;
+    }
+  }
+  return pos;
+}
+
+function stripUnquotedLineContinuations(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "\\" && i + 1 < text.length) {
+      const next = text[i + 1];
+      if (next === "\n") {
+        i += 1;
+        continue;
+      }
+      if (next === "\r" && text[i + 2] === "\n") {
+        i += 2;
+        continue;
+      }
+      out += `\\${next}`;
+      i += 1;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
+function unescapeUnquotedHeredoc(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === "\\" && i + 1 < text.length) {
+      const next = text[i + 1];
+      if (next === "\n") {
+        i += 1;
+        continue;
+      }
+      if (next === "\r" && text[i + 2] === "\n") {
+        i += 2;
+        continue;
+      }
+      if (next === "$" || next === "`" || next === "\\") {
+        out += next;
+        i += 1;
+        continue;
+      }
+    }
+    out += text[i];
+  }
+  return out;
+}
+
+/**
+ * Extracts `$(...)` and backtick command substitutions from an unquoted POSIX heredoc body.
+ * Single and double quotes are literal inside unquoted heredocs, so they must never suppress extraction.
+ */
+function extractUnquotedHeredocSubstitutions(rawBody) {
+  const scripts = [];
+  const body = stripUnquotedLineContinuations(rawBody);
+  const len = body.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = body[i];
+    const next = i + 1 < len ? body[i + 1] : "";
+    if (ch === "\\" && (next === "$" || next === "`" || next === "\\")) {
+      i += 1;
+      continue;
+    }
+    if (ch === "$" && next === "(") {
+      const isArith = body[i + 2] === "(";
+      const end = findMatchingParen(body, i + 1, false, { isArithmetic: isArith });
+      if (end !== -1) {
+        scripts.push(body.slice(i + 2, end));
+        i = end;
+        continue;
+      }
+      scripts.push(body.slice(i + 2));
+      break;
+    }
+    if (ch === "`") {
+      const end = findMatchingBacktick(body, i);
+      if (end !== -1) {
+        scripts.push(body.slice(i + 1, end));
+        i = end;
+        continue;
+      }
+      scripts.push(body.slice(i + 1));
+      break;
+    }
+  }
+  return scripts;
+}
+
+function isFunctionHeader(tokens) {
+  if (tokens.length === 1 && !tokens[0].dynamic && /^[A-Za-z_][A-Za-z0-9_]*\(\)$/u.test(tokens[0].value)) {
+    return true;
+  }
+  if (tokens.length >= 2 && !tokens[0].dynamic && tokens[0].value === "function" && !tokens[1].dynamic) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Splits a shell command string into sequential statements (`&&`, `||`, `;`, `|`, `|&`, `&`, newlines),
- * extracting nested `$(...)`, backtick substitutions, and `( ... )` subshells without executing anything.
+ * tracking POSIX heredocs, nested `$(...)` / backtick / `<(...)` substitutions, `( ... )` subshells,
+ * and `{ ... }` brace groups without executing anything.
  */
 function tokenizeStatements(input, { isPowerShell = false } = {}) {
   const statements = [];
-  const nestedScripts = [];
   let current = [];
+  let currentHeredocs = [];
+  let currentSubstitutions = [];
+  let currentSubshell = null;
+  let currentGroupRange = null;
+  let pendingHeredocs = [];
+  const groupStack = [];
   let token = "";
   let inToken = false;
   let tokenDynamic = false;
+  let tokenQuoted = false;
   let quote = null;
 
   const pushToken = () => {
@@ -105,13 +390,31 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
     token = "";
     inToken = false;
     tokenDynamic = false;
+    tokenQuoted = false;
   };
 
   const pushStatement = (separator = null) => {
     pushToken();
-    if (current.length > 0) {
-      statements.push({ tokens: current, separator });
+    if (
+      current.length > 0 ||
+      currentHeredocs.length > 0 ||
+      currentSubstitutions.length > 0 ||
+      currentSubshell !== null ||
+      currentGroupRange !== null
+    ) {
+      statements.push({
+        tokens: current,
+        separator,
+        heredocs: currentHeredocs,
+        substitutions: currentSubstitutions,
+        subshell: currentSubshell,
+        groupRange: currentGroupRange,
+      });
       current = [];
+      currentHeredocs = [];
+      currentSubstitutions = [];
+      currentSubshell = null;
+      currentGroupRange = null;
     }
   };
 
@@ -150,24 +453,29 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
         continue;
       }
       if (ch === "$" && next === "(") {
-        const end = findMatchingParen(input, i + 1, isPowerShell);
+        const isArith = !isPowerShell && input[i + 2] === "(";
+        const end = findMatchingParen(input, i + 1, isPowerShell, { isArithmetic: isArith });
         if (end !== -1) {
-          nestedScripts.push(input.slice(i + 2, end));
+          currentSubstitutions.push(input.slice(i + 2, end));
           token += input.slice(i, end + 1);
           tokenDynamic = true;
           i = end;
           continue;
         }
+        currentSubstitutions.push(input.slice(i + 2));
+        tokenDynamic = true;
       }
       if (!isPowerShell && ch === "`") {
         const end = findMatchingBacktick(input, i);
         if (end !== -1) {
-          nestedScripts.push(input.slice(i + 1, end));
+          currentSubstitutions.push(input.slice(i + 1, end));
           token += input.slice(i, end + 1);
           tokenDynamic = true;
           i = end;
           continue;
         }
+        currentSubstitutions.push(input.slice(i + 1));
+        tokenDynamic = true;
       }
       if (ch === "$" && /[A-Za-z_{?]/u.test(next)) tokenDynamic = true;
       token += ch;
@@ -175,14 +483,25 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
     }
 
     // Outside quotes
+    if (!isPowerShell && ch === "\\" && (next === "\n" || (next === "\r" && input[i + 2] === "\n"))) {
+      i += next === "\r" ? 2 : 1;
+      continue;
+    }
+
     if (ch === "#" && !inToken) {
-      while (i < len && input[i] !== "\n") i += 1;
-      pushStatement("\n");
+      while (i < len && input[i] !== "\n" && input[i] !== "\r") i += 1;
+      i -= 1;
       continue;
     }
 
     if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && next === "\n") i += 1;
       pushStatement("\n");
+      if (!isPowerShell && pendingHeredocs.length > 0) {
+        const consumedUntil = consumePendingHeredocs(input, i + 1, pendingHeredocs);
+        pendingHeredocs = [];
+        i = consumedUntil - 1;
+      }
       continue;
     }
 
@@ -191,12 +510,22 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       continue;
     }
 
-    if (ch === ";" ) {
+    if (ch === ";") {
       pushStatement(";");
       continue;
     }
 
     if (ch === "&") {
+      if (!isPowerShell && inToken && (token.endsWith(">") || token.endsWith("<"))) {
+        token += "&";
+        continue;
+      }
+      if (!isPowerShell && !inToken && next === ">") {
+        inToken = true;
+        token = "&>";
+        i += 1;
+        continue;
+      }
       if (next === "&") {
         pushStatement("&&");
         i += 1;
@@ -212,6 +541,10 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
     }
 
     if (ch === "|") {
+      if (!isPowerShell && inToken && token.endsWith(">")) {
+        token += "|";
+        continue;
+      }
       if (next === "|") {
         pushStatement("||");
         i += 1;
@@ -224,36 +557,109 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       continue;
     }
 
-    if (ch === "(" && !inToken && current.length === 0) {
-      const end = findMatchingParen(input, i, isPowerShell);
-      if (end !== -1) {
-        nestedScripts.push(input.slice(i + 1, end));
-        i = end;
+    if (!isPowerShell && ch === "<" && next === "<") {
+      if (input[i + 2] === "<") {
+        pushToken();
+        let endLt = i + 2;
+        while (endLt + 1 < len && input[endLt + 1] === "<") endLt += 1;
+        current.push({ value: input.slice(i, endLt + 1), dynamic: false });
+        i = endLt;
+        continue;
+      }
+      const redir = readHeredocRedirection(input, i);
+      if (redir) {
+        if (inToken) {
+          // Pure-digit unquoted prefix immediately before `<<` is a POSIX IO_NUMBER (e.g. `0<<'EOF'`), not a word.
+          if (!tokenQuoted && !tokenDynamic && /^\d+$/u.test(token)) {
+            token = "";
+            inToken = false;
+          } else {
+            pushToken();
+          }
+        }
+        const hd = {
+          delimiter: redir.delimiter,
+          quoted: redir.quoted,
+          stripTabs: redir.stripTabs,
+          body: "",
+          terminated: false,
+        };
+        currentHeredocs.push(hd);
+        pendingHeredocs.push(hd);
+        i = redir.nextIndex - 1;
         continue;
       }
     }
 
-    if ((ch === "{" || ch === "}") && !inToken) {
-      pushStatement(ch);
+    if (!isPowerShell && (ch === "<" || ch === ">") && next === "(") {
+      const end = findMatchingParen(input, i + 1, false);
+      if (end !== -1) {
+        inToken = true;
+        tokenDynamic = true;
+        currentSubstitutions.push(input.slice(i + 2, end));
+        token += input.slice(i, end + 1);
+        i = end;
+        continue;
+      }
+      currentSubstitutions.push(input.slice(i + 2));
+      tokenDynamic = true;
+    }
+
+    if (!isPowerShell && ch === "(" && next === "(" && !inToken) {
+      const end = findMatchingParen(input, i, false, { isArithmetic: true });
+      if (end !== -1) {
+        const inner = input.slice(i + 2, end - 1);
+        currentSubstitutions.push(...extractUnquotedHeredocSubstitutions(inner));
+        current.push({ value: input.slice(i, end + 1), dynamic: false });
+        i = end;
+        continue;
+      }
+      currentSubstitutions.push(input.slice(i + 2));
+    }
+
+    if (ch === "(" && !inToken && current.length === 0 && currentSubshell === null && currentGroupRange === null) {
+      const end = findMatchingParen(input, i, isPowerShell);
+      if (end !== -1) {
+        currentSubshell = input.slice(i + 1, end);
+        i = end;
+        continue;
+      }
+      currentSubstitutions.push(input.slice(i + 1));
+    }
+
+    if (ch === "{" && !inToken && (current.length === 0 || isFunctionHeader(current))) {
+      if (current.length > 0) pushStatement("{");
+      groupStack.push(statements.length);
+      continue;
+    }
+
+    if (ch === "}" && !inToken && current.length === 0 && groupStack.length > 0) {
+      const startIdx = groupStack.pop();
+      currentGroupRange = [startIdx, statements.length];
       continue;
     }
 
     if (ch === "'" || ch === '"') {
       inToken = true;
+      tokenQuoted = true;
       quote = ch;
       continue;
     }
 
     if (ch === "$" && next === "(") {
-      const end = findMatchingParen(input, i + 1, isPowerShell);
+      const isArith = !isPowerShell && input[i + 2] === "(";
+      const end = findMatchingParen(input, i + 1, isPowerShell, { isArithmetic: isArith });
       if (end !== -1) {
         inToken = true;
         tokenDynamic = true;
-        nestedScripts.push(input.slice(i + 2, end));
+        currentSubstitutions.push(input.slice(i + 2, end));
         token += input.slice(i, end + 1);
         i = end;
         continue;
       }
+      inToken = true;
+      tokenDynamic = true;
+      currentSubstitutions.push(input.slice(i + 2));
     }
 
     if (!isPowerShell && ch === "`") {
@@ -261,22 +667,27 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       if (end !== -1) {
         inToken = true;
         tokenDynamic = true;
-        nestedScripts.push(input.slice(i + 1, end));
+        currentSubstitutions.push(input.slice(i + 1, end));
         token += input.slice(i, end + 1);
         i = end;
         continue;
       }
+      inToken = true;
+      tokenDynamic = true;
+      currentSubstitutions.push(input.slice(i + 1));
     }
 
     if (!isPowerShell && ch === "\\" && next !== "") {
       inToken = true;
-      if (next !== "\n") token += next;
+      tokenQuoted = true;
+      token += next;
       i += 1;
       continue;
     }
 
     if (isPowerShell && ch === "`" && next !== "") {
       inToken = true;
+      tokenQuoted = true;
       token += next;
       i += 1;
       continue;
@@ -288,15 +699,19 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
   }
 
   pushStatement(null);
-  return { statements, nestedScripts };
+  return { statements };
 }
 
-function findMatchingParen(input, openIndex, isPowerShell) {
+function findMatchingParen(input, openIndex, isPowerShell, { isArithmetic = false } = {}) {
   let depth = 0;
   let quote = null;
+  let pendingHeredocs = [];
+  let atWordStart = true;
+
   for (let i = openIndex; i < input.length; i += 1) {
     const ch = input[i];
     const next = i + 1 < input.length ? input[i + 1] : "";
+
     if (quote === "'") {
       if (ch === "'") {
         if (isPowerShell && next === "'") i += 1;
@@ -304,20 +719,106 @@ function findMatchingParen(input, openIndex, isPowerShell) {
       }
       continue;
     }
+
     if (quote === '"') {
-      if (!isPowerShell && ch === "\\" && next !== "") { i += 1; continue; }
-      if (isPowerShell && ch === "`" && next !== "") { i += 1; continue; }
+      if (!isPowerShell && ch === "\\" && next !== "") {
+        i += 1;
+        continue;
+      }
+      if (isPowerShell && ch === "`" && next !== "") {
+        i += 1;
+        continue;
+      }
+      if (ch === "$" && next === "(") {
+        const innerArith = !isPowerShell && input[i + 2] === "(";
+        const innerEnd = findMatchingParen(input, i + 1, isPowerShell, { isArithmetic: innerArith });
+        if (innerEnd !== -1) {
+          i = innerEnd;
+          continue;
+        }
+      }
       if (ch === '"') quote = null;
       continue;
     }
-    if (!isPowerShell && ch === "\\" && next !== "") { i += 1; continue; }
-    if (isPowerShell && ch === "`" && next !== "") { i += 1; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === "(") depth += 1;
-    else if (ch === ")") {
+
+    if (!isPowerShell && ch === "\\" && (next === "\n" || (next === "\r" && input[i + 2] === "\n"))) {
+      i += next === "\r" ? 2 : 1;
+      continue;
+    }
+
+    if (!isPowerShell && ch === "#" && atWordStart) {
+      while (i < input.length && input[i] !== "\n" && input[i] !== "\r") i += 1;
+      i -= 1;
+      atWordStart = true;
+      continue;
+    }
+
+    if (!isPowerShell && ch === "\\" && next !== "") {
+      i += 1;
+      atWordStart = false;
+      continue;
+    }
+
+    if (isPowerShell && ch === "`" && next !== "") {
+      i += 1;
+      atWordStart = false;
+      continue;
+    }
+
+    if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && next === "\n") i += 1;
+      if (!isPowerShell && pendingHeredocs.length > 0) {
+        const consumedUntil = consumePendingHeredocs(input, i + 1, pendingHeredocs);
+        const allTerminated = pendingHeredocs.every((hd) => hd.terminated);
+        pendingHeredocs = [];
+        if (!allTerminated) return -1;
+        i = consumedUntil - 1;
+      }
+      atWordStart = true;
+      continue;
+    }
+
+    if (!isPowerShell && !isArithmetic && ch === "<" && next === "<") {
+      if (input[i + 2] === "<") {
+        while (i + 1 < input.length && input[i + 1] === "<") i += 1;
+        atWordStart = true;
+        continue;
+      }
+      const redir = readHeredocRedirection(input, i);
+      if (redir) {
+        pendingHeredocs.push({
+          delimiter: redir.delimiter,
+          quoted: redir.quoted,
+          stripTabs: redir.stripTabs,
+          body: "",
+          terminated: false,
+        });
+        i = redir.nextIndex - 1;
+        atWordStart = true;
+        continue;
+      }
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      atWordStart = false;
+      continue;
+    }
+
+    if (ch === "(") {
+      depth += 1;
+      atWordStart = true;
+      continue;
+    }
+
+    if (ch === ")") {
       depth -= 1;
       if (depth === 0) return i;
+      atWordStart = true;
+      continue;
     }
+
+    atWordStart = ch === " " || ch === "\t" || ch === ";" || ch === "&" || ch === "|" || ch === "<" || ch === ">" || ch === "{";
   }
   return -1;
 }
@@ -336,21 +837,38 @@ function resolveDir(baseDir, rawTarget, homeDir) {
   return path.resolve(baseDir, rawTarget);
 }
 
-/** Strips leading shell wrappers (`FOO=1`, `env`, `command`, `exec`, `time`, `nohup`, `nice`, `timeout`, `&`). */
+/** Strips leading shell keywords, redirections, and wrappers (`FOO=1`, `env`, `command`, `exec`, `time`, `nohup`, `nice`, `timeout`, `&`). */
 function unwrapPrefixes(tokens, cwdState, homeDir) {
   let idx = 0;
   let localCwd = cwdState.cwd;
   let localUnknown = cwdState.unknown;
+  let sawEnvAssign = false;
+  let sawExec = false;
+  let sawOpaqueWrapper = false;
 
   while (idx < tokens.length) {
     const t = tokens[idx];
     if (!t) break;
     const v = t.value;
-    if (ENV_ASSIGN_RE.test(v)) {
+    if (!t.dynamic && SHELL_KEYWORD_PREFIXES.has(v)) {
       idx += 1;
       continue;
     }
-    if (v === "&" || v === "command" || v === "exec" || v === "time" || v === "nohup") {
+    if (!t.dynamic && LEADING_REDIR_STANDALONE_RE.test(v)) {
+      idx += 2;
+      continue;
+    }
+    if (!t.dynamic && LEADING_REDIR_ATTACHED_RE.test(v)) {
+      idx += 1;
+      continue;
+    }
+    if (ENV_ASSIGN_RE.test(v)) {
+      sawEnvAssign = true;
+      idx += 1;
+      continue;
+    }
+    if (!t.dynamic && (v === "&" || v === "command" || v === "exec" || v === "time" || v === "nohup")) {
+      if (v === "exec") sawExec = true;
       idx += 1;
       while (idx < tokens.length && tokens[idx].value.startsWith("-") && tokens[idx].value !== "--") {
         if ((v === "exec" && tokens[idx].value === "-a")) idx += 2;
@@ -359,13 +877,18 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
       if (idx < tokens.length && tokens[idx].value === "--") idx += 1;
       continue;
     }
-    if (v === "env") {
+    if (!t.dynamic && v === "env") {
       idx += 1;
       while (idx < tokens.length) {
         const arg = tokens[idx].value;
         if (arg === "--") { idx += 1; break; }
         if (ENV_ASSIGN_RE.test(arg)) { idx += 1; continue; }
-        if (arg === "-u" || arg === "--unset" || arg === "-S" || arg === "--split-string") { idx += 2; continue; }
+        if (arg === "-S" || arg === "--split-string" || arg.startsWith("--split-string=")) {
+          sawOpaqueWrapper = true;
+          idx += arg.includes("=") ? 1 : 2;
+          continue;
+        }
+        if (arg === "-u" || arg === "--unset") { idx += 2; continue; }
         if (arg === "-C" || arg === "--chdir") {
           const target = tokens[idx + 1];
           if (!target || target.dynamic) localUnknown = true;
@@ -380,17 +903,21 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
           idx += 1;
           continue;
         }
-        if (arg.startsWith("-")) { idx += 1; continue; }
+        if (arg.startsWith("-")) {
+          if (!arg.startsWith("--") && arg.includes("S")) sawOpaqueWrapper = true;
+          idx += 1;
+          continue;
+        }
         break;
       }
       continue;
     }
-    if (v === "nice") {
+    if (!t.dynamic && v === "nice") {
       idx += 1;
       if (idx < tokens.length && tokens[idx].value === "-n") idx += 2;
       continue;
     }
-    if (v === "timeout") {
+    if (!t.dynamic && v === "timeout") {
       idx += 1;
       while (idx < tokens.length && tokens[idx].value.startsWith("-")) {
         const arg = tokens[idx].value;
@@ -403,7 +930,14 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
     break;
   }
 
-  return { tokens: tokens.slice(idx), cwd: localCwd, cwdUnknown: localUnknown };
+  return {
+    tokens: tokens.slice(idx),
+    cwd: localCwd,
+    cwdUnknown: localUnknown,
+    sawEnvAssign,
+    sawExec,
+    sawOpaqueWrapper,
+  };
 }
 
 /** Parses `git` global options before the subcommand, returning `{ subcommand, subArgs, cwd, cwdUnknown, gitDir, workTree, aliases }`. */
@@ -515,9 +1049,18 @@ function recordInlineConfig(raw, aliases) {
   }
 }
 
-/** Extracts inline shell commands from `bash -c "..."`, `sh -lc '...'`, `pwsh -Command "..."`. */
+/** Extracts inline shell commands from `bash -c "..."`, `sh -lc '...'`, `pwsh -Command "..."`, and literal `eval "..."`. */
 function extractInlineShellScript(tokens) {
   const name = baseCommandName(tokens[0]?.value);
+  if (name === "eval" && !tokens[0]?.dynamic) {
+    let start = 1;
+    if (tokens[start]?.value === "--") start += 1;
+    const rest = tokens.slice(start);
+    if (rest.length > 0 && rest.every((t) => !t.dynamic)) {
+      return { script: rest.map((t) => t.value).join(" "), isPowerShell: false };
+    }
+    return null;
+  }
   if (POSIX_SHELLS.has(name)) {
     for (let i = 1; i < tokens.length; i += 1) {
       const v = tokens[i].value;
@@ -548,18 +1091,388 @@ function extractInlineShellScript(tokens) {
   return null;
 }
 
-/** Extracts all `git` invocations from a shell command string, tracking effective directory and preceding commands. */
-function extractGitInvocations(command, { isPowerShell = false, initialCwd = process.cwd(), homeDir = os.homedir(), depth = 0, preceded = false } = {}) {
+function collectOutputRedirects(tokens) {
+  let hasOutputRedirect = false;
+  const targets = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (!t || t.dynamic) continue;
+    const v = t.value;
+    if (OUTPUT_REDIR_STANDALONE_RE.test(v)) {
+      hasOutputRedirect = true;
+      const target = tokens[i + 1];
+      if (target && !target.dynamic && target.value) targets.push(target.value);
+      i += 1;
+      continue;
+    }
+    const attached = OUTPUT_REDIR_ATTACHED_RE.exec(v);
+    if (attached) {
+      hasOutputRedirect = true;
+      if (attached[1]) targets.push(attached[1]);
+    }
+  }
+  return { hasOutputRedirect, targets };
+}
+
+function isExecGitInvocation(tokens, cwd, cwdUnknown, homeDir) {
+  let idx = 1;
+  while (idx < tokens.length) {
+    const v = tokens[idx].value;
+    if (v === "--") { idx += 1; break; }
+    if (!v.startsWith("-") || v === "-") break;
+    if (v === "-c" || v.startsWith("-c") || v === "--config-env" || v.startsWith("--config-env=")) {
+      return true;
+    }
+    if (GIT_GLOBAL_VALUE_OPTS.has(v)) idx += 2;
+    else idx += 1;
+  }
+  const parsed = parseGitInvocation(tokens, cwd, cwdUnknown, homeDir);
+  if (!parsed) return false;
+  if (parsed.subcommandDynamic || EXEC_GIT_SUBCOMMANDS.has(parsed.subcommand)) return true;
+  return parsed.subArgs.some((arg) => {
+    const v = arg.value;
+    return v === "-x" || v === "--exec" || v.startsWith("--exec=");
+  });
+}
+
+function classifyStatement(stmt, cwdState, homeDir, definedFunctions, earlierRedirectTargets) {
+  const { hasOutputRedirect, targets } = collectOutputRedirects(stmt.tokens);
+  const unwrapped = unwrapPrefixes(stmt.tokens, cwdState, homeDir);
+  const tokens = unwrapped.tokens;
+
+  if (tokens.length === 0) {
+    for (const target of targets) earlierRedirectTargets.add(target);
+    const isExec = unwrapped.sawExec || unwrapped.sawOpaqueWrapper;
+    return {
+      unwrapped,
+      isExec,
+      isVarAssign: unwrapped.sawEnvAssign,
+      isFileWrite: hasOutputRedirect,
+      isLocalScriptExec: isExec,
+    };
+  }
+
+  const first = tokens[0];
+  const cmdName = baseCommandName(first.value);
+
+  if (!first.dynamic && /^[A-Za-z_][A-Za-z0-9_]*\(\)$/u.test(first.value)) {
+    definedFunctions.add(first.value.slice(0, -2).toLowerCase());
+  } else if (!first.dynamic && cmdName === "function" && tokens[1] && !tokens[1].dynamic) {
+    definedFunctions.add(tokens[1].value.replace(/\(\)$/u, "").toLowerCase());
+  } else if (!first.dynamic && cmdName === "alias") {
+    for (let j = 1; j < tokens.length; j += 1) {
+      const eq = tokens[j].value.indexOf("=");
+      if (eq > 0) definedFunctions.add(tokens[j].value.slice(0, eq).toLowerCase());
+    }
+  }
+
+  if (!first.dynamic && cmdName === "tee") {
+    for (let j = 1; j < tokens.length; j += 1) {
+      const arg = tokens[j];
+      if (!arg.dynamic && !arg.value.startsWith("-")) targets.push(arg.value);
+    }
+  }
+
+  const isVarAssign = !first.dynamic && VAR_SETTER_COMMANDS.has(cmdName);
+  const isFileWrite = hasOutputRedirect || (!first.dynamic && FILE_WRITE_COMMANDS.has(cmdName));
+
+  let isExec = unwrapped.sawOpaqueWrapper || first.dynamic;
+  if (!isExec) {
+    if (EXEC_COMMANDS.has(cmdName) || EXEC_COMMAND_RE.test(cmdName) || definedFunctions.has(cmdName)) {
+      isExec = true;
+    } else if (isGitBinary(first)) {
+      isExec = isExecGitInvocation(tokens, unwrapped.cwd, unwrapped.cwdUnknown, homeDir);
+    }
+  }
+
+  let isLocalScriptExec = isExec;
+  if (!isLocalScriptExec && !first.dynamic) {
+    if (cmdName === "chmod") {
+      isLocalScriptExec = true;
+    } else if (earlierRedirectTargets.has(first.value)) {
+      isLocalScriptExec = true;
+    } else if (
+      (first.value.startsWith("./") || first.value.startsWith("../") || first.value.includes("/") || first.value.includes("\\")) &&
+      !SAFE_PATH_TOOL_NAMES.has(cmdName)
+    ) {
+      isLocalScriptExec = true;
+    }
+  }
+
+  for (const target of targets) earlierRedirectTargets.add(target);
+
+  return {
+    unwrapped,
+    isExec,
+    isVarAssign,
+    isFileWrite,
+    isLocalScriptExec,
+  };
+}
+
+function scriptHasExec(script, { isPowerShell, cwdState, homeDir, depth, definedFunctions, earlierRedirectTargets }) {
+  if (depth > MAX_INLINE_DEPTH || typeof script !== "string" || script.trim() === "") return false;
+  const { statements } = tokenizeStatements(script, { isPowerShell });
+  const localDefined = new Set(definedFunctions);
+  const localRedirects = new Set(earlierRedirectTargets);
+  for (const stmt of statements) {
+    const info = classifyStatement(stmt, cwdState, homeDir, localDefined, localRedirects);
+    if (info.isLocalScriptExec) return true;
+    if (stmt.subshell && scriptHasExec(stmt.subshell, {
+      isPowerShell,
+      cwdState,
+      homeDir,
+      depth: depth + 1,
+      definedFunctions: localDefined,
+      earlierRedirectTargets: localRedirects,
+    })) {
+      return true;
+    }
+    for (const sub of stmt.substitutions) {
+      if (scriptHasExec(sub, {
+        isPowerShell,
+        cwdState,
+        homeDir,
+        depth: depth + 1,
+        definedFunctions: localDefined,
+        earlierRedirectTargets: localRedirects,
+      })) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function inspectHeredocBody(hd, { inspectBody, forceInspectHeredocs, isPowerShell, cwd, cwdUnknown, homeDir, depth, invocations }) {
+  const effectiveBody = hd.stripTabs ? hd.body.replace(/^\t+/gmu, "") : hd.body;
+
+  // Unquoted heredocs expand $(...) and backtick substitutions in the outer shell regardless of the receiving command.
+  if (!hd.quoted) {
+    const subScripts = extractUnquotedHeredocSubstitutions(effectiveBody);
+    for (const sub of subScripts) {
+      const inner = extractGitInvocations(sub, {
+        isPowerShell,
+        initialCwd: cwd,
+        homeDir,
+        depth: depth + 1,
+        preceded: true,
+        forceInspectHeredocs: inspectBody || forceInspectHeredocs,
+      });
+      if (cwdUnknown) {
+        for (const item of inner) item.cwdUnknown = true;
+      }
+      invocations.push(...inner);
+    }
+  }
+
+  // Inspect the full heredoc body whenever the heredoc is unterminated or fed to an executing command, pipeline, or capture.
+  if (!hd.terminated || inspectBody) {
+    const scriptBody = !hd.quoted ? unescapeUnquotedHeredoc(effectiveBody) : effectiveBody;
+    const inner = extractGitInvocations(scriptBody, {
+      isPowerShell,
+      initialCwd: cwd,
+      homeDir,
+      depth: depth + 1,
+      preceded: true,
+      forceInspectHeredocs: true,
+    });
+    if (cwdUnknown) {
+      for (const item of inner) item.cwdUnknown = true;
+    }
+    invocations.push(...inner);
+  }
+}
+
+/** Extracts all `git` invocations from a shell command string, tracking effective directory, heredocs, and preceding commands. */
+function extractGitInvocations(
+  command,
+  {
+    isPowerShell = false,
+    initialCwd = process.cwd(),
+    homeDir = os.homedir(),
+    depth = 0,
+    preceded = false,
+    forceInspectHeredocs = false,
+    parentHasLaterExec = false,
+  } = {},
+) {
   const invocations = [];
   if (depth > MAX_INLINE_DEPTH || typeof command !== "string" || command.trim() === "") return invocations;
 
-  const { statements, nestedScripts } = tokenizeStatements(command, { isPowerShell });
+  const { statements } = tokenizeStatements(command, { isPowerShell });
   const cwdState = { cwd: initialCwd, unknown: false };
+  const definedFunctions = new Set();
+  const earlierRedirectTargets = new Set();
+  const infos = statements.map((stmt) => classifyStatement(stmt, cwdState, homeDir, definedFunctions, earlierRedirectTargets));
+
+  // Group statements connected by `|` / `|&` into pipelines.
+  const pipelineOf = new Array(statements.length);
+  const pipelines = [];
+  let pipeStart = 0;
+  for (let i = 0; i < statements.length; i += 1) {
+    const sep = statements[i].separator;
+    const continuesPipe = sep === "|" || sep === "|&";
+    if (!continuesPipe || i === statements.length - 1) {
+      const indices = [];
+      for (let k = pipeStart; k <= i; k += 1) indices.push(k);
+      const pipeline = {
+        indices,
+        executes: indices.some((k) => infos[k].isExec),
+        writesFile: indices.some((k) => infos[k].isFileWrite),
+        assignsVar: indices.some((k) => infos[k].isVarAssign),
+      };
+      pipelines.push(pipeline);
+      for (const k of indices) pipelineOf[k] = pipeline;
+      pipeStart = i + 1;
+    }
+  }
+
+  // Track `if...fi`, `for/while/until/select...done`, and `case...esac` compound blocks alongside `{ ... }` brace groups
+  // so `if ...; then cat <<'EOF'...; fi | sh` propagates executing / file-writing pipeline flags into the block.
+  const blockRanges = statements.map((stmt) => stmt.groupRange);
+  const ifStack = [];
+  const loopStack = [];
+  const caseStack = [];
+  for (let i = 0; i < statements.length; i += 1) {
+    const rawTokens = statements[i].tokens;
+    for (let tIdx = 0; tIdx < rawTokens.length; tIdx += 1) {
+      const tok = rawTokens[tIdx];
+      if (tok.dynamic) break;
+      const v = tok.value;
+      if (v === "if") { ifStack.push(i); continue; }
+      if (v === "for" || v === "while" || v === "until" || v === "select") { loopStack.push(i); break; }
+      if (v === "case") { caseStack.push(i); break; }
+      if (v === "fi" && ifStack.length > 0) { blockRanges[i] = [ifStack.pop(), i]; break; }
+      if (v === "done" && loopStack.length > 0) { blockRanges[i] = [loopStack.pop(), i]; break; }
+      if (v === "esac" && caseStack.length > 0) { blockRanges[i] = [caseStack.pop(), i]; break; }
+      if (SHELL_KEYWORD_PREFIXES.has(v)) continue;
+      break;
+    }
+  }
+
+  // Propagate executing / file-writing pipeline flags into enclosed `{ ... }` and compound blocks.
+  const forcedExec = new Array(statements.length).fill(false);
+  const groupWritesFile = new Array(statements.length).fill(false);
+  for (let i = statements.length - 1; i >= 0; i -= 1) {
+    const range = blockRanges[i];
+    if (!range) continue;
+    const pipe = pipelineOf[i];
+    const [gStart, gEnd] = range;
+    if (forcedExec[i] || pipe.executes) {
+      for (let j = gStart; j < gEnd; j += 1) forcedExec[j] = true;
+    }
+    if (groupWritesFile[i] || pipe.writesFile) {
+      for (let j = gStart; j < gEnd; j += 1) groupWritesFile[j] = true;
+    }
+  }
+
+  // Determine whether any statement after index `i` can execute a file or variable created at `i`.
+  const hasLaterExec = new Array(statements.length).fill(parentHasLaterExec);
+  let seenExecAfter = parentHasLaterExec;
+  for (let i = statements.length - 1; i >= 0; i -= 1) {
+    hasLaterExec[i] = seenExecAfter;
+    if (!seenExecAfter) {
+      const stmt = statements[i];
+      if (infos[i].isLocalScriptExec) {
+        seenExecAfter = true;
+      } else if (
+        stmt.subshell &&
+        scriptHasExec(stmt.subshell, {
+          isPowerShell,
+          cwdState,
+          homeDir,
+          depth: depth + 1,
+          definedFunctions,
+          earlierRedirectTargets,
+        })
+      ) {
+        seenExecAfter = true;
+      } else if (
+        stmt.substitutions.some((sub) =>
+          scriptHasExec(sub, {
+            isPowerShell,
+            cwdState,
+            homeDir,
+            depth: depth + 1,
+            definedFunctions,
+            earlierRedirectTargets,
+          }),
+        )
+      ) {
+        seenExecAfter = true;
+      }
+    }
+  }
+
   let sawMutatingCommand = preceded;
 
-  for (const stmt of statements) {
+  for (let i = 0; i < statements.length; i += 1) {
+    const stmt = statements[i];
+    const pipe = pipelineOf[i];
     const unwrapped = unwrapPrefixes(stmt.tokens, cwdState, homeDir);
     const tokens = unwrapped.tokens;
+    const downstreamPipelineExecutes = pipe.indices.some((k) => k > i && infos[k].isExec);
+    const writesOrCapturesForLaterExec = (pipe.assignsVar || pipe.writesFile || groupWritesFile[i]) && hasLaterExec[i];
+    const inspectStatementHeredocs =
+      forceInspectHeredocs ||
+      forcedExec[i] ||
+      pipe.executes ||
+      (stmt.subshell !== null && stmt.heredocs.length > 0) ||
+      (blockRanges[i] !== null && stmt.heredocs.length > 0) ||
+      writesOrCapturesForLaterExec;
+    const forceSubInspect =
+      forceInspectHeredocs ||
+      forcedExec[i] ||
+      pipe.executes ||
+      writesOrCapturesForLaterExec;
+
+    for (const hd of stmt.heredocs) {
+      inspectHeredocBody(hd, {
+        inspectBody: inspectStatementHeredocs,
+        forceInspectHeredocs: forceSubInspect,
+        isPowerShell,
+        cwd: unwrapped.cwd,
+        cwdUnknown: unwrapped.cwdUnknown,
+        homeDir,
+        depth,
+        invocations,
+      });
+    }
+
+    for (const sub of stmt.substitutions) {
+      const inner = extractGitInvocations(sub, {
+        isPowerShell,
+        initialCwd: unwrapped.cwd,
+        homeDir,
+        depth: depth + 1,
+        preceded: true,
+        forceInspectHeredocs: forceSubInspect,
+        parentHasLaterExec: hasLaterExec[i],
+      });
+      if (unwrapped.cwdUnknown) {
+        for (const item of inner) item.cwdUnknown = true;
+      }
+      invocations.push(...inner);
+    }
+
+    if (stmt.subshell !== null) {
+      const inner = extractGitInvocations(stmt.subshell, {
+        isPowerShell,
+        initialCwd: unwrapped.cwd,
+        homeDir,
+        depth: depth + 1,
+        preceded: sawMutatingCommand,
+        forceInspectHeredocs: forceSubInspect,
+        parentHasLaterExec: hasLaterExec[i],
+      });
+      if (unwrapped.cwdUnknown) {
+        for (const item of inner) item.cwdUnknown = true;
+      }
+      invocations.push(...inner);
+      sawMutatingCommand = true;
+    }
+
     if (tokens.length === 0) continue;
 
     const cmdName = baseCommandName(tokens[0].value);
@@ -588,6 +1501,8 @@ function extractGitInvocations(command, { isPowerShell = false, initialCwd = pro
         homeDir,
         depth: depth + 1,
         preceded: sawMutatingCommand,
+        forceInspectHeredocs: forceInspectHeredocs || forcedExec[i] || downstreamPipelineExecutes || writesOrCapturesForLaterExec,
+        parentHasLaterExec: hasLaterExec[i],
       });
       if (unwrapped.cwdUnknown) {
         for (const item of inner) item.cwdUnknown = true;
@@ -612,20 +1527,6 @@ function extractGitInvocations(command, { isPowerShell = false, initialCwd = pro
     }
 
     sawMutatingCommand = true;
-  }
-
-  for (const nested of nestedScripts) {
-    const inner = extractGitInvocations(nested, {
-      isPowerShell,
-      initialCwd: cwdState.cwd,
-      homeDir,
-      depth: depth + 1,
-      preceded: true,
-    });
-    if (cwdState.unknown) {
-      for (const item of inner) item.cwdUnknown = true;
-    }
-    invocations.push(...inner);
   }
 
   return invocations;
