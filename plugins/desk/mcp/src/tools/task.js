@@ -40,7 +40,8 @@ import { objectInput } from "../util/object-input.js"
 import { reportLink } from "./factory-context.js"
 import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
 import { checkDelivery } from "./delivery-gate.js"
-import { assertLocalOnlyUnchanged, withLocalOnlyRecorded } from "./local-only.js"
+import { assertLocalOnlyUnchanged, repoKey, withLocalOnlyRecorded } from "./local-only.js"
+import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
@@ -529,6 +530,63 @@ const RESOURCE_INPUT = { tool: "task_update", field: "resource", effect: "no res
 const CARD_WARN_BYTES = 64 * 1024
 
 const asList = (value) => (Array.isArray(value) ? value : [])
+const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
+
+function runReadGit(cwd, args, spawnGit) {
+  const fast = isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null
+  return fast ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: 5000 })
+}
+
+// Reads the card's committed (HEAD) frontmatter so the done-evidence guard compares against HEAD rather than an
+// uncommitted working-tree edit (#2680). On a non-Git desk `onGit` is false; on a Git desk `state` is "present",
+// "absent" (unborn HEAD or untracked card), or "unreadable" (Git or YAML failure, which callers fail closed on).
+function readCommittedCard(filePath, spawnGit) {
+  const dir = path.dirname(filePath)
+  if (!isGitRepository(dir, spawnGit)) return { onGit: false, state: "not_git", status: null, data: null }
+  const head = runReadGit(dir, ["rev-parse", "--verify", "-q", "HEAD"], spawnGit)
+  if (head.status === 1 && String(head.stdout).trim() === "") {
+    return { onGit: true, state: "absent", status: null, data: null }
+  }
+  if (head.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
+  const headCommit = String(head.stdout).trim()
+  const topRes = runReadGit(dir, ["rev-parse", "--show-toplevel"], spawnGit)
+  const prefixRes = runReadGit(dir, ["rev-parse", "--show-prefix"], spawnGit)
+  if (topRes.status !== 0 || prefixRes.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
+  const top = String(topRes.stdout).trim()
+  const repoRel = `${String(prefixRes.stdout).trim()}${path.basename(filePath)}`
+  const listed = runReadGit(top, ["ls-tree", "-r", "-z", headCommit, "--", repoRel], spawnGit)
+  if (listed.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
+  const record = String(listed.stdout).split("\0").find((entry) => {
+    const tab = entry.indexOf("\t")
+    return tab !== -1 && entry.slice(tab + 1) === repoRel
+  })
+  if (record === undefined) return { onGit: true, state: "absent", status: null, data: null }
+  const [, type, sha] = record.split("\t")[0].split(" ")
+  if (type !== "blob") return { onGit: true, state: "unreadable", status: null, data: null }
+  const blob = runReadGit(top, ["cat-file", "blob", sha], spawnGit)
+  if (blob.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
+  try {
+    const parsed = parseMarkdownText(String(blob.stdout), filePath)
+    return { onGit: true, state: "present", status: parsed.data.status ?? null, data: parsed.data }
+  } catch {
+    return { onGit: true, state: "unreadable", status: null, data: null }
+  }
+}
+
+function withCommittedRepos(committedRepos, currentRepos) {
+  const current = asList(currentRepos)
+  const keyOf = (entry) => (typeof entry === "string" ? `s\u0000${entry.trim()}` : `o\u0000${repoKey(entry)}`)
+  const seen = new Set(current.map(keyOf))
+  const missing = asList(committedRepos).filter((entry) => !seen.has(keyOf(entry)))
+  return [...missing, ...current]
+}
+
+function committedStatusLabel(committed) {
+  if (committed.state === "present") {
+    return typeof committed.status === "string" && committed.status !== "" ? `\`${committed.status}\`` : "missing a status"
+  }
+  return committed.state === "absent" ? "absent (not committed yet)" : "unreadable"
+}
 
 function relPath(deskRoot, absPath) {
   return deskRelativePath(deskRoot, absPath)
@@ -1174,7 +1232,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const seenRepos = recordedRepos({ ...seen.data, ...(frontmatter ?? {}) }.repos).map((repo) => repo.name)
   const refresh = await refreshSteps(step === undefined ? seen.content : applyStep(seen.content, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body, { deskRoot, person, env, fetchFn, mode: frontmatter?.status === "done" ? "close" : "ordinary" })
   // The delivery of a pull request given as done evidence is checked in this same phase, so nothing slow happens after the card is read again.
-  const delivery = frontmatter?.status === "done" && seen.data.status !== "done" && evidence?.kind === "pr" && typeof evidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ toolName: "task_update", evidence, env, fetchFn }) : null
+  const seenCommitted = frontmatter?.status === "done" && seen.data.status === "done" ? readCommittedCard(filePath, spawnGit) : null
+  const seenMovingToDone = frontmatter?.status === "done" && (seen.data.status !== "done" || (seenCommitted.onGit && seenCommitted.status !== "done"))
+  const delivery = seenMovingToDone && evidence?.kind === "pr" && typeof evidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ toolName: "task_update", evidence, env, fetchFn }) : null
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (hasRevisionExpectation) {
@@ -1229,8 +1289,27 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
     merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason, at: merged.updated }))]
   }
+  // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` cannot skip the done checks (#2680).
+  const committed = merged.status === "done" || existing.data.status === "done"
+    ? readCommittedCard(filePath, spawnGit)
+    : { onGit: false, state: "skipped", status: null, data: null }
+  const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
+  if (merged.status === "done" && uncommittedDoneOnDisk && frontmatter?.status !== "done") {
+    const revertHint = committed.state === "present" && LIFECYCLE_STATES.includes(committed.status)
+      ? `\`status: "${committed.status}"\``
+      : 'a non-done `status` (such as `"processing"`)'
+    throw new Error(deskFailure({
+      code: "task_update_uncommitted_done",
+      thing: "task_update: uncommitted status: done",
+      probably: `this card already has uncommitted \`status: done\` in the working tree while committed HEAD is ${committedStatusLabel(committed)}, probably because an edit outside Desk's tools set \`status: done\` without running the done checks; committing this update would move the card into \`done\` without validated evidence`,
+      look: "inspect the card's uncommitted git diff or call desk_status",
+      keepWorking: "nothing was written or committed, so the card was not committed as done",
+      fix: `call task_update with \`status: "done"\` and \`evidence\` to close it through Desk's checks, or pass ${revertHint} to restore its status before updating`,
+    }))
+  }
+  const recordBaseline = uncommittedDoneOnDisk ? (committed.data ?? { ...existing.data, status: "drafting" }) : existing.data
   // A backwards move without a reason is refused here, before anything is written or requested.
-  const returnReason = checkReturnReason(existing.data, { to: merged.status, returnReason: values.return_reason })
+  const returnReason = checkReturnReason(recordBaseline, { to: merged.status, returnReason: values.return_reason })
   let delivered = null
   let report = null
   let deliveryCheck = null
@@ -1239,7 +1318,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   let resourceResults = null
   let newBody = existing.content
   // Due rows are counted on the card as it is now, before this call's step and refreshed cells, so a step Desk finds delivered makes its rows due once.
-  const dueBefore = dueResources(newBody, { status: existing.data.status }).map((item) => item.identity)
+  const dueBefore = dueResources(newBody, { status: recordBaseline.status }).map((item) => item.identity)
   const repoNames = recordedRepos(merged.repos).map((repo) => repo.name)
   if (step !== undefined) {
     stepResult = applyStep(newBody, step, "task_update", repoNames, stepVerdict(merged.repos, { spawnGit, homeDir: env.HOME, deskRoot }))
@@ -1253,14 +1332,16 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (stepResult !== null) stepResult = { ...stepResult, ready: stepResult.ready.filter((id) => readyNow.includes(id)) }
   refreshed.ready = refreshed.ready.filter((id) => readyNow.includes(id))
   const stepsNow = stepsView(newBody, refresh)
-  if (merged.status === "done" && existing.data.status !== "done") {
+  const movingToDone = merged.status === "done" && (existing.data.status !== "done" || uncommittedDoneOnDisk)
+  if (movingToDone) {
     deliveryCheck = await assertDoneEvidence(evidence, deskRoot, "task_update", {
       steps: stepsNow,
       delivery,
-      // The card's repos before this call, plus any this call adds: a card cannot shed its repos to dodge the check.
-      repos: [...asList(existing.data.repos), ...asList(frontmatter.repos)],
-      // Only these can earn the local-only exemption: repos added in this call never do (`done-evidence.js`).
-      existingRepos: existing.data.repos, created: existing.data.created,
+      // The card's repos before this call (including committed HEAD repos so an uncommitted edit cannot strip them), plus any this call adds.
+      repos: [...withCommittedRepos(committed.data?.repos, existing.data.repos), ...asList(frontmatter.repos)],
+      // Only these can earn the local-only exemption: repos added in this call (or uncommitted edits) never do (`done-evidence.js`).
+      existingRepos: committed.state === "present" ? committed.data.repos : existing.data.repos,
+      created: committed.data?.created ?? existing.data.created,
       files: [filePath], spawnGit, homeDir: env.HOME, env, fetchFn,
     })
     merged.evidence = { kind: evidence.kind, ref: stepsNow === null ? evidence.ref : stepsRef(stepsNow.rows), ...screenshotField(evidence), recorded_at: merged.updated }
@@ -1278,13 +1359,14 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
 
   // Every status change keeps the card's record (`flow`, and `returns` when work went backwards), not only a move to done.
-  if (merged.status !== existing.data.status) {
-    const kept = applyMove(existing.data, { to: merged.status, at: merged.updated, returnReason })
+  const statusChanged = merged.status !== existing.data.status || uncommittedDoneOnDisk
+  if (statusChanged) {
+    const kept = applyMove(recordBaseline, { to: merged.status, at: merged.updated, returnReason })
     Object.assign(merged, kept)
     // A return from done leaves no current signoff: the card has one current delivery, and its history is in `returns`.
     if (kept.flow !== undefined && kept.signoff === undefined) delete merged.signoff
     // Nor its evidence: the proof of a delivery that was sent back no longer says the task is done. The next `done` records its own.
-    if (existing.data.status === "done") delete merged.evidence
+    if (existing.data.status === "done" && merged.status !== "done") delete merged.evidence
   }
 
   // Resources are recorded on the card itself (task.md); Desk reminds about them and never removes anything (desk/resources.js).
@@ -1312,7 +1394,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const heldChanges = stage && hasUnstagedWork(path.dirname(filePath), [path.basename(filePath)], spawnGit)
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
-  if (merged.status !== existing.data.status) {
+  if (statusChanged) {
     assertCleanContentTarget(deskRoot, relPath(deskRoot, path.join(path.dirname(path.dirname(filePath)), "track.md")), contentAdmission, "task_update")
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
@@ -1328,7 +1410,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
   }
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
-  const trackRow = merged.status !== existing.data.status ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
+  const trackRow = statusChanged ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
   const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // A worktree on a feature branch publishes the card to the remote's default branch itself, so there is nothing left to push and its commit is that branch's tip.
@@ -1358,7 +1440,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // A call that makes something due lists the card's due rows and the safe action for each; Desk never performs it. A call that finishes the card lists all of them.
   const due = dueResources(newBody, { status: merged.status })
-  const finishes = TERMINAL_STATUSES.has(merged.status) && !TERMINAL_STATUSES.has(existing.data.status)
+  const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   if (finishes || due.some((item) => !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
   if (returnReason !== undefined) {
     const line = parseReturn(merged.returns.at(-1))
@@ -1643,22 +1725,37 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   if (await pathExists(srcFile)) {
     sourceCardBytes = await fs.readFile(srcFile)
     const sourceCard = parseMarkdownText(sourceCardBytes.toString("utf8"), srcFile)
-    if (!TERMINAL_STATUSES.has(sourceCard.data.status)) {
+    const committed = sourceCard.data.status === "done"
+      ? readCommittedCard(srcFile, spawnGit)
+      : { onGit: false, state: "skipped", status: null, data: null }
+    const uncommittedDoneOnDisk = sourceCard.data.status === "done" && committed.onGit && committed.status !== "done"
+    if (!TERMINAL_STATUSES.has(sourceCard.data.status) || uncommittedDoneOnDisk) {
+      const recordSource = uncommittedDoneOnDisk ? (committed.data ?? { ...sourceCard.data, status: "drafting" }) : sourceCard.data
       if (outcome === "cancelled") {
-        archiveBump = { status: "cancelled" }
+        archiveBump = { status: "cancelled", clearEvidence: uncommittedDoneOnDisk }
       } else {
         // The steps are refreshed from GitHub first; the check then runs against the card as it is after that wait, so a row added meanwhile counts.
         const refresh = await refreshSteps(sourceCard.content, { deskRoot, person, env, fetchFn, mode: "close" })
         const live = await readMarkdown(srcFile)
         const steps = stepsView(applyRefresh(live.content, refresh.derived).body, refresh)
-        await assertDoneEvidence(evidence, deskRoot, "task_archive", { repos: live.data.repos, existingRepos: live.data.repos, created: live.data.created, files: [srcFile, archivedFile], spawnGit, homeDir: env.HOME, env, fetchFn, steps })
+        await assertDoneEvidence(evidence, deskRoot, "task_archive", {
+          repos: withCommittedRepos(committed.data?.repos, live.data.repos),
+          existingRepos: committed.state === "present" ? committed.data.repos : live.data.repos,
+          created: committed.data?.created ?? live.data.created,
+          files: [srcFile, archivedFile],
+          spawnGit,
+          homeDir: env.HOME,
+          env,
+          fetchFn,
+          steps,
+        })
         archiveBump = { status: "done", evidence: { kind: evidence.kind, ref: steps === null ? evidence.ref : stepsRef(steps.rows), ...screenshotField(evidence) }, derived: refresh.derived }
       }
       // The record the bump writes is worked out here, before the folder moves: a card whose record cannot be read refuses the archive
       // with the folder untouched, never after a move it would leave unpatched and uncommitted.
       archiveBump.updated = nowIso()
       try {
-        archiveBump.record = applyMove(sourceCard.data, { to: archiveBump.status, at: archiveBump.updated })
+        archiveBump.record = applyMove(recordSource, { to: archiveBump.status, at: archiveBump.updated })
       } catch (error) {
         throw Object.assign(new Error(`task_archive: Set the card's status with task_update first: nothing was moved. This card's status is not one Desk knows, so Desk took the last status in the card's record as where the task moves from, and that move is refused (${error.message}). Set the card's status with task_update first (a move back from done takes \`return_reason\`), then archive it.`), { code: "task_archive_nothing_was_moved_this_card" })
       }
@@ -1749,6 +1846,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           patchFields.evidence = { ...archiveBump.evidence, recorded_at: updated }
           delivered = deliveryAnswer({ data: existing.data, slug, ref: archiveBump.evidence.ref })
           report = await factoryReportFor({ deskRoot, person, track, slug, env })
+        } else if (archiveBump.clearEvidence) {
+          patchFields.evidence = undefined
         }
         finalStatus = archiveBump.status
       }

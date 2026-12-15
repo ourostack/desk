@@ -8,7 +8,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import * as os from "node:os"
 import * as path from "node:path"
 import { inflateSync } from "node:zlib"
-import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript } from "../desk/card-commit-guard.js"
+import { CHAINED_NAME, TOOL_COMMIT_ENV, cardCounterpartPath, cardDoneEvidenceState, hookScript, isCardPath } from "../desk/card-commit-guard.js"
 
 const SHA = /^[0-9a-f]{40,64}$/u
 
@@ -308,13 +308,12 @@ function formatPaths(list, nul) {
   return { ...answer(""), stdout: `${list.join("\n")}\n` }
 }
 
-// Reads a plain v2 `.git/index` whose SHA-1 checksum validates and carries no entry-altering extensions (split/sparse index).
-function readIndexEntries(dirs, active) {
-  if (hasEnvVar(active, "GIT_INDEX_FILE")) return null
+// Reads a plain v2 Git index whose SHA-1 checksum validates and carries no entry-altering extensions (split/sparse index).
+function readIndexFile(indexPath, dirs, active) {
   if (!configSilentOn(dirs, INDEX_CONFIG_GUARDS, active)) return null
   let buf
   try {
-    buf = readFileSync(path.join(dirs.gitDir, "index"))
+    buf = readFileSync(indexPath)
   } catch {
     return null
   }
@@ -345,6 +344,56 @@ function readIndexEntries(dirs, active) {
     offset += 8 + size
   }
   return entries
+}
+
+function readIndexEntries(dirs, active) {
+  if (hasEnvVar(active, "GIT_INDEX_FILE")) return null
+  return readIndexFile(path.join(dirs.gitDir, "index"), dirs, active)
+}
+
+// True only when pure JS can prove Desk's unmodified pre-commit done-evidence guard would pass for `env`'s index:
+// non-desk repos and conflict-resolution states pass directly; otherwise every changed/added task card is verified
+// against HEAD so a tool commit that moves a card into `status: done` without `evidence:` always runs the real hook.
+function fastPreCommitDoneGuardPasses(dirs, branch, active, env) {
+  if (!statSync(path.join(dirs.top, "_meta"), { throwIfNoEntry: false })?.isDirectory()) return true
+  if (!statSync(path.join(dirs.top, "_archive"), { throwIfNoEntry: false })?.isDirectory() &&
+      !statSync(path.join(dirs.top, "desks"), { throwIfNoEntry: false })?.isDirectory()) return true
+  if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some((state) => statSync(path.join(dirs.gitDir, state), { throwIfNoEntry: false }) !== undefined)) return true
+  const index = readIndexFile(env.GIT_INDEX_FILE ?? path.join(dirs.gitDir, "index"), dirs, active)
+  if (index === null) return false
+  const stagedCards = index.filter((entry) => entry.stage === 0 && isCardPath(entry.path))
+  if (stagedCards.length === 0) return true
+  if (branch === undefined) return false
+  const headSha = refValue(dirs.commonDir, `refs/heads/${branch}`)
+  if (headSha !== null && !SHA1.test(headSha)) return false
+  const candidatePaths = [...new Set(stagedCards.flatMap((entry) => {
+    const counterpart = cardCounterpartPath(entry.path)
+    return [entry.path, counterpart]
+  }))]
+  const headEntries = headSha === null ? [] : readTreeEntries(dirs, headSha, candidatePaths, active)
+  if (headEntries === null) return false
+  const headMap = new Map(headEntries.map((entry) => [entry.path, entry.sha]))
+  const indexPaths = new Set(index.map((entry) => entry.path.toLowerCase()))
+  const headWasDone = (cardPath) => {
+    const oldSha = headMap.get(cardPath)
+    if (oldSha === undefined) return false
+    const oldBlob = readLooseObject(dirs.commonDir, oldSha)
+    if (oldBlob?.type !== "blob") return null
+    return cardDoneEvidenceState(oldBlob.data.toString("utf8")) !== "not_done"
+  }
+  for (const entry of stagedCards) {
+    if (headMap.get(entry.path) === entry.sha) continue
+    const blob = readLooseObject(dirs.commonDir, entry.sha)
+    if (blob?.type !== "blob") return false
+    if (cardDoneEvidenceState(blob.data.toString("utf8")) !== "done_without_evidence") continue
+    const same = headWasDone(entry.path)
+    if (same === true) continue
+    if (same === null) return false
+    const counterpart = cardCounterpartPath(entry.path)
+    if (!indexPaths.has(counterpart.toLowerCase()) && headWasDone(counterpart) === true) continue
+    return false
+  }
+  return true
 }
 
 function readLooseObject(commonDir, sha) {
@@ -569,6 +618,11 @@ export function fastGitAnswer(root, args, input, env) {
         .map((e) => `${e.mode} ${e.sha} ${e.stage}\t${e.path}\0`).join("")
       return { ...answer(""), stdout }
     }
+    if (args.length === 3 && args[0] === "cat-file" && args[1] === "blob" && SHA1.test(args[2]) &&
+        !hasEnvVar(active, "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES") && configSilentOn(dirs, "objectformat", active)) {
+      const obj = readLooseObject(dirs.commonDir, args[2])
+      return obj?.type === "blob" ? { ...answer(""), stdout: obj.data.toString("utf8") } : null
+    }
     if (args.length >= 6 && args[0] === "ls-tree" && args[1] === "-r" && args[2] === "-z" &&
         SHA1.test(args[3]) && args[4] === "--" && !hasEnvVar(active, "GIT_ICASE_PATHSPECS") && atRepoTop(root, dirs)) {
       const paths = args.slice(5)
@@ -603,7 +657,7 @@ export function fastGitAnswer(root, args, input, env) {
       if (hookStat === undefined) return { ...answer(""), stdout: "", skipped: true }
       if (args[3] === "pre-commit" && env?.[TOOL_COMMIT_ENV] && hookStat.isFile() &&
           statSync(path.join(dirs.commonDir, "hooks", CHAINED_NAME), { throwIfNoEntry: false }) === undefined &&
-          readText(hookFile) === hookScript()) {
+          readText(hookFile) === hookScript() && fastPreCommitDoneGuardPasses(dirs, branch, active, env)) {
         return { ...answer(""), stdout: "", skipped: true }
       }
       return null

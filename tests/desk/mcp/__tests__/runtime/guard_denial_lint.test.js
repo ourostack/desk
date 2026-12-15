@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url"
 import { assertActionable, firstSentence } from "./_guard_text.js"
 import { assertNotRealStateUnderTest as assertNotRealRuntimeState } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { assertNotRealStateUnderTest as assertNotRealFactoryState } from "../../../../../plugins/desk/mcp/src/factory/test-state-guard.js"
-import { hookScript } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
+import { hookScript, prePushHookScript } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
 import { checkDelivery } from "../../../../../plugins/desk/hooks/lib/delivery-stop.cjs"
 import { judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { decide as decideGitGuard } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
@@ -61,6 +61,35 @@ test("the pre-commit card guard puts the command in the first sentence only when
   // The sentence is "Run <command> and call task_update for it." (33 characters around the command), so the command may be at most 87 long.
   const limit = Number(/\$\{#unstage\}" -le (\d+)/u.exec(hookScript())?.[1])
   assert.ok(limit + "Run  and call task_update for it.".length <= 120, `a command of ${limit} characters makes a first sentence of ${limit + 33}`)
+})
+
+test("the pre-commit and pre-push done-evidence refusals open with an actionable fix within 120 characters", (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-done-evidence-")))
+  t.after(() => removeTreeSync(root))
+  const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
+  git("init", "-q", "-b", "main")
+  git("config", "user.email", "fixture@example.invalid"); git("config", "user.name", "Fixture")
+  mkdirSync(path.join(root, "_meta")); mkdirSync(path.join(root, "_archive")); mkdirSync(path.join(root, "greenhouse", "watering-api"), { recursive: true })
+  writeFileSync(path.join(root, "_meta", "x.md"), "x\n")
+  writeFileSync(path.join(root, "greenhouse", "watering-api", "task.md"), "---\ntitle: W\nstatus: done\n---\n\nbody\n")
+  const preCommit = path.join(root, ".git", "hooks", "pre-commit")
+  const prePush = path.join(root, ".git", "hooks", "pre-push")
+  writeFileSync(preCommit, hookScript()); chmodSync(preCommit, 0o755)
+  writeFileSync(prePush, prePushHookScript()); chmodSync(prePush, 0o755)
+  git("add", "-A")
+  const commitRes = git("commit", "-qm", "done without evidence")
+  assert.notEqual(commitRes.status, 0)
+  assertActionable(assert, commitRes.stderr, "pre-commit done-evidence")
+  assert.equal(git("commit", "-qm", "done without evidence", "--no-verify").status, 0)
+  const sha = git("rev-parse", "HEAD").stdout.trim()
+  const pushRes = spawnSync("sh", [prePush, "origin", path.join(root, "remote.git")], {
+    cwd: root,
+    input: `refs/heads/main ${sha} refs/heads/main ${"0".repeat(40)}\n`,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" },
+  })
+  assert.notEqual(pushRes.status, 0)
+  assertActionable(assert, pushRes.stderr, "pre-push done-evidence")
 })
 
 test("the test-isolation refusals open with the fix", () => {
@@ -185,7 +214,7 @@ test("every file under plugins/desk that emits a denial is accounted for in this
     "hooks/lib/git-guard.cjs": 4,
     "hooks/lib/turn-end-gate.cjs": 1,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
-    "mcp/src/desk/card-commit-guard.js": 2,
+    "mcp/src/desk/card-commit-guard.js": 3,
     // Its `unresolved` is a sync outcome, not a denial.
     "mcp/src/runtime/session-sync.js": 4,
   }

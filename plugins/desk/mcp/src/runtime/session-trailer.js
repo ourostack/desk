@@ -215,6 +215,7 @@ const git = (spawnGit, cwd, args) => spawnGit("git", ["-C", cwd, ...args], { enc
 
 function installHook(dir, name, wanted) {
   const file = path.join(dir, name)
+  const chainedFile = `${file}${CHAINED_SUFFIX}`
   let chained = false
   let state = "installed"
   if (existsSync(file)) {
@@ -225,8 +226,17 @@ function installHook(dir, name, wanted) {
         return { name, state: "current" }
       }
       state = "updated"
+    } else if (existsSync(chainedFile) && readFileSync(chainedFile, "utf8").includes(SESSION_MARKER)) {
+      // Another hook (for example Desk's card-guard pre-push) already holds this hook and chains our hook here:
+      // update our chained copy in place so the two installers never trade places.
+      if (readFileSync(chainedFile, "utf8") === wanted) {
+        chmodSync(chainedFile, 0o755)
+        return { name, state: "current" }
+      }
+      writeFileSync(chainedFile, wanted)
+      chmodSync(chainedFile, 0o755)
+      return { name, state: "updated" }
     } else {
-      const chainedFile = `${file}${CHAINED_SUFFIX}`
       if (existsSync(chainedFile)) renameSync(chainedFile, `${chainedFile}.bak-${new Date().toISOString().replace(/\D/gu, "").slice(0, 14)}`)
       renameSync(file, chainedFile)
       chained = true

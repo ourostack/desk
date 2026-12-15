@@ -712,3 +712,46 @@ test("task_archive refuses to cancel a hand-damaged card whose record cannot mov
   assert.ok(await exists(file), "the live folder is where it was")
   assert.equal(await exists(path.join(root, "t", "_archive", "damaged")), false)
 })
+
+test("task_archive compares against committed HEAD status so uncommitted working-tree status: done cannot bypass evidence (#2680)", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "uncommitted-done", title: "Uncommitted", status: "processing" }, schedulePush: () => {} })
+  const file = path.join(root, "t", "uncommitted-done", "task.md")
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
+
+  // Archiving without evidence or outcome is refused and moves nothing.
+  await assert.rejects(
+    task_archive({ deskRoot: root, input: { track: "t", slug: "uncommitted-done" }, schedulePush: () => {} }),
+    /needs evidence/,
+  )
+  assert.ok(await exists(file), "source stays in place")
+  assert.equal(await exists(path.join(root, "t", "_archive", "uncommitted-done")), false)
+
+  // Archiving with valid evidence runs the done gate, writes evidence, and archives cleanly.
+  const doneRes = await task_archive({ deskRoot: root, input: { track: "t", slug: "uncommitted-done", evidence: DONE_EVIDENCE }, schedulePush: () => {} })
+  assert.equal(doneRes.status, "archived")
+  const archived = await readFront(path.join(root, "t", "_archive", "uncommitted-done", "task.md"))
+  assert.equal(archived.data.status, "done")
+  assert.equal(archived.data.evidence.ref, DONE_EVIDENCE.ref)
+  assert.equal(archived.data.flow.deliveries, 1)
+
+  // Archiving an untracked status: done card with outcome: "cancelled" clears forged evidence and sets status: cancelled.
+  const cancelFile = path.join(root, "t", "cancel-untracked", "task.md")
+  await fs.mkdir(path.dirname(cancelFile), { recursive: true })
+  await fs.writeFile(cancelFile, "---\nschema_version: 1\ntitle: Cancel me\nstatus: done\nevidence:\n  kind: pr\n  ref: https://github.com/bogus/fake/pull/1\n---\n\nBody\n", "utf8")
+  const cancelRes = await task_archive({ deskRoot: root, input: { track: "t", slug: "cancel-untracked", outcome: "cancelled" }, schedulePush: () => {} })
+  assert.equal(cancelRes.status, "archived")
+  const cancelled = await readFront(path.join(root, "t", "_archive", "cancel-untracked", "task.md"))
+  assert.equal(cancelled.data.status, "cancelled")
+  assert.equal(cancelled.data.evidence, undefined)
+
+  // A card already committed as legacy status: done at HEAD still archives with no evidence.
+  const legacyFile = path.join(root, "t", "legacy-done", "task.md")
+  await fs.mkdir(path.dirname(legacyFile), { recursive: true })
+  await fs.writeFile(legacyFile, "---\nschema_version: 1\ntitle: Legacy\nstatus: done\n---\n\nBody\n", "utf8")
+  spawnSync("git", ["-C", root, "add", "--", "t/legacy-done/task.md"], { encoding: "utf8" })
+  spawnSync("git", ["-C", root, "commit", "-q", "-m", "seed legacy done"], { encoding: "utf8" })
+  const legacyRes = await task_archive({ deskRoot: root, input: { track: "t", slug: "legacy-done" }, schedulePush: () => {} })
+  assert.equal(legacyRes.status, "archived")
+})

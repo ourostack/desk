@@ -350,6 +350,12 @@ async function saveDesk({ deskRoot, input, person = null, env = process.env, spa
     return result
   }
 
+  // Directory or pattern paths must not sweep a live task card through Desk's trusted commit path (#2680).
+  const coveredCard = findCoveredLiveCard(deskRoot, paths, spawnGit)
+  if (coveredCard !== null) {
+    throw Object.assign(new Error(`desk_save: Pass only non-card file paths in \`paths\` (remove ${coveredCard} from this save) and write the task card with task_update, task_create or task_archive, which commit it; to commit a tidy that moved cards, pass tidy: true`), { code: "desk_save_live_card_under_path" })
+  }
+
   // No unstaged change, no untracked file and no staged change at any of these paths means there is nothing here to commit:
   // most often a path that was never actually written. Checking this before staging means a caller's typo never becomes an
   // empty commit. A deletion or rename already staged with `git rm` or `git mv` is a change to commit (issue #414).
@@ -420,6 +426,29 @@ async function saveDesk({ deskRoot, input, person = null, env = process.env, spa
 }
 
 const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. To protect one, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
+
+// A directory or glob entry in `paths` can cover a live task card whose edit would otherwise ride through `desk_save`
+// via Desk's trusted commit path; check unstaged, untracked, and staged changes under such entries before staging anything.
+function findCoveredLiveCard(deskRoot, paths, spawnGit) {
+  const wide = paths.filter((p) => PATHSPEC_SPECIAL.test(p) || lstatSync(path.resolve(deskRoot, p), { throwIfNoEntry: false })?.isDirectory() === true)
+  if (wide.length === 0) return null
+  for (const args of [
+    ["diff", "--name-only", "-z", "--", ...wide],
+    ["ls-files", "--others", "--exclude-standard", "-z", "--", ...wide],
+  ]) {
+    const result = spawnGit("git", ["-C", deskRoot, ...args], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+    if (result.status !== 0) continue
+    const card = String(result.stdout).split("\0").find((name) => name !== "" && isLiveCardPath(name))
+    if (card !== undefined) return card
+  }
+  const staged = stagedChanges(deskRoot, wide, spawnGit)
+  for (const change of staged ?? []) {
+    if (change.status === "D" || change.status === "R100") continue
+    const card = change.paths.find(isLiveCardPath)
+    if (card !== undefined) return card
+  }
+  return null
+}
 
 function classifyPaths(deskRoot, paths, changedSet, spawnGit) {
   const normalized = paths.map((p) => ({

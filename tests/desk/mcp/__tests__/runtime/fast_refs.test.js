@@ -1060,3 +1060,102 @@ test("task_archive performs zero pre-rename Git spawns on a plain Git desk (#265
   })
 })
 
+test("fastGitAnswer serves loose cat-file blobs and enforces the pre-commit done-evidence guard before skipping (#2680)", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-done-guard-")
+    const gitDir = path.join(root, ".git")
+    const hookArgs = ["hook", "run", "--ignore-missing", "pre-commit"]
+    const toolEnv = { [TOOL_COMMIT_ENV]: "1" }
+    put(path.join(root, "_meta/x.md"), "x\n")
+    put(path.join(root, "t/s/task.md"), "---\ntitle: S\nstatus: processing\n---\n\nbody\n")
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "seed"])
+    put(path.join(gitDir, "hooks/pre-commit"), hookScript())
+
+    // cat-file blob reads loose blob and returns null for non-blob/missing/custom object dir.
+    const blobShaVal = run(root, ["rev-parse", "HEAD:t/s/task.md"])
+    const treeShaVal = run(root, ["rev-parse", "HEAD^{tree}"])
+    assert.match(fastGitAnswer(root, ["cat-file", "blob", blobShaVal])?.stdout, /status: processing/)
+    assert.equal(fastGitAnswer(root, ["cat-file", "blob", treeShaVal]), null)
+    assert.equal(fastGitAnswer(root, ["cat-file", "blob", "f".repeat(40)]), null)
+    assert.equal(fastGitAnswer(root, ["cat-file", "blob", blobShaVal], undefined, { GIT_OBJECT_DIRECTORY: gitDir }), null)
+
+    // _meta without _archive or desks is not a desk -> skips directly.
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv)?.skipped, true)
+
+    // Add _archive so this is a real desk repo.
+    mkdirSync(path.join(root, "_archive"), { recursive: true })
+    // Unchanged processing card -> skips!
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv)?.skipped, true)
+
+    // MERGE_HEAD present -> skips!
+    put(path.join(gitDir, "MERGE_HEAD"), `${A}\n`)
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv)?.skipped, true)
+    rmSync(path.join(gitDir, "MERGE_HEAD"))
+
+    // Card staged with status: done and NO evidence -> MUST NOT skip (returns null so real pre-commit refuses it).
+    put(path.join(root, "t/s/task.md"), "---\ntitle: S\nstatus: done\n---\n\nbody\n")
+    run(root, ["add", "t/s/task.md"])
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv), null)
+
+    // Card staged with status: done WITH evidence -> skips!
+    put(path.join(root, "t/s/task.md"), "---\ntitle: S\nstatus: done\nevidence:\n  kind: pr\n  ref: https://github.com/o/r/pull/1\n---\n\nbody\n")
+    run(root, ["add", "t/s/task.md"])
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv)?.skipped, true)
+
+    // Already-committed legacy done card edited in place (no evidence) -> skips!
+    put(path.join(root, "t/legacy/task.md"), "---\ntitle: L\nstatus: done\n---\n\nbody\n")
+    run(root, ["add", "t/legacy/task.md"])
+    run(root, ["commit", "-q", "-m", "legacy", "--no-verify"])
+    put(path.join(root, "t/legacy/task.md"), "---\ntitle: L\nstatus: done\n---\n\nupdated\n")
+    run(root, ["add", "t/legacy/task.md"])
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv)?.skipped, true)
+
+    // Index with no task cards at all -> skips!
+    const emptyIdx = path.join(root, "empty.idx")
+    writeFileSync(emptyIdx, makeIndex([]))
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, { ...toolEnv, GIT_INDEX_FILE: emptyIdx })?.skipped, true)
+    // Unreadable index -> defers to real hook.
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, { ...toolEnv, GIT_INDEX_FILE: path.join(root, "missing.idx") }), null)
+
+    // Detached HEAD, malformed/non-SHA1 ref, missing staged blob, packed HEAD tree/blob, and unborn HEAD all handle safely.
+    const headVal = run(root, ["rev-parse", "HEAD"])
+    writeFileSync(path.join(gitDir, "HEAD"), `${headVal}\n`)
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv), null)
+    writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n")
+
+    writeFileSync(path.join(gitDir, "refs/heads/main"), `${"a".repeat(64)}\n`)
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv), null)
+    writeFileSync(path.join(gitDir, "refs/heads/main"), `${headVal}\n`)
+
+    // Unborn branch with staged done-without-evidence card defers to real hook.
+    writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/unborn\n")
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv), null)
+    writeFileSync(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n")
+
+    // Missing loose blob for staged card defers to real hook.
+    const badBlobIdx = path.join(root, "bad-blob.idx")
+    writeFileSync(badBlobIdx, makeIndex([makeIndexEntry("t/s/task.md", { sha: "b".repeat(40) })]))
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, { ...toolEnv, GIT_INDEX_FILE: badBlobIdx }), null)
+
+    // Packed HEAD objects (after git gc) defer to real hook for both tree read and HEAD blob read.
+    const legacyHeadBlob = run(root, ["rev-parse", "HEAD:t/legacy/task.md"])
+    run(root, ["gc", "-q"])
+    assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv), null)
+    // Re-stage a fresh loose done-without-evidence blob while HEAD tree is loose but HEAD's old blob is packed -> headWasDone returns null -> defers!
+    const root2 = initRepo("fast-refs-packed-old-blob-")
+    const git2 = path.join(root2, ".git")
+    mkdirSync(path.join(root2, "_meta"), { recursive: true })
+    mkdirSync(path.join(root2, "desks"), { recursive: true })
+    put(path.join(git2, "hooks/pre-commit"), hookScript())
+    const doneNoEvSha = writeLooseObject(git2, "blob", "---\ntitle: L\nstatus: done\n---\n\nnew\n")
+    const fakeTree = writeLooseObject(git2, "tree", Buffer.concat([Buffer.from("100644 task.md\0", "ascii"), Buffer.from(legacyHeadBlob, "hex")]))
+    const slugTree = writeLooseObject(git2, "tree", Buffer.concat([Buffer.from("40000 s\0", "ascii"), Buffer.from(fakeTree, "hex")]))
+    const trackTree = writeLooseObject(git2, "tree", Buffer.concat([Buffer.from("40000 t\0", "ascii"), Buffer.from(slugTree, "hex")]))
+    const headCommit = writeLooseObject(git2, "commit", `tree ${trackTree}\n`)
+    put(path.join(git2, "refs/heads/main"), `${headCommit}\n`)
+    writeFileSync(path.join(git2, "index"), makeIndex([makeIndexEntry("t/s/task.md", { sha: doneNoEvSha })]))
+    assert.equal(fastGitAnswer(root2, hookArgs, undefined, toolEnv), null)
+  })
+})
+
