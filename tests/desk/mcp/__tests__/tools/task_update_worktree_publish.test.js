@@ -6,7 +6,8 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
-import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { defaultBranchForPublication } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const POLICY = {
@@ -87,3 +88,132 @@ test("a push cut off after the remote took the card is reported as published", a
   assert.match(remoteCard(origin), /Cut off\./u)
   assert.equal(git(worktree, ["status", "--porcelain"]), "")
 })
+
+test("#2682: task_archive from a worktree publishes to origin/main, fast-forwards HEAD, and unblocks follow-up archives and updates", async () => {
+  const { origin, worktree } = await fixture()
+  const doneCard = (title) => `---\nschema_version: 1\ntitle: ${title}\nstatus: done\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# ${title}\n`
+  const trackCard = "# Track\n\n## Tasks\n\n| Slug | State | Doing doc |\n|---|---|---|\n| `existing` | processing | [card](existing/task.md) |\n| `first` | done | [card](first/task.md) |\n| `second` | done | [card](second/task.md) |\n"
+  await fs.mkdir(path.join(worktree, "track/first"), { recursive: true })
+  await fs.mkdir(path.join(worktree, "track/second"), { recursive: true })
+  await fs.writeFile(path.join(worktree, "track/first/task.md"), doneCard("First"))
+  await fs.writeFile(path.join(worktree, "track/second/task.md"), doneCard("Second"))
+  await fs.writeFile(path.join(worktree, "track/track.md"), trackCard)
+  git(worktree, ["add", "."])
+  git(worktree, ["commit", "-q", "-m", "Seed track and tasks"])
+  git(worktree, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  git(worktree, ["fetch", "-q", "origin", "main"])
+  git(worktree, ["merge", "--ff-only", "-q", "origin/main"])
+
+  let scheduled = 0
+  const first = await task_archive({
+    deskRoot: worktree,
+    input: { track: "track", slug: "first" },
+    schedulePush() { scheduled += 1 },
+  })
+  assert.equal(first.status, "archived", JSON.stringify(first))
+  assert.equal(first.desk_pushed, true)
+  assert.match(first.desk_note, /already on the remote/u)
+  assert.equal(first.desk_commit, git(worktree, ["rev-parse", "--short", "origin/main"]))
+  assert.equal(scheduled, 0, "an already-published archive must not schedule a background push")
+  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+  assert.equal(git(worktree, ["rev-parse", "HEAD"]), git(worktree, ["rev-parse", "origin/main"]))
+  assert.match(spawnSync("git", ["--git-dir", origin, "show", "main:track/_archive/first/task.md"], { encoding: "utf8" }).stdout, /# First/u)
+  assert.equal(spawnSync("git", ["--git-dir", origin, "cat-file", "-e", "main:track/first/task.md"], { encoding: "utf8" }).status, 128, "old source path removed on origin/main")
+  assert.match(spawnSync("git", ["--git-dir", origin, "show", "main:track/track.md"], { encoding: "utf8" }).stdout, /_archive\/first\/task\.md/u)
+
+  // Follow-up archive of another task sharing track.md and a task_update both succeed cleanly.
+  const second = await task_archive({
+    deskRoot: worktree,
+    input: { track: "track", slug: "second" },
+    schedulePush() { scheduled += 1 },
+  })
+  assert.equal(second.status, "archived", JSON.stringify(second))
+  assert.equal(second.desk_pushed, true)
+  assert.equal(scheduled, 0)
+  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+  assert.equal(git(worktree, ["rev-parse", "HEAD"]), git(worktree, ["rev-parse", "origin/main"]))
+  assert.match(spawnSync("git", ["--git-dir", origin, "show", "main:track/_archive/second/task.md"], { encoding: "utf8" }).stdout, /# Second/u)
+
+  // Re-archiving is cleanly idempotent (`already_archived`).
+  const again = await task_archive({ deskRoot: worktree, input: { track: "track", slug: "first" }, schedulePush() { scheduled += 1 } })
+  assert.equal(again.status, "already_archived")
+  assert.equal(scheduled, 0)
+
+  const updated = await update(worktree, { note: "After two archives." })
+  assert.equal(updated.status, "updated")
+  assert.equal(updated.desk_pushed, true)
+  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+})
+
+test("#2682: task_archive from a diverged worktree publishes to origin/main and keeps local history intact, and a push failure reports archive_pending", async () => {
+  const { origin, worktree } = await fixture()
+  await fs.mkdir(path.join(worktree, "track/div"), { recursive: true })
+  await fs.mkdir(path.join(worktree, "track/fail"), { recursive: true })
+  await fs.mkdir(path.join(worktree, "track/_archive/refill"), { recursive: true })
+  const cardText = (title, extra = "") => `---\nschema_version: 1\ntitle: ${title}\nstatus: done\ncreated: 2026-01-01\nupdated: 2026-01-01\n${extra}---\n\n# ${title}\n`
+  await fs.writeFile(path.join(worktree, "track/div/task.md"), cardText("Div"))
+  await fs.writeFile(path.join(worktree, "track/fail/task.md"), cardText("Fail"))
+  await fs.writeFile(path.join(worktree, "track/_archive/refill/task.md"), cardText("Refill", "factory_report_unavailable: stale_reason\n"))
+  git(worktree, ["add", "."])
+  git(worktree, ["commit", "-q", "-m", "Add tasks"])
+  git(worktree, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  git(worktree, ["fetch", "-q", "origin", "main"])
+  git(worktree, ["merge", "--ff-only", "-q", "origin/main"])
+  // Diverge the worktree branch with its own local commit.
+  await fs.writeFile(path.join(worktree, "feature-only.md"), "keep me\n")
+  git(worktree, ["add", "feature-only.md"])
+  git(worktree, ["commit", "-q", "-m", "Feature-only local commit"])
+
+  let scheduled = 0
+  const archived = await task_archive({
+    deskRoot: worktree,
+    input: { track: "track", slug: "div" },
+    schedulePush() { scheduled += 1 },
+  })
+  assert.equal(archived.status, "archived", JSON.stringify(archived))
+  assert.equal(archived.desk_pushed, true)
+  assert.equal(archived.checkout.state, "saved_locally")
+  assert.equal(archived.checkout.reason, "diverged")
+  assert.match(archived.checkout_note, /published and also committed on this checkout's branch/u)
+  assert.equal(scheduled, 0)
+  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+  assert.equal(git(worktree, ["show", "HEAD:feature-only.md"]), "keep me")
+  assert.match(spawnSync("git", ["--git-dir", origin, "show", "main:track/_archive/div/task.md"], { encoding: "utf8" }).stdout, /# Div/u)
+
+  // Refilling an archived report link from a worktree publishes the updated card to origin/main without scheduling a background push.
+  const refilled = await task_archive({
+    deskRoot: worktree,
+    input: { track: "track", slug: "refill" },
+    env: { ...process.env, HOME: worktree },
+    schedulePush() { scheduled += 1 },
+  })
+  assert.equal(refilled.status, "already_archived")
+  assert.equal(scheduled, 0)
+  assert.doesNotMatch(spawnSync("git", ["--git-dir", origin, "show", "main:track/_archive/refill/task.md"], { encoding: "utf8" }).stdout, /stale_reason/u)
+
+  // When the remote rejects/fails push, task_archive reports archive_pending rather than falsely succeeding.
+  const refusePush = (cmd, args, opts) => (cmd === "git" && args.includes("push")
+    ? { status: 128, stdout: "", stderr: "fatal: remote refused push\n" }
+    : spawnSync(cmd, args, opts))
+  const pending = await task_archive({
+    deskRoot: worktree,
+    input: { track: "track", slug: "fail" },
+    spawnGit: refusePush,
+    schedulePush() { scheduled += 1 },
+  })
+  assert.equal(pending.status, "archive_pending")
+  assert.equal(pending.commit.status, "failed")
+  assert.ok(pending.route_around)
+  assert.equal(scheduled, 0)
+
+  // With GIT_DIR set (non-plain checkout where fastGitAnswer defers to Git), defaultBranchForPublication still resolves via Git.
+  const prevGitDir = process.env.GIT_DIR
+  process.env.GIT_DIR = git(worktree, ["rev-parse", "--absolute-git-dir"])
+  try {
+    assert.equal(defaultBranchForPublication(worktree, spawnSync), "main")
+  } finally {
+    if (prevGitDir === undefined) delete process.env.GIT_DIR
+    else process.env.GIT_DIR = prevGitDir
+  }
+})
+

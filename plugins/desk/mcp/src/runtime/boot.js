@@ -134,7 +134,10 @@ export function resolveBootRoot({
     // The tool server's own resolver: the Copilot session record, CLAUDE_PROJECT_DIR, then this process's folder (a weak
     // hint unless it is a Crew workspace clone), so the boot and the server never name different desks.
     const resolved = resolveStartupDeskRoot({ args: {}, env, cwd, homeDir, readActivationConfig })
-    return { status: "ready", path: resolved.root, source: resolved.source, binding_path: bindingPath }
+    return {
+      status: "ready", path: resolved.root, source: resolved.source, binding_path: bindingPath,
+      ...(resolved.cwd_mismatch === undefined ? {} : { cwd_mismatch: resolved.cwd_mismatch }),
+    }
   } catch (error) {
     const status = error.code === DESK_ROOT_NOT_FOUND ? "setup_required" : "degraded"
     return {

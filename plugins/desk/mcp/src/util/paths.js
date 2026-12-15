@@ -42,7 +42,7 @@
 
 import * as path from "node:path"
 import * as os from "node:os"
-import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync, promises as fs } from "node:fs"
+import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync, promises as fs } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { agencySessionPluginParents } from "./agency-session.cjs"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
@@ -318,6 +318,75 @@ export function crewWorkspaceAbove(dir) {
   for (let current = path.resolve(dir); ; current = path.dirname(current)) {
     if (isCrewWorkspaceFolder(current)) return current
     if (existsSync(path.join(current, ".git")) || path.dirname(current) === current) return null
+  }
+}
+
+function canonicalPath(dir) {
+  try {
+    return realpathSync.native(dir)
+  } catch {
+    return path.resolve(dir)
+  }
+}
+
+function readTextIfFile(file) {
+  try {
+    return readFileSync(file, "utf8")
+  } catch {
+    return ""
+  }
+}
+
+function gitCheckoutOf(dir) {
+  for (let current = dir; ; current = path.dirname(current)) {
+    const dot = path.join(current, ".git")
+    const stats = statSync(dot, { throwIfNoEntry: false })
+    if (stats !== undefined) {
+      if (stats.isDirectory()) return { top: current, commonDir: canonicalPath(dot) }
+      const pointer = /^gitdir:\s*(.+?)\s*$/mu.exec(readTextIfFile(dot))
+      if (pointer === null) return null
+      const gitDir = canonicalPath(path.resolve(current, pointer[1]))
+      const common = readTextIfFile(path.join(gitDir, "commondir")).trim()
+      return { top: current, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir }
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return null
+  }
+}
+
+function deskWorkspaceAbove(dir) {
+  for (let current = dir; ; current = path.dirname(current)) {
+    if (isDeskWorkspace(current)) return current
+    if (existsSync(path.join(current, ".git")) || path.dirname(current) === current) return null
+  }
+}
+
+/**
+ * Reports when the launch folder (`cwd`) sits inside a different desk checkout or Git worktree than the bound desk
+ * root (`boundRoot`), so a server or boot started with `cwd=<worktree>` and no host project folder never writes through
+ * another checkout silently (#2682). Returns `null` when `cwd` is inside `boundRoot` or in an ordinary non-desk folder.
+ */
+export function detectCwdBindingMismatch({ cwd, boundRoot, boundSource = "unknown" } = {}) {
+  if (!hasText(cwd) || !hasText(boundRoot)) return null
+  const realRoot = canonicalPath(boundRoot)
+  const realCwd = canonicalPath(cwd)
+  if (isPathContained(realRoot, realCwd)) return null
+  const cwdGit = gitCheckoutOf(realCwd)
+  const rootGit = gitCheckoutOf(realRoot)
+  if (cwdGit !== null && rootGit !== null && cwdGit.top === rootGit.top) return null
+  const sameRepoWorktree = cwdGit !== null && rootGit !== null && cwdGit.commonDir === rootGit.commonDir
+  const cwdDesk = deskWorkspaceAbove(realCwd)
+  if (!sameRepoWorktree && cwdDesk === null) return null
+  const cwdCheckout = cwdDesk ?? cwdGit.top
+  const kind = sameRepoWorktree ? "worktree" : "other_desk"
+  const what = sameRepoWorktree ? "a different Git worktree of this desk" : "a different desk checkout"
+  return {
+    kind,
+    cwd: realCwd,
+    cwd_desk: cwdCheckout,
+    bound_root: realRoot,
+    bound_source: boundSource,
+    warning: `Launch cwd (${cwdCheckout}) is ${what} while Desk is bound to ${realRoot} (via ${boundSource}); reads and writes target ${realRoot}. Pass --root ${cwdCheckout} or set CLAUDE_PROJECT_DIR=${cwdCheckout} to target ${cwdCheckout}.`,
   }
 }
 

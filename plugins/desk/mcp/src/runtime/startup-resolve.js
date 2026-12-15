@@ -6,6 +6,7 @@ import * as path from "node:path"
 import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { readCopilotSession } from "./copilot-session.js"
 import {
+  detectCwdBindingMismatch,
   expandHome,
   loadActivationConfig,
   resolveActivationConfigPath,
@@ -20,7 +21,7 @@ function hostProjectFolder(env) {
 // The tool server's admission and the boot script both call this, so they cannot bind different desks. `readActivationConfig` lets the boot read the saved binding with its bounded reader.
 export function resolveStartupDeskRoot({ args, env = process.env, homeDir, cwd, readActivationConfig } = {}) {
   const hostProjectRoot = hostProjectFolder(env)
-  return resolveDeskRootWithSource({
+  const resolved = resolveDeskRootWithSource({
     activationConfigPath: resolveStartupActivationConfigPath({ args, env }),
     cwd,
     env,
@@ -31,6 +32,12 @@ export function resolveStartupDeskRoot({ args, env = process.env, homeDir, cwd, 
     projectRootHint: hostProjectRoot === undefined ? cwd : undefined,
     ...(readActivationConfig === undefined ? {} : { readActivationConfig }),
   })
+  const cwdMismatch = detectCwdBindingMismatch({
+    cwd: cwd ?? process.cwd(),
+    boundRoot: resolved.root,
+    boundSource: resolved.source,
+  })
+  return cwdMismatch === null ? resolved : { ...resolved, cwd_mismatch: cwdMismatch }
 }
 
 // The server's own configuration first; then the saved binding Copilot's hook saw, because Copilot keeps its plugin data folder out of the server's environment.

@@ -1484,7 +1484,7 @@ async function refillArchivedReport({ deskRoot, person, track, slug, env, archiv
   } catch (error) {
     commit = { status: "failed", reason: error.message }
   }
-  if (commit === undefined && publication.git !== null) schedulePush({ root: deskRoot })
+  if (commit === undefined && publication.git !== null && publication.git.published === undefined) schedulePush({ root: deskRoot })
   if (commit === undefined) return reportResult(report, true)
   const actual = await publication.retainedTarget()
   return {
@@ -1782,12 +1782,24 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     const commit = await prepared.publish(`task_archive: ${track}/${slug}`)
     published = prepared.git !== null && commit === undefined
-    if (published) schedulePush({ root: deskRoot })
+    const publishedToDefault = published && prepared.git.published !== undefined
+    const deskCommit = publishedToDefault ? headSha(effectiveRoot, spawnGit, prepared.git.published.commit) : null
+    if (published && !publishedToDefault) schedulePush({ root: deskRoot })
     await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: finalStatus })
     const result = commit
       ? withNext(archivePendingAnswer(relPath(deskRoot, filePath), publicationOf(commit),
         commit.route_around, commit))
       : { status: "archived", path: relPath(deskRoot, filePath) }
+    if (published) {
+      if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, published: true }))
+      result.desk_pushed = publishedToDefault
+      if (publishedToDefault) result.desk_note = DESK_PUBLISHED_NOTE
+      else Object.assign(result, deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_COMMIT_NOTE }))
+      if (prepared.git.published?.checkout !== undefined) {
+        result.checkout = prepared.git.published.checkout
+        result.checkout_note = prepared.git.published.checkout_note
+      }
+    }
     if (!commit) {
       if (delivered !== null) Object.assign(result, delivered)
       Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
@@ -1795,7 +1807,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
     const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null
     if (links) result.links = links
-    return withArchiveFocus(statusContext, { track, slug }, result)
+    const answer = published ? { status: result.status, desk_note: result.desk_note, ...result } : result
+    return withArchiveFocus(statusContext, { track, slug }, answer)
   } catch (error) {
     try { await closeSession() } catch { attachCleanup(error) }
     if (!prepared || !Object.isExtensible(error)) throw error

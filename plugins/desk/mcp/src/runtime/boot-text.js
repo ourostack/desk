@@ -420,6 +420,7 @@ export function formatBootText(result) {
   if (sync !== null && !syncFailed) status.push(sync)
   const lines = [status.join(" | ")]
   if (waiting) lines.push(`Needs you first: ${result.needs_operator.question}`)
+  if (typeof result.root?.cwd_mismatch?.warning === "string") lines.push(`Warning: ${result.root.cwd_mismatch.warning}`)
   if (typeof result.person?.problem === "string") lines.push(result.person.problem)
   if (typeof result.stale_desk?.line === "string") lines.push(result.stale_desk.line)
   if (typeof result.plugin_update?.line === "string") lines.push(result.plugin_update.line)
