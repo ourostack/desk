@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1202 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1121, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1122, moved by Ouro Current.
+
+Runtime refresh and runtime diagnostics now survive when a running Desk MCP server's plugin folder or manifest disappears from disk. `admission-worker.js` falls back to a surviving source-mirror worker or in-process execution when its original worker module is gone, `index.js` reuses its loaded release-refresh module and keeps the launching copy's version, `ensureNewestRelease` hands off to a verified cached release copy when the release channel is unreachable and the serving manifest is missing, and `desk_doctor` and `desk_status` retain the serving copy's loaded version while reporting `plugin_manifest: "missing"` until the server swaps to a complete release copy.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1201 — 2026-12-15
 
 Stop Desk's shell `git-guard` hook ([`hooks/lib/git-guard.cjs`](hooks/lib/git-guard.cjs)) from parsing quoted POSIX heredoc bodies (`<<'EOF'`, `<<"EOF"`, `<<\EOF`, `<<-'EOF'`) on non-executing commands such as `gh api`, `gh pr create`, `gh issue comment`, `cat`, and `git commit -F -` as executed git commands, preventing false denials when prose or Markdown inline code mentions `git push --force-with-lease=...` or `git add -A`. Shell-executed heredocs (`bash`, `sh`, `zsh`, `dash`, `ksh`, `pwsh`, `source`, `.`, pipes to shells, `eval "$(cat <<'EOF'...)"`, and captured or written scripts followed by execution), unquoted heredoc command substitutions (`<<EOF` / `<<-EOF`), commands on the opening line or after the closing delimiter, and unterminated or improperly indented heredocs continue to be inspected fail-closed.
