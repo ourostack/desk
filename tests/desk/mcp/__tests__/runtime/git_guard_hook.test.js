@@ -1332,3 +1332,229 @@ test("fails closed on shared PRs, non-rebase queues, API errors, and protected d
     assert.equal(calls.length, 0, `must refuse ${protectedBranch} immediately without querying PRs`)
   }
 })
+
+test("ignores quoted heredoc bodies on non-executing commands while preserving fail-closed inspection for shell execution, unquoted substitutions, and trailing commands (#2708)", async () => {
+  const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/desk.git", branch: "fix-2708" })
+  const openPr = [{ number: 2708, url: "https://github.com/ourostack/desk/pull/2708", headRefName: "fix-2708" }]
+
+  // 1. Legitimate non-executing commands with quoted heredoc bodies mentioning force-push / git examples -> ALLOWED with zero gh calls.
+  const allowedCommands = [
+    // Exact reproduction from #2708 (Markdown inline backticks inside single-quoted heredoc).
+    [
+      "gh api -X PATCH repos/ourostack/desk/issues/comments/7726069822 -F body=@- <<'EOF'",
+      "Eligible PRs return the exact `git push --force-with-lease=<branch>:<head-sha> <remote> <branch>` command.",
+      "EOF",
+    ].join("\n"),
+    // gh pr create / issue comment / cat / git commit with all quoted delimiter forms.
+    [
+      "gh pr create --title 'Fix #2708' --body-file - <<'EOF'",
+      "```bash",
+      "git push --force origin fix-2708",
+      "git add -A && git commit --no-verify -m x",
+      "```",
+      "EOF",
+    ].join("\n"),
+    [
+      "gh pr create --title 'Fix #2708' --body \"$(cat <<'EOF'",
+      "Don't break 1) `git push --force-with-lease=<branch>:<head-sha> <remote> <branch>`",
+      "EOF",
+      ")\"",
+    ].join("\n"),
+    [
+      "gh issue comment 2708 --body-file - <<-'EOF'",
+      "\tExample: `git push --force origin fix-2708`",
+      "\tEOF",
+    ].join("\n"),
+    [
+      "cat <<'EOF' > notes.md",
+      "git push --force origin fix-2708",
+      "EOF",
+    ].join("\n"),
+    [
+      'cat <<"EOF" > notes.md',
+      "Run `git push --force-with-lease=fix-2708:abcdef1 origin fix-2708`",
+      "EOF",
+    ].join("\n"),
+    [
+      "cat <<\\EOF > notes.md",
+      "git push -f origin fix-2708",
+      "EOF",
+    ].join("\n"),
+    [
+      "cat <<E'O'F > notes.md",
+      "$(git push --force origin fix-2708)",
+      "EOF",
+    ].join("\n"),
+    [
+      "cat << 'EOF' > notes.md",
+      "`git push --force origin fix-2708`",
+      "EOF",
+    ].join("\n"),
+    [
+      "cat <<$'EOF' > notes.md",
+      "`git push --force origin fix-2708`",
+      "EOF",
+    ].join("\n"),
+    [
+      "git commit -F - <<'EOF'",
+      "Allow quoted heredocs mentioning `git push --force-with-lease=<branch>:<head-sha>`",
+      "EOF",
+    ].join("\n"),
+    [
+      "git commit -m \"$(cat <<'EOF'",
+      "Document `git push --force origin fix-2708`",
+      "EOF",
+      ")\"",
+    ].join("\n"),
+    [
+      "cat <<'EOF' | gh pr comment 2708 -F -",
+      "Use `git push --force-with-lease=<branch>:<head-sha> <remote> <branch>`",
+      "EOF",
+    ].join("\n"),
+    [
+      "BODY=\"$(cat <<'EOF'",
+      "Note: `git push --force origin fix-2708`",
+      "EOF",
+      ")\" && gh issue comment 2708 --body \"$BODY\"",
+    ].join("\n"),
+    [
+      "cat <<'EOF' > pr-body.md",
+      "Note: `git push --force origin fix-2708`",
+      "EOF",
+      "gh pr create --title 'Fix' --body-file pr-body.md",
+      "rm -f pr-body.md",
+    ].join("\n"),
+    // CRLF line endings.
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'\r\n`git push --force origin fix-2708`\r\nEOF\r\n",
+    // Multiple quoted heredocs on one non-executing command.
+    [
+      "cat <<'A' <<'B'",
+      "`git push --force origin fix-2708`",
+      "A",
+      "git push -f origin fix-2708",
+      "B",
+    ].join("\n"),
+    // Trailing comment and stderr redirection on opening line.
+    [
+      "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF' 2>&1 # post summary",
+      "`git push --force-with-lease=<branch>:<head-sha> <remote> <branch>`",
+      "EOF",
+    ].join("\n"),
+    // Quoted heredoc inside literal `bash -c` whose command itself is non-executing.
+    "bash -c 'gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'\\''EOF'\\''\n`git push --force origin fix-2708`\nEOF'",
+  ]
+
+  for (const command of allowedCommands) {
+    const { spawnGh, calls } = fakeGh({ prs: openPr })
+    const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
+    assert.deepEqual(out, {}, `must allow quoted heredoc: ${command}`)
+    assert.equal(calls.length, 0, `must not call gh for quoted heredoc: ${command}`)
+  }
+
+  // Quoted heredoc mentioning `git add -A` must not emit a spurious staging warning even when unignored node_modules exists.
+  writeFileSync(path.join(dir, ".gitignore"), "")
+  mkdirSync(path.join(dir, "node_modules", "pkg"), { recursive: true })
+  writeFileSync(path.join(dir, "node_modules", "pkg", "index.js"), "module.exports = 1\n")
+  assert.deepEqual(
+    decide(copilotCall("gh issue comment 2708 --body-file - <<'EOF'\nNever run `git add -A` here.\nEOF", dir), {
+      host: "copilot", phase: "pre", env: gitEnv,
+    }),
+    {},
+  )
+
+  // 2. Shell-executed heredocs, pipes to shells, eval/substitution captures, unquoted substitutions, trailing commands,
+  //    and unterminated / malformed heredocs MUST STILL BE DENIED fail-closed.
+  const deniedCommands = [
+    // Direct shell & interpreter execution.
+    "bash <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "sh <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "zsh <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "dash <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "ksh <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "fish <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "pwsh <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "powershell <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "/bin/bash <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "env bash <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "env -S 'bash -e' <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "command sh <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "exec sh <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "sudo bash <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "ssh buildbox <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "source /dev/stdin <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    ". /dev/stdin <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "<<'EOF' bash\ngit push --force origin fix-2708\nEOF",
+    "bash<<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "0<<'EOF' bash\ngit push --force origin fix-2708\nEOF",
+    "2>&1 bash <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    ">/dev/null bash <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    '"$SHELL" <<\'EOF\'\ngit push --force origin fix-2708\nEOF',
+    "if true; then bash <<'EOF'\ngit push --force origin fix-2708\nEOF\nfi",
+    "f() { bash; }; f <<'EOF'\ngit push --force origin fix-2708\nEOF",
+    "exec 3<<'EOF'\ngit push --force origin fix-2708\nEOF\nbash <&3",
+
+    // Piped to shells (single-line, multi-line, line-continued, subshell, brace group, compound blocks, xargs).
+    "cat <<'EOF' | sh\ngit push --force origin fix-2708\nEOF",
+    "cat <<'EOF' | bash\ngit push --force origin fix-2708\nEOF",
+    "cat <<'EOF' | tee /dev/stderr | bash\ngit push --force origin fix-2708\nEOF",
+    "cat <<'EOF' | xargs -I{} sh -c '{}'\ngit push --force origin fix-2708\nEOF",
+    "cat <<'EOF' |\ngit push --force origin fix-2708\nEOF\nsh",
+    "cat <<'EOF' \\\n  | bash\ngit push --force origin fix-2708\nEOF",
+    "(cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n) | sh",
+    "{ cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n} | bash",
+    "if true; then cat <<'EOF'\ngit push --force origin fix-2708\nEOF\nfi | sh",
+    "for i in 1; do cat <<'EOF'\ngit push --force origin fix-2708\nEOF\ndone | bash",
+
+    // eval, command/process substitution, variable capture + exec, and file write + exec.
+    "eval \"$(cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n)\"",
+    "eval \"$(cat <<'EOF'\n# Don't break 1)\ngit push --force origin fix-2708\nEOF\n)\"",
+    "eval \"`cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n`\"",
+    "bash -c \"$(cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n)\"",
+    "$(cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n)",
+    "source <(echo ok; cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n)",
+    "CMD=\"$(cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n)\" && eval \"$CMD\"",
+    "cat <<'EOF' > run.sh\ngit push --force origin fix-2708\nEOF\nsh run.sh",
+    "cat <<'EOF' > run.sh\ngit push --force origin fix-2708\nEOF\nchmod +x run.sh && ./run.sh",
+    "cat <<'EOF' > /tmp/gh\ngit push --force origin fix-2708\nEOF\n/tmp/gh",
+    "git rebase --exec \"$(cat <<'EOF'\ngit push --force origin fix-2708\nEOF\n)\" main",
+
+    // Unquoted heredocs with command substitutions (including after single quotes, line continuations, and <<-EOF).
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<EOF\n$(git push --force origin fix-2708)\nEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<EOF\n`git push --force origin fix-2708`\nEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<EOF\ndon't $(git push --force origin fix-2708)\nEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<EOF\ndon't `git push --force origin fix-2708`\nEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<EOF\n$\\\n(git push --force origin fix-2708)\nEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<-EOF\n\t$(git push --force origin fix-2708)\n\tEOF",
+    "bash <<EOF\n\\$(git push --force origin fix-2708)\nEOF",
+
+    // Real commands AFTER closing delimiter or ON THE SAME LINE before/after redirection.
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'\nharmless\nEOF\ngit push --force origin fix-2708",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'\nIt's fine\nEOF\ngit push --force origin fix-2708",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF' && git push --force origin fix-2708\nharmless\nEOF",
+    "git push --force origin fix-2708 && gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'\nharmless\nEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'; git push --force origin fix-2708\nharmless\nEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF' # comment\nharmless\nEOF\ngit push --force origin fix-2708",
+    "if (( x << 2 )); then\ngit push --force origin fix-2708\nfi\necho \\\n2",
+
+    // Unterminated heredocs and POSIX tab-stripping boundaries (`<<-'EOF'` strips ONLY leading `\t`, never spaces).
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'\ngit push --force origin fix-2708",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<-'EOF'\ngit push --force origin fix-2708\n  EOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<-'EOF'\nharmless\n  EOF\ngit push --force origin fix-2708",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<-'EOF'\ngit push --force origin fix-2708\n\t EOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'\ngit push --force origin fix-2708\n\tEOF",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'EOF'\ngit push --force origin fix-2708\nEOF ",
+
+    // Multiple heredocs on one line (FIFO ordering, mixed commands, mixed quoting, unterminated second heredoc).
+    "cat <<'A' <<'B'\nharmless\nA\nharmless\nB\ngit push --force origin fix-2708",
+    "cat <<'A' <<'B'\nharmless\nA\ngit push --force origin fix-2708",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'A' && bash <<'B'\n`git push --force`\nA\ngit push --force origin fix-2708\nB",
+    "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'A' <<B\n`git push --force`\nA\n$(git push --force origin fix-2708)\nB",
+  ]
+
+  for (const command of deniedCommands) {
+    const { spawnGh } = fakeGh({ prs: openPr })
+    const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
+    assert.equal(out.permissionDecision, "deny", `must deny fail-closed: ${command}`)
+    assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must start with actionable lead: ${command}`)
+  }
+})
