@@ -2015,6 +2015,10 @@ test("wait pauses for seconds or milliseconds, or until text shows or goes, and 
   } finally { await adapter.close() }
 })
 
+// A wait that runs out polls for half the command's time, and the diagnosis and its picture need the rest: 2 s left a loaded runner
+// too little (#855).
+const WAIT_OUT_MS = 6000
+
 test("wait keeps waiting through a page that is still changing, and a closed context refuses it", async () => {
   const root = await mkTempRoot("auth-native-wait-churn-")
   let churn = 3
@@ -2029,7 +2033,7 @@ test("wait keeps waiting through a page that is still changing, and a closed con
   await assert.rejects(adapter.call(["wait", "1"]), /AUTH_CONTEXT_REFUSED.*browser_context/u)
   const loading = nativeSnapshot()
   const stuck = fakeDriver({ packet: loading, hook: ({ method }) => { if (method === "DOMSnapshot.captureSnapshot") navigating(loading) } })
-  const busy = adapterFor(stuck, await mkTempRoot("auth-native-wait-stuck-"), 2000)
+  const busy = adapterFor(stuck, await mkTempRoot("auth-native-wait-stuck-"), WAIT_OUT_MS)
   try {
     await assert.rejects(busy.call(["wait", "password"]), /AUTH_SNAPSHOT_INVALIDATED.*wait/u, "a page that never finishes loading is reported at the deadline")
   } finally { await busy.close() }
@@ -2056,10 +2060,6 @@ test("wait for text to go reports when it stays", async () => {
 function requestOn(native, url, { type = "xhr", main = false, errorText } = {}) {
   return { url: () => url, resourceType: () => type, isNavigationRequest: () => main, frame: () => native.page.mainFrame(), failure: () => (errorText ? { errorText } : null) }
 }
-
-// A wait that runs out polls for half the command's time, and the diagnosis and its picture need the rest: 2 s left a loaded runner
-// too little (#855).
-const WAIT_OUT_MS = 6000
 
 test("a wait that never finds its text says why, with evidence: hosts and codes, console counts and a picture, and no page text or query", async () => {
   const root = await mkTempRoot("auth-not-ready-")
@@ -2314,7 +2314,7 @@ test("a main document that never arrived, or a page whose scripts failed, is nam
 
   const scripted = fakeDriver()
   scripted.page.screenshot = async () => { throw new Error("SCREENSHOT_FAILED_849") }
-  const failing = adapterFor(scripted, await mkTempRoot("auth-not-ready-scripts-"), 2000)
+  const failing = adapterFor(scripted, await mkTempRoot("auth-not-ready-scripts-"), WAIT_OUT_MS)
   try {
     scripted.page.emit("console", { type: () => "error", text: () => "CONSOLE_TEXT_849" })
     const missing = await failing.call(["wait", "never shows"])
@@ -2323,6 +2323,142 @@ test("a main document that never arrived, or a page whose scripts failed, is nam
     assert.match(missing.hint, /Probably the page's scripts reported errors; .*; no screenshot was kept; /u)
     assert.equal(JSON.stringify(missing).includes("SCREENSHOT_FAILED_849"), false)
   } finally { await failing.close() }
+})
+
+test("wait caps poll sleeps to the remaining deadline or stuck budget so an early wake or slow read never sleeps into AUTH_TIMEOUT (#2745)", async () => {
+  function withVirtualClock(run) {
+    const originalNow = Date.now
+    const originalSetTimeout = globalThis.setTimeout
+    const originalClearTimeout = globalThis.clearTimeout
+    let clock = 100000
+    let nextId = 1
+    const timers = new Map()
+    const delays = []
+    Date.now = () => clock
+    globalThis.setTimeout = (fn, ms = 0) => {
+      const id = nextId++
+      const requested = Math.max(0, Number(ms) || 0)
+      delays.push(requested)
+      timers.set(id, { id, at: clock + requested, fn })
+      return id
+    }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+    const flush = () => new Promise((resolve) => originalSetTimeout(resolve, 0))
+    const api = {
+      advance(ms) {
+        clock += ms
+        for (const timer of Array.from(timers.values()).sort((a, b) => a.at - b.at || a.id - b.id)) {
+          if (timer.at <= clock && timers.delete(timer.id)) timer.fn()
+        }
+      },
+      now: () => clock,
+      delays,
+      async step(earlyBy = 0) {
+        await flush()
+        let earliest = null
+        for (const timer of timers.values()) {
+          if (!earliest || timer.at < earliest.at || (timer.at === earliest.at && timer.id < earliest.id)) earliest = timer
+        }
+        assert.ok(earliest, "expected a pending timer")
+        timers.delete(earliest.id)
+        const target = Math.max(clock, earliest.at - earlyBy)
+        if (target > clock) clock = target
+        earliest.fn()
+        await flush()
+      },
+    }
+    return Promise.resolve().then(() => run(api)).finally(() => {
+      timers.clear()
+      Date.now = originalNow
+      globalThis.setTimeout = originalSetTimeout
+      globalThis.clearTimeout = originalClearTimeout
+    })
+  }
+
+  // 1. Reproduces Windows #2745: a 2 s command whose 1 s poll timer wakes 1 ms before Date.now() reaches the deadline
+  //    must sleep only the remaining 1 ms instead of another full 1000 ms into AUTH_TIMEOUT.
+  await withVirtualClock(async (clock) => {
+    const scripted = fakeDriver()
+    const newSession = scripted.context.newCDPSession
+    scripted.context.newCDPSession = async (...args) => { clock.advance(2); return newSession(...args) }
+    scripted.page.screenshot = async () => { throw new Error("SCREENSHOT_FAILED_2745") }
+    const failing = adapterFor(scripted, await mkTempRoot("auth-wait-cap-early-"), 2000)
+    try {
+      scripted.page.emit("console", { type: () => "error", text: () => "CONSOLE_TEXT_2745" })
+      const start = clock.now()
+      const pending = failing.call(["wait", "never shows"])
+      await clock.step(1)
+      await clock.step()
+      const missing = await pending
+      assert.equal(missing.waited.found, false)
+      assert.match(missing.hint, /Probably the page's scripts reported errors; .*; no screenshot was kept; /u)
+      assert.equal(clock.now() - start, 1000)
+      assert.deepEqual(clock.delays, [2000, 998, 1, 800])
+    } finally { await failing.close() }
+  })
+
+  // 2. Command setup time and a slow poll count against the wait deadline and the diagnosis screenshot budget.
+  await withVirtualClock(async (clock) => {
+    let captures = 0
+    const native = fakeDriver({
+      hook: ({ method }) => {
+        if (method === "DOMSnapshot.captureSnapshot") {
+          captures++
+          if (captures === 1) clock.advance(700)
+          else if (captures === 2) clock.advance(300)
+        }
+      },
+    })
+    const newSession = native.context.newCDPSession
+    native.context.newCDPSession = async (...args) => { clock.advance(200); return newSession(...args) }
+    const adapter = adapterFor(native, await mkTempRoot("auth-wait-cap-slow-"), 2000)
+    try {
+      const start = clock.now()
+      const pending = adapter.call(["wait", "never shows"])
+      await clock.step()
+      const missing = await pending
+      assert.equal(missing.waited.found, false)
+      assert.equal(clock.now() - start, 1300)
+      assert.deepEqual(clock.delays, [2000, 100, 500])
+      const shot = native.calls.find((call) => call[0] === "page.screenshot")
+      assert.equal(shot[1].timeout, 500, "screenshot timeout accounts for setup and slow reads against the command budget")
+    } finally { await adapter.close() }
+  })
+
+  // 3. A stuck wait caps its final poll sleep to the remaining stuckMs instead of sleeping a full second past it.
+  await withVirtualClock(async (clock) => {
+    const native = fakeDriver()
+    const adapter = auth.create(native.context, await mkTempRoot("auth-wait-cap-stuck-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1500 })
+    try {
+      const start = clock.now()
+      const pending = adapter.call(["wait", "never shows"])
+      await clock.step()
+      await clock.step()
+      const stuck = await pending
+      assert.equal(stuck.waited.found, false)
+      assert.equal(stuck.waited.stuck.seconds, 1.5)
+      assert.equal(clock.now() - start, 1500)
+      assert.deepEqual(clock.delays.slice(0, 3), [40000, 1000, 500])
+    } finally { await adapter.close() }
+  })
+
+  // 4. Retried snapshot invalidations (!last) still cap their sleep to the wait deadline and report AUTH_SNAPSHOT_INVALIDATED.
+  await withVirtualClock(async (clock) => {
+    const loading = nativeSnapshot()
+    const stuck = fakeDriver({ packet: loading, hook: ({ method }) => { if (method === "DOMSnapshot.captureSnapshot") navigating(loading) } })
+    const newSession = stuck.context.newCDPSession
+    stuck.context.newCDPSession = async (...args) => { clock.advance(2); return newSession(...args) }
+    const busy = adapterFor(stuck, await mkTempRoot("auth-wait-cap-invalidated-"), 2000)
+    try {
+      const start = clock.now()
+      const rejection = assert.rejects(busy.call(["wait", "password"]), /AUTH_SNAPSHOT_INVALIDATED.*wait/u)
+      await clock.step(1)
+      await clock.step()
+      await rejection
+      assert.equal(clock.now() - start, 1000)
+      assert.deepEqual(clock.delays, [2000, 998, 1])
+    } finally { await busy.close() }
+  })
 })
 
 test("a timed-out command's evidence names the main document's status, failed hosts with their codes and a sign-in redirect", async () => {
