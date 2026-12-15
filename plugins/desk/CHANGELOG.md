@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1218 — 2026-12-15
+
+`desk-web`'s `mine` browser no longer instructs agents to switch GitHub accounts via `github.com/switch_account` and now blocks GitHub session-mutating routes (account switching, sign-in/out, session mutation, and SAML SSO on `github.com`, `www.github.com`, and `*.ghe.com`) with `AUTH_GITHUB_SESSION_PROTECTED` when running on a disposable profile copy that shares live browser cookies, preventing server-side cookie rotation from signing out the person's live browser.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1217 — 2026-12-15
 
 Desk's MCP server now vendors Ouro UI v1.3.1138, moved by Ouro Current.
