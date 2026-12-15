@@ -8,6 +8,8 @@ var sso = require("./web-sso.cjs");
 var failures = new WeakMap();
 // Each read's look (see lookOf), for telling what an action or a wait changed. Never part of a reply.
 var looks = new WeakMap();
+// Whether a read showed a visible password or one-time-code input, kept apart from snapshot JSON artifacts.
+var authPrompts = new WeakMap();
 
 var STYLES = ["display", "visibility", "-webkit-user-modify"];
 var TARGET_WAIT_MS = 2000;
@@ -43,8 +45,10 @@ var LAUNCH_SETTLE_MS = 500;
 var RECENT = 200;
 var RESOURCE_TYPES = ["document", "script", "stylesheet", "image", "font", "xhr", "fetch", "websocket", "media"];
 // Identity providers a page is sent to in order to sign in: a page on one of them is waiting on a sign-in redirect.
-var SIGN_IN_HOSTS = ["login.microsoftonline.com", "login.live.com", "login.windows.net", "accounts.google.com"];
-var SIGN_IN_SUFFIXES = [".okta.com"];
+var SIGN_IN_HOSTS = ["login.microsoftonline.com", "login.live.com", "login.windows.net", "login.microsoft.com", "accounts.google.com"];
+var SIGN_IN_SUFFIXES = [".okta.com", ".auth0.com", ".onelogin.com", ".duosecurity.com"];
+var NON_IDP_LABEL = /^(?:www|docs|developer|developers|community|manage|support|status|help|admin(?:-|$))/iu;
+var SIGN_IN_PATH = /^\/(?:oauth2?\/authorize|saml2?\/(?:sso|login)|login|signin|sign-in|log-in)(?:\/|$)/iu;
 // Schemes a browser uses for its own pages: a failed request to one is not an app launch.
 var BROWSER_SCHEMES = ["about", "blob", "chrome", "chrome-error", "chrome-extension", "chrome-untrusted", "data", "devtools", "file", "javascript", "view-source"];
 // Mine is the person's own signed-in profile, so no hint here sends the agent to another profile, a fresh browser or a desktop app.
@@ -361,11 +365,24 @@ function unrenderedDocument(document) {
 }
 function laidOut(row) { return row.css.length === 3 || row.children.some(laidOut); }
 
+// Whether a native input asks for an authentication secret (password or one-time code).
+function authControl(attrs) {
+  var type = (attrs.get("type") || "").toLowerCase();
+  return type === "password" || /(?:^|\s)one-time-code(?:\s|$)/iu.test(attrs.get("autocomplete") || "");
+}
+
+// Whether an auth input is an interactive sign-in prompt (excluding readonly/disabled secret displays, autofill decoys, and new-password forms).
+function signInControl(attrs) {
+  return authControl(attrs) &&
+    !attrs.has("disabled") &&
+    !attrs.has("readonly") &&
+    (attrs.get("aria-hidden") || "").toLowerCase() !== "true" &&
+    !/(?:^|\s)new-password(?:\s|$)/iu.test(attrs.get("autocomplete") || "");
+}
+
 // Whether a native control holds a real secret: a password, a one-time code, or a token-looking value.
 function secretControl(value, attrs) {
-  var type = (attrs.get("type") || "").toLowerCase();
-  return type === "password" || /(?:^|\s)one-time-code(?:\s|$)/iu.test(attrs.get("autocomplete") || "") ||
-    (/^[\w.+=~%-]{32,}$/u.test(value) && /\d/u.test(value) && /[A-Za-z]/u.test(value));
+  return authControl(attrs) || (/^[\w.+=~%-]{32,}$/u.test(value) && /\d/u.test(value) && /[A-Za-z]/u.test(value));
 }
 
 // One DOMSnapshot capture is one instant of the page: every value and every text in it are from the same moment, so a
@@ -425,6 +442,7 @@ function prepare(packet, scope, frameId, nextRef, outside) {
   }
   var targets = [];
   var frames = 0;
+  var authPrompt = false;
   function render(row) {
     if (row.excluded) return null;
     // Only what the page renders is read: text with no layout, or hidden, is not on screen (Teams keeps a hidden
@@ -435,6 +453,7 @@ function prepare(packet, scope, frameId, nextRef, outside) {
     var node = { role: ROLES[row.name] || (row.type === 9 ? "document" : "generic"), children: [] };
     var visible = shown(row);
     node.visible = visible;
+    if (row.authField && visible) authPrompt = true;
     if (!row.opaque && row.attrs.has("aria-label")) node.name = scrub(row.attrs.get("aria-label"));
     if (row.name === "INPUT" && !row.shadow && row.attrs.has("aria-label") && row.css[2] === "read-only" && !(row.parent && row.parent.opaque)) {
       node.name = scrub(row.attrs.get("aria-label"));
@@ -489,7 +508,7 @@ function prepare(packet, scope, frameId, nextRef, outside) {
     var title = packet.strings[top.title];
     var place = packet.strings[top.documentURL];
     return {
-      tree: tree, targets: targets, frames: frames, place: place, unrendered: unrenderedDocument(main.rows[0]),
+      tree: tree, targets: targets, frames: frames, place: place, unrendered: unrenderedDocument(main.rows[0]), authPrompt: authPrompt,
       page: { url: pageAddress(place), title: typeof title === "string" ? scrub(title).replace(/\s+/gu, " ").trim().slice(0, TITLE_CHARS) : "" }
     };
   } finally {
@@ -587,7 +606,7 @@ function rowsOf(packet, scope, frameId, key, secret, budget) {
       var unknown = table.nodeType[i] !== 9 && (modify !== "read-only" || shadow);
       var opaque = (control && secretControl(typed, attrs)) || unknown || Boolean(parent && parent.opaque);
       var row = { id: id, name: name, type: table.nodeType[i], attrs: attrs, parent: parent, doc: id, read: read,
-        css: css, shadow: shadow, excluded: excluded, opaque: opaque, modify: modify, frame: EMBEDDED.has(name), framed: framed,
+        css: css, shadow: shadow, excluded: excluded, opaque: opaque, authField: !framed && name === "INPUT" && signInControl(attrs), modify: modify, frame: EMBEDDED.has(name), framed: framed,
         value: text(table.nodeValue[i]), typed: typed, children: [] };
       if (parent) { row.doc = parent.doc; parent.children.push(row); }
       rows.push(row);
@@ -901,8 +920,9 @@ function externalScheme(url) {
 function identityProvider(url) {
   if (!url) return false;
   var host = url.hostname;
-  return SIGN_IN_HOSTS.indexOf(host) !== -1 || SIGN_IN_SUFFIXES.some(function (suffix) { return host.endsWith(suffix); }) ||
-    (host === "github.com" && /^\/login(\/|$)/u.test(url.pathname));
+  var suffixMatch = SIGN_IN_SUFFIXES.some(function (suffix) { return host.endsWith(suffix); }) &&
+    !NON_IDP_LABEL.test(host.split(".")[0]);
+  return SIGN_IN_HOSTS.indexOf(host) !== -1 || suffixMatch || SIGN_IN_PATH.test(url.pathname);
 }
 
 // Playwright's error text is matched by these fixed parts only; the text itself is never kept.
@@ -1017,8 +1037,27 @@ function blankNavigationHint(lastGoto) {
   return "The page landed blank (about:): probably " + cause.probably + "; " + cause.keepWorking + ".";
 }
 
+function signInReport(cookiesLocked) {
+  if (cookiesLocked) {
+    return {
+      state: "needs_live_browser",
+      reason: "cookies_locked",
+      headless: true,
+      note: "This site asked to sign in inside a headless copy that skipped Windows Edge's locked Cookies file (EBUSY); the person cannot see this window, and reopening mine hits the same lock while Edge is open.",
+      keepWorking: "Close this context with browser_context (action: \"close\") and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's signed-in browser, or use an API or CLI; leave OS-level desktop screen control alone."
+    };
+  }
+  return {
+    state: "needs_live_browser",
+    reason: "session_not_present",
+    headless: true,
+    note: "This site asked to sign in inside a headless copy the person cannot see.",
+    keepWorking: "Use an API or CLI if one covers this; otherwise close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code), drive up to the human-only tap, poll until it clears, and open a new mine context with browser_context."
+  };
+}
+
 // The likeliest cause, first match wins, with what probably happened and how to keep working from it.
-function likelyCause(d, stuck) {
+function likelyCause(d, stuck, cookiesLocked) {
   if (d.externalScheme) {
     return {
       probably: "the page tried to open an app through its " + d.externalScheme + ": link; desk-web refused it, so the page stayed on its app prompt",
@@ -1026,7 +1065,18 @@ function likelyCause(d, stuck) {
     };
   }
   if (d.blankAfterNavigation) return blankAfterCause(d.blankAfterNavigation);
-  if (d.signIn) return { probably: "the page was waiting on a sign-in redirect", keepWorking: "complete sign-in in the person's own browser, then open a new context with browser_context so the profile copy has it" };
+  if (d.signIn) {
+    if (cookiesLocked) {
+      return {
+        probably: "the page was waiting on a sign-in redirect because this headless copy skipped Windows Edge's locked Cookies file (EBUSY)",
+        keepWorking: "close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's signed-in browser, or use an API or CLI; reopening mine hits the same lock while Edge is open"
+      };
+    }
+    return {
+      probably: "the page was waiting on a sign-in redirect",
+      keepWorking: "use the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to complete sign-in in the person's own browser, then open a new context with browser_context so the profile copy has it"
+    };
+  }
   if (d.mainFailed || d.status >= 400) {
     return { probably: d.status >= 400 ? "the page's main document returned HTTP " + d.status : "the page's main document did not arrive (" + d.mainFailed + ")", keepWorking: RELOAD_THEN_WAIT };
   }
@@ -1037,8 +1087,8 @@ function likelyCause(d, stuck) {
   return { probably: "the page is still loading with no failing request", keepWorking: "wait again with [\"wait\",\"<text you expect>\"]; if it still does not show, run [\"snapshot\",\"--interactive\"] to see what the page wants next" };
 }
 
-function notReadyHint(d, text, gone, seconds, still) {
-  var cause = likelyCause(d, still !== undefined);
+function notReadyHint(d, text, gone, seconds, still, cookiesLocked) {
+  var cause = likelyCause(d, still !== undefined, cookiesLocked);
   var look = "[\"snapshot\"] to see the page as it is now" + (d.screenshot ? ", and the screenshot at " + d.screenshot : "; no screenshot was kept");
   var verdict = still !== undefined ?
     "The text did not " + (gone ? "go" : "show") + ", and the page has been still for " + still + " s (no request and no change on it), so waiting longer will not help." :
@@ -1075,6 +1125,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
   var attempts = options && integer(options.snapshotAttempts, 1, SNAPSHOT_ATTEMPTS) ? options.snapshotAttempts : SNAPSHOT_ATTEMPTS;
   // Where screenshots are kept: a folder the context's close does not delete. Without one they go in the context's files folder.
   var evidenceDir = options && typeof options.evidenceDir === "string" && options.evidenceDir ? options.evidenceDir : undefined;
+  var cookiesLocked = Boolean(options && options.cookiesLocked);
   var closed = false;
   // Set once a command timed out: its context is closed, but its evidence is still read before the close.
   var evidencing = false;
@@ -1367,6 +1418,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       var result = { page: prepared.page, snapshot: prepared.tree, text: rendered.text };
       var look = lookOf(prepared, before.loaderId);
       looks.set(result, look);
+      authPrompts.set(result, prepared.authPrompt);
       if (rendered.left) result.hint = LEFT_OUT(rendered.left);
       if (prepared.frames) result.framesOmitted = prepared.frames;
       if (rendered.full <= ERROR_PAGE_CHARS && ERROR_PAGE.test(result.text)) {
@@ -1604,7 +1656,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         // The picture must fit in the command's time that is left, less a margin for the reply: the last poll can end late.
         var left = timeoutMs - (Date.now() - started) - REPLY_MARGIN_MS;
         last.diagnosis = await diagnose(reader.page, reader, Math.max(1, Math.min(evidenceMs, left)));
-        last.hint = notReadyHint(last.diagnosis, plan.text, plan.gone, limit / 1000, stillS);
+        last.hint = notReadyHint(last.diagnosis, plan.text, plan.gone, limit / 1000, stillS, cookiesLocked);
         return last;
       }
       // The next poll rechecks the runtime policy first thing, after this poll's refs are dropped.
@@ -1699,7 +1751,8 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     }
     outcome = await settled(reader, false, true);
     url = addressOf(reader.page.url());
-    outcome.sso = sso.report(sso.onEntra(url) ? "needs_person" : sso.isSsoPage(url) ? "stalled" : "renewed");
+    var ssoState = sso.isSsoPage(url) ? "stalled" : (identityProvider(url) || authPrompts.get(outcome)) ? "needs_person" : "renewed";
+    outcome.sso = sso.report(ssoState, { cookiesLocked: cookiesLocked });
     return outcome;
   }
   // A read never acts: a launch it finds that no reply has told yet is reported with the page's web option and its click.
@@ -1711,6 +1764,17 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var moved = rec.moves > last.moves;
     rec.reported = rec.launchCount;
     outcome.appLaunch = launch.report({ schemes: schemesOf(fresh), host: last.host, how: moved ? "page" : "none", option: moved ? null : launch.webOptionIn(outcome.snapshot), url: outcome.page.url });
+    return outcome;
+  }
+  // When a page lands on a sign-in host or shows a visible password/OTP input in a headless copy, tell the agent right away
+  // how to proceed without looping on mine or asking the person to click a headless window they cannot see.
+  function reportSignIn(reader, outcome) {
+    if (!outcome.sso && (identityProvider(addressOf(reader.page.url())) || authPrompts.get(outcome))) {
+      outcome.signIn = signInReport(cookiesLocked);
+      if (outcome.diagnosis && !outcome.diagnosis.signIn && outcome.hint) {
+        outcome.hint += " This page also shows a visible sign-in input; follow signIn to continue in the live browser.";
+      }
+    }
     return outcome;
   }
   // Commands that act on the page itself: scripts, raw input, storage, the console and dialogs. Nothing here is refused;
@@ -1812,13 +1876,13 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     catch (error) {
       throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_READER_SETUP_FAILED", command === "tab-new");
     }
-    if (command === "snapshot" && args[1] === "--interactive") return narrow(reportLaunch(reader, await settled(reader, false, false)), { interactive: true });
-    if (command === "find") return narrow(reportLaunch(reader, await settled(reader, false, false)), { find: args[1] });
-    if (command === "snapshot" || command === "tab-select" || command === "tab-new") return reportLaunch(reader, await settled(reader, args[1] === "--save", command === "tab-new"));
+    if (command === "snapshot" && args[1] === "--interactive") return narrow(reportSignIn(reader, reportLaunch(reader, await settled(reader, false, false))), { interactive: true });
+    if (command === "find") return narrow(reportSignIn(reader, reportLaunch(reader, await settled(reader, false, false))), { find: args[1] });
+    if (command === "snapshot" || command === "tab-select" || command === "tab-new") return reportSignIn(reader, reportLaunch(reader, await settled(reader, args[1] === "--save", command === "tab-new")));
     if (command === "wait") {
       // The polls move reader.last, so the read to compare with is taken first.
       var before = reader.last;
-      return reportChange(command, before, reportLaunch(reader, await wait(reader, waitPlan(args))));
+      return reportChange(command, before, reportSignIn(reader, reportLaunch(reader, await wait(reader, waitPlan(args)))));
     }
     if (command === "screenshot") return screenshot(reader, args);
     var applied = false;
@@ -1931,6 +1995,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       if (!inner && (command === "click" || NAVIGATIONS.indexOf(command) !== -1)) outcome = await followLaunch(reader, command, outcome, mark);
       if (!inner && (command === "click" || NAVIGATIONS.indexOf(command) !== -1)) outcome = await followSso(reader, outcome);
       else if (!inner) reportLaunch(reader, outcome);
+      if (!inner) reportSignIn(reader, outcome);
       reportChange(command, seen, outcome);
       return outcome;
     } catch (error) {

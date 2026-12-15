@@ -139,7 +139,7 @@ if (mode === "race-broken") { fs.mkdirSync(process.env.FAKE_FINAL, { recursive: 
 `
 
 const browserExe = isWindows ? "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe" : "/fake/msedge"
-const onlyEdge = (file) => file === browserExe || file.endsWith(path.join("Microsoft Edge.app", "Contents", "MacOS", "Microsoft Edge")) || file === "/opt/microsoft/msedge/msedge" || /Microsoft[\\/]Edge[\\/]Application[\\/]msedge\.exe$/u.test(file)
+const onlyEdge = (file) => file === browserExe || file.endsWith(path.posix.join("Microsoft Edge.app", "Contents", "MacOS", "Microsoft Edge")) || file === "/opt/microsoft/msedge/msedge" || /Microsoft[\\/]Edge[\\/]Application[\\/]msedge\.exe$/u.test(file)
 
 async function setup({ cli = true, mode = "", npmMode, platform } = {}) {
   const root = await mkTempRoot("desk-web-test-")
@@ -1365,7 +1365,10 @@ test("mine refuses unreadable essential cookies and may omit a nonessential lock
   const original = fs.openSync
   let locked = /(?:Cookies|Preferences\.lock)$/u
   fs.openSync = (from, ...rest) => {
-    if (locked.test(from)) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" })
+    if (locked.test(from)) {
+      const code = /Cookies$/u.test(from) ? "EIO" : "EBUSY"
+      throw Object.assign(new Error(`${code}: unreadable or locked`), { code })
+    }
     return original(from, ...rest)
   }
   try {
@@ -2733,4 +2736,191 @@ test("fresh open bounds Playwright launch timeout, captures isolated daemon stde
       try { process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL") } catch {}
     }
   }
+})
+
+test("COPY_SOURCE_POLICY carries sanitized role, stage, category and nativeCode diagnostics without leaking paths", async () => {
+  const { options, profiles, root } = await setup()
+  const edge = path.join(profiles, "edge")
+  makeProfile(edge)
+  const cookiesPath = path.join(edge, "Profile 1", "Network", "Cookies")
+  const controller = web.createController({ ...options, platform: "darwin" })
+  try {
+    // 1. Non-Windows EBUSY on Cookies at open refuses immediately with sanitized cookie_main / open / filesystem_error / EBUSY.
+    const origOpen = fs.openSync
+    fs.openSync = (file, ...args) => {
+      if (String(file) === cookiesPath) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${cookiesPath}'`), { code: "EBUSY" })
+      return origOpen(file, ...args)
+    }
+    try {
+      const refused = await controller.call("browser_context", { action: "open", browser: "mine" })
+      assert.equal(refused.isError, true)
+      assert.deepEqual(refused.structuredContent, {
+        code: "copy_source_policy",
+        diagnostic: { role: "cookie_main", stage: "open", category: "filesystem_error", nativeCode: "EBUSY" },
+      })
+      assert.match(text(refused), /diagnostic cookie_main \/ open \/ filesystem_error \/ EBUSY\./u)
+      assert.equal(text(refused).includes(edge), false, "raw profile paths must never leak in diagnostics")
+    } finally { fs.openSync = origOpen }
+
+    // 2. Non-standard / missing error codes sanitize to UNKNOWN (and required Cookies.bak gets cookie_companion role).
+    const bakPath = path.join(edge, "Profile 1", "Network", "Cookies.bak")
+    fs.writeFileSync(bakPath, "bak")
+    const origOpen2 = fs.openSync
+    fs.openSync = (file, ...args) => {
+      if (String(file) === bakPath) throw Object.assign(new Error("weird error"), { code: "bad-code/with/path" })
+      return origOpen2(file, ...args)
+    }
+    try {
+      const refused = await controller.call("browser_context", { action: "open", browser: "mine" })
+      assert.equal(refused.isError, true)
+      assert.deepEqual(refused.structuredContent.diagnostic, {
+        role: "cookie_companion", stage: "open", category: "filesystem_error", nativeCode: "UNKNOWN",
+      })
+    } finally {
+      fs.openSync = origOpen2
+      fs.rmSync(bakPath, { force: true })
+    }
+
+    // 3. lstat policy_violation variants: SYMLINK, NOT_REGULAR_FILE, HARDLINK, IDENTITY_UNQUALIFIED, and readdir NOT_REGULAR_FILE.
+    const localState = path.join(edge, "Local State")
+    const cases = [
+      ["SYMLINK", { isSymbolicLink: () => true, isFile: () => false, ino: 1n, dev: 1n, nlink: 1n }],
+      ["NOT_REGULAR_FILE", { isSymbolicLink: () => false, isFile: () => false, ino: 1n, dev: 1n, nlink: 1n }],
+      ["HARDLINK", { isSymbolicLink: () => false, isFile: () => true, ino: 1n, dev: 1n, nlink: 2n }],
+      ["IDENTITY_UNQUALIFIED", { isSymbolicLink: () => false, isFile: () => true, ino: 0n, dev: 1n, nlink: 1n }],
+    ]
+    for (const [expectedCode, fakeStat] of cases) {
+      const origLstat = fs.lstatSync
+      fs.lstatSync = (file, ...args) => String(file) === localState ? fakeStat : origLstat(file, ...args)
+      try {
+        const refused = await controller.call("browser_context", { action: "open", browser: "mine" })
+        assert.equal(refused.isError, true)
+        assert.deepEqual(refused.structuredContent.diagnostic, {
+          role: "local_state", stage: "lstat", category: "policy_violation", nativeCode: expectedCode,
+        })
+      } finally { fs.lstatSync = origLstat }
+    }
+
+    // 4. Non-symlink non-file essential entry in readdir reports NOT_REGULAR_FILE for cookie_main and network_dir.
+    for (const [entryName, expectedRole] of [["Cookies", "cookie_main"], ["Network", "network_dir"]]) {
+      const origReaddir = fs.readdirSync
+      fs.readdirSync = (dir, opts) => {
+        if (String(dir).endsWith("Profile 1") && opts && opts.withFileTypes) {
+          return [{ name: entryName, isDirectory: () => false, isFile: () => false, isSymbolicLink: () => false }]
+        }
+        return origReaddir(dir, opts)
+      }
+      try {
+        const refused = await controller.call("browser_context", { action: "open", browser: "mine" })
+        assert.equal(refused.isError, true)
+        assert.deepEqual(refused.structuredContent.diagnostic, {
+          role: expectedRole, stage: "readdir", category: "policy_violation", nativeCode: "NOT_REGULAR_FILE",
+        })
+      } finally { fs.readdirSync = origReaddir }
+    }
+
+    // 5. Missing error code on non-Error throw sanitizes to UNKNOWN.
+    const origOpen3 = fs.openSync
+    fs.openSync = (file, ...args) => {
+      if (String(file) === localState) throw {}
+      return origOpen3(file, ...args)
+    }
+    try {
+      const refused = await controller.call("browser_context", { action: "open", browser: "mine" })
+      assert.equal(refused.isError, true)
+      assert.deepEqual(refused.structuredContent.diagnostic, {
+        role: "local_state", stage: "open", category: "filesystem_error", nativeCode: "UNKNOWN",
+      })
+    } finally { fs.openSync = origOpen3 }
+  } finally { await controller.closeAll() }
+
+  // 6. Direct copyProfile with profile_dir not a directory emits profile_dir / lstat / policy_violation / NOT_DIRECTORY.
+  const notDirSource = path.join(root, "not-dir-profile")
+  fs.mkdirSync(notDirSource, { recursive: true })
+  fs.writeFileSync(path.join(notDirSource, "Local State"), JSON.stringify({ profile: { last_used: "Profile 1" } }))
+  fs.writeFileSync(path.join(notDirSource, "Profile 1"), "regular-file")
+  assert.throws(
+    () => web.copyProfile(notDirSource, path.join(root, "not-dir-dest"), "Microsoft Edge", { cookieKey: null }),
+    /COPY_SOURCE_POLICY:.*diagnostic profile_dir \/ lstat \/ policy_violation \/ NOT_DIRECTORY\./u,
+  )
+})
+
+test("Windows EBUSY on Cookies skips locked cookies with COOKIES_LOCKED, reports headless: true, and routes auth walls to the live browser extension", async () => {
+  const { options, profiles, root } = await setup({ platform: "win32" })
+  const edge = path.join(profiles, "edge")
+  makeProfile(edge)
+  // Also place a legacy root Cookies file so we exercise preserving the first locked diagnostic across two cookie groups.
+  fs.writeFileSync(path.join(edge, "Profile 1", "Cookies"), "legacy-cookies")
+  const networkCookies = path.join(edge, "Profile 1", "Network", "Cookies")
+  const rootCookies = path.join(edge, "Profile 1", "Cookies")
+
+  // 1. Both fresh and mine report headless: true, and Windows EBUSY on Cookies opens mine with COOKIES_LOCKED + signIn routing.
+  const authNative = fakeDriver()
+  authNative.page.url = () => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+  const winEnv = { ...options.env, PROGRAMFILES: "C:\\Program Files" }
+  const controller = web.createController({ ...options, env: winEnv, platform: "win32", authDriver: authNative.driver })
+  try {
+    const fresh = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+    assert.equal(fresh.headless, true)
+    await controller.call("browser_context", { action: "close", contextId: fresh.contextId })
+
+    const origOpen = fs.openSync
+    fs.openSync = (file, ...args) => {
+      if (String(file) === networkCookies || String(file) === rootCookies) {
+        throw Object.assign(new Error("EBUSY"), { code: "EBUSY" })
+      }
+      return origOpen(file, ...args)
+    }
+    let opened
+    try {
+      opened = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+    } finally { fs.openSync = origOpen }
+
+    assert.equal(opened.headless, true)
+    assert.equal(opened.cookiesLocked, true)
+    assert.deepEqual(opened.cookieLockDiagnostic, {
+      role: "cookie_main", stage: "open", category: "filesystem_error", nativeCode: "EBUSY",
+    })
+    assert.match(opened.sessionWarning, /^COOKIES_LOCKED:.*cookie_main \/ open \/ filesystem_error \/ EBUSY/u)
+    assert.match(opened.sessionWarning, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+    assert.match(opened.sessionWarning, /Reopening mine hits the same lock while that browser is open\./u)
+    assert.match(opened.note, /if its sign-ins carried \(see sessionWarning/u)
+
+    // Subsequent snapshot on an Entra auth wall carries signIn with reason: "cookies_locked" and headless: true.
+    const snap = json(await controller.call("browser_command", { contextId: opened.contextId, args: ["snapshot"] }))
+    assert.equal(snap.signIn.state, "needs_live_browser")
+    assert.equal(snap.signIn.reason, "cookies_locked")
+    assert.equal(snap.signIn.headless, true)
+    assert.match(snap.signIn.keepWorking, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+
+    // 2. Windows EBUSY on Cookies-wal cleans up already-copied main Cookies in dest so no torn DB remains.
+    const walSrc = path.join(root, "win-wal-locked")
+    makeProfile(walSrc)
+    const walFile = path.join(walSrc, "Profile 1", "Network", "Cookies-wal")
+    fs.writeFileSync(walFile, "wal-bytes")
+    const walDest = path.join(root, "win-wal-locked-dest")
+    const origOpen2 = fs.openSync
+    fs.openSync = (file, ...args) => {
+      if (String(file) === walFile) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" })
+      return origOpen2(file, ...args)
+    }
+    try {
+      const copied = web.copyProfile(walSrc, walDest, "Microsoft Edge", { cookieKey: null, platform: "win32" })
+      assert.deepEqual(copied.lockedCookies, { role: "cookie_companion", stage: "open", category: "filesystem_error", nativeCode: "EBUSY" })
+      assert.equal(copied.missingCookies, undefined)
+      assert.equal(fs.existsSync(path.join(walDest, "Profile 1", "Network", "Cookies")), false, "partial main Cookies is removed when companion is EBUSY")
+    } finally { fs.openSync = origOpen2 }
+
+    // 3. Windows still enforces hard refusals for EPERM and hardlinks on Cookies (safeguards unchanged).
+    const origOpen3 = fs.openSync
+    fs.openSync = (file, ...args) => {
+      if (String(file) === networkCookies) throw Object.assign(new Error("EPERM"), { code: "EPERM" })
+      return origOpen3(file, ...args)
+    }
+    try {
+      const perm = await controller.call("browser_context", { action: "open", browser: "mine" })
+      assert.equal(perm.isError, true)
+      assert.equal(perm.structuredContent.code, "copy_source_permission")
+    } finally { fs.openSync = origOpen3 }
+  } finally { await controller.closeAll() }
 })
