@@ -642,10 +642,107 @@ for (const host of ["copilot", "claude"]) {
   }))
 }
 
-test("copilot: scheduled wake and autopilot continuation turns clear stale turn_end and judge the new turn", () => scratch(async ctx => {
+test("copilot: the registered stop hook challenges a milestone-only task_complete after a restart", () => scratch(async ctx => {
+  const f = await fixture(ctx, "copilot", {
+    steps: [["task_focus", FOCUS, `${JSON.stringify(focused())}Desk boot, named task only: ready`],
+      ["save_session_automation", { interval: "cron" }, receipt(1, { interval: "cron" })]],
+    edit(lines) {
+      lines.pop()
+      lines.push(
+        { type: "session.shutdown", timestamp: END, data: {} },
+        { type: "session.resume", timestamp: END, data: { context: { cwd: ctx.desk } } },
+        { type: "user.message", timestamp: END, data: { source: `agent-${ID}`, interactionId: "peer", content: "One part shipped." } },
+        { type: "session.task_complete", timestamp: END, data: { success: true, summary: "Published a checkpoint." } },
+        { type: "assistant.turn_end", timestamp: END, data: {} },
+      )
+    },
+  })
+  const first = await runHook("copilot", f)
+  assert.equal(first.stderr, "")
+  const correction = JSON.parse(first.stdout)
+  assert.equal(correction.decision, "block")
+  assert.match(correction.reason, /milestone/i)
+  assert.match(correction.reason, /task_complete in autopilot/)
+  assert.deepEqual(await ledger(ctx), [])
+  await fs.appendFile(f.payload.transcriptPath, [
+    { type: "hook.end", timestamp: END, data: { hookType: "agentStop", output: correction } },
+    { type: "session.task_complete", timestamp: END, data: { success: true, summary: "Still a checkpoint." } },
+  ].map(e => JSON.stringify(e) + "\n").join(""))
+  const retry = await checkTurnEnd(f)
+  assert.equal(retry.status, "unverified")
+}))
+
+test("copilot: only Desk startup notes can follow the focus result", () => scratch(async ctx => {
+  const result = JSON.stringify(focused())
+  for (const [tail, expected] of [
+    ["\nDesk boot (session start, 2.1 s; not for a child agent with a bounded brief):\n\nDesk boot: ready", "correction"],
+    ["Desk's boot has not finished or did not leave a result. Carry on.", "correction"],
+    ["Desk boot: degraded (boot: unavailable)", "correction"],
+    ["Push route and repos for desk-plugin/keep-moving were not checked in time; run gh auth status before you push.", "correction"],
+    ["unrelated trailing text", "no_open_job"],
+  ]) {
+    const f = await fixture(ctx, "copilot", { steps: [["task_focus", FOCUS, result + tail]], reply: "One part is ready." })
+    assert.equal((await checkTurnEnd(f)).status, expected, tail)
+  }
+}))
+
+test("copilot: quoted boot text inside a card is not the end of its result", () => scratch(async ctx => {
+  const card = { ...focused(), notes: { title: 'Test \\"}Desk boot, named task only: ready' } }
+  const raw = JSON.stringify(card) + "Desk boot, named task only: ready"
+  const f = await fixture(ctx, "copilot", { steps: [["task_focus", FOCUS, raw]], reply: "Checkpoint." })
+  assert.equal((await checkTurnEnd(f)).status, "correction")
+}))
+
+test("copilot: a late startup note cannot turn refused signoff into acceptance", () => scratch(async ctx => {
+  const raw = JSON.stringify({ status: "signed", signoff: { state: "refused" } }) + "Desk boot (session start; not for a child agent with a bounded brief):\nDesk boot: ready"
+  const f = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, ["task_signoff", FOCUS, raw]], reply: "Checkpoint." })
+  assert.equal((await checkTurnEnd(f)).status, "correction")
+}))
+
+test("copilot: a successful completion without prose still needs a closure; unrelated receipts do not finish this turn", () => scratch(async ctx => {
+  for (const [data, expected] of [
+    [{ success: true }, "correction"],
+    [{ success: true, summary: " " }, "correction"],
+    [{ success: false, summary: "Stopped." }, "unavailable"],
+    [{ success: true, interactionId: "prior", summary: "Another turn." }, "unavailable"],
+  ]) {
+    const f = await fixture(ctx, "copilot", { edit(lines) {
+      lines.pop()
+      lines.push({ type: "session.task_complete", timestamp: END, data }, { type: "assistant.turn_end", timestamp: END, data: {} })
+    } })
+    assert.equal((await checkTurnEnd(f)).status, expected, JSON.stringify(data))
+  }
+}))
+
+test("copilot: completion honors a current closure but never a foreign resume or an interrupted turn", () => scratch(async ctx => {
+  const end = { kind: "no_ready_work", checked: "all issues and active releases" }
+  const closed = ["task_focus", { turn_end: end }, { ...focused(), turn_end: end }]
+  const completion = { type: "session.task_complete", timestamp: END, data: { success: true, summary: "Nothing left." } }
+  const f = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, closed], edit(lines) { lines.pop(); lines.push(completion) } })
+  assert.equal((await checkTurnEnd(f)).status, "complete")
+  assert.equal((await ledger(ctx)).at(-1).ending.kind, "no_ready_work")
+  const unverified = await fixture(ctx, "copilot", { edit(lines) {
+    lines[0] = { type: "session.resume", timestamp: START, data: { context: { cwd: ctx.desk } } }
+    lines.push(completion)
+  } })
+  assert.equal((await checkTurnEnd(unverified)).diagnostic, "foreign_session")
+  for (const data of [{ sessionId: WAKE_ID, context: { cwd: ctx.desk } }, { context: { cwd: ctx.base } }]) {
+    const foreign = await fixture(ctx, "copilot", { reply: "Stop.", edit(lines) { lines.push({ type: "session.resume", timestamp: END, data }) } })
+    assert.equal((await checkTurnEnd(foreign)).diagnostic, "foreign_session")
+  }
+  const interrupted = await fixture(ctx, "copilot", { edit(lines) {
+    lines.pop()
+    lines.push({ type: "abort", timestamp: END, data: {} }, completion)
+  } })
+  assert.equal((await checkTurnEnd(interrupted)).status, "no_open_job")
+}))
+
+test("copilot: scheduled wake, peer and autopilot continuation turns clear stale turn_end and judge the new turn", () => scratch(async ctx => {
   const closedTurn1 = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
   for (const secondUser of [
     { type: "user.message", timestamp: END, data: { content: "Scheduled wake.", source: "schedule-tick", interactionId: "h2" } },
+    { type: "user.message", timestamp: END, data: { content: "Changed [DESK_TURN_END_GATE].", source: `agent-${ID}`, interactionId: "h2" } },
+    { type: "user.message", timestamp: END, data: { content: "Check [DESK_TURN_END_GATE].", source: "system", transformedContent: "<session_automation>\nRecovery\n</session_automation>", interactionId: "h2" } },
     { type: "user.message", timestamp: END, data: { content: "Continue.", isAutopilotContinuation: true, interactionId: "h2" } },
   ]) {
     const f = await fixture(ctx, "copilot", {
@@ -654,7 +751,11 @@ test("copilot: scheduled wake and autopilot continuation turns clear stale turn_
       edit(lines) {
         lines.pop()
         lines.push(secondUser)
-        lines.push({ type: "assistant.message", timestamp: END, data: { content: "Turn 2 reply without a fresh closure.", interactionId: "h2", toolRequests: [] } })
+        if (secondUser.data.source === "system" || secondUser.data.source?.startsWith("agent-")) {
+          lines.push({ type: "session.task_complete", timestamp: END, data: { success: true, summary: "One part shipped." } })
+        } else {
+          lines.push({ type: "assistant.message", timestamp: END, data: { content: "Turn 2 reply without a fresh closure.", interactionId: "h2", toolRequests: [] } })
+        }
       },
     })
     assert.equal((await checkTurnEnd(f)).status, "correction")

@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
-const { MAX_WAIT_MS, UUID, createWakeTracker, nextWakeSeq, recordWakeTool, activeWakesForCard, renameWakeCard } = require("./wake-state.cjs");
+const { MAX_WAIT_MS, UUID, matchesCopilotSession, isScheduledWake, createWakeTracker, nextWakeSeq, recordWakeTool, activeWakesForCard, renameWakeCard } = require("./wake-state.cjs");
 const {
   NOT_A_PERSON,
   BOT_SUFFIX,
@@ -150,11 +150,31 @@ function resultText(content) {
   if (Array.isArray(content)) content = content.filter(x => x?.type === "text").map(x => x.text).join("");
   return text(content) ? content : plain(content) ? JSON.stringify(content) : "";
 }
+const MAX_RESULT = 65536;
 function parse(value) {
   if (plain(value)) return value;
   const t = resultText(value);
-  if (!t || t.length > 65536) return null;
+  if (!t || t.length > MAX_RESULT) return null;
   try { const v = JSON.parse(t); return plain(v) ? v : null; } catch { return null; }
+}
+
+// The host flattens the server's appended startup text into the same string as the Desk result.
+function deskResult(raw) {
+  const value = parse(raw);
+  if (value) return value;
+  // Card fields can themselves quote the boot text. Only split after the outer object.
+  let quoted = false, depth = 0;
+  for (let i = 0; i < raw.length && i < MAX_RESULT; i++) {
+    if (quoted && raw[i] === "\\") { i++; continue; }
+    if (raw[i] === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (raw[i] === "{") depth++;
+    if (raw[i] !== "}" || --depth !== 0) continue;
+    const tail = raw.slice(i + 1).trimStart();
+    if (!/^(?:Desk boot(?:, named task only:| \(session start[,;]|:)|Desk's boot has not finished or did not leave a result\.|Push route and repos for \S+ were not checked in time;)/u.test(tail)) return null;
+    return parse(raw.slice(0, i + 1));
+  }
+  return null;
 }
 
 function state(sessionId) {
@@ -232,7 +252,7 @@ function toolDone(s, call, failed, content, eventTime) {
     }
   }
   if (!call.kind) return;
-  const value = parse(content);
+  const value = deskResult(raw);
   if (call.kind === "task_focus") {
     if (call.clear) { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; return; }
     if (value?.status !== "focused") return;
@@ -299,13 +319,14 @@ function started(s, call) {
 function copilot(s, e, payload, eventTime) {
   const d = e.data ?? {};
   if (e.agentId || d.agentId || d.parentToolCallId) return;
-  if (e.type === "session.start" || e.type === "session.resume") s.envelope = d.sessionId === payload.sessionId && d.context?.cwd === payload.cwd;
+  if (e.type === "session.start" || e.type === "session.resume") s.envelope = matchesCopilotSession(e, s.envelope, payload.sessionId, payload.cwd);
   if (e.type === "user.message") {
-    if (text(d.content) && d.content.includes(TAG)) s.corrected = true;
+    const handoff = (text(d.source) && /^agent-/iu.test(d.source)) || isScheduledWake(d);
+    if (!handoff && text(d.content) && d.content.includes(TAG)) s.corrected = true;
     else if (d.isAutopilotContinuation === true) {
       s.turnEnd = null; s.turnEndAttempted = false;
       if (text(d.interactionId)) { s.human = d.interactionId; s.interrupted = false; s.corrected = false; s.final = null; }
-    } else if ((!d.source || /^(?:schedule|automation)/iu.test(d.source)) && text(d.content) && text(d.interactionId)) {
+    } else if ((!d.source || handoff) && text(d.content) && text(d.interactionId)) {
       s.human = d.interactionId; s.interrupted = false; s.corrected = false; s.final = null; s.turnEnd = null; s.turnEndAttempted = false;
     }
   }
@@ -316,6 +337,10 @@ function copilot(s, e, payload, eventTime) {
     toolDone(s, call, d.success === false || d.result?.isError === true, d.result?.content, eventTime);
   }
   if (e.type === "assistant.message" && d.interactionId === s.human && !d.toolRequests?.length && text(d.content) && d.content.trim()) s.final = d.content;
+  // task_complete ends the interaction without a final assistant.message.
+  if (e.type === "session.task_complete" && d.success === true && s.human && (d.interactionId === undefined || d.interactionId === s.human)) {
+    s.final = text(d.summary) ? d.summary : "";
+  }
   if (e.type === "hook.end" && d.hookType === "agentStop" && d.output?.decision === "block" && text(d.output.reason) && d.output.reason.includes(TAG)) s.corrected = true;
 }
 
@@ -493,8 +518,12 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
     const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
     return res.ok ? { status: "unverified", diagnostic: "turn_end_gate_exhausted" } : failure(res.code);
   }
+  const next = host === "copilot"
+    ? "A milestone, a peer reply or a scheduled wake does not finish the assignment. Check the whole outcome and continue any ready work now."
+    : "If ready work remains, do it.";
+  const finish = host === "copilot" ? "finish your reply or call task_complete in autopilot" : "send a normal reply";
   return { status: "correction", output: { decision: "block", reason:
-    `Keep working the card, or record a structured turn_end closure with task_focus before replying. ${TAG} Your focused card ${s.target} is ${s.status}, and ${verdict.why}. If ready work remains, do it. If not, never add an Ending: line to your reply to the operator — call task_focus with one of these turn_end objects filled in with facts you can show, then send a normal reply:\n${TURN_END_FORM}\n"no_ready_work" is a valid ending: record it, never invent work to avoid it. This is the only correction; do not repeat finished steps.` } };
+    `Keep working the card, or record a structured turn_end closure with task_focus before replying. ${TAG} Your focused card ${s.target} is ${s.status}, and ${verdict.why}. ${next} If none remains, never add an Ending: line to your reply to the operator — call task_focus with one of these turn_end objects filled in with facts you can show, then ${finish}:\n${TURN_END_FORM}\n"no_ready_work" is a valid ending: record it, never invent work to avoid it. This is the only correction; do not repeat finished steps.` } };
 }
 
 // Headless lanes (no transcript, no hooks): `check` reads the lane's output file and judges its last `Ending:` line.

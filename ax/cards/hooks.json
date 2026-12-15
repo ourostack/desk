@@ -581,7 +581,7 @@
     {
       "id": "hook:desk copilot agentStop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Copilot ends an agent turn: the turn-end gate corrects an open task once with the Ending lines, otherwise prints at most an unverified diagnostic",
+      "when": "Copilot ends a turn with a reply or task_complete: the gate asks once for a missing or unsupported task_focus turn_end, otherwise prints at most an unverified diagnostic",
       "effect": "write",
       "errors": [
         {
@@ -602,7 +602,7 @@
         {
           "code": "turn-end-gate-exhausted",
           "means": "Printed as turn_end_gate_exhausted: The correction was already spent this turn, so the ending is recorded unverified.",
-          "fix": "End the next turn with one Ending: line the task's evidence supports."
+          "fix": "Continue ready work. When none remains, record a turn_end with task_focus before finishing the next turn."
         },
         {
           "code": "ledger-unwritable",

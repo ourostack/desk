@@ -10,7 +10,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
-const { UUID, createWakeTracker, nextWakeSeq, recordWakeTool, activeSessionWake } = require("./wake-state.cjs");
+const { UUID, matchesCopilotSession, isScheduledWake, createWakeTracker, nextWakeSeq, recordWakeTool, activeSessionWake } = require("./wake-state.cjs");
 
 const TAG = "[DESK_SAFETY_NET]";
 const MAX_STDIN = 262144;
@@ -38,8 +38,6 @@ const DESK_WRITE_TOOLS = new Set([
 const UNATTENDED_INTENT = /\b(?:overnight|logging off|stepping away|go to sleep|going to bed|unattended|while i(?:'m| am) away|autonomous(?:ly)?)\b/iu;
 const NO_SCHEDULE = /\b(?:no safety[- ]?net|don['’]?t schedule|do not schedule|no schedule|no (?:session )?automation|stop scheduling|without a safety[- ]?net|skip(?:ping)? (?:the )?safety[- ]?net|don['’]?t attach a safety[- ]?net|stop coordinating|stop all lanes)\b/iu;
 const ALLOW_SCHEDULE = /\b(?:attach|set|add|enable|use|turn on)\s+(?:a\s+|the\s+)?(?:safety[- ]?net|session automation|schedule)\b/iu;
-const SCHEDULED_SOURCE = /^(?:schedule|automation)/iu;
-const AUTOMATION_TAG = /(?:^|\n)\s*<session_automation(?:\s[^>]*)?>/u;
 const NEGATED_WATCHDOG = /\b(?:not|never|no|avoid|don['’]?t\s+\w+)\s+(?:(?:be|act\s+as|run\s+as|send|emit|post|log|become|rot\s+into)\s+)?(?:a\s+|an\s+)?(?:(?:passive|idle|frozen|polling|periodic|all[- ]green|status)\s+){0,2}(?:watchdog|heartbeat|poll(?:ing)?|peek(?:ing)?)\b/giu;
 const PASSIVE_TIMER_PHRASE = /\b(?:check status and report|go back to sleep|wait for the next (?:wake|tick))\b/iu;
 const WATCHDOG_PHRASE = /\b(?:watchdog|heartbeat|poll(?:ing)?|peek(?:ing)?|check status and report|wait for the next (?:wake|tick)|go back to sleep)\b/iu;
@@ -53,15 +51,6 @@ const plain = value => value !== null && typeof value === "object" && !Array.isA
 
 function safeKey(value) {
   return String(value).replace(/[^a-zA-Z0-9._-]/gu, "_").slice(0, 80);
-}
-
-function isScheduledWake(d) {
-  if (d.isAutopilotContinuation === true) return false;
-  if (text(d.source) && /^agent-/iu.test(d.source)) return false;
-  if (text(d.source) && SCHEDULED_SOURCE.test(d.source)) return true;
-  if (text(d.transformedContent) && AUTOMATION_TAG.test(d.transformedContent)) return true;
-  if (text(d.content) && AUTOMATION_TAG.test(d.content)) return true;
-  return false;
 }
 
 function isMutatingWakeTool(name, args) {
@@ -207,7 +196,7 @@ function advanceEpisode(s) {
 function foldEvent(s, e, sessionId, cwd, eventTime) {
   const d = e.data ?? {};
   if (e.agentId || d.agentId || d.parentToolCallId) return;
-  if (e.type === "session.start" || e.type === "session.resume") s.envelope = d.sessionId === sessionId && d.context?.cwd === cwd;
+  if (e.type === "session.start" || e.type === "session.resume") s.envelope = matchesCopilotSession(e, s.envelope, sessionId, cwd);
   if (e.type === "session.tool_baseline" && Array.isArray(d.tools)) {
     const hasSave = d.tools.some(item => plain(item) && text(item.name) && /(?:^|[^a-z_])save_session_automation$/u.test(item.name));
     s.capability = hasSave ? "available" : "unavailable";
