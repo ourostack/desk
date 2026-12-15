@@ -1659,7 +1659,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     }
   }
   // A wait reads nothing new: it pauses, or reads ordinary snapshots until text shows (or goes), and returns the last.
-  async function wait(reader, plan) {
+  async function wait(reader, plan, commandStarted) {
     var started = Date.now();
     var limit = Math.min(WAIT_MAX_MS, Math.floor(timeoutMs / 2));
     if (plan.ms !== undefined) {
@@ -1670,7 +1670,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       paused.waited = { seconds: ms / 1000 };
       return paused;
     }
-    var deadline = Date.now() + limit;
+    var deadline = commandStarted + limit;
     var rec = recorderFor(reader.page);
     // The page counts as moving until a request ran or a line of it changed; the wait's own start is the earliest.
     var movedAt = started;
@@ -1690,27 +1690,32 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         counted(reader, pending);
         return last;
       }
+      var now = Date.now();
       if (last) {
         var look = looks.get(last);
-        if (digest !== undefined && look.digest !== digest) movedAt = Date.now();
+        if (digest !== undefined && look.digest !== digest) movedAt = now;
         digest = look.digest;
-        if (rec.pending.size) movedAt = Date.now();
+        if (rec.pending.size) movedAt = now;
       }
-      var still = Date.now() - Math.max(movedAt, rec.lastActivity);
+      var still = now - Math.max(movedAt, rec.lastActivity);
       var stuck = still >= stuckMs;
-      if (last && (stuck || Date.now() >= deadline)) {
+      if (last && (stuck || now >= deadline)) {
         counted(reader, pending);
         last.waited = { text: plan.text, found: false };
         var stillS = stuck ? Math.round(still / 100) / 10 : undefined;
         if (stuck) last.waited.stuck = { seconds: stillS };
         // The picture must fit in the command's time that is left, less a margin for the reply: the last poll can end late.
-        var left = timeoutMs - (Date.now() - started) - REPLY_MARGIN_MS;
+        var left = timeoutMs - (now - commandStarted) - REPLY_MARGIN_MS;
         last.diagnosis = await diagnose(reader.page, reader, Math.max(1, Math.min(evidenceMs, left)));
         last.hint = notReadyHint(last.diagnosis, plan.text, plan.gone, limit / 1000, stillS, cookiesLocked);
         return last;
       }
       // The next poll rechecks the runtime policy first thing, after this poll's refs are dropped.
-      await sleep(WAIT_POLL_MS);
+      // Cap each sleep to the remaining wait or stuck budget so a poll ending near the limit
+      // (or a timer waking slightly early) never sleeps another full second into AUTH_TIMEOUT.
+      var remaining = deadline - now;
+      if (last) remaining = Math.min(remaining, stuckMs - still);
+      await sleep(Math.min(WAIT_POLL_MS, Math.max(1, remaining)));
     }
   }
   // Says in `change` and `changeNote` how the page now differs from the read before the command; returns the reply.
@@ -1890,6 +1895,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     }
   }
   async function execute(args, inner) {
+    var commandStarted = Date.now();
     checkRuntime();
     checkArgs(args);
     requireTrue(!closed, "AUTH_CONTEXT_REFUSED");
@@ -1937,7 +1943,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       // The polls move reader.last, so the read to compare with is taken first.
       var before = reader.last;
       var waitGuardMark = guard.blocked;
-      var waited = await wait(reader, waitPlan(args));
+      var waited = await wait(reader, waitPlan(args), commandStarted);
       throwIfGitHubBlocked(waitGuardMark);
       return reportChange(command, before, reportSignIn(reader, reportLaunch(reader, waited)));
     }
