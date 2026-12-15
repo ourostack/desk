@@ -4,8 +4,9 @@
 //
 // The worker imports only dependency-free modules and never loads a native addon: a worker that ended with better-sqlite3 or sqlite-vec loaded on it crashed the whole server (SIGSEGV in the worker's teardown on macOS, 0xC0000005 on Windows). It never imports index.js, which would start Desk inside the worker.
 
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 import { parentPort, Worker, workerData } from "node:worker_threads"
 import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { inspectRuntimeDependencyPack, prepareRuntime } from "./bootstrap.js"
@@ -117,37 +118,62 @@ export function attachAdmissionWorker(port, data) {
 
 attachAdmissionWorker(parentPort, workerData)
 
-/** Run one job on a fresh worker thread and resolve with its result. `onPhase(name)` hears each step the job reports while it runs. The worker never keeps the process alive. */
-export function runInWorker(job, { createWorker = (url, options) => new Worker(url, options), onPhase = () => {} } = {}) {
-  return new Promise((resolve, reject) => {
-    const worker = createWorker(new URL(import.meta.url), { workerData: { deskAdmissionWorker: true } })
-    worker.unref()
-    let settled = false
-    const finish = (settle, value) => {
-      if (settled) return
-      settled = true
-      worker.terminate()
-      settle(value)
-    }
-    worker.on("message", (reply) => {
-      if (reply.phase !== undefined) return settled ? undefined : onPhase(reply.phase)
-      return reply.ok ? finish(resolve, reply.value) : finish(reject, reviveError(reply.error))
+const MISSING_WORKER_CODES = new Set(["MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "ENOENT"])
+
+function isMissingWorkerModule(error) {
+  return MISSING_WORKER_CODES.has(error?.code)
+}
+
+/** Run one job on a fresh worker thread and resolve with its result. `onPhase(name)` hears each step the job reports while it runs. The worker never keeps the process alive. When the worker script at `workerUrl` has been pruned from disk, any surviving `fallbackWorkerUrls` are tried before running the dependency-free job in-process from memory. */
+export function runInWorker(job, {
+  createWorker = (url, options) => new Worker(url, options),
+  onPhase = () => {},
+  workerUrl = new URL(import.meta.url),
+  fallbackWorkerUrls = [],
+} = {}) {
+  const candidates = [workerUrl, ...fallbackWorkerUrls]
+  const tryFrom = (index) => {
+    const next = candidates.findIndex((url, i) => i >= index && existsSync(fileURLToPath(url)))
+    if (next === -1) return Promise.resolve().then(() => runAdmissionJob(job, { onPhase }))
+    return new Promise((resolve, reject) => {
+      const worker = createWorker(candidates[next], { workerData: { deskAdmissionWorker: true } })
+      worker.unref()
+      let settled = false
+      const finish = (done) => {
+        if (settled) return
+        settled = true
+        worker.terminate()
+        done()
+      }
+      worker.on("message", (reply) => {
+        if (reply.phase !== undefined) return settled ? undefined : onPhase(reply.phase)
+        return reply.ok ? finish(() => resolve(reply.value)) : finish(() => reject(reviveError(reply.error)))
+      })
+      worker.once("error", (error) => finish(() => (isMissingWorkerModule(error) ? resolve(tryFrom(next + 1)) : reject(error))))
+      worker.once("exit", (code) => finish(() => reject(Object.assign(new Error(`Run it again: the admission worker exited (code ${code}) before answering`), { code: "admission_worker_run_it_again_the_admission_2" }))))
+      worker.postMessage(job)
     })
-    worker.once("error", (error) => finish(reject, error))
-    worker.once("exit", (code) => finish(reject, Object.assign(new Error(`Run it again: the admission worker exited (code ${code}) before answering`), { code: "admission_worker_run_it_again_the_admission_2" })))
-    worker.postMessage(job)
-  })
+  }
+  return tryFrom(0)
 }
 
 /**
  * Runs resolve jobs on one worker that stays up between jobs. A ready session revalidates its inputs on every desk_status, and starting a worker thread for each took 40 to 60 ms on a busy Mac (more under heavier load), past the 50 ms desk_status waits, so the first status of a session often had to say the destination was still being verified. The job itself takes about a millisecond.
  * One job at a time: a job that arrives while one is running gets a fresh worker of its own, so a read that never returns holds up only its own job. The worker never keeps the process alive, and one that fails or exits is replaced on the next job.
  */
-export function createResolveRunner({ createWorker = (url, options) => new Worker(url, options), fresh = runInWorker } = {}) {
+export function createResolveRunner({
+  createWorker = (url, options) => new Worker(url, options),
+  fresh = runInWorker,
+  workerUrl = new URL(import.meta.url),
+  fallbackWorkerUrls = () => [],
+} = {}) {
   let worker = null
   let pending = null
+  const runFresh = (job) => fresh(job, { workerUrl, fallbackWorkerUrls: fallbackWorkerUrls() })
   const start = () => {
-    const started = createWorker(new URL(import.meta.url), { workerData: { deskAdmissionWorker: true, persistent: true } })
+    const url = [workerUrl, ...fallbackWorkerUrls()].find((candidate) => existsSync(fileURLToPath(candidate)))
+    if (url === undefined) return null
+    const started = createWorker(url, { workerData: { deskAdmissionWorker: true, persistent: true } })
     started.unref()
     const settle = (outcome) => {
       const waiting = pending
@@ -156,7 +182,7 @@ export function createResolveRunner({ createWorker = (url, options) => new Worke
     }
     const lost = (error) => {
       if (worker === started) worker = null
-      settle((waiting) => waiting.reject(error))
+      settle((waiting) => (isMissingWorkerModule(error) ? waiting.resolve(runFresh(waiting.job)) : waiting.reject(error)))
     }
     started.on("message", (reply) => {
       if (reply.phase !== undefined) return
@@ -168,10 +194,11 @@ export function createResolveRunner({ createWorker = (url, options) => new Worke
   }
   return {
     run(job) {
-      if (pending !== null) return fresh(job)
+      if (pending !== null) return runFresh(job)
       worker ??= start()
+      if (worker === null) return runFresh(job)
       return new Promise((resolve, reject) => {
-        pending = { resolve, reject }
+        pending = { job, resolve, reject }
         worker.postMessage(job)
       })
     },

@@ -8,12 +8,12 @@ export function diagnosticFormat(input) {
   return format ?? "full"
 }
 
-export function previewRuntimeSnapshot(runtimeState) {
+export function previewRuntimeSnapshot(runtimeState, { deskVersion: version = deskVersion() } = {}) {
   return {
     schema_version: 1,
     purpose: "preview-runtime-diagnostics",
     collection: "local-on-demand",
-    desk_version: deskVersion(),
+    desk_version: version,
     runtime_state: runtimeState,
     platform: process.platform,
     architecture: process.arch,

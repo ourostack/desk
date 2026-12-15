@@ -28,7 +28,7 @@ import { compactStatus } from "./status-compact.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
 import { runtimeIdentity } from "./runtime-identity.js"
 import { checkPluginUpdate } from "./plugin-update.js"
-import { deskPluginRoot } from "../package-metadata.js"
+import { deskPluginRoot, deskVersion } from "../package-metadata.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { createStaleCardLead, withStaleCardLead } from "./stale-card-lead.js"
 import { inspectStateBranch, inspectWriteBranch, writeBranchProblem, repairStateBranch, runGit, stateBranchProblem, isStateBranchName, STATE_BRANCH_REPAIR } from "./state-branch.js"
@@ -201,6 +201,7 @@ export function createDeskSession(deps) {
     answerFactoryConsent = async (request) => (await import("../factory/consent-answer.js")).answerFactoryConsent(request),
   } = deps
   const context = { pendingRepairs: [], exceptions: [], launcher, phase: null, search: null }
+  const launchVersion = deskVersion(env)
   // The scope a focus was declared in, so a later change of person or authority cannot relabel it as the new owner's.
   // When focus is declared before authority settles (task_focus only needs a readable root and runtime), record the
   // pending binding so it settles only if authority admits that exact same root, policy and person.
@@ -278,15 +279,25 @@ export function createDeskSession(deps) {
     return previous.then(() => work(release)).finally(() => { operationsInFlight -= 1; release() })
   }
 
+  function withLoadedVersion(runtime) {
+    if (typeof runtime?.plugin_version === "string" && runtime.plugin_version !== "") return runtime
+    const root = typeof runtime?.plugin_root === "string" && runtime.plugin_root !== "" ? runtime.plugin_root : deskPluginRoot(env)
+    const version = deskVersion({ DESK_PLUGIN_ROOT: root })
+    return version === null ? runtime : { ...runtime, plugin_version: version }
+  }
+
   // Who is serving, as desk_status reports it: the runtime's own identity, and what the refresher knows of the last check and swap.
   function servingIdentity() {
-    return { ...runtimeIdentity({ env, runtime: context.runtime }), ...(runtimeRefresher?.describe() ?? {}) }
+    return { ...runtimeIdentity({ env, runtime: context.runtime, fallbackVersion: launchVersion }), ...(runtimeRefresher?.describe() ?? {}) }
   }
 
   // Starts the background check for a newer release, once a runtime is serving. It never delays the call that started it.
   function pokeRefresher(name) {
     if (runtimeRefresher === null || !context.runtimeServer) return
-    runtimeRefresher.poke({ running: servingIdentity().plugin.version, soon: name === "desk_status" })
+    const serving = servingIdentity()
+    // When the serving copy's on-disk manifest vanished, pass null so the refresher replaces it even at the same release version.
+    const running = serving.plugin_manifest === "missing" ? null : serving.plugin.version
+    runtimeRefresher.poke({ running, soon: name === "desk_status" || name === "desk_doctor" })
   }
 
   // Swaps in the runtime the refresher prepared, between calls: it takes its turn behind every operation already running, so those finish on the code they started with. A status call never waits for that turn, so it swaps only an idle session.
@@ -295,14 +306,15 @@ export function createDeskSession(deps) {
     if (name === "desk_status" && operationsInFlight > 0) return
     const next = runtimeRefresher.take()
     // Read before anything changes, so a runtime that cannot say what it is leaves the serving one untouched.
-    let to
+    let nextIdentity
     try {
-      to = runtimeIdentity({ env, runtime: next.loaded.runtimeStatus }).plugin.version
+      nextIdentity = runtimeIdentity({ env, runtime: next.loaded.runtimeStatus })
     } catch (error) {
       runtimeRefresher.abandoned(`the ${next.latest} runtime could not say what it is (${describe(error)})`, next.latest)
       return
     }
-    if (to === null) {
+    const to = nextIdentity.plugin.version
+    if (to === null || nextIdentity.plugin_manifest === "missing") {
       runtimeRefresher.abandoned(`the ${next.latest} runtime could not say what it is (its plugin.json version was not readable)`, next.latest)
       return
     }
@@ -311,7 +323,7 @@ export function createDeskSession(deps) {
       // The old runtime's search engine and authority stay with it; the next admission builds both with the new one.
       forgetAuthority()
       context.runtimeServer = next.loaded.runtimeServer
-      context.runtime = next.loaded.runtimeStatus
+      context.runtime = withLoadedVersion(next.loaded.runtimeStatus)
       runtimeRefresher.swapped({ from, to })
       log(`runtime swapped: ${from ?? "unreadable"} to ${to}`)
     })
@@ -496,7 +508,7 @@ export function createDeskSession(deps) {
       if (disposed) return null
       if (loaded.outcome) return loaded.outcome
       context.runtimeServer = loaded.runtimeServer
-      context.runtime = loaded.runtimeStatus
+      context.runtime = withLoadedVersion(loaded.runtimeStatus)
     }
 
     // The automatic switch runs only during the first admission attempt, and never for a HEAD change the watch saw.
@@ -1243,7 +1255,7 @@ export function createDeskSession(deps) {
       return jsonResult(result, result.status === "refused")
     }
     if (format === "preview") {
-      return jsonResult(previewRuntimeSnapshot(admission.snapshot().state === "ready" ? "ready" : "diagnostic"))
+      return jsonResult(previewRuntimeSnapshot(admission.snapshot().state === "ready" ? "ready" : "diagnostic", { deskVersion: servingIdentity().plugin.version }))
     }
     if (input.repair === STATE_BRANCH_REPAIR) return switchStateBranch(release)
     if (input.repair === CARD_FRONTMATTER_REPAIR) {
@@ -1256,9 +1268,14 @@ export function createDeskSession(deps) {
       payload = JSON.parse((await runtimeCall("desk_doctor", { format }, signal)).content[0].text)
     }
     const admitted = withAdmission(payload, snapshot)
+    const identity = servingIdentity()
+    const summary = identity.plugin_manifest === "missing"
+      ? `${admitted.summary}\n\nPlugin manifest\n  The serving Desk ${identity.plugin.version} stays ready in memory, though plugin.json is gone from disk; runtime refresh replaces it with a complete release copy on the next check.`
+      : admitted.summary
     return jsonResult({
       ...admitted,
-      runtime: { ...admitted.runtime, ...servingIdentity() },
+      summary,
+      runtime: { ...admitted.runtime, ...identity },
       repairs_available: DOCTOR_REPAIRS,
     })
   }

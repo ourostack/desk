@@ -51,6 +51,24 @@ function copyMcpRoot({ copiesDir, version }) {
     : null
 }
 
+/** The newest verified release copy already on disk under `copiesDir`, or null. */
+function newestVerifiedCopy({ copiesDir }) {
+  let names
+  try {
+    names = readdirSync(copiesDir)
+  } catch {
+    return null
+  }
+  const versions = names
+    .filter((name) => parseVersion(name) !== null)
+    .sort((a, b) => compareVersions(b, a))
+  for (const version of versions) {
+    const mcpRoot = copyMcpRoot({ copiesDir, version })
+    if (mcpRoot !== null) return { version, mcpRoot }
+  }
+  return null
+}
+
 /**
  * A copy made before copies kept `migrations/` is marked complete without them, and an older loader reuses it as it is, so
  * `migrations.js` in it cannot run any migration. Adds the folder from the release tarball when it is the same version as the
@@ -226,6 +244,10 @@ export async function ensureNewestRelease({ env, pluginRoot, running, agentHost,
   try {
     latest = JSON.parse(await fetchBody(doFetch, latestPluginUrl("release"), VERSION_BUDGET_MS, (response) => response.text())).version
   } catch (error) {
+    if (parseVersion(running) === null) {
+      const surviving = newestVerifiedCopy({ copiesDir })
+      if (surviving !== null) return { state: "loaded", running, latest: surviving.version, mcpRoot: surviving.mcpRoot }
+    }
     return fellBack(undefined, `it could not read the release channel's version (${short(error)})`)
   }
   if (parseVersion(latest) === null) return fellBack(undefined, "the release channel's version was not readable")

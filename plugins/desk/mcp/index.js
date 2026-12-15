@@ -234,19 +234,25 @@ export async function main({
 
   const launcher = launcherMode(args)
   const plainEnv = { ...env }
+  const launchPluginVersion = deskVersion({ DESK_PLUGIN_ROOT: path.resolve(mcpRoot, "..") })
+  let session = null
+  const fallbackWorkerUrls = () => {
+    const mirror = session.context.runtime?.source_mirror_path
+    return hasText(mirror) ? [pathToFileURL(path.join(mirror, "src", "runtime", "admission-worker.js"))] : []
+  }
   // The shipped worker keeps one resolve worker up between jobs; an injected offload (tests) runs every job itself.
-  const resolveRunner = offload === runInWorker ? createResolveRunner() : { run: offload, close() {} }
+  const resolveRunner = offload === runInWorker ? createResolveRunner({ fallbackWorkerUrls }) : { run: offload, close() {} }
   let frontDoor = null
   let handshakeMs = null
   // What a later check needs to load a newer runtime the way the first load did; set by the first load.
-  const refreshLoad = { options: null, pinned: false }
+  const refreshLoad = { options: null, pinned: false, ensureNewestRelease: null }
   const log = (line) => stderr.write(`[desk-mcp] ${line}\n`)
   // A long-running server (a host keeps one per project folder for days) loads the newest release again in the background and swaps it in between calls: see runtime-swap.js. Only the shipped importer takes part, and a pinned source is never swapped.
   const runtimeRefresher = injectedRefresher !== undefined ? injectedRefresher
     : runtimeImporter === importRuntimeServer || newestRelease !== undefined
-      ? createRuntimeRefresher({ env: plainEnv, log, prepare: ({ running }) => prepareNewerRuntime({ running, refreshLoad, mcpRoot, homeDir, env: plainEnv, newestRelease }) })
+      ? createRuntimeRefresher({ env: plainEnv, log, prepare: ({ running }) => prepareNewerRuntime({ running, refreshLoad, mcpRoot, homeDir, env: plainEnv, newestRelease, launchPluginVersion }) })
       : null
-  const session = createDeskSession({
+  session = createDeskSession({
     runtimeRefresher,
     handshakeMs: () => handshakeMs,
     args,
@@ -267,7 +273,7 @@ export async function main({
     }),
     setupDiagnostic: (error) => createSetupDiagnostic({ pathsTried: error.tried, bindingPath: claudeBindingPath(env) }),
     loadRuntime: (activation, { onPhase }) => {
-      const options = { onPhase, activation, env: plainEnv, homeDir, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, newestRelease }
+      const options = { onPhase, activation, env: plainEnv, homeDir, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, newestRelease, fallbackWorkerUrls, refreshLoad }
       refreshLoad.options = options
       refreshLoad.pinned = activation.sourceIdentity != null || activation.runtimeCacheDir != null
       return loadNewestOrCached(options)
@@ -382,12 +388,18 @@ function deferPackVerification() {
   return { ok: true, deferred: true, manifest: null, archiveEntries: [] }
 }
 
+async function loadEnsureNewestRelease({ newestRelease, refreshLoad }) {
+  if (newestRelease !== undefined) return newestRelease
+  refreshLoad.ensureNewestRelease ??= (await import("./src/runtime/newest-release.js")).ensureNewestRelease
+  return refreshLoad.ensureNewestRelease
+}
+
 // Desk's tools run the newest release when the release channel is ahead of the copy that launched this server (src/runtime/newest-release.js): the server loads a copy of the newer `mcp` folder and falls back to this one, and says so, when that cannot finish in its budget or the copy will not load. Only the shipped importer takes part, and a pinned source or runtime cache (an activation config) is never swapped.
 async function loadNewestOrCached(options) {
-  const { activation, env, homeDir, mcpRoot, runtimeImporter, newestRelease } = options
+  const { activation, env, homeDir, mcpRoot, runtimeImporter, newestRelease, refreshLoad } = options
   const cached = () => loadRuntime(options)
   if ((runtimeImporter !== importRuntimeServer && newestRelease === undefined) || activation.sourceIdentity != null || activation.runtimeCacheDir != null) return cached()
-  const ensure = newestRelease ?? (await import("./src/runtime/newest-release.js")).ensureNewestRelease
+  const ensure = await loadEnsureNewestRelease({ newestRelease, refreshLoad })
   const pluginRoot = path.resolve(mcpRoot, "..")
   const release = await ensure({ env, pluginRoot, running: deskVersion({ DESK_PLUGIN_ROOT: pluginRoot }), homeDir })
   const withRelease = (loaded, { state, running, latest, reason }) => ({ ...loaded, runtimeStatus: { ...loaded.runtimeStatus, newest_release: { state, plugin_copy: running, newest: latest, reason } } })
@@ -399,11 +411,11 @@ async function loadNewestOrCached(options) {
 }
 
 // A newer runtime, loaded beside the serving one for runtime-swap.js: the newest release's copy, restored and imported as the first load does. `running` is the version serving now. Every outcome other than a loaded runtime leaves the serving one in place and says why.
-async function prepareNewerRuntime({ running, refreshLoad, mcpRoot, homeDir, env, newestRelease }) {
+async function prepareNewerRuntime({ running, refreshLoad, mcpRoot, homeDir, env, newestRelease, launchPluginVersion }) {
   // The session checks only once a runtime is serving, so the first load has set these.
   const options = refreshLoad.options
   if (refreshLoad.pinned) return { state: "not_applicable", reason: "this session pins its runtime source" }
-  const ensure = newestRelease ?? (await import("./src/runtime/newest-release.js")).ensureNewestRelease
+  const ensure = await loadEnsureNewestRelease({ newestRelease, refreshLoad })
   const pluginRoot = path.resolve(mcpRoot, "..")
   const release = await ensure({ env, pluginRoot, running, homeDir })
   if (release.state === "not_applicable") return { state: "not_applicable", reason: release.reason }
@@ -411,21 +423,29 @@ async function prepareNewerRuntime({ running, refreshLoad, mcpRoot, homeDir, env
   if (release.state === "fell_back") return { state: "failed", latest: release.latest, reason: release.reason }
   const newer = await loadRuntime({ ...options, onPhase: () => {}, mcpRoot: release.mcpRoot })
   if (newer.runtimeServer === undefined) return { state: "failed", latest: release.latest, reason: `the ${release.latest} copy did not load (${String(newer.outcome.summary).slice(0, 120)})` }
-  const newestStatus = { state: "loaded", plugin_copy: deskVersion({ DESK_PLUGIN_ROOT: pluginRoot }), newest: release.latest }
+  const newestStatus = { state: "loaded", plugin_copy: deskVersion({ DESK_PLUGIN_ROOT: pluginRoot }) ?? launchPluginVersion, newest: release.latest }
   return { state: "ready", latest: release.latest, loaded: { ...newer, runtimeStatus: { ...newer.runtimeStatus, newest_release: newestStatus } } }
 }
 
 // Inspect, restore and import the runtime from the offline pack. Returns { runtimeServer, runtimeStatus }, or { outcome } naming the degraded state.
 // With the shipped importer, the inspection (which hashes and unpacks the archive) and the restore (which can wait on another process's publication lock) run on the admission worker; only the final import runs here.
-async function loadRuntime({ activation, env, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, onPhase }) {
+async function loadRuntime({ activation, env, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, onPhase, fallbackWorkerUrls }) {
   const { runtimeCacheDir, sourceIdentity } = activation
   let inspection = null
   let prepared = null
   if (runtimeImporter === importRuntimeServer) {
-    const job = await offload({
-      kind: "runtime",
-      input: { mcpRoot, env, runtimeCacheDir, sourceIdentity, inspect: runtimeInspector === inspectRuntimeDependencyPack },
-    }, { onPhase })
+    let job
+    try {
+      const workerOptions = offload === runInWorker
+        ? { onPhase, fallbackWorkerUrls: [...fallbackWorkerUrls(), pathToFileURL(path.join(mcpRoot, "src", "runtime", "admission-worker.js"))] }
+        : { onPhase }
+      job = await offload({
+        kind: "runtime",
+        input: { mcpRoot, env, runtimeCacheDir, sourceIdentity, inspect: runtimeInspector === inspectRuntimeDependencyPack },
+      }, workerOptions)
+    } catch (error) {
+      return restoreFailedOutcome({ inspection, job: { restoreError: error }, mcpRoot, runtimeCacheDir, env })
+    }
     if (job.inspectionError) return inspectionFailedOutcome({ mcpRoot, runtimeCacheDir, env })
     inspection = job.inspection ?? null
     if (inspection !== null && !inspection.ok) return runtimeOutcome(runtimeDiagnostic({ inspection, runtimeCacheDir, env }))
@@ -486,11 +506,13 @@ async function importMirrorInChunks(url) {
 // The last step of the shipped importer, after the worker restored the runtime: load the server from the source mirror, next to its native dependencies.
 export async function importPreparedRuntime({ mcpRoot, prepared, load = importMirrorInChunks }) {
   const pluginRoot = path.resolve(mcpRoot, "..")
+  const pluginVersion = deskVersion({ DESK_PLUGIN_ROOT: pluginRoot })
   const runtimeServer = await load(pathToFileURL(path.join(prepared.sourceMirrorPath, "src", "server.js")).href)
   return {
     ...runtimeServer,
     _deskRuntime: {
       plugin_root: pluginRoot,
+      ...(pluginVersion === null ? {} : { plugin_version: pluginVersion }),
       runtime_cache_dir: prepared.runtimeCacheDir,
       source_mirror_path: prepared.sourceMirrorPath,
       target: prepared.target,

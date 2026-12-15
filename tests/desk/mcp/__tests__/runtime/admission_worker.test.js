@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events"
 import { mkdirSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { createRequire } from "node:module"
 import { MessageChannel, Worker } from "node:worker_threads"
 import { ActivationFailure } from "../../../../../plugins/desk/mcp/src/activation/failures.js"
@@ -498,4 +498,96 @@ test("a job reports its steps as phases: through runAdmissionJob, over the worke
   silent.emit("message", { phase: "ignored without a listener" })
   silent.emit("message", { ok: true, value: 8 })
   assert.equal(await quiet, 8)
+})
+
+test("runInWorker and createResolveRunner survive a pruned worker module via fallback worker URLs or in-process fallback", async () => {
+  const base = makeDesk(await mkTempRoot("desk-worker-pruned-"))
+  const job = { kind: "resolve", input: { args: { root: base }, env: {}, cwd: base } }
+  const missingUrl = pathToFileURL(path.join(base, "gone", "admission-worker.js"))
+  const realWorkerUrl = pathToFileURL(path.join(mcpRoot, "src", "runtime", "admission-worker.js"))
+
+  // Missing primary URL with a surviving fallback worker URL runs off-thread on the fallback.
+  const spawnedUrls = []
+  const viaFallback = await runInWorker(job, {
+    workerUrl: missingUrl,
+    fallbackWorkerUrls: [realWorkerUrl],
+    createWorker: (url, options) => {
+      spawnedUrls.push(url.href)
+      return new Worker(url, options)
+    },
+  })
+  assert.equal(viaFallback.root.root, base)
+  assert.deepEqual(spawnedUrls, [realWorkerUrl.href])
+
+  // Missing primary and fallback URLs run the dependency-free job in-process without throwing Cannot find module.
+  const phases = []
+  const inProcess = await runInWorker(
+    { kind: "runtime", input: { mcpRoot: base, env: {}, runtimeCacheDir: base, sourceIdentity: null, inspect: true, inspector: () => ({ ok: false, reason: "missing_pack" }) } },
+    { workerUrl: missingUrl, fallbackWorkerUrls: [missingUrl], onPhase: (phase) => phases.push(phase) },
+  )
+  assert.equal(inProcess.inspection.reason, "missing_pack")
+  assert.deepEqual(phases, ["inspecting_runtime_pack"])
+
+  // A TOCTOU race where the worker errors with MODULE_NOT_FOUND falls through to the next candidate or in-process.
+  let attempts = 0
+  const raced = await runInWorker(job, {
+    workerUrl: realWorkerUrl,
+    fallbackWorkerUrls: [missingUrl],
+    createWorker: () => {
+      attempts += 1
+      const worker = Object.assign(new EventEmitter(), { unref() {}, terminate() {}, postMessage() {} })
+      queueMicrotask(() => worker.emit("error", Object.assign(new Error("Cannot find module '/gone/admission-worker.js'"), { code: "MODULE_NOT_FOUND" })))
+      return worker
+    },
+  })
+  assert.equal(attempts, 1)
+  assert.equal(raced.root.root, base)
+
+  // createResolveRunner uses fallbackWorkerUrls when workerUrl is gone, and falls back in-process when none exist.
+  const runnerFallbackUrls = []
+  const runnerWithFallback = createResolveRunner({
+    workerUrl: missingUrl,
+    fallbackWorkerUrls: () => [realWorkerUrl],
+    createWorker: (url, options) => {
+      runnerFallbackUrls.push(url.href)
+      return new Worker(url, options)
+    },
+  })
+  try {
+    assert.equal((await runnerWithFallback.run(job)).root.root, base)
+    assert.deepEqual(runnerFallbackUrls, [realWorkerUrl.href])
+  } finally {
+    runnerWithFallback.close()
+  }
+
+  const runnerNoFiles = createResolveRunner({
+    workerUrl: missingUrl,
+    fallbackWorkerUrls: () => [missingUrl],
+  })
+  try {
+    assert.equal((await runnerNoFiles.run(job)).root.root, base)
+  } finally {
+    runnerNoFiles.close()
+  }
+
+  // A persistent worker that hits MODULE_NOT_FOUND on startup recovers the pending request via fresh().
+  const freshCalls = []
+  const runnerRace = createResolveRunner({
+    workerUrl: realWorkerUrl,
+    createWorker: () => {
+      const worker = Object.assign(new EventEmitter(), { unref() {}, terminate() {}, postMessage() {} })
+      queueMicrotask(() => worker.emit("error", Object.assign(new Error("Cannot find module '/gone/admission-worker.js'"), { code: "ERR_MODULE_NOT_FOUND" })))
+      return worker
+    },
+    fresh: async (next) => {
+      freshCalls.push(next.kind)
+      return runAdmissionJob(next)
+    },
+  })
+  try {
+    assert.equal((await runnerRace.run(job)).root.root, base)
+    assert.deepEqual(freshCalls, ["resolve"])
+  } finally {
+    runnerRace.close()
+  }
 })

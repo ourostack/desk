@@ -30,3 +30,27 @@ test("once loaded, the identity is the loaded folder, its version and the mirror
 test("an unreadable manifest leaves the version null instead of failing", () => {
   assert.equal(runtimeIdentity({ env: { DESK_PLUGIN_ROOT: path.join(path.sep, "no", "such", "folder") } }).plugin.version, null)
 })
+
+test("when a serving copy's plugin.json disappears after load, its retained version stays reported and plugin_manifest is missing", () => {
+  const gone = path.join(path.sep, "no", "such", "folder")
+  const mirror = path.join(gone, "source-mirror", "deadbeef")
+  assert.deepEqual(
+    runtimeIdentity({ env: { DESK_PLUGIN_ROOT: "/elsewhere" }, runtime: { plugin_root: gone, plugin_version: "3.2.1198", source_mirror_path: mirror } }),
+    {
+      plugin: { name: "desk", version: "3.2.1198" },
+      plugin_root: gone,
+      plugin_manifest: "missing",
+      source_mirror_path: mirror,
+      source_mirror_hash: "deadbeef",
+      loaded: true,
+    },
+  )
+  // Before a runtime loads, fallbackVersion preserves the launching copy's version when its manifest vanishes.
+  const preLoad = runtimeIdentity({ env: { DESK_PLUGIN_ROOT: gone }, fallbackVersion: "3.2.1198" })
+  assert.equal(preLoad.plugin.version, "3.2.1198")
+  assert.equal(preLoad.plugin_manifest, "missing")
+  // A loaded runtime with its own plugin_root never borrows the launching copy's fallbackVersion.
+  const loadedMissing = runtimeIdentity({ env: { DESK_PLUGIN_ROOT: "/elsewhere" }, runtime: { plugin_root: gone }, fallbackVersion: "3.2.1198" })
+  assert.equal(loadedMissing.plugin.version, null)
+  assert.equal(loadedMissing.plugin_manifest, undefined)
+})

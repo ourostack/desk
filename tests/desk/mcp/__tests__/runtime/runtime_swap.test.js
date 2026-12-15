@@ -3,15 +3,16 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { EventEmitter } from "node:events"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import * as path from "node:path"
 import { PassThrough } from "node:stream"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { createRuntimeRefresher, refreshIntervalMs, REFRESH_INTERVAL_MS } from "../../../../../plugins/desk/mcp/src/runtime/runtime-swap.js"
 import { defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
+import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 
@@ -243,6 +244,290 @@ test("a fetch or load that fails keeps the serving runtime and says so in runtim
   await finish()
 })
 
+test("when a live serving copy's plugin directory is pruned, doctor retains its version and runtime refresh heals cleanly without Cannot find module", async () => {
+  const base = await mkTempRoot("rs-p-")
+  const deskRoot = path.join(base, "d")
+  mkdirSync(path.join(deskRoot, "_meta"), { recursive: true })
+  mkdirSync(path.join(deskRoot, "_archive"), { recursive: true })
+  const copyPlugin = (dest, version) => {
+    mkdirSync(path.join(dest, "mcp"), { recursive: true })
+    writeFileSync(path.join(dest, "plugin.json"), JSON.stringify({ name: "desk", version }))
+    for (const item of ["index.js", "package.json", "package-lock.json", "src", "artifacts"]) {
+      cpSync(path.join(repoRoot, "plugins", "desk", "mcp", item), path.join(dest, "mcp", item), { recursive: true })
+    }
+  }
+  const livePlugin = path.join(base, "plugins", "sessions", "agency-plugin-1", "desk")
+  const newerCopy = path.join(base, "c", "ouroboros-skills", "desk", "release-copies", "3.2.1199")
+  copyPlugin(livePlugin, "3.2.1198")
+  copyPlugin(newerCopy, "3.2.1199")
+  writeFileSync(path.join(newerCopy, ".complete.json"), JSON.stringify({ version: "3.2.1199" }))
+
+  const { main: liveMain } = await import(pathToFileURL(path.join(livePlugin, "mcp", "index.js")).href)
+  const input = new PassThrough()
+  let mode = "current"
+  const env = osEnv({
+    HOME: base,
+    XDG_CACHE_HOME: path.join(base, "c"),
+    XDG_STATE_HOME: path.join(base, "s"),
+    AGENCY_ENGINE: "copilot",
+    AGENCY_SESSION_ID: "pruned-session",
+    DESK_RUNTIME_REFRESH_MINUTES: "0.0001",
+  })
+  const handle = await liveMain({
+    argv: ["--root", deskRoot],
+    env,
+    cwd: deskRoot,
+    homeDir: base,
+    stateHome: path.join(base, "s"),
+    input,
+    output: new PassThrough(),
+    stderr: { write: () => true },
+    admissionKickoffMs: 0,
+    readinessPolicy: { semantic: "unsupported" },
+    newestRelease: async ({ running }) => {
+      if (mode === "offline") return { state: "fell_back", running, latest: undefined, reason: "it could not read the release channel's version (offline)" }
+      if (mode === "current" || running === "3.2.1199") return { state: "current", running, latest: running ?? "3.2.1199" }
+      return { state: "loaded", running, latest: "3.2.1199", mcpRoot: path.join(newerCopy, "mcp") }
+    },
+  })
+  try {
+    await until(() => handle.admission.snapshot().state === "ready")
+    const doctorBefore = payload(await handle.session.callTool({ name: "desk_doctor", input: {} }))
+    assert.equal(doctorBefore.runtime.plugin.version, "3.2.1198")
+    assert.equal(doctorBefore.runtime.plugin_manifest, undefined)
+
+    // Prune the entire live plugin directory while the server keeps serving.
+    mode = "offline"
+    removeTreeSync(livePlugin)
+
+    const doctorMissing = payload(await handle.session.callTool({ name: "desk_doctor", input: {} }))
+    assert.equal(doctorMissing.runtime.plugin.version, "3.2.1198", "runtime doctor never returns null after post-start manifest pruning")
+    assert.equal(doctorMissing.runtime.plugin_manifest, "missing")
+    assert.match(doctorMissing.summary, /plugin\.json is gone from disk/u)
+    const previewMissing = payload(await handle.session.callTool({ name: "desk_doctor", input: { format: "preview" } }))
+    assert.equal(previewMissing.desk_version, "3.2.1198")
+    const compactMissing = payload(await handle.session.callTool({ name: "desk_status", input: {} }))
+    assert.equal(compactMissing.state, "ready")
+    assert.equal(compactMissing.plugin_version, "3.2.1198")
+    assert.equal(compactMissing.runtime.plugin_manifest, "missing")
+
+    // With no replacement reachable yet, refresh degrades cleanly instead of throwing Cannot find module.
+    const offlineFailed = await until(async () => {
+      const runtime = await status(handle.session)
+      return runtime.refresh?.state === "failed" ? runtime : null
+    })
+    assert.doesNotMatch(offlineFailed.refresh.reason, /Cannot find module|the check threw/u)
+    assert.equal(offlineFailed.plugin.version, "3.2.1198")
+    assert.equal(offlineFailed.plugin_manifest, "missing")
+
+    // Once a surviving release copy is available, refresh loads and swaps to it without Cannot find module.
+    mode = "heal"
+    await pause(20)
+    const swapped = await until(async () => {
+      const runtime = await status(handle.session)
+      return runtime.swapped_at === undefined ? null : runtime
+    })
+    assert.equal(swapped.plugin.version, "3.2.1199")
+    assert.equal(swapped.from, "3.2.1198")
+    assert.equal(swapped.plugin_manifest, undefined)
+    assert.equal(swapped.newest_release.plugin_copy, "3.2.1198")
+
+    // Subsequent refresh settles to current instead of looping or failing again.
+    await pause(20)
+    const settled = await until(async () => {
+      const runtime = await status(handle.session)
+      return runtime.refresh?.state === "current" ? runtime : null
+    })
+    assert.equal(settled.plugin.version, "3.2.1199")
+    const doctorHealed = payload(await handle.session.callTool({ name: "desk_doctor", input: {} }))
+    assert.equal(doctorHealed.runtime.plugin.version, "3.2.1199")
+    assert.equal(doctorHealed.runtime.plugin_manifest, undefined)
+  } finally {
+    input.end()
+    await handle.closed
+  }
+})
+
+test("in-repo main retains launchPluginVersion on plugin_copy, reports pruned manifest via doctor and compact status, and reuses the cached newest-release loader", async () => {
+  const base = await mkTempRoot("runtime-swap-inrepo-pruned-")
+  const deskRoot = path.join(base, "desk")
+  mkdirSync(path.join(deskRoot, "_meta"), { recursive: true })
+  mkdirSync(path.join(deskRoot, "_archive"), { recursive: true })
+  const launchPlugin = path.join(base, "launch-plugin")
+  mkdirSync(path.join(launchPlugin, "mcp"), { recursive: true })
+  writeFileSync(path.join(launchPlugin, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.1198" }))
+  const newerMcp = await copyOf(base, "3.2.1199")
+  let mode = "current"
+  const input = new PassThrough()
+  const handle = await main({
+    argv: ["--root", deskRoot],
+    env: osEnv({ HOME: base, DESK_RUNTIME_REFRESH_MINUTES: "0.0001" }),
+    cwd: deskRoot,
+    homeDir: base,
+    mcpRoot: path.join(launchPlugin, "mcp"),
+    stateHome: path.join(base, "state"),
+    input,
+    output: new PassThrough(),
+    stderr: { write: () => true },
+    admissionKickoffMs: 0,
+    runtimeInspector: null,
+    readinessPolicy: { semantic: "unsupported" },
+    offload: async (job) => resolveAdmissionInputs(job.input),
+    newestRelease: async ({ running }) => (
+      mode === "current"
+        ? { state: "current", running, latest: running }
+        : { state: "loaded", running, latest: "3.2.1199", mcpRoot: newerMcp }
+    ),
+    runtimeImporter: async ({ mcpRoot: from }) => runtimeNamed(from === newerMcp ? "newer" : "older", { copy: path.resolve(from, "..") }),
+  })
+  try {
+    await until(() => handle.admission.snapshot().state === "ready")
+    removeTreeSync(path.join(launchPlugin, "plugin.json"))
+    const doctorMissing = payload(await handle.session.callTool({ name: "desk_doctor", input: {} }))
+    assert.equal(doctorMissing.runtime.plugin.version, "3.2.1198")
+    assert.equal(doctorMissing.runtime.plugin_manifest, "missing")
+    assert.match(doctorMissing.summary, /plugin\.json is gone from disk/u)
+    const preview = payload(await handle.session.callTool({ name: "desk_doctor", input: { format: "preview" } }))
+    assert.equal(preview.desk_version, "3.2.1198")
+    const compact = payload(await handle.session.callTool({ name: "desk_status", input: {} }))
+    assert.equal(compact.plugin_version, "3.2.1198")
+    assert.equal(compact.runtime.plugin_manifest, "missing")
+
+    mode = "heal"
+    await pause(20)
+    const swapped = await until(async () => {
+      const runtime = await status(handle.session)
+      return runtime.swapped_at === undefined ? null : runtime
+    })
+    assert.equal(swapped.plugin.version, "3.2.1199")
+    assert.equal(swapped.from, "3.2.1198")
+    assert.equal(swapped.newest_release.plugin_copy, "3.2.1198")
+  } finally {
+    input.end()
+    await handle.closed
+  }
+})
+
+test("in-repo main with the shipped importer and real runInWorker loads, refreshes with cached newest-release, and supplies mirror fallback URLs", async () => {
+  const base = await mkTempRoot("rs-w-")
+  const deskRoot = path.join(base, "d")
+  mkdirSync(path.join(deskRoot, "_meta"), { recursive: true })
+  mkdirSync(path.join(deskRoot, "_archive"), { recursive: true })
+  const input = new PassThrough()
+  const handle = await main({
+    argv: ["--root", deskRoot],
+    env: osEnv({ HOME: base, XDG_CACHE_HOME: path.join(base, "c"), XDG_STATE_HOME: path.join(base, "s"), DESK_RUNTIME_REFRESH_MINUTES: "0.0001" }),
+    cwd: deskRoot,
+    homeDir: base,
+    stateHome: path.join(base, "s"),
+    input,
+    output: new PassThrough(),
+    stderr: { write: () => true },
+    admissionKickoffMs: 0,
+    readinessPolicy: { semantic: "unsupported" },
+  })
+  try {
+    await until(() => handle.admission.snapshot().state === "ready")
+    const runtime = await until(async () => {
+      const s = await status(handle.session)
+      return s.refresh?.state === "not_applicable" ? s : null
+    })
+    assert.equal(runtime.plugin.version, runningVersion)
+    assert.equal(runtime.refresh.reason, "a test run")
+  } finally {
+    input.end()
+    await handle.closed
+  }
+
+  // Trigger a second real runtime job after the mirror is loaded so fallbackWorkerUrls supplies the mirror worker URL.
+  const copy = path.join(base, "rc")
+  mkdirSync(path.join(copy, "mcp"), { recursive: true })
+  writeFileSync(path.join(copy, "plugin.json"), JSON.stringify({ name: "desk", version: NEWER }))
+  for (const item of ["index.js", "package.json", "package-lock.json", "src", "artifacts"]) {
+    cpSync(path.join(repoRoot, "plugins", "desk", "mcp", item), path.join(copy, "mcp", item), { recursive: true })
+  }
+  let refreshState = "current"
+  const input2 = new PassThrough()
+  const handle2 = await main({
+    argv: ["--root", deskRoot],
+    env: osEnv({ HOME: base, XDG_CACHE_HOME: path.join(base, "c"), XDG_STATE_HOME: path.join(base, "s"), DESK_RUNTIME_REFRESH_MINUTES: "0.0001" }),
+    cwd: deskRoot,
+    homeDir: base,
+    stateHome: path.join(base, "s"),
+    input: input2,
+    output: new PassThrough(),
+    stderr: { write: () => true },
+    admissionKickoffMs: 0,
+    readinessPolicy: { semantic: "unsupported" },
+    newestRelease: async ({ running }) => (
+      refreshState === "current" || running === NEWER
+        ? { state: "current", running, latest: running }
+        : { state: "loaded", running, latest: NEWER, mcpRoot: path.join(copy, "mcp") }
+    ),
+  })
+  try {
+    await until(() => handle2.admission.snapshot().state === "ready")
+    refreshState = "upgrade"
+    const swapped = await until(async () => {
+      const s = await status(handle2.session)
+      return s.swapped_at === undefined ? null : s
+    })
+    assert.equal(swapped.plugin.version, NEWER)
+    assert.equal(swapped.from, runningVersion)
+  } finally {
+    input2.end()
+    await handle2.closed
+  }
+})
+
+test("a serving copy that started with no readable plugin.json swaps cleanly with from: null", async () => {
+  const base = await mkTempRoot("runtime-swap-unreadable-start-")
+  const deskRoot = path.join(base, "desk")
+  mkdirSync(path.join(deskRoot, "_meta"), { recursive: true })
+  mkdirSync(path.join(deskRoot, "_archive"), { recursive: true })
+  const missingStart = path.join(base, "no-manifest")
+  mkdirSync(path.join(missingStart, "mcp"), { recursive: true })
+  const newerMcp = await copyOf(base, NEWER)
+  let stage = "initial"
+  const input = new PassThrough()
+  const handle = await main({
+    argv: ["--root", deskRoot],
+    env: osEnv({ HOME: base, DESK_RUNTIME_REFRESH_MINUTES: "0.0001" }),
+    cwd: deskRoot,
+    homeDir: base,
+    mcpRoot: path.join(missingStart, "mcp"),
+    stateHome: path.join(base, "state"),
+    input,
+    output: new PassThrough(),
+    stderr: { write: () => true },
+    admissionKickoffMs: 0,
+    runtimeInspector: null,
+    readinessPolicy: { semantic: "unsupported" },
+    offload: async (job) => resolveAdmissionInputs(job.input),
+    newestRelease: async ({ running }) => (
+      stage === "initial"
+        ? { state: "current", running, latest: NEWER }
+        : { state: "loaded", running, latest: NEWER, mcpRoot: newerMcp }
+    ),
+    runtimeImporter: async ({ mcpRoot: from }) => runtimeNamed(from === newerMcp ? "newer" : "unreadable", { copy: path.resolve(from, "..") }),
+  })
+  try {
+    await until(() => handle.admission.snapshot().state === "ready")
+    assert.equal((await status(handle.session)).plugin.version, null)
+    stage = "swap"
+    await pause(20)
+    const swapped = await until(async () => {
+      const s = await status(handle.session)
+      return s.swapped_at === undefined ? null : s
+    })
+    assert.equal(swapped.plugin.version, NEWER)
+    assert.equal(swapped.from, null)
+  } finally {
+    input.end()
+    await handle.closed
+  }
+})
+
 test("a pinned runtime, or a switch turned off, is never refreshed", async () => {
   const pinned = await serveWith({ pin: { runtimeCacheDir: "/pinned" }, release: async () => assert.fail("not asked"), importer: async () => runtimeNamed("older") })
   const runtime = await until(async () => {
@@ -262,6 +547,7 @@ test("a runtime that cannot say what it is is not swapped in, and no check start
   const pending = [
     { latest: "9.9.9", loaded: { runtimeServer: {}, runtimeStatus: { get plugin_root() { throw new Error("unreadable") } } } },
     { latest: "9.9.10", loaded: { runtimeServer: {}, runtimeStatus: { plugin_root: missingManifestDir } } },
+    { latest: "9.9.11", loaded: { runtimeServer: {}, runtimeStatus: { plugin_root: missingManifestDir, plugin_version: "9.9.11" } } },
   ]
   const refresher = {
     ready: false,
@@ -297,9 +583,12 @@ test("a runtime that cannot say what it is is not swapped in, and no check start
   assert.equal(payload(await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).served_by, "older")
   refresher.ready = true
   assert.equal(payload(await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).served_by, "older")
+  refresher.ready = true
+  assert.equal(payload(await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).served_by, "older")
   assert.deepEqual(reasons, [
     ["the 9.9.9 runtime could not say what it is (unreadable)", "9.9.9"],
     ["the 9.9.10 runtime could not say what it is (its plugin.json version was not readable)", "9.9.10"],
+    ["the 9.9.11 runtime could not say what it is (its plugin.json version was not readable)", "9.9.11"],
   ])
   clearInterval(keepAlive)
   input.end()
