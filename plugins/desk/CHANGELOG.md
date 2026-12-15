@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1231 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1149, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1230 — 2026-12-15
 
 `desk-web`'s `wait` command now counts its polling deadline and diagnosis screenshot budget from when the command started, and caps each poll sleep to the time remaining before the wait deadline or stuck threshold in [`mcp/web-auth.cjs`](mcp/web-auth.cjs). Previously, a poll finishing just before the deadline or waking a millisecond early slept another full second and could run into `AUTH_TIMEOUT` instead of returning the page diagnosis.
