@@ -1,1 +1,0 @@
-Background push workers (`sync-push.js`) now check for a strictly newer verified cached Desk release copy when scheduling a push or between retry rounds (after releasing `sync.lock` and waiting the retry delay), hand off cleanly to that newer release's worker, and exit with status `0` instead of staying pinned on an older Desk release during long `pending_checks` waits (#2683).
