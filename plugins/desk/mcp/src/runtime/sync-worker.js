@@ -71,6 +71,7 @@ import { deliveryIsPublication } from "../util/main-publish.js"
 import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
+import { findNewerReleaseScript } from "./newest-release.js"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
 
@@ -1067,6 +1068,46 @@ function recordBlocked({
   return { result: "blocked", reason, unpushed: count }
 }
 
+function defaultFindNewerSyncPushScript({ env }) {
+  return findNewerReleaseScript({ env, scriptPath: SYNC_PUSH_SCRIPT, relativeEntry: "mcp/scripts/sync-push.js" })
+}
+
+function resolveWorkerLaunch({ env, findNewerScript = defaultFindNewerSyncPushScript }) {
+  try {
+    const newer = findNewerScript({ env })
+    if (newer != null) {
+      return {
+        version: newer.version,
+        script: newer.script,
+        env: { ...env, DESK_PLUGIN_ROOT: newer.pluginRoot },
+      }
+    }
+  } catch {
+    // Never let a release-copy lookup failure block scheduling or handing off a push.
+  }
+  return { version: null, script: SYNC_PUSH_SCRIPT, env }
+}
+
+function ignoreChildError() {}
+
+function handOffToNewerRelease({ root, env, findNewerScript, spawnImpl = spawn }) {
+  const launch = resolveWorkerLaunch({ env, findNewerScript })
+  if (launch.version === null) return null
+  try {
+    const child = spawnImpl(process.execPath, [launch.script, "--root", root, "--debounce-ms", "0"], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: launch.env,
+    })
+    child.on("error", ignoreChildError)
+    child.unref()
+    return { result: "handed_off", to: launch.version }
+  } catch {
+    return null
+  }
+}
+
 /**
  * Runs the whole worker cycle for `root`: acquire the lock (exit quietly on
  * contention), debounce, commit the task logs waiting for a commit once they
@@ -1081,16 +1122,25 @@ function recordBlocked({
  * `fileProblem`, `stderr`, `quietMs` and `maxWaitMs` are test seams.
  */
 export async function runPushWorker(options) {
+  const env = options.env ?? process.env
   const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS
   const sleep = (options.clock ?? REAL_CLOCK).sleep
   for (let attempt = 0; ; attempt += 1) {
     const result = await pushRounds(options)
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     if (result?.result !== "blocked") return result
-    const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env: options.env })?.publication?.pending_checks === true
+    const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
     if (!pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
     const effectiveDelays = pending && options.retryDelaysMs === undefined ? PENDING_RETRY_DELAYS_MS : delays
     await sleep(effectiveDelays[Math.min(attempt, effectiveDelays.length - 1)] ?? 60_000)
+    // Hand off after pushRounds released sync.lock and the retry delay elapsed, so an older worker never stays pinned across a Desk release.
+    const handedOff = handOffToNewerRelease({
+      root: options.root,
+      env,
+      findNewerScript: options.findNewerScript,
+      spawnImpl: options.spawnHandoff,
+    })
+    if (handedOff !== null) return handedOff
   }
 }
 
@@ -1157,12 +1207,13 @@ async function pushRound({
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn }) {
-  const child = spawnImpl(process.execPath, [SYNC_PUSH_SCRIPT, "--root", root, "--debounce-ms", String(debounceMs)], {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript }) {
+  const launch = resolveWorkerLaunch({ env, findNewerScript })
+  const child = spawnImpl(process.execPath, [launch.script, "--root", root, "--debounce-ms", String(debounceMs)], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
-    env,
+    env: launch.env,
   })
   // A spawn that fails asynchronously (EAGAIN, a missing node) never reaches schedulePush's catch, so it is recorded here.
   child.on("error", (error) => recordPushNotStarted({ root, env, error }))
@@ -1283,7 +1334,7 @@ function stripEmbeddedRecovery(rawDetail) {
 export async function runSyncPushCli({ argv = process.argv.slice(2), env = process.env, runWorker = runPushWorker, io = process } = {}) {
   const cli = defineCli({
     name: "sync-push.js",
-    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, busy, skipped, or blocked)."],
+    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, busy, skipped, handed off, or blocked)."],
     command: defineCommand({
       name: "sync-push.js",
       summary: "Push the desk's unpushed commits and report the outcome.",
@@ -1298,7 +1349,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         const root = input.root
         const before = readSyncStatus({ root, env })
         const outcome = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS })
-        if (outcome?.result !== undefined && !["ok", "busy", "skipped", "test_isolation_refused", "blocked"].includes(outcome.result)) {
+        if (outcome?.result !== undefined && !["ok", "busy", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
           throw new Error(redactCredentialLikeText(deskFailure({
             code: "sync_push_unexpected_result",
             thing: "sync-push.js: the sync worker ended in a state it does not know",
@@ -1335,6 +1386,14 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         if (outcome?.result === "busy") return { result: "busy", text: redactCredentialLikeText(describeBusy(root, env)) }
         if (outcome?.result === "skipped") return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${describeSkipped(root, outcome)}; nothing was pushed.`) }
         if (outcome?.result === "test_isolation_refused") return { result: "test_isolation_refused", text: `sync-push.js: skipped: test isolation guard refused the real state folder (${DESK_TEST_REAL_STATE}); nothing was pushed.` }
+        if (outcome?.result === "handed_off") {
+          const to = text(outcome.to)
+          return {
+            result: "handed_off",
+            ...(to === null ? {} : { to }),
+            text: redactCredentialLikeText(`sync-push.js: handed off: started newer Desk${to === null ? "" : ` ${to}`} push worker for ${root}; exiting this older worker.`),
+          }
+        }
         const after = readSyncStatus({ root, env })
         return { result: "ok", text: redactCredentialLikeText(describeOk(before, after)) }
       },

@@ -19,7 +19,7 @@ import { resolveDeskChannel } from "./desk-channel.js"
 import { deskVersion } from "../package-metadata.js"
 import { compareVersions, latestPluginUrl, parseVersion } from "./stale-desk.js"
 import { renameWithRetry } from "../util/rename-retry.js"
-import { looksLikeNodeTestRunner } from "./test-state-guard.js"
+import { isUnderOsTmpdir, looksLikeNodeTestRunner } from "./test-state-guard.js"
 
 const gunzipAsync = promisify(gunzip)
 
@@ -266,4 +266,66 @@ export function newestReleaseLine(result) {
   if (result.state === "loaded") return `${result.migrations_missing === undefined ? "" : `The ${result.latest} copy has no migration runner and Desk could not add it (${result.migrations_missing}); the next session start tries again. `}Desk's tools run ${result.latest}, the newest release; this session's skill list, skill descriptions, agents and tool descriptions come from ${cachedCopy}, and refresh when the Copilot app restarts.`
   if (result.state === "fell_back") return `Desk's tools run ${readable ? `${result.running} from the cached copy` : "the cached copy (its version could not be read)"}${result.latest === undefined ? "" : `, though the newest release is ${result.latest}`}: ${result.reason}. The next session start tries again.`
   return ""
+}
+
+const AGENCY_SESSION_PATH = /[\\/]plugins[\\/]sessions[\\/]agency-plugin-[^\\/]+[\\/]/u
+const SOURCE_MIRROR_PATH = /[\\/]source-mirror[\\/][^\\/]+[\\/]/u
+
+function nonEmptyText(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null
+}
+
+function isInsideDir(target, parent) {
+  return target.startsWith(path.join(parent, "x").slice(0, -1))
+}
+
+function isPackagedPluginRoot(dir, copiesDir) {
+  return isInsideDir(dir, copiesDir) || AGENCY_SESSION_PATH.test(`${dir}${path.sep}`)
+}
+
+function packagedPluginRoot({ env, resolvedScript, resolvedCopiesDir }) {
+  const scriptPluginRoot = path.resolve(resolvedScript, "..", "..", "..")
+  if (isPackagedPluginRoot(scriptPluginRoot, resolvedCopiesDir)) return scriptPluginRoot
+  if (!SOURCE_MIRROR_PATH.test(resolvedScript)) return null
+  const envRoot = nonEmptyText(env.DESK_PLUGIN_ROOT) ?? nonEmptyText(env.CLAUDE_PLUGIN_ROOT)
+  if (envRoot === null) return null
+  const resolvedEnvRoot = path.resolve(envRoot)
+  return isPackagedPluginRoot(resolvedEnvRoot, resolvedCopiesDir) ? resolvedEnvRoot : null
+}
+
+/**
+ * Purely local disk check for a strictly newer, verified cached release copy containing `relativeEntry`
+ * (for example `mcp/scripts/sync-push.js`). Only activates when the running script belongs to a packaged
+ * Desk copy (a cached release copy, an Agency session copy, or a runtime source mirror launched from one),
+ * never from a developer checkout, and never reads outside the OS temp folder under `node:test`.
+ * Returns `{ version, pluginRoot, script }` for the highest verified semver strictly newer than the
+ * running copy, or `null`. Never throws and never makes network calls.
+ */
+export function findNewerReleaseScript({ env, scriptPath, relativeEntry, homeDir = os.homedir(), copiesDir }) {
+  if (String(env[SWITCH] ?? "").trim() === "0") return null
+  const headless = String(env.DESK_FACTORY_HEADLESS ?? "")
+  if (headless !== "" && headless !== "0") return null
+  const resolvedCopiesDir = path.resolve(copiesDir ?? releaseCopiesDir({ env, homeDir }))
+  if (!isUnderOsTmpdir(resolvedCopiesDir) && looksLikeNodeTestRunner(env)) return null
+  const resolvedScript = path.resolve(scriptPath)
+  const ownRoot = packagedPluginRoot({ env, resolvedScript, resolvedCopiesDir })
+  const running = ownRoot === null ? null : deskVersion({ DESK_PLUGIN_ROOT: ownRoot })
+  if (parseVersion(running) === null) return null
+  let names
+  try {
+    names = readdirSync(resolvedCopiesDir)
+  } catch {
+    return null
+  }
+  const entryParts = relativeEntry.split("/")
+  const candidates = names
+    .filter((name) => parseVersion(name) !== null && compareVersions(name, running) > 0)
+    .sort((a, b) => compareVersions(b, a))
+  for (const name of candidates) {
+    if (copyMcpRoot({ copiesDir: resolvedCopiesDir, version: name }) === null) continue
+    const pluginRoot = path.join(resolvedCopiesDir, name)
+    const script = path.join(pluginRoot, ...entryParts)
+    if (existsSync(script)) return { version: name, pluginRoot, script }
+  }
+  return null
 }
