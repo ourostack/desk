@@ -54,7 +54,7 @@ const EFFECTIVE_PREFIX_RE = /\beffective\s+$/iu
 const LOG_HEADING_RE = /^## (\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)\s*$/u
 const FENCE_RE = /^\s*(?:```|~~~)/u
 
-const GIT_TIMEOUT_MS = 3000
+const GIT_TIMEOUT_MS = 10_000
 const GIT_MAX_BUFFER = 16 * 1024 * 1024
 const GIT_LOG_MAX_COMMITS = 1000
 const GIT_STATUS_PATHSPEC_LIMIT = 100
@@ -337,7 +337,7 @@ function runGitSync(deskRoot, args, spawnGit) {
   const fast = spawnGit === spawnSync ? fastGitAnswer(deskRoot, args) : null
   if (fast !== null) return fast
   try {
-    return spawnGit("git", ["-C", deskRoot, ...args], {
+    return spawnGit("git", ["--no-optional-locks", "-C", deskRoot, ...args], {
       windowsHide: true,
       encoding: "utf8",
       timeout: GIT_TIMEOUT_MS,
@@ -352,7 +352,7 @@ async function runGitAsync(deskRoot, args, execGit) {
   const fast = execGit === execFileAsync ? fastGitAnswer(deskRoot, args) : null
   if (fast !== null) return fast
   try {
-    const result = await execGit("git", ["-C", deskRoot, ...args], {
+    const result = await execGit("git", ["--no-optional-locks", "-C", deskRoot, ...args], {
       windowsHide: true,
       encoding: "utf8",
       timeout: GIT_TIMEOUT_MS,
