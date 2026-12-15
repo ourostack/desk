@@ -82,6 +82,11 @@ contract("visual proof requires full-window cross-surface captures, real engine/
 contract("desk-web is the default browser on every harness and an unexpected block is a Desk bug", () => {
   const style = text("plugins/desk/skills/interaction-style/SKILL.md");
   assert.match(style, /poll the tab until the gate clears[\s\S]+`desk-web`\) is the default on every harness, ahead of a host browser skill[\s\S]+signed-in session cookies[\s\S]+extension is for the human-only tap alone[\s\S]+unexpected[\s\S]+is a Desk bug: file it with `friction_add`/u);
+  const catalog = text("plugins/desk/mcp/web-catalog.json");
+  assert.match(catalog, /Copilot[\s\S]+COOKIES_LOCKED[\s\S]+Autopilot/u);
+  const roadmap = text("docs/roadmap/browser.md");
+  assert.match(roadmap, /Non-goal: separate agent-owned profiles[\s\S]+Copilot[\s\S]+Autopilot[\s\S]+COOKIES_LOCKED/u);
+  assert.doesNotMatch(roadmap, /\*\*Managed agent profiles that persist between sessions:\*\*/u);
 });
 contract("a changed requirement names the previous check and its missing coverage", () => {
   const reply = text("plugins/desk/skills/interaction-style/SKILL.md");

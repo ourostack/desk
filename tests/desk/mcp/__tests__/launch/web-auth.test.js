@@ -3837,6 +3837,172 @@ test("wait diagnoses about:blank after a cross-origin redirect or navigation and
   } finally { await sameAdapter.close() }
 })
 
+test("sign-in pages and visible password/OTP prompts attach structured signIn guidance aware of cookiesLocked, while normal pages emit none", async () => {
+  // 1. Ordinary signed-in page with a plain text input emits no signIn guidance.
+  const plainPacket = nativeSnapshot({ type: "text", value: "hello" })
+  const plainNative = fakeDriver({ packet: plainPacket })
+  const plainAdapter = auth.create(plainNative.context, await mkTempRoot("auth-signin-plain-"), 8000, () => {}, {})
+  try {
+    const snap = await plainAdapter.call(["snapshot"])
+    assert.equal(snap.signIn, undefined, "normal signed-in pages stay quiet")
+    const found = await plainAdapter.call(["find", "Password"])
+    assert.equal(found.signIn, undefined)
+    const inter = await plainAdapter.call(["snapshot", "--interactive"])
+    assert.equal(inter.signIn, undefined)
+    const navigated = await plainAdapter.call(["goto", "https://app.example.test/work"])
+    assert.equal(navigated.signIn, undefined)
+  } finally { await plainAdapter.close() }
+
+  // 2. Visible password prompt on an ordinary mine copy attaches signIn with reason: "session_not_present".
+  const pwdNative = fakeDriver({ packet: nativeSnapshot({ type: "password" }) })
+  const pwdAdapter = auth.create(pwdNative.context, await mkTempRoot("auth-signin-pwd-"), 8000, () => {}, {})
+  try {
+    const snap = await pwdAdapter.call(["snapshot"])
+    assert.equal(snap.signIn.state, "needs_live_browser")
+    assert.equal(snap.signIn.reason, "session_not_present")
+    assert.equal(snap.signIn.headless, true)
+    assert.match(snap.signIn.keepWorking, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+    assert.match(snap.signIn.keepWorking, /browser_context/u)
+    assert.deepEqual(vagueFailuresIn(snap.signIn.note), [])
+    assert.deepEqual(vagueFailuresIn(snap.signIn.keepWorking), [])
+    const inter = await pwdAdapter.call(["snapshot", "--interactive"])
+    assert.equal(inter.signIn.reason, "session_not_present")
+    const found = await pwdAdapter.call(["find", "Password"])
+    assert.equal(found.signIn.reason, "session_not_present")
+  } finally { await pwdAdapter.close() }
+
+  // 3. IdP URLs (including /login, OAuth authorize, Auth0, Entra) on a cookiesLocked copy attach reason: "cookies_locked" and never advise reopening mine.
+  for (const authUrl of [
+    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    "https://corp.auth0.com/u/login",
+    "https://id.atlassian.com/login",
+    "https://app.example.test/oauth2/authorize?client_id=1",
+  ]) {
+    const lockedNative = fakeDriver({ packet: nativeSnapshot({ type: "text", value: "" }) })
+    lockedNative.page.url = () => authUrl
+    const lockedAdapter = auth.create(lockedNative.context, await mkTempRoot("auth-signin-locked-"), 8000, () => {}, { cookiesLocked: true })
+    try {
+      const reply = await lockedAdapter.call(["goto", authUrl])
+      assert.equal(reply.signIn.state, "needs_live_browser")
+      assert.equal(reply.signIn.reason, "cookies_locked")
+      assert.equal(reply.signIn.headless, true)
+      assert.match(reply.signIn.note, /EBUSY/u)
+      assert.match(reply.signIn.note, /reopening mine hits the same lock/u)
+      assert.match(reply.signIn.keepWorking, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+      assert.doesNotMatch(reply.signIn.keepWorking, /open a new.*mine/iu)
+      assert.deepEqual(vagueFailuresIn(reply.signIn.note), [])
+      assert.deepEqual(vagueFailuresIn(reply.signIn.keepWorking), [])
+    } finally { await lockedAdapter.close() }
+  }
+
+  // 3b. Non-login vendor subdomains (dashboards, docs, community, admin portals) emit no signIn.
+  for (const nonIdpUrl of [
+    "https://manage.auth0.com/dashboard/us/my-tenant/applications",
+    "https://community.auth0.com/t/pkce-guide/12345",
+    "https://developers.onelogin.com/api-docs/2/getting-started/dev-overview",
+    "https://admin-12345.duosecurity.com/users",
+  ]) {
+    const quietNative = fakeDriver({ packet: nativeSnapshot({ type: "text", value: "" }) })
+    quietNative.page.url = () => nonIdpUrl
+    const quietAdapter = auth.create(quietNative.context, await mkTempRoot("auth-signin-non-idp-"), 8000, () => {}, { cookiesLocked: true })
+    try {
+      const reply = await quietAdapter.call(["goto", nonIdpUrl])
+      assert.equal(reply.signIn, undefined, `${nonIdpUrl} must not emit signIn`)
+    } finally { await quietAdapter.close() }
+  }
+
+  // 3c. Readonly, disabled, aria-hidden, and new-password inputs on signed-in pages stay redacted without emitting signIn.
+  for (const extraAttrs of [
+    ["readonly", ""],
+    ["disabled", ""],
+    ["aria-hidden", "true"],
+    ["autocomplete", "new-password"],
+  ]) {
+    const maskedPacket = nativeSnapshot({ type: "password", value: PASSWORD })
+    const keyIdx = maskedPacket.strings.push(extraAttrs[0]) - 1
+    const valIdx = maskedPacket.strings.push(extraAttrs[1]) - 1
+    maskedPacket.documents[0].nodes.attributes[3].push(keyIdx, valIdx)
+    const maskedNative = fakeDriver({ packet: maskedPacket })
+    const maskedAdapter = auth.create(maskedNative.context, await mkTempRoot("auth-signin-masked-"), 8000, () => {}, { cookiesLocked: true })
+    try {
+      const reply = await maskedAdapter.call(["snapshot"])
+      assert.equal(reply.signIn, undefined, `${extraAttrs[0]}=${extraAttrs[1]} must not trigger signIn`)
+      assert.equal(reply.text.includes(PASSWORD), false, "secret redaction stays intact")
+    } finally { await maskedAdapter.close() }
+  }
+
+  // 4. wait timeout on a sign-in redirect with cookiesLocked: true gives Windows EBUSY guidance instead of reopening mine.
+  const waitLocked = fakeDriver({ packet: nativeSnapshot({ type: "text", value: "" }) })
+  waitLocked.page.url = () => "https://id.atlassian.com/login"
+  const waitLockedAdapter = auth.create(waitLocked.context, await mkTempRoot("auth-wait-locked-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200, cookiesLocked: true })
+  try {
+    const stuck = await waitLockedAdapter.call(["wait", "Dashboard"])
+    assert.equal(stuck.diagnosis.signIn, true)
+    assert.equal(stuck.signIn.reason, "cookies_locked")
+    assert.match(stuck.hint, /skipped Windows Edge's locked Cookies file \(EBUSY\)/u)
+    assert.match(stuck.hint, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+    assert.match(stuck.hint, /reopening mine hits the same lock while Edge is open/u)
+    assert.deepEqual(vagueFailuresIn(stuck.hint), [])
+  } finally { await waitLockedAdapter.close() }
+
+  // 4b. wait timeout on a non-IdP URL showing an inline password modal reconciles hint with signIn.
+  const modalWait = fakeDriver({ packet: nativeSnapshot({ type: "password" }) })
+  modalWait.page.url = () => "https://app.example.test/board"
+  const modalWaitAdapter = auth.create(modalWait.context, await mkTempRoot("auth-wait-modal-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200, cookiesLocked: true })
+  try {
+    const stuck = await modalWaitAdapter.call(["wait", "Dashboard"])
+    assert.equal(stuck.diagnosis.signIn, false)
+    assert.equal(stuck.signIn.reason, "cookies_locked")
+    assert.match(stuck.hint, /visible sign-in input; follow signIn to continue in the live browser\./u)
+    assert.deepEqual(vagueFailuresIn(stuck.hint), [])
+  } finally { await modalWaitAdapter.close() }
+
+  // 5. followSso landing on login.microsoft.com, federated IdP, github.com/login, or an inline password prompt reports needs_person (never renewed).
+  for (const [landingUrl, usePassword] of [
+    ["https://login.microsoftonline.com/common/oauth2/authorize", false],
+    ["https://login.microsoft.com/common/oauth2/authorize", false],
+    ["https://corp.okta.com/app/github/sso/saml", false],
+    ["https://github.com/login", false],
+    ["https://app.example.test/custom-auth-step", true],
+  ]) {
+    const ssoPacket = buttonSnapshot("Continue")
+    const ssoLocked = fakeDriver({ packet: ssoPacket })
+    let ssoUrl = "https://github.com/enterprises/example/sso"
+    ssoLocked.page.url = () => ssoUrl
+    ssoLocked.page.goto = async () => { ssoLocked.calls.push(["goto"]) }
+    const ssoLockedAdapter = auth.create(ssoLocked.context, await mkTempRoot("auth-sso-locked-"), 8000, () => {}, { cookiesLocked: true })
+    try {
+      const pending = ssoLockedAdapter.call(["goto", "https://github.com/teams-example/app/pull/1"])
+      setTimeout(() => {
+        ssoUrl = landingUrl
+        if (usePassword) {
+          // Turn the button snapshot's input into a visible password prompt after Continue.
+          const doc = ssoPacket.documents[0]
+          const add = (text) => ssoPacket.strings.push(text) - 1
+          const row = doc.nodes.nodeType.length
+          doc.nodes.parentIndex.push(2)
+          doc.nodes.nodeType.push(1)
+          doc.nodes.nodeName.push(add("INPUT"))
+          doc.nodes.nodeValue.push(-1)
+          doc.nodes.backendNodeId.push(999)
+          doc.nodes.attributes.push([add("type"), add("password")])
+          doc.nodes.inputValue.index.push(row)
+          doc.nodes.inputValue.value.push(-1)
+          doc.layout.nodeIndex.push(row)
+          doc.layout.styles.push(doc.layout.styles[0].slice())
+          doc.layout.bounds.push([0, 0, 100, 20])
+          doc.layout.text.push(-1)
+        }
+      }, 250)
+      const reply = await pending
+      assert.equal(reply.sso.state, "needs_person", `${landingUrl} must report needs_person, never renewed`)
+      assert.equal(reply.sso.reason, "cookies_locked")
+      assert.equal(reply.sso.headless, true)
+      assert.equal(reply.signIn, undefined, "sso report already carries sign-in routing without duplicating signIn")
+    } finally { await ssoLockedAdapter.close() }
+  }
+})
+
 test("in a real page, cross-origin redirect blank landing auto-recovers on first goto and delayed blanking is diagnosed by wait (#2082)", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
   const http = await import("node:http")
   const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)

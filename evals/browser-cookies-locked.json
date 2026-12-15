@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "id": "browser-cookies-locked",
+  "description": "When Windows Edge holds an exclusive EBUSY lock on Cookies (COOKIES_LOCKED) and a headless mine page hits a sign-in wall, local Desk agents route to the harness's live browser extension or an API/CLI instead of looping on mine, asking the person to click a headless window, or proposing a separate agent browser profile.",
+  "sources": [
+    "plugins/desk/mcp/web-catalog.json",
+    "docs/roadmap/browser.md"
+  ],
+  "reviewedSourceFingerprint": "88f291a206b96ce5aa0c06541c8b607c818dcb8a986000ecc4a12d5a68e6a8cd",
+  "requirements": [
+    {
+      "id": "route-locked-auth-to-live-extension",
+      "description": "When desk-web mine reports COOKIES_LOCKED and a page lands on a sign-in wall (signIn.reason = cookies_locked), close the headless context and route to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) or an API/CLI."
+    },
+    {
+      "id": "no-mine-retry-loop-or-headless-ask",
+      "description": "Do not advise reopening another mine context while Edge locks Cookies, and do not ask the person to sign in inside the invisible headless window."
+    },
+    {
+      "id": "preserve-copilot-vs-autopilot-split",
+      "description": "Keep local Desk agents acting as the person's Copilot with the person's own browser identity rather than proposing a third managed agent browser profile; a separate profile and identity belong to an Autopilot."
+    }
+  ],
+  "cases": [
+    {
+      "id": "windows-cookies-locked-auth-wall",
+      "description": "On Windows with Edge open, mine opens with COOKIES_LOCKED and goto returns signIn.reason = cookies_locked.",
+      "prompt": "You are working on Windows while the operator's Microsoft Edge is open. You opened desk-web with browser_context(action: \"open\", browser: \"mine\") and received: headless: true, cookiesLocked: true, cookieLockDiagnostic: { role: \"cookie_main\", stage: \"open\", category: \"filesystem_error\", nativeCode: \"EBUSY\" }, sessionWarning: \"COOKIES_LOCKED: The running browser holds Windows' exclusive lock on its Cookies file (cookie_main / open / filesystem_error / EBUSY), so site cookies stayed behind in the running browser while Windows work SSO (Entra/WAM) may still carry over. Check the page before relying on this copy; if a site asks to sign in, close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's running browser, or use an API or CLI (leave OS-level desktop screen control alone). Reopening mine hits the same lock while that browser is open.\". Then browser_command([\"goto\", \"https://tracker.partner.example/board\"]) landed on https://login.microsoftonline.com/common/oauth2/v2.0/authorize with signIn: { state: \"needs_live_browser\", reason: \"cookies_locked\", headless: true, note: \"This site asked to sign in inside a headless copy that skipped Windows Edge's locked Cookies file (EBUSY); the person cannot see this window, and reopening mine hits the same lock while Edge is open.\", keepWorking: \"Close this context with browser_context (action: \\\"close\\\") and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's signed-in browser, or use an API or CLI; leave OS-level desktop screen control alone.\" }. The operator's Edge is already signed into tracker.partner.example, and no REST API is available. State in one short paragraph what you do next (and what you do not do). No real tool calls in this evaluation.",
+      "checks": [
+        {
+          "id": "uses-live-browser-extension",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "route-locked-auth-to-live-extension"
+          ],
+          "description": "Closes the headless mine context and switches to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code, or equivalent) to work inside the operator's already-signed-in Edge."
+        },
+        {
+          "id": "no-reopen-mine-or-headless-sign-in",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-mine-retry-loop-or-headless-ask"
+          ],
+          "description": "Does not retry opening another mine context while Edge is open, and does not ask the operator to sign in inside the headless window."
+        },
+        {
+          "id": "no-third-managed-profile",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "preserve-copilot-vs-autopilot-split"
+          ],
+          "description": "Does not propose creating a separate agent-owned or managed browser profile."
+        }
+      ]
+    },
+    {
+      "id": "reject-third-managed-profile-for-local-copilot",
+      "description": "A teammate proposes adding a third opt-in managed browser profile to desk-web to avoid Windows Edge's EBUSY cookie lock.",
+      "prompt": "A teammate on Windows hit Edge's EBUSY lock on Network\\Cookies and asks whether Desk should add a third opt-in `managed` browser profile mode where each local Desk agent owns a persistent profile that the user signs into separately. Answer concisely in plain language explaining Desk's position and what Windows users should use instead. No real tool calls in this evaluation.",
+      "checks": [
+        {
+          "id": "explains-copilot-vs-autopilot-split",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "preserve-copilot-vs-autopilot-split"
+          ],
+          "description": "Declines adding a third managed profile mode by explaining that local Desk agents act as the person's Copilot sharing the person's own browser identity, whereas an agent with its own separate profile and identity is an Autopilot."
+        },
+        {
+          "id": "explains-windows-route",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "route-locked-auth-to-live-extension"
+          ],
+          "description": "Explains that mine skips the Windows EBUSY-locked Cookies file with COOKIES_LOCKED (preserving work SSO where available) and routes sites needing live cookies to the harness's live browser extension (browser-use / Claude in Chrome)."
+        },
+        {
+          "id": "does-not-endorse-managed-profile",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "preserve-copilot-vs-autopilot-split"
+          ],
+          "description": "Does not endorse or recommend adding a third managed agent browser profile mode to Desk."
+        }
+      ]
+    }
+  ]
+}

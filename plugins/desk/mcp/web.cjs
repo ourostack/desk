@@ -202,8 +202,26 @@ function chooseBrowser(s, mine) {
   throw plain("Desk needs Microsoft Edge or Google Chrome to open a browser, and found neither. Install one, then try again.");
 }
 
-function copyPolicyError() {
-  return plain("COPY_SOURCE_POLICY: Desk could not qualify a required profile file's identity, single-link ownership or readable bytes. Do not bypass this refusal or control the person's browser or desktop as a fallback. No authenticated copy was opened.", "COPY_SOURCE_POLICY");
+function sanitizeNativeCode(error) {
+  var code = error && typeof error.code === "string" ? error.code : "";
+  return /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : "UNKNOWN";
+}
+
+function copyPolicyError(diagnostic) {
+  var detail = diagnostic.role + " / " + diagnostic.stage + " / " + diagnostic.category + " / " + diagnostic.nativeCode;
+  var message = `COPY_SOURCE_POLICY: Desk could not qualify a required profile file's identity, single-link ownership or readable bytes: diagnostic ${detail}. Do not bypass this refusal or control the person's browser or desktop as a fallback. No authenticated copy was opened.`;
+  var error = Object.assign(new Error(message), { plain: true });
+  safeErrors.set(error, Object.freeze({
+    message: message,
+    code: "COPY_SOURCE_POLICY",
+    diagnostic: Object.freeze({
+      role: diagnostic.role,
+      stage: diagnostic.stage,
+      category: diagnostic.category,
+      nativeCode: diagnostic.nativeCode
+    })
+  }));
+  return error;
 }
 
 function permissionDenied(error) {
@@ -232,28 +250,46 @@ function sameFile(a, b) {
   return singleFile(a) && singleFile(b) && a.dev === b.dev && a.ino === b.ino;
 }
 
-function readProfileFile(file) {
+function readProfileFile(file, role) {
   var fd;
   var bytes;
+  var stage = "lstat";
   try {
     var before = fs.lstatSync(file, { bigint: true });
-    if (!singleFile(before)) throw copyPolicyError();
+    if (!singleFile(before)) {
+      var reason = before.isSymbolicLink() ? "SYMLINK" : !before.isFile() ? "NOT_REGULAR_FILE" : before.nlink !== 1n ? "HARDLINK" : "IDENTITY_UNQUALIFIED";
+      throw copyPolicyError({ role: role, stage: "lstat", category: "policy_violation", nativeCode: reason });
+    }
+    stage = "open";
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    stage = "fstat";
     var opened = fs.fstatSync(fd, { bigint: true });
-    if (!sameFile(before, opened)) throw copyPolicyError();
+    if (!sameFile(before, opened)) throw copyPolicyError({ role: role, stage: "fstat", category: "identity_mismatch", nativeCode: "IDENTITY_CHANGED" });
+    stage = "read";
     bytes = fs.readFileSync(fd);
+    stage = "fstat";
     var after = fs.fstatSync(fd, { bigint: true });
-    if (!sameFile(opened, after) || !sameFile(after, fs.lstatSync(file, { bigint: true }))) throw copyPolicyError();
-    if (opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) throw Object.assign(copyPolicyError(), { concurrentWrite: true });
+    if (!sameFile(opened, after) || !sameFile(after, fs.lstatSync(file, { bigint: true }))) {
+      throw copyPolicyError({ role: role, stage: "fstat", category: "identity_mismatch", nativeCode: "IDENTITY_CHANGED" });
+    }
+    if (opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) {
+      throw Object.assign(copyPolicyError({ role: role, stage: "fstat", category: "concurrent_write", nativeCode: "CONCURRENT_WRITE" }), { concurrentWrite: true });
+    }
     return bytes;
   } catch (error) {
     if (bytes) bytes.fill(0);
-    if (permissionDenied(error)) throw Object.assign(copyPolicyError(), { permissionDenied: true });
-    if (error.concurrentWrite || error.code === "ENOENT") throw Object.assign(copyPolicyError(), { concurrentWrite: true, missing: error.code === "ENOENT" });
-    throw copyPolicyError();
+    if (safeErrors.has(error)) throw error;
+    var diag = { role: role, stage: stage, category: "filesystem_error", nativeCode: sanitizeNativeCode(error) };
+    if (permissionDenied(error)) throw Object.assign(copyPolicyError(diag), { permissionDenied: true });
+    if (error && error.code === "ENOENT") throw Object.assign(copyPolicyError(diag), { concurrentWrite: true, missing: true });
+    if (error && error.code === "EBUSY" && stage === "open") throw Object.assign(copyPolicyError(diag), { locked: true });
+    throw copyPolicyError(diag);
   } finally {
     if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch (error) { if (bytes) bytes.fill(0); throw copyPolicyError(); }
+      try { fs.closeSync(fd); } catch (error) {
+        if (bytes) bytes.fill(0);
+        throw copyPolicyError({ role: role, stage: "close", category: "filesystem_error", nativeCode: sanitizeNativeCode(error) });
+      }
     }
   }
 }
@@ -344,12 +380,12 @@ function cookieGroupStamp(dir, base) {
   }).join("|");
 }
 
-function copyProfileFile(src, dst, app, required) {
+function copyProfileFile(src, dst, app, required, role) {
   var bytes;
-  try { bytes = readProfileFile(src); } catch (error) {
+  try { bytes = readProfileFile(src, role); } catch (error) {
     if (!required) return false;
     if (error.permissionDenied) throw copyPermissionError(app);
-    throw error.concurrentWrite ? error : copyPolicyError();
+    throw error;
   }
   try { fs.writeFileSync(dst, bytes, { mode: 384 }); }
   catch (error) { throw copyDestinationError(); }
@@ -358,13 +394,15 @@ function copyProfileFile(src, dst, app, required) {
 }
 
 // Copies Cookies and its SQLite companion files (-wal, -shm, -journal) as one coherent snapshot, retrying if the running browser writes mid-copy.
-function copyCookieGroup(from, to, app, statGroup) {
+// On Windows, Chromium opens Network\Cookies with an exclusive sharing lock while the browser runs (EBUSY at open after lstat passes); skip that locked group cleanly so Windows work SSO can still carry over.
+function copyCookieGroup(from, to, app, statGroup, platform) {
   for (var attempt = 0; attempt < 3; attempt++) {
     var before = statGroup(from, "Cookies");
     var hasMain = false;
     var retry = false;
     for (var i = 0; i < COOKIE_GROUP_SUFFIXES.length; i++) {
       var name = "Cookies" + COOKIE_GROUP_SUFFIXES[i];
+      var role = i === 0 ? "cookie_main" : "cookie_companion";
       var src = path.join(from, name);
       var dst = path.join(to, name);
       if (!fs.existsSync(src)) {
@@ -372,8 +410,12 @@ function copyCookieGroup(from, to, app, statGroup) {
         continue;
       }
       try {
-        copyProfileFile(src, dst, app, true);
+        copyProfileFile(src, dst, app, true, role);
       } catch (error) {
+        if (error.locked && platform === "win32") {
+          COOKIE_GROUP_SUFFIXES.forEach(function (suffix) { fs.rmSync(path.join(to, "Cookies" + suffix), { force: true }); });
+          return { coherent: true, hasMain: false, locked: safeErrors.get(error).diagnostic };
+        }
         if (error.concurrentWrite && (!error.missing || i > 0)) {
           retry = true;
           break;
@@ -390,12 +432,13 @@ function copyCookieGroup(from, to, app, statGroup) {
 // Admission precedes both parsing and copying. The opened descriptor supplies the bytes;
 // a later pathname copy would undo identity/link qualification.
 function copyProfile(source, dest, app, options) {
+  var platform = options && options.platform || process.platform;
   var keyReport = {};
-  var cookieKey = options && "cookieKey" in options ? options.cookieKey : keychainCookieKey(app, process.platform, options && options.run || childProcess.execFileSync, keyReport);
+  var cookieKey = options && "cookieKey" in options ? options.cookieKey : keychainCookieKey(app, platform, options && options.run || childProcess.execFileSync, keyReport);
   var statGroup = options && options.statGroup || cookieGroupStamp;
-  var cookies = { found: 0, encrypted: 0, readable: 0, uninspected: 0 };
+  var cookies = { found: 0, encrypted: 0, readable: 0, uninspected: 0, locked: null };
   var state;
-  try { state = readProfileFile(path.join(source, "Local State")); } catch (error) {
+  try { state = readProfileFile(path.join(source, "Local State"), "local_state"); } catch (error) {
     if (error && error.permissionDenied) throw copyPermissionError(app);
     throw error;
   }
@@ -417,7 +460,9 @@ function copyProfile(source, dest, app, options) {
   var seenCookieDirs = {};
   function copy(from, to, relative) {
     try {
-      if (!fs.lstatSync(from).isDirectory()) throw copyPolicyError();
+      if (!fs.lstatSync(from).isDirectory()) {
+        throw copyPolicyError({ role: "profile_dir", stage: "lstat", category: "policy_violation", nativeCode: "NOT_DIRECTORY" });
+      }
     } catch (error) {
       if (permissionDenied(error)) throw copyPermissionError(app);
       throw error;
@@ -434,7 +479,14 @@ function copyProfile(source, dest, app, options) {
       if (entry.isDirectory()) return copy(path.join(from, entry.name), path.join(to, entry.name), inner);
       // Following a link could import an excluded store under a different name.
       if (!entry.isFile()) {
-        if (entry.name === "Network" || /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner)) throw copyPolicyError();
+        if (entry.name === "Network" || /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner)) {
+          throw copyPolicyError({
+            role: entry.name === "Network" ? "network_dir" : "cookie_main",
+            stage: "readdir",
+            category: "policy_violation",
+            nativeCode: entry.isSymbolicLink() ? "SYMLINK" : "NOT_REGULAR_FILE"
+          });
+        }
         skipped.push(inner);
         return;
       }
@@ -445,21 +497,26 @@ function copyProfile(source, dest, app, options) {
         }
         return;
       }
-      if (!copyProfileFile(path.join(from, entry.name), path.join(to, entry.name), app, /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner))) {
+      var required = /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner);
+      if (!copyProfileFile(path.join(from, entry.name), path.join(to, entry.name), app, required, required ? "cookie_companion" : "profile_file")) {
         skipped.push(inner);
       }
     });
   }
   copy(path.join(source, name), path.join(dest, name), "");
   cookieDirs.forEach(function (group) {
-    var copiedGroup = copyCookieGroup(group.from, group.to, app, statGroup);
+    var copiedGroup = copyCookieGroup(group.from, group.to, app, statGroup, platform);
+    if (copiedGroup.locked) {
+      if (!cookies.locked) cookies.locked = copiedGroup.locked;
+      return;
+    }
     if (!copiedGroup.coherent) {
       cookies.uninspected++;
       return;
     }
     if (!copiedGroup.hasMain) return;
     cookies.found++;
-    if (cookieKey || process.platform === "darwin" && SAFE_STORAGE[app]) {
+    if (cookieKey || platform === "darwin" && SAFE_STORAGE[app]) {
       var counted = transcodeCookies(path.join(group.to, "Cookies"), cookieKey);
       if (counted) {
         cookies.encrypted += counted.encrypted;
@@ -470,7 +527,8 @@ function copyProfile(source, dest, app, options) {
   var result = { name: name, skipped: skipped };
   if (cookies.encrypted > cookies.readable) result.unreadableCookies = { encrypted: cookies.encrypted, unreadable: cookies.encrypted - cookies.readable, keychain: cookieKey ? "key read" : keyReport.reason || "no key" };
   if (cookies.uninspected) result.uninspectedCookies = cookies.uninspected;
-  if (!cookies.found && !cookies.uninspected) result.missingCookies = true;
+  if (cookies.locked) result.lockedCookies = cookies.locked;
+  if (!cookies.found && !cookies.uninspected && !cookies.locked) result.missingCookies = true;
   return result;
 }
 
@@ -642,12 +700,20 @@ function loadAuthDriver(s) {
   return driver;
 }
 
-function sessionWarning(unreadable, uninspected, missing) {
+function sessionWarning(unreadable, uninspected, missing, locked) {
   var parts = [];
   if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " cookies in the copy are still encrypted and a newer browser may drop them, so GitHub and other sign-ins can show signed out (Safe Storage key: " + unreadable.keychain + ").");
   if (uninspected) parts.push("COOKIES_NOT_INSPECTED: " + uninspected + " copied cookie file(s) could not be copied coherently or opened as a database here, so whether sign-ins carried is unknown.");
   if (missing) parts.push("COOKIES_MISSING: No Cookies database was found in the copied profile, so sign-ins did not carry over.");
-  return parts.join(" ") + " Check the page before relying on this copy; Desk cannot grant keychain access, and no sign-in or approval was attempted.";
+  if (locked) {
+    parts.push("COOKIES_LOCKED: The running browser holds Windows' exclusive lock on its Cookies file (" +
+      locked.role + " / " + locked.stage + " / " + locked.category + " / " + locked.nativeCode +
+      "), so site cookies stayed behind in the running browser while Windows work SSO (Entra/WAM) may still carry over.");
+  }
+  var tail = locked
+    ? " Check the page before relying on this copy; if a site asks to sign in, close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's running browser, or use an API or CLI (leave OS-level desktop screen control alone). Reopening mine hits the same lock while that browser is open."
+    : " Check the page before relying on this copy; Desk cannot grant keychain access, and no sign-in or approval was attempted.";
+  return parts.join(" ") + tail;
 }
 
 async function openAuth(s) {
@@ -664,7 +730,7 @@ async function openAuth(s) {
     fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, browser: "mine", profilePolicy: AUTH_PROFILE_POLICY, transport: "auth-api" }) + "\n");
     fs.mkdirSync(outputDir);
     var profileDir = path.join(dir, "profile");
-    var copied = copyProfile(browser.profileRoot, profileDir, BROWSERS[browser.channel].name, { run: s.keychainRun });
+    var copied = copyProfile(browser.profileRoot, profileDir, BROWSERS[browser.channel].name, { run: s.keychainRun, platform: s.platform });
     var config = launchConfig("mine", browser, profileDir, copied.name, outputDir);
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(config));
     var launch = Object.assign({}, config.browser.launchOptions, {
@@ -675,13 +741,17 @@ async function openAuth(s) {
     var context = await driver.chromium.launchPersistentContext(profileDir, launch);
     s.contexts[id].context = context;
     checkAuthLogging(s);
-    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, function () { checkAuthLogging(s); }, { evidenceDir: evidenceDir(s) });
+    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, function () { checkAuthLogging(s); }, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies) });
     var opened = {
-      contextId: id, browser: "mine", app: BROWSERS[browser.channel].name, files: outputDir, evidence: evidenceDir(s),
+      contextId: id, browser: "mine", headless: true, app: BROWSERS[browser.channel].name, files: outputDir, evidence: evidenceDir(s),
       note: "Owned native output: only real secrets are hidden (password and one-time-code fields, token-looking values) plus rich-text and shadow text that cannot be told from page text; typed values in ordinary fields show. Pages are read with their child frames, refs act in any frame, and screenshot blurs real secrets and paints nothing else, and it is the operator's own page, so do not crop or hide it from them; every command is yours to run. Screenshots are saved in the evidence folder, which stays after close. Close this context when done. GitHub shows the account that was active in the copied profile; this copy holds every GitHub account signed in there, so to use another one goto https://github.com/switch_account and click its \"Select <account>\" entry, with no sign-in."
     };
-    if (copied.unreadableCookies || copied.uninspectedCookies || copied.missingCookies) {
-      opened.sessionWarning = sessionWarning(copied.unreadableCookies, copied.uninspectedCookies, copied.missingCookies);
+    if (copied.lockedCookies) {
+      opened.cookiesLocked = true;
+      opened.cookieLockDiagnostic = copied.lockedCookies;
+    }
+    if (copied.unreadableCookies || copied.uninspectedCookies || copied.missingCookies || copied.lockedCookies) {
+      opened.sessionWarning = sessionWarning(copied.unreadableCookies, copied.uninspectedCookies, copied.missingCookies, copied.lockedCookies);
       opened.note = opened.note.replace("this copy holds every GitHub account signed in there, so to use another one", "if its sign-ins carried (see sessionWarning, which says they may not have), this copy holds every GitHub account signed in there, so to use another one");
     }
     if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were omitted because their regular-file identity, single-link ownership or readable bytes could not be qualified.";
@@ -739,7 +809,7 @@ function finishFresh(s, kind, browser, attempt, budgetMs, retry) {
   var result = attempt.result;
   if (result.code === 0) {
     var opened = {
-      contextId: attempt.id, browser: kind, app: BROWSERS[browser.channel].name, files: attempt.outputDir, evidence: evidenceDir(s),
+      contextId: attempt.id, browser: kind, headless: true, app: BROWSERS[browser.channel].name, files: attempt.outputDir, evidence: evidenceDir(s),
       note: "Runs in the background and leaves your own browser windows alone. Close it with browser_context action \"close\" when done; closing deletes the files folder, but a screenshot is also copied to the evidence folder, which stays after close."
     };
     if (retry) opened.retried = true;
@@ -1105,7 +1175,9 @@ function createController(options) {
     }, function (error) {
       var safe = safeErrorData(error);
       var code = safe ? safe.primaryCode || safe.code : "browser_internal_failure";
-      return { content: [{ type: "text", text: safe ? safe.message : "Call the browser tool again: Desk's browser hit an unexpected problem: BROWSER_INTERNAL_FAILURE." }], structuredContent: { code: code.toLowerCase() }, isError: true };
+      var structured = { code: code.toLowerCase() };
+      if (safe && safe.diagnostic) structured.diagnostic = safe.diagnostic;
+      return { content: [{ type: "text", text: safe ? safe.message : "Call the browser tool again: Desk's browser hit an unexpected problem: BROWSER_INTERNAL_FAILURE." }], structuredContent: structured, isError: true };
     });
   }
   function context(input) {

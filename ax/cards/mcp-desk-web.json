@@ -20,8 +20,8 @@
         },
         {
           "code": "copy-source-policy",
-          "means": "Opening mine, a required profile file could not be qualified (identity, single link or readable bytes), so no copy was opened.",
-          "fix": "Open a fresh browser instead; don't work around the refusal by controlling the person's own browser."
+          "means": "Opening mine, a required profile file failed qualification (identity, single link or readable bytes), with sanitized diagnostics.",
+          "fix": "Read the diagnostic tuple to see what blocked the copy, or open a fresh browser instead; leave the person's browser and desktop alone."
         },
         {
           "code": "auth-logging-refused",
