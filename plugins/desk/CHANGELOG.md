@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1199 — 2026-12-15
+
+Allow explicit `--force-with-lease=<branch>:<expected-sha>` pushes to non-protected, single-writer open PR branches when the target repository's merge queue uses the `REBASE` merge method, across both Desk's shell `git-guard` hook ([`hooks/lib/git-guard.cjs`](hooks/lib/git-guard.cjs)) and the installed `pre-push` backstop ([`mcp/src/runtime/session-trailer.js`](mcp/src/runtime/session-trailer.js)). Unleased or shared pushes still fail closed, and refusal messages now name the exact leased push command when eligible or the replacement-PR, normal-push, and `DESK_ALLOW_OPEN_PR_FORCE_PUSH` routes when refused.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1198 — 2026-12-15
 
 Desk's MCP server now vendors Ouro UI v1.3.1119, moved by Ouro Current.
