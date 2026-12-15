@@ -1,0 +1,1 @@
+Default-branch checkouts now catch up to the published tip after rebased delivery once all local commits are on the remote, `task_archive` from a worktree publishes to the remote's default branch the same way `task_update` does, and Desk reports a warning when the launch folder is a different worktree or desk checkout than the bound desk root (#2682).

@@ -107,6 +107,7 @@ function notesFor(payload) {
   }
   // The latest thing Desk repaired by itself in this session (at its start, the checkout switched back to the state branch, for example), in the repair log's own words: the agent was not there to see it.
   if (typeof payload.repair === "string") notes.push(payload.repair)
+  if (typeof payload.root?.cwd_mismatch?.warning === "string") notes.push(payload.root.cwd_mismatch.warning)
   return notes
 }
 
@@ -176,7 +177,11 @@ export function compactStatus(payload) {
     notes: notesFor(payload),
     ...(detailPending ? { detail_pending: true } : {}),
     ...(statusError === null ? {} : { status_error: statusError }),
-    root: { path: payload.root?.path ?? null, source: payload.root?.source ?? null },
+    root: {
+      path: payload.root?.path ?? null,
+      source: payload.root?.source ?? null,
+      ...(payload.root?.cwd_mismatch ? { cwd_mismatch: payload.root.cwd_mismatch } : {}),
+    },
     // The person a migration or a person-scoped write needs (`--tools-person`); null for a single-person desk. `source` says where a person came from.
     write_scope: {
       mode: payload.write_scope?.mode ?? null,

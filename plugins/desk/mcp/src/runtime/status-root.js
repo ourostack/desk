@@ -16,6 +16,8 @@ export function rootStatus(deskRoot, rootContext = {}) {
     && (rootContext.source !== undefined && source === "unknown"
       || rootContext.tried !== undefined && !Array.isArray(rootContext.tried))
 
+  const cwdMismatch = isCwdMismatch(rootContext?.cwd_mismatch) ? rootContext.cwd_mismatch : null
+
   return {
     path: pathValue,
     source,
@@ -24,7 +26,14 @@ export function rootStatus(deskRoot, rootContext = {}) {
     valid: exists,
     diagnostic: exists ? null : rootDiagnostic(pathValue),
     malformed_context,
+    ...(cwdMismatch === null ? {} : { cwd_mismatch: cwdMismatch }),
   }
+}
+
+function isCwdMismatch(value) {
+  return value !== null
+    && typeof value === "object"
+    && typeof value.warning === "string"
 }
 
 function isRootAttempt(value) {

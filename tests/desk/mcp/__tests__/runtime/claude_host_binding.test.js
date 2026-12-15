@@ -433,3 +433,113 @@ test("resolve-desk-root script reports the same root the server would use", () =
     removeTreeSync(fixture.root)
   }
 })
+
+test("#2682: launching from a desk worktree without CLAUDE_PROJECT_DIR reports cwd_mismatch in boot, desk_status, stderr, and write replies", async (t) => {
+  const { spawnSync } = await import("node:child_process")
+  const { resolveBootRoot } = await import("../../../../../plugins/desk/mcp/src/runtime/boot.js")
+  const { formatBootText } = await import("../../../../../plugins/desk/mcp/src/runtime/boot-text.js")
+  const { rootStatus } = await import("../../../../../plugins/desk/mcp/src/runtime/status-root.js")
+  const { compactStatus } = await import("../../../../../plugins/desk/mcp/src/runtime/status-compact.js")
+  const { createDeskSession } = await import("../../../../../plugins/desk/mcp/src/runtime/desk-session.js")
+  const server = await import("../../../../../plugins/desk/mcp/src/server.js")
+
+  const fixture = makeFixture()
+  t.after(() => removeTree(fixture.root))
+  const run = (cwd, args) => {
+    const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" })
+    assert.equal(r.status, 0, r.stderr)
+  }
+  writeFileSync(path.join(fixture.bound, "_meta", "seed.md"), "seed\n")
+  run(fixture.bound, ["init", "-q", "-b", "main"])
+  run(fixture.bound, ["config", "user.email", "t@example.com"])
+  run(fixture.bound, ["config", "user.name", "T"])
+  run(fixture.bound, ["add", "."])
+  run(fixture.bound, ["commit", "-q", "-m", "seed"])
+  const wt = path.join(fixture.root, "bound-wt")
+  run(fixture.bound, ["worktree", "add", "-q", "-b", "wt-lane", wt])
+  mkdirSync(path.join(wt, "_archive"), { recursive: true })
+  writeBinding(fixture.pluginData, fixture.bound)
+
+  const envNoProject = childEnv({ HOME: fixture.home, CLAUDE_PLUGIN_DATA: fixture.pluginData })
+  // 1. resolveStartupDeskRoot + resolveBootRoot + formatBootText surface the mismatch.
+  const resolved = entrypoint.resolveStartupDeskRoot({ args: {}, env: envNoProject, cwd: wt, homeDir: fixture.home })
+  assert.equal(resolved.root, fixture.bound)
+  assert.equal(resolved.source, "activation-config")
+  assert.equal(resolved.cwd_mismatch.kind, "worktree")
+  assert.match(resolved.cwd_mismatch.warning, /different Git worktree of this desk/u)
+
+  const bootRoot = resolveBootRoot({ env: envNoProject, cwd: wt, homeDir: fixture.home })
+  assert.equal(bootRoot.cwd_mismatch.kind, "worktree")
+  const bootText = formatBootText({ status: "ready", root: bootRoot, degraded: [], pending: [], instructions: [] })
+  assert.match(bootText, /Warning: Launch cwd \(.+bound-wt\) is a different Git worktree/u)
+
+  // With CLAUDE_PROJECT_DIR set to the worktree, the worktree itself binds with no mismatch.
+  const envWithProject = { ...envNoProject, CLAUDE_PROJECT_DIR: wt }
+  const matched = entrypoint.resolveStartupDeskRoot({ args: {}, env: envWithProject, cwd: wt, homeDir: fixture.home })
+  assert.equal(matched.root, wt)
+  assert.equal(matched.cwd_mismatch, undefined)
+
+  // 2. rootStatus & compactStatus preserve valid cwd_mismatch and ignore malformed values.
+  assert.equal(rootStatus(fixture.bound, { source: "activation-config", cwd_mismatch: resolved.cwd_mismatch }).cwd_mismatch.kind, "worktree")
+  assert.equal("cwd_mismatch" in rootStatus(fixture.bound, { source: "activation-config", cwd_mismatch: { bad: true } }), false)
+  const compact = compactStatus({
+    status: "ok", state: "ready",
+    root: { path: fixture.bound, source: "activation-config", cwd_mismatch: resolved.cwd_mismatch },
+    admission: { summary: "ok", blockers: [] },
+  })
+  assert.equal(compact.root.cwd_mismatch.kind, "worktree")
+  assert.ok(compact.notes.includes(resolved.cwd_mismatch.warning))
+
+  // 3. Full session logs warning to stderr, carries cwd_mismatch in detail_pending and full/compact desk_status,
+  //    and attaches cwd_mismatch to write tool replies (never read tools).
+  const logs = []
+  let holdStatus = true
+  const session = createDeskSession({
+    args: { person: null },
+    env: envNoProject,
+    deskStateDir: path.join(fixture.root, "state"),
+    readinessStateHome: path.join(fixture.root, "readiness"),
+    stderr: { write: (line) => logs.push(line) },
+    resolveInputs: async () => ({
+      root: resolved,
+      activation: {
+        activationStatus: null,
+        readinessPolicy: { lexical: "required", semantic: "unsupported", write_authority: "workspace", authority_provider: null, root: "workspace" },
+        stateBranch: null,
+      },
+    }),
+    loadRuntime: async () => ({
+      runtimeServer: {
+        ...server,
+        createSearchEngine: () => ({ warm() {}, noteChange() {}, async close() {}, searchStatus: () => ({ state: "ready", message: "Search is ready." }) }),
+        callTool: async (opts) => {
+          if (opts.name === "desk_status" && holdStatus) {
+            await new Promise((resolve) => setTimeout(resolve, 250))
+          }
+          return server.callTool(opts)
+        },
+      },
+      runtimeStatus: { state: "ready" },
+    }),
+    setupDiagnostic: () => ({ status: "setup_required", mode: "setup", summary: "no desk" }),
+  })
+  t.after(async () => { await session.dispose() })
+  await session.admission.refresh({ force: true })
+  assert.ok(logs.some((line) => line.includes("warning:") && line.includes("different Git worktree")), JSON.stringify(logs))
+
+  // detail_pending status answer still reports root.cwd_mismatch and notes.
+  const pendingStatus = JSON.parse((await session.callTool({ name: "desk_status" })).content[0].text)
+  assert.equal(pendingStatus.detail_pending, true)
+  assert.equal(pendingStatus.root.cwd_mismatch.kind, "worktree")
+  assert.ok(pendingStatus.notes.includes(resolved.cwd_mismatch.warning))
+  holdStatus = false
+
+  // Write tool reply carries cwd_mismatch; read tool does not.
+  const created = JSON.parse((await session.callTool({ name: "task_create", input: { track: "t", slug: "check-warn", title: "Check warn" } })).content[0].text)
+  assert.equal(created.status, "created")
+  assert.equal(created.cwd_mismatch, resolved.cwd_mismatch.warning)
+
+  const searched = JSON.parse((await session.callTool({ name: "desk_ready", input: {} })).content[0].text)
+  assert.equal("cwd_mismatch" in searched, false)
+})
+

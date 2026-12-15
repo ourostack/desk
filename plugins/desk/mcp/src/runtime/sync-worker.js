@@ -68,7 +68,7 @@ import { deskFailure } from "./desk-failure.js"
 import { publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication } from "../util/main-publish.js"
-import { NOT_A_DESK_DEFECT, blockedWords, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
+import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
@@ -863,10 +863,14 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           )
           .map((item) => item.candidate),
       )
+      // Every local commit is already on the remote; if an earlier round could not advance the default branch
+      // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
+      const checkout = catchUpBehind({ root, spawnGit, delivered })
       // A fast-forward push proves the remote is reachable and holds this desk's history, so an earlier pull failure no longer describes the desk.
       updateSyncStatus(root, env, (current) => ({
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
         unpushed: 0, error: null, error_detail: null, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+        ...(checkout.state === "caught_up" ? { delivered: [], checkout } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current?.pending_isolations)
           ? { pending_isolations: current.pending_isolations.filter((item) => !confirmedMerged.has(item?.candidate)) }
           : {}),

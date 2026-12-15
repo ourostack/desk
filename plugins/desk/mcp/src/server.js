@@ -79,6 +79,8 @@ import { headlessRefusal } from "./factory/headless-flag.js"
 import { NATIVE_STAGES, NATIVE_STAGE_MAX_US, nativeStageTraceEnabled, runWithNativeStageScope } from "./tools/native-stage-context.js"
 
 
+const NON_WRITE_TOOLS = new Set(["desk_status", "desk_doctor", "desk_skill", "desk_search", "desk_recall", "desk_ready", "desk_context", "task_focus"])
+
 // Map tool name → implementation. Every tool now has a real body.
 // Exported so tests can register a probe impl to assert dispatch threading.
 export const TOOL_IMPLS = {
@@ -337,6 +339,9 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ? await runWithNativeStageScope(store => { stageStore = store; return invoke() })
       : await invoke()
     if (target.deskRoot !== deskRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
+    if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
+      result = { ...result, cwd_mismatch: statusContext.root.cwd_mismatch.warning }
+    }
     if (stageStore?.summaries.length === 1) emitNativeStageSummary(stageStore.summaries[0], traceRequestId, traceWrite)
     // desk_skill answers with the skill's own text: its result is already an MCP answer.
     if (name === "desk_skill" && Array.isArray(result?.content)) return result
