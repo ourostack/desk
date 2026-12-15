@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1185 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1106, moved by Ouro Current.
+
+Default-branch checkouts now catch up to the published tip after rebased delivery once all local commits are on the remote, `task_archive` from a worktree publishes to the remote's default branch the same way `task_update` does, and Desk reports a warning when the launch folder is a different worktree or desk checkout than the bound desk root (#2682).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1184 — 2026-12-15
 
 `task_update` and `task_archive` now compare a card's status against committed `HEAD` rather than the working tree before deciding whether a write moves the task into `done` ([`#2680`](https://github.com/ourostack/desk/issues/2680)). A call carrying `status: "done"` and `evidence` now runs full done validation (unfinished `## Steps`, code-repo matching, and delivery rules) and records `evidence:` even when an out-of-band writer already left `status: done` on disk, while a `note`-only update refuses to sweep in an uncommitted `status: done` edit instead of committing it without evidence. `desk_save` also refuses directory and pattern paths that cover dirty, untracked, or staged live task cards.
