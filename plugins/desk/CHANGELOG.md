@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1186 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1107, moved by Ouro Current.
+
+Workspace publication now gates only on declared `required_checks` in `.desk/publication.json` and base-branch GitHub rules (never stalling on unrelated optional checks such as CodeQL), polls every 5 to 10 seconds inside the 60-second SLO before backing off to 30 seconds, caps pending-check worker retries at 15 seconds without spawning duplicate pull requests while an active publication PR is still pending, immediately drains queued local commits once that PR merges, and records publication duration and `>60s` SLO breaches on sync state, `desk_status`, and `sync-push.js` (#2683).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1185 — 2026-12-15
 
 Desk's MCP server now vendors Ouro UI v1.3.1106, moved by Ouro Current.
