@@ -9,7 +9,7 @@ import { openDb, closeDb } from "../db/init.js"
 import { rebuildIndex } from "../indexer/index.js"
 import { createDiscoverCache, useForNextDiscover } from "../indexer/discover.js"
 import { deskPluginRoot } from "../package-metadata.js"
-import { indexedSearch, indexedTimeline, makeSnippet, passesScope } from "../tools/search.js"
+import { enrichSearchRow, indexedSearch, indexedTimeline, loadTaskContext, makeSnippet, passesScope } from "../tools/search.js"
 import { loadEmbedder, MODEL } from "./embedder.js"
 import { openVectorStore } from "./vectors.js"
 import { removeOldIndex } from "./old-index.js"
@@ -363,35 +363,43 @@ export function createSearchEngine(options) {
 
   function sections() {
     return db.prepare(`SELECT c.text_hash, c.text, c.doc_id, d.path AS doc_path, d.kind, d.track, d.task_slug,
-      d.status, d.updated_at, d.is_archived FROM chunks c JOIN docs d ON d.id = c.doc_id`).all()
+      d.status, d.updated_at, d.snapshot_date, d.is_archived FROM chunks c JOIN docs d ON d.id = c.doc_id`).all()
   }
 
   // The best-scoring section per document, best documents first.
-  function rankByMeaning(vector, rows, scope, limit) {
+  function rankByMeaning(vector, rows, scope, limit, effectiveNow) {
+    const eligible = rows.filter((row) => passesScope(row, scope, "all"))
+    const owners = loadTaskContext(db, eligible)
+    const enrichedByDoc = new Map()
     const best = new Map()
     const seen = new Map()
-    for (const row of rows) {
-      if (!passesScope(row, scope, "all")) continue
+    for (const row of eligible) {
       let section = seen.get(row.text_hash)
       if (section === undefined && !seen.has(row.text_hash)) {
         section = store.vectors.get(row.text_hash)
         seen.set(row.text_hash, section)
       }
       if (section === undefined) continue
+      let enriched = enrichedByDoc.get(row.doc_id)
+      if (enriched === undefined) {
+        enriched = enrichSearchRow({ row, owners, now: effectiveNow })
+        enrichedByDoc.set(row.doc_id, enriched)
+      }
       let score = 0
       for (let i = 0; i < vector.length; i++) score += vector[i] * section[i]
-      if (!(best.get(row.doc_id)?.score >= score)) {
+      const weighted = score * enriched.multiplier
+      if (!(best.get(row.doc_id)?.score >= weighted)) {
         best.set(row.doc_id, {
-          path: row.doc_path, kind: row.kind, track: row.track, task_slug: row.task_slug, status: row.status,
-          updated_at: row.updated_at, snippet: makeSnippet(row.text, []), score: Number(score.toFixed(4)), match: "meaning",
+          path: row.doc_path, kind: row.kind, track: row.track, task_slug: row.task_slug, status: enriched.status,
+          updated_at: row.updated_at, ...enriched.extra, snippet: makeSnippet(row.text, []), score: Number(weighted.toFixed(4)), match: "meaning",
         })
       }
     }
     return [...best.values()].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit)
   }
 
-  async function exactWords(text, scope, limit) {
-    const { results } = await indexedSearch({ deskRoot, db, input: { query: text, scope: scope ?? "all", limit } })
+  async function exactWords(text, scope, limit, effectiveNow) {
+    const { results } = await indexedSearch({ deskRoot, db, input: { query: text, scope: scope ?? "all", limit }, opts: { now: effectiveNow } })
     return results.map(({ score_breakdown, ...result }) => ({ ...result, match: "exact_words" }))
   }
 
@@ -399,18 +407,19 @@ export function createSearchEngine(options) {
     const topic = String(request.topic ?? "").trim()
     if (!topic) return { topic, results: [], note: "empty topic" }
     const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, 50) : DEFAULT_LIMIT
+    const effectiveNow = request.opts?.now ?? now()
     const loading = modelWithin(modelWaitMs)
     await current()
     await loading
     embedInBackground()
     if (model === null) {
-      return { topic, results: await exactWords(topic, request.scope, limit), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
+      return { topic, results: await exactWords(topic, request.scope, limit, effectiveNow), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
     }
     scheduleModelUnload()
     // The rankings, fused by reciprocal rank: a document strong on meaning, on exact words and in its file name rises
     // above one strong on only one of them, and exact words also cover sections that have no vector yet.
     const pool = Math.max(limit * 5, 50)
-    const rankings = [rankByMeaning(model.embed(topic), sections(), request.scope, pool), await exactWords(topic, request.scope, pool)]
+    const rankings = [rankByMeaning(model.embed(topic), sections(), request.scope, pool, effectiveNow), await exactWords(topic, request.scope, pool, effectiveNow)]
     const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit)
     const { pending, total } = sectionCounts()
     if (pending === 0) return { topic, results, search_mode: "meaning" }

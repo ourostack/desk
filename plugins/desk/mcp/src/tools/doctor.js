@@ -25,6 +25,8 @@ export const ORGANIZATION_CODES = [
   "loose_file",
   "duplicate_job",
   "stale_task",
+  "stale_sibling_draft",
+  "aging_snapshot",
   "stale_quarantine",
 ]
 

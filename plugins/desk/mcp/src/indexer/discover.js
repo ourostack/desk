@@ -33,6 +33,13 @@ import {
   hasGitignoreNegation,
   loadExclusionRules,
 } from "./exclusions.js"
+import {
+  extractDeclaredSnapshotDate,
+  isSnapshotEligibleSharedPath,
+  parseLogEntryHeadings,
+  readGitTimestampContextAsync,
+  resolveFileUpdatedAt,
+} from "../desk/freshness.js"
 
 /**
  * Filenames we always pick up regardless of where they sit in the tree.
@@ -117,6 +124,8 @@ export async function discover(deskRoot, { signal, cache = null, strict = false 
   const exclusionRules = await loadExclusionRules({ deskRoot })
   await walk(deskRoot, deskRoot, results, signal, exclusionRules, cache?.docs ?? null, strict)
   throwIfAborted(signal)
+  await populateFileUpdatedAt(deskRoot, results, signal)
+  throwIfAborted(signal)
   if (cache) {
     cache.rules = exclusionRules
     const found = new Set(results.map((doc) => doc.path))
@@ -181,11 +190,33 @@ async function describeCached(deskRoot, abs, rel, signal, cache) {
 
 /** After a full `discover` with `cache`: the same list, rereading only the desk-relative `.md` paths in `changed`. */
 async function rediscover(deskRoot, { cache, changed, signal }) {
+  const reread = []
   for (const rel of changed) {
     const desc = inScope(rel, cache.rules) ? await describeCached(deskRoot, path.join(deskRoot, ...rel.split("/")), rel, signal, cache.docs) : null
     if (desc === null) cache.docs.delete(rel)
+    else reread.push(desc)
   }
+  await populateFileUpdatedAt(deskRoot, reread, signal)
   return [...cache.docs.values()].map((entry) => entry.desc).sort((a, b) => a.path.localeCompare(b.path))
+}
+
+async function populateFileUpdatedAt(deskRoot, docs, signal) {
+  const needingFallback = docs.filter((doc) => doc.frontmatter_updated === null)
+  if (needingFallback.length === 0) return
+  throwIfAborted(signal)
+  const gitContext = await readGitTimestampContextAsync(
+    deskRoot,
+    needingFallback.map((doc) => doc.path),
+  )
+  throwIfAborted(signal)
+  for (const doc of needingFallback) {
+    doc.updated_at = resolveFileUpdatedAt({
+      frontmatterUpdated: null,
+      relPath: doc.path,
+      mtimeMs: doc.mtime,
+      gitContext,
+    })
+  }
 }
 
 // Whether a walk reaches and keeps `rel`.
@@ -393,6 +424,14 @@ async function describeDoc(deskRoot, abs, rel, signal, strict = false) {
     .slice(0, -1) // exclude the filename itself
     .some((s) => s === "_archive" || s.startsWith("_archive"))
 
+  const frontmatterUpdated = normalizeDate(fm.updated ?? fm.updated_at ?? null)
+  const snapshot_date = kind === "shared" && !is_archived && isSnapshotEligibleSharedPath(rel)
+    ? extractDeclaredSnapshotDate(fm, body)
+    : null
+  const log_entries = kind === "task-file" && !is_archived && task_slug !== null && path.posix.basename(rel) === "log.md"
+    ? parseLogEntryHeadings(body)
+    : null
+
   return {
     path: rel,
     absPath: abs,
@@ -403,7 +442,10 @@ async function describeDoc(deskRoot, abs, rel, signal, strict = false) {
     schema_version:
       typeof fm.schema_version === "number" ? fm.schema_version : 0,
     created_at: normalizeDate(fm.created ?? fm.created_at ?? null),
-    updated_at: normalizeDate(fm.updated ?? fm.updated_at ?? null),
+    frontmatter_updated: frontmatterUpdated,
+    updated_at: frontmatterUpdated,
+    snapshot_date,
+    log_entries,
     hash,
     mtime: Math.floor(stat.mtimeMs),
     is_archived,

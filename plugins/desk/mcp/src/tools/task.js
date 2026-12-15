@@ -59,6 +59,7 @@ import { recordCleanupCard } from "../desk/cleanup-index.js"
 import { recordArchivedDisposition } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer } from "./task-archive-due.js"
+import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
 import { appendCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
@@ -351,7 +352,7 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // declared schema in tool-schemas.js.
 export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
 export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
-export const TASK_ARCHIVE_FIELDS = ["track", "slug", "evidence", "outcome", "desk"]
+export const TASK_ARCHIVE_FIELDS = ["track", "slug", "file", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
 const RECORD_KEYS = ["signoff", "flow", "returns", "returns_damaged"]
@@ -1635,6 +1636,24 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     !Object.hasOwn(values, "slug")
   ) {
     throw Object.assign(new Error("task_archive: Pass `track` and `slug`: `track` and `slug` are required"), { code: "task_archive_track_and_slug_are_required" })
+  }
+  if (values.file !== undefined) {
+    return archiveTaskFile({
+      deskRoot,
+      track,
+      slug,
+      file: values.file,
+      evidence: values.evidence,
+      outcome: values.outcome,
+      person,
+      search,
+      statusContext,
+      env,
+      spawnGit,
+      schedulePush,
+      commitHashAnswer,
+      headSha,
+    })
   }
   const evidence = objectInput(values.evidence, {
     tool: "task_archive",

@@ -240,6 +240,10 @@ test("search internals cover defensive helper branches", async () => {
   assert.equal(helpers.comparableUpdatedAt({ updated_at: null }), "")
   assert.equal(helpers.firstChunkText({ text: "body" }), "body")
   assert.equal(helpers.firstChunkText({ text: null }), "")
+  assert.deepEqual(helpers.parseStoredLogEntries(null), [])
+  assert.deepEqual(helpers.parseStoredLogEntries("{bad"), [])
+  assert.deepEqual(helpers.parseStoredLogEntries('"not-array"'), [])
+  assert.deepEqual(helpers.parseStoredLogEntries('["2026-10-01 10:00"]'), ["2026-10-01 10:00"])
 
   const fakeDb = {
     prepare() {

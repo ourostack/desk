@@ -48,7 +48,7 @@ export async function rebuildIndex(deskRoot, opts = {}) {
     const discoveredByPath = new Map(discovered.map((d) => [d.path, d]))
 
     db.transaction(() => {
-      const existing = db.prepare("SELECT id, path, hash FROM docs").all()
+      const existing = db.prepare("SELECT id, path, hash, updated_at, snapshot_date, log_entries FROM docs").all()
       const existingByPath = new Map(existing.map((row) => [row.path, row]))
       const delStmt = db.prepare("DELETE FROM docs WHERE path = ?")
       for (const row of existing) {
@@ -60,11 +60,19 @@ export async function rebuildIndex(deskRoot, opts = {}) {
       }
       for (const doc of discovered) {
         throwIfAborted(opts.signal)
-        if (existingByPath.get(doc.path)?.hash === doc.hash) {
+        const encodedLogEntries = doc.log_entries?.length ? JSON.stringify(doc.log_entries) : null
+        const prev = existingByPath.get(doc.path)
+        if (
+          prev &&
+          prev.hash === doc.hash &&
+          prev.updated_at === doc.updated_at &&
+          prev.snapshot_date === (doc.snapshot_date ?? null) &&
+          prev.log_entries === encodedLogEntries
+        ) {
           summary.docs_skipped += 1
           continue
         }
-        indexOneDoc(db, doc, summary)
+        indexOneDoc(db, doc, encodedLogEntries, summary)
         summary.docs_indexed += 1
       }
       refreshRefs(db, discovered)
@@ -83,14 +91,14 @@ function throwIfAborted(signal) {
   throw err
 }
 
-function indexOneDoc(db, doc, summary) {
+function indexOneDoc(db, doc, encodedLogEntries, summary) {
   const chunks = chunkBody(doc.body).map((chunk) => ({ ...chunk, text_hash: chunkTextHash(chunk.text) }))
 
   const row = db.prepare(
     `INSERT INTO docs (path, kind, track, task_slug, status, schema_version,
-                       created_at, updated_at, hash, mtime, is_archived, frontmatter)
+                       created_at, updated_at, snapshot_date, log_entries, hash, mtime, is_archived, frontmatter)
      VALUES (@path, @kind, @track, @task_slug, @status, @schema_version,
-             @created_at, @updated_at, @hash, @mtime, @is_archived, @frontmatter)
+             @created_at, @updated_at, @snapshot_date, @log_entries, @hash, @mtime, @is_archived, @frontmatter)
      ON CONFLICT(path) DO UPDATE SET
        kind=excluded.kind,
        track=excluded.track,
@@ -99,6 +107,8 @@ function indexOneDoc(db, doc, summary) {
        schema_version=excluded.schema_version,
        created_at=excluded.created_at,
        updated_at=excluded.updated_at,
+       snapshot_date=excluded.snapshot_date,
+       log_entries=excluded.log_entries,
        hash=excluded.hash,
        mtime=excluded.mtime,
        is_archived=excluded.is_archived,
@@ -113,6 +123,8 @@ function indexOneDoc(db, doc, summary) {
     schema_version: doc.schema_version,
     created_at: doc.created_at,
     updated_at: doc.updated_at,
+    snapshot_date: doc.snapshot_date ?? null,
+    log_entries: encodedLogEntries,
     hash: doc.hash,
     mtime: doc.mtime,
     is_archived: doc.is_archived ? 1 : 0,

@@ -71,7 +71,7 @@
     {
       "id": "mcp:task_archive",
       "group": "desk-mcp-cards",
-      "when": "Once work reaches done or cancelled, filing its folder away under the track's back drawer with its links kept",
+      "when": "Filing a finished or cancelled task under its track archive, or moving one superseded sibling file into the task's _archive folder",
       "effect": "write",
       "errors": [
         {

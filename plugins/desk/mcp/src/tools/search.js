@@ -15,6 +15,15 @@ import {
   recencyDecay,
   stateBias,
 } from "../util/rank.js"
+import {
+  AGING_SNAPSHOT_MULTIPLIER,
+  FRESH_SIBLING_MULTIPLIER,
+  STALE_SIBLING_MULTIPLIER,
+  assessSiblingDraftFreshness,
+  assessSnapshotFreshness,
+  isDirectTaskSiblingDraft,
+  owningTaskDir,
+} from "../desk/freshness.js"
 
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 50
@@ -293,7 +302,7 @@ function hydrateChunks(db, chunkIds) {
     .prepare(
       `SELECT c.id AS chunk_id, c.text, c.heading, c.doc_id,
               d.path AS doc_path, d.kind, d.track, d.task_slug,
-              d.status, d.updated_at, d.is_archived
+              d.status, d.updated_at, d.snapshot_date, d.is_archived
        FROM chunks c
        JOIN docs d ON d.id = c.doc_id
        WHERE c.id IN (${placeholders})
@@ -301,6 +310,114 @@ function hydrateChunks(db, chunkIds) {
     )
     .all(...chunkIds)
   return new Map(rows.map((r) => [r.chunk_id, r]))
+}
+
+function parseStoredLogEntries(raw) {
+  if (typeof raw !== "string" || !raw.length) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Batch-load the owning `task.md` and `log.md` metadata for all active task-folder candidate rows.
+ * One indexed IN-lookup over `docs.path`; zero filesystem I/O at query time.
+ */
+export function loadTaskContext(db, rows) {
+  const dirs = new Set()
+  for (const row of rows) {
+    if (row.is_archived) continue
+    const dir = owningTaskDir(row.doc_path, row.track, row.task_slug)
+    if (dir) dirs.add(dir)
+  }
+  const tasks = new Map()
+  const logs = new Map()
+  if (dirs.size === 0) return { tasks, logs }
+
+  const lookupPaths = []
+  for (const dir of dirs) {
+    lookupPaths.push(`${dir}/task.md`, `${dir}/log.md`)
+  }
+  const placeholders = lookupPaths.map(() => "?").join(",")
+  const ownerRows = db
+    .prepare(
+      `SELECT path, status, updated_at, log_entries
+       FROM docs
+       WHERE path IN (${placeholders})`,
+    )
+    .all(...lookupPaths)
+
+  for (const owner of ownerRows) {
+    const dir = path.posix.dirname(owner.path)
+    if (owner.path.endsWith("/task.md")) {
+      tasks.set(dir, owner)
+    } else {
+      logs.set(dir, { ...owner, entries: parseStoredLogEntries(owner.log_entries) })
+    }
+  }
+  return { tasks, logs }
+}
+
+/**
+ * Derive owning-task metadata, freshness warnings and ranking multiplier for one search row.
+ * Shared by `indexedSearch`, `indexedTimeline` and `desk_recall`'s meaning-based ranker.
+ */
+export function enrichSearchRow({ row, owners, now }) {
+  const taskDir = row.is_archived ? null : owningTaskDir(row.doc_path, row.track, row.task_slug)
+  const ownerTask = taskDir ? owners.tasks.get(taskDir) ?? null : null
+  const ownerLog = taskDir ? owners.logs.get(taskDir) ?? null : null
+  const isTaskChild = ownerTask !== null && row.doc_path !== ownerTask.path
+  const isTaskLog = isTaskChild && path.posix.basename(row.doc_path) === "log.md"
+
+  const status = isTaskChild ? (row.status ?? ownerTask.status) : row.status
+  const stateStatus = isTaskLog ? ownerTask.status : row.status
+  const extra = {}
+  if (isTaskChild) {
+    extra.task_status = ownerTask.status
+    extra.task_updated_at = ownerTask.updated_at
+  }
+
+  let multiplier = 1
+  if (isTaskChild && isDirectTaskSiblingDraft(row.doc_path, taskDir)) {
+    const siblingStale = ownerLog
+      ? assessSiblingDraftFreshness({
+          fileUpdatedAt: row.updated_at,
+          taskPath: ownerTask.path,
+          taskStatus: ownerTask.status,
+          logPath: ownerLog.path,
+          logUpdatedAt: ownerLog.updated_at,
+          logEntries: ownerLog.entries,
+        })
+      : null
+    if (siblingStale) {
+      extra.stale = true
+      extra.stale_reason = siblingStale.reason
+      multiplier = STALE_SIBLING_MULTIPLIER
+    } else {
+      multiplier = FRESH_SIBLING_MULTIPLIER
+    }
+  } else if (row.kind === "task-file" && isTaskChild && !isTaskLog) {
+    multiplier = FRESH_SIBLING_MULTIPLIER
+  }
+
+  if (!row.is_archived && row.snapshot_date) {
+    extra.snapshot_date = row.snapshot_date
+    const snapshotStale = assessSnapshotFreshness({
+      snapshotDate: row.snapshot_date,
+      updatedAt: row.updated_at,
+      now,
+    })
+    if (snapshotStale) {
+      extra.stale = true
+      extra.stale_reason = snapshotStale.reason
+      multiplier = AGING_SNAPSHOT_MULTIPLIER
+    }
+  }
+
+  return { status, stateStatus, multiplier, extra }
 }
 
 /** Re-check a hydrated row against filters. */
@@ -422,9 +539,10 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
   const bm25Norm = normalizeBm25(ftsCandidates.map((r) => r.raw_bm25))
   ftsCandidates.forEach((r, i) => bm25ByChunk.set(r.chunk_id, bm25Norm[i]))
 
-  // Active-iteration pin.
+  // Active-iteration pin + owning task freshness context.
   const featuredTrack = await readFeaturedTrack(deskRoot)
   const pinPrefixes = computePinPrefixes(db, featuredTrack)
+  const owners = loadTaskContext(db, hydrated.values())
 
   // Score every candidate and pick top-N. We dedupe by doc_id so a single
   // doc with many matching chunks doesn't crowd out the result list — keep
@@ -434,13 +552,15 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
     // The candidate query already applied the scope. It applied the filters too, but this recheck also
     // drops everything for a filter value of the wrong type, which the query ignores.
     if (!passesFilter(row, filters)) continue
-    const { score, breakdown } = combineScore({
+    const enriched = enrichSearchRow({ row, owners, now })
+    const { score: baseScore, breakdown } = combineScore({
       bm25: bm25ByChunk.get(id),
       recency: recencyDecay(row.updated_at, now),
-      state: stateBias(row.status),
+      state: stateBias(enriched.stateStatus),
       pin: isPinned(row.doc_path, pinPrefixes),
       semanticAvailable: false,
     })
+    const score = baseScore * enriched.multiplier
     const existing = bestByDoc.get(row.doc_id)
     if (shouldReplaceBest(existing, score)) {
       bestByDoc.set(row.doc_id, {
@@ -448,8 +568,9 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
         kind: row.kind,
         track: row.track,
         task_slug: row.task_slug,
-        status: row.status,
+        status: enriched.status,
         updated_at: row.updated_at,
+        ...enriched.extra,
         snippet: makeSnippet(row.text, terms),
         score,
         score_breakdown: breakdown,
@@ -550,16 +671,19 @@ export async function indexedTimeline({ input, opts, db }) {
     const bm25Norm = normalizeBm25(ftsRows.map((r) => r.raw_bm25))
     ftsRows.forEach((r, i) => bm25ByChunk.set(r.chunk_id, bm25Norm[i]))
 
+    const owners = loadTaskContext(db, hydrated.values())
     const bestByDoc = new Map()
     // The query above already applied the window and scope.
     for (const [id, row] of hydrated) {
-      const { score, breakdown } = combineScore({
+      const enriched = enrichSearchRow({ row, owners, now })
+      const { score: baseScore, breakdown } = combineScore({
         bm25: bm25ByChunk.get(id),
         recency: recencyDecay(row.updated_at, now),
-        state: stateBias(row.status),
+        state: stateBias(enriched.stateStatus),
         pin: false, // timeline doesn't pin
         semanticAvailable: false,
       })
+      const score = baseScore * enriched.multiplier
       const existing = bestByDoc.get(row.doc_id)
       if (shouldReplaceBest(existing, score)) {
         bestByDoc.set(row.doc_id, {
@@ -567,8 +691,9 @@ export async function indexedTimeline({ input, opts, db }) {
           kind: row.kind,
           track: row.track,
           task_slug: row.task_slug,
-          status: row.status,
+          status: enriched.status,
           updated_at: row.updated_at,
+          ...enriched.extra,
           snippet: makeSnippet(row.text, terms),
           score,
           score_breakdown: breakdown,
@@ -586,7 +711,7 @@ export async function indexedTimeline({ input, opts, db }) {
     const rows = db
       .prepare(
         `SELECT d.id AS doc_id, d.path AS doc_path, d.kind, d.track,
-                d.task_slug, d.status, d.updated_at,
+                d.task_slug, d.status, d.updated_at, d.snapshot_date, d.is_archived,
                 (SELECT text FROM chunks WHERE doc_id = d.id ORDER BY chunk_index LIMIT 1) AS text
          FROM docs d
          WHERE 1=1 ${windowSql}
@@ -594,15 +719,20 @@ export async function indexedTimeline({ input, opts, db }) {
          LIMIT ?`,
       )
       .all(...params, limit)
-    candidateChunks = rows.map((r) => ({
-      path: r.doc_path,
-      kind: r.kind,
-      track: r.track,
-      task_slug: r.task_slug,
-      status: r.status,
-      updated_at: r.updated_at,
-      snippet: makeSnippet(firstChunkText(r), []),
-    }))
+    const owners = loadTaskContext(db, rows)
+    candidateChunks = rows.map((r) => {
+      const enriched = enrichSearchRow({ row: r, owners, now })
+      return {
+        path: r.doc_path,
+        kind: r.kind,
+        track: r.track,
+        task_slug: r.task_slug,
+        status: enriched.status,
+        updated_at: r.updated_at,
+        ...enriched.extra,
+        snippet: makeSnippet(firstChunkText(r), []),
+      }
+    })
   }
 
   return {
@@ -631,4 +761,5 @@ export const __searchInternalsForTests = {
   shouldReplaceBest,
   comparableUpdatedAt,
   firstChunkText,
+  parseStoredLogEntries,
 }
