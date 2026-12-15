@@ -142,13 +142,40 @@ test("the git guard's associative-array refusal opens with the fix", () => {
   assertActionable(assert, out.hookSpecificOutput.permissionDecisionReason, "git guard associative array")
 })
 
-test("the git guard's open-PR and unknown-status force-push refusals open with the fix", () => {
+test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-status force-push refusals open with the fix", () => {
+  const headOid = "abcdef0123456789abcdef0123456789abcdef01"
   const spawnGit = (args) => {
     const joined = args.join(" ")
     if (joined.includes("symbolic-ref")) return { status: 0, stdout: "fix-5810\n", stderr: "" }
     if (joined.includes("remote get-url")) return { status: 0, stdout: "https://github.com/ourostack/ouro-ui.git\n", stderr: "" }
     return { status: 1, stdout: "", stderr: "" }
   }
+  const rebaseGraphql = {
+    data: {
+      viewer: { login: "arimendelow" },
+      repository: {
+        defaultBranchRef: { name: "main" },
+        pullRequest: {
+          number: 5810,
+          state: "OPEN",
+          url: "https://github.com/ourostack/ouro-ui/pull/5810",
+          baseRefName: "main",
+          headRefName: "fix-5810",
+          headRefOid: headOid,
+          isMergeQueueEnabled: true,
+          mergeQueue: { configuration: { mergeMethod: "REBASE" } },
+          author: { login: "arimendelow" },
+          commits: {
+            totalCount: 1,
+            pageInfo: { hasNextPage: false },
+            nodes: [{ commit: { oid: headOid, committedViaWeb: false, author: { user: { login: "arimendelow" } }, authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: "arimendelow" } }] }, committer: { user: { login: "arimendelow" }, email: "a@x" } } }],
+          },
+        },
+      },
+    },
+  }
+
+  // Non-rebase open PR -> opens with normal push / replacement PR fix.
   const openPr = decideGitGuard(
     { toolName: "bash", toolArgs: { command: "git push --force-with-lease origin fix-5810" }, cwd: process.cwd() },
     {
@@ -156,13 +183,64 @@ test("the git guard's open-PR and unknown-status force-push refusals open with t
       phase: "pre",
       env: {},
       spawnGit,
-      spawnGh: () => ({ status: 0, stdout: JSON.stringify([{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: "fix-5810" }]), stderr: "" }),
+      spawnGh: (args) => (
+        args[0] === "api" && args[1] === "graphql"
+          ? { status: 0, stdout: JSON.stringify({ data: { viewer: { login: "arimendelow" }, repository: { defaultBranchRef: { name: "main" }, pullRequest: { number: 5810, state: "OPEN", baseRefName: "main", headRefName: "fix-5810", headRefOid: headOid, isMergeQueueEnabled: true, mergeQueue: { configuration: { mergeMethod: "SQUASH" } }, author: { login: "arimendelow" }, commits: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [] } } } } }), stderr: "" }
+          : { status: 0, stdout: JSON.stringify([{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: "fix-5810" }]), stderr: "" }
+      ),
     },
   )
   assert.equal(openPr.permissionDecision, "deny")
-  assertActionable(assert, openPr.permissionDecisionReason, "git guard open PR force push")
-  assert.match(openPr.permissionDecisionReason, /git rm --cached/u)
+  assertActionable(assert, openPr.permissionDecisionReason, "git guard non-rebase open PR force push")
+  assert.match(openPr.permissionDecisionReason, /replacement PR/u)
 
+  // Rebase merge queue + single-writer open PR + unleased push (short branch) -> opens with exact leased command <= 120 chars.
+  const rebaseShort = decideGitGuard(
+    { toolName: "bash", toolArgs: { command: "git push --force origin fix-5810" }, cwd: process.cwd() },
+    {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGit,
+      spawnGh: (args) => (
+        args[0] === "api" && args[1] === "graphql"
+          ? { status: 0, stdout: JSON.stringify(rebaseGraphql), stderr: "" }
+          : { status: 0, stdout: JSON.stringify([{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: "fix-5810" }]), stderr: "" }
+      ),
+    },
+  )
+  assert.equal(rebaseShort.permissionDecision, "deny")
+  assertActionable(assert, rebaseShort.permissionDecisionReason, "git guard rebase queue short branch")
+  assert.match(rebaseShort.permissionDecisionReason, new RegExp(`--force-with-lease=fix-5810:${headOid}`, "u"))
+
+  // Rebase merge queue + single-writer open PR + unleased push (long branch) -> still opens within 120 chars.
+  const longBranch = "arimendelow/very-long-branch-name-that-would-overflow-one-hundred-twenty-characters-easily"
+  const rebaseLong = decideGitGuard(
+    { toolName: "bash", toolArgs: { command: `git push --force origin ${longBranch}` }, cwd: process.cwd() },
+    {
+      host: "copilot",
+      phase: "pre",
+      env: {},
+      spawnGit,
+      spawnGh: (args) => (
+        args[0] === "api" && args[1] === "graphql"
+          ? { status: 0, stdout: JSON.stringify({ ...rebaseGraphql, data: { ...rebaseGraphql.data, repository: { ...rebaseGraphql.data.repository, pullRequest: { ...rebaseGraphql.data.repository.pullRequest, headRefName: longBranch } } } }), stderr: "" }
+          : { status: 0, stdout: JSON.stringify([{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: longBranch }]), stderr: "" }
+      ),
+    },
+  )
+  assert.equal(rebaseLong.permissionDecision, "deny")
+  assertActionable(assert, rebaseLong.permissionDecisionReason, "git guard rebase queue long branch")
+
+  // Protected default branch (`main`).
+  const protectedMain = decideGitGuard(
+    { toolName: "bash", toolArgs: { command: `git push --force-with-lease=main:${headOid} origin main` }, cwd: process.cwd() },
+    { host: "copilot", phase: "pre", env: {}, spawnGit, spawnGh: () => ({ status: 0, stdout: "[]", stderr: "" }) },
+  )
+  assert.equal(protectedMain.permissionDecision, "deny")
+  assertActionable(assert, protectedMain.permissionDecisionReason, "git guard protected branch")
+
+  // Unknown PR status.
   const unknownPr = decideGitGuard(
     { tool_name: "Bash", tool_input: { command: "git push --force origin fix-5810" }, cwd: process.cwd() },
     {
@@ -175,7 +253,7 @@ test("the git guard's open-PR and unknown-status force-push refusals open with t
   )
   assert.equal(unknownPr.hookSpecificOutput.permissionDecision, "deny")
   assertActionable(assert, unknownPr.hookSpecificOutput.permissionDecisionReason, "git guard unknown PR force push")
-  assert.match(unknownPr.hookSpecificOutput.permissionDecisionReason, /git rm --cached/u)
+  assert.match(unknownPr.hookSpecificOutput.permissionDecisionReason, /replacement PR/u)
 })
 
 test("the pre-push open-PR force-push refusal opens with the fix", (t) => {

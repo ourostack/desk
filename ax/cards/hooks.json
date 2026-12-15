@@ -620,13 +620,13 @@
     {
       "id": "hook:desk claude PreToolUse git-guard.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Claude Code runs Bash or PowerShell: refuses force pushes to open PR branches or unknown PR status unless operator-authorized, and warns when git add -A will stage symlinks or node_modules",
+      "when": "Before Claude Code runs Bash or PowerShell: guards force pushes on protected or open-PR branches (allowing single-writer rebase-queue leases) and warns on git add -A symlinks or node_modules",
       "effect": "write",
       "errors": [
         {
           "code": "open-pr-force-push",
-          "means": "The command force-pushes (--force, -f, --force-with-lease, --force-if-includes, --mirror, or +refspec) a branch with an open pull request without an exact DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
-          "fix": "Run git rm --cached <path>, commit the removal, and push normally, or have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+          "means": "The command force-pushes a protected branch or open-PR branch without a single-writer rebase-queue lease or DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
+          "fix": "Use the exact --force-with-lease=<branch>:<head-sha> push on rebase-queue single-writer PRs, push normally, open a replacement PR, or set DESK_ALLOW_OPEN_PR_FORCE_PUSH."
         },
         {
           "code": "open-pr-status-unknown",
@@ -668,13 +668,13 @@
     {
       "id": "hook:desk copilot preToolUse git-guard.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot CLI runs bash or powershell: refuses force pushes to open PR branches or unknown PR status unless operator-authorized, and warns when git add -A will stage symlinks or node_modules",
+      "when": "Before Copilot CLI runs bash or powershell: guards force pushes on protected or open-PR branches (allowing single-writer rebase-queue leases) and warns on git add -A symlinks or node_modules",
       "effect": "write",
       "errors": [
         {
           "code": "open-pr-force-push",
-          "means": "The command force-pushes (--force, -f, --force-with-lease, --force-if-includes, --mirror, or +refspec) a branch with an open pull request without an exact DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
-          "fix": "Run git rm --cached <path>, commit the removal, and push normally, or have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+          "means": "The command force-pushes a protected branch or open-PR branch without a single-writer rebase-queue lease or DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
+          "fix": "Use the exact --force-with-lease=<branch>:<head-sha> push on rebase-queue single-writer PRs, push normally, open a replacement PR, or set DESK_ALLOW_OPEN_PR_FORCE_PUSH."
         },
         {
           "code": "open-pr-status-unknown",

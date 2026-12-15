@@ -312,13 +312,18 @@ test("a pre-push hook chained back to its own Desk copy by another tool ends ins
   assert.equal(result.status, 0, result.stderr)
 })
 
-function makeFakeGh(binDir, { exitCode = 0, stdout = "[]", stderr = "", apiStdout = '{"fork":false}', apiExitCode = 0, pullsStdout = "[]", pullsExitCode = 0, pullsStderr = "", checkScript = "" }) {
+function makeFakeGh(binDir, { exitCode = 0, stdout = "[]", stderr = "", apiStdout = '{"fork":false}', apiExitCode = 0, pullsStdout = "[]", pullsExitCode = 0, pullsStderr = "", graphqlStdout = "", graphqlExitCode = 0, graphqlStderr = "", checkScript = "" }) {
   mkdirSync(binDir, { recursive: true })
   const esc = (s) => s.replace(/'/gu, "'\\''")
+  const defaultGraphql = '{"data":{"viewer":{"login":"arimendelow"},"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"number":5810,"state":"OPEN","baseRefName":"main","headRefName":"feature","headRefOid":"0000000000000000000000000000000000000000","isMergeQueueEnabled":false,"mergeQueue":null,"author":{"login":"arimendelow"},"commits":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}'
+  const gqlOut = graphqlStdout || (graphqlExitCode === 0 ? defaultGraphql : "")
   const script = [
     "#!/bin/sh",
     checkScript,
     'if [ "$1" = "api" ]; then',
+    '  if [ "$2" = "graphql" ]; then',
+    `    ${gqlOut ? `printf '%s\\n' '${esc(gqlOut)}'; ` : ""}${graphqlStderr ? `printf '%s\\n' '${esc(graphqlStderr)}' >&2; ` : ""}exit ${graphqlExitCode}`,
+    "  fi",
     '  case "$*" in',
     `    */pulls\\?*) ${pullsStdout ? `printf '%s\\n' '${esc(pullsStdout)}'; ` : ""}${pullsStderr ? `printf '%s\\n' '${esc(pullsStderr)}' >&2; ` : ""}exit ${pullsExitCode} ;;`,
     `    *) ${apiStdout ? `printf '%s\\n' '${esc(apiStdout)}'; ` : ""}exit ${apiExitCode} ;;`,
@@ -484,6 +489,98 @@ test("pre-push routes microsoft.ghe.com auth via COPILOT_GH_ACCOUNT_* and ~/.loc
   assert.notEqual(upFail.status, 0)
   assert.match(upFail.stderr, /open-PR status is unknown.*bic\/lobster/u)
   assert.ok(!upFail.stderr.includes("ghu_prepush_ghe_secret"), "must never leak token")
+})
+
+test("pre-push allows single-writer open PRs on REBASE merge queues when remote HEAD matches, and refuses shared, non-rebase, mismatched, protected, or errored pushes", async () => {
+  const { dir, firstSha, secondSha } = await nonFastForwardFixture()
+  const prePush = path.join(dir, ".git", "hooks", "pre-push")
+  const stdinLine = `refs/heads/feature ${firstSha} refs/heads/feature ${secondSha}\n`
+  const runHook = (remoteUrl, env, input = stdinLine) => spawnSync("sh", [prePush, "origin", remoteUrl], {
+    cwd: dir, input, encoding: "utf8", env: { ...baseEnv, ...env }, timeout: 60000,
+  })
+  const openPrList = JSON.stringify([{ number: 42, url: "https://github.com/ourostack/linear-repo/pull/42", headRefName: "feature" }])
+  const makeGql = ({ mergeMethod = "REBASE", isMergeQueueEnabled = true, headRefOid = secondSha, author = "arimendelow", commitAuthor = "arimendelow", committer = { user: { login: "arimendelow" }, email: "a@x" }, committedViaWeb = false, totalCount = 1, hasNextPage = false } = {}) => JSON.stringify({
+    data: {
+      viewer: { login: "arimendelow" },
+      repository: {
+        defaultBranchRef: { name: "main" },
+        pullRequest: {
+          number: 42,
+          state: "OPEN",
+          url: "https://github.com/ourostack/linear-repo/pull/42",
+          baseRefName: "main",
+          headRefName: "feature",
+          headRefOid,
+          isMergeQueueEnabled,
+          mergeQueue: mergeMethod ? { configuration: { mergeMethod } } : null,
+          author: { login: author },
+          commits: {
+            totalCount,
+            pageInfo: { hasNextPage },
+            nodes: [{
+              commit: {
+                oid: headRefOid,
+                committedViaWeb,
+                author: { user: { login: commitAuthor } },
+                authors: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ user: { login: commitAuthor } }] },
+                committer,
+              },
+            }],
+          },
+        },
+      },
+    },
+  })
+
+  // 1. Rebase merge queue + single-writer + matching remote_sha -> ALLOWED!
+  const allowBin = path.join(dir, "..", "gh-rebase-allow")
+  makeFakeGh(allowBin, { stdout: openPrList, graphqlStdout: makeGql() })
+  const allowRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(allowBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.equal(allowRes.status, 0, allowRes.stderr)
+
+  // 2. Rebase merge queue + single-writer with GitHub web-flow merge commit -> ALLOWED!
+  const webFlowBin = path.join(dir, "..", "gh-rebase-webflow")
+  makeFakeGh(webFlowBin, { stdout: openPrList, graphqlStdout: makeGql({ committedViaWeb: true, committer: { user: null, email: "noreply@github.com" } }) })
+  const webFlowRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(webFlowBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.equal(webFlowRes.status, 0, webFlowRes.stderr)
+
+  // 3. Non-rebase SQUASH queue -> REFUSED with replacement-PR route!
+  const squashBin = path.join(dir, "..", "gh-rebase-squash")
+  makeFakeGh(squashBin, { stdout: openPrList, graphqlStdout: makeGql({ mergeMethod: "SQUASH" }) })
+  const squashRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(squashBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.notEqual(squashRes.status, 0)
+  assert.match(squashRes.stderr, /squash merge queue/u)
+  assert.match(squashRes.stderr, /replacement PR/u)
+
+  // 4. Shared PR (another contributor's commit) -> REFUSED!
+  const sharedBin = path.join(dir, "..", "gh-rebase-shared")
+  makeFakeGh(sharedBin, { stdout: openPrList, graphqlStdout: makeGql({ commitAuthor: "other-dev" }) })
+  const sharedRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(sharedBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.notEqual(sharedRes.status, 0)
+  assert.match(sharedRes.stderr, /not authored by arimendelow/u)
+
+  // 5. Remote SHA mismatch (PR moved on server) -> REFUSED!
+  const mismatchBin = path.join(dir, "..", "gh-rebase-mismatch")
+  makeFakeGh(mismatchBin, { stdout: openPrList, graphqlStdout: makeGql({ headRefOid: "9".repeat(40) }) })
+  const mismatchRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(mismatchBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.notEqual(mismatchRes.status, 0)
+  assert.match(mismatchRes.stderr, /does not match PR #42 head/u)
+
+  // 6. GraphQL error -> FAIL CLOSED!
+  const errBin = path.join(dir, "..", "gh-rebase-err")
+  makeFakeGh(errBin, { stdout: openPrList, graphqlExitCode: 1, graphqlStderr: "HTTP 502" })
+  const errRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(errBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
+  assert.notEqual(errRes.status, 0)
+  assert.match(errRes.stderr, /rebase-merge-queue check failed/u)
+
+  // 7. Protected default branch (`main`) -> REFUSED immediately!
+  const mainRes = runHook(
+    "https://github.com/ourostack/linear-repo.git",
+    envWithPathPrefix(allowBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }),
+    `refs/heads/main ${firstSha} refs/heads/main ${secondSha}\n`,
+  )
+  assert.notEqual(mainRes.status, 0)
+  assert.match(mainRes.stderr, /protected default branch/u)
 })
 
 test("installSessionTrailerHooks updates its chained hook in place when another hook sits in front of it", async () => {
