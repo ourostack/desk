@@ -468,6 +468,7 @@ export function createDeskSession(deps) {
     if (newRoot && resolvedInputs !== null && resolvedInputs.root.root !== inputs.root.root) focus.set(null)
     if (newRoot) forgetDesk()
     context.root = inputs.root
+    if (newRoot && inputs.root.cwd_mismatch) log(`warning: ${inputs.root.cwd_mismatch.warning}`)
     // The root's own start record begins with the state it is in now (admitting, on the first attempt), not only with the next change.
     if (newRoot) recordLastStart({ ...admission.snapshot(), state: "admitting", code: null, fix: null })
     const deskRoot = inputs.root.root
@@ -1110,7 +1111,7 @@ export function createDeskSession(deps) {
           : "the runtime status (search and index) did not answer within this call's budget"
         // The session admitted this root before the runtime's status was asked for it, so the answer names the desk even though the rest of the detail is not loaded yet.
         payload = lastStatusDetail === null
-          ? { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source }, status_detail: `unavailable: ${why}; call desk_status again shortly` }
+          ? { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source, ...(context.root.cwd_mismatch ? { cwd_mismatch: context.root.cwd_mismatch } : {}) }, status_detail: `unavailable: ${why}; call desk_status again shortly` }
           : { ...lastStatusDetail.payload, status_detail: `cached: ${why}; this detail is from ${lastStatusDetail.at} (${ageSeconds(lastStatusDetail.at)} s old). Call desk_status again shortly for a fresh one.`, status_detail_from: lastStatusDetail.at }
         detailFrom = lastStatusDetail?.at ?? null
       }

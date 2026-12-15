@@ -296,9 +296,12 @@ async function runSync({
   const refs = read === null ? null : readUpstreamRefs(root)
   if (refs !== null && refs.head === refs.target) return { state: "synced" }
   // The background fetch (below) may already have proved this checkout is behind and not diverged: a commit's ancestry never changes.
-  const ready = refs === null ? undefined : readSyncStatus({ root, env })?.ffReady
+  const recorded = readSyncStatus({ root, env })
+  const ready = refs === null ? undefined : recorded?.ffReady
+  const delivered = Array.isArray(recorded?.delivered) ? recorded.delivered : []
   const after = refs === null ? null : { ...refs, ancestor: ready?.head === refs.head && ready?.target === refs.target }
-  const moved = catchUpBehind({ root, spawnGit, known: after })
+  const moved = catchUpBehind({ root, spawnGit, known: after, delivered })
+  if (moved.state === "caught_up") updateSyncStatus(root, env, { delivered: [], checkout: moved })
   if (moved.state === "behind" && moved.reason === "local_changes") {
     return unresolved({ root, reason: "local_changes_in_the_way", cause: "local_changes", paths: moved.paths, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
   }

@@ -4,7 +4,8 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { syncBuiltinESMExports } from "node:module"
-import { claudeBindingPath, deskRelativePath, expandHome, isPathContained, loadActivationConfig, resolveActivationConfigPath, resolveDeskRoot, resolveDeskRootWithSource, resolveLocalPath, resolveStateHome, resolveWriteTarget, toDeskPath } from "../../../../../plugins/desk/mcp/src/util/paths.js"
+import { spawnSync } from "node:child_process"
+import { claudeBindingPath, deskRelativePath, detectCwdBindingMismatch, expandHome, isPathContained, loadActivationConfig, resolveActivationConfigPath, resolveDeskRoot, resolveDeskRootWithSource, resolveLocalPath, resolveStateHome, resolveWriteTarget, toDeskPath } from "../../../../../plugins/desk/mcp/src/util/paths.js"
 import { removeTree } from "../_remove_tree.js"
 
 async function temporaryRoot(t) {
@@ -166,3 +167,85 @@ test("desk paths are spelled with / whatever the platform's separator is", () =>
   assert.equal(toDeskPath("track/task/task.md", "/"), "track/task/task.md")
   assert.equal(deskRelativePath(path.join(path.sep, "desk"), path.join(path.sep, "desk", "a", "b.md")), "a/b.md")
 })
+
+test("#2682: detectCwdBindingMismatch reports worktree and separate-desk mismatches and stays silent otherwise", async (t) => {
+  assert.equal(detectCwdBindingMismatch(), null)
+  assert.equal(detectCwdBindingMismatch({ cwd: "", boundRoot: "/x" }), null)
+  assert.equal(detectCwdBindingMismatch({ cwd: "/x", boundRoot: "" }), null)
+
+  const base = await temporaryRoot(t)
+  const run = (cwd, args) => {
+    const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" })
+    assert.equal(r.status, 0, r.stderr)
+  }
+  const bound = path.join(base, "bound-desk")
+  await fs.mkdir(path.join(bound, "_meta"), { recursive: true })
+  await fs.mkdir(path.join(bound, "_archive"), { recursive: true })
+  await fs.mkdir(path.join(bound, "sub-a"), { recursive: true })
+  await fs.mkdir(path.join(bound, "sub-b"), { recursive: true })
+  await fs.writeFile(path.join(bound, "_meta", "seed.md"), "seed\n")
+  run(bound, ["init", "-q", "-b", "main"])
+  run(bound, ["config", "user.email", "t@example.com"])
+  run(bound, ["config", "user.name", "T"])
+  run(bound, ["add", "."])
+  run(bound, ["commit", "-q", "-m", "seed"])
+
+  // Inside boundRoot (root itself or subdirectory) -> no mismatch.
+  assert.equal(detectCwdBindingMismatch({ cwd: bound, boundRoot: bound }), null)
+  assert.equal(detectCwdBindingMismatch({ cwd: path.join(bound, "sub-a"), boundRoot: bound }), null)
+  // Sibling subfolder inside the same Git checkout (same commonDir and same top) -> no mismatch.
+  assert.equal(detectCwdBindingMismatch({ cwd: path.join(bound, "sub-b"), boundRoot: path.join(bound, "sub-a") }), null)
+  // Nonexistent cwd or ordinary folder with no .git -> no mismatch.
+  const plain = path.join(base, "plain-folder")
+  await fs.mkdir(plain)
+  assert.equal(detectCwdBindingMismatch({ cwd: plain, boundRoot: bound }), null)
+  assert.equal(detectCwdBindingMismatch({ cwd: path.join(base, "missing-dir"), boundRoot: bound }), null)
+
+  // Ordinary non-desk Git repo -> no mismatch.
+  const codeRepo = path.join(base, "code-repo")
+  await fs.mkdir(codeRepo)
+  run(codeRepo, ["init", "-q", "-b", "main"])
+  assert.equal(detectCwdBindingMismatch({ cwd: codeRepo, boundRoot: bound }), null)
+
+  // Corrupt .git file and plain gitfile without commondir -> handled cleanly without throwing.
+  const badGitFile = path.join(base, "bad-gitfile")
+  await fs.mkdir(badGitFile)
+  await fs.writeFile(path.join(badGitFile, ".git"), "not a gitdir pointer\n")
+  assert.equal(detectCwdBindingMismatch({ cwd: badGitFile, boundRoot: bound }), null)
+
+  const plainGitDir = path.join(base, "external-git-dir")
+  const plainGitFileRepo = path.join(base, "plain-gitfile")
+  await fs.mkdir(plainGitDir)
+  await fs.mkdir(plainGitFileRepo)
+  await fs.writeFile(path.join(plainGitFileRepo, ".git"), `gitdir: ${plainGitDir}\n`)
+  assert.equal(detectCwdBindingMismatch({ cwd: plainGitFileRepo, boundRoot: bound }), null)
+
+  // Real Git worktree of bound desk (with desk layout, from nested subdir, and bare without _archive).
+  const wt = path.join(base, "desk-wt")
+  run(bound, ["worktree", "add", "-q", "-b", "wt-branch", wt])
+  await fs.mkdir(path.join(wt, "_archive"), { recursive: true })
+  const wtSub = path.join(wt, "track", "slug")
+  await fs.mkdir(wtSub, { recursive: true })
+  const wtMismatch = detectCwdBindingMismatch({ cwd: wtSub, boundRoot: bound, boundSource: "activation-config" })
+  assert.equal(wtMismatch.kind, "worktree")
+  assert.equal(wtMismatch.bound_source, "activation-config")
+  assert.match(wtMismatch.warning, /different Git worktree of this desk/u)
+  assert.match(wtMismatch.warning, /via activation-config/u)
+
+  // Bare worktree without _archive (cwdDesk is null, falls back to cwdGit.top).
+  const bareWt = path.join(base, "bare-wt")
+  run(bound, ["worktree", "add", "-q", "-b", "bare-branch", bareWt])
+  const bareMismatch = detectCwdBindingMismatch({ cwd: bareWt, boundRoot: bound })
+  assert.equal(bareMismatch.kind, "worktree")
+  assert.equal(bareMismatch.bound_source, "unknown")
+
+  // Separate desk checkout (different repo, has _meta + _archive).
+  const otherDesk = path.join(base, "other-desk")
+  await fs.mkdir(path.join(otherDesk, "_meta"), { recursive: true })
+  await fs.mkdir(path.join(otherDesk, "_archive"), { recursive: true })
+  const otherMismatch = detectCwdBindingMismatch({ cwd: otherDesk, boundRoot: bound, boundSource: "env:DESK" })
+  assert.equal(otherMismatch.kind, "other_desk")
+  assert.match(otherMismatch.warning, /different desk checkout/u)
+  assert.match(otherMismatch.warning, /via env:DESK/u)
+})
+

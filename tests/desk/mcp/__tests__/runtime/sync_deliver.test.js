@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { blockedWords, deliver, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { blockedWords, catchUpBehind, deliver, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
@@ -1440,3 +1440,78 @@ test("readUndeliveredCommits falls back to upstreamOf when remote fetch rules om
   assert.equal(missing.failure.status, 128)
   assert.match(missing.failure.stderr, /not stored as a remote-tracking branch/u)
 })
+
+test("#2682: catchUpBehind, runPushWorker, and syncWorkspace advance a clean diverged default branch once its commits are delivered", async () => {
+  // 1. Direct catchUpBehind on a diverged checkout whose local commits match origin as rebased copies.
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/remote.md", "remote\n", "remote change")
+  await commit(elsewhere, "tasks/rebased.md", "rebased copy\n", "desk: rebased copy")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/rebased.md", "rebased copy\n", "desk: local copy")
+  git(desk, ["fetch", "-q", "origin", "main"])
+  // Fail closed when rev-list cannot verify undelivered commits.
+  const revListFails = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 128, stdout: "", stderr: "fatal: bad rev-list\n" }))
+  assert.deepEqual(catchUpBehind({ root: desk, spawnGit: revListFails }), { state: "diverged" })
+  // With all commits verified delivered, catchUpBehind advances local main to origin/main cleanly.
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), bare(origin, ["rev-parse", "main"]).trim())
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+
+  // 2. runPushWorker catches up when pending.commits is empty (e.g. a conflict-merged commit already in `delivered`
+  //    whose earlier catch-up was blocked by a dirty file that has since been cleaned).
+  const workerCase = await mkShared()
+  await commit(workerCase.elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-29T09:00:00Z", progress: ["started", "remote line"] }), "elsewhere: ship")
+  await commit(workerCase.elsewhere, "notes/shared.md", "shared notes\nremote edit\n", "elsewhere: notes")
+  git(workerCase.elsewhere, ["push", "-q", "origin", "main"])
+  await commit(workerCase.desk, "tasks/ship.md", card({ status: "done", updated: "2026-10-29T14:00:00Z", progress: ["started", "local line"] }), "desk: ship done")
+  await write(workerCase.desk, "notes/shared.md", "shared notes\ndirty local edit\n")
+  // First push delivers the conflict-merged copy, while the dirty file stops catch-up and preserves local edits.
+  assert.deepEqual(await runPushWorker({ root: workerCase.desk, env: process.env, clock: instantClock, fileProblem: () => assert.fail("must not file") }), { result: "ok" })
+  assert.notEqual(git(workerCase.desk, ["rev-parse", "HEAD"]).trim(), bare(workerCase.origin, ["rev-parse", "main"]).trim())
+  assert.equal(await fs.readFile(path.join(workerCase.desk, "notes/shared.md"), "utf8"), "shared notes\ndirty local edit\n")
+  assert.ok(readSyncStatus({ root: workerCase.desk, env: process.env }).delivered.length > 0)
+  // Once the dirty file is restored, the next push worker run sees 0 pending commits and advances local main to origin/main.
+  git(workerCase.desk, ["checkout", "--", "notes/shared.md"])
+  assert.deepEqual(await runPushWorker({ root: workerCase.desk, env: process.env, clock: instantClock, fileProblem: () => assert.fail("must not file") }), { result: "ok" })
+  assert.equal(git(workerCase.desk, ["rev-parse", "HEAD"]).trim(), bare(workerCase.origin, ["rev-parse", "main"]).trim())
+  assert.deepEqual(readSyncStatus({ root: workerCase.desk, env: process.env }).delivered, [])
+  assert.equal(git(workerCase.desk, ["status", "--porcelain"]), "")
+
+  // 3. syncWorkspace (session start) also catches up a clean diverged checkout whose commits are recorded in `delivered`.
+  const syncCase = await mkShared()
+  await commit(syncCase.elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-29T09:00:00Z", progress: ["started", "remote line"] }), "elsewhere: ship")
+  await commit(syncCase.elsewhere, "notes/shared.md", "shared notes\nremote edit\n", "elsewhere: notes")
+  git(syncCase.elsewhere, ["push", "-q", "origin", "main"])
+  await commit(syncCase.desk, "tasks/ship.md", card({ status: "done", updated: "2026-10-29T14:00:00Z", progress: ["started", "local line"] }), "desk: ship done")
+  await write(syncCase.desk, "notes/shared.md", "shared notes\ndirty local edit\n")
+  assert.deepEqual(await runPushWorker({ root: syncCase.desk, env: process.env, clock: instantClock, fileProblem: () => assert.fail("must not file") }), { result: "ok" })
+  git(syncCase.desk, ["checkout", "--", "notes/shared.md"])
+  updateSyncStatus(syncCase.desk, process.env, { fetchedAt: 0 })
+  const synced = await syncWorkspace({ root: syncCase.desk, env: process.env, scheduleDelivery: () => assert.fail("nothing left to deliver") })
+  assert.equal(synced.state, "synced")
+  assert.equal(git(syncCase.desk, ["rev-parse", "HEAD"]).trim(), bare(syncCase.origin, ["rev-parse", "main"]).trim())
+  assert.deepEqual(readSyncStatus({ root: syncCase.desk, env: process.env }).delivered, [])
+})
+
+test("#2682: catchUp resolves multiple identical tracked and untracked files in one pass", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "shared notes\npublished one\n", "elsewhere: shared")
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-29T09:00:00Z", progress: ["started", "published two"] }), "elsewhere: ship")
+  await commit(elsewhere, "tasks/u1.md", "untracked one\n", "elsewhere: u1")
+  await commit(elsewhere, "tasks/u2.md", "untracked two\n", "elsewhere: u2")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+
+  // Two tracked files and two untracked files already hold the exact published bytes.
+  await write(desk, "notes/shared.md", "shared notes\npublished one\n")
+  await write(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-29T09:00:00Z", progress: ["started", "published two"] }))
+  await write(desk, "tasks/u1.md", "untracked one\n")
+  await write(desk, "tasks/u2.md", "untracked two\n")
+  await commit(desk, "tasks/mine.md", "mine\n", "desk: local commit")
+
+  const outcome = deliver({ root: desk })
+  assert.equal(outcome.state, "delivered")
+  assert.equal(outcome.checkout.state, "caught_up", JSON.stringify(outcome.checkout))
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), bare(origin, ["rev-parse", "main"]).trim())
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+

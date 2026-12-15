@@ -24,6 +24,7 @@ import {
   spawnGitAsync,
   syncWorkspace,
 } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 // These tests are about the sync; the detached delivery it may start is covered in sync_deliver.test.js.
 const noDelivery = () => {}
@@ -340,3 +341,22 @@ test("syncWorkspace names an untracked file in the way of what was delivered, an
   assert.match(result.diagnostic, /card\.md/u)
   assert.equal(await fs.readFile(path.join(cloneA, "card.md"), "utf8"), "mine\n")
 })
+
+test("syncWorkspace still schedules settlement for a waiting save when local changes hold the checkout behind", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  const cloneB = await mkClone(origin, "b", { trackMain: true })
+  await writeAndCommit(cloneB, "card.md", "theirs\n", "b card")
+  git(cloneB, ["push", "-q", "origin", "main"])
+  const remoteHead = git(cloneB, ["rev-parse", "HEAD"]).trim()
+  writeFileSync(path.join(cloneA, "card.md"), "mine\n")
+  updateSyncStatus(cloneA, env, {
+    unmerged_saves: [{ url: "https://github.com/example/desk/pull/1", head: remoteHead, branch: `desk/publish/${remoteHead}`, base: "main", since: "2026-01-01T00:00:00Z", local: true }],
+  })
+
+  const scheduled = []
+  const result = await syncWorkspace({ scheduleDelivery: (args) => scheduled.push(args), root: cloneA, env })
+  assert.equal(result.state, "unresolved")
+  assert.equal(scheduled.length, 1)
+  assert.equal(scheduled[0].debounceMs, 0)
+})
+

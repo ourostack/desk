@@ -517,12 +517,13 @@ function failure(result, reason) {
 }
 
 /**
- * Brings a checkout that is only behind its upstream (everything it holds is already there) up to the upstream's last
- * fetched commit, the way `git checkout` would: a file another session changed, or an untracked file in the way, stops the
- * move instead of being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
- * Local only: it never fetches, and `diverged` means the checkout holds commits the upstream does not, which it leaves alone.
+ * Brings a checkout that is only behind its upstream (everything it holds is already there — either as a strict
+ * ancestor or as rebased copies with nothing left undelivered) up to the upstream's last fetched commit, the way
+ * `git checkout` would: a file another session changed, or an untracked file in the way, stops the move instead of
+ * being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
+ * Local only: it never fetches, and `diverged` means the checkout still holds undelivered local commits, which it leaves alone.
  */
-export function catchUpBehind({ root, spawnGit = spawnSync, known = null }) {
+export function catchUpBehind({ root, spawnGit = spawnSync, known = null, delivered = [] }) {
   const git = runner(spawnGit, root)
   const upstream = known ?? upstreamOf(git)
   if (upstream === null) return { state: "no_upstream" }
@@ -530,7 +531,12 @@ export function catchUpBehind({ root, spawnGit = spawnSync, known = null }) {
   const target = known?.target ?? git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
   if (head === target) return { state: "current" }
   // `known.ancestor` is set when the background fetch already proved `head` is an ancestor of `target`.
-  if (known?.ancestor !== true && git(["merge-base", "--is-ancestor", head, target]).status !== 0) return { state: "diverged" }
+  // A checkout whose commits were all delivered as rebased copies is not an ancestor of `target`, yet holds nothing
+  // unpublished, so it can follow its upstream safely too.
+  if (known?.ancestor !== true && git(["merge-base", "--is-ancestor", head, target]).status !== 0) {
+    const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target })
+    if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
+  }
   return followsUpstream({ git, upstream, head, target })
 }
 
@@ -1651,7 +1657,7 @@ function removeIdenticalUntracked(git, target, stderr) {
   let removed = 0
   for (const file of namedUntrackedPaths(stderr)) {
     const incoming = git(["rev-parse", "--verify", "--quiet", `${target}:${file}`]).stdout.trim()
-    const local = git(["hash-object", "--", path.join(top, file)]).stdout.trim()
+    const local = git(["hash-object", "--path", file, "--", path.join(top, file)]).stdout.trim()
     if (incoming === "" || incoming !== local) continue
     unlinkSync(path.join(top, file))
     removed += 1
@@ -1666,7 +1672,7 @@ function stageIdenticalTracked(git, target, stderr) {
   for (const match of stderr.matchAll(/^(?:error: )?Entry '(.+)' not uptodate\./gmu)) {
     const file = match[1]
     const incoming = git(["rev-parse", "--verify", "--quiet", `${target}:${file}`]).stdout.trim()
-    const local = git(["hash-object", "--", path.join(top, file)]).stdout.trim()
+    const local = git(["hash-object", "--path", file, "--", path.join(top, file)]).stdout.trim()
     if (incoming !== local) continue
     git(["add", "--", path.join(top, file)])
     staged += 1
@@ -1701,8 +1707,10 @@ function catchUp({ git, upstream, head, target }) {
     git(["update-index", "-q", "--refresh"])
     moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   }
-  if (moved.status !== 0 && stageIdenticalTracked(git, target, moved.stderr) > 0) moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
-  if (moved.status !== 0 && removeIdenticalUntracked(git, target, moved.stderr) > 0) moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+  // `git read-tree -m -u` stops at the first file it refuses, so resolve identical tracked/untracked files until none remain.
+  while (moved.status !== 0 && (stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0)) {
+    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+  }
   if (moved.status !== 0) {
     const named = [...moved.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
     return { state: "behind", reason: "local_changes", paths: [...new Set([...named, ...namedUntrackedPaths(moved.stderr)])] }

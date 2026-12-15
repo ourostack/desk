@@ -16,7 +16,7 @@
 // `spawnGit` is a test seam over `spawnSync`; real callers never pass it.
 
 import { spawnSync } from "node:child_process"
-import { rmSync } from "node:fs"
+import { existsSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
@@ -34,9 +34,11 @@ const REMOTE = "origin"
 const PRIVATE_INDEX = "desk-publish-index"
 const REJECTED = /rejected|non-fast-forward|fetch first|failed to push/iu
 
+const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
+
 function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS) => {
-    const result = (spawnGit === spawnSync ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, maxBuffer: 64 * 1024 * 1024 })
+    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, maxBuffer: 64 * 1024 * 1024 })
     return {
       status: result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
@@ -54,6 +56,10 @@ export function defaultBranchForPublication(root, spawnGit) {
   const git = runner(spawnGit, root, gitEnv())
   const head = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
   if (head.status !== 0 || head.stdout.trim() === "") return null
+  if (isRealGit(spawnGit)) {
+    const refPath = fastGitAnswer(root, ["rev-parse", "--git-path", `refs/remotes/${REMOTE}/HEAD`])
+    if (refPath !== null && !existsSync(refPath.stdout.trim())) return null
+  }
   const remote = git(["symbolic-ref", "--quiet", "--short", `refs/remotes/${REMOTE}/HEAD`])
   const name = remote.status === 0 ? remote.stdout.trim() : ""
   if (!name.startsWith(`${REMOTE}/`)) return null

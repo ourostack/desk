@@ -7,6 +7,7 @@ import { createHash } from "node:crypto"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
 import { indexEntries, stagePaths, commitIndexPaths } from "../util/git-stage.js"
+import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
 
@@ -166,6 +167,18 @@ function publishExpected(git, paths, expected, message, stagingPaths = paths) {
   if (!indexMatches(entries, expected))
     return { status: "failed", reason: "the admitted Git mode/type metadata could not be staged", route_around: differsRoute(git, paths, message) }
   assertGitState(git)
+  // A worktree on another branch publishes to the remote's default branch the way task_update and desk_save do (#2682).
+  // `keepLocal: true` preserves a diverged feature branch's earlier commits by also committing the published archive locally.
+  const target = defaultBranchForPublication(git.root, git.spawnGit)
+  if (target !== null) {
+    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit, keepLocal: true })
+    if (!published.ok) return commitFailure({ root: git.root, paths, message, committed: published, deskRoot: git.deskRoot })
+    git.published = {
+      commit: published.commit,
+      ...(published.checkout !== undefined ? { checkout: published.checkout, checkout_note: published.checkout_note } : {}),
+    }
+    return undefined
+  }
   const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit)
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }

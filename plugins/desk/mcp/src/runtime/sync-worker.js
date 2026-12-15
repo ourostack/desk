@@ -866,7 +866,6 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       })
     }
     if (pending.commits.length === 0) {
-      const settledCheckout = settledPublication !== null ? catchUpBehind({ root, spawnGit }) : null
       // Never blanket-wipe `pending_isolations`: retire ONLY receipts whose candidate is confirmed merged onto `@{u}` and whose `base_head` is an ancestor of `HEAD`.
       const confirmedMerged = new Set(
         (Array.isArray(statusBefore?.pending_isolations) ? statusBefore.pending_isolations : [])
@@ -877,11 +876,15 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           )
           .map((item) => item.candidate),
       )
+      // Every local commit is already on the remote; if an earlier round could not advance the default branch
+      // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
+      const checkout = catchUpBehind({ root, spawnGit, delivered })
       // A fast-forward push proves the remote is reachable and holds this desk's history, so an earlier pull failure no longer describes the desk.
       updateSyncStatus(root, env, (current) => ({
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
         unpushed: 0, error: null, error_detail: null, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
-        ...(settledPublication !== null ? { publication: settledPublication, checkout: settledCheckout, ...sloBreachPatch(current, settledPublication) } : {}),
+        ...(checkout.state === "caught_up" ? { delivered: [], checkout } : {}),
+        ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current?.pending_isolations)
           ? { pending_isolations: current.pending_isolations.filter((item) => !confirmedMerged.has(item?.candidate)) }
           : {}),
