@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1201 — 2026-12-15
+
+Stop Desk's shell `git-guard` hook ([`hooks/lib/git-guard.cjs`](hooks/lib/git-guard.cjs)) from parsing quoted POSIX heredoc bodies (`<<'EOF'`, `<<"EOF"`, `<<\EOF`, `<<-'EOF'`) on non-executing commands such as `gh api`, `gh pr create`, `gh issue comment`, `cat`, and `git commit -F -` as executed git commands, preventing false denials when prose or Markdown inline code mentions `git push --force-with-lease=...` or `git add -A`. Shell-executed heredocs (`bash`, `sh`, `zsh`, `dash`, `ksh`, `pwsh`, `source`, `.`, pipes to shells, `eval "$(cat <<'EOF'...)"`, and captured or written scripts followed by execution), unquoted heredoc command substitutions (`<<EOF` / `<<-EOF`), commands on the opening line or after the closing delimiter, and unterminated or improperly indented heredocs continue to be inspected fail-closed.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1200 — 2026-12-15
 
 Desk's MCP server now vendors Ouro UI v1.3.1120, moved by Ouro Current.
