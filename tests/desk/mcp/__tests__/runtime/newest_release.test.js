@@ -208,18 +208,49 @@ test("a serving plugin manifest that goes absent is recovered on the next call: 
     await until(() => handle.admission.snapshot().state === "ready")
     assert.equal((await status()).plugin.version, "3.2.116")
     removeTreeSync(path.join(servingDir, "plugin.json"))
+    const doctorMissing = JSON.parse((await handle.session.callTool({ name: "desk_doctor", input: {} })).content[0].text)
+    assert.equal(doctorMissing.runtime.plugin.version, "3.2.116", "doctor keeps the loaded version instead of returning null")
+    assert.equal(doctorMissing.runtime.plugin_manifest, "missing")
     const swapped = await until(async () => {
       const runtime = await status()
       return runtime.swapped_at === undefined ? null : runtime
     })
     assert.equal(prepared[0].state, "loaded", "an unreadable serving version is not reported as an unreadable release channel")
     assert.equal(swapped.plugin.version, "3.2.117")
-    assert.equal(swapped.from, null)
+    assert.equal(swapped.from, "3.2.116")
+    assert.equal(swapped.plugin_manifest, undefined)
     assert.equal(JSON.parse((await handle.session.callTool({ name: "desk_search", input: { query: "x" } })).content[0].text).served_by, "newer")
   } finally {
     input.end()
     await handle.closed
   }
+})
+
+test("when the serving manifest is gone and the release channel is unreachable, ensureNewestRelease hands off to a surviving verified copy on disk or falls back cleanly", async () => {
+  const { pluginRoot, env, copiesDir } = await install("newest-offline-surviving-")
+  const offline = async () => { throw new Error("network down") }
+  // With no copies folder at all, offline falls back cleanly.
+  const empty = await ensureNewestRelease({ env, pluginRoot, running: null, fetchFn: offline, copiesDir })
+  assert.equal(empty.state, "fell_back")
+  assert.match(empty.reason, /could not read the release channel's version/u)
+
+  // With only a damaged copy, offline still falls back cleanly.
+  const damaged = path.join(copiesDir, "3.2.120")
+  mkdirSync(path.join(damaged, "mcp"), { recursive: true })
+  writeFileSync(path.join(damaged, ".complete.json"), JSON.stringify({ version: "3.2.120" }))
+  const damagedOnly = await ensureNewestRelease({ env, pluginRoot, running: null, fetchFn: offline, copiesDir })
+  assert.equal(damagedOnly.state, "fell_back")
+
+  // With a verified older surviving copy beside the damaged one, offline hands off to the verified copy.
+  const surviving = path.join(copiesDir, "3.2.119")
+  mkdirSync(path.join(surviving, "mcp"), { recursive: true })
+  writeFileSync(path.join(surviving, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.119" }))
+  writeFileSync(path.join(surviving, "mcp", "index.js"), "// server\n")
+  writeFileSync(path.join(surviving, ".complete.json"), JSON.stringify({ version: "3.2.119" }))
+  const recovered = await ensureNewestRelease({ env, pluginRoot, running: null, fetchFn: offline, copiesDir })
+  assert.equal(recovered.state, "loaded")
+  assert.equal(recovered.latest, "3.2.119")
+  assert.equal(recovered.mcpRoot, path.join(surviving, "mcp"))
 })
 
 test("a cached release copy whose plugin.json or mcp/index.js is missing, corrupt, mismatched, or unreadable is re-downloaded", async () => {

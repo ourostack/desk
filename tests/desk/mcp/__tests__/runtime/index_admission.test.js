@@ -557,6 +557,17 @@ test("the shipped importer runs inspection and restore through the admission job
   const restoreFailed = await admitWith({ inspection: { ok: true, runtime: {} }, restoreError: { message: "disk full" } })
   assert.equal(restoreFailed.snapshot.diagnostic.reason, "runtime_restore_failed")
   assert.equal(restoreFailed.snapshot.diagnostic.restore_error, "disk full")
+  const offloadRejected = await admitInProcess({
+    argv: ["--root", root], env: {}, cwd: root, homeDir: root,
+    runtimeImporter: importRuntimeServer,
+    runtimeInspector: null,
+    offload: async (job) => {
+      if (job.kind === "resolve") return (await import("../../../../../plugins/desk/mcp/src/runtime/admission-worker.js")).runAdmissionJob(job)
+      throw new Error("worker failed")
+    },
+  })
+  assert.equal(offloadRejected.snapshot.diagnostic.reason, "runtime_restore_failed")
+  assert.equal(offloadRejected.snapshot.diagnostic.restore_error, "worker failed")
   const importFailed = await admitWith({ inspection: null, prepared: { sourceMirrorPath: path.join(root, "no-mirror") } }, { runtimeInspector: null, inspect: false })
   assert.equal(importFailed.snapshot.diagnostic.reason, "runtime_restore_failed")
   assert.ok(jobs.includes("runtime"))
@@ -571,5 +582,14 @@ test("the shipped importer runs inspection and restore through the admission job
   })
   assert.equal(loaded.marker, 1)
   assert.deepEqual(loaded._deskRuntime, { plugin_root: path.resolve("/plugin"), runtime_cache_dir: "/cache", source_mirror_path: "/mirror", target: "t", pack_dir: "/pack", loaded_from_source_mirror: true })
+  const versionedPlugin = path.join(root, "versioned-plugin")
+  mkdirSync(path.join(versionedPlugin, "mcp"), { recursive: true })
+  writeFileSync(path.join(versionedPlugin, "plugin.json"), JSON.stringify({ name: "desk", version: "3.2.1198" }))
+  const versioned = await importPreparedRuntime({
+    mcpRoot: path.join(versionedPlugin, "mcp"),
+    prepared: { sourceMirrorPath: "/mirror", runtimeCacheDir: "/cache", target: "t", packDir: "/pack" },
+    load: async () => ({}),
+  })
+  assert.equal(versioned._deskRuntime.plugin_version, "3.2.1198")
   assert.equal((await importPreparedRuntime({ mcpRoot: "/p/mcp", prepared: { sourceMirrorPath: "/m" }, load: async () => ({}) }))._deskRuntime.loaded_from_source_mirror, true)
 })
