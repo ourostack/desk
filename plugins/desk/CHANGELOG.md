@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1194 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1116, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1193 — 2026-12-15
 
 Copilot now checks the [focused assignment](docs/keep-the-work-moving.md#1-the-turn-end-gate) when a coordinator ends through `task_complete`, even after a restart or a peer update. A scheduled wake cannot reuse the previous turn's closure. A verified resume also keeps the safety-net check active. Genuine stops, completed tasks and documented waits keep their existing behavior.
