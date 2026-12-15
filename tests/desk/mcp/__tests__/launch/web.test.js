@@ -612,8 +612,9 @@ test("mine open on macOS warns, through the supported entry, when the keychain r
     assert.match(reply.sessionWarning, /^SESSION_MAY_BE_MISSING: 1 of 1 cookies .*Safe Storage key: exit 51/)
     const again = JSON.parse(text(await controller.call("browser_context", { action: "open", browser: "mine" })))
     assert.match(again.sessionWarning, /exit 51/)
-    assert.match(reply.note, /if its sign-ins carried \(see sessionWarning/)
-    assert.doesNotMatch(reply.note, /GitHub shows the account that was active in the copied profile; this copy holds every/)
+    assert.match(reply.note, /GitHub uses whatever account carried in the copied profile \(see sessionWarning/)
+    assert.doesNotMatch(reply.note, /switch_account/u)
+    assert.doesNotMatch(reply.note, /GitHub uses the account already active in the copied profile;/)
     await controller.closeAll()
   } finally { Object.defineProperty(process, "platform", platform) }
 })
@@ -2628,8 +2629,9 @@ test("mine open warns COOKIES_MISSING and qualifies its note when the copied pro
     assert.equal(opened.isError, false, text(opened))
     const reply = json(opened)
     assert.match(reply.sessionWarning, /^COOKIES_MISSING: No Cookies database was found in the copied profile, so sign-ins did not carry over\./u)
-    assert.match(reply.note, /if its sign-ins carried \(see sessionWarning/u)
-    assert.doesNotMatch(reply.note, /GitHub shows the account that was active in the copied profile; this copy holds every/u)
+    assert.match(reply.note, /GitHub uses whatever account carried in the copied profile \(see sessionWarning/u)
+    assert.doesNotMatch(reply.note, /switch_account/u)
+    assert.doesNotMatch(reply.note, /GitHub uses the account already active in the copied profile;/u)
 
     // Clean SQLite Cookies database with zero unreadable cookies emits no sessionWarning on any platform.
     const cleanCookies = path.join(edge, "Profile 1", "Network", "Cookies")
@@ -2639,7 +2641,8 @@ test("mine open warns COOKIES_MISSING and qualifies its note when the copied pro
     db.close()
     const clean = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
     assert.equal(clean.sessionWarning, undefined)
-    assert.match(clean.note, /GitHub shows the account that was active in the copied profile; this copy holds every/u)
+    assert.match(clean.note, /GitHub uses the account already active in the copied profile; switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine/u)
+    assert.doesNotMatch(clean.note, /switch_account/u)
 
     // Unopenable Cookies file on macOS reports COOKIES_NOT_INSPECTED through the controller on every platform.
     fs.writeFileSync(cleanCookies, "not a sqlite db")
@@ -2648,7 +2651,8 @@ test("mine open warns COOKIES_MISSING and qualifies its note when the copied pro
     let uninspected
     try { uninspected = json(await controller.call("browser_context", { action: "open", browser: "mine" })) } finally { Object.defineProperty(process, "platform", platform) }
     assert.match(uninspected.sessionWarning, /^COOKIES_NOT_INSPECTED: 1 copied cookie file\(s\)/u)
-    assert.match(uninspected.note, /if its sign-ins carried \(see sessionWarning/u)
+    assert.match(uninspected.note, /GitHub uses whatever account carried in the copied profile \(see sessionWarning/u)
+    assert.doesNotMatch(uninspected.note, /switch_account/u)
   } finally { await controller.closeAll() }
 
   // Companion without main Cookies also reports missingCookies rather than clean zero unreadable cookies.
@@ -2884,7 +2888,8 @@ test("Windows EBUSY on Cookies skips locked cookies with COOKIES_LOCKED, reports
     assert.match(opened.sessionWarning, /^COOKIES_LOCKED:.*cookie_main \/ open \/ filesystem_error \/ EBUSY/u)
     assert.match(opened.sessionWarning, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
     assert.match(opened.sessionWarning, /Reopening mine hits the same lock while that browser is open\./u)
-    assert.match(opened.note, /if its sign-ins carried \(see sessionWarning/u)
+    assert.match(opened.note, /Site cookies stayed in the running browser \(see sessionWarning\)/u)
+    assert.doesNotMatch(opened.note, /switch_account/u)
 
     // Subsequent snapshot on an Entra auth wall carries signIn with reason: "cookies_locked" and headless: true.
     const snap = json(await controller.call("browser_command", { contextId: opened.contextId, args: ["snapshot"] }))
@@ -2922,5 +2927,51 @@ test("Windows EBUSY on Cookies skips locked cookies with COOKIES_LOCKED, reports
       assert.equal(perm.isError, true)
       assert.equal(perm.structuredContent.code, "copy_source_permission")
     } finally { fs.openSync = origOpen3 }
+  } finally { await controller.closeAll() }
+})
+
+test("mine protects shared live GitHub sessions with auth_github_session_protected while fresh allows all GitHub auth routes (#2730)", async () => {
+  const { options, profiles, calls } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, authDriver: native.driver })
+  try {
+    const mineOpened = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+    assert.doesNotMatch(mineOpened.note, /switch_account/u)
+    assert.match(mineOpened.note, /switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine/u)
+    assert.match(mineOpened.note, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+    assert.match(mineOpened.note, /browser: "fresh"/u)
+
+    const blocked = await controller.call("browser_command", {
+      contextId: mineOpened.contextId,
+      args: ["goto", "https://github.com/switch_account?return_to=SECRET_QUERY"],
+    })
+    assert.equal(blocked.isError, true)
+    assert.deepEqual(blocked.structuredContent, { code: "auth_github_session_protected" })
+    assert.match(text(blocked), /^AUTH_GITHUB_SESSION_PROTECTED:/u)
+    assert.match(text(blocked), /Blocked target: https:\/\/github\.com\/switch_account$/u)
+    assert.equal(text(blocked).includes("SECRET_QUERY"), false)
+    assert.equal(native.calls.some((call) => call[0] === "goto"), false, "blocked GitHub switch_account never invokes page.goto")
+
+    // Normal GitHub repository navigation still works cleanly in mine.
+    const repoOk = await controller.call("browser_command", {
+      contextId: mineOpened.contextId,
+      args: ["goto", "https://github.com/ourostack/desk/issues/2730"],
+    })
+    assert.equal(repoOk.isError, false, text(repoOk))
+    assert.equal(native.calls.filter((call) => call[0] === "goto").length, 1)
+
+    // browser: "fresh" is isolated and never blocks GitHub login, switch_account, logout, or SAML SSO.
+    const freshOpened = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+    for (const url of [
+      "https://github.com/login",
+      "https://github.com/switch_account",
+      "https://github.com/orgs/example/sso",
+      "https://github.com/logout",
+    ]) {
+      const res = await controller.call("browser_command", { contextId: freshOpened.contextId, args: ["goto", url] })
+      assert.equal(res.isError, false, `fresh must allow ${url}: ${text(res)}`)
+    }
+    assert.equal(calls().filter((call) => call.args[1] === "goto").length, 4)
   } finally { await controller.closeAll() }
 })

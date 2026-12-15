@@ -3663,13 +3663,13 @@ test("in a real page, eval runs functions and expressions as given, with or with
   }
 })
 
-test("an enterprise SSO page's Continue is pressed once, and the reply says whether Entra renewed the session or needs a person", async () => {
+test("an enterprise SSO page's Continue is pressed once when cookies were not copied (cookiesLocked), and the reply says whether Entra renewed the session or needs a person", async () => {
   for (const [end, state] of [["https://github.com/teams-example/app/pull/1", "renewed"], ["https://login.microsoftonline.com/common/oauth2/authorize", "needs_person"]]) {
     const native = fakeDriver({ packet: buttonSnapshot("Continue") })
     let url = "https://github.com/enterprises/example/sso?return_to=x"
     native.page.url = () => url
     native.page.goto = async () => { native.calls.push(["goto"]) }
-    const adapter = adapterFor(native, await mkTempRoot("auth-sso-"), 8000)
+    const adapter = auth.create(native.context, await mkTempRoot("auth-sso-"), 8000, () => {}, { ...ONCE, cookiesLocked: true })
     const original = native.page.locator
     try {
       const pending = adapter.call(["goto", "https://github.com/teams-example/app/pull/1"])
@@ -3681,10 +3681,10 @@ test("an enterprise SSO page's Continue is pressed once, and the reply says whet
   }
 })
 
-test("an SSO page that never leaves after Continue is reported as stalled, and a Continue that cannot be pressed adds no SSO report", async () => {
+test("an SSO page that never leaves after Continue is reported as stalled (cookiesLocked), and a Continue that cannot be pressed adds no SSO report", async () => {
   const stuck = fakeDriver({ packet: buttonSnapshot("Continue") })
   stuck.page.url = () => "https://github.com/enterprises/example/sso"
-  const stuckAdapter = adapterFor(stuck, await mkTempRoot("auth-sso-stalled-"), 8000)
+  const stuckAdapter = auth.create(stuck.context, await mkTempRoot("auth-sso-stalled-"), 8000, () => {}, { ...ONCE, cookiesLocked: true })
   try {
     const reply = await stuckAdapter.call(["goto", "https://github.com/enterprises/example/sso"])
     assert.equal(reply.sso.state, "stalled")
@@ -3695,13 +3695,147 @@ test("an SSO page that never leaves after Continue is reported as stalled, and a
   const refused = fakeDriver({ packet: buttonSnapshot("Continue") })
   refused.page.url = () => "https://github.com/enterprises/example/sso"
   for (const handle of refused.handles.values()) handle.click = async () => { throw new Error(PASSWORD) }
-  const refusedAdapter = adapterFor(refused, await mkTempRoot("auth-sso-refused-"), 8000)
+  const refusedAdapter = auth.create(refused.context, await mkTempRoot("auth-sso-refused-"), 8000, () => {}, { ...ONCE, cookiesLocked: true })
   try {
     const reply = await refusedAdapter.call(["goto", "https://github.com/enterprises/example/sso"])
     assert.equal(reply.sso, undefined, "no SSO state is claimed when Continue was never pressed")
     assert.equal(JSON.stringify(reply).includes(PASSWORD), false)
     assert.equal(clicks(refused), 0)
   } finally { await refusedAdapter.close() }
+})
+
+test("shared-cookie mine blocks GitHub session-mutating routes on direct goto, CDP Fetch interception, redirects, click, wait, eval and run-code, and never auto-clicks enterprise SSO (#2730)", async () => {
+  // 1. Direct goto refusal before page.goto, without leaking query secrets, across github.com, *.ghe.com and custom githubSessionHosts.
+  const direct = fakeDriver()
+  const directAdapter = auth.create(direct.context, await mkTempRoot("auth-gh-direct-"), 8000, () => {}, { ...ONCE, githubSessionHosts: ["127.0.0.1"] })
+  try {
+    for (const url of [
+      "https://github.com/switch_account?token=SECRET_TOKEN_2730",
+      "https://github.com/logout",
+      "https://github.com/login?return_to=SECRET_TOKEN_2730",
+      "https://github.com/session",
+      "https://github.com/sessions/switch",
+      "https://github.com/orgs/microsoftopensource/sso",
+      "https://github.com/orgs/microsoftopensource/saml/consume",
+      "https://github.com/enterprises/microsoft/sso",
+      "https://microsoft.ghe.com/switch_account",
+      "https://microsoft.ghe.com/enterprises/microsoft/sso",
+      "http://127.0.0.1:8080/switch_account",
+    ]) {
+      await assert.rejects(directAdapter.call(["goto", url]), (error) => {
+        assert.match(error.message, /^AUTH_GITHUB_SESSION_PROTECTED:/u)
+        assert.match(error.message, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+        assert.match(error.message, /browser: "fresh"/u)
+        assert.match(error.message, /Blocked target: https?:\/\//u)
+        assert.equal(error.message.includes("SECRET_TOKEN_2730"), false)
+        assert.equal(error.message.includes("may have applied"), false)
+        assert.deepEqual(vagueFailuresIn(error.message), [])
+        return true
+      })
+    }
+    assert.equal(direct.calls.some((call) => call[0] === "goto"), false, "no blocked goto reaches page.goto")
+
+    // Normal GitHub pages pass right through, and CDP Fetch continues non-mutating GitHub requests.
+    const ok = await directAdapter.call(["goto", "https://github.com/ourostack/desk/issues/2730"])
+    assert.equal(ok.change, "navigated")
+    direct.browserCdp.emit("Fetch.requestPaused", { requestId: "req-ok", request: { url: "https://github.com/ourostack/desk" } })
+    assert.ok(direct.calls.some((call) => call[0] === "browser-cdp" && call[1] === "Fetch.continueRequest" && call[2].requestId === "req-ok"))
+  } finally { await directAdapter.close() }
+
+  // 2. Redirect/landing onto enterprise SSO in shared-cookie mine refuses and never auto-clicks Continue.
+  const ssoBlocked = fakeDriver({ packet: buttonSnapshot("Continue") })
+  ssoBlocked.page.url = () => "https://github.com/enterprises/example/sso?return_to=SECRET_TOKEN_2730"
+  const ssoBlockedAdapter = adapterFor(ssoBlocked, await mkTempRoot("auth-gh-sso-blocked-"), 8000)
+  try {
+    await assert.rejects(ssoBlockedAdapter.call(["goto", "https://github.com/teams-example/app/pull/1"]), (error) => {
+      assert.match(error.message, /^AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/enterprises\/example\/sso$/u)
+      assert.equal(error.message.includes("SECRET_TOKEN_2730"), false)
+      return true
+    })
+    assert.equal(clicks(ssoBlocked), 0, "Continue is never auto-pressed when live cookies are shared")
+  } finally { await ssoBlockedAdapter.close() }
+
+  // 3. CDP Fetch interception aborts requests on goto redirect, click, wait, eval (swallowed) and run-code (thrown).
+  const fetchDriver = fakeDriver({ packet: buttonSnapshot("Sign out") })
+  const origBrowserSend = fetchDriver.browserCdp.send
+  let failOnce = false
+  fetchDriver.browserCdp.send = async (method, params) => {
+    if (failOnce && (method === "Fetch.failRequest" || method === "Fetch.continueRequest")) throw new Error("target closed")
+    return origBrowserSend(method, params)
+  }
+  const fetchAdapter = adapterFor(fetchDriver, await mkTempRoot("auth-gh-fetch-"), 8000)
+  try {
+    // 3a. goto aborted by Fetch.requestPaused on a 302 redirect target.
+    fetchDriver.page.goto = async () => {
+      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-redir", request: { url: "https://github.com/orgs/microsoftopensource/sso?token=SECRET_TOKEN_2730" } })
+      throw new Error("page.goto: net::ERR_ABORTED")
+    }
+    await assert.rejects(fetchAdapter.call(["goto", "https://github.com/microsoft/github-operations/issues/new"]), (error) => {
+      assert.match(error.message, /^AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/orgs\/microsoftopensource\/sso$/u)
+      assert.equal(error.message.includes("SECRET_TOKEN_2730"), false)
+      return true
+    })
+    assert.ok(fetchDriver.calls.some((call) => call[0] === "browser-cdp" && call[1] === "Fetch.failRequest" && call[2].requestId === "req-redir" && call[2].errorReason === "Aborted"))
+
+    // 3b. click triggering a background POST /switch_account surfaces AUTH_GITHUB_SESSION_PROTECTED.
+    const snap = await fetchAdapter.call(["snapshot"])
+    const ref = snap.text.match(/\[ref=(e\d+)\]/u)[1]
+    const btnHandle = fetchDriver.handles.get(104)
+    const origClick = btnHandle.click
+    btnHandle.click = async (...args) => {
+      await origClick(...args)
+      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-click", request: { url: "https://github.com/switch_account" } })
+    }
+    await assert.rejects(fetchAdapter.call(["click", ref]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/switch_account$/u)
+
+    // 3c. wait interrupted by a delayed Fetch block surfaces AUTH_GITHUB_SESSION_PROTECTED.
+    setTimeout(() => {
+      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-wait", request: { url: "https://github.com/logout" } })
+    }, 50)
+    await assert.rejects(fetchAdapter.call(["wait", "0.2"]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/logout$/u)
+
+    // 3d. eval swallowing a blocked fetch still refuses with AUTH_GITHUB_SESSION_PROTECTED.
+    fetchDriver.page.evaluateHandle = async () => ({ dispose: async () => {} })
+    fetchDriver.page.evaluate = async () => {
+      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-eval", request: { url: "https://github.com/sessions/switch" } })
+      return "swallowed"
+    }
+    await assert.rejects(fetchAdapter.call(["eval", "() => 'swallowed'"]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/sessions\/switch$/u)
+
+    // 3e. run-code throwing after a blocked Fetch request reports AUTH_GITHUB_SESSION_PROTECTED (not AUTH_SCRIPT_FAILED).
+    fetchDriver.page.goto = async () => {
+      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-run", request: { url: "https://github.com/login" } })
+      throw new Error("net::ERR_ABORTED")
+    }
+    await assert.rejects(fetchAdapter.call(["run-code", "async (page) => page.goto('https://github.com/login')"]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/login$/u)
+
+    // 3f. Closed-browser rejection from Fetch.failRequest / Fetch.continueRequest is absorbed cleanly.
+    failOnce = true
+    fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-err-1", request: { url: "https://github.com/logout" } })
+    fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-err-2", request: { url: "https://github.com/ourostack/desk" } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    failOnce = false
+  } finally { await fetchAdapter.close() }
+
+  // 4. Guard setup fails closed when browser CDP is unavailable or Fetch.enable fails (including detach error on rollback).
+  const noBrowser = fakeDriver()
+  delete noBrowser.context.browser
+  const noBrowserAdapter = adapterFor(noBrowser, await mkTempRoot("auth-gh-no-browser-"), 8000)
+  try {
+    await assert.rejects(noBrowserAdapter.call(["snapshot"]), /AUTH_READER_SETUP_FAILED/u)
+  } finally { await noBrowserAdapter.close() }
+
+  const brokenEnable = fakeDriver()
+  brokenEnable.browserCdp.send = async (method) => {
+    if (method === "Fetch.enable") throw new Error(PASSWORD)
+    return {}
+  }
+  brokenEnable.browserCdp.detach = async () => { throw new Error(PASSWORD) }
+  const brokenEnableAdapter = adapterFor(brokenEnable, await mkTempRoot("auth-gh-broken-enable-"), 8000)
+  try {
+    await assert.rejects(brokenEnableAdapter.call(["snapshot"]), (error) =>
+      /AUTH_READER_SETUP_FAILED/u.test(error.message) && !error.message.includes(PASSWORD))
+  } finally { await brokenEnableAdapter.close() }
 })
 
 test("goto safely retries once when a cross-origin redirect lands on about:blank, and explains persistent blank landings without leaking secrets (#2082)", async () => {
@@ -4068,5 +4202,82 @@ test("in a real page, cross-origin redirect blank landing auto-recovers on first
     origin.close()
     dest.closeAllConnections()
     dest.close()
+  }
+})
+
+test("in a real browser, mine blocks GitHub session-mutating direct goto, form POST click, link click, eval fetch, run-code goto and 302 SSO redirects with zero mutating server hits (#2730)", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
+  const http = await import("node:http")
+  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
+  const discovery = require("../../../../../plugins/desk/mcp/web-browser-discovery.cjs")
+  const exists = (file) => { try { return fs.statSync(file).isFile() } catch { return false } }
+  const browser = discovery.channelBrowserSelection("msedge", process.platform, process.env, exists).executablePath
+    || discovery.channelBrowserSelection("chrome", process.platform, process.env, exists).executablePath
+  const mutatingHits = []
+  const normalHits = []
+  const server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname
+    if (/^\/(?:switch_account|logout|login|sessions?(?:\/|$)|orgs\/[^/]+\/(?:sso|saml)|enterprises\/[^/]+\/(?:sso|saml))/u.test(pathname)) {
+      mutatingHits.push(`${request.method} ${pathname}`)
+      response.writeHead(200, { "content-type": "text/html" })
+      response.end("<h1>SHOULD NEVER BE REACHED</h1>")
+      return
+    }
+    normalHits.push(`${request.method} ${pathname}`)
+    if (pathname === "/microsoft/needs-sso/issues/new") {
+      response.writeHead(302, { location: "/orgs/microsoft/sso?return_to=SECRET" })
+      response.end()
+      return
+    }
+    response.writeHead(200, { "content-type": "text/html" })
+    response.end(`
+      <title>Repo Page</title>
+      <h1>ourostack/desk</h1>
+      <form method="post" action="/switch_account"><button type="submit">Select account</button></form>
+      <a href="/logout">Sign out</a>
+    `)
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const root = await mkTempRoot("auth-gh-guard-real-")
+  let context
+  let adapter
+  try {
+    context = await playwright.chromium.launchPersistentContext(path.join(root, "profile"), { headless: true, ...(browser ? { executablePath: browser } : {}) })
+    adapter = auth.create(context, root, 30000, () => {}, { githubSessionHosts: ["127.0.0.1"] })
+
+    // 1. Normal repo page loads cleanly.
+    const repo = await adapter.call(["goto", `${base}/ourostack/desk/issues/2730`])
+    assert.equal(repo.page.title, "Repo Page")
+    assert.match(repo.text, /ourostack\/desk/u)
+
+    // 2. Direct goto to /switch_account is refused before any network request.
+    await assert.rejects(adapter.call(["goto", `${base}/switch_account?return_to=x`]), /AUTH_GITHUB_SESSION_PROTECTED/u)
+
+    // 3. Clicking a form submit button posting to /switch_account is intercepted before reaching the server.
+    const selectRef = repo.text.match(/button \[ref=(e\d+)\][\s\S]*?"Select account"/u)?.[1] || repo.text.match(/button "Select account" \[ref=(e\d+)\]/u)?.[1]
+    assert.ok(selectRef, `missing Select account ref in:\n${repo.text}`)
+    await assert.rejects(adapter.call(["click", selectRef]), /AUTH_GITHUB_SESSION_PROTECTED.*\/switch_account$/u)
+
+    // 4. Clicking a /logout link is intercepted before reaching the server.
+    const afterForm = await adapter.call(["snapshot"])
+    const logoutRef = afterForm.text.match(/link \[ref=(e\d+)\][\s\S]*?"Sign out"/u)?.[1] || afterForm.text.match(/link "Sign out" \[ref=(e\d+)\]/u)?.[1]
+    assert.ok(logoutRef, `missing Sign out ref in:\n${afterForm.text}`)
+    await assert.rejects(adapter.call(["click", logoutRef]), /AUTH_GITHUB_SESSION_PROTECTED.*\/logout$/u)
+
+    // 5. eval fetch() and run-code page.goto() are intercepted before reaching the server.
+    await assert.rejects(adapter.call(["eval", "async () => { await fetch('/sessions/switch', { method: 'POST' }).catch(() => 'swallowed'); return 'ok'; }"]), /AUTH_GITHUB_SESSION_PROTECTED.*\/sessions\/switch$/u)
+    await assert.rejects(adapter.call(["run-code", `async (page) => page.goto(${JSON.stringify(`${base}/login`)})`]), /AUTH_GITHUB_SESSION_PROTECTED.*\/login$/u)
+
+    // 6. Server 302 redirect from a normal repo URL to /orgs/microsoft/sso is aborted before hitting /orgs/microsoft/sso.
+    await assert.rejects(adapter.call(["goto", `${base}/microsoft/needs-sso/issues/new`]), /AUTH_GITHUB_SESSION_PROTECTED.*\/orgs\/microsoft\/sso$/u)
+
+    assert.deepEqual(mutatingHits, [], "zero mutating GitHub requests may reach the server")
+    assert.ok(normalHits.includes("GET /ourostack/desk/issues/2730"))
+    assert.ok(normalHits.includes("GET /microsoft/needs-sso/issues/new"))
+  } finally {
+    if (adapter) await adapter.close().catch(() => {})
+    else if (context) await context.close().catch(() => {})
+    server.closeAllConnections()
+    server.close()
   }
 })

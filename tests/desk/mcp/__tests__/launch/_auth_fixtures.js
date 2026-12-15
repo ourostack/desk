@@ -243,6 +243,11 @@ export function fakeDriver({ packet = nativeSnapshot(), hook, launchError, close
     if (method === "DOMSnapshot.captureSnapshot") return structuredClone(outside.packet)
     throw new Error(`unsupported fake method ${PASSWORD}`)
   })
+  const browserCdp = fakeSession(calls, "browser-cdp", (method) => {
+    if (["Fetch.enable", "Fetch.failRequest", "Fetch.continueRequest"].includes(method)) return {}
+    throw new Error(`unsupported fake method ${PASSWORD}`)
+  })
+  context.browser = () => ({ newBrowserCDPSession: async () => browserCdp })
   context.newCDPSession = async (target) => {
     if (oop && target === away.frames[0]) { calls.push(["newCDPSession", "oop"]); return oop }
     if (target !== page) throw new Error(PASSWORD)
@@ -259,7 +264,7 @@ export function fakeDriver({ packet = nativeSnapshot(), hook, launchError, close
       },
     },
   }
-  return { driver, calls, context, page, cdp, oop, handles, packet, focus }
+  return { driver, calls, context, page, cdp, browserCdp, oop, handles, packet, focus }
 }
 
 // A page with one button that reads `label`.
