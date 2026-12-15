@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1226 — 2026-12-15
+
+Desk's MCP server now vendors Ouro UI v1.3.1145, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1225 — 2026-12-15
 
 `desk_search`, `desk_recall` and `desk_doctor` now track document freshness and flag stale sibling drafts and aging snapshots:
