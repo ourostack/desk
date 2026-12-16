@@ -259,6 +259,77 @@ test("the signed-in account is read from gh's hosts.yml for a drain with no acco
   assert.equal(activeLogin({ HOME: path.join(root, "nothing") }), "")
 })
 
+test("multi-account delivery gate attributes each account's calls to its own login and honors SpendHeld safely", async (t) => {
+  const { dir, env, rows, root } = ledger(t)
+  const config = path.join(root, "gh-multi")
+  mkdirSync(config)
+  writeFileSync(path.join(config, "hosts.yml"), "github.com:\n    users:\n        alice:\n        alice_microsoft:\n    user: alice\n")
+  const now = Math.floor(Date.now() / 1000)
+  writeFileSync(path.join(dir, "personal.rate"), `4000 ${now + 600} 5000 ${now}\n`)
+  writeFileSync(path.join(dir, "work.rate"), `4000 ${now + 600} 5000 ${now}\n`)
+  const withConfig = { ...env, GH_CONFIG_DIR: config }
+  const runner = () => async (args) => (args.includes("alice_microsoft") ? "tok-work-multi" : "tok-personal-multi")
+  const fetchFn = async (url, init) => {
+    if (url.endsWith("/user")) assert.fail("known gh logins must not probe GET /user")
+    const auth = init.headers.Authorization
+    if (auth === "Bearer tok-personal-multi") return answer(404, "", quota(3999, { "x-ratelimit-reset": String(now + 600) }))
+    if (url.includes("/contents/")) return answer(404, "", quota(3998, { "x-ratelimit-reset": String(now + 600) }))
+    if (url.endsWith("/repos/acme-work/widget-app")) return answer(200, { default_branch: "main" }, quota(3997, { "x-ratelimit-reset": String(now + 600) }))
+    return answer(200, { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } }, quota(3999, { "x-ratelimit-reset": String(now + 600) }))
+  }
+  const ok = await prDelivery({ repo: "acme-work/widget-app", number: 1, env: withConfig, ghRunner: runner(), fetchFn })
+  assert.equal(ok.status, "delivered")
+  const logged = rows()
+  assert.equal(logged.filter((r) => r[1] === "personal").length, 2, "active personal account's 404 probes charged to personal")
+  assert.equal(logged.filter((r) => r[1] === "work").length, 3, "secondary work account's PR/policy/repo reads charged to work")
+
+  // If the first candidate hits SpendHeld, do not bypass its floor onto another account's quota.
+  writeFileSync(path.join(dir, "personal.rate"), `10 ${now + 600} 5000 ${now}\n`)
+  let workSent = 0
+  const heldFirst = await prDelivery({
+    repo: "acme-work/other-repo",
+    number: 2,
+    env: withConfig,
+    ghRunner: runner(),
+    fetchFn: async (url, init) => {
+      if (init.headers.Authorization === "Bearer tok-work-multi") workSent += 1
+      return answer(404, "")
+    },
+  })
+  assert.equal(heldFirst.status, "not_verified")
+  assert.match(heldFirst.reason, /under the floor/u)
+  assert.equal(workSent, 0)
+
+  // Once the first candidate proved the repo is hidden (404), a SpendHeld on the secondary account surfaces the hold clearly.
+  writeFileSync(path.join(dir, "personal.rate"), `4000 ${now + 600} 5000 ${now}\n`)
+  writeFileSync(path.join(dir, "work.rate"), `10 ${now + 600} 5000 ${now}\n`)
+  const heldSecond = await prDelivery({
+    repo: "acme-work/third-repo",
+    number: 3,
+    env: withConfig,
+    ghRunner: runner(),
+    fetchFn: async (url, init) => (init.headers.Authorization === "Bearer tok-personal-multi" ? answer(404, "", quota(3990, { "x-ratelimit-reset": String(now + 600) })) : assert.fail("held work read must not send")),
+  })
+  assert.equal(heldSecond.status, "not_verified")
+  assert.match(heldSecond.reason, /under the floor/u)
+
+  // A secondary account whose PR probe drops its quota below the floor holds the follow-up repo visibility probe safely too.
+  writeFileSync(path.join(dir, "work.rate"), `4000 ${now + 600} 5000 ${now}\n`)
+  const heldOnRepoProbe = await prDelivery({
+    repo: "acme-work/fourth-repo",
+    number: 4,
+    env: withConfig,
+    ghRunner: runner(),
+    fetchFn: async (url, init) => {
+      if (init.headers.Authorization === "Bearer tok-personal-multi") return answer(404, "", quota(3980, { "x-ratelimit-reset": String(now + 600) }))
+      if (url.includes("/pulls/")) return answer(404, "", quota(10, { "x-ratelimit-reset": String(now + 600) }))
+      assert.fail("held repo probe must not send")
+    },
+  })
+  assert.equal(heldOnRepoProbe.status, "not_verified")
+  assert.match(heldOnRepoProbe.reason, /under the floor/u)
+})
+
 test("an error that is not a hold keeps its own shape for a drain and for the delivery gate", async (t) => {
   const { dir, env } = ledger(t)
   const now = Math.floor(Date.now() / 1000)
