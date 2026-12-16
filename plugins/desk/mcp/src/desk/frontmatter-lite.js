@@ -285,8 +285,10 @@ function parseMapping(matterLines, startIndent) {
         body.push(matterLines[++index])
       }
       const rows = body.filter(l => l.trim() !== "" && !l.trimStart().startsWith("#"))
-      data[key] = rows.length > 0 && INDENTED_KEY_RE.test(rows[0])
-        ? parseMapping(body, leadingIndent(rows[0]))
+      const childIndent = rows.length > 0 ? leadingIndent(rows[0]) : -1
+      const hasSameIndentSequence = rows.some((l) => leadingIndent(l) === childIndent && /^[ \t]*-(?:[ \t]|$)/u.test(l))
+      data[key] = rows.length > 0 && INDENTED_KEY_RE.test(rows[0]) && !hasSameIndentSequence
+        ? parseMapping(body, childIndent)
         : null
     } else {
       data[key] = plainScalar(value)

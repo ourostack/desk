@@ -224,5 +224,10 @@ test("nested YAML mappings (including Desk evidence records) agree with gray-mat
     assert.throws(() => grayMatterData(bad), undefined, `gray-matter must reject ${JSON.stringify(bad)}`)
     assert.throws(() => parseFrontmatterLite(bad), /^Error: frontmatter: /, JSON.stringify(bad))
   }
+
+  // A block mixing mapping keys and sequence entries at the same indent stays null so card-level readers (such as workspace-tidy's repos parser) can inspect raw matter without losing the card.
+  const mixed = parseFrontmatterLite("---\nstatus: processing\nrepos:\n  invalid: map\n  - mode: remote\n---\n")
+  assert.equal(mixed.data.status, "processing")
+  assert.equal(mixed.data.repos, null)
 })
 
