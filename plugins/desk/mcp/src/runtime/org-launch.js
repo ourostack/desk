@@ -26,6 +26,7 @@ const ORG_LAUNCH_LIMITS = Object.freeze({
     "Idempotent cold resume and incremental missing-seat recovery strictly from ordinary shared Desk and target Git state with zero special-artifact hints",
   ]),
   operationalLimits: Object.freeze([
+    "Local single-host execution: drains launch invokes all locally spawned workers and observers through one local host CLI (executionLocality: local_single_host) without remote physical-site dispatch; declared resource host/failureDomain labels are reported as planned placement (plannedHost, plannedFailureDomain) distinct from actual execution (executionHost, executionLocality), and judgment.requireDistinctCriticFailureDomain: true fails closed as cannot_certify_distinct_physical_failure_domain_locally rather than certifying physical separation from local labels alone",
     "Publication spans two Git repositories (target repo push then Desk repo push); a hard process crash between the two pushes leaves target HEAD ahead of task.md and holds the next cold run fail-closed as held_unauditable_effect",
     "Same-OS-user shell tools cannot replace kernel containers; worker isolation removes Git remotes, omits shared repository paths, and audits shared refs before and after execution",
     "Ephemeral cold runs cannot inspect another host's private local session logs, so unresolved prior claims without verified ordinary completion stay held fail-closed",
@@ -144,7 +145,7 @@ export function defaultOrgLaunchMission() {
       authorityScope: ["repo:synthetic/catalog", "role:build", "role:publish", "role:critique"],
       allowPartialProgress: true,
       maxRolesPerHost: 2,
-      requireDistinctCriticFailureDomain: true,
+      requireDistinctCriticFailureDomain: false,
     },
     roles: [
       {
@@ -665,6 +666,8 @@ function renderRoleTaskCard({ org, role, status, created, updated, seat = null, 
   if (seat?.owner) lines.push(`  owner: ${yamlQuote(seat.owner)}`)
   if (seat?.host) lines.push(`  host: ${yamlQuote(seat.host)}`)
   if (seat?.failureDomain) lines.push(`  failure_domain: ${yamlQuote(seat.failureDomain)}`)
+  if (seat?.executionHost) lines.push(`  execution_host: ${yamlQuote(seat.executionHost)}`)
+  if (seat?.executionLocality) lines.push(`  execution_locality: ${yamlQuote(seat.executionLocality)}`)
   if (seat?.leaseToken) lines.push(`  lease_token: ${yamlQuote(seat.leaseToken)}`)
   if (seat?.launchedBy) lines.push(`  launched_by: ${yamlQuote(seat.launchedBy)}`)
   if (evidence) {
@@ -732,12 +735,14 @@ function renderUmbrellaOrgCard({ org, status, created, updated, orgChart = [], m
     "",
     "## Live Organization Chart",
     "",
-    "| Role | Kind | Card | Status | Owner | Host | Failure Domain | Authority | Outcome | Verified Commit |",
+    "| Role | Kind | Card | Status | Owner | Planned Host (Domain) | Execution Host (Locality) | Authority | Outcome | Verified Commit |",
     "|---|---|---|---|---|---|---|---|---|---|",
   )
   for (const row of orgChart) {
     const cell = (v) => String(v ?? "—").replace(/\|/gu, "\\|").replace(/[\r\n]+/gu, " ")
-    lines.push(`| ${cell(row.role)} | ${cell(row.kind)} | ${cell(row.card)} | ${cell(row.seatStatus)} | ${cell(row.owner)} | ${cell(row.host)} | ${cell(row.failureDomain)} | ${cell(row.authority.join(", "))} | ${cell(row.outcome)} | ${cell(row.verifiedCommit ? row.verifiedCommit.slice(0, 12) : "—")} |`)
+    const planned = row.plannedHost ? `${row.plannedHost} (${row.plannedFailureDomain})` : "—"
+    const executed = row.executionHost ? `${row.executionHost} (${row.executionLocality})` : "—"
+    lines.push(`| ${cell(row.role)} | ${cell(row.kind)} | ${cell(row.card)} | ${cell(row.seatStatus)} | ${cell(row.owner)} | ${cell(planned)} | ${cell(executed)} | ${cell(row.authority.join(", "))} | ${cell(row.outcome)} | ${cell(row.verifiedCommit ? row.verifiedCommit.slice(0, 12) : "—")} |`)
   }
   lines.push("", "## Missing Seats", "")
   if (missingSeats.length === 0) {
@@ -751,11 +756,11 @@ function renderUmbrellaOrgCard({ org, status, created, updated, orgChart = [], m
   return `${lines.join("\n")}\n`
 }
 
-function formatOrgCriticLogEntry({ at, action, headSha, orgFingerprint, host, criticRole, criticHost, criticDomain, report, detail }) {
+function formatOrgCriticLogEntry({ at, action, headSha, orgFingerprint, host, criticRole, criticHost, criticDomain, executionHost, report, detail }) {
   const lines = [
     `## ${at} — ${action}`,
     `- Host: ${host}`,
-    `- Critic: ${criticRole.id} (${criticHost}/${criticDomain})`,
+    `- Critic: ${criticRole.id} (planned: ${criticHost}/${criticDomain}; executed: ${executionHost}/local_single_host)`,
   ]
   if (report) {
     lines.push(
@@ -812,6 +817,8 @@ function resolveRoleHost({ role, resources, judgment, hostLoad, usedWorkerDomain
     if (domainMatch.length === 0) {
       return { host: null, reason: "no_distinct_critic_failure_domain" }
     }
+    // Local single-host drains launch spawns all roles through one local host CLI and cannot certify physical failure-domain separation from declared labels alone.
+    return { host: null, reason: "cannot_certify_distinct_physical_failure_domain_locally" }
   }
   const limit = judgment.maxRolesPerHost
   const capacityMatch = limit === null ? domainMatch : domainMatch.filter((r) => loadOf(hostLoad, r.id) < limit)
@@ -871,8 +878,9 @@ function computeOrgFingerprint({ org, headCommit, headTree, orgChart, missingSea
       required: s.required,
       verified: s.outcomeVerified,
       owner: s.owner,
-      host: s.host,
-      failureDomain: s.failureDomain,
+      plannedHost: s.plannedHost,
+      plannedFailureDomain: s.plannedFailureDomain,
+      executionLocality: s.executionLocality,
       authority: [...s.authority].sort(),
       outcome: s.outcome,
       dependsOn: [...s.dependsOn].sort(),
@@ -1040,6 +1048,8 @@ async function runBlindOrgCritic({
 }
 
 function makeSeat(role, overrides = {}) {
+  const plannedHost = overrides.host ?? null
+  const plannedFailureDomain = overrides.failureDomain ?? null
   return {
     role: role.id,
     kind: role.kind,
@@ -1047,8 +1057,12 @@ function makeSeat(role, overrides = {}) {
     required: role.required,
     seatStatus: "pending",
     owner: null,
-    host: null,
-    failureDomain: null,
+    host: plannedHost,
+    failureDomain: plannedFailureDomain,
+    plannedHost,
+    plannedFailureDomain,
+    executionHost: null,
+    executionLocality: null,
     authority: [],
     outcome: role.outcome,
     outcomeVerified: false,
@@ -1177,6 +1191,7 @@ export async function runOrgLaunch({
   spawnAsyncImpl,
   exists,
   signIn,
+  hostId,
   maxChildBytes,
   initLockTimeoutMs,
   leaseCopilotHome,
@@ -1249,6 +1264,18 @@ export async function runOrgLaunch({
       return row
     })
 
+    const skippedCritic = () => ({
+      role: org.criticRole.id,
+      host: null,
+      failureDomain: null,
+      plannedHost: null,
+      plannedFailureDomain: null,
+      executionHost: null,
+      executionLocality: null,
+      verified: false,
+      skipped: true,
+    })
+
     if (clonedTarget.status !== 0) {
       return buildOrgResult({
         ok: false,
@@ -1263,7 +1290,7 @@ export async function runOrgLaunch({
         orgChart: orderedChart(),
         missingSeats,
         handoffs: [],
-        critic: { role: org.criticRole.id, verified: false, skipped: true },
+        critic: skippedCritic(),
         target: { branch: org.mission.branch, baselineCommit: null, headCommit: null, headTree: null },
         progress: buildOrgProgress(org, seatMap),
         status: [`Fix branch "${org.mission.branch}" in ${shared.repoBare} (it could not be checked out), then run drains launch again`],
@@ -1288,7 +1315,7 @@ export async function runOrgLaunch({
         orgChart: orderedChart(),
         missingSeats,
         handoffs: [],
-        critic: { role: org.criticRole.id, verified: false, skipped: true },
+        critic: skippedCritic(),
         target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
         progress: buildOrgProgress(org, seatMap),
         status: [`Fix disallowed tree entry in target HEAD ${currentHeadSha.slice(0, 12)} (${currentHeadCheck.reason}), then run drains launch again`],
@@ -1320,7 +1347,7 @@ export async function runOrgLaunch({
           orgChart: orderedChart(),
           missingSeats,
           handoffs: [],
-          critic: { role: org.criticRole.id, verified: false, skipped: true },
+          critic: skippedCritic(),
           target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
           progress: buildOrgProgress(org, seatMap),
           status: [`Repair ${org.mission.card}/task.md (${String(error.message).replace(/\s+/gu, " ").trim()}), then run drains launch again`],
@@ -1340,7 +1367,7 @@ export async function runOrgLaunch({
           orgChart: orderedChart(),
           missingSeats,
           handoffs: [],
-          critic: { role: org.criticRole.id, verified: false, skipped: true },
+          critic: skippedCritic(),
           target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
           progress: buildOrgProgress(org, seatMap),
           status: [`Move unrelated card at ${org.mission.card}/task.md or choose another mission.id before running drains launch again`],
@@ -1491,6 +1518,8 @@ export async function runOrgLaunch({
           continue
         }
         const launchedByUs = orgData.launched_by === "drains-launch" && orgData.mission === org.mission.id
+        const recordedExecHost = nonEmpty(orgData.execution_host) ? orgData.execution_host.trim() : recordedHost
+        const recordedExecLocality = nonEmpty(orgData.execution_locality) ? orgData.execution_locality.trim() : "adopted_recorded"
         const verifiedAt = primitives.asIsoString(cardData.evidence.recorded_at, primitives.iso(now))
         verifiedDoneRefs.push(evidenceRef)
         if (cardData.validator !== "desk:observer" || obsState !== "verified") {
@@ -1504,6 +1533,8 @@ export async function runOrgLaunch({
             recordedOwner,
             resource,
             recordedLeaseToken,
+            recordedExecHost,
+            recordedExecLocality,
             evidenceRef,
             refTreeCheck,
             roleMission,
@@ -1519,6 +1550,8 @@ export async function runOrgLaunch({
           owner: recordedOwner,
           host: resource.id,
           failureDomain: resource.failureDomain,
+          executionHost: recordedExecHost,
+          executionLocality: recordedExecLocality,
           authority: [...role.requiredAuthority],
           outcomeVerified: true,
           leaseToken: recordedLeaseToken,
@@ -1560,6 +1593,8 @@ export async function runOrgLaunch({
             owner: existingLease.owner,
             host: resource.id,
             failureDomain: resource.failureDomain,
+            executionHost: existingLease.host,
+            executionLocality: "adopted_recorded",
             authority: [...role.requiredAuthority],
             outcomeVerified: false,
             leaseToken: existingLease.leaseToken,
@@ -1602,7 +1637,7 @@ export async function runOrgLaunch({
         orgChart: orderedChart(),
         missingSeats,
         handoffs: [],
-        critic: { role: org.criticRole.id, verified: false, skipped: true },
+        critic: skippedCritic(),
         target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
         progress: buildOrgProgress(org, seatMap),
         status: [`Reconcile ${org.mission.id}: target HEAD ${initialHeadSha.slice(0, 12)} contains commits past the latest verified role record; held fail-closed`],
@@ -1611,7 +1646,7 @@ export async function runOrgLaunch({
 
     // Phase 3b: Run blind desk:observer for adopted done leaders that lack a persisted observer log entry.
     for (const item of pendingAdoptObservers) {
-      const { role, rTrack, rSlug, cardRaw, cardData, cardBlobOid, recordedOwner, resource, recordedLeaseToken, evidenceRef, refTreeCheck, roleMission, headCheck, launchedByUs, verifiedAt } = item
+      const { role, rTrack, rSlug, cardRaw, cardData, cardBlobOid, recordedOwner, resource, recordedLeaseToken, recordedExecHost, recordedExecLocality, evidenceRef, refTreeCheck, roleMission, headCheck, verifiedAt } = item
       const preflightRefs = primitives.snapshotRefs(shared.repoBare, { env, spawn: spawnSyncImpl })
       const hostInfo = await ensureHost()
       const roleRunDir = path.join(runDir, `adopt-${role.id}`)
@@ -1709,6 +1744,8 @@ export async function runOrgLaunch({
         owner: recordedOwner,
         host: resource.id,
         failureDomain: resource.failureDomain,
+        executionHost: recordedExecHost,
+        executionLocality: recordedExecLocality,
         authority: [...role.requiredAuthority],
         outcomeVerified: true,
         leaseToken: recordedLeaseToken,
@@ -1772,7 +1809,7 @@ export async function runOrgLaunch({
           orgChart: orderedChart(),
           missingSeats,
           handoffs: [],
-          critic: { role: org.criticRole.id, verified: false, skipped: true },
+          critic: skippedCritic(),
           target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
           progress: buildOrgProgress(org, seatMap),
           status: [`${org.mission.id}: allowPartialProgress is false (${simMissing.length} missing, ${heldRequiredCount} held); launched zero workers`],
@@ -1996,6 +2033,8 @@ export async function runOrgLaunch({
         owner: workerSessionId,
         host: selectedHost.id,
         failureDomain: selectedHost.failureDomain,
+        executionHost: hostId,
+        executionLocality: "local_single_host",
         authority: [...role.requiredAuthority],
         leaseToken: claimed.leaseToken,
         launchedBy: "drains-launch",
@@ -2050,6 +2089,8 @@ export async function runOrgLaunch({
           owner: workerSessionId,
           host: selectedHost.id,
           failureDomain: selectedHost.failureDomain,
+          executionHost: hostId,
+          executionLocality: "local_single_host",
           authority: [...role.requiredAuthority],
           leaseToken: claimed.leaseToken,
           workerPid: workerProc.pid,
@@ -2155,6 +2196,8 @@ export async function runOrgLaunch({
         owner: workerSessionId,
         host: selectedHost.id,
         failureDomain: selectedHost.failureDomain,
+        executionHost: hostId,
+        executionLocality: "local_single_host",
         authority: [...role.requiredAuthority],
         outcomeVerified: true,
         leaseToken: claimed.leaseToken,
@@ -2204,6 +2247,8 @@ export async function runOrgLaunch({
         owner: roles.observer.name,
         host: criticPlacement.host.id,
         failureDomain: criticPlacement.host.failureDomain,
+        executionHost: hostId,
+        executionLocality: "local_single_host",
         authority: [...org.criticRole.requiredAuthority],
       }))
     }
@@ -2229,6 +2274,10 @@ export async function runOrgLaunch({
       role: org.criticRole.id,
       host: criticPlacement.host?.id ?? null,
       failureDomain: criticPlacement.host?.failureDomain ?? null,
+      plannedHost: criticPlacement.host?.id ?? null,
+      plannedFailureDomain: criticPlacement.host?.failureDomain ?? null,
+      executionHost: criticPlacement.host ? hostId : null,
+      executionLocality: criticPlacement.host ? "local_single_host" : null,
       verified: false,
       handsOff: null,
       reusedRecord: false,
@@ -2252,6 +2301,8 @@ export async function runOrgLaunch({
           owner: roles.observer.name,
           host: criticHost.id,
           failureDomain: criticHost.failureDomain,
+          executionHost: hostId,
+          executionLocality: "local_single_host",
           authority: [...org.criticRole.requiredAuthority],
         }))
         criticHoldAction = "held_unauditable_effect"
@@ -2262,6 +2313,8 @@ export async function runOrgLaunch({
           owner: roles.observer.name,
           host: criticHost.id,
           failureDomain: criticHost.failureDomain,
+          executionHost: hostId,
+          executionLocality: "local_single_host",
           authority: [...org.criticRole.requiredAuthority],
           outcomeVerified: true,
           verifiedCommit: currentHeadSha,
@@ -2306,6 +2359,8 @@ export async function runOrgLaunch({
           owner: roles.observer.name,
           host: criticHost.id,
           failureDomain: criticHost.failureDomain,
+          executionHost: hostId,
+          executionLocality: "local_single_host",
           authority: [...org.criticRole.requiredAuthority],
           outcomeVerified: crit.verified,
           verifiedCommit: crit.verified ? currentHeadSha : null,
@@ -2354,6 +2409,7 @@ export async function runOrgLaunch({
             criticRole: org.criticRole,
             criticHost: criticHost.id,
             criticDomain: criticHost.failureDomain,
+            executionHost: hostId,
             report: crit.report,
             detail: crit.verified ? "blind desk:observer verified organization chart, handoffs, and deliverables" : criticFailReason,
           })

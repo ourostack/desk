@@ -14,7 +14,7 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   const cli = makeOrgMockCli()
   const env = makeIsolatedEnv(cli)
 
-  const res = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, env, pluginRoot })
+  const res = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "local-runner-01", now: NOW, env, pluginRoot })
   assert.equal(res.ok, true)
   assert.equal(res.mode, "organization")
   assert.equal(res.action, "executed_verified")
@@ -28,15 +28,30 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   const byRole = Object.fromEntries(res.orgChart.map((r) => [r.role, r]))
   assert.equal(byRole["schema-lead"].seatStatus, "adopted")
   assert.equal(byRole["schema-lead"].owner, "preexisting-schema-lead")
-  assert.equal(byRole["schema-lead"].host, "host-compute-a")
+  assert.equal(byRole["schema-lead"].plannedHost, "host-compute-a")
+  assert.equal(byRole["schema-lead"].plannedFailureDomain, "domain-a")
+  assert.equal(byRole["schema-lead"].executionHost, "host-compute-a")
+  assert.equal(byRole["schema-lead"].executionLocality, "adopted_recorded")
   assert.equal(byRole["schema-lead"].verifiedCommit, seeded.baselineSha)
   assert.equal(byRole["parser-builder"].seatStatus, "launched")
-  assert.equal(byRole["parser-builder"].host, "host-compute-a")
+  assert.equal(byRole["parser-builder"].plannedHost, "host-compute-a")
+  assert.equal(byRole["parser-builder"].plannedFailureDomain, "domain-a")
+  assert.equal(byRole["parser-builder"].executionHost, "local-runner-01")
+  assert.equal(byRole["parser-builder"].executionLocality, "local_single_host")
   assert.equal(byRole["report-publisher"].seatStatus, "launched")
-  assert.equal(byRole["report-publisher"].host, "host-compute-b")
+  assert.equal(byRole["report-publisher"].plannedHost, "host-compute-b")
+  assert.equal(byRole["report-publisher"].plannedFailureDomain, "domain-b")
+  assert.equal(byRole["report-publisher"].executionHost, "local-runner-01")
+  assert.equal(byRole["report-publisher"].executionLocality, "local_single_host")
   assert.equal(byRole["org-critic"].seatStatus, "launched")
-  assert.equal(byRole["org-critic"].host, "host-audit-c")
-  assert.equal(byRole["org-critic"].failureDomain, "domain-c")
+  assert.equal(byRole["org-critic"].plannedHost, "host-audit-c")
+  assert.equal(byRole["org-critic"].plannedFailureDomain, "domain-c")
+  assert.equal(byRole["org-critic"].executionHost, "local-runner-01")
+  assert.equal(byRole["org-critic"].executionLocality, "local_single_host")
+  assert.equal(res.critic.plannedHost, "host-audit-c")
+  assert.equal(res.critic.plannedFailureDomain, "domain-c")
+  assert.equal(res.critic.executionHost, "local-runner-01")
+  assert.equal(res.critic.executionLocality, "local_single_host")
   assert.equal(res.critic.verified, true)
   assert.equal(res.critic.handsOff, true)
   assert.equal(res.critic.persistedRecord, true)
@@ -49,13 +64,16 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(umbrellaParsed.data.status, "done")
   assert.equal(umbrellaParsed.data.org.kind, "org-mission")
   assert.equal(umbrellaParsed.data.org.org_fingerprint, res.critic.orgFingerprint)
-  assert.match(umbrellaRaw, /\| parser-builder \| worker \| catalog\/parser-builder \| launched \|/u)
+  assert.match(umbrellaRaw, /\| Planned Host \(Domain\) \| Execution Host \(Locality\) \|/u)
+  assert.match(umbrellaRaw, /\| parser-builder \| worker \| catalog\/parser-builder \| launched \| [^|]+ \| host-compute-a \(domain-a\) \| local-runner-01 \(local_single_host\) \|/u)
 
   const pubRaw = runGit(seeded.deskBare, ["show", "main:catalog/report-publisher/task.md"], { bare: true })
   const pubParsed = parseFrontmatterLite(pubRaw, { strict: true })
   assert.equal(pubParsed.data.status, "done")
   assert.deepEqual(pubParsed.data.org.authority, ["repo:synthetic/catalog", "role:publish"])
   assert.deepEqual(pubParsed.data.org.depends_on, ["parser-builder"])
+  assert.equal(pubParsed.data.org.execution_host, "local-runner-01")
+  assert.equal(pubParsed.data.org.execution_locality, "local_single_host")
   assert.equal(pubParsed.data.evidence.ref, res.target.headCommit)
   // Monotonic audit timestamps across sequential roles -> umbrella org critic (Defect #3 regression).
   const parserRaw = runGit(seeded.deskBare, ["show", "main:catalog/parser-builder/task.md"], { bare: true })
@@ -87,8 +105,13 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   const resumedByRole = Object.fromEntries(resumed.orgChart.map((r) => [r.role, r]))
   assert.equal(resumedByRole["schema-lead"].seatStatus, "adopted")
   assert.equal(resumedByRole["parser-builder"].seatStatus, "resumed_verified")
+  assert.equal(resumedByRole["parser-builder"].executionHost, "local-runner-01")
+  assert.equal(resumedByRole["parser-builder"].executionLocality, "local_single_host")
   assert.equal(resumedByRole["report-publisher"].seatStatus, "resumed_verified")
+  assert.equal(resumedByRole["report-publisher"].executionHost, "local-runner-01")
+  assert.equal(resumedByRole["report-publisher"].executionLocality, "local_single_host")
   assert.equal(resumedByRole["org-critic"].seatStatus, "resumed_verified")
+  assert.equal(resumedByRole["org-critic"].executionLocality, "local_single_host")
 
   // Changing judgment invalidates orgFingerprint and automatically re-runs blind org critic (0 workers!).
   const changedJudgment = structuredClone(spec)
@@ -185,11 +208,34 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.match(rAuth.missingSeats.find((m) => m.role === "parser-builder").reason, /^insufficient_host_authority:/u)
 
   const distinctCritic = defaultOrgLaunchMission()
+  distinctCritic.judgment.requireDistinctCriticFailureDomain = true
   distinctCritic.resources.find((r) => r.id === "host-audit-c").failureDomain = "domain-a"
   const seededDist = seedPreexistingLeaderRepos(distinctCritic)
   const rDist = await runLaunch({ mission: distinctCritic, desk: seededDist.deskBare, repo: seededDist.repoBare, host: "copilot", now: NOW, env, pluginRoot })
   assert.equal(rDist.ok, false)
   assert.equal(rDist.missingSeats.find((m) => m.role === "org-critic").reason, "no_distinct_critic_failure_domain")
+
+  // Mandatory physical failure-domain separation (requireDistinctCriticFailureDomain: true) with distinct declared labels
+  // ("domain-a", "domain-b", "domain-c") CANNOT be certified by local single-host execution from labels alone -> fails closed!
+  const distinctPhysical = defaultOrgLaunchMission()
+  distinctPhysical.judgment.requireDistinctCriticFailureDomain = true
+  distinctPhysical.judgment.allowPartialProgress = false
+  const seededPhys = seedPreexistingLeaderRepos(distinctPhysical)
+  const rPhysStrict = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", now: NOW, env, pluginRoot })
+  assert.equal(rPhysStrict.ok, false)
+  assert.equal(rPhysStrict.action, "held_missing_required_seats")
+  assert.equal(rPhysStrict.workersSpawned, 0)
+  assert.equal(rPhysStrict.observersSpawned, 0)
+  assert.equal(rPhysStrict.missingSeats.find((m) => m.role === "org-critic").reason, "cannot_certify_distinct_physical_failure_domain_locally")
+  assert.equal(rPhysStrict.critic.executionLocality, null)
+
+  distinctPhysical.judgment.allowPartialProgress = true
+  const rPhysPartial = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", now: NOW, env, pluginRoot })
+  assert.equal(rPhysPartial.ok, false)
+  assert.equal(rPhysPartial.action, "partial_progress_missing_seats")
+  assert.equal(rPhysPartial.missingSeats.find((m) => m.role === "org-critic").reason, "cannot_certify_distinct_physical_failure_domain_locally")
+  assert.equal(rPhysPartial.critic.skipped, true)
+  assert.equal(rPhysPartial.critic.executionHost, null)
 
   const capSpec = defaultOrgLaunchMission()
   capSpec.judgment.maxRolesPerHost = 1
