@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1264 — 2026-12-16
+
+A session holding an active card lease can now transfer it exclusively to a scoped successor through two new commands, `drains leases handoff` and `drains leases accept`, stored on the shared Git compare-and-swap lease ref. Opening a handoff immediately freezes the predecessor's lease token and blocks timeout takeovers, while acceptance holds fail-closed on incomplete or unknown host release, missing or mismatched effect readbacks, unknown outcomes, or unfenced external destinations. Concurrent contenders settle to at most one winner, cold readers can recover transfer state straight from Git, and host process lifecycle stays separate from Desk's lease authority. See [docs/keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1263 — 2026-12-16
 
 Desk's MCP server now vendors Ouro UI v1.3.1178, moved by Ouro Current.
