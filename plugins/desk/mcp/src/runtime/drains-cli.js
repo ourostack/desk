@@ -2,6 +2,7 @@
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
@@ -13,7 +14,7 @@ import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
 import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
-import { claimCard, leasePaths, leaseStatus } from "./leases.js"
+import { acceptTransfer, claimCard, initiateTransfer, leasePaths, leaseStatus } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
 import { runRehearsal } from "./rehearse.js"
@@ -63,14 +64,36 @@ const text = (result) => JSON.stringify(result, null, 1)
 const WHY_TARGET = /^([^#\s/]+\/[^#\s/]+)#(\d+)$/u
 const WHY_NEEDS = "why needs an issue such as owner/name#123 or --relay <relay name>"
 const usageError = (code, problem, fix) => new AxError({ code, exit: 2, thing: "why", problem, fix })
+function readEffectsFile(filePath) {
+  if (filePath === undefined) return undefined
+  const trimmed = String(filePath).trim()
+  if (!trimmed) throw { leasesEffectsInvalid: "--effects path must not be empty" }
+  let raw
+  try {
+    raw = readFileSync(path.resolve(trimmed), "utf8")
+  } catch (error) {
+    throw { leasesEffectsInvalid: `${trimmed} cannot be read (${error.code})` }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw { leasesEffectsInvalid: `${trimmed} is not valid JSON (${error.message})` }
+  }
+  if (!Array.isArray(parsed)) throw { leasesEffectsInvalid: `${trimmed} must contain a JSON array of effect readback objects` }
+  return parsed
+}
+
 /** Runs a lease operation; corrupt files, broken configs and unreachable shared authorities stop the call instead of falling back to "no claims". */
 async function leaseFile(run) {
   try { return await run() } catch (error) {
     if (error?.leasesFileInvalid) throw new AxError({ code: "leases-file-invalid", exit: 1, thing: "leases", problem: `claims.json cannot be read (${error.leasesFileInvalid}), so no claim is judged`, fix: "Repair or remove claims.json in the drains folder, then run the leases command again." })
     if (error?.keepersConfigInvalid) throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "leases", problem: `keepers.json cannot be used (${error.keepersConfigInvalid}), so no lease authority was read`, fix: "Repair keepers.json in the drains folder, then run the leases command again." })
-    if (error?.leasesAuthorityRequired) throw new AxError({ code: "leases-authority-required", exit: 1, thing: "leases", problem: `${error.leasesAuthorityRequired}, so no host-local claim was written`, fix: "Set \"repo\" in keepers.json to a clone of a shared Git repository reachable by every participating host, then run drains leases take again." })
+    if (error?.leasesAuthorityRequired) throw new AxError({ code: "leases-authority-required", exit: 1, thing: "leases", problem: `${error.leasesAuthorityRequired}, so no host-local claim was written`, fix: "Set \"repo\" in keepers.json to a clone of a shared Git repository reachable by every participating host, then run the leases command again." })
     if (error?.leasesAuthorityUnavailable) throw new AxError({ code: "leases-authority-unavailable", exit: 1, thing: "leases", problem: `the lease authority is unreachable or rejected the update: ${error.leasesAuthorityUnavailable}, so ownership was not established`, fix: "Check the \"repo\" clone and its origin remote in keepers.json (or claims.lock in the drains folder), then run the leases command again." })
     if (error?.leasesAuthorityInvalid) throw new AxError({ code: "leases-authority-invalid", exit: 1, thing: "leases", problem: `the shared lease authority holds unreadable claim data (${error.leasesAuthorityInvalid}), so no claim is judged`, fix: "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, then run the leases command again." })
+    if (error?.leasesEffectsInvalid) throw new AxError({ code: "leases-effects-invalid", exit: 1, thing: "leases", problem: `effect readback data is invalid (${error.leasesEffectsInvalid}), so the transfer was not changed`, fix: "Pass --effects <file> pointing to a readable JSON array of [{ key, destination, fencing, state, ref? }] entries, then rerun the leases command." })
+    if (error?.leasesTransferInputInvalid) throw new AxError({ code: "leases-transfer-input-invalid", exit: 2, thing: "leases", problem: `${error.leasesTransferInputInvalid}, so nothing was changed`, fix: "Pass valid non-empty --card, --owner, and --token values (and valid scope or release options when opening or updating a handoff), then rerun the leases command." })
     throw error
   }
 }
@@ -130,7 +153,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       schedule: "The prompts due to a session (schedules.json), at most one per schedule however many intervals were missed; see docs/schedules.md.",
       stalled: "The nudges due to sessions that went idle with their focused task card unfinished and nothing running, once per idle stretch; see docs/stalled-nudges.md.",
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
-      leases: "Card claims that lapse after two hours with nothing pushed and have no owner once their session ends; see docs/keep-the-work-moving.md.",
+      leases: "Card claims that lapse after two hours with nothing pushed, plus scoped durable planned handoffs (`handoff` / `accept`); see docs/keep-the-work-moving.md.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
@@ -191,12 +214,66 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         const result = progressOf({ card: input.card, endings: readEndings(endingsDir(env)) })
         return withDesk({ ...result, status: [`${input.card}: ${result.count} shipped, ${result.unverified.length} claimed but not confirmed`] }, { script, env })
       }),
-      command("leases status", { ...READ, summary: "List each card claim as held, lapsed (confirmed nothing pushed for two hours), ownerless (its session ended) or unknown (push or owner state unverified).", flags: { config: CONFIG } }, async (input) => {
+      command("leases status", { ...READ, summary: "List each card claim as held, lapsed, ownerless, unknown, transferring (ready for scoped acceptance), or transfer_held (held fail-closed on host release, effect readback, or unfenced destinations).", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await leaseFile(() => leaseStatus({ paths: leasePaths({ env, config: input.config }), now: now(), env })), { script, env })
       }),
-      command("leases take", { effect: "private", summary: "Atomically claim a card for a session; held and unverified claims stay with their current owner, and claiming again does not restart a lease.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card to claim." }, owner: { type: "string", required: true, placeholder: "<session id>", description: "The session that will own it." }, repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to." }, branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to." }, config: CONFIG } }, async (input) => {
+      command("leases take", { effect: "private", summary: "Atomically claim a card for a session; held, unverified, and transferring claims stay untouched, and claiming again does not restart a lease.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card to claim." }, owner: { type: "string", required: true, placeholder: "<session id>", description: "The session that will own it." }, repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to." }, branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to." }, config: CONFIG } }, async (input) => {
         if (!String(input.card).trim() || !String(input.owner).trim()) throw usageError("lease-owner-missing", "a claim needs both a card and the session that owns it", "run drains leases take --card <card> --owner <session id>")
         return withDesk(await leaseFile(() => claimCard({ paths: leasePaths({ env, config: input.config }), card: input.card, owner: input.owner, repo: input.repo, branch: input.branch, now: now(), env })), { script, env })
+      }),
+      command("leases handoff", {
+        effect: "private",
+        summary: "Freeze an active card claim and open or update a scoped durable planned handoff (rotating the lease token and recording host release and pre-transfer effect readback).",
+        flags: {
+          card: { type: "string", required: true, placeholder: "<card>", description: "The card to hand off." },
+          owner: { type: "string", required: true, placeholder: "<session id>", description: "The current owning session initiating or updating the handoff." },
+          token: { type: "string", required: true, placeholder: "<token>", description: "The exact live leaseToken (to open) or active transferToken (to update)." },
+          "to-owner": { type: "string", repeat: true, placeholder: "<session id>", description: "Allowed successor session id; required when opening a handoff, repeat to scope multiple contenders, or pass on update to retarget." },
+          "to-host": { type: "string", repeat: true, placeholder: "<host>", description: "Allowed successor host; required when opening a handoff on a shared Git authority, repeat for multiple target hosts, or pass on update to retarget." },
+          "host-release": { type: "enum", values: ["released", "incomplete", "unknown"], description: "Host-layer release state for the predecessor (defaults to incomplete when opening; preserved on update)." },
+          effects: { type: "string", placeholder: "<file>", description: "JSON file of pre-transfer effect readback entries ([{ key, destination, fencing, state, ref? }]); omit on open to hold until readback is recorded." },
+          config: CONFIG,
+        },
+        examples: ["leases handoff --card track/task --owner s1 --token <leaseToken> --to-owner s2 --to-host host-b --host-release released --effects old-effects.json"],
+      }, async (input) => {
+        return withDesk(await leaseFile(() => initiateTransfer({
+          paths: leasePaths({ env, config: input.config }),
+          card: input.card,
+          owner: input.owner,
+          leaseToken: input.token,
+          toOwners: input["to-owner"],
+          toHosts: input["to-host"],
+          hostRelease: input["host-release"],
+          oldEffects: readEffectsFile(input.effects),
+          now: now(),
+          env,
+        })), { script, env })
+      }),
+      command("leases accept", {
+        effect: "private",
+        summary: "Atomically accept a scoped planned handoff as the successor after verifying host release and reconciling old and new external effect readback.",
+        flags: {
+          card: { type: "string", required: true, placeholder: "<card>", description: "The card being transferred." },
+          owner: { type: "string", required: true, placeholder: "<session id>", description: "The successor session accepting exclusive ownership." },
+          token: { type: "string", required: true, placeholder: "<transfer token>", description: "The exact active transferToken read from the lease authority." },
+          effects: { type: "string", placeholder: "<file>", description: "JSON file of post-transfer effect readback entries ([{ key, destination, fencing, state, ref? }]); required for acceptance (use [] when zero external effects exist)." },
+          repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to; defaults to the prior claim's repository." },
+          branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to; defaults to the prior claim's branch." },
+          config: CONFIG,
+        },
+        examples: ["leases accept --card track/task --owner s2 --token <transferToken> --effects new-effects.json"],
+      }, async (input) => {
+        return withDesk(await leaseFile(() => acceptTransfer({
+          paths: leasePaths({ env, config: input.config }),
+          card: input.card,
+          owner: input.owner,
+          transferToken: input.token,
+          newEffects: readEffectsFile(input.effects),
+          repo: input.repo,
+          branch: input.branch,
+          now: now(),
+          env,
+        })), { script, env })
       }),
       command("rehearse", { effect: "private", exit: (result) => (result.ok ? "ok" : "error"), summary: "Rehearse a mission-to-agent-organization launch in an isolated dry-run with shared Git CAS leases, independent desk:observer evaluation, cold successor handoff, reciprocal observation and failure-domain fencing.", flags: { mission: { type: "string", placeholder: "<file>", description: "Path to a generic mission spec JSON file; leave out to run the built-in synthetic multi-domain fixture." }, workspace: { type: "string", placeholder: "<dir>", description: "Isolated empty directory (or existing rehearsal workspace) to keep durable Desk cards and the bare Git lease authority; leave out to clean up a temporary folder." } }, examples: ["rehearse", "rehearse --mission mission.json", "rehearse --workspace ./rehearsal"] }, async (input) => {
         return leaseFile(() => runRehearsal({ missionPath: input.mission, workspace: input.workspace, now: now(), env }))
