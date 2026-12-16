@@ -392,7 +392,7 @@
     {
       "id": "cli:drains launch",
       "group": "drains-keep-moving",
-      "when": "Running a real disposable desk:worker and blind read-only desk:observer on an isolated synthetic mission and resuming idempotently from ordinary shared Desk and Git state",
+      "when": "Running a disposable desk:worker and blind desk:observer on an isolated single-job or multi-role organization mission and resuming cold from ordinary Desk and Git state",
       "effect": "write",
       "errors": [
         {
