@@ -6,7 +6,9 @@ import * as path from "node:path"
 import { readFileSync } from "node:fs"
 import { promises as fs } from "node:fs"
 import { checkDelivery, findPullRequests, prDelivery, makeRunGh, POLICY_PATH } from "../../../../../plugins/desk/mcp/src/tools/delivery-gate.js"
+import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { mkTempRoot } from "../_temp_roots.js"
 import { mkTempDeskRoot, readFront } from "./_helpers.js"
 
 const PR = { kind: "pr", ref: "https://github.com/ourostack/desk/pull/200" }
@@ -445,4 +447,335 @@ test("a card another session changes during the delivery check keeps both change
   assert.equal(card.data.status, "done")
   assert.equal(card.data.owner, "ari")
   assert.match(card.content, /Another session was here\./u)
+})
+
+// ── cross-account / route-aware multi-account lookup ────────────────────────
+
+const MULTI_HOSTS = [
+  "github.com:",
+  "    users:",
+  "        alice-personal:",
+  "        alice-work:",
+  "    user: alice-personal",
+  "ghe.example.com:",
+  "    user: corp-only",
+  "",
+].join("\n")
+
+async function writeHostsConfig(content = MULTI_HOSTS) {
+  const dir = await mkTempRoot("desk-delivery-gh-")
+  await fs.writeFile(path.join(dir, "hosts.yml"), content)
+  return dir
+}
+
+function multiAccountRunner(tokensByUser) {
+  const asked = []
+  const ghRunner = async (args) => {
+    asked.push(args)
+    const idx = args.indexOf("--user")
+    const user = idx === -1 ? "" : args[idx + 1]
+    const value = tokensByUser[user]
+    if (value instanceof Error) throw value
+    return value ?? ""
+  }
+  return { ghRunner, asked }
+}
+
+// Synthetic multi-account GitHub: maps `Bearer <tok>` + `<owner>/<repo>` to its access level and data.
+function crossAccountGitHub(reposByToken) {
+  const calls = []
+  const json = (status, body = "") => ({ status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) })
+  const fetchFn = async (url, options) => {
+    const auth = options?.headers?.Authorization ?? ""
+    calls.push({ url, auth })
+    const match = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)(\/.*)?$/u.exec(url)
+    if (match === null) return json(404)
+    const [, repo, rest = ""] = match
+    const table = reposByToken[auth]
+    if (table === "401") return json(401)
+    const entry = table?.[repo.toLowerCase()]
+    if (entry === undefined) return json(404)
+    if (entry === "403") return json(403)
+    if (rest === "") return json(entry.repoStatus ?? 200, entry.repo ?? { full_name: repo, default_branch: "main" })
+    if (rest.startsWith("/contents/")) {
+      if (entry.policyStatus === 401) return json(401)
+      return entry.policy ? json(200, entry.policy) : json(entry.policyStatus ?? 404)
+    }
+    if (rest.includes("/files?")) return json(200, entry.files ?? [{ filename: "src/app.js" }])
+    const prMatch = /^\/pulls\/(\d+)$/u.exec(rest)
+    if (prMatch !== null) {
+      const pr = entry.prs?.[Number(prMatch[1])]
+      if (pr === undefined) return json(entry.missingPrStatus ?? 404)
+      if (typeof pr === "number") return json(pr)
+      return json(200, pr)
+    }
+    return json(404)
+  }
+  return { fetchFn, calls }
+}
+
+test("cross-account private PR with no .desk/delivery.json falls back from active login to secondary signed-in gh account and returns delivered", async () => {
+  const ghDir = await writeHostsConfig()
+  const { ghRunner, asked } = multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" })
+  const fake = crossAccountGitHub({
+    "Bearer tok-work": {
+      "acme-work/widget-app": {
+        prs: { 42: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } },
+      },
+    },
+  })
+  const answer = await prDelivery({ repo: "acme-work/widget-app", number: 42, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake.fetchFn, ghRunner })
+  assert.deepEqual(answer, { status: "delivered", basis: `no delivery rule declared in acme-work/widget-app (${POLICY_PATH}); merge counts as delivery` })
+  assert.deepEqual(asked, [
+    ["auth", "token", "--hostname", "github.com", "--user", "alice-personal"],
+    ["auth", "token", "--hostname", "github.com", "--user", "alice-work"],
+  ], "only github.com accounts are asked; ghe.example.com corp-only is never queried")
+  assert.equal(fake.calls[0].auth, "Bearer tok-personal")
+  assert.equal(fake.calls[1].auth, "Bearer tok-personal")
+  assert.ok(fake.calls.slice(2).every((call) => call.auth === "Bearer tok-work"))
+
+  // Subsequent checks in the same repo and same owner go straight to the remembered account without a 404 on active login.
+  const start = fake.calls.length
+  const again = await prDelivery({ repo: "acme-work/widget-app", number: 42, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake.fetchFn, ghRunner })
+  assert.equal(again.status, "delivered")
+  assert.ok(fake.calls.slice(start).every((call) => call.auth === "Bearer tok-work"), "cached repo route skips active account")
+
+  const sibling = crossAccountGitHub({
+    "Bearer tok-work": {
+      "acme-work/widget-api": {
+        prs: { 7: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } },
+      },
+    },
+  })
+  const siblingAnswer = await prDelivery({ repo: "acme-work/widget-api", number: 7, env: { GH_CONFIG_DIR: ghDir }, fetchFn: sibling.fetchFn, ghRunner })
+  assert.equal(siblingAnswer.status, "delivered")
+  assert.ok(sibling.calls.every((call) => call.auth === "Bearer tok-work"), "cached owner route skips active account")
+})
+
+test("a repo owned by a signed-in secondary login tries that login first with zero wasted 404 calls", async () => {
+  const ghDir = await writeHostsConfig()
+  const { ghRunner, asked } = multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" })
+  const fake = crossAccountGitHub({
+    "Bearer tok-work": {
+      "alice-work/scratch-repo": {
+        prs: { 1: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } },
+      },
+    },
+  })
+  const answer = await prDelivery({ repo: "Alice-Work/scratch-repo", number: 1, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake.fetchFn, ghRunner })
+  assert.equal(answer.status, "delivered")
+  assert.deepEqual(asked, [["auth", "token", "--hostname", "github.com", "--user", "alice-work"]])
+  assert.ok(fake.calls.every((call) => call.auth === "Bearer tok-work"))
+})
+
+test("cross-account private PR with a .desk/delivery.json label rule enforces the rule using the authorized account", async () => {
+  const ghDir = await writeHostsConfig()
+  const { ghRunner } = multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" })
+  const policy = { schema_version: 1, rules: [{ paths: ["src/**"], delivered_at: { kind: "github_label", name: "released" } }] }
+  const unlabeled = crossAccountGitHub({
+    "Bearer tok-work": {
+      "acme-work/widget-app": {
+        policy,
+        prs: { 10: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } },
+      },
+    },
+  })
+  const first = await prDelivery({ repo: "acme-work/widget-app", number: 10, env: { GH_CONFIG_DIR: ghDir }, fetchFn: unlabeled.fetchFn, ghRunner })
+  assert.equal(first.status, "undelivered")
+  assert.equal(first.merged, true)
+  const labeled = crossAccountGitHub({
+    "Bearer tok-work": {
+      "acme-work/widget-app": {
+        policy,
+        prs: { 10: { merged_at: "2026-10-06T00:00:00Z", labels: [{ name: "released" }], base: { ref: "main" } } },
+      },
+    },
+  })
+  const second = await prDelivery({ repo: "acme-work/widget-app", number: 10, env: { GH_CONFIG_DIR: ghDir }, fetchFn: labeled.fetchFn, ghRunner })
+  assert.deepEqual(second, { status: "delivered", basis: "carries the `released` label" })
+})
+
+test("actual denial across every signed-in account preserves not_verified with no anonymous probe", async () => {
+  const ghDir = await writeHostsConfig()
+  const { ghRunner } = multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" })
+  const denied404 = crossAccountGitHub({})
+  const ans404 = await prDelivery({ repo: "acme-secret/vault", number: 5, env: { GH_CONFIG_DIR: ghDir }, fetchFn: denied404.fetchFn, ghRunner })
+  assert.equal(ans404.status, "not_verified")
+  assert.match(ans404.reason, /acme-secret\/vault is not visible to GitHub requests from here \(HTTP 404\)/u)
+  assert.ok(denied404.calls.every((call) => call.auth !== ""), "never falls back anonymously when signed-in tokens got 404")
+
+  // 403 on active account falls through to secondary account; 403 on all accounts stays not_verified.
+  const denied403 = crossAccountGitHub({ "Bearer tok-personal": { "acme-secret/sso": "403" }, "Bearer tok-work": { "acme-secret/sso": "403" } })
+  const ans403 = await prDelivery({ repo: "acme-secret/sso", number: 5, env: { GH_CONFIG_DIR: ghDir }, fetchFn: denied403.fetchFn, ghRunner })
+  assert.equal(ans403.status, "not_verified")
+  assert.match(ans403.reason, /HTTP 403/u)
+
+  // A visible repo (200) whose PR endpoint answers 403 stops as not_verified rather than misclassifying.
+  const pr403 = crossAccountGitHub({ "Bearer tok-personal": { "acme-work/visible": { prs: { 5: 403 } } } })
+  const ansPr403 = await prDelivery({ repo: "acme-work/visible", number: 5, env: { GH_CONFIG_DIR: ghDir }, fetchFn: pr403.fetchFn, ghRunner })
+  assert.equal(ansPr403.status, "not_verified")
+  assert.match(ansPr403.reason, /could not be read from GitHub \(HTTP 403\)/u)
+
+  // A 500 on the repo visibility probe stops immediately as not_verified.
+  const repo500 = crossAccountGitHub({ "Bearer tok-personal": { "acme-work/flaky": { repoStatus: 500, prs: {} } } })
+  const ans500 = await prDelivery({ repo: "acme-work/flaky", number: 5, env: { GH_CONFIG_DIR: ghDir }, fetchFn: repo500.fetchFn, ghRunner })
+  assert.equal(ans500.status, "not_verified")
+  assert.match(ans500.reason, /HTTP 500/u)
+
+  // A 502 on the PR endpoint stops immediately as not_verified without falling through to other accounts.
+  const pr502 = crossAccountGitHub({ "Bearer tok-personal": { "acme-work/err": { prs: { 5: 502 } } } })
+  const ans502 = await prDelivery({ repo: "acme-work/err", number: 5, env: { GH_CONFIG_DIR: ghDir }, fetchFn: pr502.fetchFn, ghRunner })
+  assert.equal(ans502.status, "not_verified")
+  assert.match(ans502.reason, /HTTP 502/u)
+  assert.equal(pr502.calls.length, 1)
+})
+
+test("a truly missing PR on a cross-account private repo returns not_found once the authorized account sees the repo", async () => {
+  const ghDir = await writeHostsConfig()
+  const { ghRunner } = multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" })
+  const fake = crossAccountGitHub({
+    "Bearer tok-work": { "acme-work/widget-app": { prs: {} } },
+  })
+  const answer = await prDelivery({ repo: "acme-work/widget-app", number: 999, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake.fetchFn, ghRunner })
+  assert.deepEqual(answer, { status: "not_found" })
+})
+
+test("revoked or missing tokens are isolated per account login, including mid-call 401 and repo-probe 401", async () => {
+  const ghDir = await writeHostsConfig()
+  let clock = 1000
+  const now = () => clock
+
+  // Case 1: active account returns 401 on PR lookup, secondary succeeds; active stays evicted for 60s while secondary stays cached.
+  const first = multiAccountRunner({ "alice-personal": "tok-revoked", "alice-work": "tok-work" })
+  const fake1 = crossAccountGitHub({
+    "Bearer tok-revoked": "401",
+    "Bearer tok-work": { "acme-work/widget-app": { prs: { 1: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } } } },
+  })
+  assert.equal((await prDelivery({ repo: "acme-work/widget-app", number: 1, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake1.fetchFn, ghRunner: first.ghRunner, now })).status, "delivered")
+  clock += 1000
+  assert.equal((await prDelivery({ repo: "other-org/app", number: 1, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake1.fetchFn, ghRunner: first.ghRunner, now })).status, "not_verified")
+  assert.equal(first.asked.filter((args) => args.includes("alice-personal")).length, 1, "revoked login stays evicted for 60s")
+  assert.equal(first.asked.filter((args) => args.includes("alice-work")).length, 1, "healthy login stays cached")
+
+  // Case 2: active gets 404 on PR, then 401 on /repos/<repo> -> evicted, falls through to secondary.
+  const second = multiAccountRunner({ "alice-personal": "tok-half", "alice-work": "tok-work" })
+  const fake2 = crossAccountGitHub({
+    "Bearer tok-half": { "acme-work/widget-app": { repoStatus: 401, prs: {} } },
+    "Bearer tok-work": { "acme-work/widget-app": { prs: { 2: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } } } },
+  })
+  assert.equal((await prDelivery({ repo: "acme-work/widget-app", number: 2, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake2.fetchFn, ghRunner: second.ghRunner, now })).status, "delivered")
+
+  // Case 3: mid-call 401 when reading .desk/delivery.json forgets only that login's token and repeats anonymously for a public repo.
+  const third = multiAccountRunner({ "alice-personal": "tok-mid-revoked" })
+  const singleDir = await writeHostsConfig("github.com:\n    user: alice-personal\n")
+  let calls = 0
+  const midRevoked = async (url, options) => {
+    calls += 1
+    if (url.includes("/contents/") && options.headers.Authorization === "Bearer tok-mid-revoked") return { status: 401, text: async () => "" }
+    if (url.includes("/contents/")) return { status: 404, text: async () => "" }
+    if (url.endsWith("/repos/public-org/repo")) return { status: 200, text: async () => JSON.stringify({ default_branch: "main" }) }
+    return { status: 200, text: async () => JSON.stringify({ merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } }) }
+  }
+  const midAns = await prDelivery({ repo: "public-org/repo", number: 3, env: { GH_CONFIG_DIR: singleDir }, fetchFn: midRevoked, ghRunner: third.ghRunner, now })
+  assert.equal(midAns.status, "delivered")
+  assert.ok(calls >= 4)
+
+  // Case 4: active login has no token (gh error), secondary login has one -> succeeds via secondary.
+  const fourth = multiAccountRunner({ "alice-personal": new Error("no token"), "alice-work": "tok-work" })
+  assert.equal((await prDelivery({ repo: "acme-work/widget-app", number: 1, env: { GH_CONFIG_DIR: ghDir }, fetchFn: fake1.fetchFn, ghRunner: fourth.ghRunner, now })).status, "delivered")
+})
+
+test("hosts.yml discovery honors HOME, USERPROFILE, XDG_CONFIG_HOME, whitespace GH_CONFIG_DIR, and Windows APPDATA fallback", async () => {
+  const home = await mkTempRoot("desk-delivery-home-")
+  await fs.mkdir(path.join(home, ".config", "gh"), { recursive: true })
+  await fs.writeFile(path.join(home, ".config", "gh", "hosts.yml"), MULTI_HOSTS)
+  const emptyAppData = await mkTempRoot("desk-delivery-appdata-")
+  const fake = crossAccountGitHub({
+    "Bearer tok-work": { "acme-work/widget-app": { prs: { 8: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } } } },
+  })
+  // Whitespace GH_CONFIG_DIR falls through to HOME; Windows empty APPDATA falls through to USERPROFILE.
+  for (const [env, platform] of [
+    [{ GH_CONFIG_DIR: "   ", HOME: home }, "linux"],
+    [{ APPDATA: emptyAppData, USERPROFILE: home }, "win32"],
+  ]) {
+    const { ghRunner } = multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" })
+    const ans = await prDelivery({ repo: "acme-work/widget-app", number: 8, env, platform, fetchFn: fake.fetchFn, ghRunner })
+    assert.equal(ans.status, "delivered")
+  }
+})
+
+test("task_update transitions step evidence and closes done evidence on a cross-account private PR, and keeps step unverified on actual denial", async () => {
+  const ghDir = await writeHostsConfig()
+  const prUrl = "https://github.com/acme-work/widget-app/pull/42"
+  const env = { GH_CONFIG_DIR: ghDir }
+  const { ghRunner } = multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" })
+  const fake = crossAccountGitHub({
+    "Bearer tok-work": {
+      "acme-work/widget-app": {
+        prs: { 42: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } },
+      },
+    },
+  })
+
+  // Step evidence on a card with ## Steps transitions in progress -> delivered.
+  const root = await mkTempDeskRoot()
+  const body = `## Outcome\n\nShip widget.\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| ship | — | widget-app | in progress | — |\n`
+  await task_create({ deskRoot: root, input: { track: "t", slug: "cross-step", title: "Cross step", body, repos: [{ name: "widget-app" }] } })
+  const stepResult = await task_update({
+    deskRoot: root,
+    input: { track: "t", slug: "cross-step", step: { id: "ship", evidence: prUrl } },
+    env,
+    fetchFn: fake.fetchFn,
+    ghRunner,
+  })
+  assert.deepEqual(stepResult.steps_refreshed, ["ship: in progress -> delivered"])
+  const stepCard = await fs.readFile(path.join(root, "t", "cross-step", "task.md"), "utf8")
+  const rows = readSteps(stepCard.replace(/^---[\s\S]*?\n---\n/u, "")).rows
+  assert.equal(rows[0].state, "delivered")
+
+  // Actual multi-account denial leaves step stuck in progress with a not verified note.
+  const deniedRoot = await mkTempDeskRoot()
+  await task_create({ deskRoot: deniedRoot, input: { track: "t", slug: "denied-step", title: "Denied step", body, repos: [{ name: "widget-app" }] } })
+  const deniedResult = await task_update({
+    deskRoot: deniedRoot,
+    input: { track: "t", slug: "denied-step", step: { id: "ship", evidence: prUrl } },
+    env,
+    fetchFn: crossAccountGitHub({}).fetchFn,
+    ghRunner: multiAccountRunner({ "alice-personal": "tok-personal", "alice-work": "tok-work" }).ghRunner,
+  })
+  assert.equal(deniedResult.steps_refreshed, undefined)
+  assert.match(deniedResult.steps_notes[0], /^step ship: not verified \(acme-work\/widget-app is not visible/u)
+
+  // Done evidence on a card without ## Steps closes cleanly and reports no delivery rule declared.
+  const doneRoot = await deskWithTask("cross-done")
+  const doneResult = await task_update({
+    deskRoot: doneRoot,
+    input: { track: "t", slug: "cross-done", frontmatter: { status: "done" }, evidence: { kind: "pr", ref: prUrl } },
+    env,
+    fetchFn: fake.fetchFn,
+    ghRunner,
+  })
+  assert.equal((await readFront(path.join(doneRoot, "t", "cross-done", "task.md"))).data.status, "done")
+  assert.match(doneResult.delivery_check, /^delivered: no delivery rule declared in acme-work\/widget-app/u)
+
+  // task_archive enforces a cross-account private repo's delivery policy via ghRunner too.
+  const archiveRoot = await deskWithTask("cross-archive")
+  const gatedFake = crossAccountGitHub({
+    "Bearer tok-work": {
+      "acme-work/widget-app": {
+        policy: { schema_version: 1, rules: [{ paths: ["src/**"], delivered_at: { kind: "github_label", name: "released" } }] },
+        prs: { 42: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } },
+      },
+    },
+  })
+  await assert.rejects(
+    task_archive({
+      deskRoot: archiveRoot,
+      input: { track: "t", slug: "cross-archive", evidence: { kind: "pr", ref: prUrl } },
+      env,
+      fetchFn: gatedFake.fetchFn,
+      ghRunner,
+    }),
+    /is not delivered yet/u,
+  )
 })
