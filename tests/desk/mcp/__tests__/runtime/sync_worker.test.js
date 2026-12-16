@@ -893,13 +893,15 @@ test("the recovery CLI preserves intentional busy and skipped outcomes", async (
 test("runSyncPushCli warns when a completed publication exceeds the 60 s SLO and stays quiet within SLO (#2683)", async () => {
   const root = await mkTempRoot("desk-publication-slo-cli-")
   const env = { XDG_STATE_HOME: await mkTempRoot("desk-publication-slo-cli-state-") }
+  let pushSeq = 0
   const runCase = async (publication) => {
+    pushSeq += 1
     const { out, io } = cliIo()
     const code = await runSyncPushCli({
       argv: ["--root", root], env, io,
       runWorker: async () => {
         updateSyncStatus(root, env, {
-          blocked: false, last_push_at: new Date(Date.now() + Math.random() * 1000).toISOString(),
+          blocked: false, last_push_at: new Date(Date.UTC(2026, 0, 1, 0, 0, pushSeq)).toISOString(),
           last_delivered_count: 1, publication,
         })
         return { result: "ok" }
@@ -909,6 +911,7 @@ test("runSyncPushCli warns when a completed publication exceeds the 60 s SLO and
     return out.stdout
   }
   const fast = await runCase({ url: "https://github.example/o/r/pull/1", duration_ms: 40_000 })
+  assert.match(fast, /delivered 1 local commit\(s\)/u)
   assert.doesNotMatch(fast, /Warning:/u)
   const slowNamed = await runCase({ url: "https://github.example/o/r/pull/2", duration_ms: 92_000, slo_ms: 60_000, slo_exceeded: true, slow_checks: ["no-tandem-source", "cit-check"] })
   assert.match(slowNamed, /Warning: publication took 92s \(over the 60s SLO; waited on no-tandem-source, cit-check\)\./u)
@@ -916,7 +919,7 @@ test("runSyncPushCli warns when a completed publication exceeds the 60 s SLO and
   assert.match(slowDefault, /Warning: publication took 65s \(over the 60s SLO\)\./u)
 
   // A reconciled block whose settlement merged a slow PR also surfaces the SLO warning.
-  updateSyncStatus(root, env, { blocked: true, reason: "publication_blocked", last_push_at: "2026-01-01T00:00:00.000Z" })
+  updateSyncStatus(root, env, { blocked: true, reason: "publication_blocked", last_push_at: "2026-01-01T00:01:00.000Z" })
   const { out: recOut, io: recIo } = cliIo()
   assert.equal(await runSyncPushCli({
     argv: ["--root", root], env, io: recIo,
