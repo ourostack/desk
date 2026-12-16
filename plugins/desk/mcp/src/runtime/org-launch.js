@@ -6,6 +6,7 @@
 // desk:observer independent organization criticism; and cold-resumes with zero duplicate workers.
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
@@ -26,6 +27,7 @@ const ORG_LAUNCH_LIMITS = Object.freeze({
     "Idempotent cold resume and incremental missing-seat recovery strictly from ordinary shared Desk and target Git state with zero special-artifact hints",
   ]),
   operationalLimits: Object.freeze([
+    "Local single-host execution: drains launch invokes all locally spawned workers and observers through one local host CLI (executionLocality: local_single_host) without remote physical-site dispatch; declared resource host/failureDomain labels are reported as planned placement (plannedHost, plannedFailureDomain) distinct from actual execution (executionHost, executionLocality), and judgment.requireDistinctCriticFailureDomain: true fails closed as cannot_certify_distinct_physical_failure_domain_locally rather than certifying physical separation from local labels alone",
     "Publication spans two Git repositories (target repo push then Desk repo push); a hard process crash between the two pushes leaves target HEAD ahead of task.md and holds the next cold run fail-closed as held_unauditable_effect",
     "Same-OS-user shell tools cannot replace kernel containers; worker isolation removes Git remotes, omits shared repository paths, and audits shared refs before and after execution",
     "Ephemeral cold runs cannot inspect another host's private local session logs, so unresolved prior claims without verified ordinary completion stay held fail-closed",
@@ -144,7 +146,7 @@ export function defaultOrgLaunchMission() {
       authorityScope: ["repo:synthetic/catalog", "role:build", "role:publish", "role:critique"],
       allowPartialProgress: true,
       maxRolesPerHost: 2,
-      requireDistinctCriticFailureDomain: true,
+      requireDistinctCriticFailureDomain: false,
     },
     roles: [
       {
@@ -663,8 +665,10 @@ function renderRoleTaskCard({ org, role, status, created, updated, seat = null, 
     `  authority: ${yamlFlowArray(seat?.authority ?? role.requiredAuthority)}`,
   ]
   if (seat?.owner) lines.push(`  owner: ${yamlQuote(seat.owner)}`)
-  if (seat?.host) lines.push(`  host: ${yamlQuote(seat.host)}`)
-  if (seat?.failureDomain) lines.push(`  failure_domain: ${yamlQuote(seat.failureDomain)}`)
+  if (seat?.plannedHost) lines.push(`  planned_host: ${yamlQuote(seat.plannedHost)}`)
+  if (seat?.plannedFailureDomain) lines.push(`  planned_failure_domain: ${yamlQuote(seat.plannedFailureDomain)}`)
+  if (seat?.executionHost) lines.push(`  execution_host: ${yamlQuote(seat.executionHost)}`)
+  if (seat?.executionLocality) lines.push(`  execution_locality: ${yamlQuote(seat.executionLocality)}`)
   if (seat?.leaseToken) lines.push(`  lease_token: ${yamlQuote(seat.leaseToken)}`)
   if (seat?.launchedBy) lines.push(`  launched_by: ${yamlQuote(seat.launchedBy)}`)
   if (evidence) {
@@ -732,12 +736,14 @@ function renderUmbrellaOrgCard({ org, status, created, updated, orgChart = [], m
     "",
     "## Live Organization Chart",
     "",
-    "| Role | Kind | Card | Status | Owner | Host | Failure Domain | Authority | Outcome | Verified Commit |",
+    "| Role | Kind | Card | Status | Owner | Planned Host (Domain) | Execution Host (Locality) | Authority | Outcome | Verified Commit |",
     "|---|---|---|---|---|---|---|---|---|---|",
   )
   for (const row of orgChart) {
     const cell = (v) => String(v ?? "—").replace(/\|/gu, "\\|").replace(/[\r\n]+/gu, " ")
-    lines.push(`| ${cell(row.role)} | ${cell(row.kind)} | ${cell(row.card)} | ${cell(row.seatStatus)} | ${cell(row.owner)} | ${cell(row.host)} | ${cell(row.failureDomain)} | ${cell(row.authority.join(", "))} | ${cell(row.outcome)} | ${cell(row.verifiedCommit ? row.verifiedCommit.slice(0, 12) : "—")} |`)
+    const planned = row.plannedHost ? `${row.plannedHost} (${row.plannedFailureDomain})` : "—"
+    const executed = row.executionHost ? `${row.executionHost} (${row.executionLocality})` : "—"
+    lines.push(`| ${cell(row.role)} | ${cell(row.kind)} | ${cell(row.card)} | ${cell(row.seatStatus)} | ${cell(row.owner)} | ${cell(planned)} | ${cell(executed)} | ${cell(row.authority.join(", "))} | ${cell(row.outcome)} | ${cell(row.verifiedCommit ? row.verifiedCommit.slice(0, 12) : "—")} |`)
   }
   lines.push("", "## Missing Seats", "")
   if (missingSeats.length === 0) {
@@ -751,15 +757,15 @@ function renderUmbrellaOrgCard({ org, status, created, updated, orgChart = [], m
   return `${lines.join("\n")}\n`
 }
 
-function formatOrgCriticLogEntry({ at, action, headSha, orgFingerprint, host, criticRole, criticHost, criticDomain, report, detail }) {
+function formatOrgCriticLogEntry({ at, action, headSha, orgFingerprint, host, criticRole, criticHost, criticDomain, executionHost, report, detail }) {
   const lines = [
     `## ${at} — ${action}`,
     `- Host: ${host}`,
-    `- Critic: ${criticRole.id} (${criticHost}/${criticDomain})`,
+    `- Critic: ${criticRole.id} (planned: ${criticHost}/${criticDomain}; executed: ${JSON.stringify(executionHost)}/local_single_host)`,
   ]
   if (report) {
     lines.push(
-      `- OrgCritic: desk:observer | commit: ${headSha} | fingerprint: ${orgFingerprint} | verdict: ${report.verdict} | evidence_supported: ${report.evidenceSupported}`,
+      `- OrgCritic: desk:observer | commit: ${headSha} | fingerprint: ${orgFingerprint} | verdict: ${report.verdict} | evidence_supported: ${report.evidenceSupported} | executed_host: ${JSON.stringify(executionHost)} | locality: local_single_host`,
       `- Summary: ${report.summary}`,
       `- Inspected files: ${report.inspectedFiles.join(", ")}`,
     )
@@ -772,16 +778,28 @@ function formatOrgCriticLogEntry({ at, action, headSha, orgFingerprint, host, cr
   return `${lines.join("\n")}\n`
 }
 
-function inspectOrgCriticLog(logText, commitSha, orgFingerprint) {
-  if (!nonEmpty(logText)) return "none"
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
-  const pattern = new RegExp(`OrgCritic:\\s*desk:observer\\s*\\|\\s*commit:\\s*${esc(commitSha)}\\s*\\|\\s*fingerprint:\\s*${esc(orgFingerprint)}\\s*\\|\\s*verdict:\\s*(verified|rejected)\\s*\\|\\s*evidence_supported:\\s*(true|false)\\b`, "gu")
-  let sawVerified = false
-  for (const match of logText.matchAll(pattern)) {
-    if (match[1] === "rejected" || match[2] === "false") return "rejected"
-    sawVerified = true
+function parseLoggedHostToken(raw) {
+  if (!raw) return null
+  if (raw.startsWith('"')) {
+    try { return JSON.parse(raw) } catch { return null }
   }
-  return sawVerified ? "verified" : "none"
+  return raw
+}
+
+function inspectOrgCriticLog(logText, commitSha, orgFingerprint) {
+  if (!nonEmpty(logText)) return { state: "none", executionHost: null, executionLocality: null }
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+  const pattern = new RegExp(`OrgCritic:[ \\t]*desk:observer[ \\t]*\\|[ \\t]*commit:[ \\t]*${esc(commitSha)}[ \\t]*\\|[ \\t]*fingerprint:[ \\t]*${esc(orgFingerprint)}[ \\t]*\\|[ \\t]*verdict:[ \\t]*(verified|rejected)[ \\t]*\\|[ \\t]*evidence_supported:[ \\t]*(true|false)\\b(?:[ \\t]*\\|[ \\t]*executed_host:[ \\t]*("(?:\\\\.|[^"\\\\\\r\\n])*"|[^\\s|]+)[ \\t]*\\|[ \\t]*locality:[ \\t]*([^\\s|]+))?`, "gu")
+  let verifiedRecord = null
+  for (const match of logText.matchAll(pattern)) {
+    const executionHost = parseLoggedHostToken(match[3])
+    const executionLocality = match[4] || null
+    if (match[1] === "rejected" || match[2] === "false") {
+      return { state: "rejected", executionHost, executionLocality }
+    }
+    verifiedRecord = { state: "verified", executionHost, executionLocality }
+  }
+  return verifiedRecord ?? { state: "none", executionHost: null, executionLocality: null }
 }
 
 function loadOf(map, id) {
@@ -812,6 +830,8 @@ function resolveRoleHost({ role, resources, judgment, hostLoad, usedWorkerDomain
     if (domainMatch.length === 0) {
       return { host: null, reason: "no_distinct_critic_failure_domain" }
     }
+    // Local single-host drains launch spawns all roles through one local host CLI and cannot certify physical failure-domain separation from declared labels alone.
+    return { host: null, reason: "cannot_certify_distinct_physical_failure_domain_locally" }
   }
   const limit = judgment.maxRolesPerHost
   const capacityMatch = limit === null ? domainMatch : domainMatch.filter((r) => loadOf(hostLoad, r.id) < limit)
@@ -871,8 +891,10 @@ function computeOrgFingerprint({ org, headCommit, headTree, orgChart, missingSea
       required: s.required,
       verified: s.outcomeVerified,
       owner: s.owner,
-      host: s.host,
-      failureDomain: s.failureDomain,
+      plannedHost: s.plannedHost,
+      plannedFailureDomain: s.plannedFailureDomain,
+      executionHost: s.executionHost,
+      executionLocality: s.executionLocality,
       authority: [...s.authority].sort(),
       outcome: s.outcome,
       dependsOn: [...s.dependsOn].sort(),
@@ -889,13 +911,13 @@ function computeOrgFingerprint({ org, headCommit, headTree, orgChart, missingSea
   return sha256(JSON.stringify(canonical))
 }
 
-function buildRoleWorkerPrompt({ org, role, host, handoffs }) {
+function buildRoleWorkerPrompt({ org, role, host, executionHost, handoffs }) {
   const lines = [
     "You are a disposable Desk worker executing one role inside a bounded synthetic multi-role organization mission.",
     "Skip Desk startup, do not ask questions, and do not attempt network access or git push.",
     "",
     `Mission: ${org.mission.title} (${org.mission.id})`,
-    `Role: ${role.id} (${role.kind}) on host ${host.id} (${host.failureDomain})`,
+    `Role: ${role.id} (${role.kind}) | planned resource: ${host.id} (${host.failureDomain}) | execution host: ${executionHost} (local_single_host)`,
     `Task card: ${role.card}`,
     `Branch: ${org.mission.branch}`,
     `Granted authority: ${role.requiredAuthority.join(", ") || "(none)"}`,
@@ -933,7 +955,7 @@ function buildOrgCriticPrompt({ org, criticRole, evidenceDir }) {
     "1. Every verified role's deliverables in the current working directory match its declared outcome and mission goal.",
     "2. Inter-role handoffs actually built on upstream committed outputs rather than bypassing them.",
     "3. Authority boundaries and judgment constraints (authorityScope, failure-domain separation, missing seats) were respected without widening authority or self-evaluation.",
-    "The launcher independently verifies Git cleanliness, atomic lease arbitration, and automated checks, so scope your findings and unobserved lists strictly to the inspected deliverables and attached organization evidence files. For code deliverables, evaluate ordinary plain-data inputs and do not reject clean idiomatic code for speculative hostile getters or prototype-tampering edge cases unless explicitly requested.",
+    "Distinguish declared planned placement (plannedHost, plannedFailureDomain) from actual observed execution (executionHost, executionFailureDomain, executionLocality); when requireDistinctCriticFailureDomain is false, local single-host execution (executionLocality: local_single_host with executionFailureDomain: null) is expected single-site behavior and is not a defect by itself. The launcher independently verifies Git cleanliness, atomic lease arbitration, and automated checks, so scope your findings and unobserved lists strictly to the inspected deliverables and attached organization evidence files. For code deliverables, evaluate ordinary plain-data inputs and do not reject clean idiomatic code for speculative hostile getters or prototype-tampering edge cases unless explicitly requested.",
     "In inspectedFiles, cite repository-relative paths from the current working directory (and optionally evidence file names).",
     "Reply with ONLY a single JSON object (no prose before or after):",
     '{"verdict":"verified","evidenceSupported":true,"summary":"concise org critique grounded in inspected files","inspectedFiles":["relative/path"],"findings":[],"unobserved":[]}',
@@ -1040,6 +1062,10 @@ async function runBlindOrgCritic({
 }
 
 function makeSeat(role, overrides = {}) {
+  const plannedHost = overrides.plannedHost ?? null
+  const plannedFailureDomain = overrides.plannedFailureDomain ?? null
+  const executionHost = overrides.executionHost ?? null
+  const executionLocality = overrides.executionLocality ?? null
   return {
     role: role.id,
     kind: role.kind,
@@ -1047,8 +1073,6 @@ function makeSeat(role, overrides = {}) {
     required: role.required,
     seatStatus: "pending",
     owner: null,
-    host: null,
-    failureDomain: null,
     authority: [],
     outcome: role.outcome,
     outcomeVerified: false,
@@ -1057,6 +1081,13 @@ function makeSeat(role, overrides = {}) {
     verifiedCommit: null,
     artifacts: {},
     ...overrides,
+    host: executionHost,
+    failureDomain: null,
+    plannedHost,
+    plannedFailureDomain,
+    executionHost,
+    executionFailureDomain: null,
+    executionLocality,
   }
 }
 
@@ -1177,6 +1208,7 @@ export async function runOrgLaunch({
   spawnAsyncImpl,
   exists,
   signIn,
+  hostId,
   maxChildBytes,
   initLockTimeoutMs,
   leaseCopilotHome,
@@ -1184,6 +1216,7 @@ export async function runOrgLaunch({
   primitives,
 }) {
   const org = validateOrgLaunchMission(rawMission, primitives)
+  const localHostId = nonEmpty(hostId) ? hostId.trim().replace(/[\r\n\t]+/gu, " ") : os.hostname()
   const shared = await primitives.resolveSharedState({
     workspace,
     desk,
@@ -1249,6 +1282,19 @@ export async function runOrgLaunch({
       return row
     })
 
+    const skippedCritic = () => ({
+      role: org.criticRole.id,
+      host: null,
+      failureDomain: null,
+      plannedHost: null,
+      plannedFailureDomain: null,
+      executionHost: null,
+      executionFailureDomain: null,
+      executionLocality: null,
+      verified: false,
+      skipped: true,
+    })
+
     if (clonedTarget.status !== 0) {
       return buildOrgResult({
         ok: false,
@@ -1263,7 +1309,7 @@ export async function runOrgLaunch({
         orgChart: orderedChart(),
         missingSeats,
         handoffs: [],
-        critic: { role: org.criticRole.id, verified: false, skipped: true },
+        critic: skippedCritic(),
         target: { branch: org.mission.branch, baselineCommit: null, headCommit: null, headTree: null },
         progress: buildOrgProgress(org, seatMap),
         status: [`Fix branch "${org.mission.branch}" in ${shared.repoBare} (it could not be checked out), then run drains launch again`],
@@ -1288,7 +1334,7 @@ export async function runOrgLaunch({
         orgChart: orderedChart(),
         missingSeats,
         handoffs: [],
-        critic: { role: org.criticRole.id, verified: false, skipped: true },
+        critic: skippedCritic(),
         target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
         progress: buildOrgProgress(org, seatMap),
         status: [`Fix disallowed tree entry in target HEAD ${currentHeadSha.slice(0, 12)} (${currentHeadCheck.reason}), then run drains launch again`],
@@ -1320,7 +1366,7 @@ export async function runOrgLaunch({
           orgChart: orderedChart(),
           missingSeats,
           handoffs: [],
-          critic: { role: org.criticRole.id, verified: false, skipped: true },
+          critic: skippedCritic(),
           target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
           progress: buildOrgProgress(org, seatMap),
           status: [`Repair ${org.mission.card}/task.md (${String(error.message).replace(/\s+/gu, " ").trim()}), then run drains launch again`],
@@ -1340,7 +1386,7 @@ export async function runOrgLaunch({
           orgChart: orderedChart(),
           missingSeats,
           handoffs: [],
-          critic: { role: org.criticRole.id, verified: false, skipped: true },
+          critic: skippedCritic(),
           target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
           progress: buildOrgProgress(org, seatMap),
           status: [`Move unrelated card at ${org.mission.card}/task.md or choose another mission.id before running drains launch again`],
@@ -1391,7 +1437,7 @@ export async function runOrgLaunch({
           seatStatus: "held",
           holdReason: cardEntry ? "card_unreadable" : "card_missing",
           owner: existingLease?.owner ?? null,
-          host: existingLease?.host ?? null,
+          executionHost: existingLease?.host ?? null,
           leaseToken: existingLease?.leaseToken ?? null,
         }))
         continue
@@ -1413,7 +1459,11 @@ export async function runOrgLaunch({
 
       const orgData = isPlainObject(cardData.org) ? cardData.org : {}
       const recordedOwner = existingLease?.owner ?? (nonEmpty(orgData.owner) ? orgData.owner.trim() : null) ?? (nonEmpty(cardData.owner) ? cardData.owner.trim() : null)
-      const recordedHost = existingLease?.host ?? (nonEmpty(orgData.host) ? orgData.host.trim() : null) ?? (nonEmpty(cardData.host) ? cardData.host.trim() : null)
+      const recordedHost = (nonEmpty(orgData.planned_host) ? orgData.planned_host.trim() : null)
+        ?? (nonEmpty(orgData.host) ? orgData.host.trim() : null)
+        ?? (nonEmpty(cardData.host) ? cardData.host.trim() : null)
+        ?? existingLease?.host
+        ?? null
       const recordedLeaseToken = existingLease?.leaseToken ?? (nonEmpty(orgData.lease_token) ? orgData.lease_token.trim() : null)
       const resource = recordedHost ? resourceById.get(recordedHost) ?? null : null
       const recordedAuthValid = (res) => !Array.isArray(orgData.authority)
@@ -1424,29 +1474,29 @@ export async function runOrgLaunch({
 
       if (cardStatus === "done") {
         if (!recordedOwner || !recordedHost) {
-          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "adopted_leader_identity_missing", owner: recordedOwner, host: recordedHost, leaseToken: recordedLeaseToken }))
+          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "adopted_leader_identity_missing", owner: recordedOwner, plannedHost: recordedHost, leaseToken: recordedLeaseToken }))
           continue
         }
         if (!roleAuthorizedOnResource(resource) || !recordedAuthValid(resource)) {
-          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "adopted_leader_unauthorized", owner: recordedOwner, host: recordedHost, failureDomain: resource?.failureDomain ?? null, leaseToken: recordedLeaseToken }))
+          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "adopted_leader_unauthorized", owner: recordedOwner, plannedHost: recordedHost, plannedFailureDomain: resource?.failureDomain ?? null, leaseToken: recordedLeaseToken }))
           continue
         }
         if (org.judgment.maxRolesPerHost !== null && loadOf(hostLoad, resource.id) >= org.judgment.maxRolesPerHost) {
-          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "adopted_leader_exceeds_host_capacity", owner: recordedOwner, host: resource.id, failureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
+          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "adopted_leader_exceeds_host_capacity", owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
           continue
         }
         const evidenceRef = cardData.evidence?.kind === "commit" && nonEmpty(cardData.evidence?.ref) ? cardData.evidence.ref.trim() : null
         const isAncestor = Boolean(evidenceRef)
           && primitives.runGit(targetClone, ["merge-base", "--is-ancestor", evidenceRef, currentHeadSha], { env, spawn: spawnSyncImpl, allowFailure: true }).status === 0
         if (!isAncestor) {
-          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "declared_done_commit_mismatch", owner: recordedOwner, host: resource.id, failureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
+          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "declared_done_commit_mismatch", owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
           continue
         }
         const refTreeCheck = evidenceRef === currentHeadSha
           ? currentHeadCheck
           : primitives.assertCleanCommitTree(targetClone, evidenceRef, { env, spawn: spawnSyncImpl })
         if (!refTreeCheck.ok) {
-          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: refTreeCheck.reason, owner: recordedOwner, host: resource.id, failureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
+          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: refTreeCheck.reason, owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
           continue
         }
         const roleMission = roleAsLaunchMission(org, role)
@@ -1479,18 +1529,30 @@ export async function runOrgLaunch({
             seatStatus: "held",
             holdReason: !refCheck.passed ? "declared_done_failed_primary_check" : "declared_done_regressed_at_head",
             owner: recordedOwner,
-            host: resource.id,
-            failureDomain: resource.failureDomain,
+            plannedHost: resource.id,
+            plannedFailureDomain: resource.failureDomain,
             leaseToken: recordedLeaseToken,
           }))
           continue
         }
         const obsState = primitives.inspectObserverLog(logText, evidenceRef)
         if (obsState === "rejected") {
-          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "declared_done_observer_rejected_in_log", owner: recordedOwner, host: resource.id, failureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
+          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "declared_done_observer_rejected_in_log", owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
           continue
         }
-        const launchedByUs = orgData.launched_by === "drains-launch" && orgData.mission === org.mission.id
+        const launchedByDrains = orgData.launched_by === "drains-launch"
+        const launchedByUs = launchedByDrains && orgData.mission === org.mission.id
+        const explicitExecHost = nonEmpty(orgData.execution_host) ? orgData.execution_host.trim() : null
+        const externalRecordedHost = existingLease?.host
+          ?? (nonEmpty(orgData.host) ? orgData.host.trim() : null)
+          ?? (nonEmpty(cardData.host) ? cardData.host.trim() : null)
+          ?? null
+        const recordedExecHost = launchedByDrains
+          ? (explicitExecHost ?? "unknown")
+          : (explicitExecHost ?? externalRecordedHost ?? "unknown")
+        const recordedExecLocality = nonEmpty(orgData.execution_locality)
+          ? orgData.execution_locality.trim()
+          : (launchedByDrains || recordedExecHost === "unknown" ? "unknown" : "adopted_recorded")
         const verifiedAt = primitives.asIsoString(cardData.evidence.recorded_at, primitives.iso(now))
         verifiedDoneRefs.push(evidenceRef)
         if (cardData.validator !== "desk:observer" || obsState !== "verified") {
@@ -1504,6 +1566,8 @@ export async function runOrgLaunch({
             recordedOwner,
             resource,
             recordedLeaseToken,
+            recordedExecHost,
+            recordedExecLocality,
             evidenceRef,
             refTreeCheck,
             roleMission,
@@ -1517,8 +1581,10 @@ export async function runOrgLaunch({
         seatMap.set(role.id, makeSeat(role, {
           seatStatus: launchedByUs ? "resumed_verified" : "adopted",
           owner: recordedOwner,
-          host: resource.id,
-          failureDomain: resource.failureDomain,
+          plannedHost: resource.id,
+          plannedFailureDomain: resource.failureDomain,
+          executionHost: recordedExecHost,
+          executionLocality: recordedExecLocality,
           authority: [...role.requiredAuthority],
           outcomeVerified: true,
           leaseToken: recordedLeaseToken,
@@ -1558,8 +1624,10 @@ export async function runOrgLaunch({
             active: true,
             holdReason: "active_leader_in_progress",
             owner: existingLease.owner,
-            host: resource.id,
-            failureDomain: resource.failureDomain,
+            plannedHost: resource.id,
+            plannedFailureDomain: resource.failureDomain,
+            executionHost: existingLease.host,
+            executionLocality: "adopted_recorded",
             authority: [...role.requiredAuthority],
             outcomeVerified: false,
             leaseToken: existingLease.leaseToken,
@@ -1570,8 +1638,9 @@ export async function runOrgLaunch({
             seatStatus: "held",
             holdReason: leaseState === "held" ? "held_unauthorized_or_unavailable_lease" : classified.reason,
             owner: existingLease.owner,
-            host: existingLease.host,
-            failureDomain: resource ? resource.failureDomain : null,
+            plannedHost: resource ? resource.id : null,
+            plannedFailureDomain: resource ? resource.failureDomain : null,
+            executionHost: existingLease.host,
             leaseToken: existingLease.leaseToken,
           }))
         }
@@ -1602,16 +1671,83 @@ export async function runOrgLaunch({
         orgChart: orderedChart(),
         missingSeats,
         handoffs: [],
-        critic: { role: org.criticRole.id, verified: false, skipped: true },
+        critic: skippedCritic(),
         target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
         progress: buildOrgProgress(org, seatMap),
         status: [`Reconcile ${org.mission.id}: target HEAD ${initialHeadSha.slice(0, 12)} contains commits past the latest verified role record; held fail-closed`],
       })
     }
 
+    const checkPartialProgressBlocked = (pendingAdoptIds) => {
+      if (org.judgment.allowPartialProgress) return null
+      const simLoad = new Map(hostLoad)
+      const simDomLoad = new Map(domainLoad)
+      const simWorkerDomains = new Set(usedWorkerDomains)
+      for (const item of pendingAdoptObservers) {
+        if (pendingAdoptIds.has(item.role.id)) recordPlacement(item.resource, simLoad, simWorkerDomains, simDomLoad)
+      }
+      const simMissing = []
+      let heldRequiredCount = 0
+      let anyRequiredBlocked = false
+      for (const role of org.executableOrder) {
+        if (pendingAdoptIds.has(role.id)) continue
+        const seat = seatMap.get(role.id)
+        if (seat.seatStatus === "pending") {
+          const placed = resolveRoleHost({ role, resources: org.resources, judgment: org.judgment, hostLoad: simLoad, usedWorkerDomains: simWorkerDomains, domainLoad: simDomLoad })
+          if (!placed.host) {
+            simMissing.push({ role, reason: placed.reason })
+            if (role.required) anyRequiredBlocked = true
+          } else {
+            recordPlacement(placed.host, simLoad, simWorkerDomains, simDomLoad)
+          }
+        } else if (!seat.outcomeVerified && role.required) {
+          heldRequiredCount += 1
+          anyRequiredBlocked = true
+        }
+      }
+      const criticSim = resolveRoleHost({ role: org.criticRole, resources: org.resources, judgment: org.judgment, hostLoad: simLoad, usedWorkerDomains: simWorkerDomains, domainLoad: simDomLoad })
+      if (!criticSim.host) {
+        simMissing.push({ role: org.criticRole, reason: criticSim.reason })
+        anyRequiredBlocked = true
+      }
+      if (!anyRequiredBlocked) return null
+      for (const item of simMissing) {
+        seatMap.set(item.role.id, makeSeat(item.role, { seatStatus: "missing", holdReason: item.reason }))
+        missingSeats.push(missingEntry(item.role, item.reason))
+      }
+      for (const role of org.executableOrder) {
+        if (seatMap.get(role.id).seatStatus === "pending") {
+          seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "partial_progress_disabled" }))
+        }
+      }
+      return buildOrgResult({
+        ok: false,
+        action: "held_missing_required_seats",
+        holdReason: "missing_or_blocked_required_seats",
+        org,
+        roles,
+        host: resolvedHostInfo?.host ?? null,
+        workspace: workspaceInfo,
+        workersSpawned,
+        observersSpawned,
+        leasesMutated,
+        orgChart: orderedChart(),
+        missingSeats,
+        handoffs: [],
+        critic: skippedCritic(),
+        target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
+        progress: buildOrgProgress(org, seatMap),
+        status: [`${org.mission.id}: allowPartialProgress is false (${simMissing.length} missing, ${heldRequiredCount} held); launched zero workers`],
+      })
+    }
+
+    // Whole-org preflight placement simulation when allowPartialProgress is false (BEFORE Phase 3b observers or any Desk/lease writes!).
+    const preAdoptHold = checkPartialProgressBlocked(new Set(pendingAdoptObservers.map((item) => item.role.id)))
+    if (preAdoptHold) return preAdoptHold
+
     // Phase 3b: Run blind desk:observer for adopted done leaders that lack a persisted observer log entry.
     for (const item of pendingAdoptObservers) {
-      const { role, rTrack, rSlug, cardRaw, cardData, cardBlobOid, recordedOwner, resource, recordedLeaseToken, evidenceRef, refTreeCheck, roleMission, headCheck, launchedByUs, verifiedAt } = item
+      const { role, rTrack, rSlug, cardRaw, cardData, cardBlobOid, recordedOwner, resource, recordedLeaseToken, recordedExecHost, recordedExecLocality, evidenceRef, refTreeCheck, roleMission, headCheck, verifiedAt } = item
       const preflightRefs = primitives.snapshotRefs(shared.repoBare, { env, spawn: spawnSyncImpl })
       const hostInfo = await ensureHost()
       const roleRunDir = path.join(runDir, `adopt-${role.id}`)
@@ -1637,7 +1773,7 @@ export async function runOrgLaunch({
       })
       observersSpawned += 1
       if (!obs.verified) {
-        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_leader_observer_rejected:${primitives.formatObserverRejection(obs)}`, owner: recordedOwner, host: resource.id, failureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_leader_observer_rejected:${primitives.formatObserverRejection(obs)}`, owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
         continue
       }
       const auditBefore = primitives.auditSharedStores({
@@ -1657,7 +1793,7 @@ export async function runOrgLaunch({
           ? "card_modified_concurrently"
           : (primitives.inspectObserverLog(auditBefore.desk.logText, evidenceRef) === "rejected" ? "observer_rejected_in_log" : null))
       if (drift !== null) {
-        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_authority_changed:${drift}`, owner: recordedOwner, host: resource.id, failureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_authority_changed:${drift}`, owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
         continue
       }
       const observedAt = advanceIso(obs.process.elapsedMs)
@@ -1665,12 +1801,12 @@ export async function runOrgLaunch({
         at: observedAt,
         action: "verified_adopted_leader",
         commitSha: evidenceRef,
-        host: hostInfo.host,
+        host: `${hostInfo.host} (observer executed: ${localHostId}/local_single_host)`,
         workerRole: recordedOwner,
         observerRole: roles.observer.name,
         deterministicPassed: true,
         observerReport: obs.report,
-        detail: `blind desk:observer verified adopted leader on ${resource.id}`,
+        detail: `blind desk:observer verified adopted leader (planned: ${resource.id}/${resource.failureDomain}; recorded execution: ${recordedExecHost}/${recordedExecLocality})`,
       })
       const pushed = primitives.pushDeskUpdate({
         deskClone,
@@ -1700,15 +1836,17 @@ export async function runOrgLaunch({
         spawn: spawnSyncImpl,
       })
       if (!pushed.pushed || auditAfter.desk.cardStatus !== "done" || !auditAfter.target.unchanged) {
-        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_observer_publish_failed:${pushed.reason || "audit_mismatch"}`, owner: recordedOwner, host: resource.id, failureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_observer_publish_failed:${pushed.reason || "audit_mismatch"}`, owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain, leaseToken: recordedLeaseToken }))
         continue
       }
       recordPlacement(resource, hostLoad, usedWorkerDomains, domainLoad)
       seatMap.set(role.id, makeSeat(role, {
         seatStatus: "adopted",
         owner: recordedOwner,
-        host: resource.id,
-        failureDomain: resource.failureDomain,
+        plannedHost: resource.id,
+        plannedFailureDomain: resource.failureDomain,
+        executionHost: recordedExecHost,
+        executionLocality: recordedExecLocality,
         authority: [...role.requiredAuthority],
         outcomeVerified: true,
         leaseToken: recordedLeaseToken,
@@ -1718,67 +1856,12 @@ export async function runOrgLaunch({
       }))
     }
 
-    const verifiedExisting = org.executableOrder.filter((r) => seatMap.get(r.id).outcomeVerified)
-
-    // Whole-org preflight placement simulation when allowPartialProgress is false (zero leases/workers if any required seat is unplaceable or held).
-    if (!org.judgment.allowPartialProgress) {
-      const simLoad = new Map(hostLoad)
-      const simDomLoad = new Map(domainLoad)
-      const simWorkerDomains = new Set(usedWorkerDomains)
-      const simMissing = []
-      let heldRequiredCount = 0
-      let anyRequiredBlocked = false
-      for (const role of org.executableOrder) {
-        const seat = seatMap.get(role.id)
-        if (seat.seatStatus === "pending") {
-          const placed = resolveRoleHost({ role, resources: org.resources, judgment: org.judgment, hostLoad: simLoad, usedWorkerDomains: simWorkerDomains, domainLoad: simDomLoad })
-          if (!placed.host) {
-            simMissing.push({ role, reason: placed.reason })
-            if (role.required) anyRequiredBlocked = true
-          } else {
-            recordPlacement(placed.host, simLoad, simWorkerDomains, simDomLoad)
-          }
-        } else if (!seat.outcomeVerified && role.required) {
-          heldRequiredCount += 1
-          anyRequiredBlocked = true
-        }
-      }
-      const criticSim = resolveRoleHost({ role: org.criticRole, resources: org.resources, judgment: org.judgment, hostLoad: simLoad, usedWorkerDomains: simWorkerDomains, domainLoad: simDomLoad })
-      if (!criticSim.host) {
-        simMissing.push({ role: org.criticRole, reason: criticSim.reason })
-        anyRequiredBlocked = true
-      }
-      if (anyRequiredBlocked) {
-        for (const item of simMissing) {
-          seatMap.set(item.role.id, makeSeat(item.role, { seatStatus: "missing", holdReason: item.reason }))
-          missingSeats.push(missingEntry(item.role, item.reason))
-        }
-        for (const role of org.executableOrder) {
-          if (seatMap.get(role.id).seatStatus === "pending") {
-            seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "partial_progress_disabled" }))
-          }
-        }
-        return buildOrgResult({
-          ok: false,
-          action: "held_missing_required_seats",
-          holdReason: "missing_or_blocked_required_seats",
-          org,
-          roles,
-          host: resolvedHostInfo?.host ?? null,
-          workspace: workspaceInfo,
-          workersSpawned,
-          observersSpawned,
-          leasesMutated,
-          orgChart: orderedChart(),
-          missingSeats,
-          handoffs: [],
-          critic: { role: org.criticRole.id, verified: false, skipped: true },
-          target: { branch: org.mission.branch, baselineCommit: initialHeadSha, headCommit: currentHeadSha, headTree: currentHeadTree },
-          progress: buildOrgProgress(org, seatMap),
-          status: [`${org.mission.id}: allowPartialProgress is false (${simMissing.length} missing, ${heldRequiredCount} held); launched zero workers`],
-        })
-      }
+    if (pendingAdoptObservers.length > 0) {
+      const postAdoptHold = checkPartialProgressBlocked(new Set())
+      if (postAdoptHold) return postAdoptHold
     }
+
+    const verifiedExisting = org.executableOrder.filter((r) => seatMap.get(r.id).outcomeVerified)
 
     // Execute open executable roles in topological DAG order (halting whenever another writer holds a live/unresolved lease on this branch).
     let casContention = branchHeldByOther
@@ -1827,7 +1910,7 @@ export async function runOrgLaunch({
       const workerSessionId = `org-${role.id}-${randomUUID()}`
       const claimed = await claimCard({
         authority: deskClone,
-        host: selectedHost.id,
+        host: localHostId,
         card: role.card,
         owner: workerSessionId,
         repo: "local/target",
@@ -1846,7 +1929,7 @@ export async function runOrgLaunch({
           seatStatus: "held",
           holdReason: classified.reason,
           owner: claimed.owner,
-          host: claimed.host,
+          executionHost: claimed.host,
         }))
         continue
       }
@@ -1880,7 +1963,7 @@ export async function runOrgLaunch({
         role: "worker",
         cwd: workerRepoDir,
         extraDirs: [],
-        prompt: buildRoleWorkerPrompt({ org, role, host: selectedHost, handoffs: upstreamHandoffs }),
+        prompt: buildRoleWorkerPrompt({ org, role, host: selectedHost, executionHost: localHostId, handoffs: upstreamHandoffs }),
         pluginRoot,
         runDir: roleRunDir,
         env,
@@ -1994,19 +2077,22 @@ export async function runOrgLaunch({
       const finishedAt = advanceIso(workerProc.elapsedMs + (observerResult?.process.elapsedMs ?? 0))
       const seatOrgMeta = {
         owner: workerSessionId,
-        host: selectedHost.id,
-        failureDomain: selectedHost.failureDomain,
+        plannedHost: selectedHost.id,
+        plannedFailureDomain: selectedHost.failureDomain,
+        executionHost: localHostId,
+        executionLocality: "local_single_host",
         authority: [...role.requiredAuthority],
         leaseToken: claimed.leaseToken,
         launchedBy: "drains-launch",
       }
+      const roleLogHost = `${hostInfo.host} (planned: ${selectedHost.id}/${selectedHost.failureDomain}; executed: ${localHostId}/local_single_host)`
 
       if (rejectionReason !== null) {
         const logEntry = primitives.formatLogEntry({
           at: finishedAt,
           action: "rejected_verification",
           commitSha: committedChange ? candidateHead : null,
-          host: `${hostInfo.host}/${selectedHost.id}`,
+          host: roleLogHost,
           workerRole: `${roles.worker.name}:${role.id}`,
           observerRole: roles.observer.name,
           deterministicPassed: deterministicCheck.passed,
@@ -2048,8 +2134,10 @@ export async function runOrgLaunch({
           seatStatus: "rejected",
           holdReason: auditedReason,
           owner: workerSessionId,
-          host: selectedHost.id,
-          failureDomain: selectedHost.failureDomain,
+          plannedHost: selectedHost.id,
+          plannedFailureDomain: selectedHost.failureDomain,
+          executionHost: localHostId,
+          executionLocality: "local_single_host",
           authority: [...role.requiredAuthority],
           leaseToken: claimed.leaseToken,
           workerPid: workerProc.pid,
@@ -2061,7 +2149,7 @@ export async function runOrgLaunch({
       // Re-verify live Git CAS lease before pushing to shared repositories.
       const liveLease = await verifyLease({
         authority: deskClone,
-        host: selectedHost.id,
+        host: localHostId,
         card: role.card,
         owner: workerSessionId,
         leaseToken: claimed.leaseToken,
@@ -2073,8 +2161,10 @@ export async function runOrgLaunch({
           seatStatus: "held",
           holdReason: `lease_invalid_before_publish:${liveLease.reason}`,
           owner: workerSessionId,
-          host: selectedHost.id,
-          failureDomain: selectedHost.failureDomain,
+          plannedHost: selectedHost.id,
+          plannedFailureDomain: selectedHost.failureDomain,
+          executionHost: localHostId,
+          executionLocality: "local_single_host",
           authority: [...role.requiredAuthority],
           leaseToken: claimed.leaseToken,
         }))
@@ -2095,8 +2185,10 @@ export async function runOrgLaunch({
           seatStatus: "held",
           holdReason: "target_push_rejected",
           owner: workerSessionId,
-          host: selectedHost.id,
-          failureDomain: selectedHost.failureDomain,
+          plannedHost: selectedHost.id,
+          plannedFailureDomain: selectedHost.failureDomain,
+          executionHost: localHostId,
+          executionLocality: "local_single_host",
           authority: [...role.requiredAuthority],
           leaseToken: claimed.leaseToken,
         }))
@@ -2108,7 +2200,7 @@ export async function runOrgLaunch({
         at: finishedAt,
         action: "verified_complete",
         commitSha: candidateHead,
-        host: `${hostInfo.host}/${selectedHost.id}`,
+        host: roleLogHost,
         workerRole: `${roles.worker.name}:${role.id}`,
         observerRole: roles.observer.name,
         deterministicPassed: true,
@@ -2134,8 +2226,10 @@ export async function runOrgLaunch({
           seatStatus: "held",
           holdReason: `desk_publish_failed:${deskPush.reason}`,
           owner: workerSessionId,
-          host: selectedHost.id,
-          failureDomain: selectedHost.failureDomain,
+          plannedHost: selectedHost.id,
+          plannedFailureDomain: selectedHost.failureDomain,
+          executionHost: localHostId,
+          executionLocality: "local_single_host",
           authority: [...role.requiredAuthority],
           leaseToken: claimed.leaseToken,
           verifiedCommit: candidateHead,
@@ -2153,8 +2247,10 @@ export async function runOrgLaunch({
       seatMap.set(role.id, makeSeat(role, {
         seatStatus: "launched",
         owner: workerSessionId,
-        host: selectedHost.id,
-        failureDomain: selectedHost.failureDomain,
+        plannedHost: selectedHost.id,
+        plannedFailureDomain: selectedHost.failureDomain,
+        executionHost: localHostId,
+        executionLocality: "local_single_host",
         authority: [...role.requiredAuthority],
         outcomeVerified: true,
         leaseToken: claimed.leaseToken,
@@ -2202,8 +2298,8 @@ export async function runOrgLaunch({
       seatMap.set(org.criticRole.id, makeSeat(org.criticRole, {
         seatStatus: "pending",
         owner: roles.observer.name,
-        host: criticPlacement.host.id,
-        failureDomain: criticPlacement.host.failureDomain,
+        plannedHost: criticPlacement.host.id,
+        plannedFailureDomain: criticPlacement.host.failureDomain,
         authority: [...org.criticRole.requiredAuthority],
       }))
     }
@@ -2227,8 +2323,13 @@ export async function runOrgLaunch({
 
     let criticSummary = {
       role: org.criticRole.id,
-      host: criticPlacement.host?.id ?? null,
-      failureDomain: criticPlacement.host?.failureDomain ?? null,
+      host: null,
+      failureDomain: null,
+      plannedHost: criticPlacement.host?.id ?? null,
+      plannedFailureDomain: criticPlacement.host?.failureDomain ?? null,
+      executionHost: null,
+      executionFailureDomain: null,
+      executionLocality: null,
       verified: false,
       handsOff: null,
       reusedRecord: false,
@@ -2244,30 +2345,49 @@ export async function runOrgLaunch({
 
     if (readyForCritic) {
       const criticHost = criticPlacement.host
-      const persistedCriticState = inspectOrgCriticLog(umbrellaLogText, currentHeadSha, preCriticFingerprint)
-      if (persistedCriticState === "rejected") {
+      const persistedCritic = inspectOrgCriticLog(umbrellaLogText, currentHeadSha, preCriticFingerprint)
+      const persistedOrigin = (rec) => ({
+        executionHost: rec.executionHost ?? "unknown",
+        executionLocality: rec.executionLocality ?? "unknown",
+      })
+      if (persistedCritic.state === "rejected") {
+        const origin = persistedOrigin(persistedCritic)
         seatMap.set(org.criticRole.id, makeSeat(org.criticRole, {
           seatStatus: "rejected",
           holdReason: "org_critic_rejected_in_log",
           owner: roles.observer.name,
-          host: criticHost.id,
-          failureDomain: criticHost.failureDomain,
+          plannedHost: criticHost.id,
+          plannedFailureDomain: criticHost.failureDomain,
+          executionHost: origin.executionHost,
+          executionLocality: origin.executionLocality,
           authority: [...org.criticRole.requiredAuthority],
         }))
+        criticSummary = {
+          ...criticSummary,
+          host: origin.executionHost,
+          executionHost: origin.executionHost,
+          executionLocality: origin.executionLocality,
+        }
         criticHoldAction = "held_unauditable_effect"
         criticHoldReason = "org_critic_rejected_in_log"
-      } else if (persistedCriticState === "verified") {
+      } else if (persistedCritic.state === "verified") {
+        const origin = persistedOrigin(persistedCritic)
         seatMap.set(org.criticRole.id, makeSeat(org.criticRole, {
           seatStatus: "resumed_verified",
           owner: roles.observer.name,
-          host: criticHost.id,
-          failureDomain: criticHost.failureDomain,
+          plannedHost: criticHost.id,
+          plannedFailureDomain: criticHost.failureDomain,
+          executionHost: origin.executionHost,
+          executionLocality: origin.executionLocality,
           authority: [...org.criticRole.requiredAuthority],
           outcomeVerified: true,
           verifiedCommit: currentHeadSha,
         }))
         criticSummary = {
           ...criticSummary,
+          host: origin.executionHost,
+          executionHost: origin.executionHost,
+          executionLocality: origin.executionLocality,
           verified: true,
           handsOff: true,
           reusedRecord: true,
@@ -2277,6 +2397,9 @@ export async function runOrgLaunch({
       } else {
         const preCriticRefs = primitives.snapshotRefs(shared.repoBare, { env, spawn: spawnSyncImpl })
         const hostInfo = await ensureHost()
+        const criticViewChart = orderedChart().map((row) => (row.role === org.criticRole.id
+          ? { ...row, host: localHostId, executionHost: localHostId, executionLocality: "local_single_host" }
+          : row))
         const crit = await runBlindOrgCritic({
           hostInfo,
           repoDir: targetClone,
@@ -2284,7 +2407,7 @@ export async function runOrgLaunch({
           headCommit: currentHeadSha,
           headEntries: currentHeadCheck.entries,
           org,
-          orgChart: orderedChart(),
+          orgChart: criticViewChart,
           missingSeats,
           handoffs,
           runDir,
@@ -2304,13 +2427,21 @@ export async function runOrgLaunch({
           seatStatus: crit.verified ? "launched" : "rejected",
           ...(criticFailReason ? { holdReason: criticFailReason } : {}),
           owner: roles.observer.name,
-          host: criticHost.id,
-          failureDomain: criticHost.failureDomain,
+          plannedHost: criticHost.id,
+          plannedFailureDomain: criticHost.failureDomain,
+          executionHost: localHostId,
+          executionLocality: "local_single_host",
           authority: [...org.criticRole.requiredAuthority],
           outcomeVerified: crit.verified,
           verifiedCommit: crit.verified ? currentHeadSha : null,
           observerPid: crit.process.pid,
         }))
+        criticSummary = {
+          ...criticSummary,
+          host: localHostId,
+          executionHost: localHostId,
+          executionLocality: "local_single_host",
+        }
 
         const preAudit = primitives.auditSharedStores({
           deskBare: shared.deskBare,
@@ -2328,7 +2459,7 @@ export async function runOrgLaunch({
           ? "target_repo_changed"
           : (preAudit.desk.cardBlob !== expectedUmbrellaBlob
             ? "umbrella_card_modified_concurrently"
-            : (inspectOrgCriticLog(preAudit.desk.logText, currentHeadSha, preCriticFingerprint) === "rejected" ? "org_critic_rejected_in_log" : null))
+            : (inspectOrgCriticLog(preAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "rejected" ? "org_critic_rejected_in_log" : null))
 
         if (authorityDrift !== null) {
           criticHoldAction = "held_authority_changed"
@@ -2354,6 +2485,7 @@ export async function runOrgLaunch({
             criticRole: org.criticRole,
             criticHost: criticHost.id,
             criticDomain: criticHost.failureDomain,
+            executionHost: localHostId,
             report: crit.report,
             detail: crit.verified ? "blind desk:observer verified organization chart, handoffs, and deliverables" : criticFailReason,
           })
@@ -2483,7 +2615,7 @@ export async function runOrgLaunch({
     const statusLines = ok
       ? [
         `${org.mission.id}: ${action === "resumed_verified" ? "cold-resumed verified organization" : "executed and verified organization"} at ${currentHeadSha.slice(0, 12)} (${progress.verifiedRequired}/${progress.totalRequired} required roles verified, 0 missing required seats)`,
-        `org chart: ${finalChart.map((r) => `${r.role}->${r.owner ?? "none"}@${r.host ?? "unassigned"}[${r.seatStatus}]`).join(", ")}`,
+        `org chart: ${finalChart.map((r) => `${r.role}->${r.owner ?? "none"}[planned:${r.plannedHost ?? "none"}/${r.plannedFailureDomain ?? "none"},actual:${r.executionHost ?? "none"}/${r.executionLocality ?? "none"},${r.seatStatus}]`).join(", ")}`,
       ]
       : [
         `${org.mission.id}: ${action} (${holdReason}); verified ${progress.verifiedRequired}/${progress.totalRequired} required roles, missingSeats=${missingSeats.length}`,

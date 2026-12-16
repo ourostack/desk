@@ -311,7 +311,7 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
   const rMin = await runLaunch({ mission: minStrict, desk: seededMin.deskBare, repo: seededMin.repoBare, host: "copilot", now: NOW, env, pluginRoot })
   assert.equal(rMin.ok, true)
   assert.equal(rMin.orgChart.find((s) => s.role === "schema-lead").leaseToken, "tok-schema-1")
-  assert.equal(rMin.orgChart.find((s) => s.role === "report-publisher").host, "host-dom-d")
+  assert.equal(rMin.orgChart.find((s) => s.role === "report-publisher").plannedHost, "host-dom-d")
   assert.equal(rMin.missingSeats.length, 1)
   assert.equal(rMin.missingSeats[0].role, "opt-before")
 

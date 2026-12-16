@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { readdirSync, writeFileSync } from "node:fs"
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { parseFrontmatterLite } from "../../../../../plugins/desk/mcp/src/desk/frontmatter-lite.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
@@ -14,7 +14,7 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   const cli = makeOrgMockCli()
   const env = makeIsolatedEnv(cli)
 
-  const res = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, env, pluginRoot })
+  const res = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "local-runner-01", now: NOW, env, pluginRoot })
   assert.equal(res.ok, true)
   assert.equal(res.mode, "organization")
   assert.equal(res.action, "executed_verified")
@@ -28,15 +28,42 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   const byRole = Object.fromEntries(res.orgChart.map((r) => [r.role, r]))
   assert.equal(byRole["schema-lead"].seatStatus, "adopted")
   assert.equal(byRole["schema-lead"].owner, "preexisting-schema-lead")
-  assert.equal(byRole["schema-lead"].host, "host-compute-a")
+  assert.equal(byRole["schema-lead"].plannedHost, "host-compute-a")
+  assert.equal(byRole["schema-lead"].plannedFailureDomain, "domain-a")
+  assert.equal(byRole["schema-lead"].executionHost, "host-compute-a")
+  assert.equal(byRole["schema-lead"].executionLocality, "adopted_recorded")
   assert.equal(byRole["schema-lead"].verifiedCommit, seeded.baselineSha)
   assert.equal(byRole["parser-builder"].seatStatus, "launched")
-  assert.equal(byRole["parser-builder"].host, "host-compute-a")
+  assert.equal(byRole["parser-builder"].plannedHost, "host-compute-a")
+  assert.equal(byRole["parser-builder"].plannedFailureDomain, "domain-a")
+  assert.equal(byRole["parser-builder"].host, "local-runner-01")
+  assert.equal(byRole["parser-builder"].failureDomain, null)
+  assert.equal(byRole["parser-builder"].executionHost, "local-runner-01")
+  assert.equal(byRole["parser-builder"].executionFailureDomain, null)
+  assert.equal(byRole["parser-builder"].executionLocality, "local_single_host")
   assert.equal(byRole["report-publisher"].seatStatus, "launched")
-  assert.equal(byRole["report-publisher"].host, "host-compute-b")
+  assert.equal(byRole["report-publisher"].plannedHost, "host-compute-b")
+  assert.equal(byRole["report-publisher"].plannedFailureDomain, "domain-b")
+  assert.equal(byRole["report-publisher"].host, "local-runner-01")
+  assert.equal(byRole["report-publisher"].failureDomain, null)
+  assert.equal(byRole["report-publisher"].executionHost, "local-runner-01")
+  assert.equal(byRole["report-publisher"].executionFailureDomain, null)
+  assert.equal(byRole["report-publisher"].executionLocality, "local_single_host")
   assert.equal(byRole["org-critic"].seatStatus, "launched")
-  assert.equal(byRole["org-critic"].host, "host-audit-c")
-  assert.equal(byRole["org-critic"].failureDomain, "domain-c")
+  assert.equal(byRole["org-critic"].plannedHost, "host-audit-c")
+  assert.equal(byRole["org-critic"].plannedFailureDomain, "domain-c")
+  assert.equal(byRole["org-critic"].host, "local-runner-01")
+  assert.equal(byRole["org-critic"].failureDomain, null)
+  assert.equal(byRole["org-critic"].executionHost, "local-runner-01")
+  assert.equal(byRole["org-critic"].executionFailureDomain, null)
+  assert.equal(byRole["org-critic"].executionLocality, "local_single_host")
+  assert.equal(res.critic.plannedHost, "host-audit-c")
+  assert.equal(res.critic.plannedFailureDomain, "domain-c")
+  assert.equal(res.critic.host, "local-runner-01")
+  assert.equal(res.critic.failureDomain, null)
+  assert.equal(res.critic.executionHost, "local-runner-01")
+  assert.equal(res.critic.executionFailureDomain, null)
+  assert.equal(res.critic.executionLocality, "local_single_host")
   assert.equal(res.critic.verified, true)
   assert.equal(res.critic.handsOff, true)
   assert.equal(res.critic.persistedRecord, true)
@@ -49,13 +76,16 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(umbrellaParsed.data.status, "done")
   assert.equal(umbrellaParsed.data.org.kind, "org-mission")
   assert.equal(umbrellaParsed.data.org.org_fingerprint, res.critic.orgFingerprint)
-  assert.match(umbrellaRaw, /\| parser-builder \| worker \| catalog\/parser-builder \| launched \|/u)
+  assert.match(umbrellaRaw, /\| Planned Host \(Domain\) \| Execution Host \(Locality\) \|/u)
+  assert.match(umbrellaRaw, /\| parser-builder \| worker \| catalog\/parser-builder \| launched \| [^|]+ \| host-compute-a \(domain-a\) \| local-runner-01 \(local_single_host\) \|/u)
 
   const pubRaw = runGit(seeded.deskBare, ["show", "main:catalog/report-publisher/task.md"], { bare: true })
   const pubParsed = parseFrontmatterLite(pubRaw, { strict: true })
   assert.equal(pubParsed.data.status, "done")
   assert.deepEqual(pubParsed.data.org.authority, ["repo:synthetic/catalog", "role:publish"])
   assert.deepEqual(pubParsed.data.org.depends_on, ["parser-builder"])
+  assert.equal(pubParsed.data.org.execution_host, "local-runner-01")
+  assert.equal(pubParsed.data.org.execution_locality, "local_single_host")
   assert.equal(pubParsed.data.evidence.ref, res.target.headCommit)
   // Monotonic audit timestamps across sequential roles -> umbrella org critic (Defect #3 regression).
   const parserRaw = runGit(seeded.deskBare, ["show", "main:catalog/parser-builder/task.md"], { bare: true })
@@ -87,8 +117,56 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   const resumedByRole = Object.fromEntries(resumed.orgChart.map((r) => [r.role, r]))
   assert.equal(resumedByRole["schema-lead"].seatStatus, "adopted")
   assert.equal(resumedByRole["parser-builder"].seatStatus, "resumed_verified")
+  assert.equal(resumedByRole["parser-builder"].executionHost, "local-runner-01")
+  assert.equal(resumedByRole["parser-builder"].executionLocality, "local_single_host")
   assert.equal(resumedByRole["report-publisher"].seatStatus, "resumed_verified")
+  assert.equal(resumedByRole["report-publisher"].executionHost, "local-runner-01")
+  assert.equal(resumedByRole["report-publisher"].executionLocality, "local_single_host")
   assert.equal(resumedByRole["org-critic"].seatStatus, "resumed_verified")
+  assert.equal(resumedByRole["org-critic"].plannedHost, "host-audit-c")
+  assert.equal(resumedByRole["org-critic"].host, "local-runner-01")
+  assert.equal(resumedByRole["org-critic"].executionHost, "local-runner-01")
+  assert.equal(resumedByRole["org-critic"].executionLocality, "local_single_host")
+  assert.equal(resumed.critic.host, "local-runner-01")
+  assert.equal(resumed.critic.executionHost, "local-runner-01")
+  assert.equal(resumed.critic.executionLocality, "local_single_host")
+
+  // Host A -> Host B cold reuse via runLaunch: explicitly pass a DIFFERENT reader hostId and verify BOTH orgChart critic
+  // and critic summary retain original executor "local-runner-01" (NEVER crediting cold reader "cold-reader-host-02"!).
+  const resumedHostB = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "cold-reader-host-02", now: NOW + 15_000, env, pluginRoot })
+  assert.equal(resumedHostB.ok, true)
+  assert.equal(resumedHostB.observersSpawned, 0)
+  assert.equal(resumedHostB.critic.reusedRecord, true)
+  assert.equal(resumedHostB.critic.host, "local-runner-01")
+  assert.equal(resumedHostB.critic.executionHost, "local-runner-01")
+  assert.equal(resumedHostB.critic.executionLocality, "local_single_host")
+  assert.equal(resumedHostB.orgChart.find((s) => s.role === "org-critic").host, "local-runner-01")
+  assert.equal(resumedHostB.orgChart.find((s) => s.role === "org-critic").executionHost, "local-runner-01")
+
+  // Incomplete historic OrgCritic log record lacking executed_host/locality -> reports "unknown" on cold reuse (NEVER substitutes Host B's hostId!).
+  const histTmp = scratch("hist-critic-")
+  runGit(histTmp, ["clone", "-q", "-b", "main", seeded.deskBare, "d"])
+  const histDesk = path.join(histTmp, "d")
+  runGit(histDesk, ["config", "user.name", "H"])
+  runGit(histDesk, ["config", "user.email", "h@example.invalid"])
+  writeFileSync(
+    path.join(histDesk, spec.mission.track, spec.mission.id, "log.md"),
+    `# Org Log\n\n## ${new Date(NOW).toISOString()} — org_critic_verified\n- OrgCritic: desk:observer | commit: ${res.target.headCommit} | fingerprint: ${res.critic.orgFingerprint} | verdict: verified | evidence_supported: true\n`,
+    "utf8",
+  )
+  runGit(histDesk, ["add", "-A"])
+  runGit(histDesk, ["commit", "-q", "-m", "legacy critic log without executed_host"])
+  runGit(histDesk, ["push", "-q", "origin", "main"])
+  const resumedLegacy = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "cold-reader-host-02", now: NOW + 18_000, env, pluginRoot })
+  assert.equal(resumedLegacy.ok, true)
+  assert.equal(resumedLegacy.observersSpawned, 0)
+  assert.equal(resumedLegacy.critic.reusedRecord, true)
+  assert.equal(resumedLegacy.critic.host, "unknown")
+  assert.equal(resumedLegacy.critic.executionHost, "unknown")
+  assert.equal(resumedLegacy.critic.executionLocality, "unknown")
+  assert.equal(resumedLegacy.orgChart.find((s) => s.role === "org-critic").host, "unknown")
+  assert.equal(resumedLegacy.orgChart.find((s) => s.role === "org-critic").executionHost, "unknown")
+  assert.equal(resumedLegacy.orgChart.find((s) => s.role === "org-critic").executionLocality, "unknown")
 
   // Changing judgment invalidates orgFingerprint and automatically re-runs blind org critic (0 workers!).
   const changedJudgment = structuredClone(spec)
@@ -185,11 +263,34 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.match(rAuth.missingSeats.find((m) => m.role === "parser-builder").reason, /^insufficient_host_authority:/u)
 
   const distinctCritic = defaultOrgLaunchMission()
+  distinctCritic.judgment.requireDistinctCriticFailureDomain = true
   distinctCritic.resources.find((r) => r.id === "host-audit-c").failureDomain = "domain-a"
   const seededDist = seedPreexistingLeaderRepos(distinctCritic)
   const rDist = await runLaunch({ mission: distinctCritic, desk: seededDist.deskBare, repo: seededDist.repoBare, host: "copilot", now: NOW, env, pluginRoot })
   assert.equal(rDist.ok, false)
   assert.equal(rDist.missingSeats.find((m) => m.role === "org-critic").reason, "no_distinct_critic_failure_domain")
+
+  // Mandatory physical failure-domain separation (requireDistinctCriticFailureDomain: true) with distinct declared labels
+  // ("domain-a", "domain-b", "domain-c") CANNOT be certified by local single-host execution from labels alone -> fails closed!
+  const distinctPhysical = defaultOrgLaunchMission()
+  distinctPhysical.judgment.requireDistinctCriticFailureDomain = true
+  distinctPhysical.judgment.allowPartialProgress = false
+  const seededPhys = seedPreexistingLeaderRepos(distinctPhysical)
+  const rPhysStrict = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", now: NOW, env, pluginRoot })
+  assert.equal(rPhysStrict.ok, false)
+  assert.equal(rPhysStrict.action, "held_missing_required_seats")
+  assert.equal(rPhysStrict.workersSpawned, 0)
+  assert.equal(rPhysStrict.observersSpawned, 0)
+  assert.equal(rPhysStrict.missingSeats.find((m) => m.role === "org-critic").reason, "cannot_certify_distinct_physical_failure_domain_locally")
+  assert.equal(rPhysStrict.critic.executionLocality, null)
+
+  distinctPhysical.judgment.allowPartialProgress = true
+  const rPhysPartial = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", now: NOW, env, pluginRoot })
+  assert.equal(rPhysPartial.ok, false)
+  assert.equal(rPhysPartial.action, "partial_progress_missing_seats")
+  assert.equal(rPhysPartial.missingSeats.find((m) => m.role === "org-critic").reason, "cannot_certify_distinct_physical_failure_domain_locally")
+  assert.equal(rPhysPartial.critic.skipped, true)
+  assert.equal(rPhysPartial.critic.executionHost, null)
 
   const capSpec = defaultOrgLaunchMission()
   capSpec.judgment.maxRolesPerHost = 1
@@ -225,10 +326,11 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.equal(rOpt.missingSeats.length, 1)
   assert.equal(rOpt.missingSeats[0].role, "optional-notes")
   assert.equal(rOpt.missingSeats[0].required, false)
-  // Critic preferred distinct failure domain (domain-c over domain-a, lexicographic host-audit-c over host-audit-d).
-  assert.equal(rOpt.critic.host, "host-audit-c")
-  // Parser-builder preferred least-loaded host-compute-a2 (load 0) over host-compute-a (load 1 from adopted schema-lead).
-  assert.equal(rOpt.orgChart.find((s) => s.role === "parser-builder").host, "host-compute-a2")
+  // Critic preferred distinct failure domain (domain-c over domain-a, lexicographic host-audit-c over host-audit-d) for planned placement.
+  assert.equal(rOpt.critic.plannedHost, "host-audit-c")
+  assert.equal(rOpt.critic.executionLocality, "local_single_host")
+  // Parser-builder preferred least-loaded host-compute-a2 (load 0) over host-compute-a (load 1 from adopted schema-lead) for planned placement.
+  assert.equal(rOpt.orgChart.find((s) => s.role === "parser-builder").plannedHost, "host-compute-a2")
 
   // Unretained workspace (no --workspace/--desk/--repo) cleans up temporary shared root cleanly.
   const twoRoleSpec = defaultOrgLaunchMission()
@@ -410,5 +512,133 @@ test("validateOrgLaunchMission and parseOrgCriticReport reject every invalid sch
   assert.equal(fencedOk.report.inspectedFiles.length, 1)
   assert.equal(fencedOk.report.findings[0].severity, "warning")
   assert.deepEqual(fencedOk.report.unobserved, ["runtime metric"])
+})
+
+test("execution-honesty regressions: spaced/piped hostId cold reuse, legacy/malformed log tokens, tampered execution_host fingerprint, planned-only card, pre-observer abort, and hostless lease", async () => {
+  const { hostname } = await import("node:os")
+  const spec = defaultOrgLaunchMission()
+  const seeded = seedPreexistingLeaderRepos(spec)
+  const cli = makeOrgMockCli()
+  const env = makeIsolatedEnv(cli)
+
+  // 1. Spaced + piped hostId survives JSON-quoted OrgCritic log serialization across Host A -> Host B cold reuse.
+  const spacedHost = "Build Host | 01"
+  const r1 = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: spacedHost, now: NOW, env, pluginRoot })
+  assert.equal(r1.ok, true)
+  assert.equal(r1.critic.executionHost, spacedHost)
+  const r2 = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "other-reader-host", now: NOW + 1000, env, pluginRoot })
+  assert.equal(r2.ok, true)
+  assert.equal(r2.observersSpawned, 0)
+  assert.equal(r2.critic.reusedRecord, true)
+  assert.equal(r2.critic.executionHost, spacedHost)
+  assert.equal(r2.orgChart.find((s) => s.role === "org-critic").executionHost, spacedHost)
+
+  // 2. Tampering with org.execution_host on a verified role invalidates orgFingerprint and forces critic re-run (no stale reuse!).
+  const tmp1 = scratch("tamper-exec-host-")
+  runGit(tmp1, ["clone", "-q", "-b", "main", seeded.deskBare, "d"])
+  const d1 = path.join(tmp1, "d")
+  runGit(d1, ["config", "user.name", "T"])
+  runGit(d1, ["config", "user.email", "t@example.invalid"])
+  const pbTask = path.join(d1, "catalog", "parser-builder", "task.md")
+  const pbOrig = readFileSync(pbTask, "utf8")
+  writeFileSync(pbTask, pbOrig.replace(JSON.stringify(spacedHost), JSON.stringify("spoofed-host-99")), "utf8")
+  runGit(d1, ["add", "-A"])
+  runGit(d1, ["commit", "-q", "-m", "spoof execution_host"])
+  runGit(d1, ["push", "-q", "origin", "main"])
+  const rSpoof = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "   ", now: NOW + 2000, env, pluginRoot })
+  assert.equal(rSpoof.ok, true)
+  assert.equal(rSpoof.observersSpawned, 1)
+  assert.equal(rSpoof.critic.reusedRecord, false)
+  assert.notEqual(rSpoof.critic.orgFingerprint, r1.critic.orgFingerprint)
+  // Blank hostId normalized cleanly to os.hostname().
+  assert.equal(rSpoof.critic.executionHost, hostname())
+
+  // 3. Legacy unquoted executed_host token parses cleanly, and malformed quoted executed_host degrades cleanly to "unknown".
+  const uLog = path.join(d1, spec.mission.track, spec.mission.id, "log.md")
+  runGit(d1, ["pull", "-q", "origin", "main"])
+  writeFileSync(uLog, `# Log\n\n- OrgCritic: desk:observer | commit: ${rSpoof.target.headCommit} | fingerprint: ${rSpoof.critic.orgFingerprint} | verdict: verified | evidence_supported: true | executed_host: legacy-unquoted-host | locality: local_single_host\n`, "utf8")
+  runGit(d1, ["add", "-A"])
+  runGit(d1, ["commit", "-q", "-m", "legacy unquoted host"])
+  runGit(d1, ["push", "-q", "origin", "main"])
+  const rUnquoted = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "reader-z", now: NOW + 3000, env, pluginRoot })
+  assert.equal(rUnquoted.observersSpawned, 0)
+  assert.equal(rUnquoted.critic.executionHost, "legacy-unquoted-host")
+
+  writeFileSync(uLog, `# Log\n\n- OrgCritic: desk:observer | commit: ${rSpoof.target.headCommit} | fingerprint: ${rSpoof.critic.orgFingerprint} | verdict: verified | evidence_supported: true | executed_host: "\\x" | locality: local_single_host\n`, "utf8")
+  runGit(d1, ["add", "-A"])
+  runGit(d1, ["commit", "-q", "-m", "malformed quoted host"])
+  runGit(d1, ["push", "-q", "origin", "main"])
+  const rMalformed = await runLaunch({ mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", hostId: "reader-z", now: NOW + 4000, env, pluginRoot })
+  assert.equal(rMalformed.observersSpawned, 0)
+  assert.equal(rMalformed.critic.executionHost, "unknown")
+
+  // 4. Legacy drains-launch done card without execution_host/execution_locality AND external card with ONLY planned_host report executionHost: "unknown" (never laundering planned_host!).
+  const sLeg = seedPreexistingLeaderRepos(spec)
+  const tmpLeg = scratch("leg-card-")
+  runGit(tmpLeg, ["clone", "-q", "-b", "main", sLeg.deskBare, "d"])
+  const dLeg = path.join(tmpLeg, "d")
+  runGit(dLeg, ["config", "user.name", "L"])
+  runGit(dLeg, ["config", "user.email", "l@example.invalid"])
+  const slPath = path.join(dLeg, "catalog", "schema-lead", "task.md")
+  writeFileSync(slPath, `---\nschema_version: 1\ntitle: "S"\nstatus: done\nvalidator: "desk:observer"\norg:\n  mission: ${JSON.stringify(spec.mission.id)}\n  owner: "legacy-launcher"\n  host: "host-compute-a"\n  launched_by: "drains-launch"\nevidence:\n  kind: commit\n  ref: ${JSON.stringify(sLeg.baselineSha)}\n---\n\n# S\n`, "utf8")
+  runGit(dLeg, ["add", "-A"])
+  runGit(dLeg, ["commit", "-q", "-m", "legacy drains-launch card without execution_host"])
+  runGit(dLeg, ["push", "-q", "origin", "main"])
+  const rLeg = await runLaunch({ mission: spec, desk: sLeg.deskBare, repo: sLeg.repoBare, host: "copilot", hostId: "runner-a", now: NOW, env, pluginRoot })
+  assert.equal(rLeg.orgChart.find((s) => s.role === "schema-lead").executionHost, "unknown")
+  assert.equal(rLeg.orgChart.find((s) => s.role === "schema-lead").executionLocality, "unknown")
+
+  // External done card carrying ONLY org.planned_host (no host, no execution_host, no lease) -> BOTH executionHost AND executionLocality are "unknown"!
+  runGit(dLeg, ["pull", "-q", "origin", "main"])
+  writeFileSync(slPath, `---\nschema_version: 1\ntitle: "S"\nstatus: done\nvalidator: "desk:observer"\norg:\n  owner: "ext-lead"\n  planned_host: "host-compute-a"\nevidence:\n  kind: commit\n  ref: ${JSON.stringify(sLeg.baselineSha)}\n---\n\n# S\n`, "utf8")
+  runGit(dLeg, ["add", "-A"])
+  runGit(dLeg, ["commit", "-q", "-m", "external card with planned_host only"])
+  runGit(dLeg, ["push", "-q", "origin", "main"])
+  const rPlanOnly = await runLaunch({ mission: spec, desk: sLeg.deskBare, repo: sLeg.repoBare, host: "copilot", hostId: "runner-a", now: NOW + 1000, env, pluginRoot })
+  assert.equal(rPlanOnly.orgChart.find((s) => s.role === "schema-lead").executionHost, "unknown")
+  assert.equal(rPlanOnly.orgChart.find((s) => s.role === "schema-lead").executionLocality, "unknown")
+  assert.equal(rPlanOnly.orgChart.find((s) => s.role === "schema-lead").plannedHost, "host-compute-a")
+
+  // Cross-mission legacy drains-launch card without execution_host -> also reports "unknown" (never launders org.host!).
+  runGit(dLeg, ["pull", "-q", "origin", "main"])
+  writeFileSync(slPath, `---\nschema_version: 1\ntitle: "S"\nstatus: done\nvalidator: "desk:observer"\norg:\n  mission: "prior-mission-id"\n  owner: "legacy-launcher"\n  host: "host-compute-a"\n  launched_by: "drains-launch"\nevidence:\n  kind: commit\n  ref: ${JSON.stringify(sLeg.baselineSha)}\n---\n\n# S\n`, "utf8")
+  runGit(dLeg, ["add", "-A"])
+  runGit(dLeg, ["commit", "-q", "-m", "cross-mission legacy drains-launch card"])
+  runGit(dLeg, ["push", "-q", "origin", "main"])
+  const rCrossLeg = await runLaunch({ mission: spec, desk: sLeg.deskBare, repo: sLeg.repoBare, host: "copilot", hostId: "runner-a", now: NOW + 2000, env, pluginRoot })
+  assert.equal(rCrossLeg.orgChart.find((s) => s.role === "schema-lead").executionHost, "unknown")
+  assert.equal(rCrossLeg.orgChart.find((s) => s.role === "schema-lead").executionLocality, "unknown")
+
+  // 5. allowPartialProgress: false + requireDistinctCriticFailureDomain: true + adopted leader lacking observer log aborts BEFORE spawning observer or mutating desk.git!
+  const sPreAbort = seedPreexistingLeaderRepos(spec, { includeObserverLog: false })
+  const deskHeadBefore = runGit(sPreAbort.deskBare, ["rev-parse", "refs/heads/main"], { bare: true })
+  const preAbortSpec = defaultOrgLaunchMission()
+  preAbortSpec.judgment.allowPartialProgress = false
+  preAbortSpec.judgment.requireDistinctCriticFailureDomain = true
+  const rPreAbort = await runLaunch({ mission: preAbortSpec, desk: sPreAbort.deskBare, repo: sPreAbort.repoBare, host: "copilot", now: NOW, env, pluginRoot })
+  assert.equal(rPreAbort.ok, false)
+  assert.equal(rPreAbort.action, "held_missing_required_seats")
+  assert.equal(rPreAbort.observersSpawned, 0)
+  assert.equal(rPreAbort.workersSpawned, 0)
+  assert.equal(runGit(sPreAbort.deskBare, ["rev-parse", "refs/heads/main"], { bare: true }), deskHeadBefore)
+
+  // 6. allowPartialProgress: false + Phase 3b adoption observer rejection halts independent root roles with 0 workers & 0 leases mutated!
+  const sPostAbort = seedPreexistingLeaderRepos(spec, { includeObserverLog: false })
+  const postAbortSpec = defaultOrgLaunchMission()
+  postAbortSpec.judgment.allowPartialProgress = false
+  postAbortSpec.roles.find((r) => r.id === "parser-builder").dependsOn = []
+  const rPostAbort = await runLaunch({
+    mission: postAbortSpec,
+    desk: sPostAbort.deskBare,
+    repo: sPostAbort.repoBare,
+    host: "copilot",
+    now: NOW,
+    env: makeIsolatedEnv(makeOrgMockCli({ observerBehaviors: { "catalog/schema-lead": "reject" } })),
+    pluginRoot,
+  })
+  assert.equal(rPostAbort.ok, false)
+  assert.equal(rPostAbort.action, "held_missing_required_seats")
+  assert.equal(rPostAbort.workersSpawned, 0)
+  assert.equal(rPostAbort.leasesMutated, 0)
 })
 
