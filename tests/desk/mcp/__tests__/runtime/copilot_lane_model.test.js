@@ -92,13 +92,14 @@ test("a planned successor must match the last root usage even if its creator sup
     { type: "session.start", data: { sessionId, selectedModel: "requested", contextTier: "default" } },
     { type: "session.usage_record", data: { usage: { model: "earlier", reasoningEffort: "medium" } } },
     { type: "session.model_change", data: { newModel: "auto", contextTier: "long_context" } },
+    { type: "session.resume", data: { selectedModel: "claude-sonnet-5.5", reasoningEffort: "high", contextTier: "long_context" } },
     { type: "tool.execution_complete", data: { content: "x".repeat(2 ** 21) } },
     { type: "session.usage_record", data: { usage: { model: "claude-sonnet-5.5", reasoningEffort: "high", interactionType: "conversation-agent" } } },
     { type: "session.usage_record", data: { usage: { model: "other", interactionType: "summary" } } },
     { type: "session.usage_record", agentId: "helper", data: { usage: { model: "other" } } },
   ]
-  const write = rows => writeFileSync(path.join(dir, "events.jsonl"), rows.map(row => JSON.stringify(row)).join("\n") + "\n")
-  write(events)
+  const write = (rows, tail = "") => writeFileSync(path.join(dir, "events.jsonl"), rows.map(row => JSON.stringify(row)).join("\n") + "\n" + tail)
+  write(events, '{"type":"tool.execution_complete","data":')
   const prompt = `Succeeds: ${sessionId}\r\nContinue from the checkpoint.`
   const kickoff = { prompt, model: "claude-sonnet-5.5", reasoning_effort: "high", context_tier: "long_context", mode: "interactive" }
   for (const tool of ["create_session", "app-open_issue_session", "open_pr_session"]) {
@@ -111,6 +112,7 @@ test("a planned successor must match the last root usage even if its creator sup
     const matched = launch({})
     assert.equal(matched.permissionDecision, "allow")
     assert.equal(matched.modifiedArgs, undefined)
+    assert.deepEqual(launch({ mode: undefined }).modifiedArgs, { detached: true, kickoff: { ...kickoff, mode: "autopilot" } })
     const override = `Succeeds: ${sessionId}\nOperator model override: other\nContinue.`
     assert.equal(launch({ prompt: override, model: "other" }).permissionDecision, "allow")
     assert.equal(launch({ prompt: override, model: "different" }).permissionDecision, "deny")
@@ -119,6 +121,8 @@ test("a planned successor must match the last root usage even if its creator sup
     write(rows)
     assert.equal(invoke(env, call("create_session", { kickoff })).permissionDecision, "deny")
   }
+  write(events, '{"type":"session.usage_record","data":')
+  assert.equal(invoke(env, call("create_session", { kickoff })).permissionDecision, "deny")
 })
 
 test("an explicit mode is never changed, and a missing one becomes autopilot", async () => {

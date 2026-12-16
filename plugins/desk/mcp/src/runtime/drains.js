@@ -1218,7 +1218,7 @@ export function successorKickoff({ repo, predecessor, account }) {
 /** A launch is a candidate until its first reply confirms the requested setup. */
 export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSync, env = process.env, homeDir = os.homedir(), readSetup = sessionSetup } = {}) {
   const expected = readSetup(predecessor, env)
-  if (!expected) return { ok: false, error: "Verify the previous drain's root usage, effort and context on its host before starting a successor." }
+  if (!expected) return { ok: false, code: "drain_setup_unverified", error: "Verify the previous drain's root usage, effort and context on its host before starting a successor." }
   const [program, ...lead] = shepherdCommand({ env, homeDir })
   const create = (project) => {
     const args = [...lead, "create", "--project", project, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot",

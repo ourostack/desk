@@ -1,6 +1,6 @@
 "use strict";
 
-// A successor continues an existing job. Check it before applying any defaults for new work.
+// A successor continues an existing job. Check it before applying any model defaults for new work.
 
 const fs = require("node:fs");
 const os = require("node:os");
@@ -16,9 +16,9 @@ const isRecord = (value) => value !== null && typeof value === "object" && !Arra
 function checkSuccessor(handoff, kickoff, env) {
   const expected = expectedSetup(handoff, env);
   const deny = permissionDecisionReason => ({ permissionDecision: "deny", permissionDecisionReason });
-  if (!expected) return deny("Hold this handoff. Verify the predecessor's root usage, reasoning effort and context on its host. Do not substitute a lane default.");
+  if (!expected) return deny("Use the predecessor's host to verify its root usage, reasoning effort and context. Do not substitute a lane default.");
   if (!matchesSetup(expected, kickoff) || kickoff.auto_tier) {
-    return deny(`Use ${JSON.stringify(expected)} in kickoff for this successor. A creator's model choice is not an operator override. See fleet-stewardship.`);
+    return deny(`Use the verified setup in kickoff and omit auto_tier. Expected ${JSON.stringify(expected)}. A creator's model choice is not an operator override. See fleet-stewardship.`);
   }
   return { permissionDecision: "allow", additionalContext: "After the first reply, call get_session with the successor's full ID. Verify actual model, effort and context before transferring work or retiring its predecessor." };
 }
@@ -60,8 +60,13 @@ function decide(payload, options = {}) {
     if (!isRecord(args)) return {};
     if (args.kickoff !== undefined && !isRecord(args.kickoff)) return {};
     const kickoff = { ...(args.kickoff ?? {}) };
+    if (text(kickoff.mode) === null) kickoff.mode = DEFAULT_LANE_MODE;
     const handoff = succession(kickoff.prompt);
-    if (handoff) return checkSuccessor(handoff, kickoff, options.env);
+    if (handoff) {
+      const decision = checkSuccessor(handoff, kickoff, options.env);
+      if (decision.permissionDecision === "allow" && kickoff.mode !== args.kickoff.mode) decision.modifiedArgs = { ...args, kickoff };
+      return decision;
+    }
     const explicitModel = text(kickoff.model);
     const defaults = laneDefaults(options);
     if (defaults.model !== null && (explicitModel === null || explicitModel === defaults.model)) {
@@ -70,7 +75,6 @@ function decide(payload, options = {}) {
       if (text(kickoff.reasoning_effort) === null && defaults.reasoningEffort !== null) kickoff.reasoning_effort = defaults.reasoningEffort;
       if (text(kickoff.context_tier) === null && defaults.contextTier !== null) kickoff.context_tier = defaults.contextTier;
     }
-    if (text(kickoff.mode) === null) kickoff.mode = DEFAULT_LANE_MODE;
     if (
       isRecord(args.kickoff) &&
       kickoff.model === args.kickoff.model &&
@@ -95,4 +99,4 @@ function main(stdin = process.stdin, stdout = process.stdout) {
   });
 }
 
-module.exports = { main };
+module.exports = { decide, main };

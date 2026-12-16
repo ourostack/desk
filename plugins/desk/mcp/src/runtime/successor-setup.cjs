@@ -16,15 +16,18 @@ function* rootEvents(id, env, first) {
     const buffer = Buffer.alloc(1024 * 1024);
     const decoder = new StringDecoder();
     const deadline = Date.now() + 3000;
+    const relevant = line => /^\{"type":"session\.(?:start|resume|model_change|usage_record)"/u.test(line)
+      || (first && /^\{"type":"(?:user|assistant)\.message"/u.test(line));
     let rest = "";
     for (;;) {
-      if (Date.now() > deadline) throw new Error("Session history read timed out");
+      if (Date.now() > deadline) throw Object.assign(new Error("Retry the handoff when the host is less busy. Reading session history timed out."), { code: "successor_history_timeout" });
       const bytes = fs.readSync(fd, buffer);
       const lines = (rest + (bytes ? decoder.write(buffer.subarray(0, bytes)) : decoder.end())).split("\n");
       rest = bytes ? lines.pop() : "";
+      // A tool result can span hundreds of chunks. Keep just its type until the newline.
+      if (rest.length > 64 && !relevant(rest)) rest = rest.slice(0, 64);
       for (const line of lines) {
-        if (!/^\{"type":"session\.(?:start|resume|model_change|usage_record)"/u.test(line)
-          && !(first && /^\{"type":"(?:user|assistant)\.message"/u.test(line))) continue;
+        if (!relevant(line)) continue;
         const e = JSON.parse(line);
         if (!e.agentId && !e.data.agentId && !e.data.parentToolCallId) yield e;
       }
