@@ -585,6 +585,125 @@ test("reconciliation honors applyFencedEffect refusal fail-closed in both launch
   assert.equal(outageSink.effects["outage:alpha:h"].executions, 0)
 })
 
+test("counterexamples: surviving-host lapsed lease reclaims via Git CAS, multi-spare replay preserves live owners, and pre-outage launch effects are not miscounted as speculative replays", async () => {
+  const dir = scratch("rehearse-cx-")
+
+  // Counterexample 1 (exact M6 fixture): lapsed lease on surviving host explicitly reclaims via Git CAS (never steady), fences stale prior token, and replays with 0 mutations.
+  const m6File = path.join(dir, "m6.json")
+  const m6Ws = path.join(dir, "m6-ws")
+  const m6 = {
+    mission: { id: "m6", title: "t", track: "invoices" },
+    authority: { scope: ["ledger:ap-staging"] },
+    hosts: [
+      { id: "alpha-surviving", failureDomain: "e", capabilities: ["csv-parse"], authority: ["ledger:ap-staging"], available: true },
+      { id: "zeta-down", failureDomain: "w", capabilities: [], authority: ["ledger:ap-staging"], available: true },
+    ],
+    workItems: [
+      { card: "invoices/lapsed", title: "t", requiredCapabilities: ["csv-parse"], requiredAuthority: ["ledger:ap-staging"], outcomeChecks: [{ check: "tot", version: "1", passed: true }] },
+    ],
+    outage: { unavailableHosts: ["zeta-down"], advanceMs: 21600000, itemStates: { "invoices/lapsed": { push: { state: "none" } } } },
+  }
+  writeFileSync(m6File, JSON.stringify(m6))
+  const m6Run1 = await runCliInProcess(["rehearse", "--mission", m6File, "--workspace", m6Ws], process.env, NOW)
+  assert.equal(m6Run1.code, 0, m6Run1.stderr)
+  const r1 = JSON.parse(m6Run1.stdout)
+  assert.equal(r1.ok, true)
+  assert.equal(r1.phases.failureDomains.takenOver.length, 1)
+  assert.equal(r1.phases.failureDomains.takenOver[0].card, "invoices/lapsed")
+  assert.equal(r1.phases.failureDomains.takenOver[0].reclaimReason, "lapsed")
+  assert.equal(r1.phases.failureDomains.takenOver[0].newHost, "alpha-surviving")
+  assert.notEqual(r1.phases.failureDomains.takenOver[0].newOwner, r1.phases.failureDomains.takenOver[0].priorOwner)
+  assert.notEqual(r1.phases.failureDomains.takenOver[0].leaseToken, r1.phases.launch.placed[0].leaseToken)
+  assert.equal(r1.phases.failureDomains.returningHostAttempts[0].reclaimTaken, false)
+  assert.equal(r1.phases.failureDomains.returningHostAttempts[0].fencedByTarget, true)
+  assert.equal(r1.phases.failureDomains.returningHostAttempts[0].staleEffectReason, "stale_token")
+
+  const m6Before = (await leaseStatus({ authority: path.join(m6Ws, "clones", "_observer"), host: "audit", now: NOW, push: () => null })).leases
+  const m6Run2 = await runCliInProcess(["rehearse", "--mission", m6File, "--workspace", m6Ws], process.env, NOW + 5000)
+  assert.equal(m6Run2.code, 0, m6Run2.stderr)
+  const r2 = JSON.parse(m6Run2.stdout)
+  assert.equal(r2.ok, true)
+  assert.equal(r2.invariants.leasesMutatedOnReplay, 0)
+  assert.equal(r2.phases.failureDomains.takenOver[0].alreadyOwned, true)
+  const m6After = (await leaseStatus({ authority: path.join(m6Ws, "clones", "_observer"), host: "audit", now: NOW + 5000, push: () => null })).leases
+  assert.deepEqual(m6After.map((l) => [l.card, l.owner, l.host, l.claimedAt, l.leaseToken]), m6Before.map((l) => [l.card, l.owner, l.host, l.claimedAt, l.leaseToken]))
+
+  // Counterexample 2: two failed primaries + two surviving spares delta & gamma preserve both live owners on replay with exit 0 and 0 mutations.
+  const cx2File = path.join(dir, "cx2.json")
+  const cx2Ws = path.join(dir, "cx2-ws")
+  writeFileSync(cx2File, JSON.stringify({
+    mission: { id: "cx2-spares", title: "Multi-spare replay", track: "jobs" },
+    authority: { scope: ["repo:synthetic/jobs"] },
+    hosts: [
+      { id: "a-primary-1", failureDomain: "d-p1", capabilities: ["code"], authority: ["repo:synthetic/jobs"], available: true },
+      { id: "b-primary-2", failureDomain: "d-p2", capabilities: ["code"], authority: ["repo:synthetic/jobs"], available: true },
+      { id: "delta", failureDomain: "d-delta", capabilities: ["code"], authority: ["repo:synthetic/jobs"], available: true },
+      { id: "gamma", failureDomain: "d-gamma", capabilities: ["code"], authority: ["repo:synthetic/jobs"], available: true },
+    ],
+    workItems: [
+      { card: "jobs/first", title: "First job", requiredCapabilities: ["code"], requiredAuthority: ["repo:synthetic/jobs"], outcomeChecks: [{ check: "ok", version: "1", passed: true }] },
+      { card: "jobs/second", title: "Second job", requiredCapabilities: ["code"], requiredAuthority: ["repo:synthetic/jobs"], outcomeChecks: [{ check: "ok", version: "1", passed: true }] },
+    ],
+    outage: {
+      unavailableHosts: ["a-primary-1", "b-primary-2"],
+      advanceMs: 3 * LEASE_MS,
+      itemStates: { "jobs/first": { push: { state: "none" } }, "jobs/second": { push: { state: "none" } } },
+    },
+  }))
+  const cx2Run1 = await runCliInProcess(["rehearse", "--mission", cx2File, "--workspace", cx2Ws], process.env, NOW)
+  assert.equal(cx2Run1.code, 0, cx2Run1.stderr)
+  const cx2R1 = JSON.parse(cx2Run1.stdout)
+  assert.deepEqual(cx2R1.phases.failureDomains.takenOver.map((t) => [t.card, t.newHost]), [
+    ["jobs/first", "delta"],
+    ["jobs/second", "gamma"],
+  ])
+  const cx2Before = (await leaseStatus({ authority: path.join(cx2Ws, "clones", "_observer"), host: "audit", now: NOW, push: () => null })).leases
+  const cx2Run2 = await runCliInProcess(["rehearse", "--mission", cx2File, "--workspace", cx2Ws], process.env, NOW + 5000)
+  assert.equal(cx2Run2.code, 0, cx2Run2.stderr)
+  const cx2R2 = JSON.parse(cx2Run2.stdout)
+  assert.equal(cx2R2.ok, true)
+  assert.equal(cx2R2.invariants.leasesMutatedOnReplay, 0)
+  assert.equal(cx2R2.phases.failureDomains.waiting.length, 0)
+  assert.deepEqual(cx2R2.phases.failureDomains.takenOver.map((t) => [t.card, t.newHost, t.alreadyOwned]), [
+    ["jobs/first", "delta", true],
+    ["jobs/second", "gamma", true],
+  ])
+  const cx2After = (await leaseStatus({ authority: path.join(cx2Ws, "clones", "_observer"), host: "audit", now: NOW + 5000, push: () => null })).leases
+  assert.deepEqual(cx2After.map((l) => [l.card, l.owner, l.host, l.claimedAt, l.leaseToken]), cx2Before.map((l) => [l.card, l.owner, l.host, l.claimedAt, l.leaseToken]))
+
+  // Counterexample 3: legitimate pre-outage stage:"launch" execution is not miscounted as post-hold speculative replay when outage sets push:"unknown".
+  const cx3File = path.join(dir, "cx3.json")
+  writeFileSync(cx3File, JSON.stringify({
+    mission: { id: "cx3-launch-hold", title: "Pre-outage launch effect then unknown push", track: "ledger" },
+    authority: { scope: ["repo:synthetic/ledger"] },
+    hosts: [
+      { id: "host-1", failureDomain: "d-1", capabilities: ["code"], authority: ["repo:synthetic/ledger"], available: true },
+      { id: "host-2", failureDomain: "d-2", capabilities: ["code"], authority: ["repo:synthetic/ledger"], available: true },
+    ],
+    workItems: [
+      { card: "ledger/steady", title: "Steady", requiredCapabilities: ["code"], requiredAuthority: ["repo:synthetic/ledger"], outcomeChecks: [{ check: "ok", version: "1", passed: true }] },
+      {
+        card: "ledger/launched-then-unknown",
+        title: "Executed launch effect before outage, then held on push unknown",
+        requiredCapabilities: ["code"],
+        requiredAuthority: ["repo:synthetic/ledger"],
+        sideEffects: [{ id: "fx-launch", stage: "launch", idempotencyKey: "cx3:launched:1", externalState: "absent" }],
+        outcomeChecks: [{ check: "ok", version: "1", passed: true }],
+      },
+    ],
+    outage: { unavailableHosts: ["host-2"], advanceMs: 3 * LEASE_MS, itemStates: { "ledger/launched-then-unknown": { push: { state: "unknown" } } } },
+  }))
+  const cx3Run = await runCliInProcess(["rehearse", "--mission", cx3File], process.env, NOW)
+  assert.equal(cx3Run.code, 0, cx3Run.stderr)
+  const cx3 = JSON.parse(cx3Run.stdout)
+  assert.equal(cx3.ok, true)
+  assert.deepEqual(cx3.phases.failureDomains.waiting.map((w) => [w.card, w.reason]), [["ledger/launched-then-unknown", "lease_unverified"]])
+  assert.deepEqual(cx3.phases.failureDomains.completedCards, ["ledger/steady"])
+  assert.equal(cx3.phases.failureDomains.lostObservations.speculativeEffectReplays, 0)
+  assert.equal(cx3.phases.failureDomains.lostObservations.allFailedClosed, true)
+  assert.equal(cx3.invariants.checks.lostObservationsFailedClosed, "passed")
+})
+
 test("validateMission and error boundaries fail closed with coded Ouro AX errors", async () => {
   const badSpecs = [
     null,

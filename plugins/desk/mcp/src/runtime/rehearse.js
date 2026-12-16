@@ -1031,9 +1031,16 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
   const preOutageStatus = await leaseStatus({ authority: layout.observerClone, host: "outage-inspector", now: outageNow, env, push: () => ({ state: "none" }), spawn })
   const liveLeaseByCard = new Map(preOutageStatus.leases.map((lease) => [lease.card, lease]))
   const ownerHostByCard = new Map(preOutageStatus.leases.map((lease) => [lease.card, lease.host]))
+  const preOutageExecutions = new Map(Object.entries(readSink(layout).effects).map(([key, entry]) => [key, entry.executions]))
   const push = resolvePushProvider(mission.outage.itemStates, ownerHostByCard, unavailableSet, outageNow)
 
+  // Seed load from live authoritative leases on surviving hosts before placing any new takeovers.
   const loadByHost = new Map()
+  for (const lease of preOutageStatus.leases) {
+    if (!unavailableSet.has(lease.host)) {
+      loadByHost.set(lease.host, (loadByHost.get(lease.host) ?? 0) + 1)
+    }
+  }
   const takenOver = []
   const waiting = launchWaiting.map((entry) => ({ ...entry }))
   const unfencedItems = []
@@ -1056,11 +1063,11 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
     }
 
     const itemState = mission.outage.itemStates[item.card]
+    const liveLease = liveLeaseByCard.get(item.card)
     let action
 
-    // Cards placed on a surviving host / healthy spare STILL enforce explicit outage lease/observation holds (including push: "unknown").
-    if (!unavailableSet.has(prior.host)) {
-      const liveLease = liveLeaseByCard.get(item.card)
+    // Resolve live authoritative ownership from shared Git CAS FIRST before load-based spare placement.
+    if (!unavailableSet.has(liveLease.host)) {
       const pushEvidence = push("synthetic/app", item.card)
       const assessment = assessLease({
         claim: { card: item.card, owner: liveLease.owner, claimedAt: liveLease.claimedAt },
@@ -1072,13 +1079,13 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
         recordHold({ layout, env, item, status: "waiting", state: "unknown", reason: "lease_unverified", note: null, owner: liveLease.owner, host: liveLease.host, extra: { evaluator: mission.evaluator, why: assessment.why, priorOwner: prior.owner, priorHost: prior.host }, now: outageNow, platform, waiting })
         continue
       }
-      if (assessment.state === "ownerless") {
-        // Legitimate same-host local session replacement after local session.shutdown; records the real host.
-        const localReplacement = workerSessionId(prior.host, item.card, "-replacement")
+      if (assessment.state === "ownerless" || assessment.state === "lapsed") {
+        // Explicit safe Git CAS reclaim on the surviving host with a fresh successor session and leaseToken; never treated as steady held.
+        const localReplacement = workerSessionId(liveLease.host, item.card, "-replacement")
         writeSessionEvent(layout.copilotHome, localReplacement, "user.message", outageNow)
         const localClaim = await claimCard({
-          authority: layout.cloneOf(prior.host),
-          host: prior.host,
+          authority: layout.cloneOf(liveLease.host),
+          host: liveLease.host,
           card: item.card,
           owner: localReplacement,
           repo: "synthetic/app",
@@ -1088,12 +1095,15 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
           push,
           spawn,
         })
-        action = { kind: "takeover", owner: localReplacement, host: prior.host, leaseToken: localClaim.leaseToken, writeCard: true, alreadyOwned: false }
+        action = { kind: "takeover", owner: localReplacement, host: liveLease.host, leaseToken: localClaim.leaseToken, writeCard: true, alreadyOwned: false, reclaimReason: assessment.state }
+      } else if (liveLease.owner !== prior.owner) {
+        // Already legitimately taken over or reclaimed by this live surviving host in an earlier run.
+        action = { kind: "takeover", owner: liveLease.owner, host: liveLease.host, leaseToken: liveLease.leaseToken, writeCard: false, alreadyOwned: true, reclaimReason: null }
       } else {
-        action = { kind: "steady", owner: liveLease.owner, host: liveLease.host, leaseToken: liveLease.leaseToken, writeCard: false, alreadyOwned: false }
+        action = { kind: "steady", owner: liveLease.owner, host: liveLease.host, leaseToken: liveLease.leaseToken, writeCard: false, alreadyOwned: false, reclaimReason: null }
       }
     } else {
-      // Prior host is unavailable: select an eligible surviving host (always claiming as candidate.id, never spoofing prior.host).
+      // Live authoritative owner host is unavailable: select an eligible surviving host (always claiming as candidate.id, never spoofing prior.host).
       const candidate = selectHost(item, outageHosts, loadByHost)
       if (!candidate) {
         recordHold({ layout, env, item, status: "waiting", state: "waiting", reason: "capability_unavailable", note: null, owner: prior.owner, host: prior.host, extra: { evaluator: mission.evaluator, priorOwner: prior.owner, priorHost: prior.host }, now: outageNow, platform, waiting })
@@ -1116,19 +1126,14 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
       })
 
       if (!claim.taken) {
-        if (reused && claim.owner === replacementOwner && claim.host === candidate.id) {
-          action = { kind: "takeover", owner: replacementOwner, host: candidate.id, leaseToken: liveLeaseByCard.get(item.card).leaseToken, writeCard: false, alreadyOwned: true }
-        } else {
-          const isActiveWindow = itemState?.push?.state === "pushed" && itemState.push.ageMs < LEASE_MS
-          const localCheck = isActiveWindow ? assessLease({ claim: { card: item.card, owner: prior.owner, claimedAt: iso(outageNow - mission.outage.advanceMs) }, now: outageNow, push: { state: "pushed", at: outageNow - itemState.push.ageMs }, owner: { state: "active" } }) : null
-          const waitReason = localCheck?.state === "held" ? "lease_active" : "lease_unverified"
-          waiting.push({ card: item.card, status: "waiting", state: claim.state, reason: waitReason, why: claim.why, priorOwner: prior.owner, priorHost: prior.host })
-          continue
-        }
-      } else {
-        loadByHost.set(candidate.id, (loadByHost.get(candidate.id) ?? 0) + 1)
-        action = { kind: "takeover", owner: replacementOwner, host: candidate.id, leaseToken: claim.leaseToken, writeCard: true, alreadyOwned: false }
+        const isActiveWindow = itemState?.push?.state === "pushed" && itemState.push.ageMs < LEASE_MS
+        const localCheck = isActiveWindow ? assessLease({ claim: { card: item.card, owner: prior.owner, claimedAt: iso(outageNow - mission.outage.advanceMs) }, now: outageNow, push: { state: "pushed", at: outageNow - itemState.push.ageMs }, owner: { state: "active" } }) : null
+        const waitReason = localCheck?.state === "held" ? "lease_active" : "lease_unverified"
+        waiting.push({ card: item.card, status: "waiting", state: claim.state, reason: waitReason, why: claim.why, priorOwner: prior.owner, priorHost: prior.host })
+        continue
       }
+      loadByHost.set(candidate.id, (loadByHost.get(candidate.id) ?? 0) + 1)
+      action = { kind: "takeover", owner: replacementOwner, host: candidate.id, leaseToken: claim.leaseToken, writeCard: true, alreadyOwned: false, reclaimReason: "lapsed" }
     }
 
     const effectRun = await executeEffectsOrHold({ layout, env, mission, item, stage: "handoff", owner: action.owner, host: action.host, leaseToken: action.leaseToken, now: outageNow, platform, spawn, waiting, extra: { priorOwner: prior.owner, priorHost: prior.host } })
@@ -1150,7 +1155,7 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
       newOwner: action.owner,
       newHost: action.host,
       newDomain: domainByHost.get(action.host),
-      ...(action.alreadyOwned ? { alreadyOwned: true } : { leaseToken: action.leaseToken }),
+      ...(action.alreadyOwned ? { alreadyOwned: true } : { leaseToken: action.leaseToken, reclaimReason: action.reclaimReason }),
       effects: effectRun.results,
     })
   }
@@ -1265,7 +1270,10 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
   const sinkNow = readSink(layout)
   const inventedHealthyHosts = peerObserversLost.filter((o) => availableHostSet.has(o.host) || o.state !== "unavailable").length
   const speculativeTakeovers = takenOver.filter((t) => lostCardSet.has(t.card)).length
-  const speculativeEffectReplays = Object.values(sinkNow.effects).filter((e) => lostCardSet.has(e.card) && e.executions > 0).length
+  // Count only executions that occurred AFTER the outage/hold began (never miscounting legitimate pre-outage launch executions).
+  const speculativeEffectReplays = Object.entries(sinkNow.effects)
+    .filter(([key, entry]) => lostCardSet.has(entry.card) && entry.executions > preOutageExecutions.get(key))
+    .length
   const allFailedClosed = inventedHealthyHosts === 0 && speculativeTakeovers === 0 && speculativeEffectReplays === 0
 
   const lostObservations = {
