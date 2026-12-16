@@ -1,0 +1,1 @@
+`task_update` now returns each updated step's committed post-refresh state in `step`, matching `steps_refreshed` and the saved `task.md` card when step delivery derivation advances or blocks that step in the same call.
