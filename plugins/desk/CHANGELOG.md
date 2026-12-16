@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1243 — 2026-12-16
+
+Added `drains launch` (`launch.js`) and create-only lease support (`allowTakeover: false` in `leases.js`) so cold operators can run a real disposable `desk:worker` on an isolated generic synthetic mission, verify primary artifacts through a held-out deterministic check and a blind read-only `desk:observer`, and resume idempotently from ordinary shared Desk (`task.md`, `log.md`, `refs/leases/<sha256>`) and target Git state while keeping `drains rehearse` intact. See [docs/keep-the-work-moving.md](docs/keep-the-work-moving.md#7-real-disposable-worker-and-blind-observer-mission-launch).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1242 — 2026-12-16
 
 Desk's MCP server now vendors Ouro UI v1.3.1160, moved by Ouro Current.
