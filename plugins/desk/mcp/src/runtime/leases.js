@@ -27,6 +27,7 @@ const LOCAL_LOCK_TIMEOUT_MS = 15_000
 const LOCAL_LOCK_POLL_MS = 25
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/u
 const SAFE_OWNER_SEGMENT = /^(?!\.\.?$)[^/\\\0]+$/u
+const COMMIT_OID = /^[0-9a-f]{40,64}$/u
 const CAS_CONFLICT = /\((?:stale info|fetch first|non-fast-forward)\)|cannot lock ref|failed to lock|reference already exists/iu
 const GIT_STRIP_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
 const HOST_RELEASE_STATES = new Set(["released", "incomplete", "unknown"])
@@ -1199,5 +1200,147 @@ export async function leaseStatus({ paths, authority, host, now = Date.now(), en
     })
   }
   return { leases, status: leases.map((l) => `${l.card}: ${l.state} (${l.why})`) }
+}
+
+function holdLeaseResult(card, code, reason) {
+  return { state: "held", card, code, reason }
+}
+
+function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, now, repo, env, spawn }) {
+  const tf = claim.transferredFrom
+  if (!isPlainObject(tf) || "transferredFrom" in tf || !isExactTrimmed(tf.fromOwner)) {
+    return { ok: false, code: "invalid_transfer_record", detail: `transferredFrom on ${card} is malformed` }
+  }
+  if (tf.fromOwner !== expectedPredecessor) {
+    return { ok: false, code: "predecessor_mismatch", detail: `card ${card} transferred from ${tf.fromOwner} to ${claim.owner}, not from ${expectedPredecessor}` }
+  }
+  if (!isExactTrimmed(tf.fromHost) || !isExactTrimmed(tf.fromToken) || !isExactTrimmed(tf.transferToken) || tf.hostRelease !== "released") {
+    return { ok: false, code: "invalid_transfer_record", detail: `transferredFrom on ${card} is missing host, token, or released hostRelease evidence` }
+  }
+  const initMs = typeof tf.initiatedAt === "string" ? Date.parse(tf.initiatedAt) : NaN
+  const accMs = typeof tf.acceptedAt === "string" ? Date.parse(tf.acceptedAt) : NaN
+  if (!Number.isFinite(initMs) || !Number.isFinite(accMs) || initMs > now || accMs > now || accMs < initMs || claim.claimedAt !== tf.acceptedAt) {
+    return { ok: false, code: "invalid_transfer_timestamp", detail: `transferredFrom timestamps on ${card} are invalid, out of order, or in the future` }
+  }
+  let normOld
+  let normNew
+  try {
+    normOld = normalizeEffects(tf.oldEffects, "transferredFrom.oldEffects", "leasesAuthorityInvalid")
+    normNew = normalizeEffects(tf.newEffects, "transferredFrom.newEffects", "leasesAuthorityInvalid")
+  } catch (error) {
+    return { ok: false, code: "unverified_transfer_effects", detail: error.leasesAuthorityInvalid }
+  }
+  const fxEval = reconcileTransferEffects(normOld, normNew)
+  if (!sameClaim(normOld, tf.oldEffects) || !sameClaim(normNew, tf.newEffects) || !fxEval.ok || !sameClaim(tf.reconciledEffects, fxEval.reconciled) || !sameClaim(tf.fencingCoverage, fxEval.fencingCoverage)) {
+    return { ok: false, code: "unverified_transfer_effects", detail: `transferredFrom effect readback or fencing coverage on ${card} is unverified` }
+  }
+  const parentsRun = runGit(repo, ["rev-list", "--parents", "-n", "1", oid], { env, spawn })
+  const parts = parentsRun.status === 0 ? parentsRun.stdout.trim().split(/\s+/u) : []
+  if (parts.length !== 2 || parts[0] !== oid || parts[1] !== tf.transferToken) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `lease commit parent for ${card} does not match transferredFrom.transferToken` }
+  }
+  const parentCat = runGit(repo, ["cat-file", "-p", `${tf.transferToken}:claim.json`], { env, spawn })
+  if (parentCat.status !== 0) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `parent transfer commit for ${card} has no claim.json` }
+  }
+  let parentClaim
+  try {
+    parentClaim = parseClaimRecord(parentCat.stdout, card)
+  } catch (error) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `parent transfer commit for ${card} is invalid (${error.leasesAuthorityInvalid})` }
+  }
+  if (parentClaim.transfer === undefined) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `parent commit for ${card} is not a transfer commit` }
+  }
+  const parentEval = evaluateTransfer(parentClaim.transfer, parentClaim.owner, parentClaim.host)
+  const pt = parentClaim.transfer
+  if (parentEval.state !== "transferring" || parentClaim.owner !== tf.fromOwner || parentClaim.host !== tf.fromHost || pt.fromToken !== tf.fromToken || pt.initiatedAt !== tf.initiatedAt || !pt.toOwners.includes(claim.owner) || !pt.toHosts.includes(claim.host) || !sameClaim(pt.oldEffects, tf.oldEffects)) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `parent transfer commit for ${card} disagrees with accepted owner, host, scope, or readback` }
+  }
+  if (!COMMIT_OID.test(tf.fromToken) || runGit(repo, ["merge-base", "--is-ancestor", tf.fromToken, tf.transferToken], { env, spawn }).status !== 0) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `transferredFrom.fromToken for ${card} is not an ancestor of the transfer commit` }
+  }
+  const fromCat = runGit(repo, ["cat-file", "-p", `${tf.fromToken}:claim.json`], { env, spawn })
+  if (fromCat.status !== 0) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `predecessor lease commit for ${card} has no claim.json` }
+  }
+  let fromClaim
+  try {
+    fromClaim = parseClaimRecord(fromCat.stdout, card)
+  } catch (error) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `predecessor lease commit for ${card} is invalid (${error.leasesAuthorityInvalid})` }
+  }
+  if (fromClaim.owner !== tf.fromOwner || fromClaim.host !== tf.fromHost || fromClaim.transfer !== undefined) {
+    return { ok: false, code: "unverified_transfer_lineage", detail: `predecessor lease commit for ${card} does not prove prior exclusive ownership` }
+  }
+  return { ok: true, cutover: { from: expectedPredecessor, to: claim.owner, confirmedAt: tf.acceptedAt } }
+}
+
+/**
+ * Read-only verification of one card's exclusive lease on the shared Git CAS authority (`refs/leases/<sha256(card)>`)
+ * for a schedule expecting `expectedPredecessor`. Never writes or mutates any ref; fails closed with a concrete recovery step.
+ */
+export function inspectLeaseTransfer({ paths, authority, host, card, expectedPredecessor, now = Date.now(), env, spawn = spawnSync }) {
+  const cleanCard = nonEmptyTrimmed(card)
+  const expected = nonEmptyTrimmed(expectedPredecessor)
+  if (!cleanCard || !expected) {
+    return holdLeaseResult(cleanCard ?? "", "lease_input_invalid", "lease inspection requires non-empty card and expectedPredecessor; check schedules.json and run drains schedule status")
+  }
+  const resolvedPaths = paths ?? leasePaths({ env })
+  let auth
+  try {
+    auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
+  } catch (error) {
+    return holdLeaseResult(cleanCard, "keepers_config_invalid", `keepers.json is invalid (${error.keepersConfigInvalid}); fix keepers.json and run drains leases status`)
+  }
+  if (auth.kind !== "git") {
+    return holdLeaseResult(cleanCard, "lease_authority_required", 'no shared Git lease repo is configured; set "repo" in keepers.json and run drains leases status')
+  }
+  let current
+  try {
+    current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, env, spawn })
+  } catch (error) {
+    if (error?.leasesAuthorityUnavailable) {
+      return holdLeaseResult(cleanCard, "lease_authority_unavailable", `lease authority unreachable (${error.leasesAuthorityUnavailable}); check the keepers.json repo remote and run drains leases status`)
+    }
+    return holdLeaseResult(cleanCard, "lease_authority_invalid", `lease ref holds corrupt claim data (${error.leasesAuthorityInvalid}); inspect refs/leases/* and run drains leases status`)
+  }
+  try {
+    if (!current.exists) {
+      return holdLeaseResult(cleanCard, "lease_missing", `no exclusive lease exists for ${cleanCard}; run drains leases take --card ${cleanCard} --owner ${expected}`)
+    }
+    const { claim, oid } = current
+    const claimedMs = typeof claim.claimedAt === "string" ? Date.parse(claim.claimedAt) : NaN
+    if (!isExactTrimmed(claim.owner) || !isExactTrimmed(claim.host) || !Number.isFinite(claimedMs) || claimedMs > now) {
+      return holdLeaseResult(cleanCard, "lease_authority_invalid", `lease claim for ${cleanCard} has missing owner/host or invalid claimedAt; inspect refs/leases/* and run drains leases status`)
+    }
+    if (claim.transfer !== undefined) {
+      const assessment = evaluateTransfer(claim.transfer, claim.owner, claim.host)
+      if (assessment.state === "transferring") {
+        return holdLeaseResult(cleanCard, "transferring", `run drains leases accept --card ${cleanCard} --owner ${claim.transfer.toOwners[0]} --token ${oid} --effects <file> (handoff awaiting acceptance)`)
+      }
+      const codes = [...new Set(assessment.holds.map((h) => h.code))].join(", ")
+      return holdLeaseResult(cleanCard, "transfer_held", `run drains leases handoff --card ${cleanCard} --owner ${claim.owner} --token ${oid} (held: ${codes})`)
+    }
+    if (claim.owner === expected) {
+      if (claim.transferredFrom !== undefined && (!isPlainObject(claim.transferredFrom) || claim.transferredFrom.fromOwner === expected)) {
+        return holdLeaseResult(cleanCard, "invalid_transfer_record", `lease claim for ${cleanCard} has a corrupt transferredFrom record; inspect drains leases status and repair refs/leases/*`)
+      }
+      return { state: "active", card: cleanCard, owner: claim.owner, leaseToken: oid }
+    }
+    if (claim.owner.toLowerCase() === expected.toLowerCase() || claim.transferredFrom === undefined) {
+      return holdLeaseResult(cleanCard, "owner_mismatch", `card ${cleanCard} is owned by ${claim.owner}, not ${expected}, without a verified planned handoff; run drains leases status`)
+    }
+    const verified = verifyTransferredFromRecord({ claim, oid, card: cleanCard, expectedPredecessor: expected, now, repo: auth.repo, env, spawn })
+    if (!verified.ok) {
+      const fix = verified.code === "predecessor_mismatch"
+        ? "run drains leases status and update schedules.json"
+        : "inspect drains leases status and repair refs/leases/*"
+      return holdLeaseResult(cleanCard, verified.code, `${verified.detail}; ${fix}`)
+    }
+    return { state: "cutover", card: cleanCard, owner: claim.owner, leaseToken: oid, cutover: verified.cutover }
+  } finally {
+    current.cleanup()
+  }
 }
 
