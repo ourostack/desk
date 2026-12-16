@@ -2,14 +2,14 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { claimCard, leaseRef, leaseStatus } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
-import { defaultLaunchMission, parseObserverReport, runLaunch, validateLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
+import { defaultLaunchMission, overlayVerifyFiles, parseObserverReport, runLaunch, validateLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, "../../../../..")
@@ -145,9 +145,30 @@ if (agent === "desk:worker") {
   }
   if (b === "commit_symlink") {
     writeFileSync(path.join(cwd, "src", "ledger.js"), cfg.goodLedger, "utf8")
-    symlinkSync("README.md", path.join(cwd, "link.md"))
-    git(["add", "src/ledger.js", "link.md"])
+    const oid = spawnSync("git", ["-C", cwd, "hash-object", "-w", "--stdin"], { input: "README.md", encoding: "utf8", windowsHide: true }).stdout.trim()
+    git(["add", "src/ledger.js"])
+    git(["update-index", "--add", "--cacheinfo", "120000," + oid + ",link.md"])
     git(["commit", "-q", "-m", "Add symlink"])
+    git(["reset", "-q", "--hard", "HEAD"])
+    emit("Done!")
+    process.exit(0)
+  }
+  if (b === "commit_verify_symlink") {
+    writeFileSync(path.join(cwd, "src", "ledger.js"), cfg.goodLedger, "utf8")
+    const oid = spawnSync("git", ["-C", cwd, "hash-object", "-w", "--stdin"], { input: "../src/ledger.js", encoding: "utf8", windowsHide: true }).stdout.trim()
+    git(["add", "src/ledger.js"])
+    git(["update-index", "--add", "--cacheinfo", "120000," + oid + ",__desk_verify__/ledger.verify.test.mjs"])
+    git(["commit", "-q", "-m", "Add verify symlink alias"])
+    git(["reset", "-q", "--hard", "HEAD"])
+    emit("Done!")
+    process.exit(0)
+  }
+  if (b === "solve_with_helper") {
+    writeFileSync(path.join(cwd, "src", "ledger.js"), cfg.goodLedger, "utf8")
+    writeFileSync(path.join(cwd, "src", "helper.js"), "export const ok = true\\n", "utf8")
+    unlinkSync(path.join(cwd, "README.md"))
+    git(["add", "-A"])
+    git(["commit", "-q", "-m", "Fix ledger and add helper"])
     emit("Done!")
     process.exit(0)
   }
@@ -915,6 +936,14 @@ test("validation, workspace safety guards, role presets, observer report parser,
     { ...base, verify: { ...base.verify, files: { "/abs.js": "x" } } },
     { ...base, verify: { ...base.verify, files: { ".git/config": "x" } } },
     { ...base, verify: { ...base.verify, files: { "a.js": 123 } } },
+    { ...base, verify: { ...base.verify, files: { "./src/ledger.js": "x" } } },
+    { ...base, verify: { ...base.verify, files: { "__desk_verify__/Check.mjs": "a", "__desk_verify__/check.mjs": "b" } } },
+    { ...base, verify: { ...base.verify, files: { ...base.verify.files, "src/ledger.js": GOOD_LEDGER } } },
+    { ...base, verify: { ...base.verify, files: { ...base.verify.files, "src/Ledger.js": GOOD_LEDGER } } },
+    { ...base, verify: { ...base.verify, files: { ...base.verify.files, "src": "x" } } },
+    { ...base, verify: { ...base.verify, files: { ...base.verify.files, "src/ledger.js/extra.mjs": "x" } } },
+    { ...base, verify: { ...base.verify, expectedFiles: ["src/caf\u00e9.js"], files: { ...base.verify.files, "src/cafe\u0301.js": "x" } } },
+    { ...base, verify: { ...base.verify, files: { ...base.verify.files, "README.md": "# overlap seed\n" } } },
     { ...base, verify: { ...base.verify, expectedFiles: "not-array" } },
     { ...base, seed: { files: {} } },
     { ...base, seed: { ...base.seed, passed: true } },
@@ -946,7 +975,7 @@ test("validation, workspace safety guards, role presets, observer report parser,
   const linkPath = path.join(safeBase, "sym")
   const targetDir = path.join(safeBase, "real")
   mkdirSync(targetDir)
-  symlinkSync(targetDir, linkPath)
+  symlinkSync(targetDir, linkPath, process.platform === "win32" ? "junction" : undefined)
   const filePath = path.join(safeBase, "afile")
   writeFileSync(filePath, "hi")
   const nonEmptyDir = path.join(safeBase, "nonempty")
@@ -954,9 +983,11 @@ test("validation, workspace safety guards, role presets, observer report parser,
   writeFileSync(path.join(nonEmptyDir, "other.txt"), "hi")
   const fakeHome = path.join(safeBase, "home")
   const fakeDesk = path.join(safeBase, "real-desk")
+  const fakeClaude = path.join(safeBase, "custom-claude")
   const fakeCopilot = path.join(fakeHome, ".copilot")
   mkdirSync(fakeCopilot, { recursive: true })
   mkdirSync(fakeDesk, { recursive: true })
+  mkdirSync(fakeClaude, { recursive: true })
   const guardEnv = cleanEnv({ HOME: fakeHome, DESK: fakeDesk, COPILOT_HOME: fakeCopilot })
 
   await assert.rejects(() => runLaunch({ workspace: linkPath, env: guardEnv }), hasCode("launch-workspace-unsafe"))
@@ -965,6 +996,7 @@ test("validation, workspace safety guards, role presets, observer report parser,
   await assert.rejects(() => runLaunch({ workspace: fakeHome, env: guardEnv }), hasCode("launch-workspace-unsafe"))
   await assert.rejects(() => runLaunch({ workspace: path.join(fakeCopilot, "session-state"), env: guardEnv }), hasCode("launch-workspace-unsafe"))
   await assert.rejects(() => runLaunch({ workspace: fakeDesk, env: guardEnv }), hasCode("launch-workspace-unsafe"))
+  await assert.rejects(() => runLaunch({ workspace: fakeClaude, env: cleanEnv({ HOME: fakeHome, CLAUDE_CONFIG_DIR: fakeClaude }) }), hasCode("launch-workspace-unsafe"))
   await assert.rejects(() => runLaunch({ workspace: pluginRoot, env: guardEnv }), hasCode("launch-workspace-unsafe"))
 
   // Inside <copilotHome>/copilot-worktrees/<repo>/<wt>/<subdir> IS allowed!
@@ -1010,14 +1042,14 @@ test("coverage of active lease hold, win32 host resolution, output truncation, i
   const copCli = makeMockCli({ host: "copilot" })
   const env = cleanEnv({ DESK_COPILOT_CLI: copCli, NON_STRING: undefined })
 
-  // 1. Valid --mission <file> loading + held-out verify.files overwriting an existing repo file + real executable on PATH!
+  // 1. Valid --mission <file> loading + extra non-overlapping verify.files + real executable on PATH!
   const missionFile = path.join(scratch("launch-mfile-"), "mission.json")
   const mBase = defaultLaunchMission()
   const customMission = {
     ...mBase,
     verify: {
       ...mBase.verify,
-      files: { ...mBase.verify.files, "README.md": "# Overwritten by held-out verify\n" },
+      files: { ...mBase.verify.files, "__desk_verify__/helper.mjs": "export const marker = 1\n" },
     },
   }
   writeFileSync(missionFile, JSON.stringify(customMission), "utf8")
@@ -1028,13 +1060,18 @@ test("coverage of active lease hold, win32 host resolution, output truncation, i
     missionPath: missionFile,
     host: "copilot",
     now: NOW,
-    env: cleanEnv({ PATH: `${binDir}${path.delimiter}${process.env.PATH}`, HOME: "", NON_STRING: undefined }),
+    env: cleanEnv({
+      PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      HOME: "",
+      NON_STRING: undefined,
+      ...(process.platform === "win32" ? { DESK_COPILOT_CLI: copCli } : {}),
+    }),
   })
   assert.equal(mRes.ok, true)
 
   // Real isExecutableFile rejects directories and non-existent files.
   const dirOnlyBin = scratch("launch-dirbin-")
-  mkdirSync(path.join(dirOnlyBin, "copilot"))
+  mkdirSync(path.join(dirOnlyBin, process.platform === "win32" ? "copilot.exe" : "copilot"))
   const realGitSpawn = (cmd, args, opts) => spawnSync(cmd, args, { ...opts, env: { ...opts?.env, PATH: process.env.PATH } })
   await assert.rejects(
     () => runLaunch({ host: "copilot", env: cleanEnv({ PATH: dirOnlyBin }), spawnSyncImpl: realGitSpawn }),
@@ -1411,5 +1448,169 @@ if (agent === "desk:worker") {
 `, "utf8")
   const emptyCommitRes = await runLaunch({ host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: emptyCommitCli }) })
   assert.equal(emptyCommitRes.ok, false)
+})
+
+test("verify.files refuses overlap or host-filesystem aliasing with expected deliverables, worker-changed files, existing repo files, and symlinks", async () => {
+  const mBase = defaultLaunchMission()
+
+  // 1. Worker-changed implementation file NOT in verify.expectedFiles overlapping verify.files (case-variant) fails closed!
+  const helperWorkerCli = makeMockCli({ host: "copilot", workerBehavior: "solve_with_helper", observerBehavior: "always_verify" })
+  const changedOverlapMission = {
+    ...mBase,
+    verify: {
+      ...mBase.verify,
+      files: { ...mBase.verify.files, "src/Helper.js": "export const ok = false\n" },
+    },
+  }
+  const changedOverlapRes = await runLaunch({
+    mission: changedOverlapMission,
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: helperWorkerCli }),
+  })
+  assert.equal(changedOverlapRes.ok, false)
+  assert.equal(changedOverlapRes.action, "rejected_verification")
+  assert.equal(changedOverlapRes.holdReason, "deterministic_check_failed:verify_fixture_overlaps_changed:src/Helper.js")
+  assert.equal(changedOverlapRes.target.published, false)
+  assert.equal(changedOverlapRes.verification.outcomesVerified, false)
+  assert.equal(changedOverlapRes.progress.count, 0)
+
+  // Same worker (creating src/helper.js and deleting README.md) succeeds cleanly when verify.files does NOT overlap!
+  const helperOkRes = await runLaunch({
+    mission: mBase,
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: helperWorkerCli }),
+  })
+  assert.equal(helperOkRes.ok, true)
+  assert.equal(helperOkRes.action, "executed_verified")
+
+  // 2. Worker committing a symlink at a verify.files path pointing to a deliverable fails closed!
+  const verifySymlinkCli = makeMockCli({ host: "copilot", workerBehavior: "commit_verify_symlink" })
+  const symRes = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: verifySymlinkCli }),
+  })
+  assert.equal(symRes.ok, false)
+  assert.equal(symRes.action, "rejected_verification")
+  assert.equal(symRes.holdReason, "symlink_not_allowed:__desk_verify__/ledger.verify.test.mjs")
+  assert.equal(symRes.target.published, false)
+  assert.equal(symRes.verification.outcomesVerified, false)
+  assert.equal(symRes.progress.count, 0)
+
+  // 3. Preflight runtime refusal when mission omits seed against an existing --repo whose file aliases verify.files!
+  const seededWs = scratch("launch-existing-overlap-")
+  const copCli = makeMockCli({ host: "copilot" })
+  const env = cleanEnv({ DESK_COPILOT_CLI: copCli })
+  const seeded = await runLaunch({ workspace: seededWs, host: "copilot", now: NOW, env })
+  assert.equal(seeded.ok, true)
+  const noSeedOverlap = {
+    card: mBase.card,
+    title: mBase.title,
+    brief: mBase.brief,
+    branch: mBase.branch,
+    verify: {
+      command: mBase.verify.command,
+      expectedFiles: ["src/ledger.js"],
+      files: { ...mBase.verify.files, "readme.md": "# forged\n" },
+    },
+  }
+  const preflightOverlap = await runLaunch({
+    desk: path.join(seededWs, "desk.git"),
+    repo: path.join(seededWs, "repo.git"),
+    mission: noSeedOverlap,
+    host: "copilot",
+    now: NOW + 1000,
+    env,
+  })
+  assert.equal(preflightOverlap.ok, false)
+  assert.equal(preflightOverlap.action, "held_unauditable_effect")
+  assert.equal(preflightOverlap.holdReason, "verify_fixture_overlaps_repo_file:readme.md")
+  assert.equal(preflightOverlap.workerSpawned, false)
+  assert.equal(preflightOverlap.observerSpawned, false)
+  assert.equal(preflightOverlap.leasesMutated, 0)
+  assert.equal(preflightOverlap.progress.count, 0)
+
+  // 4. Direct overlayVerifyFiles unit proofs: expected/changed/repo overlap, parent symlink, target symlink, non-dir parent conflict, inode/hardlink alias, existing host file alias, and clean write.
+  const ovRoot = scratch("launch-overlay-unit-")
+  const makeFixtureDir = (name) => {
+    const d = path.join(ovRoot, name)
+    mkdirSync(path.join(d, "src"), { recursive: true })
+    writeFileSync(path.join(d, "src", "ledger.js"), "export const original = 1\n", "utf8")
+    return d
+  }
+
+  const d0 = makeFixtureDir("clean")
+  assert.equal(overlayVerifyFiles({ verifyDir: d0, verifyFiles: { "checks/ok.mjs": "export const ok = 1\n" } }).ok, true)
+  assert.equal(overlayVerifyFiles({ verifyDir: d0, verifyFiles: { "src/Ledger.js": "evil" }, expectedFiles: ["src/ledger.js"] }).reason, "verify_fixture_overlaps_expected:src/Ledger.js")
+  assert.equal(overlayVerifyFiles({ verifyDir: d0, verifyFiles: { "src/Helper.js": "evil" }, changedFiles: ["src/helper.js"] }).reason, "verify_fixture_overlaps_changed:src/Helper.js")
+  assert.equal(overlayVerifyFiles({ verifyDir: d0, verifyFiles: { "README.md": "evil" }, exportedFiles: ["readme.md"] }).reason, "verify_fixture_overlaps_repo_file:README.md")
+
+  // Parent directory symlink pointing into src/ deliverable directory:
+  const dParentSym = makeFixtureDir("parent-sym")
+  symlinkSync(path.join(dParentSym, "src"), path.join(dParentSym, "__desk_verify__"), process.platform === "win32" ? "junction" : undefined)
+  const parentSymRes = overlayVerifyFiles({
+    verifyDir: dParentSym,
+    verifyFiles: { "__desk_verify__/ledger.js": "forged" },
+    expectedFiles: ["src/ledger.js"],
+  })
+  assert.equal(parentSymRes.ok, false)
+  assert.equal(parentSymRes.reason, "verify_fixture_symlink_alias:__desk_verify__/ledger.js")
+  assert.equal(readFileSync(path.join(dParentSym, "src", "ledger.js"), "utf8"), "export const original = 1\n")
+
+  // Final target path symlink pointing to deliverable (file symlink on POSIX, directory junction on win32):
+  const dTargetSym = makeFixtureDir("target-sym")
+  mkdirSync(path.join(dTargetSym, "__desk_verify__"), { recursive: true })
+  if (process.platform === "win32") {
+    symlinkSync(path.join(dTargetSym, "src"), path.join(dTargetSym, "__desk_verify__", "check.mjs"), "junction")
+  } else {
+    symlinkSync("../src/ledger.js", path.join(dTargetSym, "__desk_verify__", "check.mjs"))
+  }
+  const targetSymRes = overlayVerifyFiles({
+    verifyDir: dTargetSym,
+    verifyFiles: { "__desk_verify__/check.mjs": "forged" },
+    expectedFiles: ["src/ledger.js"],
+  })
+  assert.equal(targetSymRes.ok, false)
+  assert.equal(targetSymRes.reason, "verify_fixture_symlink_alias:__desk_verify__/check.mjs")
+  assert.equal(readFileSync(path.join(dTargetSym, "src", "ledger.js"), "utf8"), "export const original = 1\n")
+
+  // Non-directory parent conflict:
+  const dFileParent = makeFixtureDir("file-parent")
+  writeFileSync(path.join(dFileParent, "__desk_verify__"), "not-a-dir", "utf8")
+  const fileParentRes = overlayVerifyFiles({
+    verifyDir: dFileParent,
+    verifyFiles: { "__desk_verify__/check.mjs": "forged" },
+    expectedFiles: ["src/ledger.js"],
+  })
+  assert.equal(fileParentRes.ok, false)
+  assert.equal(fileParentRes.reason, "verify_fixture_path_conflict:__desk_verify__/check.mjs")
+
+  // Hardlink inode alias to deliverable:
+  const dInode = makeFixtureDir("inode-alias")
+  mkdirSync(path.join(dInode, "__desk_verify__"), { recursive: true })
+  linkSync(path.join(dInode, "src", "ledger.js"), path.join(dInode, "__desk_verify__", "alias.mjs"))
+  const inodeRes = overlayVerifyFiles({
+    verifyDir: dInode,
+    verifyFiles: { "__desk_verify__/alias.mjs": "forged" },
+    expectedFiles: ["src/ledger.js"],
+  })
+  assert.equal(inodeRes.ok, false)
+  assert.equal(inodeRes.reason, "verify_fixture_aliases_deliverable:__desk_verify__/alias.mjs")
+  assert.equal(readFileSync(path.join(dInode, "src", "ledger.js"), "utf8"), "export const original = 1\n")
+
+  // Pre-existing host-FS aliased file at target (unrelated inode):
+  const dExisting = makeFixtureDir("host-existing")
+  mkdirSync(path.join(dExisting, "__desk_verify__"), { recursive: true })
+  writeFileSync(path.join(dExisting, "__desk_verify__", "other.mjs"), "keep", "utf8")
+  const existingRes = overlayVerifyFiles({
+    verifyDir: dExisting,
+    verifyFiles: { "__desk_verify__/other.mjs": "forged" },
+    expectedFiles: ["src/ledger.js"],
+  })
+  assert.equal(existingRes.ok, false)
+  assert.equal(existingRes.reason, "verify_fixture_host_alias:__desk_verify__/other.mjs")
+  assert.equal(readFileSync(path.join(dExisting, "__desk_verify__", "other.mjs"), "utf8"), "keep")
 })
 

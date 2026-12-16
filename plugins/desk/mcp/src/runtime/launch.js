@@ -4,7 +4,7 @@
 // defaults, credentials, schedules, or production workers. See docs/keep-the-work-moving.md.
 import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { accessSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { accessSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -126,11 +126,11 @@ function assertSafePath(target, label, { env, platform, pluginRoot }) {
   }
   const protectedDirs = [
     path.join(home, ".local", "state", "ouroboros-skills", "desk"),
-    path.join(home, ".claude"),
+    nonEmpty(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : path.join(home, ".claude"),
     path.join(home, ".config", "gh"),
     pluginRoot,
   ]
-  for (const key of ["DESK", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR"]) {
+  for (const key of ["DESK", "XDG_STATE_HOME", "GH_CONFIG_DIR"]) {
     if (nonEmpty(env[key])) protectedDirs.push(env[key])
   }
   for (const root of protectedDirs) {
@@ -176,16 +176,32 @@ function assertSafeRelativePath(relPath, field) {
   return normalized
 }
 
+function canonicalAliasKey(relPath) {
+  return path.posix.normalize(normalizeSlash(relPath)).replace(/^\/+|\/+$/gu, "").normalize("NFC").toLowerCase()
+}
+
+function aliasPathsOverlap(a, b) {
+  const ka = canonicalAliasKey(a)
+  const kb = canonicalAliasKey(b)
+  return ka === kb || ka.startsWith(`${kb}/`) || kb.startsWith(`${ka}/`)
+}
+
 function validateFileMap(raw, field) {
   if (!isPlainObject(raw)) {
     throw ax("launch-mission-invalid", `${field} must be an object mapping relative paths to UTF-8 text`, `Set ${field} to { "<relative-path>": "<contents>" }, then run drains launch again`)
   }
   const out = {}
+  const seen = []
   for (const [key, value] of Object.entries(raw)) {
     const safe = assertSafeRelativePath(key, field)
     if (typeof value !== "string") {
       throw ax("launch-mission-invalid", `${field}["${key}"] must be a string`, `Set every entry in ${field} to a UTF-8 string, then run drains launch again`)
     }
+    const conflict = seen.find((prev) => aliasPathsOverlap(safe, prev))
+    if (conflict) {
+      throw ax("launch-mission-invalid", `${field} path "${safe}" collides with "${conflict}" under case or Unicode path aliasing`, `Use distinct non-overlapping paths in ${field}, then run drains launch again`)
+    }
+    seen.push(safe)
     out[safe] = value
   }
   return out
@@ -353,6 +369,16 @@ export function validateLaunchMission(spec) {
     }
     seed = { files: validateFileMap(spec.seed.files, "seed.files") }
   }
+  for (const vf of Object.keys(verifyFiles)) {
+    const expHit = expectedFiles.find((ef) => aliasPathsOverlap(vf, ef))
+    if (expHit) {
+      throw ax("launch-mission-invalid", `verify.files path "${vf}" overlaps verify.expectedFiles path "${expHit}"`, "Place held-out verifier files under a separate non-overlapping folder (for example __desk_verify__/) rather than deliverable paths, then run drains launch again")
+    }
+    const seedHit = seed ? Object.keys(seed.files).find((sf) => aliasPathsOverlap(vf, sf)) : null
+    if (seedHit) {
+      throw ax("launch-mission-invalid", `verify.files path "${vf}" overlaps seed.files path "${seedHit}"`, "Place held-out verifier files under a separate non-overlapping folder (for example __desk_verify__/) rather than repository files, then run drains launch again")
+    }
+  }
   return {
     card: spec.card.trim(),
     title: spec.title.trim(),
@@ -481,7 +507,7 @@ async function resolveSupportedHost({ requestedHost, env, exists, platform, home
       throw ax("launch-host-would-bill", "Anthropic/Claude per-token billing environment variables are set", "Unset ANTHROPIC_*, CLAUDE_CODE_USE_*, CLAUDE_CODE_OAUTH_TOKEN, and AWS_BEARER_TOKEN_BEDROCK, then run drains launch again")
     }
     const probeSpawn = isNodeScript(selected.cli)
-      ? (cmd, args, opts) => spawn(execPath, [cmd, ...args], opts)
+      ? (cmd, args, opts) => spawn(execPath, [cmd, ...args], { ...opts, windowsHide: true })
       : spawn
     const status = signIn ?? (await probeSignIn({ cli: selected.cli, env, spawn: probeSpawn, platform, readFile, execPath }))
     if (status?.state !== "subscription") {
@@ -760,26 +786,131 @@ function exportCommitTree(repoDir, ref, destDir, { env, spawn }) {
   }
 }
 
-function runDeterministicCheck({ repoDir, commitSha, mission, scratchRoot, env, spawn, execPath }) {
+function lstatIfPresent(target) {
+  try {
+    return lstatSync(target)
+  } catch (error) {
+    /* istanbul ignore next -- defensive: unexpected OS errors (EACCES/ENOTDIR) propagate directly */
+    if (error?.code !== "ENOENT") throw error
+    return null
+  }
+}
+
+function inodeKey(stat) {
+  return `${stat.dev}:${stat.ino}`
+}
+
+function snapshotProtectedFiles(verifyDir, expectedFiles, changedFiles) {
+  const expectedFileHashes = {}
+  const beforeHashes = {}
+  const protectedInodes = new Set()
+  const record = (rel, required) => {
+    const full = path.join(verifyDir, rel)
+    const stat = lstatIfPresent(full)
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+      return required ? { ok: false, reason: `missing_expected_file:${rel}` } : { ok: true }
+    }
+    const digest = sha256(readFileSync(full))
+    if (required) expectedFileHashes[rel] = digest
+    beforeHashes[rel] = digest
+    protectedInodes.add(inodeKey(stat))
+    return { ok: true }
+  }
+  for (const rel of expectedFiles) {
+    const r = record(rel, true)
+    if (!r.ok) return { ok: false, reason: r.reason, expectedFileHashes }
+  }
+  for (const rel of changedFiles) {
+    record(rel, false)
+  }
+  return { ok: true, reason: null, expectedFileHashes, beforeHashes, protectedInodes }
+}
+
+/**
+ * Overlays held-out verify.files into an exported verification directory while refusing any path
+ * overlap, case/Unicode alias, symlink, realpath escape, or inode collision with deliverables,
+ * worker-changed implementation files, or existing repository files, and verifying hashes before/after.
+ */
+export function overlayVerifyFiles({ verifyDir, verifyFiles, expectedFiles = [], changedFiles = [], exportedFiles = [] }) {
+  for (const vf of Object.keys(verifyFiles)) {
+    if (expectedFiles.some((ef) => aliasPathsOverlap(vf, ef))) {
+      return { ok: false, fixtureConflict: true, reason: `verify_fixture_overlaps_expected:${vf}`, expectedFileHashes: {} }
+    }
+    if (changedFiles.some((cf) => aliasPathsOverlap(vf, cf))) {
+      return { ok: false, fixtureConflict: true, reason: `verify_fixture_overlaps_changed:${vf}`, expectedFileHashes: {} }
+    }
+    if (exportedFiles.some((ef) => aliasPathsOverlap(vf, ef))) {
+      return { ok: false, fixtureConflict: true, reason: `verify_fixture_overlaps_repo_file:${vf}`, expectedFileHashes: {} }
+    }
+  }
+  const snap = snapshotProtectedFiles(verifyDir, expectedFiles, changedFiles)
+  if (!snap.ok) {
+    return { ok: false, fixtureConflict: false, reason: snap.reason, expectedFileHashes: snap.expectedFileHashes }
+  }
+  const verifyDirReal = realpathSync(verifyDir)
+  for (const [rel, content] of Object.entries(verifyFiles)) {
+    const parts = assertSafeRelativePath(rel, "verify.files").split("/")
+    let current = verifyDir
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      current = path.join(current, parts[i])
+      const dirStat = lstatIfPresent(current)
+      if (dirStat) {
+        if (dirStat.isSymbolicLink()) {
+          return { ok: false, fixtureConflict: true, reason: `verify_fixture_symlink_alias:${rel}`, expectedFileHashes: snap.expectedFileHashes }
+        }
+        if (!dirStat.isDirectory()) {
+          return { ok: false, fixtureConflict: true, reason: `verify_fixture_path_conflict:${rel}`, expectedFileHashes: snap.expectedFileHashes }
+        }
+      } else {
+        mkdirSync(current)
+      }
+    }
+    const full = path.join(current, parts[parts.length - 1])
+    const existing = lstatIfPresent(full)
+    if (existing) {
+      if (existing.isSymbolicLink()) {
+        return { ok: false, fixtureConflict: true, reason: `verify_fixture_symlink_alias:${rel}`, expectedFileHashes: snap.expectedFileHashes }
+      }
+      const aliasesDeliverable = snap.protectedInodes.has(inodeKey(existing))
+      return {
+        ok: false,
+        fixtureConflict: true,
+        reason: aliasesDeliverable ? `verify_fixture_aliases_deliverable:${rel}` : `verify_fixture_host_alias:${rel}`,
+        expectedFileHashes: snap.expectedFileHashes,
+      }
+    }
+    /* istanbul ignore next -- defensive: every parent segment was verified non-symlink inside verifyDir above */
+    if (!isSubPath(path.relative(verifyDirReal, realpathSync(path.dirname(full))))) {
+      return { ok: false, fixtureConflict: true, reason: `verify_fixture_outside_verify_dir:${rel}`, expectedFileHashes: snap.expectedFileHashes }
+    }
+    writeFileSync(full, content, { encoding: "utf8", flag: "wx" })
+  }
+  for (const [rel, beforeHash] of Object.entries(snap.beforeHashes)) {
+    const afterHash = sha256(readFileSync(path.join(verifyDir, rel)))
+    /* istanbul ignore next -- defensive post-overlay Poka-Yoke: unreachable unless host FS aliases despite pre-checks and O_EXCL */
+    if (afterHash !== beforeHash) {
+      return { ok: false, fixtureConflict: true, reason: `verify_deliverable_mutated_by_fixture:${rel}`, expectedFileHashes: snap.expectedFileHashes }
+    }
+  }
+  return { ok: true, fixtureConflict: false, reason: null, expectedFileHashes: snap.expectedFileHashes }
+}
+
+function runDeterministicCheck({ repoDir, commitSha, mission, scratchRoot, env, spawn, execPath, changedFiles = [], exportedFiles }) {
   const verifyDir = path.join(scratchRoot, `verify-${randomUUID().slice(0, 8)}`)
   const verifyHome = path.join(scratchRoot, `verify-home-${randomUUID().slice(0, 8)}`)
   const verifyTmp = path.join(scratchRoot, `verify-tmp-${randomUUID().slice(0, 8)}`)
   mkdirSync(verifyHome, { recursive: true })
   mkdirSync(verifyTmp, { recursive: true })
   exportCommitTree(repoDir, commitSha, verifyDir, { env, spawn })
-  const expectedFileHashes = {}
-  for (const rel of mission.verify.expectedFiles) {
-    const full = path.join(verifyDir, rel)
-    if (!existsSync(full) || !statSync(full).isFile()) {
-      return { passed: false, exitCode: 1, reason: `missing_expected_file:${rel}`, expectedFileHashes, outputExcerpt: `Expected file missing from committed HEAD: ${rel}` }
-    }
-    expectedFileHashes[rel] = sha256(readFileSync(full))
-  }
-  for (const [rel, content] of Object.entries(mission.verify.files)) {
-    const full = path.join(verifyDir, rel)
-    mkdirSync(path.dirname(full), { recursive: true })
-    if (existsSync(full)) rmSync(full, { force: true })
-    writeFileSync(full, content, "utf8")
+  const overlay = overlayVerifyFiles({
+    verifyDir,
+    verifyFiles: mission.verify.files,
+    expectedFiles: mission.verify.expectedFiles,
+    changedFiles,
+    exportedFiles,
+  })
+  if (!overlay.ok) {
+    return { passed: false, fixtureConflict: overlay.fixtureConflict, exitCode: 1, reason: overlay.reason, expectedFileHashes: overlay.expectedFileHashes, outputExcerpt: overlay.reason }
   }
   const [rawCmd, ...cmdArgs] = mission.verify.command
   const cmd = rawCmd === "node" ? execPath : rawCmd
@@ -795,9 +926,10 @@ function runDeterministicCheck({ repoDir, commitSha, mission, scratchRoot, env, 
   const passed = run.status === 0 && !run.error
   return {
     passed,
+    fixtureConflict: false,
     exitCode: run.status ?? 1,
     reason: passed ? null : (run.error?.message || `verify_exited_${run.status ?? "error"}`),
-    expectedFileHashes,
+    expectedFileHashes: overlay.expectedFileHashes,
     outputExcerpt: combined.slice(0, 1000),
   }
 }
@@ -1410,7 +1542,26 @@ export async function runLaunch({
       env,
       spawn: spawnSyncImpl,
       execPath,
+      exportedFiles: headTreeCheck.files,
     })
+    if (preflightCheck.fixtureConflict) {
+      const progress = progressOf({ card: mission.card, acceptance: [] })
+      return buildResult({
+        ok: false,
+        action: "held_unauditable_effect",
+        holdReason: preflightCheck.reason,
+        mission,
+        roles,
+        workspace: workspaceInfo,
+        workerSpawned: false,
+        observerSpawned: false,
+        leasesMutated: 0,
+        target: { branch: mission.branch, headCommit: headSha, headTree },
+        verification: { deterministicCheckPassed: false, deterministicReason: preflightCheck.reason, observerVerified: false, outcomesVerified: false },
+        progress,
+        status: [`Move overlapping verify.files out of ${mission.card} repository paths (${preflightCheck.reason}), then run drains launch again`],
+      })
+    }
 
     // 3. Read live shared Git CAS lease on ordinary Desk remote (zero mutations).
     const leaseEnv = { ...env, COPILOT_HOME: leaseCopilotHome ?? path.join(runDir, "lease-copilot"), XDG_STATE_HOME: path.join(runDir, "lease-xdg") }
@@ -1708,6 +1859,8 @@ export async function runLaunch({
       if (!candidateTreeCheck.ok) {
         rejectionReason = candidateTreeCheck.reason
       } else {
+        const changedFiles = runGit(workerRepoDir, ["diff", "--name-only", "--no-renames", `${headSha}..${candidateHead}`], { env, spawn: spawnSyncImpl })
+          .stdout.split(/\r?\n/u).filter(Boolean)
         deterministicCheck = runDeterministicCheck({
           repoDir: workerRepoDir,
           commitSha: candidateHead,
@@ -1716,6 +1869,8 @@ export async function runLaunch({
           env,
           spawn: spawnSyncImpl,
           execPath,
+          changedFiles,
+          exportedFiles: candidateTreeCheck.files,
         })
         observerResult = await runBlindObserver({
           hostInfo,
