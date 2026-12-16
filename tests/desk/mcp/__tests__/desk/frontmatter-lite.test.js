@@ -231,3 +231,56 @@ test("nested YAML mappings (including Desk evidence records) agree with gray-mat
   assert.equal(mixed.data.repos, null)
 })
 
+test("strict mode rejects merge-conflict markers, malformed lines/fences, trailing flow junk, and malformed sequences while accepting valid Desk cards", () => {
+  const validCard = [
+    "---",
+    "schema_version: 1",
+    'title: "Shift roster"',
+    "status: done",
+    "repos:",
+    "  # comment inside sequence",
+    "  - name: target",
+    '    local_path: ""',
+    "    mode: local",
+    "    nested_empty:",
+    '    paths: ["src/**"]',
+    "    wrapped-continuation",
+    "  -",
+    "  - empty_sub:",
+    "  - bare-item",
+    "evidence: { kind: commit, ref: \"a\\\"b\", note: 'it''s' } # inline comment",
+    "tags: [a, b]",
+    "---",
+    "",
+    "# Body",
+    "",
+  ].join("\n")
+  const parsed = parseFrontmatterLite(validCard, { strict: true })
+  assert.equal(parsed.data.status, "done")
+  assert.equal(parsed.data.evidence.kind, "commit")
+  assert.equal(parsed.data.evidence.ref, 'a"b')
+  assert.equal(parsed.data.evidence.note, "it's")
+  assert.deepEqual(parsed.data.tags, ["a", "b"])
+
+  for (const invalid of [
+    "no frontmatter at all\n",
+    "--- extra\nstatus: done\n---\n",
+    "---\nstatus: done\n",
+    "---\nstatus: done\n<<<<<<< HEAD\nstatus: blocked\n=======\n>>>>>>> other\n---\n",
+    "---\nstatus: done\n---\n<<<<<<< HEAD\nbody a\n=======\nbody b\n>>>>>>> other\n",
+    "---\n: [unclosed\n---\n",
+    "---\nnot a key line\nstatus: done\n---\n",
+    "---\n  unexpected_indent: true\nstatus: done\n---\n",
+    '---\nevidence: { kind: commit, ref: "abc" } trailing-junk\n---\n',
+    "---\ntags: [a, b] junk\n---\n",
+    "---\nrepos:\n  invalid: map\n  - mode: remote\n---\n",
+    "---\nrepos:\n  - mode: remote\n bad-indent: x\n---\n",
+    "---\nrepos:\n  - mode: remote\n  not-a-seq-item\n---\n",
+    '---\nrepos:\n  - name: "unclosed\n---\n',
+    '---\nrepos:\n  - name: target\n    paths: ["src/**"] junk\n---\n',
+  ]) {
+    assert.throws(() => parseFrontmatterLite(invalid, { strict: true }), /^Error: frontmatter: /, JSON.stringify(invalid))
+  }
+})
+
+

@@ -8,6 +8,7 @@ import { accessSync, closeSync, constants as fsConstants, existsSync, lstatSync,
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import { loadFrontmatterParser } from "../desk/organization.js"
 import { billingVariableBlocks, childEnvironment, findAgentCli, HEADLESS_BUDGET_USD, probeSignIn, resolveLaunch } from "../factory/headless.js"
 import { isHeadlessFactorySession } from "../factory/headless-flag.js"
@@ -48,6 +49,11 @@ const INIT_LOCK_POLL_MS = 25
 const OPEN_TASK_STATUSES = new Set(["processing", "drafting"])
 const LOCAL_PUSH_UNKNOWN = () => ({ state: "unknown", reason: "local_repo_no_push_event_log", detail: "local shared repository has no external push event stream" })
 const parseFrontmatter = loadFrontmatterParser()
+
+function parseLaunchFrontmatter(rawText) {
+  parseFrontmatterLite(rawText, { strict: true })
+  return parseFrontmatter(rawText)
+}
 
 const LAUNCH_LIMITS = Object.freeze({
   provenInLaunch: Object.freeze([
@@ -441,7 +447,7 @@ function loadRolePresets(pluginRoot) {
     }
     let parsed
     try {
-      parsed = parseFrontmatter(raw)
+      parsed = parseLaunchFrontmatter(raw)
     } catch (error) {
       throw ax("launch-role-preset-invalid", `${fileName} has invalid frontmatter (${error.message})`, "Repair the YAML frontmatter in Desk's agent file, then run drains launch again")
     }
@@ -1142,7 +1148,7 @@ async function withInitLock(lockPath, work, timeoutMs) {
   }
 }
 
-function seedSharedWorkspace({ workspaceRoot, mission, nowMs, env, spawn, platform, pluginRoot }) {
+function seedSharedWorkspace({ workspaceRoot, mission, nowMs, env, spawn, platform, pluginRoot, tmpDir }) {
   const existing = readdirSync(workspaceRoot).filter((name) => name !== ".init.lock")
   if (existing.length > 0) {
     if (existing.length !== 2 || !existing.includes("desk.git") || !existing.includes("repo.git")) {
@@ -1157,7 +1163,7 @@ function seedSharedWorkspace({ workspaceRoot, mission, nowMs, env, spawn, platfo
   }
   const deskBare = path.join(workspaceRoot, "desk.git")
   const repoBare = path.join(workspaceRoot, "repo.git")
-  const seedScratch = mkdtempSync(path.join(os.tmpdir(), "desk-launch-seed-"))
+  const seedScratch = mkdtempSync(path.join(tmpDir, "desk-launch-seed-"))
   try {
     runGit(workspaceRoot, ["init", "-q", "--bare", "-b", "main", "desk.git"], { env, spawn })
     runGit(workspaceRoot, ["init", "-q", "--bare", "-b", mission.branch, "repo.git"], { env, spawn })
@@ -1201,7 +1207,7 @@ function seedSharedWorkspace({ workspaceRoot, mission, nowMs, env, spawn, platfo
   }
 }
 
-async function resolveSharedState({ workspace, desk, repo, mission, nowMs, env, spawn, platform, pluginRoot, initLockTimeoutMs }) {
+async function resolveSharedState({ workspace, desk, repo, mission, nowMs, env, spawn, platform, pluginRoot, initLockTimeoutMs, tmpDir }) {
   if ((desk && !repo) || (!desk && repo)) {
     throw ax("launch-args-invalid", "--desk and --repo must be supplied together", "Pass both --desk <dir> and --repo <dir>, or use --workspace <dir>, then run drains launch again", 2)
   }
@@ -1217,9 +1223,9 @@ async function resolveSharedState({ workspace, desk, repo, mission, nowMs, env, 
     }
   }
   if (!workspace) {
-    const tempRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "desk-launch-shared-")))
+    const tempRoot = realpathSync(mkdtempSync(path.join(tmpDir, "desk-launch-shared-")))
     try {
-      const seeded = seedSharedWorkspace({ workspaceRoot: tempRoot, mission, nowMs, env, spawn, platform, pluginRoot })
+      const seeded = seedSharedWorkspace({ workspaceRoot: tempRoot, mission, nowMs, env, spawn, platform, pluginRoot, tmpDir })
       return { deskBare: seeded.deskBare, repoBare: seeded.repoBare, workspaceRoot: tempRoot, retained: false }
     } catch (error) {
       removeWithRetry(tempRoot, { recursive: true, force: true })
@@ -1233,7 +1239,7 @@ async function resolveSharedState({ workspace, desk, repo, mission, nowMs, env, 
   try {
     const seeded = await withInitLock(
       path.join(realRoot, ".init.lock"),
-      () => seedSharedWorkspace({ workspaceRoot: realRoot, mission, nowMs, env, spawn, platform, pluginRoot }),
+      () => seedSharedWorkspace({ workspaceRoot: realRoot, mission, nowMs, env, spawn, platform, pluginRoot, tmpDir }),
       initLockTimeoutMs,
     )
     return { deskBare: seeded.deskBare, repoBare: seeded.repoBare, workspaceRoot: realRoot, retained: true }
@@ -1445,6 +1451,7 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFi
   for (let attempt = 0; attempt < MAX_DESK_PUSH_RETRIES; attempt += 1) {
     runGit(deskClone, ["fetch", "-q", "origin", deskBranch], { env, spawn })
     runGit(deskClone, ["checkout", "-q", "-B", deskBranch, `origin/${deskBranch}`], { env, spawn })
+    const remoteHead = runGit(deskClone, ["rev-parse", "HEAD"], { env, spawn }).stdout.trim()
     const remoteBlob = runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${cardRel}`], { env, spawn, allowFailure: true }).stdout.trim()
     if (expectedCardBlob && remoteBlob !== expectedCardBlob) {
       return { pushed: false, reason: "card_modified_concurrently" }
@@ -1452,7 +1459,11 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFi
     writeFiles(deskClone)
     runGit(deskClone, ["add", "--", `${track}/${slug}/task.md`, `${track}/${slug}/log.md`], { env, spawn })
     runGit(deskClone, ["commit", "-q", "-m", commitMessage], { env, spawn })
-    const push = runGit(deskClone, ["push", "-q", "origin", `HEAD:refs/heads/${deskBranch}`], { env, spawn, allowFailure: true })
+    const push = runGit(
+      deskClone,
+      ["push", "-q", `--force-with-lease=refs/heads/${deskBranch}:${remoteHead}`, "origin", `HEAD:refs/heads/${deskBranch}`],
+      { env, spawn, allowFailure: true },
+    )
     if (push.status === 0) return { pushed: true, reason: null }
   }
   return { pushed: false, reason: "desk_push_conflict" }
@@ -1476,18 +1487,29 @@ function auditSharedStores({ deskBare, deskBranch, repoBare, targetBranch, card,
   const deskHeadNow = runGit(deskBare, ["rev-parse", "--verify", "--quiet", `refs/heads/${deskBranch}`], { env, spawn, allowFailure: true, bare: true }).stdout.trim() || null
   const [track, slug] = card.split("/")
   const liveCard = runGit(deskBare, ["show", `refs/heads/${deskBranch}:${track}/${slug}/task.md`], { env, spawn, allowFailure: true, bare: true })
+  const liveCardBlob = runGit(deskBare, ["rev-parse", "--verify", "--quiet", `refs/heads/${deskBranch}:${track}/${slug}/task.md`], { env, spawn, allowFailure: true, bare: true }).stdout.trim() || null
+  const liveLog = runGit(deskBare, ["show", `refs/heads/${deskBranch}:${track}/${slug}/log.md`], { env, spawn, allowFailure: true, bare: true })
   let deskCardStatus = null
+  let deskEvidenceRef = null
   if (liveCard.status === 0) {
     try {
-      const parsed = parseFrontmatter(liveCard.stdout).data
+      const parsed = parseLaunchFrontmatter(liveCard.stdout).data
       deskCardStatus = nonEmpty(parsed.status) ? parsed.status.trim() : null
+      deskEvidenceRef = parsed.evidence?.kind === "commit" && nonEmpty(parsed.evidence?.ref) ? parsed.evidence.ref.trim() : null
     } catch {
       deskCardStatus = null
     }
   }
   return {
     target: { headCommit: targetHeadNow, unchanged: targetUnchanged },
-    desk: { branch: deskBranch, headCommit: deskHeadNow, cardStatus: deskCardStatus },
+    desk: {
+      branch: deskBranch,
+      headCommit: deskHeadNow,
+      cardStatus: deskCardStatus,
+      cardBlob: liveCardBlob,
+      evidenceRef: deskEvidenceRef,
+      logText: liveLog.status === 0 ? liveLog.stdout : "",
+    },
   }
 }
 
@@ -1566,6 +1588,7 @@ export async function runLaunch({
   maxChildBytes = MAX_CHILD_BYTES,
   initLockTimeoutMs = INIT_LOCK_TIMEOUT_MS,
   leaseCopilotHome = null,
+  tmpDir = os.tmpdir(),
 } = {}) {
   if (isHeadlessFactorySession(env)) {
     throw ax("launch-nested-headless", "drains launch cannot run inside an existing headless worker or evaluator session (DESK_FACTORY_HEADLESS is set)", "Run drains launch from an ordinary operator shell or session without DESK_FACTORY_HEADLESS set")
@@ -1576,7 +1599,7 @@ export async function runLaunch({
 
   const roles = loadRolePresets(pluginRoot)
   const mission = inlineMission ? validateLaunchMission(inlineMission) : loadMission(missionPath)
-  const shared = await resolveSharedState({ workspace, desk, repo, mission, nowMs: now, env, spawn: spawnSyncImpl, platform, pluginRoot, initLockTimeoutMs })
+  const shared = await resolveSharedState({ workspace, desk, repo, mission, nowMs: now, env, spawn: spawnSyncImpl, platform, pluginRoot, initLockTimeoutMs, tmpDir })
   const workspaceInfo = {
     deskRepo: shared.retained ? shared.deskBare : null,
     targetRepo: shared.retained ? shared.repoBare : null,
@@ -1588,7 +1611,7 @@ export async function runLaunch({
   let runDir = null
 
   try {
-    runDir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "desk-launch-run-")))
+    runDir = realpathSync(mkdtempSync(path.join(tmpDir, "desk-launch-run-")))
     const deskBranch = resolveDefaultBranch(shared.deskBare, { env, spawn: spawnSyncImpl })
     const deskClone = path.join(runDir, "desk-authority")
     runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", deskBranch, shared.deskBare, "desk-authority"], { env, spawn: spawnSyncImpl })
@@ -1641,7 +1664,27 @@ export async function runLaunch({
     }
 
     const cardRaw = readFileSync(cardPath, "utf8")
-    const cardData = parseFrontmatter(cardRaw).data
+    let cardData
+    try {
+      cardData = parseLaunchFrontmatter(cardRaw).data
+    } catch (error) {
+      const detail = String(error.message).replace(/\s+/gu, " ").trim()
+      const progress = progressOf({ card: mission.card, acceptance: [] })
+      return buildResult({
+        ok: false,
+        action: "held_unauditable_effect",
+        holdReason: "card_unreadable",
+        mission,
+        roles,
+        workspace: workspaceInfo,
+        workerSpawned: false,
+        observerSpawned: false,
+        leasesMutated: 0,
+        verification: { deterministicCheckPassed: false, observerVerified: false, outcomesVerified: false },
+        progress,
+        status: [`Repair or create ${mission.card}/task.md in the shared Desk repo (${detail}), then run drains launch again`],
+      })
+    }
     const cardStatus = String(cardData.status)
     const cardCreated = asIsoString(cardData.created, iso(now))
     const cardBlobOid = runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${track}/${slug}/task.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
@@ -1779,7 +1822,8 @@ export async function runLaunch({
         })
       }
       // An offsite worker completed via ordinary Desk status: done + commit evidence without an observer log yet:
-      // run blind read-only desk:observer on HEAD (zero worker spawned, zero leases mutated) and persist verified verdict to desk.git.
+      // run blind read-only desk:observer on HEAD (zero worker spawned, zero leases mutated), re-verify authority, and persist verified verdict to desk.git fail-closed.
+      const preflightTargetRefs = snapshotRefs(shared.repoBare, { env, spawn: spawnSyncImpl })
       const hostInfo = await resolveSupportedHost({ requestedHost: host, env, exists, platform, homedir, readFile, execPath, spawn: spawnAsyncImpl, signIn })
       const parentSha = runGit(targetClone, ["rev-parse", "--verify", "--quiet", "HEAD~1"], { env, spawn: spawnSyncImpl, allowFailure: true }).stdout.trim() || null
       const obs = await runBlindObserver({
@@ -1819,6 +1863,45 @@ export async function runLaunch({
           status: [`Inspect ${mission.card} at ${headSha.slice(0, 12)}: ordinary done record passed primary check, but blind desk:observer did not confirm evidence (${obs.parseReason ?? obs.report.summary})`],
         })
       }
+      const prePersistAudit = auditSharedStores({
+        deskBare: shared.deskBare,
+        deskBranch,
+        repoBare: shared.repoBare,
+        targetBranch: mission.branch,
+        card: mission.card,
+        expectedTargetHead: headSha,
+        expectedTargetRefs: preflightTargetRefs,
+        env,
+        spawn: spawnSyncImpl,
+      })
+      const authorityDrift = !prePersistAudit.target.unchanged
+        ? "target_repo_changed"
+        : (prePersistAudit.desk.cardStatus !== "done"
+          ? `card_status_${prePersistAudit.desk.cardStatus ?? "unreadable"}`
+          : (prePersistAudit.desk.cardBlob !== cardBlobOid || prePersistAudit.desk.evidenceRef !== headSha
+            ? "card_modified_concurrently"
+            : (inspectObserverLog(prePersistAudit.desk.logText, headSha) === "rejected" ? "observer_rejected_in_log" : null)))
+      if (authorityDrift !== null) {
+        const progress = progressOf({ card: mission.card, acceptance: [] })
+        return buildResult({
+          ok: false,
+          action: "held_authority_changed",
+          holdReason: `offsite_authority_changed:${authorityDrift}`,
+          mission,
+          roles,
+          host: hostInfo.host,
+          workspace: workspaceInfo,
+          workerSpawned: false,
+          observerSpawned: true,
+          leasesMutated: 0,
+          lease: existingLease,
+          desk: { branch: deskBranch, published: false, publishError: authorityDrift, headCommit: prePersistAudit.desk.headCommit, cardStatus: prePersistAudit.desk.cardStatus },
+          target: { branch: mission.branch, headCommit: prePersistAudit.target.headCommit, unchanged: prePersistAudit.target.unchanged, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
+          verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: obs.handsOffVerified, observerReport: obs.report, observerProcess: obs.process, outcomesVerified: false, recheckedPrimaryEvidence: true, reusedObserverRecord: false, persistedObserverRecord: false },
+          progress,
+          status: [`Reconcile ${mission.card}: shared authority changed while blind desk:observer ran (${authorityDrift}, desk status=${prePersistAudit.desk.cardStatus ?? "unreadable"}); held fail-closed without publishing`],
+        })
+      }
       const observedAt = iso(now + obs.process.elapsedMs)
       const offsiteLogEntry = formatLogEntry({
         at: observedAt,
@@ -1848,6 +1931,42 @@ export async function runLaunch({
           writeFileSync(path.join(dir, "log.md"), `${prev}${offsiteLogEntry}`, "utf8")
         },
       })
+      const postPersistAudit = auditSharedStores({
+        deskBare: shared.deskBare,
+        deskBranch,
+        repoBare: shared.repoBare,
+        targetBranch: mission.branch,
+        card: mission.card,
+        expectedTargetHead: headSha,
+        expectedTargetRefs: preflightTargetRefs,
+        env,
+        spawn: spawnSyncImpl,
+      })
+      const persistedOk = offsiteDeskPush.pushed && postPersistAudit.desk.cardStatus === "done" && postPersistAudit.target.unchanged
+      if (!persistedOk) {
+        const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postPersistAudit.desk.cardStatus !== "done" || !postPersistAudit.target.unchanged
+        const holdAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
+        const reason = offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? "target_repo_changed" : `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
+        const progress = progressOf({ card: mission.card, acceptance: [] })
+        return buildResult({
+          ok: false,
+          action: holdAction,
+          holdReason: `${changedAuth ? "offsite_authority_changed" : "offsite_observer_publish_failed"}:${reason}`,
+          mission,
+          roles,
+          host: hostInfo.host,
+          workspace: workspaceInfo,
+          workerSpawned: false,
+          observerSpawned: true,
+          leasesMutated: 0,
+          lease: existingLease,
+          desk: { branch: deskBranch, published: false, publishError: reason, headCommit: postPersistAudit.desk.headCommit, cardStatus: postPersistAudit.desk.cardStatus },
+          target: { branch: mission.branch, headCommit: postPersistAudit.target.headCommit, unchanged: postPersistAudit.target.unchanged, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
+          verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: obs.handsOffVerified, observerReport: obs.report, observerProcess: obs.process, outcomesVerified: false, recheckedPrimaryEvidence: true, reusedObserverRecord: false, persistedObserverRecord: false },
+          progress,
+          status: [`Reconcile ${mission.card}: blind desk:observer verified ${headSha.slice(0, 12)}, but persisting the verdict to desk.git failed (${reason}, desk status=${postPersistAudit.desk.cardStatus ?? "unreadable"}); held fail-closed`],
+        })
+      }
       const progress = progressOf({
         card: mission.card,
         acceptance: [{ card: mission.card, check: "primary-evidence+desk:observer", version: headSha, passed: true, at: evidenceAt }],
@@ -1863,15 +1982,11 @@ export async function runLaunch({
         observerSpawned: true,
         leasesMutated: 0,
         lease: existingLease,
-        desk: { branch: deskBranch, published: offsiteDeskPush.pushed, publishError: offsiteDeskPush.pushed ? null : offsiteDeskPush.reason },
-        target: { branch: mission.branch, headCommit: headSha, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
-        verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: obs.handsOffVerified, observerReport: obs.report, observerProcess: obs.process, outcomesVerified: true, recheckedPrimaryEvidence: true, reusedObserverRecord: false, persistedObserverRecord: offsiteDeskPush.pushed },
+        desk: { branch: deskBranch, published: true, publishError: null, headCommit: postPersistAudit.desk.headCommit, cardStatus: postPersistAudit.desk.cardStatus },
+        target: { branch: mission.branch, headCommit: postPersistAudit.target.headCommit, unchanged: true, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
+        verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: obs.handsOffVerified, observerReport: obs.report, observerProcess: obs.process, outcomesVerified: true, recheckedPrimaryEvidence: true, reusedObserverRecord: false, persistedObserverRecord: true },
         progress,
-        status: [
-          offsiteDeskPush.pushed
-            ? `${mission.card}: verified ordinary completion at ${headSha.slice(0, 12)} via live primary check and blind desk:observer and recorded verdict in desk.git; no duplicate worker started`
-            : `${mission.card}: verified ordinary completion at ${headSha.slice(0, 12)} via live primary check and blind desk:observer (desk.git verdict not persisted: ${offsiteDeskPush.reason}); no duplicate worker started`,
-        ],
+        status: [`${mission.card}: verified ordinary completion at ${headSha.slice(0, 12)} via live primary check and blind desk:observer and recorded verdict in desk.git; no duplicate worker started`],
       })
     }
 

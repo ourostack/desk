@@ -539,7 +539,7 @@ test("two-key jidoka catches every worker failure mode and every observer failur
   assert.equal(wtRes.holdReason, "worker_timeout")
 
   const obsTimeoutCli = makeMockCli({ host: "copilot", workerBehavior: "solve", observerBehavior: "timeout" })
-  const otRes = await runLaunch({ host: "copilot", timeoutMs: 1000, now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: obsTimeoutCli }) })
+  const otRes = await runLaunch({ host: "copilot", timeoutMs: 3000, now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: obsTimeoutCli }) })
   assert.equal(otRes.ok, false)
   assert.match(otRes.holdReason, /observer_timeout/u)
 })
@@ -1487,7 +1487,7 @@ if (agent === "desk:worker") {
   runGit(empDesk, ["commit", "-q", "-m", "Offsite empty commit"])
   runGit(empDesk, ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
-  // First simulate desk.git push failure when persisting offsite observer verdict -> honest persistedObserverRecord: false.
+  // First simulate desk.git push rejection when persisting offsite observer verdict -> MUST hold fail-closed (exit 1, progress 0, outcomesVerified false)!
   const offPersistFail = await runLaunch({
     workspace: emptyWs,
     host: "copilot",
@@ -1500,15 +1500,26 @@ if (agent === "desk:worker") {
       return spawnSync(cmd, args, opts)
     },
   })
-  assert.equal(offPersistFail.ok, true)
+  assert.equal(offPersistFail.ok, false)
+  assert.equal(offPersistFail.action, "held_observer_publish_failed")
+  assert.equal(offPersistFail.holdReason, "offsite_observer_publish_failed:desk_push_conflict")
   assert.equal(offPersistFail.verification.persistedObserverRecord, false)
+  assert.equal(offPersistFail.verification.outcomesVerified, false)
+  assert.equal(offPersistFail.progress.count, 0)
   assert.equal(offPersistFail.desk.published, false)
+  assert.equal(offPersistFail.desk.cardStatus, "done")
+  assert.equal(offPersistFail.target.unchanged, true)
 
   // Second run succeeds and replaces validator: "custom" with validator: "desk:observer"!
   const offPersistOk = await runLaunch({ workspace: emptyWs, host: "copilot", now: NOW + 2000, env })
   assert.equal(offPersistOk.ok, true)
+  assert.equal(offPersistOk.action, "resumed_verified")
   assert.equal(offPersistOk.verification.persistedObserverRecord, true)
+  assert.equal(offPersistOk.verification.outcomesVerified, true)
   assert.equal(offPersistOk.desk.published, true)
+  assert.equal(offPersistOk.desk.cardStatus, "done")
+  assert.equal(offPersistOk.target.unchanged, true)
+  assert.equal(offPersistOk.progress.count, 1)
 })
 
 test("verify.files refuses overlap or host-filesystem aliasing with expected deliverables, worker-changed files, existing repo files, and symlinks", async () => {
@@ -1954,7 +1965,7 @@ if (agent === "desk:worker") {
     now: NOW,
     env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
     spawnSyncImpl: (cmd, args, opts) => {
-      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
+      if (cmd === "git" && (args.includes("show") || args.includes("rev-parse")) && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md")) && args[0] === "--git-dir") {
         return { status: 1, stdout: "", stderr: "missing" }
       }
       if (cmd === "git" && args.includes("rev-parse") && args.includes("refs/heads/main") && args[0] === "--git-dir" && String(args[1]).endsWith("desk.git")) {
@@ -2015,15 +2026,207 @@ if (agent === "desk:worker") {
   assert.equal(offObs2.observerSpawned, false)
   assert.equal(offObs2.verification.reusedObserverRecord, true)
 
-  // 7. Zero temp-dir leaks on seed/init failure!
-  const beforeShared = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("desk-launch-")))
+  // 7. Zero temp-dir leaks on seed/init failure (measured in an isolated tmpDir so parallel processes cannot race).
+  const isolatedTmp = scratch("launch-leak-tmp-")
   await assert.rejects(() => runLaunch({
     host: "copilot",
+    tmpDir: isolatedTmp,
     env: cleanEnv({ DESK_COPILOT_CLI: copCli }),
     spawnSyncImpl: (cmd, args, opts) => (cmd === "git" && args.includes("init") ? { status: 1, stdout: "", stderr: "fail-init" } : spawnSync(cmd, args, opts)),
   }), hasCode("launch-git-failed"))
-  const afterShared = readdirSync(tmpdir()).filter((n) => n.startsWith("desk-launch-") && !beforeShared.has(n))
-  assert.deepEqual(afterShared, [])
+  assert.deepEqual(readdirSync(isolatedTmp), [])
 })
+
+test("strict launch record validation rejects merge conflicts and trailing flow junk, and Step 4 offsite persistence holds fail-closed on authority change or push rejection", async () => {
+  const copCli = makeMockCli({ host: "copilot" })
+  const env = cleanEnv({ DESK_COPILOT_CLI: copCli })
+  const ws = scratch("launch-strict-and-offsite-")
+  const done = await runLaunch({ workspace: ws, host: "copilot", now: NOW, env })
+  assert.equal(done.ok, true)
+  const sha = done.target.headCommit
+
+  const editDir = scratch("launch-strict-edit-")
+  runGit(editDir, ["clone", "-q", path.join(ws, "desk.git"), "desk"])
+  const deskDir = path.join(editDir, "desk")
+  runGit(deskDir, ["config", "user.name", "Tester"])
+  runGit(deskDir, ["config", "user.email", "tester@example.invalid"])
+  const cardFile = path.join(deskDir, "synthetic", "ledger-summary", "task.md")
+  const logFile = path.join(deskDir, "synthetic", "ledger-summary", "log.md")
+  const pushDesk = (cardBody, logBody, msg) => {
+    runGit(deskDir, ["fetch", "-q", "origin", "main"])
+    runGit(deskDir, ["reset", "-q", "--hard", "origin/main"])
+    writeFileSync(cardFile, cardBody, "utf8")
+    if (logBody !== null) writeFileSync(logFile, logBody, "utf8")
+    runGit(deskDir, ["add", "-A"])
+    runGit(deskDir, ["commit", "-q", "-m", msg])
+    runGit(deskDir, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  }
+
+  // 1. Merge-conflict markers in frontmatter, merge-conflict markers in body, malformed top-level line, and trailing junk after flow mapping ALL hold fail-closed as card_unreadable!
+  const malformedCards = [
+    `---\nschema_version: 1\ntitle: "T"\nstatus: done\n<<<<<<< HEAD\nevidence:\n  kind: commit\n  ref: "${sha}"\n=======\nstatus: blocked\n>>>>>>> other\n---\n\nDone.\n`,
+    `---\nschema_version: 1\ntitle: "T"\nstatus: done\ntrack: synthetic\nvalidator: "desk:observer"\nevidence:\n  kind: commit\n  ref: "${sha}"\n---\n\n<<<<<<< HEAD\nDone.\n=======\nBlocked.\n>>>>>>> other\n`,
+    `---\nschema_version: 1\nnot a key line\nstatus: done\ntrack: synthetic\nevidence:\n  kind: commit\n  ref: "${sha}"\n---\n\nDone.\n`,
+    `---\nschema_version: 1\ntitle: "T"\nstatus: done\ntrack: synthetic\nevidence: { kind: commit, ref: "${sha}" } trailing-junk\n---\n\nDone.\n`,
+  ]
+  for (let i = 0; i < malformedCards.length; i += 1) {
+    pushDesk(malformedCards[i], null, `Malformed card ${i}`)
+    const res = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 1000 + i, env })
+    assert.equal(res.ok, false, `case ${i}`)
+    assert.equal(res.action, "held_unauditable_effect")
+    assert.equal(res.holdReason, "card_unreadable")
+    assert.equal(res.workerSpawned, false)
+    assert.equal(res.observerSpawned, false)
+    assert.equal(res.leasesMutated, 0)
+    assert.equal(res.progress.count, 0)
+  }
+
+  // 2. Step 4 offsite observer persistence: revoking card to blocked on desk.git WHILE blind observer runs MUST hold fail-closed!
+  const validOffsiteDone = `---\nschema_version: 1\ntitle: "T"\nstatus: done\ntrack: synthetic\nevidence:\n  kind: commit\n  ref: "${sha}"\n  recorded_at: "2026-12-16T00:05:00Z"\n---\n\nDone.\n`
+  const blockedCard = `---\nschema_version: 1\ntitle: "T"\nstatus: blocked\ntrack: synthetic\n---\n\nRevoked.\n`
+  pushDesk(validOffsiteDone, "# Offsite log\n\n", "Reset to unverified offsite done")
+
+  const makeMutatingObserverCli = (onObserver) => {
+    const p = path.join(scratch("mock-offsite-race-"), "cli.mjs")
+    writeFileSync(p, `
+import { spawnSync } from "node:child_process"
+import { writeFileSync } from "node:fs"
+import * as path from "node:path"
+const deskDir = ${JSON.stringify(deskDir)}
+const cardFile = ${JSON.stringify(cardFile)}
+const logFile = ${JSON.stringify(logFile)}
+${onObserver}
+process.stdout.write(JSON.stringify({ type: "assistant.message", data: { content: JSON.stringify({ evidenceSupported: true, summary: "Verified.", inspectedFiles: ["src/ledger.js"], defects: [], unobserved: [] }) } }) + "\\n")
+`, "utf8")
+    return p
+  }
+
+  // 2a. Card revoked to blocked while observer runs -> held_authority_changed (exit 1, progress 0, desk.published false).
+  const revokeCli = makeMutatingObserverCli(`
+writeFileSync(cardFile, ${JSON.stringify(blockedCard)}, "utf8")
+spawnSync("git", ["-C", deskDir, "add", "-A"], { encoding: "utf8", windowsHide: true })
+spawnSync("git", ["-C", deskDir, "commit", "-q", "-m", "Revoke to blocked"], { encoding: "utf8", windowsHide: true })
+spawnSync("git", ["-C", deskDir, "push", "-q", "origin", "HEAD:refs/heads/main"], { encoding: "utf8", windowsHide: true })
+`)
+  const revokedRes = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 5000, env: cleanEnv({ DESK_COPILOT_CLI: revokeCli }) })
+  assert.equal(revokedRes.ok, false)
+  assert.equal(revokedRes.action, "held_authority_changed")
+  assert.equal(revokedRes.holdReason, "offsite_authority_changed:card_status_blocked")
+  assert.equal(revokedRes.observerSpawned, true)
+  assert.equal(revokedRes.verification.outcomesVerified, false)
+  assert.equal(revokedRes.verification.persistedObserverRecord, false)
+  assert.equal(revokedRes.progress.count, 0)
+  assert.equal(revokedRes.desk.published, false)
+  assert.equal(revokedRes.desk.cardStatus, "blocked")
+  assert.equal(revokedRes.target.unchanged, true)
+
+  // 2b. Card text edited concurrently (still done, different blob) while observer runs -> held_authority_changed:card_modified_concurrently.
+  pushDesk(validOffsiteDone, "# Offsite log\n\n", "Restore offsite done")
+  const editDoneCli = makeMutatingObserverCli(`
+writeFileSync(cardFile, ${JSON.stringify(`${validOffsiteDone}\nConcurrent note.\n`)}, "utf8")
+spawnSync("git", ["-C", deskDir, "add", "-A"], { encoding: "utf8", windowsHide: true })
+spawnSync("git", ["-C", deskDir, "commit", "-q", "-m", "Edit done card"], { encoding: "utf8", windowsHide: true })
+spawnSync("git", ["-C", deskDir, "push", "-q", "origin", "HEAD:refs/heads/main"], { encoding: "utf8", windowsHide: true })
+`)
+  const editedRes = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 6000, env: cleanEnv({ DESK_COPILOT_CLI: editDoneCli }) })
+  assert.equal(editedRes.ok, false)
+  assert.equal(editedRes.action, "held_authority_changed")
+  assert.equal(editedRes.holdReason, "offsite_authority_changed:card_modified_concurrently")
+  assert.equal(editedRes.progress.count, 0)
+
+  // 2c. Concurrent observer rejection appended to log.md while observer runs -> held_authority_changed:observer_rejected_in_log.
+  pushDesk(validOffsiteDone, "# Offsite log\n\n", "Restore offsite done 2")
+  const rejectLogCli = makeMutatingObserverCli(`
+writeFileSync(logFile, "- Observer: desk:observer | commit: ${sha} | evidence_supported: false\\n", "utf8")
+spawnSync("git", ["-C", deskDir, "add", "-A"], { encoding: "utf8", windowsHide: true })
+spawnSync("git", ["-C", deskDir, "commit", "-q", "-m", "Concurrent rejection"], { encoding: "utf8", windowsHide: true })
+spawnSync("git", ["-C", deskDir, "push", "-q", "origin", "HEAD:refs/heads/main"], { encoding: "utf8", windowsHide: true })
+`)
+  const rejLogRes = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 7000, env: cleanEnv({ DESK_COPILOT_CLI: rejectLogCli }) })
+  assert.equal(rejLogRes.ok, false)
+  assert.equal(rejLogRes.action, "held_authority_changed")
+  assert.equal(rejLogRes.holdReason, "offsite_authority_changed:observer_rejected_in_log")
+  assert.equal(rejLogRes.progress.count, 0)
+
+  // 2d. Target repo moved while observer runs -> held_authority_changed:target_repo_changed.
+  pushDesk(validOffsiteDone, "# Offsite log\n\n", "Restore offsite done 3")
+  runGit(editDir, ["clone", "-q", path.join(ws, "repo.git"), "repo"])
+  const repoDir = path.join(editDir, "repo")
+  runGit(repoDir, ["config", "user.name", "Tester"])
+  runGit(repoDir, ["config", "user.email", "tester@example.invalid"])
+  const moveRepoCli = makeMutatingObserverCli(`
+spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "commit", "-q", "--allow-empty", "-m", "Move target"], { encoding: "utf8", windowsHide: true })
+spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEAD:refs/heads/main"], { encoding: "utf8", windowsHide: true })
+`)
+  const movedRepoRes = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 8000, env: cleanEnv({ DESK_COPILOT_CLI: moveRepoCli }) })
+  assert.equal(movedRepoRes.ok, false)
+  assert.equal(movedRepoRes.action, "held_authority_changed")
+  assert.equal(movedRepoRes.holdReason, "offsite_authority_changed:target_repo_changed")
+  assert.equal(movedRepoRes.target.unchanged, false)
+  assert.equal(movedRepoRes.progress.count, 0)
+
+  // 2e. Card unreadable in pre-persist audit AND post-persist audit failure (concurrent card modification right after pre-audit + target changed after push).
+  const newSha = runGit(repoDir, ["rev-parse", "HEAD"])
+  const updatedOffsiteDone = validOffsiteDone.replace(sha, newSha)
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Sync offsite done to moved SHA")
+
+  // Simulate unreadable card during pre-persist audit -> card_status_unreadable.
+  const unreadablePreAudit = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 9000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
+        return { status: 1, stdout: "", stderr: "corrupt" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(unreadablePreAudit.ok, false)
+  assert.equal(unreadablePreAudit.action, "held_authority_changed")
+  assert.equal(unreadablePreAudit.holdReason, "offsite_authority_changed:card_status_unreadable")
+
+  // Simulate post-push audit finding target changed after push succeeded.
+  let showRefCount = 0
+  const postTargetDrift = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 10000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      const r = spawnSync(cmd, args, opts)
+      if (cmd === "git" && args.includes("show-ref") && String(args[1] ?? "").endsWith("repo.git")) {
+        showRefCount += 1
+        if (showRefCount === 3) return { ...r, stdout: `${r.stdout}\n${"f".repeat(40)} refs/heads/drift\n` }
+      }
+      return r
+    },
+  })
+  assert.equal(postTargetDrift.ok, false)
+  assert.equal(postTargetDrift.action, "held_authority_changed")
+  assert.equal(postTargetDrift.holdReason, "offsite_authority_changed:target_repo_changed")
+
+  // Simulate post-push audit finding desk card unreadable after push succeeded.
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Reset for post-push desk status check")
+  let showTaskCount = 0
+  const postDeskUnreadable = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 11000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
+        showTaskCount += 1
+        if (showTaskCount === 2) return { status: 1, stdout: "", stderr: "gone" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(postDeskUnreadable.ok, false)
+  assert.equal(postDeskUnreadable.action, "held_authority_changed")
+  assert.equal(postDeskUnreadable.holdReason, "offsite_authority_changed:card_status_unreadable")
+})
+
 
 
