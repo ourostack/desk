@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1266 — 2026-12-16
+
+Updated `drains launch` multi-role organization state, receipts, leases, and docs ([launch.js](mcp/src/runtime/launch.js), [org-launch.js](mcp/src/runtime/org-launch.js), [keep-the-work-moving.md](docs/keep-the-work-moving.md)) to separate declared planned placement (`plannedHost`, `plannedFailureDomain`) from actual observed execution (`executionHost`, `executionFailureDomain`, `executionLocality`) — recording the actual local runner host on `refs/leases/<sha256>`, `host`, `task.md`, and persisted `OrgCritic` log entries (preserving the original critic executor on cold reuse or reporting `"unknown"` when absent rather than crediting the cold reader), keeping `failureDomain` and `executionFailureDomain` `null` locally, and failing closed (`cannot_certify_distinct_physical_failure_domain_locally`) whenever `judgment.requireDistinctCriticFailureDomain: true` is requested on a local single-host runner while preserving single-site replay (`requireDistinctCriticFailureDomain: false`).
+
+Desk's MCP server now vendors Ouro UI v1.3.1180, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1265 — 2026-12-16
 
 Desk's MCP server now vendors Ouro UI v1.3.1179, moved by Ouro Current.
