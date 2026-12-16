@@ -594,5 +594,22 @@ test("claimCard, leaseStatus and verifyLease expose claimedAt and fencing leaseT
   assert.equal(staleCheck.currentOwner, "sb")
   assert.equal(staleCheck.currentHost, "host-b")
   assert.equal(staleCheck.currentToken, second.leaseToken)
+
+  // allowTakeover: false refuses taking over even a lapsed or ownerless claim and reports the exact state.
+  const noTakeoverGit = await claimCard({ authority: clones.a, host: "host-a", card: "t/fenced", owner: "sc", now: NOW + 10 * LEASE_MS, env, push: () => null, allowTakeover: false })
+  assert.equal(noTakeoverGit.taken, false)
+  assert.equal(noTakeoverGit.state, "lapsed")
+  assert.match(noTakeoverGit.status[0], /takeover disabled; prior claim by sb is lapsed/u)
+
+  const noTakeoverLocal = await claimCard({ paths, card: "t/legacy", owner: "s2", host: "host-a", now: NOW + 10 * LEASE_MS, env, push: () => null, allowTakeover: false })
+  assert.equal(noTakeoverLocal.taken, false)
+  assert.equal(noTakeoverLocal.state, "lapsed")
+  assert.match(noTakeoverLocal.status[0], /takeover disabled; prior claim by s9 is lapsed/u)
+
+  const noConfigStat = await leaseStatus({ paths: { claims: paths.claims }, now: NOW, env, push: () => null })
+  assert.equal(noConfigStat.leases.length, 1)
+  const objAuthStat = await leaseStatus({ authority: { repo: clones.a, host: "host-a" }, now: NOW, env, push: () => null })
+  assert.equal(objAuthStat.leases.length, 1)
 })
+
 

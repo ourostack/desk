@@ -98,12 +98,12 @@ export function assessLease({ claim, now, lastPushMs = null, push = null, ownerE
   return { state: "lapsed", why: `nothing pushed for ${Math.floor(idle / 60_000)} minutes` }
 }
 
-/** Takes a card only when no claim exists or the existing claim is verified `lapsed` or `ownerless`; held and unknown claims stay untouched. */
-export function takeClaim({ claims, card, owner, host, repo, branch, now, assess }) {
+/** Takes a card only when no claim exists or (with `allowTakeover`) the existing claim is verified `lapsed` or `ownerless`; held and unknown claims stay untouched. */
+export function takeClaim({ claims, card, owner, host, repo, branch, now, assess, allowTakeover = true }) {
   const existing = claims.find((c) => c.card === card)
   if (existing) {
     const assessment = assess(existing)
-    if (assessment.state !== "lapsed" && assessment.state !== "ownerless") {
+    if (!allowTakeover || (assessment.state !== "lapsed" && assessment.state !== "ownerless")) {
       return { claims, taken: false, owner: existing.owner, assessment }
     }
   }
@@ -373,17 +373,19 @@ async function withLeaseLock(lockFile, work, { timeoutMs, pollMs, env }) {
   }
 }
 
-async function decideClaim({ existing, card, owner, host, repo, branch, now, env, push, spawn }) {
+async function decideClaim({ existing, card, owner, host, repo, branch, now, env, push, spawn, allowTakeover }) {
   const claims = existing ? [existing] : []
   const ownerInfo = existing ? await inspectOwner(existing, { currentHost: host, env }) : null
   const pushInfo = existing ? invokePush(push, existing, { now, env, spawn }) : null
   const assess = (c) => assessLease({ claim: c, now, push: pushInfo, owner: ownerInfo })
-  const result = takeClaim({ claims, card, owner, host, repo, branch, now, assess })
+  const result = takeClaim({ claims, card, owner, host, repo, branch, now, assess, allowTakeover })
   if (!result.taken) {
     const { assessment } = result
     const line = assessment.state === "unknown"
       ? `${card}: takeover refused; claim by ${result.owner} cannot be verified (${assessment.why})`
-      : `${card}: held by ${result.owner}; it can be taken when it lapses or its session ends`
+      : assessment.state === "held"
+        ? `${card}: held by ${result.owner}; it can be taken when it lapses or its session ends`
+        : `${card}: takeover disabled; prior claim by ${result.owner} is ${assessment.state} (${assessment.why})`
     return {
       taken: false,
       reply: {
@@ -425,7 +427,7 @@ function matchLeaseToken({ card, owner, host, leaseToken, currentClaim, currentT
 }
 
 /** Takes a card for a session and records it atomically in the shared Git authority (when configured) or the locked local store. */
-export async function claimCard({ paths, authority, host, card, owner, repo, branch, now = Date.now(), env, push = ghLastPush, spawn = spawnSync, lockTimeoutMs = LOCAL_LOCK_TIMEOUT_MS, lockPollMs = LOCAL_LOCK_POLL_MS }) {
+export async function claimCard({ paths, authority, host, card, owner, repo, branch, now = Date.now(), env, push = ghLastPush, spawn = spawnSync, lockTimeoutMs = LOCAL_LOCK_TIMEOUT_MS, lockPollMs = LOCAL_LOCK_POLL_MS, allowTakeover = true }) {
   const resolvedPaths = paths ?? leasePaths({ env })
   const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
   if (auth.kind === "unconfigured_multi_host") {
@@ -435,7 +437,7 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       const current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card, env, spawn })
       try {
-        const decision = await decideClaim({ existing: current.claim, card, owner, host: auth.host, repo, branch, now, env, push, spawn })
+        const decision = await decideClaim({ existing: current.claim, card, owner, host: auth.host, repo, branch, now, env, push, spawn, allowTakeover })
         if (!decision.taken) return decision.reply
         const pushed = commitGitClaim({ repo: auth.repo, remote: auth.remote, card, oid: current.oid, nextClaim: decision.nextClaim, env, spawn })
         if (pushed.ok) return { ...decision.reply, leaseToken: pushed.commit }
@@ -450,7 +452,7 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
     const initialClaims = await readClaims(resolvedPaths)
     const expected = initialClaims.find((c) => c.card === card) ?? null
-    const decision = await decideClaim({ existing: expected, card, owner, host: auth.host, repo, branch, now, env, push, spawn })
+    const decision = await decideClaim({ existing: expected, card, owner, host: auth.host, repo, branch, now, env, push, spawn, allowTakeover })
     if (!decision.taken) return decision.reply
     const committed = await withLeaseLock(lockFile, async () => {
       const latest = await readClaims(resolvedPaths)

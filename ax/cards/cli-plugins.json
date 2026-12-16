@@ -390,6 +390,84 @@
       ]
     },
     {
+      "id": "cli:drains launch",
+      "group": "drains-keep-moving",
+      "when": "Running a real disposable desk:worker and blind read-only desk:observer on an isolated synthetic mission and resuming idempotently from ordinary shared Desk and Git state",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "launch-nested-headless",
+          "means": "drains launch was invoked while DESK_FACTORY_HEADLESS is already set in the environment",
+          "fix": "Run drains launch from an ordinary operator shell or session without DESK_FACTORY_HEADLESS set"
+        },
+        {
+          "code": "launch-args-invalid",
+          "means": "Only one of --desk or --repo was passed, or --workspace was combined with --desk/--repo",
+          "fix": "Pass either --workspace <dir> OR both --desk <dir> and --repo <dir>, then rerun drains launch"
+        },
+        {
+          "code": "launch-timeout-invalid",
+          "means": "--timeout-ms is outside the allowed integer millisecond range",
+          "fix": "Pass an integer --timeout-ms between 1000 and 1800000, or omit it for the default 180000"
+        },
+        {
+          "code": "launch-mission-unreadable",
+          "means": "The mission JSON file passed to --mission could not be read or parsed",
+          "fix": "Pass --mission <file> pointing to a readable JSON mission file, or omit --mission for the built-in synthetic job"
+        },
+        {
+          "code": "launch-mission-invalid",
+          "means": "The mission JSON is missing required fields, includes forbidden passed/verified booleans, or contains unsafe branch or file paths",
+          "fix": "Fix the named field in the mission JSON with a real verify.command and safe relative paths, then rerun drains launch"
+        },
+        {
+          "code": "launch-role-preset-invalid",
+          "means": "Desk's worker.agent.md or observer.agent.md preset could not be read or does not declare independent evaluation",
+          "fix": "Repair or reinstall Desk's agents/worker.agent.md and agents/observer.agent.md files, then rerun drains launch"
+        },
+        {
+          "code": "launch-workspace-unsafe",
+          "means": "The workspace, --desk, or --repo path is a symlink, dirty clone, non-local remote, non-empty unrelated folder, or overlaps protected Desk or host config state",
+          "fix": "Pass a fresh isolated directory or local bare Git repositories outside DESK and host config folders, then rerun drains launch"
+        },
+        {
+          "code": "launch-host-unsupported",
+          "means": "--host names an unsupported host value",
+          "fix": "Pass --host auto, --host copilot, or --host claude, then rerun drains launch"
+        },
+        {
+          "code": "launch-host-unavailable",
+          "means": "No supported host CLI (copilot or claude) was found on PATH or could be resolved without a shell",
+          "fix": "Install GitHub Copilot CLI (copilot) or Claude Code CLI (claude) on PATH, then rerun drains launch"
+        },
+        {
+          "code": "launch-host-would-bill",
+          "means": "Per-token provider or BYOK billing environment variables are set for the selected host CLI",
+          "fix": "Unset COPILOT_PROVIDER_* / COPILOT_PROVIDERS_CONFIG or ANTHROPIC_* / CLAUDE_CODE_USE_* variables so the host uses its subscription login, then rerun drains launch"
+        },
+        {
+          "code": "launch-host-not-signed-in",
+          "means": "Claude Code's sign-in probe did not confirm an active subscription login",
+          "fix": "Run claude auth login with your subscription account, then rerun drains launch"
+        },
+        {
+          "code": "launch-git-failed",
+          "means": "A Git operation on the isolated shared Desk or target repository exited non-zero",
+          "fix": "Confirm git is on PATH and the isolated shared repositories are readable and writable, then rerun drains launch"
+        },
+        {
+          "code": "leases-authority-unavailable",
+          "means": "The shared Desk Git lease authority could not be reached or updated",
+          "fix": "Confirm git is available and the shared Desk repository is writable, then rerun drains launch"
+        },
+        {
+          "code": "leases-authority-invalid",
+          "means": "The shared Desk Git lease authority holds unreadable claim data under refs/leases/*",
+          "fix": "Inspect or repair refs/leases/* in the shared Desk repository, then rerun drains launch"
+        }
+      ]
+    },
+    {
       "id": "cli:drains relays status",
       "group": "drains-relays",
       "when": "Reading each relay's last poll, last fire or merge, spend, and what it waits on, without acting on GitHub",
