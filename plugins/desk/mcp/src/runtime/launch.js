@@ -1683,6 +1683,7 @@ export async function runLaunch({
       spawnAsyncImpl,
       exists,
       signIn,
+      hostId,
       maxChildBytes,
       initLockTimeoutMs,
       leaseCopilotHome,
