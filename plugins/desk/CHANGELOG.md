@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1256 — 2026-12-16
+
+When a fresh session takes over the same job, Desk checks the predecessor's actual model, effort and context before launch. [Fleet stewardship](skills/fleet-stewardship/SKILL.md) covers planned rotations and first-reply verification. Issue drains hold queued work until the reply matches. A delegated lane keeps its explicit model choice, including Auto.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1255 — 2026-12-16
 
 Desk's MCP server now vendors Ouro UI v1.3.1170, moved by Ouro Current.

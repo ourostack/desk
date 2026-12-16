@@ -1,1 +1,0 @@
-When a fresh session takes over the same job, Desk checks the predecessor's actual model, effort and context before launch. [Fleet stewardship](skills/fleet-stewardship/SKILL.md) covers planned rotations and first-reply verification. Issue drains hold queued work until the reply matches. A delegated lane keeps its explicit model choice, including Auto.
