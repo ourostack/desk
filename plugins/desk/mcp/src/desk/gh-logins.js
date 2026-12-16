@@ -42,14 +42,12 @@ function scalar(text) {
 /**
  * The logins in a `hosts.yml` text, each once: github.com's active account
  * (its `user:` value) first, then each host's `user:` value and every key
- * under its `users:` map, in file order. Pass `{ host }` to read only that
- * host's logins (its `user:` active account first). gh lists `users:` in
- * sign-in order, so the active account must be put first explicitly: it is
- * the account `crew.js` tries first for its pushes. Anything else, including
- * every token, is skipped.
+ * under its `users:` map, in file order. gh lists `users:` in sign-in order, so the
+ * active account must be put first explicitly: it is the account `crew.js`
+ * tries first for its pushes. Anything else, including every token, is
+ * skipped.
  */
-export function parseGhHostLogins(raw, { host: onlyHost } = {}) {
-  const target = hasText(onlyHost) ? onlyHost.trim().toLowerCase() : null
+export function parseGhHostLogins(raw) {
   const logins = []
   let active = null
   let host = null
@@ -67,17 +65,15 @@ export function parseGhHostLogins(raw, { host: onlyHost } = {}) {
       host = key.toLowerCase()
       hostIndent = null
       usersIndent = null
-      userKeyIndent = null
       continue
     }
-    if (target !== null && host !== target) continue
     if (hostIndent === null) hostIndent = indent
     if (indent <= hostIndent) {
       usersIndent = key === "users" ? indent : null
       userKeyIndent = null
       if (key === "user" && entry[2] !== undefined && scalar(entry[2]) !== "") {
         logins.push(scalar(entry[2]))
-        if (host === (target ?? "github.com")) active ??= scalar(entry[2])
+        if (host === "github.com") active ??= scalar(entry[2])
       }
       continue
     }
@@ -106,8 +102,8 @@ function readBounded(file) {
   }
 }
 
-/** The GitHub logins in gh's hosts config, or [] when there is none. Pass `{ host }` to restrict to one host. */
-export function ghLogins({ env = process.env, platform = process.platform, homeDir = os.homedir(), host } = {}) {
+/** The GitHub logins in gh's hosts config, or [] when there is none. */
+export function ghLogins({ env = process.env, platform = process.platform, homeDir = os.homedir() } = {}) {
   const raw = readBounded(path.join(ghConfigDir({ env, platform, homeDir }), "hosts.yml"))
-  return raw === null ? [] : parseGhHostLogins(raw, { host })
+  return raw === null ? [] : parseGhHostLogins(raw)
 }

@@ -30,8 +30,8 @@ export const isDerivable = (evidence) => findPullRequests(evidence).length > 0 |
  * Returns `{ changes, notes, why, blocks }`: `changes` maps a step name to `{ state, evidence }` for every step whose derived state differs from its cell;
  * `notes` are sentences for the answer; `why` maps a step name to why it is where it is; `blocks` maps a delivered step the close must not accept to why.
  */
-export async function deriveSteps(rows, { env, fetchFn, ghRunner, budgetMs, cardStatus, mode = "ordinary", totalBudgetMs = TOTAL_BUDGET_MS }) {
-  const offline = fetchFn === undefined && looksLikeNodeTestRunner(env)
+export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardStatus, mode = "ordinary", totalBudgetMs = TOTAL_BUDGET_MS }) {
+  const offline = fetchFn === undefined && ghApi === undefined && looksLikeNodeTestRunner(env)
   const changes = new Map()
   const notes = []
   const why = new Map()
@@ -53,7 +53,7 @@ export async function deriveSteps(rows, { env, fetchFn, ghRunner, budgetMs, card
   const worker = async () => {
     while (distinct.length > 0 && !expired) {
       const pr = distinct.shift()
-      const answer = await Promise.race([prDelivery({ repo: pr.repo, number: pr.number, env, fetchFn, ghRunner, budgetMs }), out])
+      const answer = await Promise.race([prDelivery({ repo: pr.repo, number: pr.number, env, fetchFn, ghApi, budgetMs }), out])
       if (answer !== null) answers.set(pr.url, answer)
     }
   }

@@ -60,15 +60,11 @@ test("every host's user and users keys are logins, github.com's active account f
   assert.deepEqual(parseGhHostLogins("github.com:\n  settings:\n    nested: not-a-login\n  user: only-login\n"), ["only-login"], "keys nested under anything but users are not logins")
   assert.deepEqual(parseGhHostLogins("not yaml at all\n:::\n"), [])
   assert.deepEqual(parseGhHostLogins(""), [])
-  assert.deepEqual(parseGhHostLogins(HOSTS, { host: "github.com" }), ["example-login", "second-login"], "host filter excludes other hosts")
-  assert.deepEqual(parseGhHostLogins(HOSTS, { host: "ghe.example.com" }), ["enterprise-login"])
-  assert.deepEqual(parseGhHostLogins(HOSTS, { host: "unknown.example.com" }), [])
 })
 
 test("the hosts config is read locally, bounded, and tolerated when missing or malformed", async () => {
   const dir = await ghConfig(HOSTS)
   assert.deepEqual(ghLogins({ env: { GH_CONFIG_DIR: dir } }), ["example-login", "second-login", "enterprise-login"])
-  assert.deepEqual(ghLogins({ env: { GH_CONFIG_DIR: dir }, host: "github.com" }), ["example-login", "second-login"])
   assert.deepEqual(ghLogins({ env: { GH_CONFIG_DIR: await ghConfig(null) } }), [], "missing")
   assert.deepEqual(ghLogins(), [], "the test process's own isolated config folder has no gh config")
   assert.deepEqual(ghLogins({ env: { GH_CONFIG_DIR: await ghConfig("\u0000\u0001 {{{ ::: ]]]") } }), [], "malformed")
