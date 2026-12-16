@@ -237,7 +237,7 @@ function validatePushEvidence(push, field) {
     return {
       state: "unknown",
       reason: nonEmpty(push.reason) ? push.reason.trim() : "push_lookup_failed",
-      detail: nonEmpty(push.detail) ? push.detail.trim() : "push lookup could not be verified",
+      detail: nonEmpty(push.detail) ? push.detail.trim() : "push events lookup did not confirm push status, so takeover stays refused",
     }
   }
   throw ax("rehearse-mission-invalid", `${field}.push.state "${push.state}" is not supported`, `Use "none", "pushed", or "unknown" in ${field}.push.state, then run drains rehearse again`)
