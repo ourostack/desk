@@ -283,7 +283,7 @@
     {
       "id": "cli:drains leases status",
       "group": "drains-keep-moving",
-      "when": "Listing each card claim as held, lapsed after two hours with confirmed no pushes, ownerless because its session ended, or unknown when push history or owner liveness cannot be verified",
+      "when": "Listing each card claim as held, lapsed, ownerless, unknown, transferring (ready for scoped acceptance), or transfer_held (held fail-closed on host release, effect readback, or unfenced destinations)",
       "effect": "read",
       "errors": [
         {
@@ -311,7 +311,7 @@
     {
       "id": "cli:drains leases take",
       "group": "drains-keep-moving",
-      "when": "A session atomically claiming a card to work on, refusing takeover when the current claim is held or unverified",
+      "when": "A session atomically claiming a card to work on, refusing takeover when the current claim is held, unverified, or in planned handoff",
       "effect": "write",
       "errors": [
         {
@@ -343,6 +343,92 @@
           "code": "leases-authority-invalid",
           "means": "The shared Git lease authority holds unreadable claim data, so the claim was not changed",
           "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases take"
+        }
+      ]
+    },
+    {
+      "id": "cli:drains leases handoff",
+      "group": "drains-keep-moving",
+      "when": "Freezing an active card claim to open or update a scoped durable planned handoff with host-release state and pre-transfer effect readback, immediately invalidating the predecessor's lease token",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "leases-transfer-input-invalid",
+          "means": "Required handoff inputs (--card, --owner, --token) or scope/release values are missing or malformed, so nothing was changed",
+          "fix": "Pass non-empty --card, --owner, and --token values with valid --to-owner, --to-host, and --host-release options, then rerun leases handoff"
+        },
+        {
+          "code": "leases-effects-invalid",
+          "means": "The --effects JSON file cannot be read, parsed, or validated as unique effect readback records, so nothing was changed",
+          "fix": "Pass --effects <file> pointing to a readable JSON array of [{ key, destination, fencing, state, ref? }] entries, then rerun leases handoff"
+        },
+        {
+          "code": "leases-file-invalid",
+          "means": "claims.json cannot be read, so the handoff was not recorded",
+          "fix": "Repair or remove claims.json in the drains folder and rerun leases handoff"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be used, so no lease authority was read",
+          "fix": "Repair keepers.json in the drains folder and rerun leases handoff"
+        },
+        {
+          "code": "leases-authority-required",
+          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local handoff was written",
+          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun leases handoff"
+        },
+        {
+          "code": "leases-authority-unavailable",
+          "means": "The lease authority could not be reached or updated (or claims.lock stayed busy), so the handoff was not recorded",
+          "fix": "Check the repo clone and its origin remote in keepers.json (or claims.lock in the drains folder) and rerun leases handoff"
+        },
+        {
+          "code": "leases-authority-invalid",
+          "means": "The shared Git lease authority holds unreadable claim or transfer data, so nothing was changed",
+          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases handoff"
+        }
+      ]
+    },
+    {
+      "id": "cli:drains leases accept",
+      "group": "drains-keep-moving",
+      "when": "Atomically accepting a scoped planned handoff as the successor after confirming host release and reconciling old and new external effect readback, rotating to a new exclusive lease token",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "leases-transfer-input-invalid",
+          "means": "Required acceptance inputs (--card, --owner, --token) are missing or blank, so ownership was not changed",
+          "fix": "Pass non-empty --card, --owner, and --token values from drains leases status, then rerun leases accept"
+        },
+        {
+          "code": "leases-effects-invalid",
+          "means": "The --effects JSON file cannot be read, parsed, or validated as unique effect readback records, so ownership was not changed",
+          "fix": "Pass --effects <file> pointing to a readable JSON array of [{ key, destination, fencing, state, ref? }] entries, then rerun leases accept"
+        },
+        {
+          "code": "leases-file-invalid",
+          "means": "claims.json cannot be read, so the handoff was not accepted",
+          "fix": "Repair or remove claims.json in the drains folder and rerun leases accept"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be used, so no lease authority was read",
+          "fix": "Repair keepers.json in the drains folder and rerun leases accept"
+        },
+        {
+          "code": "leases-authority-required",
+          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local transfer was accepted",
+          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun leases accept"
+        },
+        {
+          "code": "leases-authority-unavailable",
+          "means": "The lease authority could not be reached or updated (or claims.lock stayed busy), so ownership was not transferred",
+          "fix": "Check the repo clone and its origin remote in keepers.json (or claims.lock in the drains folder) and rerun leases accept"
+        },
+        {
+          "code": "leases-authority-invalid",
+          "means": "The shared Git lease authority holds unreadable claim or transfer data, so nothing was changed",
+          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases accept"
         }
       ]
     },

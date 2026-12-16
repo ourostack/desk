@@ -1,5 +1,25 @@
 # desk plugin — changelog
 
+## 3.2.1264 — 2026-12-16
+
+A session holding an active card lease can now transfer it exclusively to a scoped successor through two new commands, `drains leases handoff` and `drains leases accept`, stored on the shared Git compare-and-swap lease ref. Opening a handoff immediately freezes the predecessor's lease token and blocks timeout takeovers, while acceptance holds fail-closed on incomplete or unknown host release, missing or mismatched effect readbacks, unknown outcomes, or unfenced external destinations. Concurrent contenders settle to at most one winner, cold readers can recover transfer state straight from Git, and host process lifecycle stays separate from Desk's lease authority. See [docs/keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1263 — 2026-12-16
+
+Desk's MCP server now vendors Ouro UI v1.3.1178, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1262 — 2026-12-16
+
+Extended `drains launch` ([launch.js](mcp/src/runtime/launch.js), [org-launch.js](mcp/src/runtime/org-launch.js), [keep-the-work-moving.md](docs/keep-the-work-moving.md)) to execute generic multi-role agent organizations directly from `--mission <file>` (`{ mission, resources, judgment, roles }`): resolves and adopts existing verified or active leaders from ordinary shared Desk (`task.md`, `log.md`, `refs/leases/<sha256>`) and target Git state, launches missing roles in DAG order with real disposable `desk:worker` processes and cross-role regression checks, exposes the actual live `orgChart` (`role -> owner -> host -> failureDomain -> authority -> outcome -> verifiedCommit`) and `missingSeats`, runs blind read-only `desk:observer` independent organization criticism with independently computed exact-byte `file-digests.json` metadata (`{ path, bytes, sha256 }`) and surfaced `unobserved` rejection reasons, and supports inter-role handoff and cold resume with zero duplicate workers while keeping single-job `drains launch` and `drains rehearse` unchanged.
+
+Desk's MCP server now vendors Ouro UI v1.3.1177, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1261 — 2026-12-16
 
 Desk's MCP server now vendors Ouro UI v1.3.1175, moved by Ouro Current.

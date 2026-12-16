@@ -854,7 +854,7 @@ ${stepRun}
       summary: readFileSync(summaryFile, "utf8"),
     }
   }
-  return { sha, runScenario }
+  return { sha, base, runScenario }
 }
 
 test("release push retries once with logging only on exact remote fatal error in commit_refs_rules", (t) => {
@@ -921,4 +921,105 @@ test("release push retries once with logging only on exact remote fatal error in
   assert.deepEqual(movedOnRetry.sleeps, ["5"])
   assert.equal(movedOnRetry.ghCalls.length, 1)
   assert.match(movedOnRetry.output, /^handed_off=true\r?$/mu)
+})
+
+test("release push hands off on both client-side and server-side main races and fails loudly on real push errors", (t) => {
+  const { sha, base, runScenario } = pushFixture(t)
+  const newMain = "ebb664ca8fd56485c4d7061bafb7312802ee668f"
+
+  // Exact atomic-push porcelain output and stderr from Desk release run 49896475561 (#2791).
+  const observedLockRace = runScenario([
+    {
+      exit: 1,
+      stdout: [
+        "To github.com:ourostack/desk.git",
+        " \tb48656c8f79487be566fb4469c1f329835aa079a:refs/heads/release\t6368b331e..b48656c8f",
+        "!\tb48656c8f79487be566fb4469c1f329835aa079a:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at ebb664ca8fd56485c4d7061bafb7312802ee668f but expected 312ebdf937bcf27feed311dc12a6132f52dececd)",
+        "Done",
+      ].join("\n") + "\n",
+      stderr: [
+        "remote: Bypassed rule violations for refs/heads/main:        ",
+        "remote: ",
+        "remote: - 6 of 6 required status checks are expected.        ",
+        "remote: ",
+        "error: failed to push some refs to 'github.com:ourostack/desk.git'",
+      ].join("\n") + "\n",
+    },
+    { exit: 0 },
+  ])
+  assert.equal(observedLockRace.result.status, 0, observedLockRace.result.stdout + observedLockRace.result.stderr)
+  assert.equal(observedLockRace.pushes.length, 1, "server-side CAS race hands off immediately without retrying")
+  assert.deepEqual(observedLockRace.sleeps, [])
+  assert.deepEqual(observedLockRace.ghCalls, ["workflow run desk-release.yml --repo ourostack/desk --ref main -f stage=auto"])
+  assert.match(observedLockRace.output, /^handed_off=true\r?$/mu)
+  assert.match(observedLockRace.summary, /main moved while this release was pushed/u)
+
+  // Server-side lock race on retry attempt 2 after a transient ruleset error still hands off cleanly.
+  const transientPush = {
+    exit: 1,
+    stdout: `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (fatal error in commit_refs_rules\n)\n`,
+    stderr: "remote: fatal error in commit_refs_rules        \nerror: failed to push some refs\n",
+  }
+  const lockRaceOnRetry = runScenario([
+    transientPush,
+    { exit: 1, stdout: `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at ${newMain} but expected ${base})\n!\t${sha}:refs/heads/release\t[remote rejected] (atomic push failed)\nDone\n`, stderr: "error: failed to push some refs\n" },
+  ])
+  assert.equal(lockRaceOnRetry.result.status, 0, lockRaceOnRetry.result.stdout + lockRaceOnRetry.result.stderr)
+  assert.equal(lockRaceOnRetry.pushes.length, 2)
+  assert.deepEqual(lockRaceOnRetry.sleeps, ["5"])
+  assert.equal(lockRaceOnRetry.ghCalls.length, 1)
+  assert.match(lockRaceOnRetry.output, /^handed_off=true\r?$/mu)
+
+  // Real push failures (lock failure on release ref, auth error) must fail loudly without handing off.
+  for (const [label, attempt] of [
+    ["lock failure on release ref", { exit: 1, stdout: `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (atomic push failed)\n!\t${sha}:refs/heads/release\t[remote rejected] (cannot lock ref 'refs/heads/release': is at ${newMain} but expected ${base})\nDone\n`, stderr: "error: failed to push some refs\n" }],
+    ["auth error", { exit: 128, stdout: "", stderr: "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n" }],
+  ]) {
+    const failed = runScenario([attempt, { exit: 0 }])
+    assert.equal(failed.result.status, 1, `${label}: must fail loudly`)
+    assert.equal(failed.pushes.length, 1, `${label}: must not retry`)
+    assert.deepEqual(failed.sleeps, [], label)
+    assert.deepEqual(failed.ghCalls, [], `${label}: must not hand off`)
+    assert.doesNotMatch(failed.output, /handed_off=true/u, label)
+    assert.match(failed.result.stdout, /::error::The release push was refused:/u, label)
+  }
+
+  // Exercise the exact handoff `if ... grep -qE ...` line from desk-release.yml across every boundary case in one shell.
+  const stepRun = stepNamed(releaseWorkflow().workflow.jobs.push, "Verify and push the release").run
+  const conditionLine = stepRun.split("\n").find((line) => line.includes("fetch first|non-fast-forward"))
+  assert.ok(conditionLine, "missing push-handoff condition in Verify and push the release")
+  const cases = [
+    ["observed run 49896475561", true, `To github.com:ourostack/desk.git\n \tb48656c8f79487be566fb4469c1f329835aa079a:refs/heads/release\t6368b331e..b48656c8f\n!\tb48656c8f79487be566fb4469c1f329835aa079a:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at ${newMain} but expected 312ebdf937bcf27feed311dc12a6132f52dececd)\nDone`],
+    ["fetch first", true, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[rejected] (fetch first)\n!\t${sha}:refs/heads/release\t[rejected] (atomic push failed)\nDone`],
+    ["non-fast-forward", true, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[rejected] (non-fast-forward)\n!\t${sha}:refs/heads/release\t[rejected] (atomic push failed)\nDone`],
+    ["server-side lock race with atomic abort", true, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at ${newMain} but expected ${base})\n!\t${sha}:refs/heads/release\t[remote rejected] (atomic push failed)\nDone`],
+    ["ruleset violation GH013", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (GH013)\nDone`],
+    ["protected branch hook", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (protected branch hook declined)\nDone`],
+    ["empty stdout auth error", false, ""],
+    ["lock failure on release ref", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (atomic push failed)\n!\t${sha}:refs/heads/release\t[remote rejected] (cannot lock ref 'refs/heads/release': is at ${newMain} but expected ${base})\nDone`],
+    ["non-CAS lock file error on main", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': Unable to create 'refs/heads/main.lock': File exists.)\nDone`],
+    ["mismatched inner ref name", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/release': is at ${newMain} but expected ${base})\nDone`],
+    ["non-hex SHA in lock message", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at not-a-sha but expected ${base})\nDone`],
+    ["trailing text after expected SHA", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at ${newMain} but expected ${base} extra)\nDone`],
+    ["arbitrary remote rejected text", false, `To github.com:ourostack/desk.git\n!\t${sha}:refs/heads/main\t[remote rejected] (pre-receive hook declined)\nDone`],
+  ]
+  const harness = `
+set -euo pipefail
+check_case() {
+  local result="$1"
+  ${conditionLine.trim()}
+    printf 'MATCH\\n'
+  else
+    printf 'NO_MATCH\\n'
+  fi
+}
+for arg in "$@"; do check_case "$arg"; done
+`
+  const evaluated = spawnSync("bash", ["-c", harness, "fixture", ...cases.map(([, , output]) => output)], { encoding: "utf8", env: bareEnv })
+  assert.equal(evaluated.status, 0, evaluated.stdout + evaluated.stderr)
+  const verdicts = evaluated.stdout.trim().split(/\r?\n/u)
+  assert.equal(verdicts.length, cases.length)
+  cases.forEach(([label, expected], index) => {
+    assert.equal(verdicts[index], expected ? "MATCH" : "NO_MATCH", `${label}: expected ${expected ? "MATCH" : "NO_MATCH"}, got ${verdicts[index]}`)
+  })
 })

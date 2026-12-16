@@ -326,8 +326,9 @@ jobs:
               exit 0
             fi
             # --porcelain prints one stable status line per ref: "!", the refspec, then "[rejected] (fetch first)" or
-            # "[rejected] (non-fast-forward)" when main moved after the check above.
-            if printf '%s\n' "$result" | grep -qE $'^!\t[0-9a-f]{40}:refs/heads/main\t\\[rejected\\] \\((fetch first|non-fast-forward)\\)$'; then
+            # "[rejected] (non-fast-forward)" when main moved before ref advertisement, or
+            # "[remote rejected] (cannot lock ref 'refs/heads/main': is at <sha> but expected <base>)" when main moved mid-push (#2791).
+            if printf '%s\n' "$result" | grep -qE $'^!\t[0-9a-f]{40}:refs/heads/main\t(\\[rejected\\] \\((fetch first|non-fast-forward)\\)|\\[remote rejected\\] \\(cannot lock ref \'refs/heads/main\': is at [0-9a-f]{40} but expected [0-9a-f]{40}\\))$'; then
               gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage="$RELEASE_STAGE"
               echo "handed_off=true" >> "$GITHUB_OUTPUT"
               echo "main moved while this release was pushed, so the push was refused; a new run releases on the current main." | tee -a "$GITHUB_STEP_SUMMARY"
