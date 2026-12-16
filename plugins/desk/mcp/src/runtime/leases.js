@@ -29,6 +29,10 @@ const REPO_NAME = /^[\w.-]+\/[\w.-]+$/u
 const SAFE_OWNER_SEGMENT = /^(?!\.\.?$)[^/\\\0]+$/u
 const CAS_CONFLICT = /\((?:stale info|fetch first|non-fast-forward)\)|cannot lock ref|failed to lock|reference already exists/iu
 const GIT_STRIP_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+const HOST_RELEASE_STATES = new Set(["released", "incomplete", "unknown"])
+const EFFECT_FENCING_STATES = new Set(["fenced", "unfenced", "unknown"])
+const EFFECT_OUTCOME_STATES = new Set(["absent", "applied", "unknown"])
+const FENCING_COVERAGE_NOTE = "Lease fencing covers only destinations verified to enforce the live leaseToken; unlisted, unfenced, or unknown-fencing destinations are never covered."
 
 /** Deterministic, valid Git ref for one card on the shared lease authority. */
 export function leaseRef(card) {
@@ -46,10 +50,247 @@ export function leasePaths(options = {}) {
 
 const firstLine = (text) => String(text ?? "").trim().split(/\r?\n/u)[0]
 const gitFailure = (run, fallback) => firstLine(run.stderr) || run.error?.message || fallback
+const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value)
+const nonEmptyTrimmed = (value) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null)
+const isExactTrimmed = (value) => typeof value === "string" && value.length > 0 && value.trim() === value
 const pickHost = (explicit, configured) => {
   if (typeof explicit === "string" && explicit.trim() !== "") return explicit.trim()
   if (typeof configured === "string" && configured.trim() !== "") return configured.trim()
   return os.hostname()
+}
+
+function normalizeScopeList(raw, fieldName) {
+  const list = Array.isArray(raw) ? raw : [raw]
+  if (list.length === 0) throw { leasesTransferInputInvalid: `${fieldName} must name at least one value` }
+  const seen = new Set()
+  const out = []
+  for (const item of list) {
+    const clean = nonEmptyTrimmed(item)
+    if (!clean) throw { leasesTransferInputInvalid: `${fieldName} contains an empty or non-string value` }
+    if (!seen.has(clean)) {
+      seen.add(clean)
+      out.push(clean)
+    }
+  }
+  return out
+}
+
+function normalizeEffects(raw, fieldName, errorKey) {
+  if (!Array.isArray(raw)) throw { [errorKey]: `${fieldName} must be an array of effect readback objects` }
+  const seen = new Set()
+  const out = []
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i]
+    if (!isPlainObject(entry)) throw { [errorKey]: `${fieldName}[${i}] must be a JSON object` }
+    const key = nonEmptyTrimmed(entry.key)
+    if (!key) throw { [errorKey]: `${fieldName}[${i}].key must be a non-empty string` }
+    if (seen.has(key)) throw { [errorKey]: `${fieldName} lists duplicate effect key "${key}"` }
+    seen.add(key)
+    const destination = nonEmptyTrimmed(entry.destination)
+    if (!destination) throw { [errorKey]: `${fieldName}[${i}].destination must be a non-empty string` }
+    if (!EFFECT_FENCING_STATES.has(entry.fencing)) {
+      throw { [errorKey]: `${fieldName}[${i}].fencing must be "fenced", "unfenced", or "unknown"` }
+    }
+    if (!EFFECT_OUTCOME_STATES.has(entry.state)) {
+      throw { [errorKey]: `${fieldName}[${i}].state must be "absent", "applied", or "unknown"` }
+    }
+    let ref
+    if (entry.state === "applied") {
+      ref = nonEmptyTrimmed(entry.ref)
+      if (!ref) throw { [errorKey]: `${fieldName}[${i}].ref must be a non-empty string when state is "applied"` }
+    } else if (entry.ref !== undefined && entry.ref !== null) {
+      ref = nonEmptyTrimmed(entry.ref)
+      if (!ref) throw { [errorKey]: `${fieldName}[${i}].ref must be a non-empty string when provided` }
+    }
+    out.push({ key, destination, fencing: entry.fencing, state: entry.state, ...(ref !== undefined ? { ref } : {}) })
+  }
+  return out
+}
+
+function checkTransferRecord(transfer, expectedOwner, expectedHost) {
+  if (!isPlainObject(transfer)) return { ok: false, reason: "transfer record must be an object" }
+  if (!isExactTrimmed(transfer.fromOwner) || transfer.fromOwner !== expectedOwner) return { ok: false, reason: "transfer.fromOwner must match claim.owner" }
+  if (!isExactTrimmed(transfer.fromToken)) return { ok: false, reason: "transfer.fromToken must be a non-empty string" }
+  if (!isExactTrimmed(transfer.fromHost)) return { ok: false, reason: "transfer.fromHost must be a non-empty string" }
+  if (expectedHost !== undefined && transfer.fromHost !== expectedHost) return { ok: false, reason: "transfer.fromHost must match claim.host" }
+  if (typeof transfer.initiatedAt !== "string" || typeof transfer.updatedAt !== "string" || !Number.isFinite(Date.parse(transfer.initiatedAt)) || !Number.isFinite(Date.parse(transfer.updatedAt))) {
+    return { ok: false, reason: "transfer timestamps must be valid ISO 8601 strings" }
+  }
+  if (!HOST_RELEASE_STATES.has(transfer.hostRelease)) return { ok: false, reason: "transfer.hostRelease must be released, incomplete, or unknown" }
+  if (!Array.isArray(transfer.toOwners) || transfer.toOwners.length === 0 || transfer.toOwners.some((o) => !isExactTrimmed(o))) {
+    return { ok: false, reason: "transfer.toOwners must be a non-empty list of owner ids" }
+  }
+  if (!Array.isArray(transfer.toHosts) || transfer.toHosts.length === 0 || transfer.toHosts.some((h) => !isExactTrimmed(h))) {
+    return { ok: false, reason: "transfer.toHosts must be a non-empty list of host names" }
+  }
+  if (!transfer.toOwners.some((o) => transfer.toHosts.some((h) => o !== transfer.fromOwner || h !== transfer.fromHost))) {
+    return { ok: false, reason: "transfer target scope must allow a different owner or host than the predecessor" }
+  }
+  if (transfer.oldEffects !== null) {
+    try {
+      const normalized = normalizeEffects(transfer.oldEffects, "transfer.oldEffects", "leasesAuthorityInvalid")
+      if (!sameClaim(normalized, transfer.oldEffects)) return { ok: false, reason: "transfer.oldEffects contains unnormalized or extra fields" }
+    } catch (error) {
+      return { ok: false, reason: error.leasesAuthorityInvalid }
+    }
+  }
+  return { ok: true }
+}
+
+function buildFencingCoverage(oldEffects, newEffects = undefined) {
+  const unfenced = new Set()
+  const unknown = new Set()
+  const fenced = new Set()
+  for (const list of [oldEffects, newEffects]) {
+    if (!Array.isArray(list)) continue
+    for (const fx of list) {
+      if (fx.fencing === "unfenced") unfenced.add(fx.destination)
+      else if (fx.fencing === "unknown") unknown.add(fx.destination)
+      else fenced.add(fx.destination)
+    }
+  }
+  for (const d of [...unfenced, ...unknown]) fenced.delete(d)
+  const readbackRecorded = Array.isArray(oldEffects) && (newEffects === undefined || Array.isArray(newEffects))
+  return {
+    leaseAuthorityFenced: true,
+    readbackRecorded,
+    reportedFencedDestinations: [...fenced].sort(),
+    unfencedDestinations: [...unfenced].sort(),
+    unknownFencingDestinations: [...unknown].sort(),
+    allReportedDestinationsFenced: readbackRecorded && unfenced.size === 0 && unknown.size === 0,
+    note: FENCING_COVERAGE_NOTE,
+  }
+}
+
+function evaluateTransfer(transfer, expectedOwner, expectedHost) {
+  const valid = checkTransferRecord(transfer, expectedOwner, expectedHost)
+  if (!valid.ok) {
+    const hold = { code: "invalid_transfer_record", detail: valid.reason }
+    return {
+      state: "transfer_held",
+      why: `transfer record is malformed (${valid.reason})`,
+      holds: [hold],
+      uncertainty: [{ aspect: "transfer", reason: hold.code, detail: hold.detail }],
+      fencingCoverage: buildFencingCoverage(null),
+    }
+  }
+  const holds = []
+  if (transfer.hostRelease === "incomplete") holds.push({ code: "incomplete_host_release", detail: "predecessor host release is incomplete" })
+  else if (transfer.hostRelease === "unknown") holds.push({ code: "unknown_host_release", detail: "predecessor host release is unknown" })
+  if (transfer.oldEffects === null) {
+    holds.push({ code: "missing_old_effect_readback", detail: "pre-transfer effect readback has not been recorded" })
+  } else {
+    for (const fx of transfer.oldEffects) {
+      if (fx.fencing === "unfenced") holds.push({ code: "unfenced_destination", key: fx.key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${fx.key} is unfenced and not covered by lease fencing` })
+      else if (fx.fencing === "unknown") holds.push({ code: "unknown_destination_fencing", key: fx.key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${fx.key} has unknown fencing and is not covered by lease fencing` })
+      if (fx.state === "unknown") holds.push({ code: "uncertain_effect_outcome", key: fx.key, destination: fx.destination, detail: `effect ${fx.key} on ${fx.destination} has an unknown pre-transfer outcome` })
+    }
+  }
+  const fencingCoverage = buildFencingCoverage(transfer.oldEffects)
+  if (holds.length > 0) {
+    return {
+      state: "transfer_held",
+      why: holds.map((h) => h.detail).join("; "),
+      holds,
+      uncertainty: holds.map((h) => ({ aspect: "transfer", reason: h.code, detail: h.detail })),
+      fencingCoverage,
+    }
+  }
+  return {
+    state: "transferring",
+    why: `planned handoff from ${transfer.fromOwner} to ${transfer.toOwners.join(", ")} is ready for acceptance`,
+    holds: [],
+    fencingCoverage,
+  }
+}
+
+function summarizeTransfer(transfer, transferToken, assessment) {
+  return {
+    fromOwner: transfer.fromOwner,
+    fromHost: transfer.fromHost,
+    fromToken: transfer.fromToken,
+    transferToken,
+    toOwners: transfer.toOwners,
+    toHosts: transfer.toHosts,
+    initiatedAt: transfer.initiatedAt,
+    updatedAt: transfer.updatedAt,
+    hostRelease: transfer.hostRelease,
+    oldEffects: transfer.oldEffects,
+    state: assessment.state,
+    holds: assessment.holds,
+    fencingCoverage: assessment.fencingCoverage,
+  }
+}
+
+function reconcileTransferEffects(oldEffects, newEffects) {
+  const holds = []
+  const reconciled = []
+  if (oldEffects === null) holds.push({ code: "missing_old_effect_readback", detail: "pre-transfer effect readback has not been recorded" })
+  if (newEffects === null) holds.push({ code: "missing_new_effect_readback", detail: "post-transfer effect readback was not provided by the successor" })
+  if (Array.isArray(oldEffects) && Array.isArray(newEffects)) {
+    const oldMap = new Map(oldEffects.map((e) => [e.key, e]))
+    const newMap = new Map(newEffects.map((e) => [e.key, e]))
+    const keys = [...new Set([...oldMap.keys(), ...newMap.keys()])].sort()
+    for (const key of keys) {
+      const oldFx = oldMap.get(key)
+      const newFx = newMap.get(key)
+      if (oldFx && !newFx) {
+        holds.push({ code: "missing_effect_readback", key, destination: oldFx.destination, detail: `successor readback is missing pre-transfer effect ${key} on ${oldFx.destination}` })
+        continue
+      }
+      if (!oldFx) {
+        holds.push({ code: "unexpected_effect_readback", key, destination: newFx.destination, detail: `successor readback reported unrecorded effect ${key} on ${newFx.destination} (state ${newFx.state})` })
+        if (newFx.fencing === "unfenced") holds.push({ code: "unfenced_destination", key, destination: newFx.destination, detail: `destination ${newFx.destination} for effect ${key} is unfenced and not covered by lease fencing` })
+        else if (newFx.fencing === "unknown") holds.push({ code: "unknown_destination_fencing", key, destination: newFx.destination, detail: `destination ${newFx.destination} for effect ${key} has unknown fencing and is not covered by lease fencing` })
+        if (newFx.state === "unknown") holds.push({ code: "uncertain_effect_outcome", key, destination: newFx.destination, detail: `effect ${key} on ${newFx.destination} has an unknown post-transfer outcome` })
+        continue
+      }
+      let keyHeld = false
+      const hold = (entry) => { keyHeld = true; holds.push(entry) }
+      for (const fx of [oldFx, newFx]) {
+        if (fx.fencing === "unfenced") {
+          hold({ code: "unfenced_destination", key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${key} is unfenced and not covered by lease fencing` })
+        } else if (fx.fencing === "unknown") {
+          hold({ code: "unknown_destination_fencing", key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${key} has unknown fencing and is not covered by lease fencing` })
+        }
+      }
+      if (oldFx.state === "unknown" || newFx.state === "unknown") {
+        hold({ code: "uncertain_effect_outcome", key, destination: newFx.destination, detail: `effect ${key} on ${newFx.destination} has an unknown outcome across transfer readback` })
+      }
+      if (oldFx.destination !== newFx.destination) {
+        hold({ code: "effect_readback_mismatch", key, destination: newFx.destination, detail: `effect ${key} destination changed from ${oldFx.destination} to ${newFx.destination}` })
+      } else if (oldFx.state !== "unknown" && newFx.state !== "unknown" && oldFx.state !== newFx.state) {
+        hold({ code: "effect_readback_mismatch", key, destination: newFx.destination, detail: `effect ${key} on ${newFx.destination} changed from ${oldFx.state} to ${newFx.state}` })
+      } else if (oldFx.state !== "unknown" && newFx.state !== "unknown" && (oldFx.ref ?? null) !== (newFx.ref ?? null)) {
+        hold({ code: "effect_readback_mismatch", key, destination: newFx.destination, detail: `effect ${key} on ${newFx.destination} ref changed from ${oldFx.ref ?? "none"} to ${newFx.ref ?? "none"}` })
+      }
+      if (!keyHeld) {
+        reconciled.push({
+          key,
+          destination: oldFx.destination,
+          fencing: "fenced",
+          oldState: oldFx.state,
+          newState: newFx.state,
+          ...(oldFx.ref !== undefined ? { ref: oldFx.ref } : {}),
+          disposition: oldFx.state === "applied" ? "already_applied_do_not_replay" : "confirmed_absent_safe_to_apply",
+        })
+      }
+    }
+  }
+  return { ok: holds.length === 0, holds, reconciled, fencingCoverage: buildFencingCoverage(oldEffects, newEffects) }
+}
+
+function dedupeHolds(holds) {
+  const seen = new Set()
+  const out = []
+  for (const h of holds) {
+    const id = `${h.code}|${h.key ?? ""}|${h.destination ?? ""}`
+    if (!seen.has(id)) {
+      seen.add(id)
+      out.push(h)
+    }
+  }
+  return out
 }
 
 function normalizeOwnerEvidence(owner, ownerEnded) {
@@ -68,11 +309,13 @@ function normalizePushEvidence(push, lastPushMs) {
 }
 
 /**
- * One claim's state: `ownerless` (its session ended), `lapsed` (confirmed nothing pushed for two hours since it began),
+ * One claim's state: `transferring` or `transfer_held` (active planned handoff on the durable record; never lapses or becomes
+ * ownerless), `ownerless` (its session ended), `lapsed` (confirmed nothing pushed for two hours since it began),
  * `held` (local active owner within the two-hour window), or `unknown` (push history or owner liveness could not be verified,
  * with explicit `uncertainty` entries; takeover is refused).
  */
 export function assessLease({ claim, now, lastPushMs = null, push = null, ownerEnded = false, owner = null }) {
+  if (claim.transfer !== undefined) return evaluateTransfer(claim.transfer, claim.owner, claim.host)
   const ownerInfo = normalizeOwnerEvidence(owner, ownerEnded)
   if (ownerInfo.state === "ended") return { state: "ownerless", why: "the session that owns it has ended" }
   const pushInfo = normalizePushEvidence(push, lastPushMs)
@@ -258,6 +501,10 @@ function parseClaimRecord(raw, expectedCard) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.card !== "string" || typeof parsed.owner !== "string" || (expectedCard !== null && parsed.card !== expectedCard)) {
     throw { leasesAuthorityInvalid: "stored claim record is malformed" }
   }
+  if (parsed.transfer !== undefined) {
+    const check = checkTransferRecord(parsed.transfer, parsed.owner, parsed.host)
+    if (!check.ok) throw { leasesAuthorityInvalid: check.reason }
+  }
   return parsed
 }
 
@@ -308,13 +555,13 @@ function readAllGitClaims({ repo, remote, env, spawn }) {
   }
 }
 
-function commitGitClaim({ repo, remote, card, oid, nextClaim, env, spawn }) {
+function commitGitClaim({ repo, remote, card, oid, nextClaim, env, spawn, message = `claim ${card}` }) {
   const ref = leaseRef(card)
   const body = `${JSON.stringify(nextClaim, null, 1)}\n`
   const steps = [
     () => [["hash-object", "-w", "--stdin"], body],
     (blob) => [["mktree"], `100644 blob ${blob}\tclaim.json\n`],
-    (tree) => [["-c", "user.name=desk-leases", "-c", "user.email=desk-leases@localhost", "commit-tree", tree, ...(oid ? ["-p", oid] : []), "-m", `claim ${card}`], undefined],
+    (tree) => [["-c", "user.name=desk-leases", "-c", "user.email=desk-leases@localhost", "commit-tree", tree, ...(oid ? ["-p", oid] : []), "-m", message], undefined],
   ]
   let commit = ""
   for (const step of steps) {
@@ -331,6 +578,13 @@ function commitGitClaim({ repo, remote, card, oid, nextClaim, env, spawn }) {
     if (check.status === 0 && check.stdout.trim().startsWith(`${commit}\t`)) return { ok: true, commit }
   }
   throw { leasesAuthorityUnavailable: gitFailure(pushed, "git push exited non-zero without stderr output") }
+}
+
+function writeLocalClaims(claimsFile, claims) {
+  mkdirSync(path.dirname(claimsFile), { recursive: true })
+  const tmp = `${claimsFile}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmp, `${JSON.stringify({ claims }, null, 1)}\n`)
+  renameWithRetry(tmp, claimsFile)
 }
 
 async function readClaims(paths) {
@@ -375,8 +629,9 @@ async function withLeaseLock(lockFile, work, { timeoutMs, pollMs, env }) {
 
 async function decideClaim({ existing, card, owner, host, repo, branch, now, env, push, spawn, allowTakeover }) {
   const claims = existing ? [existing] : []
-  const ownerInfo = existing ? await inspectOwner(existing, { currentHost: host, env }) : null
-  const pushInfo = existing ? invokePush(push, existing, { now, env, spawn }) : null
+  const isTransferring = existing?.transfer !== undefined
+  const ownerInfo = existing && !isTransferring ? await inspectOwner(existing, { currentHost: host, env }) : null
+  const pushInfo = existing && !isTransferring ? invokePush(push, existing, { now, env, spawn }) : null
   const assess = (c) => assessLease({ claim: c, now, push: pushInfo, owner: ownerInfo })
   const result = takeClaim({ claims, card, owner, host, repo, branch, now, assess, allowTakeover })
   if (!result.taken) {
@@ -385,7 +640,11 @@ async function decideClaim({ existing, card, owner, host, repo, branch, now, env
       ? `${card}: takeover refused; claim by ${result.owner} cannot be verified (${assessment.why})`
       : assessment.state === "held"
         ? `${card}: held by ${result.owner}; it can be taken when it lapses or its session ends`
-        : `${card}: takeover disabled; prior claim by ${result.owner} is ${assessment.state} (${assessment.why})`
+        : assessment.state === "transferring"
+          ? `${card}: takeover refused; planned handoff from ${result.owner} is ready for scoped acceptance (${assessment.why}); run drains leases accept with the active transfer token`
+          : assessment.state === "transfer_held"
+            ? `${card}: takeover refused; planned handoff from ${result.owner} is held (${assessment.why}); resolve the hold via drains leases handoff before accepting`
+            : `${card}: takeover disabled; prior claim by ${result.owner} is ${assessment.state} (${assessment.why})`
     return {
       taken: false,
       reply: {
@@ -396,6 +655,8 @@ async function decideClaim({ existing, card, owner, host, repo, branch, now, env
         state: assessment.state,
         why: assessment.why,
         ...(assessment.uncertainty ? { uncertainty: assessment.uncertainty } : {}),
+        ...(assessment.holds ? { holds: assessment.holds } : {}),
+        ...(assessment.fencingCoverage ? { fencingCoverage: assessment.fencingCoverage } : {}),
         status: [line],
       },
     }
@@ -421,6 +682,10 @@ function matchLeaseToken({ card, owner, host, leaseToken, currentClaim, currentT
   if (!currentClaim) return { valid: false, reason: "no_lease", card, currentOwner: null, currentHost: null, currentToken: null }
   const currentHost = currentClaim.host ?? null
   if (currentToken !== leaseToken) return { valid: false, reason: "stale_token", card, currentOwner: currentClaim.owner, currentHost, currentToken }
+  if (currentClaim.transfer !== undefined) {
+    const assessment = evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host)
+    return { valid: false, reason: "transfer_in_progress", card, currentOwner: currentClaim.owner, currentHost, currentToken, transferState: assessment.state }
+  }
   if (currentClaim.owner !== owner) return { valid: false, reason: "owner_mismatch", card, currentOwner: currentClaim.owner, currentHost, currentToken }
   if (currentHost && currentHost !== host) return { valid: false, reason: "host_mismatch", card, currentOwner: currentClaim.owner, currentHost, currentToken }
   return { valid: true, reason: "held_token", card, currentOwner: currentClaim.owner, currentHost, currentToken }
@@ -459,15 +724,433 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
       const current = latest.find((c) => c.card === card) ?? null
       if (!sameClaim(current, expected)) return false
       const updated = [...latest.filter((c) => c.card !== card), decision.nextClaim]
-      mkdirSync(path.dirname(resolvedPaths.claims), { recursive: true })
-      const tmp = `${resolvedPaths.claims}.${process.pid}.${randomUUID()}.tmp`
-      writeFileSync(tmp, `${JSON.stringify({ claims: updated }, null, 1)}\n`)
-      renameWithRetry(tmp, resolvedPaths.claims)
+      writeLocalClaims(resolvedPaths.claims, updated)
       return true
     }, { timeoutMs: lockTimeoutMs, pollMs: lockPollMs, env })
     if (committed) return { ...decision.reply, leaseToken: localLeaseToken(decision.nextClaim) }
   }
   throw { leasesAuthorityUnavailable: "local lease store remained under contention after repeated compare-and-swap attempts" }
+}
+
+function snapshotOf(claim, token) {
+  if (!claim) return { currentClaim: null, currentOwner: null, currentHost: null, currentToken: null }
+  const state = claim.transfer !== undefined ? evaluateTransfer(claim.transfer, claim.owner, claim.host).state : undefined
+  return { currentClaim: claim, currentOwner: claim.owner, currentHost: claim.host ?? null, currentToken: token, ...(state ? { state } : {}) }
+}
+
+async function readLatestSnapshot({ auth, resolvedPaths, card, env, spawn }) {
+  if (auth.kind === "git") {
+    const latest = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card, env, spawn })
+    try {
+      return snapshotOf(latest.claim, latest.exists ? latest.oid : null)
+    } finally {
+      latest.cleanup()
+    }
+  }
+  const claims = await readClaims(resolvedPaths)
+  const claim = claims.find((c) => c.card === card) ?? null
+  return snapshotOf(claim, claim ? localLeaseToken(claim) : null)
+}
+
+function conflictReply({ card, flag, latest, statusLine }) {
+  return {
+    card,
+    [flag]: false,
+    reason: "transfer_conflict",
+    currentOwner: latest.currentOwner,
+    currentHost: latest.currentHost,
+    currentToken: latest.currentToken,
+    ...(latest.state ? { state: latest.state } : {}),
+    status: [statusLine],
+  }
+}
+
+function planTransferInitiation({ currentClaim, currentToken, card, owner, host, authorityKind, leaseToken, toOwners, toHosts, hostRelease, oldEffects, now }) {
+  const refuse = (reason, statusLine, extra) => ({ ok: false, reply: { card, initiated: false, reason, ...extra, status: [statusLine] } })
+  if (!currentClaim) {
+    return refuse("no_lease", `${card}: handoff refused; no active lease exists (run drains leases take first)`, { currentOwner: null, currentHost: null, currentToken: null })
+  }
+  const currentHost = currentClaim.host ?? null
+  const existingState = currentClaim.transfer !== undefined ? evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host).state : undefined
+  if (currentToken !== leaseToken) {
+    return refuse("stale_token", `${card}: handoff refused; token is stale for current owner ${currentClaim.owner} (inspect drains leases status for the live token)`, { currentOwner: currentClaim.owner, currentHost, currentToken, ...(existingState ? { state: existingState } : {}) })
+  }
+  if (currentClaim.owner !== owner) {
+    return refuse("owner_mismatch", `${card}: handoff refused; card is owned by ${currentClaim.owner}, not ${owner}`, { currentOwner: currentClaim.owner, currentHost, currentToken })
+  }
+  if (currentHost && currentHost !== host) {
+    return refuse("host_mismatch", `${card}: handoff refused; card belongs to host ${currentHost}, not ${host}`, { currentOwner: currentClaim.owner, currentHost, currentToken })
+  }
+  const updating = currentClaim.transfer !== undefined
+  const existing = currentClaim.transfer
+  if (updating) {
+    const check = checkTransferRecord(existing, currentClaim.owner, currentClaim.host)
+    if (!check.ok) {
+      return refuse("invalid_transfer_record", `${card}: handoff refused; stored transfer record is malformed (${check.reason})`, { currentOwner: currentClaim.owner, currentHost, currentToken })
+    }
+  }
+  const nextToOwners = toOwners ?? (updating ? existing.toOwners : null)
+  if (!nextToOwners) {
+    return refuse("transfer_scope_required", `${card}: handoff refused; opening a planned handoff requires --to-owner <session id>`, { currentOwner: currentClaim.owner, currentHost, currentToken })
+  }
+  const nextToHosts = toHosts ?? (updating ? existing.toHosts : (authorityKind === "git" ? null : [host]))
+  if (!nextToHosts) {
+    return refuse("transfer_scope_required", `${card}: handoff refused; opening a planned handoff on a shared Git authority requires --to-host <host>`, { currentOwner: currentClaim.owner, currentHost, currentToken })
+  }
+  const fromHost = currentHost ?? host
+  const hasDifferentTarget = nextToOwners.some((o) => nextToHosts.some((h) => o !== owner || h !== fromHost))
+  if (!hasDifferentTarget) {
+    return refuse("self_transfer_forbidden", `${card}: handoff refused; target scope must allow a different owner or host than ${owner} on ${fromHost}`, { currentOwner: currentClaim.owner, currentHost, currentToken })
+  }
+  const nextHostRelease = hostRelease !== undefined ? hostRelease : (updating ? existing.hostRelease : "incomplete")
+  const nextOldEffects = oldEffects !== undefined ? oldEffects : (updating ? existing.oldEffects : null)
+  if (updating && sameClaim(nextToOwners, existing.toOwners) && sameClaim(nextToHosts, existing.toHosts) && nextHostRelease === existing.hostRelease && sameClaim(nextOldEffects, existing.oldEffects)) {
+    const evalCurrent = evaluateTransfer(existing, currentClaim.owner, currentClaim.host)
+    return refuse("no_transfer_change", `${card}: handoff unchanged; active transfer token ${currentToken.slice(0, 12)} already records this scope, release, and effect readback`, {
+      currentOwner: currentClaim.owner,
+      currentHost,
+      currentToken,
+      transferToken: currentToken,
+      state: evalCurrent.state,
+      holds: evalCurrent.holds,
+      fencingCoverage: evalCurrent.fencingCoverage,
+    })
+  }
+  const nowIso = new Date(now).toISOString()
+  const nextTransfer = {
+    fromOwner: owner,
+    fromHost,
+    fromToken: updating ? existing.fromToken : currentToken,
+    previousToken: currentToken,
+    toOwners: nextToOwners,
+    toHosts: nextToHosts,
+    initiatedAt: updating ? existing.initiatedAt : nowIso,
+    updatedAt: nowIso,
+    hostRelease: nextHostRelease,
+    oldEffects: nextOldEffects,
+  }
+  const nextClaim = {
+    card,
+    owner,
+    host: fromHost,
+    ...(currentClaim.claimedAt ? { claimedAt: currentClaim.claimedAt } : {}),
+    ...(currentClaim.repo !== undefined ? { repo: currentClaim.repo } : {}),
+    ...(currentClaim.branch !== undefined ? { branch: currentClaim.branch } : {}),
+    revision: (currentClaim.revision ?? 0) + 1,
+    transfer: nextTransfer,
+  }
+  const evaluation = evaluateTransfer(nextTransfer, owner, fromHost)
+  return { ok: true, updating, previousToken: currentToken, nextClaim, nextTransfer, evaluation }
+}
+
+/**
+ * Freezes an active card claim and opens or updates a scoped durable planned handoff on the shared Git authority or locked local store.
+ * Single-shot compare-and-swap on the caller's exact token: never retries against a moved ref and never unfreezes a prior token.
+ */
+export async function initiateTransfer({ paths, authority, host, card, owner, leaseToken, toOwner, toOwners, toHost, toHosts, hostRelease, oldEffects, now = Date.now(), env, spawn = spawnSync, lockTimeoutMs = LOCAL_LOCK_TIMEOUT_MS, lockPollMs = LOCAL_LOCK_POLL_MS }) {
+  const cleanCard = nonEmptyTrimmed(card)
+  const cleanOwner = nonEmptyTrimmed(owner)
+  const cleanToken = nonEmptyTrimmed(leaseToken)
+  if (!cleanCard || !cleanOwner || !cleanToken) {
+    throw { leasesTransferInputInvalid: "a planned handoff requires non-empty card, owner, and leaseToken values" }
+  }
+  if (hostRelease !== undefined && !HOST_RELEASE_STATES.has(hostRelease)) {
+    throw { leasesTransferInputInvalid: `hostRelease must be "released", "incomplete", or "unknown"` }
+  }
+  const rawToOwners = toOwners !== undefined ? toOwners : toOwner
+  const normToOwners = rawToOwners !== undefined ? normalizeScopeList(rawToOwners, "toOwner") : undefined
+  const rawToHosts = toHosts !== undefined ? toHosts : toHost
+  const normToHosts = rawToHosts !== undefined ? normalizeScopeList(rawToHosts, "toHost") : undefined
+  const normOldEffects = oldEffects === undefined ? undefined : oldEffects === null ? null : normalizeEffects(oldEffects, "oldEffects", "leasesEffectsInvalid")
+
+  const resolvedPaths = paths ?? leasePaths({ env })
+  const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
+  if (auth.kind === "unconfigured_multi_host") {
+    throw { leasesAuthorityRequired: `keepers.json names peer host(s) (${auth.peers.join(", ")}) without a shared repo` }
+  }
+
+  const finishReply = (plan, transferToken) => {
+    const { evaluation, nextTransfer, updating, previousToken, nextClaim } = plan
+    const nextAction = evaluation.state === "transferring"
+      ? `run drains leases accept --card ${cleanCard} --owner <successor> --token ${transferToken} --effects <file>`
+      : `resolve hold(s) via drains leases handoff --card ${cleanCard} --owner ${cleanOwner} --token ${transferToken}`
+    return {
+      card: cleanCard,
+      initiated: true,
+      updated: updating,
+      owner: cleanOwner,
+      host: nextClaim.host,
+      previousToken,
+      transferToken,
+      state: evaluation.state,
+      why: evaluation.why,
+      holds: evaluation.holds,
+      fencingCoverage: evaluation.fencingCoverage,
+      transfer: summarizeTransfer(nextTransfer, transferToken, evaluation),
+      status: [`${cleanCard}: planned handoff ${updating ? "updated" : "opened"} (${evaluation.state}; token ${transferToken.slice(0, 12)}); ${evaluation.why}; ${nextAction}`],
+    }
+  }
+  const onConflict = async () => {
+    const latest = await readLatestSnapshot({ auth, resolvedPaths, card: cleanCard, env, spawn })
+    return conflictReply({ card: cleanCard, flag: "initiated", latest, statusLine: `${cleanCard}: handoff conflicted with a concurrent update (current owner ${latest.currentOwner ?? "none"}); run drains leases status before retrying` })
+  }
+
+  if (auth.kind === "git") {
+    const current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, env, spawn })
+    let plan
+    let pushed
+    try {
+      plan = planTransferInitiation({
+        currentClaim: current.claim,
+        currentToken: current.exists ? current.oid : null,
+        card: cleanCard,
+        owner: cleanOwner,
+        host: auth.host,
+        authorityKind: auth.kind,
+        leaseToken: cleanToken,
+        toOwners: normToOwners,
+        toHosts: normToHosts,
+        hostRelease,
+        oldEffects: normOldEffects,
+        now,
+      })
+      if (!plan.ok) return plan.reply
+      pushed = commitGitClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, oid: current.oid, nextClaim: plan.nextClaim, env, spawn, message: `handoff ${cleanCard}` })
+    } finally {
+      current.cleanup()
+    }
+    if (pushed.ok) return finishReply(plan, pushed.commit)
+    return onConflict()
+  }
+
+  const lockFile = resolvedPaths.lock ?? `${resolvedPaths.claims}.lock`
+  const initialClaims = await readClaims(resolvedPaths)
+  const expected = initialClaims.find((c) => c.card === cleanCard) ?? null
+  const expectedToken = expected ? localLeaseToken(expected) : null
+  const plan = planTransferInitiation({
+    currentClaim: expected,
+    currentToken: expectedToken,
+    card: cleanCard,
+    owner: cleanOwner,
+    host: auth.host,
+    authorityKind: auth.kind,
+    leaseToken: cleanToken,
+    toOwners: normToOwners,
+    toHosts: normToHosts,
+    hostRelease,
+    oldEffects: normOldEffects,
+    now,
+  })
+  if (!plan.ok) return plan.reply
+  const committed = await withLeaseLock(lockFile, async () => {
+    const latest = await readClaims(resolvedPaths)
+    const current = latest.find((c) => c.card === cleanCard) ?? null
+    if (!sameClaim(current, expected)) return false
+    const updated = [...latest.filter((c) => c.card !== cleanCard), plan.nextClaim]
+    writeLocalClaims(resolvedPaths.claims, updated)
+    return true
+  }, { timeoutMs: lockTimeoutMs, pollMs: lockPollMs, env })
+  if (committed) return finishReply(plan, localLeaseToken(plan.nextClaim))
+  return onConflict()
+}
+
+function planTransferAcceptance({ currentClaim, currentToken, card, owner, host, transferToken, newEffects, repo, branch, now }) {
+  const refuse = (reason, statusLine, extra) => ({ ok: false, reply: { card, transferred: false, reason, ...extra, status: [statusLine] } })
+  if (!currentClaim) {
+    return refuse("no_lease", `${card}: transfer acceptance refused; no lease exists on this card`, { currentOwner: null, currentHost: null, currentToken: null })
+  }
+  const currentHost = currentClaim.host ?? null
+  if (currentClaim.transfer === undefined) {
+    const alreadyAcceptedByCaller = currentClaim.owner === owner && currentHost === host && currentClaim.transferredFrom?.transferToken === transferToken
+    const note = alreadyAcceptedByCaller
+      ? `${card}: transfer ${transferToken.slice(0, 12)} was already accepted by ${owner} on ${host} (live token ${currentToken.slice(0, 12)})`
+      : `${card}: transfer acceptance refused; no planned handoff is active (current owner ${currentClaim.owner})`
+    return refuse("no_active_transfer", note, { currentOwner: currentClaim.owner, currentHost, currentToken, alreadyAcceptedByCaller })
+  }
+  const transferEval = evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host)
+  if (currentToken !== transferToken) {
+    return refuse("stale_transfer_token", `${card}: transfer acceptance refused; transfer token is stale (run drains leases status for the live transfer token)`, {
+      currentOwner: currentClaim.owner,
+      currentHost,
+      currentToken,
+      state: transferEval.state,
+      holds: transferEval.holds,
+      fencingCoverage: transferEval.fencingCoverage,
+    })
+  }
+  if (transferEval.holds[0]?.code === "invalid_transfer_record") {
+    return refuse("invalid_transfer_record", `${card}: transfer acceptance refused; ${transferEval.why}`, {
+      currentOwner: currentClaim.owner,
+      currentHost,
+      currentToken,
+      state: "transfer_held",
+      holds: transferEval.holds,
+      fencingCoverage: transferEval.fencingCoverage,
+    })
+  }
+  const transfer = currentClaim.transfer
+  if (owner === transfer.fromOwner && host === transfer.fromHost) {
+    return refuse("self_accept_forbidden", `${card}: transfer acceptance refused; predecessor ${owner} on ${host} cannot accept its own handoff`, {
+      currentOwner: currentClaim.owner,
+      currentHost,
+      currentToken,
+      state: transferEval.state,
+      fencingCoverage: transferEval.fencingCoverage,
+    })
+  }
+  if (!transfer.toOwners.includes(owner)) {
+    return refuse("scope_mismatch", `${card}: transfer acceptance refused; handoff is scoped to owner(s) ${transfer.toOwners.join(", ")}, not ${owner}`, {
+      currentOwner: currentClaim.owner,
+      currentHost,
+      currentToken,
+      state: transferEval.state,
+      fencingCoverage: transferEval.fencingCoverage,
+    })
+  }
+  if (!transfer.toHosts.includes(host)) {
+    return refuse("scope_mismatch", `${card}: transfer acceptance refused; handoff is scoped to host(s) ${transfer.toHosts.join(", ")}, not ${host}`, {
+      currentOwner: currentClaim.owner,
+      currentHost,
+      currentToken,
+      state: transferEval.state,
+      fencingCoverage: transferEval.fencingCoverage,
+    })
+  }
+  const fxEval = reconcileTransferEffects(transfer.oldEffects, newEffects)
+  const holds = dedupeHolds([...transferEval.holds, ...fxEval.holds])
+  if (holds.length > 0) {
+    const why = holds.map((h) => h.detail).join("; ")
+    return refuse(holds[0].code, `${card}: transfer held (${why}); resolve host release and effect readback before accepting`, {
+      currentOwner: currentClaim.owner,
+      currentHost,
+      currentToken,
+      state: "transfer_held",
+      why,
+      holds,
+      fencingCoverage: fxEval.fencingCoverage,
+    })
+  }
+  const acceptedAt = new Date(now).toISOString()
+  const nextRepo = repo ?? currentClaim.repo
+  const nextBranch = branch ?? currentClaim.branch
+  const transferredFrom = {
+    fromOwner: transfer.fromOwner,
+    fromHost: transfer.fromHost,
+    fromToken: transfer.fromToken,
+    transferToken: currentToken,
+    initiatedAt: transfer.initiatedAt,
+    acceptedAt,
+    hostRelease: transfer.hostRelease,
+    oldEffects: transfer.oldEffects,
+    newEffects,
+    reconciledEffects: fxEval.reconciled,
+    fencingCoverage: fxEval.fencingCoverage,
+  }
+  const nextClaim = {
+    card,
+    owner,
+    host,
+    claimedAt: acceptedAt,
+    ...(nextRepo !== undefined ? { repo: nextRepo } : {}),
+    ...(nextBranch !== undefined ? { branch: nextBranch } : {}),
+    revision: (currentClaim.revision ?? 0) + 1,
+    transferredFrom,
+  }
+  return { ok: true, transfer, previousTransferToken: currentToken, reconciledEffects: fxEval.reconciled, fencingCoverage: fxEval.fencingCoverage, nextClaim }
+}
+
+/**
+ * Atomically completes a scoped planned handoff as the successor after verifying host release and reconciling old/new external
+ * effect readbacks. Single-shot compare-and-swap on `transferToken`: at most one contender can win and every prior token stays invalid.
+ */
+export async function acceptTransfer({ paths, authority, host, card, owner, transferToken, newEffects, repo, branch, now = Date.now(), env, spawn = spawnSync, lockTimeoutMs = LOCAL_LOCK_TIMEOUT_MS, lockPollMs = LOCAL_LOCK_POLL_MS }) {
+  const cleanCard = nonEmptyTrimmed(card)
+  const cleanOwner = nonEmptyTrimmed(owner)
+  const cleanToken = nonEmptyTrimmed(transferToken)
+  if (!cleanCard || !cleanOwner || !cleanToken) {
+    throw { leasesTransferInputInvalid: "accepting a planned handoff requires non-empty card, owner, and transferToken values" }
+  }
+  const normNewEffects = newEffects === undefined || newEffects === null ? null : normalizeEffects(newEffects, "newEffects", "leasesEffectsInvalid")
+
+  const resolvedPaths = paths ?? leasePaths({ env })
+  const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
+  if (auth.kind === "unconfigured_multi_host") {
+    throw { leasesAuthorityRequired: `keepers.json names peer host(s) (${auth.peers.join(", ")}) without a shared repo` }
+  }
+
+  const finishReply = (plan, leaseToken) => ({
+    card: cleanCard,
+    transferred: true,
+    owner: cleanOwner,
+    host: auth.host,
+    leaseToken,
+    previousOwner: plan.transfer.fromOwner,
+    previousHost: plan.transfer.fromHost,
+    previousToken: plan.transfer.fromToken,
+    previousTransferToken: plan.previousTransferToken,
+    reconciledEffects: plan.reconciledEffects,
+    fencingCoverage: plan.fencingCoverage,
+    transferredFrom: plan.nextClaim.transferredFrom,
+    status: [`${cleanCard}: transfer accepted by ${cleanOwner} on ${auth.host}; exclusive lease token rotated (${leaseToken.slice(0, 12)})`],
+  })
+  const onConflict = async () => {
+    const latest = await readLatestSnapshot({ auth, resolvedPaths, card: cleanCard, env, spawn })
+    return conflictReply({ card: cleanCard, flag: "transferred", latest, statusLine: `${cleanCard}: transfer acceptance lost compare-and-swap race (current owner ${latest.currentOwner ?? "none"}); run drains leases status` })
+  }
+
+  if (auth.kind === "git") {
+    const current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, env, spawn })
+    let plan
+    let pushed
+    try {
+      plan = planTransferAcceptance({
+        currentClaim: current.claim,
+        currentToken: current.exists ? current.oid : null,
+        card: cleanCard,
+        owner: cleanOwner,
+        host: auth.host,
+        transferToken: cleanToken,
+        newEffects: normNewEffects,
+        repo,
+        branch,
+        now,
+      })
+      if (!plan.ok) return plan.reply
+      pushed = commitGitClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, oid: current.oid, nextClaim: plan.nextClaim, env, spawn, message: `accept ${cleanCard}` })
+    } finally {
+      current.cleanup()
+    }
+    if (pushed.ok) return finishReply(plan, pushed.commit)
+    return onConflict()
+  }
+
+  const lockFile = resolvedPaths.lock ?? `${resolvedPaths.claims}.lock`
+  const initialClaims = await readClaims(resolvedPaths)
+  const expected = initialClaims.find((c) => c.card === cleanCard) ?? null
+  const expectedToken = expected ? localLeaseToken(expected) : null
+  const plan = planTransferAcceptance({
+    currentClaim: expected,
+    currentToken: expectedToken,
+    card: cleanCard,
+    owner: cleanOwner,
+    host: auth.host,
+    transferToken: cleanToken,
+    newEffects: normNewEffects,
+    repo,
+    branch,
+    now,
+  })
+  if (!plan.ok) return plan.reply
+  const committed = await withLeaseLock(lockFile, async () => {
+    const latest = await readClaims(resolvedPaths)
+    const current = latest.find((c) => c.card === cleanCard) ?? null
+    if (!sameClaim(current, expected)) return false
+    const updated = [...latest.filter((c) => c.card !== cleanCard), plan.nextClaim]
+    writeLocalClaims(resolvedPaths.claims, updated)
+    return true
+  }, { timeoutMs: lockTimeoutMs, pollMs: lockPollMs, env })
+  if (committed) return finishReply(plan, localLeaseToken(plan.nextClaim))
+  return onConflict()
 }
 
 /** Verifies that `leaseToken` still matches the authoritative claim for `card`, `owner`, and `host` before a fenced side effect runs. */
@@ -490,7 +1173,7 @@ export async function verifyLease({ paths, authority, host, card, owner, leaseTo
   return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: existing, currentToken: existing ? localLeaseToken(existing) : null })
 }
 
-/** Reads the authoritative claims store and judges every claim against GitHub's last push and its owner's history. */
+/** Reads the authoritative claims store and judges every claim against GitHub's last push, its owner's history, and any durable planned transfer boundary. */
 export async function leaseStatus({ paths, authority, host, now = Date.now(), env, push = ghLastPush, spawn = spawnSync }) {
   const resolvedPaths = paths ?? leasePaths({ env })
   const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
@@ -499,15 +1182,20 @@ export async function leaseStatus({ paths, authority, host, now = Date.now(), en
     : (await readClaims(resolvedPaths)).map((claim) => ({ claim, leaseToken: localLeaseToken(claim) }))
   const leases = []
   for (const { claim, leaseToken } of records) {
-    const ownerInfo = await inspectOwner(claim, { currentHost: auth.host, env })
-    const pushInfo = invokePush(push, claim, { now, env, spawn })
+    const isTransferring = claim.transfer !== undefined
+    const ownerInfo = isTransferring ? null : await inspectOwner(claim, { currentHost: auth.host, env })
+    const pushInfo = isTransferring ? null : invokePush(push, claim, { now, env, spawn })
+    const assessment = assessLease({ claim, now, push: pushInfo, owner: ownerInfo })
+    const validTransfer = isTransferring && assessment.holds?.[0]?.code !== "invalid_transfer_record"
     leases.push({
       card: claim.card,
       owner: claim.owner,
       ...(claim.host ? { host: claim.host } : {}),
       ...(claim.claimedAt ? { claimedAt: claim.claimedAt } : {}),
       leaseToken,
-      ...assessLease({ claim, now, push: pushInfo, owner: ownerInfo }),
+      ...assessment,
+      ...(validTransfer ? { transfer: summarizeTransfer(claim.transfer, leaseToken, assessment) } : {}),
+      ...(claim.transferredFrom ? { transferredFrom: claim.transferredFrom } : {}),
     })
   }
   return { leases, status: leases.map((l) => `${l.card}: ${l.state} (${l.why})`) }
