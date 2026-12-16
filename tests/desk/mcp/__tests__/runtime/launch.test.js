@@ -500,8 +500,8 @@ test("two-key jidoka catches every worker failure mode and every observer failur
     { workerBehavior: "exit_fail", expectReason: "worker_exit_closed_2", expectObserver: false },
     { workerBehavior: "commit_symlink", expectReason: /symlink_not_allowed:link\.md/u, expectObserver: false },
     { workerBehavior: "delete_expected", expectReason: /missing_expected_file:src\/ledger\.js/u, expectObserver: false },
-    { workerBehavior: "solve", observerBehavior: "reject", expectReason: /observer_rejected:/u, expectObserver: true },
-    { workerBehavior: "solve", observerBehavior: "unobserved", expectReason: /observer_rejected:/u, expectObserver: true },
+    { workerBehavior: "solve", observerBehavior: "reject", expectReason: /observer_rejected:.*defects: Does not sum entries or validate input/u, expectObserver: true },
+    { workerBehavior: "solve", observerBehavior: "unobserved", expectReason: /observer_rejected:Could not check validation\. \| unobserved: TypeError handling/u, expectObserver: true },
     { workerBehavior: "solve", observerBehavior: "bad_json", expectReason: /observer_invalid_json/u, expectObserver: true },
     { workerBehavior: "solve", observerBehavior: "missing_file_cite", expectReason: /observer_cited_missing_files/u, expectObserver: true },
     { workerBehavior: "solve", observerBehavior: "exit_fail", expectReason: /observer_failed_closed_3/u, expectObserver: true },
@@ -1346,6 +1346,7 @@ if (agent === "desk:worker") {
   const unobsCli = makeMockCli({ host: "copilot", workerBehavior: "solve", observerBehavior: "unobserved" })
   const logMissRes = await runLaunch({ workspace: logMissWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: unobsCli }) })
   assert.equal(logMissRes.ok, false)
+  assert.match(logMissRes.status[0], /unobserved: TypeError handling/u)
 
   // Zero-argument default options object (with DESK_FACTORY_HEADLESS=1 in process.env momentarily to return fast without touching host).
   const prevHeadless = process.env.DESK_FACTORY_HEADLESS

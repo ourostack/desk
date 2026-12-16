@@ -204,9 +204,9 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       command("launch", {
         effect: "private",
         exit: (result) => (result.ok ? "ok" : "error"),
-        summary: "Run a disposable desk:worker on an isolated synthetic mission, verify outcomes from primary evidence plus a blind read-only desk:observer, and resume idempotently from ordinary shared Desk and Git state.",
+        summary: "Run a disposable desk:worker and blind desk:observer on an isolated single-job or multi-role organization mission, adopt existing leaders or launch missing roles, expose the live org chart and missing seats, and resume cold from ordinary shared Desk and Git state.",
         flags: {
-          mission: { type: "string", placeholder: "<file>", description: "Path to a generic mission JSON file ({ card, title, brief, branch?, seed?: { files }, verify: { command, files?, expectedFiles? } }); leave out to run the built-in synthetic coding job." },
+          mission: { type: "string", placeholder: "<file>", description: "Path to a single-job mission JSON ({ card, title, brief, verify }) or multi-role organization mission JSON ({ mission, resources, judgment, roles }); leave out to run the built-in synthetic coding job." },
           workspace: { type: "string", placeholder: "<dir>", description: "Isolated empty directory (or existing launch workspace containing desk.git and repo.git); leave out to clean up a temporary folder." },
           desk: { type: "string", placeholder: "<dir>", description: "Existing local shared bare Desk Git repository (or clean clone with a local bare origin); pair with --repo." },
           repo: { type: "string", placeholder: "<dir>", description: "Existing local shared bare target Git repository (or clean clone with a local bare origin); pair with --desk." },
