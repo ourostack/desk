@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1236 — 2026-12-16
+
+Added `drains rehearse` (`rehearse.js`) and lease-token fencing (`leaseToken` on `claimCard` and `leaseStatus`, `claimedAt` on `leaseStatus`, and `verifyLease` in `leases.js`) so operators and agents can rehearse a mission-to-agent-organization launch in a sealed dry-run workspace. The rehearsal exercises dynamic capability-and-authority placement, atomic shared Git CAS single-owner leases, independent `desk:observer` outcome verification via `outcomes.js`, twice-run idempotency, zero-chat cold successor handoff, reciprocal peer observation across failure domains, fail-closed handling for lost observations and unreachable-operator holds, and noncooperating returning-primary behavior against both fenced and unfenced external targets. See [docs/keep-the-work-moving.md](docs/keep-the-work-moving.md#6-mission-to-agent-organization-launch-rehearsal).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1235 — 2026-12-16
 
 Desk's MCP server now vendors Ouro UI v1.3.1153, moved by Ouro Current.
