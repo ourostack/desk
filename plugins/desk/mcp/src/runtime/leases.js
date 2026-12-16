@@ -298,9 +298,9 @@ function readAllGitClaims({ repo, remote, env, spawn }) {
       const [oid] = line.split("\t")
       const cat = runGit(repo, ["cat-file", "-p", `${oid}:claim.json`], { env, spawn })
       if (cat.status !== 0) throw { leasesAuthorityInvalid: gitFailure(cat, "claim.json is missing from lease commit") }
-      claims.push(parseClaimRecord(cat.stdout, null))
+      claims.push({ claim: parseClaimRecord(cat.stdout, null), leaseToken: oid })
     }
-    return claims.sort((a, b) => a.card.localeCompare(b.card))
+    return claims.sort((a, b) => a.claim.card.localeCompare(b.claim.card))
   } finally {
     if (lines.length > 0) {
       runGit(repo, ["update-ref", "--stdin"], { env, spawn, input: lines.map((line) => `delete ${line.split("\t")[1]}\n`).join("") })
@@ -390,6 +390,7 @@ async function decideClaim({ existing, card, owner, host, repo, branch, now, env
         card,
         taken: false,
         owner: result.owner,
+        ...(existing.host ? { host: existing.host } : {}),
         state: assessment.state,
         why: assessment.why,
         ...(assessment.uncertainty ? { uncertainty: assessment.uncertainty } : {}),
@@ -412,6 +413,16 @@ async function decideClaim({ existing, card, owner, host, repo, branch, now, env
 }
 
 const sameClaim = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+const localLeaseToken = (claim) => createHash("sha256").update(JSON.stringify(claim)).digest("hex")
+
+function matchLeaseToken({ card, owner, host, leaseToken, currentClaim, currentToken }) {
+  if (!currentClaim) return { valid: false, reason: "no_lease", card, currentOwner: null, currentHost: null, currentToken: null }
+  const currentHost = currentClaim.host ?? null
+  if (currentToken !== leaseToken) return { valid: false, reason: "stale_token", card, currentOwner: currentClaim.owner, currentHost, currentToken }
+  if (currentClaim.owner !== owner) return { valid: false, reason: "owner_mismatch", card, currentOwner: currentClaim.owner, currentHost, currentToken }
+  if (currentHost && currentHost !== host) return { valid: false, reason: "host_mismatch", card, currentOwner: currentClaim.owner, currentHost, currentToken }
+  return { valid: true, reason: "held_token", card, currentOwner: currentClaim.owner, currentHost, currentToken }
+}
 
 /** Takes a card for a session and records it atomically in the shared Git authority (when configured) or the locked local store. */
 export async function claimCard({ paths, authority, host, card, owner, repo, branch, now = Date.now(), env, push = ghLastPush, spawn = spawnSync, lockTimeoutMs = LOCAL_LOCK_TIMEOUT_MS, lockPollMs = LOCAL_LOCK_POLL_MS }) {
@@ -427,7 +438,7 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
         const decision = await decideClaim({ existing: current.claim, card, owner, host: auth.host, repo, branch, now, env, push, spawn })
         if (!decision.taken) return decision.reply
         const pushed = commitGitClaim({ repo: auth.repo, remote: auth.remote, card, oid: current.oid, nextClaim: decision.nextClaim, env, spawn })
-        if (pushed.ok) return decision.reply
+        if (pushed.ok) return { ...decision.reply, leaseToken: pushed.commit }
       } finally {
         current.cleanup()
       }
@@ -452,26 +463,48 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
       renameWithRetry(tmp, resolvedPaths.claims)
       return true
     }, { timeoutMs: lockTimeoutMs, pollMs: lockPollMs, env })
-    if (committed) return decision.reply
+    if (committed) return { ...decision.reply, leaseToken: localLeaseToken(decision.nextClaim) }
   }
   throw { leasesAuthorityUnavailable: "local lease store remained under contention after repeated compare-and-swap attempts" }
+}
+
+/** Verifies that `leaseToken` still matches the authoritative claim for `card`, `owner`, and `host` before a fenced side effect runs. */
+export async function verifyLease({ paths, authority, host, card, owner, leaseToken, env, spawn = spawnSync }) {
+  const resolvedPaths = paths ?? leasePaths({ env })
+  const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
+  if (auth.kind === "unconfigured_multi_host") {
+    throw { leasesAuthorityRequired: `keepers.json names peer host(s) (${auth.peers.join(", ")}) without a shared repo` }
+  }
+  if (auth.kind === "git") {
+    const current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card, env, spawn })
+    try {
+      return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: current.claim, currentToken: current.exists ? current.oid : null })
+    } finally {
+      current.cleanup()
+    }
+  }
+  const claims = await readClaims(resolvedPaths)
+  const existing = claims.find((c) => c.card === card) ?? null
+  return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: existing, currentToken: existing ? localLeaseToken(existing) : null })
 }
 
 /** Reads the authoritative claims store and judges every claim against GitHub's last push and its owner's history. */
 export async function leaseStatus({ paths, authority, host, now = Date.now(), env, push = ghLastPush, spawn = spawnSync }) {
   const resolvedPaths = paths ?? leasePaths({ env })
   const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
-  const claims = auth.kind === "git"
+  const records = auth.kind === "git"
     ? readAllGitClaims({ repo: auth.repo, remote: auth.remote, env, spawn })
-    : await readClaims(resolvedPaths)
+    : (await readClaims(resolvedPaths)).map((claim) => ({ claim, leaseToken: localLeaseToken(claim) }))
   const leases = []
-  for (const claim of claims) {
+  for (const { claim, leaseToken } of records) {
     const ownerInfo = await inspectOwner(claim, { currentHost: auth.host, env })
     const pushInfo = invokePush(push, claim, { now, env, spawn })
     leases.push({
       card: claim.card,
       owner: claim.owner,
       ...(claim.host ? { host: claim.host } : {}),
+      ...(claim.claimedAt ? { claimedAt: claim.claimedAt } : {}),
+      leaseToken,
       ...assessLease({ claim, now, push: pushInfo, owner: ownerInfo }),
     })
   }

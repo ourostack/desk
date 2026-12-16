@@ -347,6 +347,49 @@
       ]
     },
     {
+      "id": "cli:drains rehearse",
+      "group": "drains-keep-moving",
+      "when": "Rehearsing an organization launch in an isolated dry-run to prove Git CAS leases, independent observer outcomes, cold handoff, reciprocal observation, and fencing",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "rehearse-mission-unreadable",
+          "means": "The mission JSON file passed to --mission could not be read or parsed",
+          "fix": "Pass --mission <file> pointing to a readable JSON mission file, or omit --mission to run the built-in fixture"
+        },
+        {
+          "code": "rehearse-mission-invalid",
+          "means": "The mission specification is missing required fields, has invalid host availability or side-effect states, or violates evaluator independence",
+          "fix": "Fix the field named in the error message in the mission JSON and rerun drains rehearse"
+        },
+        {
+          "code": "rehearse-workspace-unsafe",
+          "means": "The --workspace path is a symlink, not a directory, overlaps real Desk or session state, is non-empty without a rehearsal marker, or holds a different mission",
+          "fix": "Pass a fresh empty directory outside DESK, XDG_STATE_HOME, and COPILOT_HOME, or omit --workspace"
+        },
+        {
+          "code": "rehearse-role-preset-invalid",
+          "means": "Desk's built-in worker.agent.md or observer.agent.md role preset could not be loaded or does not declare independent evaluation",
+          "fix": "Repair or reinstall Desk's agents/worker.agent.md and agents/observer.agent.md files and rerun drains rehearse"
+        },
+        {
+          "code": "rehearse-durable-record-invalid",
+          "means": "A durable rehearsal record file (marker, mission, handoff, effects ledger, or external sink) in --workspace is missing or corrupt",
+          "fix": "Remove the damaged workspace folder or pass a fresh --workspace <dir> and rerun drains rehearse"
+        },
+        {
+          "code": "leases-authority-unavailable",
+          "means": "The isolated bare Git lease authority could not be initialized, reached, or updated",
+          "fix": "Confirm git is available on PATH and the workspace folder is writable, then rerun drains rehearse"
+        },
+        {
+          "code": "leases-authority-invalid",
+          "means": "The isolated bare Git lease authority holds unreadable claim data under refs/leases/*",
+          "fix": "Remove the damaged rehearsal workspace or pass a fresh --workspace <dir>, then rerun drains rehearse"
+        }
+      ]
+    },
+    {
       "id": "cli:drains relays status",
       "group": "drains-relays",
       "when": "Reading each relay's last poll, last fire or merge, spend, and what it waits on, without acting on GitHub",

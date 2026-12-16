@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { removeTree } from "../_remove_tree.js"
-import { LEASE_MS, assessLease, claimCard, ghLastPush, inspectGithubPushPage, inspectOwner, leasePaths, leaseRef, leaseStatus, takeClaim } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
+import { LEASE_MS, assessLease, claimCard, ghLastPush, inspectGithubPushPage, inspectOwner, leasePaths, leaseRef, leaseStatus, takeClaim, verifyLease } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
 
 const owned = []
 const scratch = (prefix) => { const dir = mkdtempSync(path.join(tmpdir(), prefix)); owned.push(dir); return dir }
@@ -532,5 +532,67 @@ test("keepers.json peers without a shared repo refuse host-local claims explicit
     () => claimCard({ paths, card: "t/c", owner: "s1", now: NOW, env, push: () => null }),
     (e) => typeof e.leasesAuthorityRequired === "string" && /mini/.test(e.leasesAuthorityRequired),
   )
+  await assert.rejects(
+    () => verifyLease({ paths, card: "t/c", owner: "s1", leaseToken: "tok", env }),
+    (e) => typeof e.leasesAuthorityRequired === "string" && /mini/.test(e.leasesAuthorityRequired),
+  )
+})
+
+test("claimCard, leaseStatus and verifyLease expose claimedAt and fencing leaseToken across local and shared Git authorities", async () => {
+  const state = scratch("leases-token-local-")
+  const env = { ...process.env, XDG_STATE_HOME: state, COPILOT_HOME: path.join(state, "cop") }
+  const paths = leasePaths({ env })
+  const missingLocal = await verifyLease({ card: "t/missing", owner: "s1", leaseToken: "none", env })
+  assert.deepEqual(missingLocal, { valid: false, reason: "no_lease", card: "t/missing", currentOwner: null, currentHost: null, currentToken: null })
+
+  const localClaim = await claimCard({ paths, card: "t/local", owner: "s1", host: "host-a", now: NOW, env, push: () => null })
+  assert.equal(localClaim.taken, true)
+  assert.match(localClaim.leaseToken, /^[0-9a-f]{64}$/u)
+
+  const localStat = await leaseStatus({ paths, host: "host-a", now: NOW + MIN, env, push: () => null })
+  assert.equal(localStat.leases[0].claimedAt, new Date(NOW).toISOString())
+  assert.equal(localStat.leases[0].leaseToken, localClaim.leaseToken)
+
+  assert.equal((await verifyLease({ paths, card: "t/local", owner: "s1", host: "host-a", leaseToken: localClaim.leaseToken, env })).valid, true)
+  assert.equal((await verifyLease({ paths, card: "t/local", owner: "s1", host: "host-a", leaseToken: "stale", env })).reason, "stale_token")
+  assert.equal((await verifyLease({ paths, card: "t/local", owner: "other", host: "host-a", leaseToken: localClaim.leaseToken, env })).reason, "owner_mismatch")
+  assert.equal((await verifyLease({ paths, card: "t/local", owner: "s1", host: "host-b", leaseToken: localClaim.leaseToken, env })).reason, "host_mismatch")
+
+  // Legacy claim without host or claimedAt still verifies, omits claimedAt in leaseStatus, and omits host on claimCard refusal.
+  writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/legacy", owner: "s9", claimedAt: new Date(NOW).toISOString() }] }))
+  const legacyRefused = await claimCard({ paths, card: "t/legacy", owner: "s2", host: "host-a", now: NOW + MIN, env, push: () => null })
+  assert.equal(legacyRefused.taken, false)
+  assert.equal("host" in legacyRefused, false)
+  writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/legacy", owner: "s9" }] }))
+  const legacyStat = await leaseStatus({ paths, host: "host-a", now: NOW, env, push: () => null })
+  assert.equal("claimedAt" in legacyStat.leases[0], false)
+  assert.equal((await verifyLease({ paths, card: "t/legacy", owner: "s9", host: "host-b", leaseToken: legacyStat.leases[0].leaseToken, env })).valid, true)
+
+  // Shared Git CAS authority exposes commit OID as leaseToken and fences stale tokens after takeover.
+  const { clones, bare, git } = initSharedAuthority()
+  const gitMissing = await verifyLease({ authority: clones.a, host: "host-a", card: "t/none", owner: "s1", leaseToken: "0".repeat(40), env })
+  assert.equal(gitMissing.valid, false)
+  assert.equal(gitMissing.reason, "no_lease")
+
+  const first = await claimCard({ authority: clones.a, host: "host-a", card: "t/fenced", owner: "sa", now: NOW, env, push: () => null })
+  assert.equal(first.taken, true)
+  const refOid = git(clones.a, "--git-dir", bare, "rev-parse", leaseRef("t/fenced")).toString("utf8").trim()
+  assert.equal(first.leaseToken, refOid)
+
+  const gitStat = await leaseStatus({ authority: clones.b, host: "host-b", now: NOW + MIN, env, push: () => null })
+  assert.equal(gitStat.leases[0].claimedAt, new Date(NOW).toISOString())
+  assert.equal(gitStat.leases[0].leaseToken, refOid)
+  assert.equal((await verifyLease({ authority: clones.a, host: "host-a", card: "t/fenced", owner: "sa", leaseToken: first.leaseToken, env })).valid, true)
+
+  const second = await claimCard({ authority: clones.b, host: "host-b", card: "t/fenced", owner: "sb", now: NOW + 3 * LEASE_MS, env, push: () => null })
+  assert.equal(second.taken, true)
+  assert.notEqual(second.leaseToken, first.leaseToken)
+
+  const staleCheck = await verifyLease({ authority: clones.a, host: "host-a", card: "t/fenced", owner: "sa", leaseToken: first.leaseToken, env })
+  assert.equal(staleCheck.valid, false)
+  assert.equal(staleCheck.reason, "stale_token")
+  assert.equal(staleCheck.currentOwner, "sb")
+  assert.equal(staleCheck.currentHost, "host-b")
+  assert.equal(staleCheck.currentToken, second.leaseToken)
 })
 
