@@ -229,7 +229,7 @@ async function assertDoneEvidence(evidence, deskRoot, toolName, card) {
   if (evidence.kind === "non_code") await assertScreenshot(evidence.screenshot, deskRoot, toolName)
   assertCodeRepoEvidence({ toolName, evidence, repos, deskRoot, spawnGit: card.spawnGit, homeDir: card.homeDir, existingRepos: card.existingRepos, created: card.created })
   // A pull request whose repo ships through a release is delivered only once the release has carried it (`delivery-gate.js`).
-  return card.delivery ?? checkDelivery({ toolName, evidence, env: card.env, fetchFn: card.fetchFn, ghRunner: card.ghRunner })
+  return card.delivery ?? checkDelivery({ toolName, evidence, env: card.env, fetchFn: card.fetchFn, ghApi: card.ghApi })
 }
 
 /**
@@ -452,10 +452,10 @@ const NO_DERIVATION = Object.freeze({ changes: new Map(), notes: [], why: new Ma
 
 // A card's steps with their states derived from their pull requests and delegated cards (nothing derived when the body has no readable, non-empty table).
 // `mode` is "close" when the call moves the card to done (every step with a PR is read again).
-async function refreshSteps(body, { deskRoot, person, env, fetchFn, ghRunner, mode }) {
+async function refreshSteps(body, { deskRoot, person, env, fetchFn, ghApi, mode }) {
   const read = readSteps(body)
   if (read.rows === undefined || read.rows.length === 0) return { derived: NO_DERIVATION }
-  return { derived: await deriveSteps(read.rows, { env, fetchFn, ghRunner, mode, cardStatus: cardStatusIn(deskRoot, person) }) }
+  return { derived: await deriveSteps(read.rows, { env, fetchFn, ghApi, mode, cardStatus: cardStatusIn(deskRoot, person) }) }
 }
 
 // The derived cells written into a card file in place, leaving its frontmatter bytes alone; true when a cell changed.
@@ -1104,7 +1104,7 @@ function refuseBodyOnlyKeys(frontmatter) {
   }
 }
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghRunner }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1231,11 +1231,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // (its frontmatter, its step, the refreshed cells, the done check) is built from that second read, so nothing another session wrote during the wait is overwritten.
   const seen = await readMarkdown(filePath)
   const seenRepos = recordedRepos({ ...seen.data, ...(frontmatter ?? {}) }.repos).map((repo) => repo.name)
-  const refresh = await refreshSteps(step === undefined ? seen.content : applyStep(seen.content, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body, { deskRoot, person, env, fetchFn, ghRunner, mode: frontmatter?.status === "done" ? "close" : "ordinary" })
+  const refresh = await refreshSteps(step === undefined ? seen.content : applyStep(seen.content, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body, { deskRoot, person, env, fetchFn, ghApi, mode: frontmatter?.status === "done" ? "close" : "ordinary" })
   // The delivery of a pull request given as done evidence is checked in this same phase, so nothing slow happens after the card is read again.
   const seenCommitted = frontmatter?.status === "done" && seen.data.status === "done" ? readCommittedCard(filePath, spawnGit) : null
   const seenMovingToDone = frontmatter?.status === "done" && (seen.data.status !== "done" || (seenCommitted.onGit && seenCommitted.status !== "done"))
-  const delivery = seenMovingToDone && evidence?.kind === "pr" && typeof evidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ toolName: "task_update", evidence, env, fetchFn, ghRunner }) : null
+  const delivery = seenMovingToDone && evidence?.kind === "pr" && typeof evidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ toolName: "task_update", evidence, env, fetchFn, ghApi }) : null
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (hasRevisionExpectation) {
@@ -1343,7 +1343,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       // Only these can earn the local-only exemption: repos added in this call (or uncommitted edits) never do (`done-evidence.js`).
       existingRepos: committed.state === "present" ? committed.data.repos : existing.data.repos,
       created: committed.data?.created ?? existing.data.created,
-      files: [filePath], spawnGit, homeDir: env.HOME, env, fetchFn, ghRunner,
+      files: [filePath], spawnGit, homeDir: env.HOME, env, fetchFn, ghApi,
     })
     merged.evidence = { kind: evidence.kind, ref: stepsNow === null ? evidence.ref : stepsRef(stepsNow.rows), ...screenshotField(evidence), recorded_at: merged.updated }
     delivered = deliveryAnswer({ data: merged, slug, ref: merged.evidence.ref })
@@ -1628,7 +1628,7 @@ function withArchiveFocus(statusContext, target, result) {
  *
  * Returns: { status: "archived" | "already_archived" | "archive_pending", path, commit? }
  */
-export async function task_archive({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghRunner, moveArchive, openArchiveMove = openArchiveMoveDefault }) {
+export async function task_archive({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, moveArchive, openArchiveMove = openArchiveMoveDefault }) {
   const values = input ?? {}
   const { track, slug } = values
   if (
@@ -1754,7 +1754,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         archiveBump = { status: "cancelled", clearEvidence: uncommittedDoneOnDisk }
       } else {
         // The steps are refreshed from GitHub first; the check then runs against the card as it is after that wait, so a row added meanwhile counts.
-        const refresh = await refreshSteps(sourceCard.content, { deskRoot, person, env, fetchFn, ghRunner, mode: "close" })
+        const refresh = await refreshSteps(sourceCard.content, { deskRoot, person, env, fetchFn, ghApi, mode: "close" })
         const live = await readMarkdown(srcFile)
         const steps = stepsView(applyRefresh(live.content, refresh.derived).body, refresh)
         await assertDoneEvidence(evidence, deskRoot, "task_archive", {
@@ -1766,7 +1766,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           homeDir: env.HOME,
           env,
           fetchFn,
-          ghRunner,
+          ghApi,
           steps,
         })
         archiveBump = { status: "done", evidence: { kind: evidence.kind, ref: steps === null ? evidence.ref : stepsRef(steps.rows), ...screenshotField(evidence) }, derived: refresh.derived }

@@ -26,18 +26,20 @@
 // `not_verified` and the done-gate lets the move through and says so. A desk with no network must still be able to close a task, and a gate
 // that failed closed would make that impossible for as long as GitHub is unreachable. The release workflow and the boot alert are what make an
 // unreleased merge visible; this gate only closes the one door. A pull request GitHub says does not exist is refused: nothing can carry it.
-// Credentials: the requests use GH_TOKEN or GITHUB_TOKEN when set. When neither is, and the caller does not inject its own fetch, the GitHub
-// CLI is asked for a token (3 seconds at most): every signed-in github.com account from gh's hosts.yml (remembered route or repo owner first,
-// then active account, then the rest via `gh auth token --hostname github.com --user <login>`, or `gh auth token --hostname github.com` when
-// hosts.yml names none), falling through when an account cannot see a private repository (404/403 on `/repos/<owner>/<repo>`). Each token goes
-// only into request headers, stays in this process's memory (never logged, printed or written), and charges the spend ledger to its own login.
-// No `gh`, not signed in, a timeout or an empty answer all leave the request anonymous, exactly as before.
+// Credentials and routing: live GitHub reads go through the host's existing repository-scoped `gh api --hostname github.com <route>` route
+// with the caller's environment untouched (placing `<home>/.local/bin` first on `PATH` only when an executable operator `gh` wrapper exists
+// there), so a maintained repository route applies its own identity, spend ledger and controls without Desk enumerating accounts or retrying
+// other credentials after a denial. When `gh` is absent (`ENOENT`), the check falls back once to direct `fetch` (with `GH_TOKEN` or
+// `GITHUB_TOKEN` when set, else anonymous); when `gh` is not signed in and no env token is set, it falls back once to anonymous `fetch` for
+// public repos. Any HTTP 401, 403, 404 on a hidden repo, 429, 5xx or CLI refusal stays `not_verified`. Callers that inject `fetchFn` without
+// `ghApi` use `fetchFn` directly (with `GH_TOKEN`/`GITHUB_TOKEN` or an explicitly injected `ghRunner`) and never run `gh`.
 // Limit: a pull request's first 300 changed files are read; more than that is `not_verified`.
 
 import { execFile } from "node:child_process"
-import { ghLogins } from "../desk/gh-logins.js"
+import { accessSync, constants as fsConstants, statSync } from "node:fs"
+import * as path from "node:path"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
-import { ledgeredFetch, SpendHeld } from "../runtime/spend-ledger.js"
+import { activeLogin, ledgeredFetch, SpendHeld } from "../runtime/spend-ledger.js"
 import { envValue } from "../util/env-value.js"
 
 export const POLICY_PATH = ".desk/delivery.json"
@@ -55,16 +57,11 @@ export function findPullRequests(text) {
 }
 
 const GH_TOKEN_BUDGET_MS = 3000
-const ghState = new WeakMap()
-
-function stateFor(run) {
-  let state = ghState.get(run)
-  if (state === undefined) {
-    state = { tokens: new Map(), routes: new Map() }
-    ghState.set(run, state)
-  }
-  return state
-}
+const GH_API_MAX_BUFFER = 4 * 1024 * 1024
+const GH_HTTP_STATUS = /\bHTTP\s+(\d{3})\b/u
+const GH_NOT_LOGGED_IN = /not logged into any GitHub hosts|To get started with GitHub CLI|no oauth token/iu
+const AUTH_REQUEST_URL = /https?:\/\/\S*authorization_request=\S*/giu
+const ghTokens = new WeakMap()
 
 // Asks `gh` (through `exec`, a test seam) and resolves with what it printed; rejects on any error, including the time limit.
 export function makeRunGh(exec = execFile) {
@@ -73,24 +70,88 @@ export function makeRunGh(exec = execFile) {
       exec("gh", args, { timeout: GH_TOKEN_BUDGET_MS, maxBuffer: 65536, windowsHide: true }, (error, stdout) => (error === null ? resolve(String(stdout)) : reject(error)))
     })
 }
-const runGh = makeRunGh()
-// istanbul ignore next -- the real `gh` is chosen only when no fetch was injected; every test injects its own.
-const defaultRunner = (fetchFn) => (fetchFn === undefined ? runGh : undefined)
+
+function hasLocalGhWrapper(localBin, platform) {
+  if (platform === "win32") {
+    for (const name of ["gh.exe", "gh.com"]) {
+      try {
+        if (statSync(path.join(localBin, name)).isFile()) return true
+      } catch {
+        // Try next candidate.
+      }
+    }
+    return false
+  }
+  const candidate = path.join(localBin, "gh")
+  try {
+    if (!statSync(candidate).isFile()) return false
+    accessSync(candidate, fsConstants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Prepares the child env for repository-scoped `gh api`: leaves all host tokens and controls untouched, and puts `<home>/.local/bin` first
+// on PATH/Path only when an executable operator `gh` wrapper lives there (reading `<home>` only from `env`, never real `os.homedir()`).
+function ghChildEnv(env, platform) {
+  const value = (name) => {
+    const found = envValue(env, name, platform)
+    return typeof found === "string" && found.trim() !== "" ? found : ""
+  }
+  const home = value("HOME") || (platform === "win32" ? value("USERPROFILE") : "")
+  if (home === "") return env
+  const localBin = path.join(home, ".local", "bin")
+  if (!hasLocalGhWrapper(localBin, platform)) return env
+  const childEnv = { ...env }
+  const pathKey = platform === "win32" ? (Object.keys(childEnv).find((key) => key.toLowerCase() === "path") ?? "Path") : "PATH"
+  const delim = platform === "win32" ? ";" : ":"
+  const existing = typeof childEnv[pathKey] === "string" ? childEnv[pathKey] : ""
+  const norm = (entry) => {
+    const trimmed = entry.replace(/[\\/]+$/u, "")
+    return platform === "win32" ? trimmed.toLowerCase() : trimmed
+  }
+  const targetNorm = norm(localBin)
+  const rest = existing.split(delim).filter((entry) => entry !== "" && norm(entry) !== targetNorm)
+  childEnv[pathKey] = [localBin, ...rest].join(delim)
+  return childEnv
+}
+
+const firstLine = (errText, error) =>
+  (errText.split(/\r?\n/u)[0] || error.message || "gh api failed")
+    .replace(AUTH_REQUEST_URL, "<redacted>")
+    .trim()
+    .slice(0, 160)
+
+// Performs one read-only repository-scoped `gh api` call through the host's existing `gh` route without modifying credentials or retrying denials.
+export function makeRunGhApi(exec = execFile) {
+  return (route, accept, { env, budgetMs, platform }) =>
+    new Promise((resolve) => {
+      const args = ["api", "--hostname", "github.com", route, "-H", `Accept: ${accept}`]
+      exec("gh", args, { timeout: budgetMs, maxBuffer: GH_API_MAX_BUFFER, windowsHide: true, env: ghChildEnv(env, platform) }, (error, stdout, stderr) => {
+        if (error === null) return resolve({ ok: true, status: 200, body: String(stdout) })
+        if (error.code === "ENOENT") return resolve({ fallback: "enoent" })
+        const errText = String(stderr ?? "").trim()
+        const http = GH_HTTP_STATUS.exec(errText)
+        if (http !== null) return resolve({ ok: false, status: Number(http[1]), body: "" })
+        if (GH_NOT_LOGGED_IN.test(errText)) return resolve({ fallback: "unauthenticated", detail: firstLine(errText, error) })
+        resolve({ ok: false, status: 0, body: "", detail: firstLine(errText, error) })
+      })
+    })
+}
+const runGhApi = makeRunGhApi()
 
 const GH_FAILURE_MEMORY_MS = 60000
 
-// The token `gh` holds for github.com (for `login`, or the active account when `login` is ""), or undefined. A token is kept for the life of
-// the process; a failure is remembered for a minute (so one slow or signed-out `gh` is not asked again on every call, yet a later `gh auth login`
-// is noticed), and concurrent callers for the same `(run, login)` share the one lookup in flight. `now` is a test seam.
-function ghToken(run, login, now) {
-  const tokens = stateFor(run).tokens
-  const hit = tokens.get(login)
+// The token `gh` holds for github.com (used only when a caller injects `ghRunner` beside `fetchFn`), or undefined. Kept for the life of the
+// process; a failure is remembered for a minute, and concurrent callers share the one lookup in flight. `now` is a test seam.
+function ghToken(run, now) {
+  const hit = ghTokens.get(run)
   if (hit !== undefined && (hit.token !== undefined || hit.pending || now() - hit.at < GH_FAILURE_MEMORY_MS)) return hit.promise
-  const args = login === "" ? ["auth", "token", "--hostname", "github.com"] : ["auth", "token", "--hostname", "github.com", "--user", login]
   const entry = { pending: true, token: undefined, at: now() }
   entry.promise = (async () => {
     try {
-      entry.token = String(await run(args)).trim() || undefined
+      entry.token = String(await run(["auth", "token", "--hostname", "github.com"])).trim() || undefined
     } catch {
       entry.token = undefined
     }
@@ -98,72 +159,34 @@ function ghToken(run, login, now) {
     entry.at = now()
     return entry.token
   })()
-  tokens.set(login, entry)
+  ghTokens.set(run, entry)
   return entry.promise
 }
 
-// A token `gh` handed out for `login` was refused (revoked, or another account is now signed in): forget only that login's token for a minute.
-function forgetGhToken(run, login, now) {
-  stateFor(run).tokens.set(login, { pending: false, token: undefined, at: now(), promise: Promise.resolve(undefined) })
+// A token `gh` handed out was refused: forget it, and treat that as a failed lookup for a minute.
+function forgetGhToken(run, now) {
+  ghTokens.set(run, { pending: false, token: undefined, at: now(), promise: Promise.resolve(undefined) })
 }
 
-// Signed-in github.com logins from gh's local hosts.yml (active account first), reading only locations named in `env` so an empty test `env` never touches the real home.
-function signedInGithubLogins(env, platform) {
-  const get = (name) => {
-    const value = envValue(env, name, platform)
-    return typeof value === "string" && value.trim() !== "" ? value : ""
+async function send(ask, route, accept) {
+  if (ask.ghApi !== undefined) {
+    const answer = await ask.ghApi(route, accept, { env: ask.env, budgetMs: ask.budgetMs, platform: ask.platform })
+    if (answer.fallback === "enoent") {
+      ask.ghApi = undefined
+    } else if (answer.fallback === "unauthenticated") {
+      if (ask.token === undefined) ask.ghApi = undefined
+      else return { status: 0, body: "", detail: answer.detail }
+    } else {
+      return answer
+    }
   }
-  if (get("GH_CONFIG_DIR") || get("XDG_CONFIG_HOME")) return ghLogins({ env, platform, host: "github.com" })
-  const sources = []
-  if (platform === "win32" && get("APPDATA")) sources.push({ env, platform })
-  for (const name of ["HOME", "USERPROFILE"]) {
-    const home = get(name)
-    if (home) sources.push({ env: {}, platform: "linux", homeDir: home })
-  }
-  for (const source of sources) {
-    const found = ghLogins({ ...source, host: "github.com" })
-    if (found.length > 0) return found
-  }
-  return []
-}
-
-// Candidate gh logins for `repo`, best first: remembered repo route, remembered owner route, login matching the owner, then remaining hosts.yml logins (active first).
-// Returns `[""]` when hosts.yml names no github.com account, so `gh auth token --hostname github.com` still runs as before.
-function candidateLogins(repo, env, run, platform) {
-  const logins = signedInGithubLogins(env, platform)
-  if (logins.length === 0) return [""]
-  const repoKey = repo.toLowerCase()
-  const ownerKey = repoKey.split("/")[0]
-  const byLower = new Map(logins.map((login) => [login.toLowerCase(), login]))
-  const routes = stateFor(run).routes
-  const preferred = [routes.get(`repo:${repoKey}`), routes.get(`owner:${ownerKey}`), byLower.get(ownerKey)]
-    .map((name) => (name === undefined ? undefined : byLower.get(name.toLowerCase())))
-    .filter((name) => name !== undefined)
-  return [...new Set([...preferred, ...logins])]
-}
-
-function rememberRoute(run, repo, login) {
-  if (login === "") return
-  const repoKey = repo.toLowerCase()
-  const routes = stateFor(run).routes
-  routes.set(`repo:${repoKey}`, login)
-  routes.set(`owner:${repoKey.split("/")[0]}`, login)
-}
-
-function makeAsk({ fetchImpl, env, budgetMs, token, gh }) {
-  const ask = { fetchFn: fetchImpl, ledgered: undefined, budgetMs, token, gh }
-  ask.ledgered = ledgeredFetch(ask.fetchFn, { env, login: () => (ask.gh === undefined ? "" : ask.gh.login), label: "desk-gate" })
-  return ask
-}
-
-async function send({ fetchFn, ledgered, budgetMs, token }, route, accept) {
   const headers = { "User-Agent": "desk-delivery-gate", Accept: accept }
-  if (token !== undefined) headers.Authorization = `Bearer ${token.trim()}`
+  if (ask.token !== undefined) headers.Authorization = `Bearer ${ask.token.trim()}`
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), budgetMs)
+  const timer = setTimeout(() => controller.abort(), ask.budgetMs)
   try {
     // A request with a token spends that account's quota, so it goes through the spend ledger; an anonymous one spends no account's.
-    const response = await (token === undefined ? fetchFn : ledgered)(`https://api.github.com${route}`, { headers, signal: controller.signal })
+    const response = await (ask.token === undefined ? ask.fetchFn : ask.ledgered)(`https://api.github.com${route}`, { headers, signal: controller.signal })
     return { status: response.status, body: response.status === 200 ? await response.text() : "" }
   } catch (error) {
     if (error instanceof SpendHeld) throw error
@@ -173,12 +196,13 @@ async function send({ fetchFn, ledgered, budgetMs, token }, route, accept) {
   }
 }
 
-// `ask.token` is the token in use; `ask.gh` is set only when it came from `gh`. A 401 on a `gh` token drops it and repeats the request once
-// anonymously, so a revoked token cannot turn a public repo into not_verified. A token from the environment is the caller's choice and stays.
+// `ask.token` is the token in use; `ask.gh` is set only when it came from an injected `ghRunner`. A 401 on that token drops it and repeats
+// the request once anonymously, so a revoked token cannot turn a public repo into not_verified. A token from the environment or a `gh api`
+// denial is left alone.
 async function github(ask, route, accept = "application/vnd.github+json") {
   const answer = await send(ask, route, accept)
   if (answer.status !== 401 || ask.gh === undefined) return answer
-  forgetGhToken(ask.gh.run, ask.gh.login, ask.gh.now)
+  forgetGhToken(ask.gh.run, ask.gh.now)
   ask.gh = undefined
   ask.token = undefined
   return send(ask, route, accept)
@@ -191,9 +215,9 @@ const parse = (text) => {
     return null
   }
 }
-const why = (status) => (status === 0 ? "unreachable" : `HTTP ${status}`)
+const why = (answer) => (answer.status !== 0 ? `HTTP ${answer.status}` : answer.detail || "unreachable")
 const notVerified = (reason) => ({ status: "not_verified", reason })
-const hiddenReason = (repo, status) => `${repo} is not visible to GitHub requests from here (${why(status)}), so whether it declares delivery rules is unknown; set GH_TOKEN or sign in with gh (gh auth login) for a private repo`
+const hiddenReason = (repo, answer) => `${repo} is not visible to GitHub requests from here (${why(answer)}), so whether it declares delivery rules is unknown; set GH_TOKEN or sign in with gh (gh auth login) for a private repo`
 
 // A glob over repo-relative paths: `**` matches across folders, `*` and `?` stay inside one folder.
 function globToRegExp(glob) {
@@ -222,7 +246,8 @@ function usableRule(rule) {
  * Is pull request `repo`#`number` delivered? Never throws. `{ status: "delivered", basis }` (`basis` says why: "no delivery rule declared",
  * "merge", the label), `{ status: "undelivered", unmet: [{ paths, delivered_at, need }], merged, state? }` with a ready sentence in `need` (`state` is "open" or "closed" for a pull request that is not merged),
  * `{ status: "not_verified", reason }` when GitHub could not answer, `{ status: "not_found" }` for a pull request GitHub does not know.
- * `fetchFn`, `budgetMs` (per request), `ghRunner` (asks `gh` for a token), `now` (the clock) and `platform` are test seams; a caller that injects `fetchFn` without `ghRunner` never runs `gh`.
+ * `fetchFn`, `budgetMs` (per request), `ghApi` (repository-scoped `gh api`), `ghRunner` (asks `gh` for a token beside `fetchFn`), `now` and `platform`
+ * are test seams; a caller that injects `fetchFn` without `ghApi` or `ghRunner` never runs `gh`.
  */
 export async function prDelivery(input) {
   try {
@@ -234,87 +259,24 @@ export async function prDelivery(input) {
   }
 }
 
-async function readWithAsk(ask, repo, prRoute, repoRoute) {
-  const prAnswer = await github(ask, prRoute)
+async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs = REQUEST_BUDGET_MS, ghRunner, ghApi, now = Date.now, platform = process.platform }) {
+  const envToken = [env.GH_TOKEN, env.GITHUB_TOKEN].find((value) => typeof value === "string" && value.trim() !== "")
+  // istanbul ignore next -- outside a node:test run the real `gh api` route is chosen; every test injects its own seam.
+  const api = ghApi ?? (fetchFn === undefined && ghRunner === undefined ? runGhApi : undefined)
+  const fromGh = api !== undefined || envToken !== undefined || ghRunner === undefined ? undefined : await ghToken(ghRunner, now)
+  // istanbul ignore next -- outside a node:test run the real fetch is used; every test hands its own.
+  const ask = { fetchFn: fetchFn ?? globalThis.fetch, ledgered: undefined, budgetMs, token: envToken ?? fromGh, gh: undefined, ghApi: api, env, platform }
+  ask.ledgered = ledgeredFetch(ask.fetchFn, { env, login: () => (ask.gh === undefined ? "" : activeLogin(env)), label: "desk-gate" })
+  if (fromGh !== undefined) ask.gh = { run: ghRunner, now }
+  // The pull request comes first: it must exist, and its base branch says which copy of the rules applies.
+  const prAnswer = await github(ask, `/repos/${repo}/pulls/${number}`)
   if (prAnswer.status === 404) {
     // A private or hidden repo also answers 404, so "no such pull request" is believed only when the repo itself is visible.
-    const visible = await github(ask, repoRoute)
-    return { done: visible.status === 200 ? { status: "not_found" } : notVerified(hiddenReason(repo, visible.status)) }
+    const visible = await github(ask, `/repos/${repo}`)
+    return visible.status === 200 ? { status: "not_found" } : notVerified(hiddenReason(repo, visible))
   }
-  return { ask, prAnswer }
-}
-
-// Resolves the pull request (and the `ask` context that read it) across signed-in github.com accounts when no explicit env token was supplied.
-// Only falls through to the next signed-in account when `/repos/<repo>` itself is hidden (404/403) or a token is revoked (401); an account
-// that can see the repo (200) and gets 404 for the PR proves `{ status: "not_found" }`. A SpendHeld on the first tried account is never
-// routed around onto another account's quota; once an earlier account confirmed the repo is hidden, a later account's SpendHeld stays explicit.
-async function readPullRequest({ repo, number, env, fetchImpl, budgetMs, runner, envToken, now, platform }) {
-  const prRoute = `/repos/${repo}/pulls/${number}`
-  const repoRoute = `/repos/${repo}`
-  if (envToken !== undefined || runner === undefined) {
-    return readWithAsk(makeAsk({ fetchImpl, env, budgetMs, token: envToken, gh: undefined }), repo, prRoute, repoRoute)
-  }
-
-  let hiddenStatus = null
-  let heldError = null
-  const trySend = async (ask, route) => {
-    try {
-      return await send(ask, route, "application/vnd.github+json")
-    } catch (error) {
-      if (hiddenStatus === null) throw error
-      heldError ??= error
-      return null
-    }
-  }
-  for (const login of candidateLogins(repo, env, runner, platform)) {
-    const token = await ghToken(runner, login, now)
-    if (token === undefined) continue
-    const ask = makeAsk({ fetchImpl, env, budgetMs, token, gh: { run: runner, login, now } })
-    const prAnswer = await trySend(ask, prRoute)
-    if (prAnswer === null) continue
-    if (prAnswer.status === 401) {
-      forgetGhToken(runner, login, now)
-      continue
-    }
-    if (prAnswer.status === 404 || prAnswer.status === 403) {
-      const visible = await trySend(ask, repoRoute)
-      if (visible === null) continue
-      if (visible.status === 401) {
-        forgetGhToken(runner, login, now)
-        continue
-      }
-      if (visible.status === 200) {
-        rememberRoute(runner, repo, login)
-        return prAnswer.status === 404 ? { done: { status: "not_found" } } : { ask, prAnswer }
-      }
-      if (visible.status === 404 || visible.status === 403) {
-        hiddenStatus = visible.status
-        continue
-      }
-      return { done: notVerified(hiddenReason(repo, visible.status)) }
-    }
-    if (prAnswer.status === 200) rememberRoute(runner, repo, login)
-    return { ask, prAnswer }
-  }
-
-  if (heldError !== null) throw heldError
-  if (hiddenStatus !== null) return { done: notVerified(hiddenReason(repo, hiddenStatus)) }
-
-  // No signed-in gh account gave a usable token (signed out, missing gh, or all tokens were 401): fall back once anonymously for public repos.
-  return readWithAsk(makeAsk({ fetchImpl, env, budgetMs, token: undefined, gh: undefined }), repo, prRoute, repoRoute)
-}
-
-async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs = REQUEST_BUDGET_MS, ghRunner, now = Date.now, platform = process.platform }) {
-  const runner = ghRunner ?? defaultRunner(fetchFn)
-  const envToken = [env.GH_TOKEN, env.GITHUB_TOKEN].find((value) => typeof value === "string" && value.trim() !== "")
-  // istanbul ignore next -- outside a node:test run the real fetch is used; every test hands its own.
-  const fetchImpl = fetchFn ?? globalThis.fetch
-  // The pull request comes first: it must exist, and its base branch says which copy of the rules applies.
-  const fetched = await readPullRequest({ repo, number, env, fetchImpl, budgetMs, runner, envToken, now, platform })
-  if (fetched.done !== undefined) return fetched.done
-  const { ask, prAnswer } = fetched
   const pr = prAnswer.status === 200 ? parse(prAnswer.body) : null
-  if (pr === null || !Array.isArray(pr.labels)) return notVerified(`pull request ${repo}#${number} could not be read from GitHub (${why(prAnswer.status)})`)
+  if (pr === null || !Array.isArray(pr.labels)) return notVerified(`pull request ${repo}#${number} could not be read from GitHub (${why(prAnswer)})`)
 
   // Not merged is never delivered, whatever the rules say.
   if (!pr.merged_at) return { status: "undelivered", unmet: [{ need: "be merged" }], merged: false, state: pr.state === "closed" ? "closed" : "open" }
@@ -327,12 +289,12 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
   if (policyAnswer.status === 404) {
     // A private or hidden repo also answers 404, so "no rules" is believed only when the repo itself is visible.
     const visible = await github(ask, `/repos/${repo}`)
-    if (visible.status !== 200) return notVerified(hiddenReason(repo, visible.status))
+    if (visible.status !== 200) return notVerified(hiddenReason(repo, visible))
     if (baseRef !== "" && parse(visible.body)?.default_branch !== baseRef) policyAnswer = await rulesAt("")
   }
   let rules = null
   if (policyAnswer.status !== 404) {
-    if (policyAnswer.status !== 200) return notVerified(`${repo}'s delivery rules could not be read from GitHub (${why(policyAnswer.status)})`)
+    if (policyAnswer.status !== 200) return notVerified(`${repo}'s delivery rules could not be read from GitHub (${why(policyAnswer)})`)
     const policy = parse(policyAnswer.body)
     rules = Array.isArray(policy?.rules) ? policy.rules.map(usableRule) : []
     if (rules.length === 0 || rules.includes(null)) return notVerified(`${repo}'s ${POLICY_PATH} is not a usable delivery policy (every rule needs \`paths\` and a \`delivered_at\` of kind merge or github_label)`)
@@ -347,7 +309,7 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
   for (let page = 1; page <= FILE_PAGES; page += 1) {
     const filesAnswer = await github(ask, `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`)
     const files = filesAnswer.status === 200 ? parse(filesAnswer.body) : null
-    if (!Array.isArray(files)) return notVerified(`the files of ${repo}#${number} could not be read from GitHub (${why(filesAnswer.status)})`)
+    if (!Array.isArray(files)) return notVerified(`the files of ${repo}#${number} could not be read from GitHub (${why(filesAnswer)})`)
     changed.push(...files.map((file) => String(file?.filename ?? "")).filter((name) => name !== ""))
     if (files.length < 100) break
     if (page === FILE_PAGES) return notVerified(`${repo}#${number} changes more than ${FILE_PAGES * 100} files, so its rules cannot be matched`)
@@ -370,16 +332,16 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
 }
 
 /**
- * The done-gate's use of `prDelivery`: null when `evidence` is not a GitHub pull request URL (or a node:test run gave no fetch), otherwise
+ * The done-gate's use of `prDelivery`: null when `evidence` is not a GitHub pull request URL (or a node:test run gave no fetch or ghApi), otherwise
  * the answer, thrown as a refusal naming the pull request when it is `undelivered` or `not_found`. The caller reports `not_verified`.
  */
-export async function checkDelivery({ toolName, evidence, env = process.env, fetchFn, budgetMs, ghRunner, now, platform }) {
+export async function checkDelivery({ toolName, evidence, env = process.env, fetchFn, budgetMs, ghRunner, ghApi, now, platform }) {
   const match = evidence.kind === "pr" ? GITHUB_PR.exec(evidence.ref.trim()) : null
   if (match === null) return null
-  if (fetchFn === undefined && looksLikeNodeTestRunner(env)) return null
+  if (fetchFn === undefined && ghApi === undefined && looksLikeNodeTestRunner(env)) return null
   const repo = `${match[1]}/${match[2]}`
   const number = Number(match[3])
-  const answer = await prDelivery({ repo, number, env, fetchFn, budgetMs, ghRunner, now, platform })
+  const answer = await prDelivery({ repo, number, env, fetchFn, budgetMs, ghRunner, ghApi, now, platform })
   if (answer.status === "not_found") throw Object.assign(new Error(`${toolName}: Supply the URL of the pull request that did the work: ${evidence.ref.trim()} does not exist on GitHub, so nothing can carry it. Supply the URL of the pull request that did the work.`), { code: "delivery_gate_supply_the_url_of_the" })
   if (answer.status === "undelivered") {
     const need = answer.unmet.map((entry) => entry.need).join(" and ")
