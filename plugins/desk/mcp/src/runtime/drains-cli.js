@@ -15,6 +15,7 @@ import { readKeeperInputs } from "./keeper-inputs.js"
 import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
 import { claimCard, leasePaths, leaseStatus } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
+import { runLaunch } from "./launch.js"
 import { runRehearsal } from "./rehearse.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
@@ -199,6 +200,22 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }),
       command("rehearse", { effect: "private", exit: (result) => (result.ok ? "ok" : "error"), summary: "Rehearse a mission-to-agent-organization launch in an isolated dry-run with shared Git CAS leases, independent desk:observer evaluation, cold successor handoff, reciprocal observation and failure-domain fencing.", flags: { mission: { type: "string", placeholder: "<file>", description: "Path to a generic mission spec JSON file; leave out to run the built-in synthetic multi-domain fixture." }, workspace: { type: "string", placeholder: "<dir>", description: "Isolated empty directory (or existing rehearsal workspace) to keep durable Desk cards and the bare Git lease authority; leave out to clean up a temporary folder." } }, examples: ["rehearse", "rehearse --mission mission.json", "rehearse --workspace ./rehearsal"] }, async (input) => {
         return leaseFile(() => runRehearsal({ missionPath: input.mission, workspace: input.workspace, now: now(), env }))
+      }),
+      command("launch", {
+        effect: "private",
+        exit: (result) => (result.ok ? "ok" : "error"),
+        summary: "Run a disposable desk:worker on an isolated synthetic mission, verify outcomes from primary evidence plus a blind read-only desk:observer, and resume idempotently from ordinary shared Desk and Git state.",
+        flags: {
+          mission: { type: "string", placeholder: "<file>", description: "Path to a generic mission JSON file ({ card, title, brief, branch?, seed?: { files }, verify: { command, files?, expectedFiles? } }); leave out to run the built-in synthetic coding job." },
+          workspace: { type: "string", placeholder: "<dir>", description: "Isolated empty directory (or existing launch workspace containing desk.git and repo.git); leave out to clean up a temporary folder." },
+          desk: { type: "string", placeholder: "<dir>", description: "Existing local shared bare Desk Git repository (or clean clone with a local bare origin); pair with --repo." },
+          repo: { type: "string", placeholder: "<dir>", description: "Existing local shared bare target Git repository (or clean clone with a local bare origin); pair with --desk." },
+          host: { type: "enum", values: ["auto", "copilot", "claude"], default: "auto", description: "Supported host CLI for the disposable desk:worker and desk:observer processes." },
+          "timeout-ms": { type: "number", min: 1000, max: 1800000, default: 180000, placeholder: "<ms>", description: "Per-agent process timeout in milliseconds." },
+        },
+        examples: ["launch", "launch --workspace ./trial", "launch --desk ./trial/desk.git --repo ./trial/repo.git --mission mission.json"],
+      }, async (input) => {
+        return leaseFile(() => runLaunch({ missionPath: input.mission, workspace: input.workspace, desk: input.desk, repo: input.repo, host: input.host, timeoutMs: input["timeout-ms"], now: now(), env }))
       }),
       command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed, ownerless or unverified claims, unfinished card work without a verified active claim and a silent peer.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })

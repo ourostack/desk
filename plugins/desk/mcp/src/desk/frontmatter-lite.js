@@ -24,11 +24,16 @@
 // Remaining divergence: other invalid YAML that js-yaml rejects (for example
 // a plain value that itself contains ": ") is read here rather than rejected.
 
-const KEY_LINE_RE = /^([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$/
+const INDENTED_KEY_RE = /^([ \t]*)([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$/
+const CONFLICT_MARKER_RE = /^(?:<{7}(?:[ \t]|$)|={7}[ \t]*$|>{7}(?:[ \t]|$))/u
 const TIMESTAMP_RE =
   /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{1,2}:\d{2}:\d{2}(?:\.\d+)?)[ \t]*(Z|[+-]\d{1,2}(?::\d{2})?)?)?$/
 const INTEGER_RE = /^[-+]?\d+$/
 const BLOCK_SCALAR_RE = /^([|>])([+-]?)(?:[ \t]+#.*)?$/
+
+function leadingIndent(line) {
+  return /^[ \t]*/.exec(line)[0].length
+}
 
 function malformed(what) {
   return new Error(`frontmatter: ${what}`)
@@ -85,9 +90,14 @@ function plainScalar(raw) {
 // How far `[`/`{` nesting is open after `text`, ignoring quoted runs.
 function flowDepth(text, depth = 0) {
   let quote = null
-  for (const char of text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]
     if (quote !== null) {
-      if (char === quote) quote = null
+      if (quote === '"' && char === "\\") { i += 1; continue }
+      if (char === quote) {
+        if (quote === "'" && text[i + 1] === "'") { i += 1; continue }
+        quote = null
+      }
     } else if (char === '"' || char === "'") {
       quote = char
     } else if (char === "[" || char === "{") {
@@ -166,41 +176,144 @@ function operatingFlowList(value) {
   return items
 }
 
-export function parseFrontmatterLite(text) {
-  const normalized = String(text).replace(/\r\n/g, "\n")
-  const lines = normalized.split("\n")
-  if (lines[0].trim() !== "---") {
-    return { data: {}, content: normalized, matter: "" }
+function splitTopLevel(text, delimiter) {
+  const parts = []
+  let start = 0
+  let quote = null
+  let depth = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote !== null) {
+      if (quote === '"' && ch === "\\") { i += 1; continue }
+      if (ch === quote) {
+        if (quote === "'" && text[i + 1] === "'") { i += 1; continue }
+        quote = null
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === "[" || ch === "{") {
+      depth += 1
+    } else if (ch === "]" || ch === "}") {
+      depth -= 1
+    } else if (depth === 0 && ch === delimiter) {
+      parts.push(text.slice(start, i))
+      start = i + 1
+    }
   }
+  parts.push(text.slice(start))
+  return parts
+}
 
-  // Like gray-matter, a block with no closing `---` runs to the end of the file.
-  let close = lines.findIndex((line, index) => index > 0 && line.trim() === "---")
-  if (close === -1) close = lines.length
-  const matterLines = lines.slice(1, close)
+function parseFlowValue(rawVal) {
+  if (rawVal.startsWith('"') || rawVal.startsWith("'")) return quoted(rawVal, rawVal[0])
+  if (rawVal.startsWith("{")) return parseFlowMapping(rawVal)
+  if (rawVal.startsWith("[")) return parseFlowSequence(rawVal)
+  return plainScalar(rawVal)
+}
+
+function parseFlowSequence(collection) {
+  const inner = withoutFlowComments(collection).trim().slice(1, -1).trim()
+  if (inner === "") return []
+  return splitTopLevel(inner, ",").map((item) => item.trim()).filter(Boolean).map(parseFlowValue)
+}
+
+function parseFlowMapping(collection) {
+  const inner = withoutFlowComments(collection).trim().slice(1, -1).trim()
+  const out = {}
+  if (inner === "") return out
+  for (const rawEntry of splitTopLevel(inner, ",")) {
+    const entry = rawEntry.trim()
+    if (entry === "") continue
+    const colon = splitTopLevel(entry, ":")
+    const rawKey = colon[0].trim()
+    const key = rawKey.startsWith('"') || rawKey.startsWith("'") ? quoted(rawKey, rawKey[0]) : rawKey
+    if (Object.hasOwn(out, key)) throw malformed("a duplicate key")
+    out[key] = colon.length < 2 ? null : parseFlowValue(entry.slice(colon[0].length + 1).trim())
+  }
+  return out
+}
+
+function flowClosedCleanly(collection) {
+  const text = withoutFlowComments(collection).trim()
+  let quote = null
+  let depth = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote !== null) {
+      if (quote === '"' && ch === "\\") { i += 1; continue }
+      if (ch === quote) {
+        if (quote === "'" && text[i + 1] === "'") { i += 1; continue }
+        quote = null
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === "[" || ch === "{") {
+      depth += 1
+    } else if (ch === "]" || ch === "}") {
+      depth -= 1
+      if (depth === 0 && i !== text.length - 1) return false
+    }
+  }
+  return quote === null && depth === 0
+}
+
+function validateStrictValue(value) {
+  if (value === "" || value.startsWith("#")) return
+  if (value.startsWith('"') || value.startsWith("'")) { quoted(value, value[0]); return }
+  if ((value.startsWith("[") || value.startsWith("{")) && !flowClosedCleanly(value)) {
+    throw malformed("trailing text or unbalanced flow collection")
+  }
+}
+
+function validateStrictSequence(body, childIndent) {
+  for (const line of body) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue
+    const indent = leadingIndent(line)
+    if (indent < childIndent) throw malformed("misaligned sequence item")
+    if (indent === childIndent) {
+      const seq = /^[ \t]*-(?:[ \t]+(.*))?$/u.exec(line)
+      if (!seq) throw malformed("an invalid sequence item")
+      const rest = (seq[1] ?? "").trim()
+      const nestedKey = INDENTED_KEY_RE.exec(rest)
+      validateStrictValue(nestedKey ? (nestedKey[3] ?? "").trim() : rest)
+    } else {
+      const nestedKey = INDENTED_KEY_RE.exec(line)
+      validateStrictValue(nestedKey ? (nestedKey[3] ?? "").trim() : line.trim())
+    }
+  }
+}
+
+function parseMapping(matterLines, startIndent, strict) {
   const data = {}
   for (let index = 0; index < matterLines.length; index += 1) {
-    const match = KEY_LINE_RE.exec(matterLines[index])
-    if (!match) continue
-    const [, key, raw = ""] = match
+    const line = matterLines[index]
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue
+    const indent = leadingIndent(line)
+    if (indent < startIndent) throw malformed("misaligned nested mapping")
+    const match = INDENTED_KEY_RE.exec(line)
+    if (!match || indent !== startIndent) {
+      if (!strict && startIndent === 0) continue
+      throw malformed("an invalid frontmatter line")
+    }
+    const [, , key, raw = ""] = match
     if (Object.hasOwn(data, key)) throw malformed("a duplicate key")
     const value = raw.trim()
 
     const block = BLOCK_SCALAR_RE.exec(value)
-    if (key === "operating_files" && (value === "" || value.startsWith("#"))) {
+    if (!strict && startIndent === 0 && key === "operating_files" && (value === "" || value.startsWith("#"))) {
       const body = []
       while (index + 1 < matterLines.length &&
           (isContinuation(matterLines[index + 1]) || /^-(?:[ \t]|$)/u.test(matterLines[index + 1]))) {
         body.push(matterLines[++index])
       }
-      const rows = body.filter(line => line.trim() && !line.trimStart().startsWith("#"))
-      const items = rows.map(line => /^([ \t]*)-[ \t]+(.+)$/u.exec(line))
+      const rows = body.filter(l => l.trim() && !l.trimStart().startsWith("#"))
+      const items = rows.map(l => /^([ \t]*)-[ \t]+(.+)$/u.exec(l))
       data[key] = rows.length && items.every(item => item && item[1] === items[0][1])
         ? items.map(item => scalar(item[2])) : null
     } else if (block) {
       const body = []
-      while (index + 1 < matterLines.length && isContinuation(matterLines[index + 1])) {
-        body.push(matterLines[index + 1])
-        index += 1
+      while (index + 1 < matterLines.length && (matterLines[index + 1].trim() === "" || leadingIndent(matterLines[index + 1]) > startIndent)) {
+        body.push(matterLines[++index])
       }
       data[key] = blockScalar(block[1], block[2], body)
     } else if (value.startsWith('"') || value.startsWith("'")) {
@@ -208,17 +321,60 @@ export function parseFrontmatterLite(text) {
     } else if (value.startsWith("[") || value.startsWith("{")) {
       let depth = flowDepth(value)
       let collection = value
-      while (depth > 0 && index + 1 < matterLines.length && isContinuation(matterLines[index + 1])) {
+      while (depth > 0 && index + 1 < matterLines.length && (matterLines[index + 1].trim() === "" || leadingIndent(matterLines[index + 1]) > startIndent)) {
         index += 1
         depth = flowDepth(matterLines[index], depth)
         collection += `\n${matterLines[index]}`
       }
       if (depth !== 0) throw malformed("an unbalanced flow collection")
-      data[key] = key === "operating_files" ? operatingFlowList(collection) : value
+      if (!strict && startIndent === 0 && key === "operating_files") {
+        data[key] = operatingFlowList(collection)
+      } else {
+        if (!flowClosedCleanly(collection)) throw malformed("trailing text after flow collection")
+        data[key] = value.startsWith("{") ? parseFlowMapping(collection) : parseFlowSequence(collection)
+      }
+    } else if (value === "" || value.startsWith("#")) {
+      const body = []
+      while (index + 1 < matterLines.length && (matterLines[index + 1].trim() === "" || leadingIndent(matterLines[index + 1]) > startIndent)) {
+        body.push(matterLines[++index])
+      }
+      const rows = body.filter(l => l.trim() !== "" && !l.trimStart().startsWith("#"))
+      const childIndent = rows.length > 0 ? leadingIndent(rows[0]) : -1
+      const hasSameIndentSequence = rows.some((l) => leadingIndent(l) === childIndent && /^[ \t]*-(?:[ \t]|$)/u.test(l))
+      if (rows.length > 0 && INDENTED_KEY_RE.test(rows[0]) && (strict || !hasSameIndentSequence)) {
+        data[key] = parseMapping(body, childIndent, strict)
+      } else if (strict && rows.length > 0) {
+        validateStrictSequence(body, childIndent)
+        data[key] = null
+      } else {
+        data[key] = null
+      }
     } else {
       data[key] = plainScalar(value)
     }
   }
+  return data
+}
+
+export function parseFrontmatterLite(text, { strict = false } = {}) {
+  const normalized = String(text).replace(/\r\n/g, "\n")
+  const lines = normalized.split("\n")
+  if (strict && lines.some((line) => CONFLICT_MARKER_RE.test(line))) {
+    throw malformed("merge conflict markers")
+  }
+  if (lines[0].trim() !== "---") {
+    if (strict) throw malformed("missing opening frontmatter fence")
+    return { data: {}, content: normalized, matter: "" }
+  }
+
+  // Like gray-matter, a block with no closing `---` runs to the end of the file (rejected in strict mode).
+  let close = lines.findIndex((line, index) => index > 0 && line.trim() === "---")
+  if (close === -1) {
+    if (strict) throw malformed("missing closing frontmatter fence")
+    close = lines.length
+  }
+  const matterLines = lines.slice(1, close)
+  const data = parseMapping(matterLines, 0, strict)
 
   return {
     data,

@@ -176,3 +176,111 @@ test("non-string YAML operating file entries cannot become filename exemptions",
     sameAsGrayMatter(`---\noperating_files: ["${value}"]\n---\n`, ["operating_files"])
   }
 })
+
+test("nested YAML mappings (including Desk evidence records) agree with gray-matter in block and flow forms", () => {
+  const deskDoneCard = [
+    "---",
+    "schema_version: 1",
+    'title: "Fix shift roster"',
+    "status: done",
+    'created: "2026-12-16T00:00:00.000Z"',
+    'updated: "2026-12-16T00:05:00.000Z"',
+    "track: synthetic",
+    'validator: "desk:observer"',
+    "repos:",
+    "  - name: target",
+    '    local_path: ""',
+    "    mode: local",
+    "evidence:",
+    "  kind: commit",
+    '  ref: "98fa2230386677889900aabbccddeeff11223344"',
+    '  recorded_at: "2026-12-16T00:05:00.000Z"',
+    "---",
+    "",
+    "# Done",
+    "",
+  ].join("\n")
+  sameAsGrayMatter(deskDoneCard, ["schema_version", "title", "status", "created", "updated", "track", "validator", "evidence"])
+
+  for (const text of [
+    "---\nevidence: # verified commit\n  kind: commit\n  ref: 98fa22303866\n  recorded_at: 2026-12-16T00:05:00Z\n  verified: true\n  attempts: 2\n  note: 'it''s fine' # comment\n  empty:\n---\n",
+    "---\nmeta:\n  outer:\n    inner: ok\n    summary: |-\n      line one\n      line two\n---\n",
+    '---\nevidence: { kind: commit, ref: "98fa22303866", recorded_at: "2026-12-16T00:05:00Z", nested: { ok: true } }\n---\n',
+    "---\nevidence: {}\n---\n",
+    "---\nevidence:\n  # comment only\nstatus: done\n---\n",
+    '---\nevidence: { "kind": "commit", \'ref\': \'abc\', count: 1, escaped: "a\\"b", apostrophe: \'it\'\'s\', empty_list: [], nested_list: [a, [b]], bare, }\n---\n',
+    "---\nevidence:\n  tags: [a, b]\n  kind: commit\n---\n",
+  ]) {
+    sameAsGrayMatter(text, ["evidence", "meta", "status"])
+  }
+
+  for (const bad of [
+    "---\nevidence:\n  kind: commit\n  kind: pr\n---\n",
+    '---\nevidence: { kind: commit, kind: pr }\n---\n',
+    "---\nevidence:\n  kind: commit\n  not a mapping line\n---\n",
+    "---\nevidence:\n    kind: commit\n  ref: misaligned\n---\n",
+    "---\nevidence: { a: [unclosed }\n---\n",
+  ]) {
+    assert.throws(() => grayMatterData(bad), undefined, `gray-matter must reject ${JSON.stringify(bad)}`)
+    assert.throws(() => parseFrontmatterLite(bad), /^Error: frontmatter: /, JSON.stringify(bad))
+  }
+
+  // A block mixing mapping keys and sequence entries at the same indent stays null so card-level readers (such as workspace-tidy's repos parser) can inspect raw matter without losing the card.
+  const mixed = parseFrontmatterLite("---\nstatus: processing\nrepos:\n  invalid: map\n  - mode: remote\n---\n")
+  assert.equal(mixed.data.status, "processing")
+  assert.equal(mixed.data.repos, null)
+})
+
+test("strict mode rejects merge-conflict markers, malformed lines/fences, trailing flow junk, and malformed sequences while accepting valid Desk cards", () => {
+  const validCard = [
+    "---",
+    "schema_version: 1",
+    'title: "Shift roster"',
+    "status: done",
+    "repos:",
+    "  # comment inside sequence",
+    "  - name: target",
+    '    local_path: ""',
+    "    mode: local",
+    "    nested_empty:",
+    '    paths: ["src/**"]',
+    "    wrapped-continuation",
+    "  -",
+    "  - empty_sub:",
+    "  - bare-item",
+    "evidence: { kind: commit, ref: \"a\\\"b\", note: 'it''s' } # inline comment",
+    "tags: [a, b]",
+    "---",
+    "",
+    "# Body",
+    "",
+  ].join("\n")
+  const parsed = parseFrontmatterLite(validCard, { strict: true })
+  assert.equal(parsed.data.status, "done")
+  assert.equal(parsed.data.evidence.kind, "commit")
+  assert.equal(parsed.data.evidence.ref, 'a"b')
+  assert.equal(parsed.data.evidence.note, "it's")
+  assert.deepEqual(parsed.data.tags, ["a", "b"])
+
+  for (const invalid of [
+    "no frontmatter at all\n",
+    "--- extra\nstatus: done\n---\n",
+    "---\nstatus: done\n",
+    "---\nstatus: done\n<<<<<<< HEAD\nstatus: blocked\n=======\n>>>>>>> other\n---\n",
+    "---\nstatus: done\n---\n<<<<<<< HEAD\nbody a\n=======\nbody b\n>>>>>>> other\n",
+    "---\n: [unclosed\n---\n",
+    "---\nnot a key line\nstatus: done\n---\n",
+    "---\n  unexpected_indent: true\nstatus: done\n---\n",
+    '---\nevidence: { kind: commit, ref: "abc" } trailing-junk\n---\n',
+    "---\ntags: [a, b] junk\n---\n",
+    "---\nrepos:\n  invalid: map\n  - mode: remote\n---\n",
+    "---\nrepos:\n  - mode: remote\n bad-indent: x\n---\n",
+    "---\nrepos:\n  - mode: remote\n  not-a-seq-item\n---\n",
+    '---\nrepos:\n  - name: "unclosed\n---\n',
+    '---\nrepos:\n  - name: target\n    paths: ["src/**"] junk\n---\n',
+  ]) {
+    assert.throws(() => parseFrontmatterLite(invalid, { strict: true }), /^Error: frontmatter: /, JSON.stringify(invalid))
+  }
+})
+
+
