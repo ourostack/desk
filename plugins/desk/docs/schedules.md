@@ -31,7 +31,7 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more; `30`–`60`, default `45`, for a safety net) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would stop a safety net. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more; `30`–`60`, default `45`, for a safety net) are required; `when`, `whenEveryMinutes`, `whenTimeoutSeconds`, and `lease` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when) and [Scoped handoff cutovers with `lease`](#scoped-handoff-cutovers-with-lease). `name` defaults to the session id and must be unique, so give each schedule on one session its own. Static cutover fields (`cutover`, `cutovers`, `from`, `to`, `confirmedAt`, `transferredFrom`, `leaseToken`, `transferToken`) are rejected anywhere in `schedules.json` because only a verified exclusive Git lease transfer authorizes a cutover. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would stop a safety net. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
 
 ## How a schedule runs
 
@@ -62,6 +62,22 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 `whenEveryMinutes` (a whole number, 1 or more) runs the gate more often than the prompt may go out: with `"everyMinutes": 45, "whenEveryMinutes": 5` the gate is checked every 5 minutes, and the prompt goes out at most every 45. After a delivery the gate is not run again until `everyMinutes` have passed, then it is checked every `whenEveryMinutes` until it says go. Without it, the gate runs once per `everyMinutes`.
 
 The rest is unchanged: a delivered prompt is one wake with one id until the runner reports it landed, and a runner that holds it gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
+
+## Scoped handoff cutovers with `lease`
+
+Add `"lease": { "card": "<card>" }` to a schedule entry to bind that schedule alone to an exclusive card lease stored on the shared Git authority in `keepers.json` (see [Planned handoff transfer boundary](keep-the-work-moving.md#planned-handoff-transfer-boundary)). Only `"card"` is allowed inside `lease`; `schedules.json` never names a separate lease repository or static cutover fields.
+
+```json
+{ "name": "epoch 3 safety net", "session": "<predecessor session id>", "prompt": "Safety net: recover stalled or dropped lanes and refill free capacity immediately.", "everyMinutes": 45, "lease": { "card": "work/epoch-3" } }
+```
+
+When a lease-bound schedule becomes due, `schedule poll` reads `refs/leases/<sha256(card)>` read-only from the `repo` remote in `keepers.json` and behaves strictly by verified lease state:
+
+- **Predecessor still owns the card:** `schedule poll` emits the ordinary wake for `session` with no `cutover` field.
+- **Verified single-hop planned handoff (`drains leases handoff` then `drains leases accept`):** when `refs/leases/<sha256(card)>` proves `session` transferred the card exclusively to the current owner with `hostRelease: "released"`, reconciled fenced effect readback, non-future monotonic timestamps, and an intact Git commit chain (`fromToken` -> `transferToken` -> current commit), `schedule poll` emits the wake for `session` carrying `"cutover": { "from": "<session>", "to": "<successor>", "confirmedAt": "<acceptedAt>", "schedule": "<schedule name>" }`, `seenAt`, and `replaces`. Shepherd verifies the session lineage, withdraws stale queued copies from the predecessor, and delivers to the successor.
+- **Unrelated schedules stay isolated:** schedules without `lease`, or bound to a different card, never inherit a cutover even when they target the same predecessor `session`.
+- **Fail-closed holds:** when the bound card is `transferring` or `transfer_held`, when `keepers.json` lacks a shared Git `repo` or cannot be parsed, when the remote ref is missing, unreachable, or corrupt, or when ownership, timestamps, readback fencing, or commit lineage fail verification (including multi-hop chains whose immediate predecessor differs from `session`), `schedule poll` emits no wake for that schedule, adds a `{ "decision": "held", "session", "seenAt", "at", "reason", ... }` entry to `decisions` with the recovery command, and records the hold for `schedule status`.
+- **Owed work is retained and delivered once:** a schedule that becomes due while held keeps its owed timing (`seenAt`) and any `when` output across repeated holds. Once the handoff finishes, the next poll emits that owed wake once with `cutover`, and `schedule ack` clears it so later polls never duplicate it.
 
 ## Running it from Ouroboros
 

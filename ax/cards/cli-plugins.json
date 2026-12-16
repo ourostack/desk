@@ -188,7 +188,7 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "A runner cycle collecting the timed prompts now due, running each schedule's when gate first",
+      "when": "A runner cycle collecting timed prompts now due, running each schedule's when gate, emitting verified lease-backed cutovers, and holding fail-closed on unverified lease state",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "schedules.json is not valid JSON or one schedule entry is malformed", "fix": "Correct the schedule the message names against docs/schedules.md and poll again" },
@@ -208,7 +208,7 @@
     {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
-      "when": "Seeing each timed prompt's next run, last delivery and gate result without moving anything",
+      "when": "Seeing each timed prompt's next run, last delivery, gate result, and any bound lease hold or cutover without moving anything",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "A schedule entry in schedules.json is malformed, so no lines were listed", "fix": "Repair that schedule entry, then list the schedules again" },
