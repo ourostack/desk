@@ -348,8 +348,8 @@ export function validateLaunchMission(spec) {
       : (() => { throw ax("launch-mission-invalid", "verify.expectedFiles must be an array of relative file paths", "Set verify.expectedFiles to an array of relative paths or omit it, then run drains launch again") })())
   let seed = null
   if (spec.seed !== undefined && spec.seed !== null) {
-    if (!isPlainObject(spec.seed) || !isPlainObject(spec.seed.files) || Object.keys(spec.seed.files).length === 0) {
-      throw ax("launch-mission-invalid", "mission.seed.files must be a non-empty object mapping relative paths to UTF-8 strings", "Provide at least one file in seed.files or omit seed when targeting an existing --repo, then run drains launch again")
+    if (!isPlainObject(spec.seed) || "passed" in spec.seed || "verified" in spec.seed || !isPlainObject(spec.seed.files) || Object.keys(spec.seed.files).length === 0) {
+      throw ax("launch-mission-invalid", "mission.seed must declare non-empty seed.files without passed/verified booleans", "Provide at least one file in seed.files without passed or verified flags, or omit seed when targeting an existing --repo, then run drains launch again")
     }
     seed = { files: validateFileMap(spec.seed.files, "seed.files") }
   }
@@ -761,10 +761,6 @@ function exportCommitTree(repoDir, ref, destDir, { env, spawn }) {
 }
 
 function runDeterministicCheck({ repoDir, commitSha, mission, scratchRoot, env, spawn, execPath }) {
-  const treeCheck = assertCleanCommitTree(repoDir, commitSha, { env, spawn })
-  if (!treeCheck.ok) {
-    return { passed: false, exitCode: 1, reason: treeCheck.reason, expectedFileHashes: {}, outputExcerpt: treeCheck.reason }
-  }
   const verifyDir = path.join(scratchRoot, `verify-${randomUUID().slice(0, 8)}`)
   const verifyHome = path.join(scratchRoot, `verify-home-${randomUUID().slice(0, 8)}`)
   const verifyTmp = path.join(scratchRoot, `verify-tmp-${randomUUID().slice(0, 8)}`)
@@ -869,10 +865,16 @@ function formatLogEntry({ at, action, commitSha, host, workerRole, observerRole,
   return `${lines.join("\n")}\n`
 }
 
-function logHasObserverVerification(logText, commitSha) {
-  if (!nonEmpty(logText) || !nonEmpty(commitSha)) return false
+function inspectObserverLog(logText, commitSha) {
+  if (!nonEmpty(logText)) return "none"
   const escaped = commitSha.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
-  return new RegExp(`Observer:\\s*desk:observer\\s*\\|\\s*commit:\\s*${escaped}\\s*\\|\\s*evidence_supported:\\s*true\\b`, "u").test(logText)
+  const pattern = new RegExp(`Observer:\\s*desk:observer\\s*\\|\\s*commit:\\s*${escaped}\\s*\\|\\s*evidence_supported:\\s*(true|false)\\b`, "gu")
+  let sawTrue = false
+  for (const match of logText.matchAll(pattern)) {
+    if (match[1] === "false") return "rejected"
+    sawTrue = true
+  }
+  return sawTrue ? "verified" : "none"
 }
 
 function resolveDefaultBranch(bareRepo, { env, spawn }) {
@@ -900,10 +902,6 @@ function resolveExistingSharedRepo(dir, label, { env, spawn, platform, pluginRoo
   if (dirty !== "") {
     throw ax("launch-workspace-unsafe", `${label} clone ${safePath} has uncommitted changes`, `Commit and push changes or pass the shared bare Git repository directly to ${label}, then run drains launch again`)
   }
-  const ahead = runGit(safePath, ["rev-list", "--count", "@{u}..HEAD"], { env, spawn, allowFailure: true })
-  if (ahead.status === 0 && Number(ahead.stdout.trim()) > 0) {
-    throw ax("launch-workspace-unsafe", `${label} clone ${safePath} has unpushed commits`, `Push local commits to origin or pass the shared bare Git repository directly to ${label}, then run drains launch again`)
-  }
   const remote = runGit(safePath, ["remote", "get-url", "origin"], { env, spawn, allowFailure: true })
   const originUrl = remote.stdout.trim()
   if (remote.status !== 0 || !originUrl) {
@@ -916,6 +914,10 @@ function resolveExistingSharedRepo(dir, label, { env, spawn, platform, pluginRoo
   const resolvedOrigin = assertSafePath(targetPath, `${label} origin`, { env, platform, pluginRoot })
   if (!isBareGitRepo(resolvedOrigin, { env, spawn })) {
     throw ax("launch-workspace-unsafe", `${label} origin ${resolvedOrigin} is not a local bare Git repository`, `Point ${label} at a local bare Git repository so atomic pushes and Git CAS leases succeed cleanly, then run drains launch again`)
+  }
+  const ahead = runGit(safePath, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { env, spawn })
+  if (Number(ahead.stdout.trim()) > 0) {
+    throw ax("launch-workspace-unsafe", `${label} clone ${safePath} has unpushed commits`, `Push local commits to origin or pass the shared bare Git repository directly to ${label}, then run drains launch again`)
   }
   return resolvedOrigin
 }
@@ -1353,6 +1355,7 @@ export async function runLaunch({
     const keeperInputs = readKeeperInputs({ desks: [deskClone], now })
     const cardEntry = keeperInputs.cards.find((c) => c.card === mission.card)
     if (!cardEntry || cardEntry.partial) {
+      const detail = cardEntry ? String(cardEntry.partial).replace(/\s+/gu, " ").trim() : "task card missing"
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
         ok: false,
@@ -1366,7 +1369,7 @@ export async function runLaunch({
         leasesMutated: 0,
         verification: { deterministicCheckPassed: false, observerVerified: false, outcomesVerified: false },
         progress,
-        status: [`Repair or create ${mission.card}/task.md in the shared Desk repo (${cardEntry?.partial ?? "task card missing"}), then run drains launch again`],
+        status: [`Repair or create ${mission.card}/task.md in the shared Desk repo (${detail}), then run drains launch again`],
       })
     }
 
@@ -1380,6 +1383,25 @@ export async function runLaunch({
     // 2. Inspect ordinary shared target repo HEAD & run deterministic primary-evidence check right now.
     const headSha = runGit(targetClone, ["rev-parse", "HEAD"], { env, spawn: spawnSyncImpl }).stdout.trim()
     const headTree = runGit(targetClone, ["rev-parse", "HEAD^{tree}"], { env, spawn: spawnSyncImpl }).stdout.trim()
+    const headTreeCheck = assertCleanCommitTree(targetClone, headSha, { env, spawn: spawnSyncImpl })
+    if (!headTreeCheck.ok) {
+      const progress = progressOf({ card: mission.card, acceptance: [] })
+      return buildResult({
+        ok: false,
+        action: "held_unauditable_effect",
+        holdReason: headTreeCheck.reason,
+        mission,
+        roles,
+        workspace: workspaceInfo,
+        workerSpawned: false,
+        observerSpawned: false,
+        leasesMutated: 0,
+        target: { branch: mission.branch, headCommit: headSha, headTree },
+        verification: { deterministicCheckPassed: false, deterministicReason: headTreeCheck.reason, observerVerified: false, outcomesVerified: false },
+        progress,
+        status: [`Remove disallowed symlink or submodule from ${mission.card} target HEAD ${headSha.slice(0, 12)} (${headTreeCheck.reason}), then run drains launch again`],
+      })
+    }
     const preflightCheck = runDeterministicCheck({
       repoDir: targetClone,
       commitSha: headSha,
@@ -1425,7 +1447,27 @@ export async function runLaunch({
           status: [`Reconcile ${mission.card}: task.md declares status: done (evidence.ref=${evidenceRef ?? "missing"}) while target HEAD is ${headSha} and primary check ${preflightCheck.passed ? "passed" : `failed (${preflightCheck.reason})`}`],
         })
       }
-      const alreadyObserved = cardData.validator === "desk:observer" && logHasObserverVerification(logText, headSha)
+      const observerLogState = inspectObserverLog(logText, headSha)
+      if (observerLogState === "rejected") {
+        const progress = progressOf({ card: mission.card, acceptance: [] })
+        return buildResult({
+          ok: false,
+          action: "held_unauditable_effect",
+          holdReason: "declared_done_observer_rejected_in_log",
+          mission,
+          roles,
+          workspace: workspaceInfo,
+          workerSpawned: false,
+          observerSpawned: false,
+          leasesMutated: 0,
+          lease: existingLease,
+          target: { branch: mission.branch, headCommit: headSha, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
+          verification: { deterministicCheckPassed: true, observerVerified: false, outcomesVerified: false },
+          progress,
+          status: [`Reconcile ${mission.card}: log.md records an observer rejection for ${headSha.slice(0, 12)} while task.md declares status: done`],
+        })
+      }
+      const alreadyObserved = cardData.validator === "desk:observer" && observerLogState === "verified"
       if (alreadyObserved) {
         const progress = progressOf({
           card: mission.card,

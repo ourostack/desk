@@ -52,8 +52,8 @@ const WRONG_LEDGER = [
   "",
 ].join("\n")
 
-function runGit(cwd, args) {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } })
+function runGit(cwd, args, { bare = false } = {}) {
+  const r = spawnSync("git", [bare ? "--git-dir" : "-C", cwd, ...args], { encoding: "utf8", windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } })
   assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`)
   return r.stdout.trim()
 }
@@ -445,7 +445,7 @@ test("wrong-output and declared-success controls fail closed, leave target repo 
   assert.equal(r1.progress.count, 0)
 
   // Target shared repo MUST still be at exact baselineCommit.
-  const targetHead = runGit(path.join(workspace, "repo.git"), ["rev-parse", "refs/heads/main"])
+  const targetHead = runGit(path.join(workspace, "repo.git"), ["rev-parse", "refs/heads/main"], { bare: true })
   assert.equal(targetHead, r1.target.baselineCommit)
 
   // Ordinary Desk task.md MUST be blocked with no evidence field.
@@ -585,6 +585,29 @@ test("offsite ordinary completion without observer log triggers read-only blind 
   assert.equal(rejectedOffsite.holdReason, "offsite_completion_observer_rejected")
   assert.equal(rejectedOffsite.workerSpawned, false)
 
+  // Conflicting observer log (earlier evidence_supported: true followed by evidence_supported: false for HEAD) fails closed!
+  writeFileSync(
+    path.join(deskDir, "synthetic", "ledger-summary", "log.md"),
+    [
+      `# Log`,
+      `- Observer: desk:observer | commit: ${first.target.headCommit} | evidence_supported: true`,
+      `- Observer: desk:observer | commit: ${first.target.headCommit} | evidence_supported: false`,
+      "",
+    ].join("\n"),
+    "utf8",
+  )
+  runGit(deskDir, ["add", "-A"])
+  runGit(deskDir, ["commit", "-q", "-m", "Conflicting observer log"])
+  runGit(deskDir, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+
+  const conflictLog = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 2500, env })
+  assert.equal(conflictLog.ok, false)
+  assert.equal(conflictLog.action, "held_unauditable_effect")
+  assert.equal(conflictLog.holdReason, "declared_done_observer_rejected_in_log")
+  assert.equal(conflictLog.workerSpawned, false)
+  assert.equal(conflictLog.observerSpawned, false)
+  assert.equal(conflictLog.leasesMutated, 0)
+
   // Tamper target repo HEAD while task.md still claims done -> declared_done_commit_mismatch!
   runGit(editDir, ["clone", "-q", path.join(ws, "repo.git"), "repo"])
   const repoDir = path.join(editDir, "repo")
@@ -667,9 +690,10 @@ test("offsite ordinary completion without observer log triggers read-only blind 
   const evRes = await runLaunch({ workspace: edgeWs, host: "copilot", now: NOW, env })
   assert.equal(evRes.holdReason, "evidence_present_on_non_done_card")
 
-  pushCard("---\nunclosed: true\n", "unclosed")
+  pushCard("---\n: [unclosed\n---\n", "unclosed")
   const badFm = await runLaunch({ workspace: edgeWs, host: "copilot", now: NOW, env })
   assert.equal(badFm.holdReason, "card_unreadable")
+  assert.equal(badFm.status[0].includes("\n"), false)
 
   const missingCard = await runLaunch({ workspace: edgeWs, mission: { ...mBase, card: "synthetic/other-card" }, host: "copilot", now: NOW, env })
   assert.equal(missingCard.holdReason, "card_missing")
@@ -727,6 +751,9 @@ test("pre-existing active, stopped, unknown leases and publication fencing/confl
   runGit(path.join(cloneWrap, "repo-clone"), ["config", "user.email", "u@example.invalid"])
   runGit(path.join(cloneWrap, "repo-clone"), ["add", "-A"])
   runGit(path.join(cloneWrap, "repo-clone"), ["commit", "-q", "-m", "Unpushed"])
+  await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "desk-clone"), repo: path.join(cloneWrap, "repo-clone"), env }), hasCode("launch-workspace-unsafe"))
+  // Detached-HEAD clone with an unpushed commit is also rejected fail-closed!
+  runGit(path.join(cloneWrap, "repo-clone"), ["checkout", "-q", "--detach", "HEAD"])
   await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "desk-clone"), repo: path.join(cloneWrap, "repo-clone"), env }), hasCode("launch-workspace-unsafe"))
 
   runGit(path.join(cloneWrap, "desk-clone"), ["remote", "remove", "origin"])
@@ -890,6 +917,8 @@ test("validation, workspace safety guards, role presets, observer report parser,
     { ...base, verify: { ...base.verify, files: { "a.js": 123 } } },
     { ...base, verify: { ...base.verify, expectedFiles: "not-array" } },
     { ...base, seed: { files: {} } },
+    { ...base, seed: { ...base.seed, passed: true } },
+    { ...base, seed: { ...base.seed, verified: false } },
   ]
   for (const m of badMissions) {
     assert.throws(() => validateLaunchMission(m), hasCode("launch-mission-invalid"))
@@ -1313,7 +1342,7 @@ if (agent === "desk:worker") {
   })
   assert.equal(nativeClaude.ok, false)
 
-  // Submodule entry (mode 160000) in target tree is rejected fail-closed.
+  // Submodule entry (mode 160000) and pre-existing symlink (mode 120000) in an open target tree hold fail-closed BEFORE leasing or spawning a worker.
   const submodRes = await runLaunch({
     host: "copilot",
     now: NOW,
@@ -1327,6 +1356,30 @@ if (agent === "desk:worker") {
     },
   })
   assert.equal(submodRes.ok, false)
+  assert.equal(submodRes.action, "held_unauditable_effect")
+  assert.equal(submodRes.holdReason, "submodule_not_allowed:vendor/sub")
+  assert.equal(submodRes.workerSpawned, false)
+  assert.equal(submodRes.observerSpawned, false)
+  assert.equal(submodRes.leasesMutated, 0)
+
+  const preSymRes = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      const r = spawnSync(cmd, args, opts)
+      if (cmd === "git" && args.includes("ls-tree")) {
+        return { ...r, stdout: `${r.stdout}120000 blob ${"b".repeat(40)}\tevil-link\n` }
+      }
+      return r
+    },
+  })
+  assert.equal(preSymRes.ok, false)
+  assert.equal(preSymRes.action, "held_unauditable_effect")
+  assert.equal(preSymRes.holdReason, "symlink_not_allowed:evil-link")
+  assert.equal(preSymRes.workerSpawned, false)
+  assert.equal(preSymRes.observerSpawned, false)
+  assert.equal(preSymRes.leasesMutated, 0)
 
   // Verify spawn returning status: null without error hits verify_exited_error; runGit with undefined stderr hits fallback message.
   const nullStatus = await runLaunch({
