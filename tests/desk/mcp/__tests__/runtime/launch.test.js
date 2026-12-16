@@ -2,7 +2,7 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -450,8 +450,9 @@ test("concurrent unmodified cold starts before any result exists elect strictly 
 
 test("wrong-output and declared-success controls fail closed, leave target repo untouched, mark task blocked, and hold reruns as stopped writer", async () => {
   const workspace = scratch("launch-wrong-")
-  // Even if an observer erroneously says evidenceSupported: true, Key 1 (deterministic check) MUST still reject!
-  const mockCli = makeMockCli({ host: "copilot", workerBehavior: "wrong_output", observerBehavior: "always_verify" })
+  const wrongLog = path.join(scratch("launch-wrong-log-"), "calls.jsonl")
+  // Key 1 (deterministic check) rejects immediately without wasting an observer spawn!
+  const mockCli = makeMockCli({ host: "copilot", workerBehavior: "wrong_output", observerBehavior: "always_verify", logFile: wrongLog })
   const env = cleanEnv({ DESK_COPILOT_CLI: mockCli })
 
   const r1 = await runLaunch({ workspace, host: "copilot", now: NOW, env, hostId: "host-a" })
@@ -459,11 +460,16 @@ test("wrong-output and declared-success controls fail closed, leave target repo 
   assert.equal(r1.action, "rejected_verification")
   assert.match(r1.holdReason, /^deterministic_check_failed:/u)
   assert.equal(r1.workerSpawned, true)
-  assert.equal(r1.observerSpawned, true)
+  assert.equal(r1.observerSpawned, false)
+  assert.equal(r1.desk.published, true)
+  assert.equal(r1.desk.cardStatus, "blocked")
   assert.equal(r1.target.published, false)
+  assert.equal(r1.target.unchanged, true)
   assert.equal(r1.verification.deterministicCheckPassed, false)
   assert.equal(r1.verification.outcomesVerified, false)
   assert.equal(r1.progress.count, 0)
+  const wrongCalls = readFileSync(wrongLog, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+  assert.equal(wrongCalls.filter((c) => c.agent === "desk:observer").length, 0)
 
   // Target shared repo MUST still be at exact baselineCommit.
   const targetHead = runGit(path.join(workspace, "repo.git"), ["rev-parse", "refs/heads/main"], { bare: true })
@@ -493,7 +499,7 @@ test("two-key jidoka catches every worker failure mode and every observer failur
     { workerBehavior: "amend_baseline", expectReason: "worker_rewrote_baseline_history", expectObserver: false },
     { workerBehavior: "exit_fail", expectReason: "worker_exit_closed_2", expectObserver: false },
     { workerBehavior: "commit_symlink", expectReason: /symlink_not_allowed:link\.md/u, expectObserver: false },
-    { workerBehavior: "delete_expected", expectReason: /missing_expected_file:src\/ledger\.js/u, expectObserver: true },
+    { workerBehavior: "delete_expected", expectReason: /missing_expected_file:src\/ledger\.js/u, expectObserver: false },
     { workerBehavior: "solve", observerBehavior: "reject", expectReason: /observer_rejected:/u, expectObserver: true },
     { workerBehavior: "solve", observerBehavior: "unobserved", expectReason: /observer_rejected:/u, expectObserver: true },
     { workerBehavior: "solve", observerBehavior: "bad_json", expectReason: /observer_invalid_json/u, expectObserver: true },
@@ -522,7 +528,9 @@ test("two-key jidoka catches every worker failure mode and every observer failur
   const attackCli = makeMockCli({ host: "copilot", workerBehavior: "mutate_shared", sharedRepoForAttack: rogueTarget })
   const attackRes = await runLaunch({ workspace: ws2, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: attackCli }) })
   assert.equal(attackRes.ok, false)
-  assert.equal(attackRes.holdReason, "unauthorized_shared_repo_mutation")
+  assert.equal(attackRes.action, "held_unauditable_effect")
+  assert.equal(attackRes.holdReason, "unauthorized_shared_repo_mutation;shared_target_mutated")
+  assert.equal(attackRes.target.unchanged, false)
 
   // Worker timeout and observer timeout kill child process groups cleanly.
   const workerTimeoutCli = makeMockCli({ host: "copilot", workerBehavior: "timeout" })
@@ -591,20 +599,25 @@ test("offsite ordinary completion without observer log triggers read-only blind 
   runGit(deskDir, ["commit", "-q", "-m", "Strip observer log"])
   runGit(deskDir, ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
-  const resumedObs = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 1000, env, hostId: "reader-b" })
+  // If blind observer rejects that offsite completion -> held_unauditable_effect (does not persist).
+  const rejectObsCli = makeMockCli({ host: "copilot", observerBehavior: "reject" })
+  const rejectedOffsite = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 1000, env: cleanEnv({ DESK_COPILOT_CLI: rejectObsCli }) })
+  assert.equal(rejectedOffsite.ok, false)
+  assert.equal(rejectedOffsite.action, "held_unauditable_effect")
+  assert.equal(rejectedOffsite.holdReason, "offsite_completion_observer_rejected")
+  assert.equal(rejectedOffsite.workerSpawned, false)
+
+  // Verified offsite completion runs blind desk:observer once and persists the verdict to desk.git!
+  const resumedObs = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 2000, env, hostId: "reader-b" })
   assert.equal(resumedObs.ok, true)
   assert.equal(resumedObs.action, "resumed_verified")
   assert.equal(resumedObs.workerSpawned, false)
   assert.equal(resumedObs.observerSpawned, true)
   assert.equal(resumedObs.leasesMutated, 0)
+  assert.equal(resumedObs.verification.persistedObserverRecord, true)
 
-  // If blind observer rejects that offsite completion -> held_unauditable_effect.
-  const rejectObsCli = makeMockCli({ host: "copilot", observerBehavior: "reject" })
-  const rejectedOffsite = await runLaunch({ workspace: ws, host: "copilot", now: NOW + 2000, env: cleanEnv({ DESK_COPILOT_CLI: rejectObsCli }) })
-  assert.equal(rejectedOffsite.ok, false)
-  assert.equal(rejectedOffsite.action, "held_unauditable_effect")
-  assert.equal(rejectedOffsite.holdReason, "offsite_completion_observer_rejected")
-  assert.equal(rejectedOffsite.workerSpawned, false)
+  // Pull persisted desk.git commit before writing conflicting observer log.
+  runGit(deskDir, ["pull", "-q", "--ff-only", "origin", "main"])
 
   // Conflicting observer log (earlier evidence_supported: true followed by evidence_supported: false for HEAD) fails closed!
   writeFileSync(
@@ -1153,15 +1166,13 @@ test("coverage of active lease hold, win32 host resolution, output truncation, i
   assert.equal(rootObs.ok, true)
   assert.equal(rootObs.action, "resumed_verified")
   assert.equal(rootObs.observerSpawned, true)
+  assert.equal(rootObs.verification.persistedObserverRecord, true)
 
-  // Done with observer log present and no recorded_at -> reusedObserverRecord with fallback iso(now).
-  writeFileSync(path.join(sd, "synthetic", "ledger-summary", "log.md"), `- Observer: desk:observer | commit: ${rootSha} | evidence_supported: true\n`, "utf8")
-  runGit(sd, ["add", "-A"])
-  runGit(sd, ["commit", "-q", "-m", "Add log"])
-  runGit(sd, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  // Subsequent cold resume reuses the persisted observer log without re-running desk:observer (and falls back to iso(now) when recorded_at is omitted).
   const reusedNoRecAt = await runLaunch({ desk: singleDesk, repo: singleRepo, host: "copilot", now: NOW, env })
   assert.equal(reusedNoRecAt.ok, true)
   assert.equal(reusedNoRecAt.observerSpawned, false)
+  assert.equal(reusedNoRecAt.verification.reusedObserverRecord, true)
 
   // 4. Platform win32 path folding, copilot.exe discovery, unresolvable claude .cmd shim, and win32 timeout kill.
   const winBase = scratch("launch-win-")
@@ -1387,7 +1398,7 @@ if (agent === "desk:worker") {
     spawnSyncImpl: (cmd, args, opts) => {
       const r = spawnSync(cmd, args, opts)
       if (cmd === "git" && args.includes("ls-tree")) {
-        return { ...r, stdout: `${r.stdout}160000 commit ${"a".repeat(40)}\tvendor/sub\n` }
+        return { ...r, stdout: `${r.stdout}160000 commit ${"a".repeat(40)}\tvendor/sub\0` }
       }
       return r
     },
@@ -1406,7 +1417,7 @@ if (agent === "desk:worker") {
     spawnSyncImpl: (cmd, args, opts) => {
       const r = spawnSync(cmd, args, opts)
       if (cmd === "git" && args.includes("ls-tree")) {
-        return { ...r, stdout: `${r.stdout}120000 blob ${"b".repeat(40)}\tevil-link\n` }
+        return { ...r, stdout: `${r.stdout}120000 blob ${"b".repeat(40)}\tevil-link\0` }
       }
       return r
     },
@@ -1417,6 +1428,22 @@ if (agent === "desk:worker") {
   assert.equal(preSymRes.workerSpawned, false)
   assert.equal(preSymRes.observerSpawned, false)
   assert.equal(preSymRes.leasesMutated, 0)
+
+  // Unsafe tree path in ls-tree (backslash or dot-segment) holds fail-closed.
+  const badTreePathRes = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      const r = spawnSync(cmd, args, opts)
+      if (cmd === "git" && args.includes("ls-tree")) {
+        return { ...r, stdout: `${r.stdout}100644 blob ${"c".repeat(40)}\tbad\\path.txt\0` }
+      }
+      return r
+    },
+  })
+  assert.equal(badTreePathRes.ok, false)
+  assert.equal(badTreePathRes.holdReason, "unsafe_tree_path:bad\\path.txt")
 
   // Verify spawn returning status: null without error hits verify_exited_error; runGit with undefined stderr hits fallback message.
   const nullStatus = await runLaunch({
@@ -1433,21 +1460,55 @@ if (agent === "desk:worker") {
     spawnSyncImpl: (cmd, args, opts) => (cmd === "git" && args.includes("init") ? { status: 1, stdout: undefined, stderr: undefined, error: new Error("git-err") } : spawnSync(cmd, args, opts)),
   }), hasCode("launch-git-failed"))
 
-  // Worker making an empty commit hits changedFiles === "" -> "(none)" in runBlindObserver.
-  const emptyCommitCli = path.join(scratch("launch-emptycommit-"), "empty-commit.mjs")
-  writeFileSync(emptyCommitCli, `
-import { spawnSync } from "node:child_process"
-const args = process.argv.slice(2)
-const agent = args[args.indexOf("--agent") + 1]
-if (agent === "desk:worker") {
-  spawnSync("git", ["-C", process.cwd(), "commit", "-q", "--allow-empty", "-m", "Empty"])
-  process.stdout.write(JSON.stringify({ type: "assistant.message", data: { content: "done" } }) + "\\n")
-} else {
-  process.stdout.write(JSON.stringify({ type: "assistant.message", data: { content: JSON.stringify({ evidenceSupported: false, summary: "No files changed.", inspectedFiles: ["src/ledger.js"], defects: ["empty commit"], unobserved: [] }) } }) + "\\n")
-}
-`, "utf8")
-  const emptyCommitRes = await runLaunch({ host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: emptyCommitCli }) })
-  assert.equal(emptyCommitRes.ok, false)
+  // Offsite empty commit on top of a passing commit hits changedFiles === "" -> "(none)" in runBlindObserver,
+  // plus unquoted Date timestamps in frontmatter, validator replacement, and honest desk.git push failure on offsite persist!
+  const emptyWs = scratch("launch-empty-offsite-")
+  const emptyDone = await runLaunch({ workspace: emptyWs, host: "copilot", now: NOW, env })
+  assert.equal(emptyDone.ok, true)
+  const emptyEdit = scratch("launch-empty-edit-")
+  runGit(emptyEdit, ["clone", "-q", path.join(emptyWs, "repo.git"), "repo"])
+  const empRepo = path.join(emptyEdit, "repo")
+  runGit(empRepo, ["config", "user.name", "E"])
+  runGit(empRepo, ["config", "user.email", "e@example.invalid"])
+  runGit(empRepo, ["commit", "-q", "--allow-empty", "-m", "Empty follow-up"])
+  const empSha = runGit(empRepo, ["rev-parse", "HEAD"])
+  runGit(empRepo, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  runGit(emptyEdit, ["clone", "-q", path.join(emptyWs, "desk.git"), "desk"])
+  const empDesk = path.join(emptyEdit, "desk")
+  runGit(empDesk, ["config", "user.name", "E"])
+  runGit(empDesk, ["config", "user.email", "e@example.invalid"])
+  writeFileSync(
+    path.join(empDesk, "synthetic", "ledger-summary", "task.md"),
+    `---\nschema_version: 1\ntitle: "T"\nstatus: done\ncreated: 2026-12-16T00:00:00Z\ntrack: synthetic\nvalidator: "custom"\nevidence:\n  kind: commit\n  ref: "${empSha}"\n  recorded_at: 2026-12-16T00:05:00Z\n---\n\nDone.\n`,
+    "utf8",
+  )
+  writeFileSync(path.join(empDesk, "synthetic", "ledger-summary", "log.md"), "# Log\n\n", "utf8")
+  runGit(empDesk, ["add", "-A"])
+  runGit(empDesk, ["commit", "-q", "-m", "Offsite empty commit"])
+  runGit(empDesk, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+
+  // First simulate desk.git push failure when persisting offsite observer verdict -> honest persistedObserverRecord: false.
+  const offPersistFail = await runLaunch({
+    workspace: emptyWs,
+    host: "copilot",
+    now: NOW + 1000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) {
+        return { status: 1, stdout: "", stderr: "rejected" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(offPersistFail.ok, true)
+  assert.equal(offPersistFail.verification.persistedObserverRecord, false)
+  assert.equal(offPersistFail.desk.published, false)
+
+  // Second run succeeds and replaces validator: "custom" with validator: "desk:observer"!
+  const offPersistOk = await runLaunch({ workspace: emptyWs, host: "copilot", now: NOW + 2000, env })
+  assert.equal(offPersistOk.ok, true)
+  assert.equal(offPersistOk.verification.persistedObserverRecord, true)
+  assert.equal(offPersistOk.desk.published, true)
 })
 
 test("verify.files refuses overlap or host-filesystem aliasing with expected deliverables, worker-changed files, existing repo files, and symlinks", async () => {
@@ -1613,4 +1674,356 @@ test("verify.files refuses overlap or host-filesystem aliasing with expected del
   assert.equal(existingRes.reason, "verify_fixture_host_alias:__desk_verify__/other.mjs")
   assert.equal(readFileSync(path.join(dExisting, "__desk_verify__", "other.mjs"), "utf8"), "keep")
 })
+
+test("reproduces cold-consumer blockers: dependency-free cold resume, non-ASCII paths, workspace child repo boundaries, honest blocked-publish audit, baseline calibration, offsite persistence, and temp-dir cleanup", async () => {
+  // 1. Dependency-free archive (ZERO node_modules) happy path + cold resume reading nested evidence.ref + wrong-output control!
+  const archiveRoot = scratch("launch-no-nm-")
+  const barePlugin = path.join(archiveRoot, "plugins", "desk")
+  cpSync(pluginRoot, barePlugin, {
+    recursive: true,
+    filter: (src) => !src.split(path.sep).includes("node_modules") && !src.includes(path.join("artifacts", "runtime-deps")),
+  })
+  const bareDrains = path.join(barePlugin, "mcp", "scripts", "drains.js")
+  const noNmWs = scratch("launch-no-nm-ws-")
+  const noNmHome = scratch("launch-no-nm-home-")
+  const copCli = makeMockCli({ host: "copilot" })
+  const bareEnv = {
+    PATH: process.env.PATH,
+    HOME: noNmHome,
+    USERPROFILE: noNmHome,
+    XDG_STATE_HOME: path.join(noNmHome, ".local", "state"),
+    COPILOT_HOME: path.join(noNmHome, ".copilot"),
+    DESK_COPILOT_CLI: copCli,
+    ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot, COMSPEC: process.env.COMSPEC, PATHEXT: process.env.PATHEXT } : {}),
+  }
+  const runBare = (args, extraEnv = {}) => spawnSync(process.execPath, [bareDrains, ...args], {
+    cwd: archiveRoot,
+    encoding: "utf8",
+    windowsHide: true,
+    env: { ...bareEnv, ...extraEnv },
+  })
+  const bareFirst = runBare(["launch", "--workspace", noNmWs, "--host", "copilot"])
+  assert.equal(bareFirst.status, 0, bareFirst.stderr || bareFirst.stdout)
+  assert.equal(JSON.parse(bareFirst.stdout).action, "executed_verified")
+
+  const bareResume = runBare(["launch", "--desk", path.join(noNmWs, "desk.git"), "--repo", path.join(noNmWs, "repo.git"), "--host", "copilot"])
+  assert.equal(bareResume.status, 0, bareResume.stderr || bareResume.stdout)
+  const bareResumeJson = JSON.parse(bareResume.stdout)
+  assert.equal(bareResumeJson.ok, true)
+  assert.equal(bareResumeJson.action, "resumed_verified")
+  assert.equal(bareResumeJson.workerSpawned, false)
+  assert.equal(bareResumeJson.observerSpawned, false)
+  assert.equal(bareResumeJson.leasesMutated, 0)
+
+  const wrongCli = makeMockCli({ host: "copilot", workerBehavior: "wrong_output", observerBehavior: "always_verify" })
+  const bareWrong = runBare(["launch", "--host", "copilot"], { DESK_COPILOT_CLI: wrongCli })
+  assert.equal(bareWrong.status, 1)
+  const bareWrongJson = JSON.parse(bareWrong.stdout)
+  assert.equal(bareWrongJson.ok, false)
+  assert.equal(bareWrongJson.observerSpawned, false)
+  assert.equal(bareWrongJson.progress.count, 0)
+
+  // 2. Non-ASCII / accented deliverable path end-to-end (creation when initially missing, exact bytes, wrong-output rejection, cold resume, and NFC/NFD alias refusal).
+  const accentedPath = "roster/équipe-café.csv"
+  const accentedMission = {
+    card: "ops/shift-roster",
+    title: "Generate accented eight-slot shift roster CSV",
+    branch: "main",
+    brief: `Create ${accentedPath} with header "slot,staff" and valid non-empty rows.`,
+    seed: {
+      files: {
+        "README.md": "# Shift Roster\n",
+      },
+    },
+    verify: {
+      command: ["node", "--test", "__desk_verify__/roster.verify.test.mjs"],
+      expectedFiles: [accentedPath],
+      files: {
+        "__desk_verify__/roster.verify.test.mjs": [
+          "import { test } from \"node:test\"",
+          "import { strict as assert } from \"node:assert\"",
+          "import { readFileSync } from \"node:fs\"",
+          `test("validates exact accented CSV deliverable", () => {`,
+          `  const raw = readFileSync(${JSON.stringify(accentedPath)}, "utf8").trim()`,
+          `  assert.equal(raw, "slot,staff\\n1,Ada\\n2,Bo")`,
+          "})",
+          "",
+        ].join("\n"),
+      },
+    },
+  }
+  const makeAccentedCli = (csvBody, { commitAliasCollision = false, wrongCasePath = false } = {}) => {
+    const p = path.join(scratch("mock-accented-"), "cli.mjs")
+    writeFileSync(p, `
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+const args = process.argv.slice(2)
+const agent = args[args.indexOf("--agent") + 1]
+const cwd = process.cwd()
+const git = (a) => spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8", windowsHide: true })
+if (agent === "desk:worker") {
+  const rel = ${JSON.stringify(wrongCasePath ? "roster/Équipe-café.csv" : accentedPath)}
+  mkdirSync(path.join(cwd, path.dirname(rel)), { recursive: true })
+  writeFileSync(path.join(cwd, rel), ${JSON.stringify(csvBody)}, "utf8")
+  git(["add", "-A"])
+  if (${JSON.stringify(commitAliasCollision)}) {
+    const aliasPath = path.join(cwd, "roster", "Équipe-café.csv")
+    if (!existsSync(aliasPath)) writeFileSync(aliasPath, ${JSON.stringify(csvBody)}, "utf8")
+    const oid = spawnSync("git", ["-C", cwd, "hash-object", "-w", "--stdin"], { input: ${JSON.stringify(csvBody)}, encoding: "utf8", windowsHide: true }).stdout.trim()
+    git(["-c", "core.precomposeUnicode=false", "update-index", "--add", "--cacheinfo", "100644," + oid + ",roster/Équipe-café.csv"])
+    git(["-c", "core.precomposeUnicode=false", "commit", "-q", "-m", "Write colliding roster"])
+  } else {
+    git(["commit", "-q", "-m", "Write accented roster"])
+  }
+  process.stdout.write(JSON.stringify({ type: "assistant.message", data: { content: "done" } }) + "\\n")
+} else {
+  process.stdout.write(JSON.stringify({ type: "assistant.message", data: { content: JSON.stringify({ evidenceSupported: true, summary: "Accented CSV verified.", inspectedFiles: [${JSON.stringify(accentedPath)}], defects: [], unobserved: [] }) } }) + "\\n")
+}
+`, "utf8")
+    return p
+  }
+  const accentedWs = scratch("launch-accented-ws-")
+  const goodAccentedCli = makeAccentedCli("slot,staff\n1,Ada\n2,Bo\n")
+  const accOk = await runLaunch({ workspace: accentedWs, mission: accentedMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: goodAccentedCli }) })
+  assert.equal(accOk.ok, true)
+  assert.equal(accOk.action, "executed_verified")
+  assert.ok(accOk.target.expectedFileHashes[accentedPath])
+
+  const accResume = await runLaunch({ desk: path.join(accentedWs, "desk.git"), repo: path.join(accentedWs, "repo.git"), mission: accentedMission, host: "copilot", now: NOW + 1000, env: cleanEnv({ DESK_COPILOT_CLI: goodAccentedCli }) })
+  assert.equal(accResume.ok, true)
+  assert.equal(accResume.action, "resumed_verified")
+  assert.equal(accResume.workerSpawned, false)
+
+  // Invalid accented CSV output MUST be rejected (never miscredited) and skip observer!
+  const badAccentedCli = makeAccentedCli("slot,staff\n1,INVALID\n")
+  const accBad = await runLaunch({ mission: accentedMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: badAccentedCli }) })
+  assert.equal(accBad.ok, false)
+  assert.equal(accBad.observerSpawned, false)
+  assert.equal(accBad.progress.count, 0)
+
+  // Wrong-case accented path MUST fail exact lossless path identity (even on case-insensitive macOS/Windows)!
+  const wrongCaseAccentedCli = makeAccentedCli("slot,staff\n1,Ada\n2,Bo\n", { wrongCasePath: true })
+  const accWrongCase = await runLaunch({ mission: accentedMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: wrongCaseAccentedCli }) })
+  assert.equal(accWrongCase.ok, false)
+  assert.match(accWrongCase.holdReason, /missing_expected_file:/u)
+
+  // Committed case-alias collision AND NFC+NFD alias collision in same tree MUST be rejected fail-closed!
+  const aliasCollisionCli = makeAccentedCli("slot,staff\n1,Ada\n2,Bo\n", { commitAliasCollision: true })
+  const accCollision = await runLaunch({ mission: accentedMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: aliasCollisionCli }) })
+  assert.equal(accCollision.ok, false)
+  assert.match(accCollision.holdReason, /tree_path_alias_collision:/u)
+
+  const nfdCollision = await runLaunch({
+    mission: accentedMission,
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: goodAccentedCli }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      const r = spawnSync(cmd, args, opts)
+      if (cmd === "git" && args.includes("ls-tree")) {
+        return { ...r, stdout: `${r.stdout}100644 blob ${"d".repeat(40)}\troster/caf\u00e9.csv\u0000100644 blob ${"e".repeat(40)}\troster/cafe\u0301.csv\u0000` }
+      }
+      return r
+    },
+  })
+  assert.equal(nfdCollision.ok, false)
+  assert.equal(nfdCollision.holdReason, "tree_path_alias_collision:roster/cafe\u0301.csv")
+
+  // parseObserverReport resolves NFD citation to exact NFC committed path unambiguously.
+  const nfdParsed = parseObserverReport(
+    JSON.stringify({ evidenceSupported: true, summary: "ok", inspectedFiles: ["roster/e\u0301quipe-cafe\u0301.csv"], defects: [], unobserved: [] }),
+    [accentedPath],
+  )
+  assert.equal(nfdParsed.valid, true)
+  assert.deepEqual(nfdParsed.report.inspectedFiles, [accentedPath])
+
+  // Direct overlayVerifyFiles coverage when exportedBlobs is omitted and expected/changed files are absent.
+  const missDir = scratch("launch-ov-miss-")
+  assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"] }).reason, "missing_expected_file:missing.csv")
+  assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"], changedFiles: ["deleted.csv"], requireExpectedFiles: false }).ok, true)
+
+  // 3. True baseline calibration even when expected output file is initially missing: vacuous verify.command exiting 0 MUST be rejected!
+  const vacuousMission = {
+    ...accentedMission,
+    verify: {
+      command: ["node", "-e", "process.exit(0)"],
+      expectedFiles: [accentedPath],
+      files: {},
+    },
+  }
+  const vacRes = await runLaunch({ mission: vacuousMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: goodAccentedCli }) })
+  assert.equal(vacRes.ok, false)
+  assert.equal(vacRes.action, "held_unauditable_effect")
+  assert.equal(vacRes.holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
+  assert.equal(vacRes.workerSpawned, false)
+  assert.equal(vacRes.leasesMutated, 0)
+
+  // 4. Existing --workspace child repos validated against the same boundaries as --desk/--repo (symlinks, non-bare, non-local remote, extra files, protected defaults even when env overrides set).
+  const badWsRoot = scratch("launch-bad-ws-children-")
+  const fakeRealDesk = path.join(badWsRoot, "protected-desk")
+  mkdirSync(fakeRealDesk, { recursive: true })
+  const symWs = path.join(badWsRoot, "sym-ws")
+  mkdirSync(symWs, { recursive: true })
+  runGit(symWs, ["init", "-q", "--bare", "-b", "main", "repo.git"])
+  symlinkSync(fakeRealDesk, path.join(symWs, "desk.git"), process.platform === "win32" ? "junction" : undefined)
+  await assert.rejects(() => runLaunch({ workspace: symWs, env: cleanEnv({ DESK: fakeRealDesk }) }), hasCode("launch-workspace-unsafe"))
+
+  // Bare repo inside --workspace with a non-local remote, protected local remote, or non-bare child is refused; safe local file:// remote is allowed!
+  const remoteWs = path.join(badWsRoot, "remote-ws")
+  mkdirSync(remoteWs, { recursive: true })
+  runGit(remoteWs, ["init", "-q", "--bare", "-b", "main", "desk.git"])
+  runGit(remoteWs, ["init", "-q", "--bare", "-b", "main", "repo.git"])
+  runGit(path.join(remoteWs, "repo.git"), ["remote", "add", "origin", "https://github.com/example/forbidden.git"], { bare: true })
+  await assert.rejects(() => runLaunch({ workspace: remoteWs, env: cleanEnv() }), hasCode("launch-workspace-unsafe"))
+  runGit(path.join(remoteWs, "repo.git"), ["remote", "set-url", "origin", `file://${fakeRealDesk.replace(/\\/gu, "/")}`], { bare: true })
+  await assert.rejects(() => runLaunch({ workspace: remoteWs, env: cleanEnv({ DESK: fakeRealDesk }) }), hasCode("launch-workspace-unsafe"))
+  const safeRemoteDir = path.join(badWsRoot, "safe-mirror")
+  mkdirSync(safeRemoteDir, { recursive: true })
+  runGit(path.join(remoteWs, "repo.git"), ["remote", "set-url", "origin", safeRemoteDir], { bare: true })
+  await assert.rejects(() => runLaunch({ workspace: remoteWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) }), hasCode("launch-git-failed"))
+
+  const nonBareWs = path.join(badWsRoot, "nonbare-ws")
+  mkdirSync(path.join(nonBareWs, "desk.git"), { recursive: true })
+  mkdirSync(path.join(nonBareWs, "repo.git"), { recursive: true })
+  await assert.rejects(() => runLaunch({ workspace: nonBareWs, env: cleanEnv() }), hasCode("launch-workspace-unsafe"))
+
+  // Newly created --workspace path is cleaned up on seed failure (no leftover empty folder).
+  const newFailWs = path.join(badWsRoot, "brand-new-fail-ws")
+  await assert.rejects(() => runLaunch({
+    workspace: newFailWs,
+    mission: { card: "t/s", title: "T", brief: "B", verify: { command: ["node", "-v"] } },
+    env: cleanEnv(),
+  }), hasCode("launch-mission-invalid"))
+  assert.equal(existsSync(newFailWs), false)
+
+  // Default ~/.copilot and ~/.claude stay protected EVEN WHEN COPILOT_HOME and CLAUDE_CONFIG_DIR point elsewhere!
+  const dualHome = path.join(badWsRoot, "dual-home")
+  mkdirSync(path.join(dualHome, ".copilot", "session-state"), { recursive: true })
+  mkdirSync(path.join(dualHome, ".claude"), { recursive: true })
+  const altEnv = cleanEnv({ HOME: dualHome, COPILOT_HOME: path.join(badWsRoot, "alt-copilot"), CLAUDE_CONFIG_DIR: path.join(badWsRoot, "alt-claude") })
+  await assert.rejects(() => runLaunch({ workspace: path.join(dualHome, ".copilot", "session-state"), env: altEnv }), hasCode("launch-workspace-unsafe"))
+  await assert.rejects(() => runLaunch({ workspace: path.join(dualHome, ".claude"), env: altEnv }), hasCode("launch-workspace-unsafe"))
+
+  // 5. Failed desk.git push on rejection MUST NOT claim blocked was published, and MUST audit both shared stores!
+  const failDeskPushRes = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) {
+        return { status: 1, stdout: "", stderr: "! [rejected] non-fast-forward" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(failDeskPushRes.ok, false)
+  assert.equal(failDeskPushRes.action, "held_unauditable_effect")
+  assert.match(failDeskPushRes.holdReason, /desk_blocked_publish_failed:/u)
+  assert.equal(failDeskPushRes.desk.published, false)
+  assert.equal(failDeskPushRes.desk.cardStatus, "processing")
+  assert.equal(failDeskPushRes.target.unchanged, true)
+  assert.doesNotMatch(failDeskPushRes.status[0], /marked blocked/u)
+
+  // Audit also handles unreadable/corrupt live task.md and missing target branch on rejection honestly!
+  const corruptAuditRes = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
+        return { status: 0, stdout: "---\n: [broken\n---\n", stderr: "" }
+      }
+      if (cmd === "git" && args.includes("rev-parse") && args.includes("refs/heads/main") && args[0] === "--git-dir" && String(args[1]).endsWith("repo.git")) {
+        return { status: 1, stdout: "", stderr: "" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(corruptAuditRes.ok, false)
+  assert.equal(corruptAuditRes.action, "held_unauditable_effect")
+  assert.equal(corruptAuditRes.desk.published, false)
+  assert.equal(corruptAuditRes.desk.publishError, "status_not_blocked")
+  assert.equal(corruptAuditRes.desk.cardStatus, null)
+  assert.equal(corruptAuditRes.target.headCommit, null)
+  assert.equal(corruptAuditRes.target.unchanged, false)
+
+  // Audit also handles desk.git show failure (status !== 0) cleanly -> status_not_blocked.
+  const showFailAuditRes = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
+        return { status: 1, stdout: "", stderr: "missing" }
+      }
+      if (cmd === "git" && args.includes("rev-parse") && args.includes("refs/heads/main") && args[0] === "--git-dir" && String(args[1]).endsWith("desk.git")) {
+        return { status: 1, stdout: "", stderr: "" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(showFailAuditRes.ok, false)
+  assert.equal(showFailAuditRes.action, "held_unauditable_effect")
+  assert.match(showFailAuditRes.holdReason, /desk_blocked_publish_failed:status_not_blocked/u)
+  assert.equal(showFailAuditRes.desk.headCommit, null)
+  assert.equal(showFailAuditRes.desk.cardStatus, null)
+
+  // Audit also handles a valid task.md missing its status field cleanly -> status_not_blocked.
+  const emptyStatusAudit = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
+        return { status: 0, stdout: "---\ntitle: \"x\"\n---\n", stderr: "" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(emptyStatusAudit.ok, false)
+  assert.equal(emptyStatusAudit.desk.cardStatus, null)
+
+  // 6. Verified offsite blind observer verdict persists to desk.git so subsequent cold resume reuses it (observerSpawned: false)!
+  const offWs = scratch("launch-offsite-persist-")
+  const offFirst = await runLaunch({ workspace: offWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) })
+  assert.equal(offFirst.ok, true)
+  const offEdit = scratch("launch-offsite-edit-")
+  runGit(offEdit, ["clone", "-q", path.join(offWs, "desk.git"), "desk"])
+  const offDesk = path.join(offEdit, "desk")
+  runGit(offDesk, ["config", "user.name", "Off"])
+  runGit(offDesk, ["config", "user.email", "off@example.invalid"])
+  writeFileSync(path.join(offDesk, "synthetic", "ledger-summary", "log.md"), "# Offsite Log\n\n", "utf8")
+  const offTaskPath = path.join(offDesk, "synthetic", "ledger-summary", "task.md")
+  writeFileSync(offTaskPath, readFileSync(offTaskPath, "utf8").replace(/^validator:.*\n/mu, ""), "utf8")
+  runGit(offDesk, ["add", "-A"])
+  runGit(offDesk, ["commit", "-q", "-m", "Offsite done without observer"])
+  runGit(offDesk, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+
+  const offObs1 = await runLaunch({ workspace: offWs, host: "copilot", now: NOW + 2000, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) })
+  assert.equal(offObs1.ok, true)
+  assert.equal(offObs1.action, "resumed_verified")
+  assert.equal(offObs1.workerSpawned, false)
+  assert.equal(offObs1.observerSpawned, true)
+  assert.equal(offObs1.verification.persistedObserverRecord, true)
+  assert.equal(offObs1.desk.published, true)
+
+  const offObs2 = await runLaunch({ workspace: offWs, host: "copilot", now: NOW + 3000, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) })
+  assert.equal(offObs2.ok, true)
+  assert.equal(offObs2.action, "resumed_verified")
+  assert.equal(offObs2.workerSpawned, false)
+  assert.equal(offObs2.observerSpawned, false)
+  assert.equal(offObs2.verification.reusedObserverRecord, true)
+
+  // 7. Zero temp-dir leaks on seed/init failure!
+  const beforeShared = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("desk-launch-")))
+  await assert.rejects(() => runLaunch({
+    host: "copilot",
+    env: cleanEnv({ DESK_COPILOT_CLI: copCli }),
+    spawnSyncImpl: (cmd, args, opts) => (cmd === "git" && args.includes("init") ? { status: 1, stdout: "", stderr: "fail-init" } : spawnSync(cmd, args, opts)),
+  }), hasCode("launch-git-failed"))
+  const afterShared = readdirSync(tmpdir()).filter((n) => n.startsWith("desk-launch-") && !beforeShared.has(n))
+  assert.deepEqual(afterShared, [])
+})
+
 
