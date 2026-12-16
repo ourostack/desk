@@ -13,14 +13,14 @@ const REPOS = [{ name: "widgets" }]
 const POLICY = { schema_version: 1, rules: [{ paths: ["src/**"], delivered_at: { kind: "github_label", name: "released" } }] }
 const url = (number) => `https://github.com/o/widgets/pull/${number}`
 
-// A fake GitHub keyed by pull request number: `{ merged, state, labels }`; a number it does not know answers 404; `down` makes every request fail.
-function github(prs, { down = false } = {}) {
+// A fake GitHub keyed by pull request number: `{ merged, state, labels }`; a number it does not know answers 404; `down` makes every request fail; `policy: null` simulates a repo with no `.desk/delivery.json`.
+function github(prs, { down = false, policy = POLICY } = {}) {
   const calls = []
   const answer = (status, body) => ({ status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) })
   const fetchFn = async (address) => {
     calls.push(address)
     if (down) throw new Error("offline")
-    if (address.includes("/contents/")) return answer(200, POLICY)
+    if (address.includes("/contents/")) return policy === null ? answer(404, "") : answer(200, policy)
     if (address.includes("/files?")) return answer(200, [{ filename: "src/a.js" }])
     if (address.endsWith("/repos/o/widgets")) return answer(200, {})
     const number = Number(/\/pulls\/(\d+)/u.exec(address)[1])
@@ -414,4 +414,50 @@ test("a PR must be in the step's repo: a mismatch is refused, a match is accepte
 test("task_create refuses a step whose PR is in another repo", async () => {
   const root = await mkTempDeskRoot()
   await assert.rejects(task_create({ deskRoot: root, input: { track: "t", slug: "made", title: "T", repos: [{ name: "o/widgets" }], steps: [{ id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" }] } }), /task_create: Give the PR in o\/widgets.*step "a" is in repo "o\/widgets"/u)
+})
+
+test("task_update returns the post-refresh step.state alongside steps_refreshed and the saved card", async () => {
+  // Merged PR with no `.desk/delivery.json` derives in progress -> delivered and unblocks its dependent.
+  const { root, file } = await newCard(`| ship | — | widgets | in progress | — |\n| next | ship | widgets | pending | — |`)
+  const delivered = await update(root, { step: { id: "ship", evidence: url(1) } }, github({ 1: { merged: true } }, { policy: null }))
+  assert.deepEqual(delivered.steps_refreshed, ["ship: in progress -> delivered"])
+  assert.deepEqual(delivered.step, { id: "ship", depends_on: [], repo: "widgets", state: "delivered", evidence: url(1) })
+  assert.equal(delivered.step_note, "now ready: next")
+  assert.equal((await rows(file)).ship, "delivered")
+
+  // Newly added step with an open PR derives pending -> in review and is not marked ready.
+  const opened = await update(root, { step: { id: "review-me", depends_on: [], repo: "widgets", evidence: url(2) } }, github({ 2: {} }))
+  assert.deepEqual(opened.steps_refreshed, ["review-me: pending -> in review"])
+  assert.deepEqual(opened.step, { id: "review-me", depends_on: [], repo: "widgets", state: "in review", evidence: url(2) })
+  assert.equal(opened.step_note, undefined)
+  assert.equal((await rows(file))["review-me"], "in review")
+
+  // Merged PR whose delivery policy still needs its label derives in progress -> merged.
+  const { root: labeledRoot, file: labeledFile } = await newCard(`| ship | — | widgets | in progress | — |`, {}, "labeled")
+  const merged = await update(labeledRoot, { step: { id: "ship", evidence: url(3) } }, github({ 3: { merged: true } }), "labeled")
+  assert.deepEqual(merged.steps_refreshed, ["ship: in progress -> merged"])
+  assert.equal(merged.step.state, "merged")
+  assert.equal((await rows(labeledFile)).ship, "merged")
+
+  // Delegated task: evidence pointing at a done card derives in progress -> delivered; a blocked card derives in progress -> blocked.
+  const { root: taskRoot, file: taskFile } = await newCard(`| sub-done | — | widgets | in progress | — |\n| sub-stuck | — | widgets | in progress | — |`, {}, "delegated")
+  await task_create({ deskRoot: taskRoot, input: { track: "t", slug: "card-done", title: "Done", status: "done" } })
+  await task_create({ deskRoot: taskRoot, input: { track: "t", slug: "card-stuck", title: "Stuck", status: "blocked" } })
+  const taskDone = await update(taskRoot, { step: { id: "sub-done", evidence: "task:t/card-done" } }, undefined, "delegated")
+  assert.deepEqual(taskDone.steps_refreshed, ["sub-done: in progress -> delivered"])
+  assert.deepEqual(taskDone.step, { id: "sub-done", depends_on: [], repo: "widgets", state: "delivered", evidence: "task:t/card-done" })
+  assert.equal((await rows(taskFile))["sub-done"], "delivered")
+  const taskBlocked = await update(taskRoot, { step: { id: "sub-stuck", evidence: "task:t/card-stuck" } }, undefined, "delegated")
+  assert.deepEqual(taskBlocked.steps_refreshed, ["sub-stuck: in progress -> blocked"])
+  assert.equal(taskBlocked.step.state, "blocked")
+  assert.equal((await rows(taskFile))["sub-stuck"], "blocked")
+
+  // Unverifiable PR leaves step.state unchanged as in progress alongside steps_notes.
+  const { root: downRoot, file: downFile } = await newCard(`| ship | — | widgets | in progress | — |`, {}, "down")
+  const notVerified = await update(downRoot, { step: { id: "ship", evidence: url(4) } }, github({}, { down: true }), "down")
+  assert.equal(notVerified.steps_refreshed, undefined)
+  assert.equal(notVerified.step.state, "in progress")
+  assert.equal(notVerified.step.evidence, url(4))
+  assert.match(notVerified.steps_notes[0], /^step ship: not verified/u)
+  assert.equal((await rows(downFile)).ship, "in progress")
 })
