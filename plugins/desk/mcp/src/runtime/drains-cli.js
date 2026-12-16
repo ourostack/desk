@@ -15,6 +15,7 @@ import { readKeeperInputs } from "./keeper-inputs.js"
 import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
 import { claimCard, leasePaths, leaseStatus } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
+import { runRehearsal } from "./rehearse.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
 import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, scheduleStatusLines, schedulePaths } from "./schedules.js"
@@ -195,6 +196,9 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       command("leases take", { effect: "private", summary: "Atomically claim a card for a session; held and unverified claims stay with their current owner, and claiming again does not restart a lease.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card to claim." }, owner: { type: "string", required: true, placeholder: "<session id>", description: "The session that will own it." }, repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to." }, branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to." }, config: CONFIG } }, async (input) => {
         if (!String(input.card).trim() || !String(input.owner).trim()) throw usageError("lease-owner-missing", "a claim needs both a card and the session that owns it", "run drains leases take --card <card> --owner <session id>")
         return withDesk(await leaseFile(() => claimCard({ paths: leasePaths({ env, config: input.config }), card: input.card, owner: input.owner, repo: input.repo, branch: input.branch, now: now(), env })), { script, env })
+      }),
+      command("rehearse", { effect: "private", summary: "Rehearse a mission-to-agent-organization launch in an isolated dry-run with shared Git CAS leases, independent desk:observer evaluation, cold successor handoff, reciprocal observation and failure-domain fencing.", flags: { mission: { type: "string", placeholder: "<file>", description: "Path to a generic mission spec JSON file; leave out to run the built-in synthetic multi-domain fixture." }, workspace: { type: "string", placeholder: "<dir>", description: "Isolated empty directory (or existing rehearsal workspace) to keep durable Desk cards and the bare Git lease authority; leave out to clean up a temporary folder." } }, examples: ["rehearse", "rehearse --mission mission.json", "rehearse --workspace ./rehearsal"] }, async (input) => {
+        return leaseFile(() => runRehearsal({ missionPath: input.mission, workspace: input.workspace, now: now(), env }))
       }),
       command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, lapsed, ownerless or unverified claims, unfinished card work without a verified active claim and a silent peer.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
