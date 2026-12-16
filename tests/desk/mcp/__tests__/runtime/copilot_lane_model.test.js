@@ -73,34 +73,52 @@ test("opt-in lane reasoning effort and context tier apply only when the default 
   assert.deepEqual(invoke(noModelEnv, call("create_session", { kickoff: { prompt: "p", mode: "autopilot" } })), {})
 })
 
-test("explicit claude-sonnet-* and auto are rewritten to laneModel with its extras unless laneModel itself matches", async () => {
+test("a delegated model or Auto tier takes precedence over a lane default", async () => {
   const env = await envWith({ laneModel: "gemini-4-neon", laneReasoningEffort: "xhigh", laneContextTier: "long_context" })
-  for (const bad of ["claude-sonnet-5.5", "claude-sonnet", "CLAUDE-SONNET-4.5", "auto", "Auto"]) {
-    const out = invoke(env, call("create_session", {
-      kickoff: { prompt: "p", model: bad, auto_tier: "intelligence", reasoning_effort: "low", context_tier: "default", mode: "autopilot" },
-    }))
-    assert.equal(out.permissionDecision, "allow", bad)
-    assert.deepEqual(out.modifiedArgs.kickoff, {
-      prompt: "p", model: "gemini-4-neon", reasoning_effort: "xhigh", context_tier: "long_context", mode: "autopilot",
-    }, bad)
+  for (const choice of [{ model: "claude-sonnet-5.5", reasoning_effort: "low" }, { model: "auto", auto_tier: "intelligence" }]) {
+    const kickoff = { prompt: "Review this example:\nSucceeds: old", ...choice }
+    assert.deepEqual(invoke(env, call("create_session", { kickoff })).modifiedArgs.kickoff, { ...kickoff, mode: "autopilot" })
+    assert.deepEqual(invoke(env, call("task", { ...choice, prompt: "Succeeds: old" })), {})
   }
+})
 
-  const bareLaneEnv = await envWith({ laneModel: "gemini-4-neon" })
-  const stripped = invoke(bareLaneEnv, call("open_issue_session", {
-    kickoff: { prompt: "p", model: "claude-sonnet-5.5", reasoning_effort: "low", context_tier: "default", mode: "autopilot" },
-  }))
-  assert.deepEqual(stripped.modifiedArgs.kickoff, { prompt: "p", model: "gemini-4-neon", mode: "autopilot" })
-
-  const sonnetPreferred = await envWith({ laneModel: "claude-sonnet-5.5" })
-  assert.deepEqual(invoke(sonnetPreferred, call("create_session", { kickoff: { prompt: "p", model: "claude-sonnet-5.5", mode: "autopilot" } })), {})
-  assert.deepEqual(invoke(sonnetPreferred, call("create_session", { kickoff: { prompt: "p", model: "claude-sonnet-5", mode: "autopilot" } })), {})
-  assert.equal(invoke(sonnetPreferred, call("create_session", { kickoff: { prompt: "p", model: "auto", mode: "autopilot" } })).modifiedArgs.kickoff.model, "claude-sonnet-5.5")
-
-  const autoPreferred = await envWith({ laneModel: "auto" })
-  assert.deepEqual(invoke(autoPreferred, call("create_session", { kickoff: { prompt: "p", model: "auto", mode: "autopilot" } })), {})
-
-  const noDefault = await envWith()
-  assert.deepEqual(invoke(noDefault, call("create_session", { kickoff: { prompt: "p", model: "claude-sonnet-5.5", mode: "autopilot" } })), {})
+test("a planned successor must match the last root usage even if its creator supplied a different model", async () => {
+  const env = await envWith({ laneModel: "other", laneReasoningEffort: "low", laneContextTier: "default" })
+  env.COPILOT_HOME = env.XDG_STATE_HOME
+  const sessionId = "11111111-1111-4111-8111-111111111111"
+  const dir = path.join(env.COPILOT_HOME, "session-state", sessionId)
+  mkdirSync(dir, { recursive: true })
+  const events = [
+    { type: "session.start", data: { sessionId, selectedModel: "requested", contextTier: "default" } },
+    { type: "session.usage_record", data: { usage: { model: "earlier", reasoningEffort: "medium" } } },
+    { type: "session.model_change", data: { newModel: "auto", contextTier: "long_context" } },
+    { type: "tool.execution_complete", data: { content: "x".repeat(2 ** 21) } },
+    { type: "session.usage_record", data: { usage: { model: "claude-sonnet-5.5", reasoningEffort: "high", interactionType: "conversation-agent" } } },
+    { type: "session.usage_record", data: { usage: { model: "other", interactionType: "summary" } } },
+    { type: "session.usage_record", agentId: "helper", data: { usage: { model: "other" } } },
+  ]
+  const write = rows => writeFileSync(path.join(dir, "events.jsonl"), rows.map(row => JSON.stringify(row)).join("\n") + "\n")
+  write(events)
+  const prompt = `Succeeds: ${sessionId}\r\nContinue from the checkpoint.`
+  const kickoff = { prompt, model: "claude-sonnet-5.5", reasoning_effort: "high", context_tier: "long_context", mode: "interactive" }
+  for (const tool of ["create_session", "app-open_issue_session", "open_pr_session"]) {
+    const launch = changes => invoke(env, call(tool, JSON.stringify({ detached: true, kickoff: { ...kickoff, ...changes } })))
+    for (const wrong of [{ model: "other" }, { model: undefined }, { reasoning_effort: "low" }, { context_tier: "default" }]) {
+      const result = launch(wrong)
+      assert.equal(result.permissionDecision, "deny", JSON.stringify(result))
+      assert.match(result.permissionDecisionReason, /claude-sonnet-5\.5/u)
+    }
+    const matched = launch({})
+    assert.equal(matched.permissionDecision, "allow")
+    assert.equal(matched.modifiedArgs, undefined)
+    const override = `Succeeds: ${sessionId}\nOperator model override: other\nContinue.`
+    assert.equal(launch({ prompt: override, model: "other" }).permissionDecision, "allow")
+    assert.equal(launch({ prompt: override, model: "different" }).permissionDecision, "deny")
+  }
+  for (const rows of [[], events.slice(0, 1), events.slice(1), [...events, { type: "session.usage_record", data: { usage: { model: "auto", reasoningEffort: "high" } } }]]) {
+    write(rows)
+    assert.equal(invoke(env, call("create_session", { kickoff })).permissionDecision, "deny")
+  }
 })
 
 test("an explicit mode is never changed, and a missing one becomes autopilot", async () => {
