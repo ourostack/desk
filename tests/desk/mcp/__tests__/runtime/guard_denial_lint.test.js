@@ -17,6 +17,7 @@ import { hookScript, prePushHookScript } from "../../../../../plugins/desk/mcp/s
 import { checkDelivery } from "../../../../../plugins/desk/hooks/lib/delivery-stop.cjs"
 import { judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { decide as decideGitGuard } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { decide as decideLaneModel } from "../../../../../plugins/desk/hooks/lib/lane-model.cjs"
 import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/runtime/session-trailer.js"
 import { scratch, ID, START, END } from "../factory/_session_helpers.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -283,6 +284,23 @@ test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
   assert.match(res.stderr, /git rm --cached/u)
 })
 
+test("a successor refusal opens with the fix when usage is missing or differs from the requested model", () => scratch(async ctx => {
+  const request = { toolName: "create_session", toolArgs: { kickoff: { prompt: `Succeeds: ${ID}`, model: "different" } } }
+  const check = () => {
+    const result = decideLaneModel(request, { env: ctx.env })
+    assert.equal(result.permissionDecision, "deny")
+    assertActionable(assert, result.permissionDecisionReason, "successor setup")
+  }
+  check()
+  const dir = path.join(ctx.env.COPILOT_HOME, "session-state", ID)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, "events.jsonl"), [
+    { type: "session.start", data: { sessionId: ID, contextTier: "long_context" } },
+    { type: "session.usage_record", data: { usage: { model: "long-model-name-that-could-push-the-instruction-off-the-first-line", reasoningEffort: "high" } } },
+  ].map(event => JSON.stringify(event)).join("\n"))
+  check()
+}))
+
 test("every file under plugins/desk that emits a denial is accounted for in this test", () => {
   const sites = /[^.\w]unresolved\(|decision: "block"|permissionDecision: "deny"|permissionDecisionReason: |unstage="git -C|echo "Desk refused this commit|new Error\(\s*`Resolve state/gmu
   // Files that build a denial's own text, with how many sites each has. A new guard adds its messages to the tests above
@@ -290,6 +308,7 @@ test("every file under plugins/desk that emits a denial is accounted for in this
   const expected = {
     "hooks/lib/delivery-stop.cjs": 1,
     "hooks/lib/git-guard.cjs": 4,
+    "hooks/lib/lane-model.cjs": 1,
     "hooks/lib/turn-end-gate.cjs": 1,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
     "mcp/src/desk/card-commit-guard.js": 3,

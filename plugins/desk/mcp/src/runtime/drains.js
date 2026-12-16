@@ -13,6 +13,7 @@ import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
+import { firstReplyProblem, sessionSetup } from "./successor-setup.cjs"
 
 /** A drain's own status comment carries this marker, so its creation and edits do not wake the drain again. */
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
@@ -1156,7 +1157,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
     else await pollDrain(drain, states, { connect, now, desk })
   }
   writeDrainStates(paths.state, states)
-  const wakes = drains.filter((drain) => states[drain.repo].pending.length > 0).map((drain) => {
+  const wakes = drains.filter((drain) => states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
     const events = states[drain.repo].pending
     const id = wakeId(drain.repo, events)
     return { id, repo: drain.repo, session: sessionOf(drain, states[drain.repo]), message: wakeMessage(drain.repo, events), replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, ...ackFlags] }
@@ -1210,15 +1211,19 @@ export function successorKickoff({ repo, predecessor, account }) {
     "Load and follow the `draining-issues` skill exactly: post a visible acknowledgement on every issue, preserve other owners' claims, and close an issue only when its promise is verified.",
     "Keep exactly one of these labels on each issue you touch, creating them if missing: `drain: triaged`, `drain: in progress`, `drain: blocked`, `drain: needs ari`. Use `drain: needs ari` only for a real human decision or right, and say exactly what he must decide.",
     ...(account ? [`Work on GitHub as ${account}.`] : []),
-    "Read the open issues now, then drain what is waiting. When the backlog is empty, go idle; do not poll with model turns.",
+    "Reply only to acknowledge this handoff. Wait for the first wake before acting so Desk can verify your first response. Then read the open issues and drain what is waiting. When the backlog is empty, go idle.",
   ].join("\n\n")
 }
 
-/** Starts a session in the drain's project through Shepherd. Returns { ok, session } or { ok: false, error }. */
-export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSync, env = process.env, homeDir = os.homedir() } = {}) {
+/** A launch is a candidate until its first reply confirms the requested setup. */
+export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSync, env = process.env, homeDir = os.homedir(), readSetup = sessionSetup } = {}) {
+  const expected = readSetup(predecessor, env)
+  if (!expected) return { ok: false, code: "drain_setup_unverified", error: "Verify the previous drain's root usage, effort and context on its host before starting a successor." }
   const [program, ...lead] = shepherdCommand({ env, homeDir })
   const create = (project) => {
-    const args = [...lead, "create", "--project", project, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot", "--why", `Desk starts the successor of the archived drain ${predecessor} for ${repo}`, "--json"]
+    const args = [...lead, "create", "--project", project, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot",
+      "--model", expected.model, "--reasoning-effort", expected.reasoning_effort, "--context-tier", expected.context_tier,
+      "--why", `Desk starts the successor of the archived drain ${predecessor} for ${repo}`, "--json"]
     const result = spawn(program, args, { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
     let out = null
     try {
@@ -1236,7 +1241,7 @@ export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSy
     } catch {}
     if (project) ({ result, out } = create(project))
   }
-  if (out?.session_id) return { ok: true, session: String(out.session_id) }
+  if (out?.session_id) return { ok: true, session: String(out.session_id), expected }
   // On a loaded Mac the app can create the session and still answer too late, so look for it before reporting a failure that would start a second one.
   const name = `Drain: ${repo}`
   const listed = spawn(program, [...lead, "sessions", "--json"], { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
@@ -1244,7 +1249,7 @@ export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSy
   try {
     found = JSON.parse(String(listed.stdout)).sessions.find((entry) => entry.name === name && entry.id !== predecessor && Date.parse(entry.created_at) > Date.now() - RECOVER_RETRY_MS)
   } catch {}
-  if (found) return { ok: true, session: String(found.id) }
+  if (found) return { ok: true, session: String(found.id), expected }
   const why = out?.error || String(result.stderr ?? "").trim().split("\n")[0] || result.error?.message || "shepherd create printed no session"
   return { ok: false, error: String(why).slice(0, 200) }
 }
@@ -1259,10 +1264,24 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
   const states = readDrainStates(paths.state)
   const state = states[repo]
   if (!drain || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
-  if (state.recoverAt && now - Date.parse(state.recoverAt) < RECOVER_RETRY_MS) return { ok: true, changed: false, reason: "a successor was tried a moment ago; trying again later" }
   const predecessor = sessionOf(drain, state)
-  const started = start({ repo, predecessor, account: drain.account })
+  if (state.targetGone.session !== predecessor) {
+    delete state.targetGone
+    delete state.recoverAt
+    writeDrainStates(paths.state, states)
+    return { ok: true, changed: false, reason: "the configured drain session changed" }
+  }
+  if (state.recoverAt && now - Date.parse(state.recoverAt) < RECOVER_RETRY_MS) return { ok: true, changed: false, reason: "a successor was tried a moment ago; trying again later" }
+  const started = state.targetGone.candidate ?? start({ repo, predecessor, account: drain.account })
   if (started.ok) {
+    const problem = firstReplyProblem(started.session, started.expected)
+    if (problem) {
+      delete state.recoverAt
+      state.targetGone.candidate = started
+      state.targetGone.error = `${started.session}: ${problem}`
+      writeDrainStates(paths.state, states)
+      return { ok: false, changed: false, error: state.targetGone.error }
+    }
     state.successor = { from: drain.session, to: started.session, predecessor, at: new Date(now).toISOString() }
     delete state.targetGone
     delete state.recoverAt

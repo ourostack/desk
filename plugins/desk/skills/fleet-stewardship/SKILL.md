@@ -1,9 +1,19 @@
 ---
 name: fleet-stewardship
-description: Use when stewarding multiple agent sessions on one host, running daily wind-down or reboot recovery with a restart roster, diagnosing host swap, disk, memory pressure or load spikes, or recovering from deadlocked runtimes, orphaned processes and shared API rate limits.
+description: Use before starting a same-job successor (Succeeds, size rotation, planned handoff, retirement or stuck session), when stewarding sessions on one host, planning wind-down or reboot recovery, or diagnosing resource pressure, deadlocks, orphaned processes or shared API limits.
 ---
 
 # Fleet stewardship
+
+## Hand the same job to a fresh session
+
+Only a replacement takes over the old session's job and responsibilities. For delegated work, including subagents, reviews, design and workflows, follow the operator's choices and normal role preferences, then pick the best model for the work. Leave out the succession marker.
+
+1. Follow `session-resumption` for the checkpoint, writer release, reporting relationships, workspace and mode, even for a planned rotation. Check the last root response's actual model and reasoning effort in host usage and its active context tier. Ignore helper calls, the requested model and defaults. If you cannot verify or select that setup, hold the handoff and report what is missing.
+2. Start the kickoff with `Succeeds: <predecessor session id>`. Pass the verified `model`, `reasoning_effort` and `context_tier` explicitly. Only if the operator chose a different model for this handoff, put `Operator model override: <model>` on the next line and pass that model. Ask for an acknowledgement only until you confirm takeover.
+3. After the first response, call `get_session` with the new session's full ID. Check the actual root usage against all three values. If Desk cannot confirm them, verify directly on the host. On missing evidence or fallback, keep work on hold and report the mismatch. Transfer work and retire the old session only after verification and the existing ownership checks.
+
+## Keep the host healthy
 
 When many agent sessions share one host, dedicate one steward session to keep the machine healthy, preserve everyone's work, relay visual progress to the operator, and run the daily wind-down, reboot, and wake-up rhythm. Pair these host procedures with `work-orchestration` (fleet-wide session supervision, restart queues, and wake throttling), `coordinating-lanes` (delegation and safety nets), `session-resumption` (Desk checkpoints), and `task-lifecycle` (agent-storage retention).
 
