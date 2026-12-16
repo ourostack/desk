@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1267 — 2026-12-16
+
+`drains schedule poll` now supports optional per-schedule `"lease": { "card": "<card>" }` bindings that read the shared Git compare-and-swap lease ref from `keepers.json` read-only and emit verified single-hop `wake.cutover` (`{ from, to, confirmedAt, schedule }`) for Shepherd scoped handoffs while leaving unrelated schedules on the same predecessor untouched. Static cutover fields in `schedules.json` are rejected, active handoffs (`transferring` or `transfer_held`) and missing, unreachable, corrupt, or unverified lease states hold delivery fail-closed with Shepherd-compatible `decisions` entries and actionable `drains schedule status` lines, and owed wakes retain their `seenAt` timing across holds and handoffs until delivered once and acknowledged with `drains schedule ack` (Addresses #2793). See [docs/schedules.md](docs/schedules.md#scoped-handoff-cutovers-with-lease).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1266 — 2026-12-16
 
 Updated `drains launch` multi-role organization state, receipts, leases, and docs ([launch.js](mcp/src/runtime/launch.js), [org-launch.js](mcp/src/runtime/org-launch.js), [keep-the-work-moving.md](docs/keep-the-work-moving.md)) to separate declared planned placement (`plannedHost`, `plannedFailureDomain`) from actual observed execution (`executionHost`, `executionFailureDomain`, `executionLocality`) — recording the actual local runner host on `refs/leases/<sha256>`, `host`, `task.md`, and persisted `OrgCritic` log entries (preserving the original critic executor on cold reuse or reporting `"unknown"` when absent rather than crediting the cold reader), keeping `failureDomain` and `executionFailureDomain` `null` locally, and failing closed (`cannot_certify_distinct_physical_failure_domain_locally`) whenever `judgment.requireDistinctCriticFailureDomain: true` is requested on a local single-host runner while preserving single-site replay (`requireDistinctCriticFailureDomain: false`).
