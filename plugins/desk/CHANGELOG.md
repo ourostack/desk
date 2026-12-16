@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1249 — 2026-12-16
+
+Desk's MCP server now vendors Ouro UI v1.3.1165, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1248 — 2026-12-16
 
 The pull-request delivery gate ([delivery-gate.js](mcp/src/tools/delivery-gate.js)) now performs live GitHub reads through the host's repository-scoped `gh api --hostname github.com <route>` route with the caller's environment intact, placing `<home>/.local/bin` first on `PATH` when an executable operator `gh` wrapper lives there. This replaces the multi-account `hosts.yml` trial loop so every check stays on the single authorized repository route: a missing `gh` binary (`ENOENT`) or an unauthenticated `gh` with no environment token falls back once to direct `fetch`, and every HTTP `401`, `403`, hidden-repository `404`, `429`, `5xx`, or CLI refusal returns `not_verified` immediately.
