@@ -390,6 +390,7 @@ async function decideClaim({ existing, card, owner, host, repo, branch, now, env
         card,
         taken: false,
         owner: result.owner,
+        ...(existing.host ? { host: existing.host } : {}),
         state: assessment.state,
         why: assessment.why,
         ...(assessment.uncertainty ? { uncertainty: assessment.uncertainty } : {}),

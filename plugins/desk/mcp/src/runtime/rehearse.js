@@ -51,6 +51,7 @@ const isPlainObject = (value) => Boolean(value) && typeof value === "object" && 
 const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0
 const sha256 = (value) => createHash("sha256").update(value).digest("hex")
 const iso = (ms) => new Date(ms).toISOString()
+const checkState = (exercised, passed) => (!exercised ? "not_exercised" : passed ? "passed" : "failed")
 
 function writeJsonAtomic(filePath, data) {
   mkdirSync(path.dirname(filePath), { recursive: true })
@@ -495,7 +496,7 @@ function prepareWorkspace({ workspace, missionSha256, env, platform }) {
     throw ax("rehearse-workspace-unsafe", `--workspace ${realRoot} is not empty and is not a Desk rehearsal workspace`, "Pass a fresh empty directory with --workspace <dir>, or omit --workspace to use an isolated temporary folder")
   }
   const marker = readJsonFile(layout.marker, (why) => ax("rehearse-durable-record-invalid", `rehearsal marker is corrupt (${why})`, "Remove the broken workspace folder or pass a fresh --workspace <dir>, then run drains rehearse again"))
-  if (!isPlainObject(marker) || marker.schemaVersion !== 1 || typeof marker.missionSha256 !== "string" || typeof marker.completedRuns !== "number" || typeof marker.lastClockMs !== "number") {
+  if (!isPlainObject(marker) || marker.schemaVersion !== 1 || typeof marker.missionSha256 !== "string" || typeof marker.completedRuns !== "number" || typeof marker.launchNow !== "number" || typeof marker.outageNow !== "number") {
     throw ax("rehearse-durable-record-invalid", `rehearsal marker ${layout.marker} is missing required fields`, "Remove the broken workspace folder or pass a fresh --workspace <dir>, then run drains rehearse again")
   }
   if (marker.missionSha256 !== missionSha256) {
@@ -601,7 +602,41 @@ async function withSinkLock(lockPath, work) {
 
 function observeExternalEffect(layout, idempotencyKey) {
   const sink = readSink(layout)
-  return sink.effects[idempotencyKey]?.state ?? "absent"
+  return sink.effects[idempotencyKey].state
+}
+
+/** Seeds the isolated external sink (and pending ledger entries for handoff) for one effect stage without erasing prior entries. */
+function seedEffectsForStage(layout, mission, stage, tokensByCard, atMs) {
+  const sink = readSink(layout)
+  const ledger = readEffectsLedger(layout)
+  for (const item of mission.workItems) {
+    for (const fx of item.sideEffects) {
+      if (fx.stage !== stage) continue
+      const prior = tokensByCard[item.card]
+      sink.effects[fx.idempotencyKey] = fx.externalState === "applied"
+        ? { state: "applied", targetFencing: fx.targetFencing, executions: 1, card: item.card, owner: prior ? prior.owner : "pre-existing", host: prior ? prior.host : "external", leaseToken: prior ? prior.leaseToken : "pre-existing", at: iso(atMs) }
+        : { state: fx.externalState, targetFencing: fx.targetFencing, executions: 0, card: item.card }
+      if (stage === "handoff") {
+        ledger.entries[fx.idempotencyKey] = { state: "pending", card: item.card, at: iso(atMs) }
+      }
+    }
+  }
+  writeJsonAtomic(layout.sinkFile, sink)
+  writeJsonAtomic(layout.effectsFile, ledger)
+}
+
+/** Shared fail-closed effect preflight enforced identically in both launch and failover phases. */
+function preflightEffectHold(layout, item, stage) {
+  for (const fx of item.sideEffects) {
+    if (fx.stage !== stage) continue
+    if (fx.targetFencing === "unfenced") {
+      return { reason: "unfenced_target_unverifiable", effect: fx }
+    }
+    if (observeExternalEffect(layout, fx.idempotencyKey) === "unknown") {
+      return { reason: "side_effect_unverified", effect: fx }
+    }
+  }
+  return null
 }
 
 /**
@@ -618,7 +653,7 @@ async function applyFencedEffect({ layout, authority, card, owner, host, leaseTo
       writeJsonAtomic(layout.sinkFile, sink)
       return { applied: false, fencedByTarget: true, reason: check.reason, currentOwner: check.currentOwner, currentHost: check.currentHost }
     }
-    const existing = sink.effects[idempotencyKey] ?? { state: "absent", executions: 0, targetFencing: "fenced" }
+    const existing = sink.effects[idempotencyKey]
     sink.effects[idempotencyKey] = {
       state: "applied",
       targetFencing: "fenced",
@@ -663,6 +698,7 @@ async function recordUnfencedBypass({ layout, card, owner, host, idempotencyKey,
   })
 }
 
+/** Reconciles and executes fenced side effects for one stage, honoring every target refusal fail-closed. */
 async function reconcileAndExecuteEffects({ layout, item, stage, authority, owner, host, leaseToken, now, env, spawn }) {
   const results = []
   const effects = item.sideEffects.filter((fx) => fx.stage === stage)
@@ -680,15 +716,20 @@ async function reconcileAndExecuteEffects({ layout, item, stage, authority, owne
       results.push({ id: fx.id, idempotencyKey: fx.idempotencyKey, action: "reconciled_existing" })
       continue
     }
-    // Persist pending intent before invoking the external sink so a mid-flight crash is reconcilable.
     ledger.entries[fx.idempotencyKey] = { state: "pending", card: item.card, owner, host, leaseToken, at: iso(now) }
     writeJsonAtomic(layout.effectsFile, ledger)
-    await applyFencedEffect({ layout, authority, card: item.card, owner, host, leaseToken, idempotencyKey: fx.idempotencyKey, now, env, spawn })
+    const applied = await applyFencedEffect({ layout, authority, card: item.card, owner, host, leaseToken, idempotencyKey: fx.idempotencyKey, now, env, spawn })
+    if (!applied.applied) {
+      ledger.entries[fx.idempotencyKey] = { state: "refused", reason: applied.reason, card: item.card, owner, host, leaseToken, at: iso(now) }
+      writeJsonAtomic(layout.effectsFile, ledger)
+      results.push({ id: fx.id, idempotencyKey: fx.idempotencyKey, action: "refused_by_target", reason: applied.reason })
+      return { ok: false, reason: applied.reason, failedKey: fx.idempotencyKey, results }
+    }
     ledger.entries[fx.idempotencyKey] = { state: "applied", card: item.card, owner, host, leaseToken, at: iso(now) }
     writeJsonAtomic(layout.effectsFile, ledger)
     results.push({ id: fx.id, idempotencyKey: fx.idempotencyKey, action: "executed_once" })
   }
-  return results
+  return { ok: true, results }
 }
 
 const hasAll = (have, need) => need.every((entry) => have.includes(entry))
@@ -701,16 +742,28 @@ function selectHost(item, hosts, loadByHost) {
   return eligible[0] ?? null
 }
 
-function workerSessionId(hostId, card) {
-  return `worker-${hostId}-${card.replace("/", "-")}`
+function workerSessionId(hostId, card, suffix = "") {
+  return `worker-${hostId}-${card.replace("/", "-")}${suffix}`
 }
 
-function resolvePushProvider(itemStates, now) {
+/**
+ * Resolves push evidence during outage per card:
+ * - Explicit `outage.itemStates[card]` always wins (even when the card sits on a healthy spare).
+ * - Missing `itemStates[card]` on an available host means that live host is actively pushing.
+ * - Missing `itemStates[card]` on an unavailable host fails closed as `unknown` (never assumed absent/lapsed).
+ */
+function resolvePushProvider(itemStates, ownerHostByCard, unavailableSet, now) {
   return (repo, branch) => {
-    const config = itemStates?.[branch]
-    if (!config) return { state: "none", reason: "no_push_in_window" }
-    if (config.push.state === "pushed") return { state: "pushed", at: now - config.push.ageMs }
-    return config.push
+    const config = itemStates[branch]
+    if (config) {
+      if (config.push.state === "pushed") return { state: "pushed", at: now - config.push.ageMs }
+      return config.push
+    }
+    const ownerHost = ownerHostByCard.get(branch)
+    if (ownerHost && !unavailableSet.has(ownerHost)) {
+      return { state: "pushed", at: now - MINUTE_MS }
+    }
+    return { state: "unknown", reason: "push_observation_missing", detail: "no push observation was recorded for this card during outage, so takeover stays refused" }
   }
 }
 
@@ -736,13 +789,16 @@ function evaluateOutcomes({ mission, roles, env, now, owners, completedCards, he
   const cards = mission.workItems.map((item) => progressOf({ card: item.card, endings, acceptance }))
   const verifiedCount = cards.reduce((sum, entry) => sum + entry.count, 0)
   const unverifiedCount = cards.filter((entry) => completedSet.has(entry.card)).reduce((sum, entry) => sum + entry.unverified.length, 0)
-  const completedVerifiedCards = cards.filter((entry) => completedSet.has(entry.card) && entry.count > 0).map((entry) => entry.card)
+  // A card is verified ONLY when every declared outcome check passed (unverified.length === 0).
+  const completedVerifiedCards = cards.filter((entry) => completedSet.has(entry.card) && entry.count > 0 && entry.unverified.length === 0).map((entry) => entry.card)
+  const completedFailedCards = cards.filter((entry) => completedSet.has(entry.card) && entry.unverified.length > 0).map((entry) => entry.card)
   const heldUnitsNotCountedAsProgress = cards.every((entry) => !heldSet.has(entry.card) || entry.count === 0)
   return {
     evaluator: { id: evaluatorId, role: roles.observer.name, source: roles.observer.source, independent },
     verifiedCount,
     unverifiedCount,
     completedVerifiedCards,
+    completedFailedCards,
     heldUnitsNotCountedAsProgress,
     cards,
   }
@@ -792,35 +848,70 @@ async function observeDomainsReciprocally({ mission, hosts, layout, env, now, pu
   return { centralOverseer: false, observationCompleteness, observations, unavailableObservers }
 }
 
-async function runLaunchPass({ mission, layout, env, now, spawn, platform, recordTokens }) {
+function recordHold({ layout, env, item, status, state, reason, note, owner, host, extra, now, platform, waiting }) {
+  waiting.push({ card: item.card, status, state, reason, ...extra })
+  writeDeskTaskCard(layout.deskRoot, { item, owner, host, failureDomain: null, evaluator: extra.evaluator, status, reason, note, updatedAt: now })
+  if (note) {
+    writeTurnEnding(env, `hold-${item.card.replace("/", "-")}`, item.card, { kind: "blocked", on: "operator-unreachable", resume: note }, now, platform)
+  }
+}
+
+async function executeEffectsOrHold({ layout, env, mission, item, stage, owner, host, leaseToken, now, platform, spawn, waiting, extra = {} }) {
+  const effectRun = await reconcileAndExecuteEffects({
+    layout,
+    item,
+    stage,
+    authority: layout.cloneOf(host),
+    owner,
+    host,
+    leaseToken,
+    now,
+    env,
+    spawn,
+  })
+  if (!effectRun.ok) {
+    const note = `Operator unreachable; ${stage} side effect ${effectRun.failedKey} was refused by target (${effectRun.reason})`
+    recordHold({ layout, env, item, status: "held", state: "unknown", reason: effectRun.reason, note, owner, host, extra: { evaluator: mission.evaluator, idempotencyKey: effectRun.failedKey, refused: true, questionLogged: true, ...extra }, now, platform, waiting })
+    return { ok: false, results: effectRun.results }
+  }
+  return { ok: true, results: effectRun.results }
+}
+
+async function runLaunchPass({ mission, layout, env, now, spawn, platform, recordTokens, reused, liveLeases }) {
   const loadByHost = new Map()
+  const domainByHost = new Map(mission.hosts.map((h) => [h.id, h.failureDomain]))
   const placed = []
   const waiting = []
   const initialTokens = {}
-  const push = () => ({ state: "none", reason: "no_push_in_window" })
+  let refusedEffectsCount = 0
+  // Existing authoritative leases probed during launch/repeat/replay are treated as live so repeat checks never lapse or re-claim them.
+  const push = () => ({ state: "pushed", at: now - MINUTE_MS })
 
   for (const item of mission.workItems) {
     const missingAuth = missingFrom(mission.authority.scope, item.requiredAuthority)
     if (missingAuth.length > 0) {
       const note = `Operator unreachable; awaiting scope [${missingAuth.join(", ")}] before starting ${item.card}`
-      waiting.push({ card: item.card, status: "held", reason: "insufficient_authority", missingAuthority: missingAuth, questionLogged: true })
-      writeDeskTaskCard(layout.deskRoot, { item, owner: null, host: null, failureDomain: null, evaluator: mission.evaluator, status: "held", reason: "insufficient_authority", note, updatedAt: now })
-      // Logging an escalation question / person notification records a blocked ending in the real turn-end ledger, which outcomes.js must never count as shipped progress.
-      writeTurnEnding(env, `hold-${item.card.replace("/", "-")}`, item.card, { kind: "blocked", on: "operator-unreachable", resume: note }, now, platform)
+      recordHold({ layout, env, item, status: "held", state: "held", reason: "insufficient_authority", note, owner: null, host: null, extra: { evaluator: mission.evaluator, missingAuthority: missingAuth, questionLogged: true }, now, platform, waiting })
+      continue
+    }
+    const effectHold = preflightEffectHold(layout, item, "launch")
+    if (effectHold) {
+      const note = `Operator unreachable; launch side effect ${effectHold.effect.idempotencyKey} held (${effectHold.reason})`
+      recordHold({ layout, env, item, status: "held", state: "unknown", reason: effectHold.reason, note, owner: null, host: null, extra: { evaluator: mission.evaluator, idempotencyKey: effectHold.effect.idempotencyKey, targetFencing: effectHold.effect.targetFencing, questionLogged: true }, now, platform, waiting })
       continue
     }
     const host = selectHost(item, mission.hosts, loadByHost)
     if (!host) {
-      waiting.push({ card: item.card, status: "waiting", reason: "capability_unavailable", requiredCapabilities: item.requiredCapabilities, requiredAuthority: item.requiredAuthority })
-      writeDeskTaskCard(layout.deskRoot, { item, owner: null, host: null, failureDomain: null, evaluator: mission.evaluator, status: "waiting", reason: "capability_unavailable", updatedAt: now })
+      recordHold({ layout, env, item, status: "waiting", state: "waiting", reason: "capability_unavailable", note: null, owner: null, host: null, extra: { evaluator: mission.evaluator, requiredCapabilities: item.requiredCapabilities, requiredAuthority: item.requiredAuthority }, now, platform, waiting })
       continue
     }
     loadByHost.set(host.id, (loadByHost.get(host.id) ?? 0) + 1)
     const owner = workerSessionId(host.id, item.card)
-    writeSessionEvent(layout.copilotHome, owner, "user.message", now)
+    if (!reused) writeSessionEvent(layout.copilotHome, owner, "user.message", now)
+    // On replay against an existing workspace, probe from the observer clone so unavailable hosts never resurrect to read local shutdown history.
     const claim = await claimCard({
-      authority: layout.cloneOf(host.id),
-      host: host.id,
+      authority: reused ? layout.observerClone : layout.cloneOf(host.id),
+      host: reused ? "replay-probe" : host.id,
       card: item.card,
       owner,
       repo: "synthetic/app",
@@ -833,33 +924,28 @@ async function runLaunchPass({ mission, layout, env, now, spawn, platform, recor
     if (claim.taken && recordTokens === true) {
       initialTokens[item.card] = { owner, host: host.id, leaseToken: claim.leaseToken }
     }
-    const token = claim.taken ? claim.leaseToken : recordTokens[item.card].leaseToken
-    const effects = await reconcileAndExecuteEffects({
-      layout,
-      item,
-      stage: "launch",
-      authority: layout.cloneOf(host.id),
-      owner,
-      host: host.id,
-      leaseToken: token,
-      now,
-      env,
-      spawn,
-    })
+    const actualOwner = claim.owner
+    const actualHost = claim.taken ? host.id : claim.host
+    const token = claim.taken ? claim.leaseToken : (liveLeases?.get(item.card)?.leaseToken ?? recordTokens[item.card].leaseToken)
+    const effectRun = await executeEffectsOrHold({ layout, env, mission, item, stage: "launch", owner: actualOwner, host: actualHost, leaseToken: token, now, platform, spawn, waiting })
+    if (!effectRun.ok) {
+      refusedEffectsCount += 1
+      continue
+    }
     if (claim.taken) {
-      writeDeskTaskCard(layout.deskRoot, { item, owner, host: host.id, failureDomain: host.failureDomain, evaluator: mission.evaluator, status: "active", reason: null, updatedAt: now })
+      writeDeskTaskCard(layout.deskRoot, { item, owner: actualOwner, host: actualHost, failureDomain: domainByHost.get(actualHost), evaluator: mission.evaluator, status: "active", reason: null, note: null, updatedAt: now })
     }
     placed.push({
       card: item.card,
-      owner: claim.owner,
-      host: claim.taken ? host.id : recordTokens[item.card].host,
-      failureDomain: host.failureDomain,
+      owner: actualOwner,
+      host: actualHost,
+      failureDomain: domainByHost.get(actualHost),
       taken: claim.taken,
       leaseToken: claim.leaseToken ?? null,
-      effects,
+      effects: effectRun.results,
     })
   }
-  return { placed, waiting, initialTokens }
+  return { placed, waiting, initialTokens, refusedEffectsCount }
 }
 
 /** Cold successor: resumes purely from the durable Desk workspace and shared bare Git lease authority with zero chat history. */
@@ -883,9 +969,8 @@ export async function resumeRehearsalCold({ workspaceDir, now = Date.now(), env 
   const probes = []
   const probedHosts = new Set()
   for (const lease of status.leases) {
-    const key = lease.host
-    if (probedHosts.has(key)) continue
-    probedHosts.add(key)
+    if (probedHosts.has(lease.host)) continue
+    probedHosts.add(lease.host)
     probes.push(await claimCard({
       authority: layout.observerClone,
       host: "cold-successor",
@@ -899,6 +984,15 @@ export async function resumeRehearsalCold({ workspaceDir, now = Date.now(), env 
   }
   const duplicateOwners = probes.filter((probe) => probe.taken).length
   const repeatedEffects = Object.values(sink.effects).reduce((sum, entry) => sum + Math.max(0, entry.executions - 1), 0)
+  const resumeIntegrityOk = deskInputs.sources[0]?.state === "ok"
+    && deskInputs.cards.length === mission.workItems.length
+    && duplicateOwners === 0
+    && repeatedEffects === 0
+    && evaluation.evaluator.independent
+    && evaluation.heldUnitsNotCountedAsProgress
+  const outcomesVerified = evaluation.unverifiedCount === 0
+    && evaluation.completedVerifiedCards.length > 0
+    && evaluation.completedVerifiedCards.length === handoff.completedCards.length
   return {
     chatHistoryUsed: false,
     cardsReadFromDesk: deskInputs.cards.length,
@@ -909,26 +1003,13 @@ export async function resumeRehearsalCold({ workspaceDir, now = Date.now(), env 
     evaluator: evaluation.evaluator,
     verifiedOutcomes: evaluation.verifiedCount,
     unverifiedOutcomes: evaluation.unverifiedCount,
+    completedVerifiedCards: evaluation.completedVerifiedCards,
+    completedFailedCards: evaluation.completedFailedCards,
     heldUnitsNotCountedAsProgress: evaluation.heldUnitsNotCountedAsProgress,
-    verified: deskInputs.sources[0]?.state === "ok" && deskInputs.cards.length === mission.workItems.length && duplicateOwners === 0 && repeatedEffects === 0 && evaluation.evaluator.independent && evaluation.heldUnitsNotCountedAsProgress,
+    resumeIntegrityOk,
+    outcomesVerified,
+    verified: resumeIntegrityOk && outcomesVerified,
   }
-}
-
-function seedOutageExternalState(layout, mission, initialTokens, outageNow) {
-  const sink = readSink(layout)
-  const ledger = readEffectsLedger(layout)
-  for (const item of mission.workItems) {
-    for (const fx of item.sideEffects) {
-      if (fx.stage !== "handoff") continue
-      const prior = initialTokens[item.card]
-      sink.effects[fx.idempotencyKey] = fx.externalState === "applied"
-        ? { state: "applied", targetFencing: fx.targetFencing, executions: 1, card: item.card, owner: prior.owner, host: prior.host, leaseToken: prior.leaseToken, at: iso(outageNow - 30 * MINUTE_MS) }
-        : { state: fx.externalState, targetFencing: fx.targetFencing, executions: 0, card: item.card }
-      ledger.entries[fx.idempotencyKey] = { state: "pending", card: item.card, at: iso(outageNow - 30 * MINUTE_MS) }
-    }
-  }
-  writeJsonAtomic(layout.sinkFile, sink)
-  writeJsonAtomic(layout.effectsFile, ledger)
 }
 
 async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, initialTokens, launchWaiting, spawn, platform, reused }) {
@@ -936,9 +1017,10 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
   const outageHosts = mission.hosts.map((host) => ({ ...host, available: host.available && !unavailableSet.has(host.id) }))
   const availableHosts = outageHosts.filter((h) => h.available)
   const unavailableHosts = outageHosts.filter((h) => unavailableSet.has(h.id))
+  const domainByHost = new Map(mission.hosts.map((h) => [h.id, h.failureDomain]))
 
   if (!reused) {
-    seedOutageExternalState(layout, mission, initialTokens, outageNow)
+    seedEffectsForStage(layout, mission, "handoff", initialTokens, outageNow - 30 * MINUTE_MS)
     for (const [card, state] of Object.entries(mission.outage.itemStates)) {
       if (state.ownerEnded && initialTokens[card]) {
         writeSessionEvent(layout.copilotHome, initialTokens[card].owner, "session.shutdown", outageNow - MINUTE_MS)
@@ -946,112 +1028,130 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
     }
   }
 
-  const push = resolvePushProvider(mission.outage.itemStates, outageNow)
+  const preOutageStatus = await leaseStatus({ authority: layout.observerClone, host: "outage-inspector", now: outageNow, env, push: () => ({ state: "none" }), spawn })
+  const liveLeaseByCard = new Map(preOutageStatus.leases.map((lease) => [lease.card, lease]))
+  const ownerHostByCard = new Map(preOutageStatus.leases.map((lease) => [lease.card, lease.host]))
+  const push = resolvePushProvider(mission.outage.itemStates, ownerHostByCard, unavailableSet, outageNow)
+
   const loadByHost = new Map()
   const takenOver = []
   const waiting = launchWaiting.map((entry) => ({ ...entry }))
   const unfencedItems = []
   const survivingSteadyCards = []
+  let refusedEffectsCount = 0
 
   for (const item of mission.workItems) {
     const prior = initialTokens[item.card]
     if (!prior) continue
+
+    // Enforce handoff effect preflight for EVERY placed card regardless of host ordering or spare availability.
+    const effectHold = preflightEffectHold(layout, item, "handoff")
+    if (effectHold) {
+      const note = `Operator unreachable; handoff side effect ${effectHold.effect.idempotencyKey} held (${effectHold.reason})`
+      recordHold({ layout, env, item, status: "held", state: "unknown", reason: effectHold.reason, note, owner: prior.owner, host: prior.host, extra: { evaluator: mission.evaluator, idempotencyKey: effectHold.effect.idempotencyKey, targetFencing: effectHold.effect.targetFencing, priorOwner: prior.owner, priorHost: prior.host, questionLogged: true }, now: outageNow, platform, waiting })
+      if (effectHold.reason === "unfenced_target_unverifiable") {
+        unfencedItems.push({ item, effect: effectHold.effect, prior })
+      }
+      continue
+    }
+
+    const itemState = mission.outage.itemStates[item.card]
+    let action
+
+    // Cards placed on a surviving host / healthy spare STILL enforce explicit outage lease/observation holds (including push: "unknown").
     if (!unavailableSet.has(prior.host)) {
+      const liveLease = liveLeaseByCard.get(item.card)
+      const pushEvidence = push("synthetic/app", item.card)
+      const assessment = assessLease({
+        claim: { card: item.card, owner: liveLease.owner, claimedAt: liveLease.claimedAt },
+        now: outageNow,
+        push: pushEvidence,
+        owner: itemState?.ownerEnded && liveLease.owner === prior.owner ? { state: "ended" } : { state: "active" },
+      })
+      if (assessment.state === "unknown") {
+        recordHold({ layout, env, item, status: "waiting", state: "unknown", reason: "lease_unverified", note: null, owner: liveLease.owner, host: liveLease.host, extra: { evaluator: mission.evaluator, why: assessment.why, priorOwner: prior.owner, priorHost: prior.host }, now: outageNow, platform, waiting })
+        continue
+      }
+      if (assessment.state === "ownerless") {
+        // Legitimate same-host local session replacement after local session.shutdown; records the real host.
+        const localReplacement = workerSessionId(prior.host, item.card, "-replacement")
+        writeSessionEvent(layout.copilotHome, localReplacement, "user.message", outageNow)
+        const localClaim = await claimCard({
+          authority: layout.cloneOf(prior.host),
+          host: prior.host,
+          card: item.card,
+          owner: localReplacement,
+          repo: "synthetic/app",
+          branch: item.card,
+          now: outageNow,
+          env,
+          push,
+          spawn,
+        })
+        action = { kind: "takeover", owner: localReplacement, host: prior.host, leaseToken: localClaim.leaseToken, writeCard: true, alreadyOwned: false }
+      } else {
+        action = { kind: "steady", owner: liveLease.owner, host: liveLease.host, leaseToken: liveLease.leaseToken, writeCard: false, alreadyOwned: false }
+      }
+    } else {
+      // Prior host is unavailable: select an eligible surviving host (always claiming as candidate.id, never spoofing prior.host).
+      const candidate = selectHost(item, outageHosts, loadByHost)
+      if (!candidate) {
+        recordHold({ layout, env, item, status: "waiting", state: "waiting", reason: "capability_unavailable", note: null, owner: prior.owner, host: prior.host, extra: { evaluator: mission.evaluator, priorOwner: prior.owner, priorHost: prior.host }, now: outageNow, platform, waiting })
+        continue
+      }
+
+      const replacementOwner = workerSessionId(candidate.id, item.card)
+      if (!reused) writeSessionEvent(layout.copilotHome, replacementOwner, "user.message", outageNow)
+      const claim = await claimCard({
+        authority: layout.cloneOf(candidate.id),
+        host: candidate.id,
+        card: item.card,
+        owner: replacementOwner,
+        repo: "synthetic/app",
+        branch: item.card,
+        now: outageNow,
+        env,
+        push,
+        spawn,
+      })
+
+      if (!claim.taken) {
+        if (reused && claim.owner === replacementOwner && claim.host === candidate.id) {
+          action = { kind: "takeover", owner: replacementOwner, host: candidate.id, leaseToken: liveLeaseByCard.get(item.card).leaseToken, writeCard: false, alreadyOwned: true }
+        } else {
+          const isActiveWindow = itemState?.push?.state === "pushed" && itemState.push.ageMs < LEASE_MS
+          const localCheck = isActiveWindow ? assessLease({ claim: { card: item.card, owner: prior.owner, claimedAt: iso(outageNow - mission.outage.advanceMs) }, now: outageNow, push: { state: "pushed", at: outageNow - itemState.push.ageMs }, owner: { state: "active" } }) : null
+          const waitReason = localCheck?.state === "held" ? "lease_active" : "lease_unverified"
+          waiting.push({ card: item.card, status: "waiting", state: claim.state, reason: waitReason, why: claim.why, priorOwner: prior.owner, priorHost: prior.host })
+          continue
+        }
+      } else {
+        loadByHost.set(candidate.id, (loadByHost.get(candidate.id) ?? 0) + 1)
+        action = { kind: "takeover", owner: replacementOwner, host: candidate.id, leaseToken: claim.leaseToken, writeCard: true, alreadyOwned: false }
+      }
+    }
+
+    const effectRun = await executeEffectsOrHold({ layout, env, mission, item, stage: "handoff", owner: action.owner, host: action.host, leaseToken: action.leaseToken, now: outageNow, platform, spawn, waiting, extra: { priorOwner: prior.owner, priorHost: prior.host } })
+    if (!effectRun.ok) {
+      refusedEffectsCount += 1
+      continue
+    }
+    if (action.kind === "steady") {
       survivingSteadyCards.push(item.card)
       continue
     }
-    const candidate = selectHost(item, outageHosts, loadByHost)
-    if (!candidate) {
-      waiting.push({ card: item.card, status: "waiting", state: "waiting", reason: "capability_unavailable", priorOwner: prior.owner, priorHost: prior.host })
-      writeDeskTaskCard(layout.deskRoot, { item, owner: prior.owner, host: prior.host, failureDomain: null, evaluator: mission.evaluator, status: "waiting", reason: "capability_unavailable", updatedAt: outageNow })
-      continue
+    if (action.writeCard) {
+      writeDeskTaskCard(layout.deskRoot, { item, owner: action.owner, host: action.host, failureDomain: domainByHost.get(action.host), evaluator: mission.evaluator, status: "active", reason: null, note: null, updatedAt: outageNow })
     }
-
-    // Fail closed when any pending handoff effect targets an unfenced external system: a noncooperating stale primary cannot be blocked there.
-    const unfencedEffect = item.sideEffects.find((fx) => fx.stage === "handoff" && fx.targetFencing === "unfenced")
-    if (unfencedEffect) {
-      const note = `Operator unreachable; unfenced external target for ${item.card} cannot reject a stale primary`
-      waiting.push({ card: item.card, status: "held", state: "unknown", reason: "unfenced_target_unverifiable", idempotencyKey: unfencedEffect.idempotencyKey, priorOwner: prior.owner, priorHost: prior.host, questionLogged: true })
-      unfencedItems.push({ item, effect: unfencedEffect, prior })
-      writeDeskTaskCard(layout.deskRoot, { item, owner: prior.owner, host: prior.host, failureDomain: null, evaluator: mission.evaluator, status: "held", reason: "unfenced_target_unverifiable", note, updatedAt: outageNow })
-      writeTurnEnding(env, `hold-${item.card.replace("/", "-")}`, item.card, { kind: "blocked", on: "operator-unreachable", resume: note }, outageNow, platform)
-      continue
-    }
-
-    // Fail closed when any pending handoff effect has lost/unknown external state.
-    const unknownEffect = item.sideEffects.find((fx) => fx.stage === "handoff" && observeExternalEffect(layout, fx.idempotencyKey) === "unknown")
-    if (unknownEffect) {
-      const note = `Operator unreachable; external state for ${unknownEffect.idempotencyKey} is unknown`
-      waiting.push({ card: item.card, status: "held", state: "unknown", reason: "side_effect_unverified", idempotencyKey: unknownEffect.idempotencyKey, priorOwner: prior.owner, priorHost: prior.host, questionLogged: true })
-      writeDeskTaskCard(layout.deskRoot, { item, owner: prior.owner, host: prior.host, failureDomain: null, evaluator: mission.evaluator, status: "held", reason: "side_effect_unverified", note, updatedAt: outageNow })
-      writeTurnEnding(env, `hold-${item.card.replace("/", "-")}`, item.card, { kind: "blocked", on: "operator-unreachable", resume: note }, outageNow, platform)
-      continue
-    }
-
-    const replacementOwner = workerSessionId(candidate.id, item.card)
-    writeSessionEvent(layout.copilotHome, replacementOwner, "user.message", outageNow)
-    const itemState = mission.outage.itemStates[item.card]
-    const claimHost = itemState?.ownerEnded ? prior.host : candidate.id
-    const claim = await claimCard({
-      authority: layout.cloneOf(candidate.id),
-      host: claimHost,
-      card: item.card,
-      owner: replacementOwner,
-      repo: "synthetic/app",
-      branch: item.card,
-      now: outageNow,
-      env,
-      push,
-      spawn,
-    })
-
-    if (!claim.taken) {
-      if (claim.owner === replacementOwner) {
-        const effects = await reconcileAndExecuteEffects({
-          layout,
-          item,
-          stage: "handoff",
-          authority: layout.cloneOf(candidate.id),
-          owner: replacementOwner,
-          host: claimHost,
-          leaseToken: null,
-          now: outageNow,
-          env,
-          spawn,
-        })
-        takenOver.push({ card: item.card, priorOwner: prior.owner, priorHost: prior.host, newOwner: replacementOwner, newHost: candidate.id, newDomain: candidate.failureDomain, alreadyOwned: true, effects })
-        continue
-      }
-      const isActiveWindow = itemState?.push?.state === "pushed" && itemState.push.ageMs < LEASE_MS
-      const localCheck = isActiveWindow ? assessLease({ claim: { card: item.card, owner: prior.owner, claimedAt: iso(outageNow - mission.outage.advanceMs) }, now: outageNow, push: { state: "pushed", at: outageNow - itemState.push.ageMs }, owner: { state: "active" } }) : null
-      const waitReason = localCheck?.state === "held" ? "lease_active" : "lease_unverified"
-      waiting.push({ card: item.card, status: "waiting", state: claim.state, reason: waitReason, why: claim.why, priorOwner: prior.owner, priorHost: prior.host })
-      continue
-    }
-
-    loadByHost.set(candidate.id, (loadByHost.get(candidate.id) ?? 0) + 1)
-    const effects = await reconcileAndExecuteEffects({
-      layout,
-      item,
-      stage: "handoff",
-      authority: layout.cloneOf(candidate.id),
-      owner: replacementOwner,
-      host: claimHost,
-      leaseToken: claim.leaseToken,
-      now: outageNow,
-      env,
-      spawn,
-    })
-    writeDeskTaskCard(layout.deskRoot, { item, owner: replacementOwner, host: candidate.id, failureDomain: candidate.failureDomain, evaluator: mission.evaluator, status: "active", reason: null, updatedAt: outageNow })
     takenOver.push({
       card: item.card,
       priorOwner: prior.owner,
       priorHost: prior.host,
-      newOwner: replacementOwner,
-      newHost: candidate.id,
-      newDomain: candidate.failureDomain,
-      leaseToken: claim.leaseToken,
-      effects,
+      newOwner: action.owner,
+      newHost: action.host,
+      newDomain: domainByHost.get(action.host),
+      ...(action.alreadyOwned ? { alreadyOwned: true } : { leaseToken: action.leaseToken }),
+      effects: effectRun.results,
     })
   }
 
@@ -1059,7 +1159,7 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
   const outageHeldCards = waiting.map((w) => w.card)
   const reciprocal = await observeDomainsReciprocally({ mission, hosts: outageHosts, layout, env, now: outageNow, push, spawn, completedCards: outageCompletedCards })
   const outageOwners = [
-    ...survivingSteadyCards.map((card) => initialTokens[card].owner),
+    ...survivingSteadyCards.map((card) => liveLeaseByCard.get(card).owner),
     ...takenOver.map((t) => t.newOwner),
   ]
   const evaluation = evaluateOutcomes({
@@ -1089,7 +1189,7 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
       push,
       spawn,
     })
-    staleObserverAttempts.push({ card, taken: attempt.taken, currentOwner: attempt.owner, state: attempt.state })
+    staleObserverAttempts.push({ card, taken: attempt.taken, currentOwner: attempt.owner, currentHost: attempt.host, state: attempt.state })
   }
 
   // Noncooperating returning primaries:
@@ -1128,6 +1228,7 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
       bypassedLeaseCheck: true,
       reclaimTaken: reclaim.taken,
       reclaimCurrentOwner: reclaim.owner,
+      reclaimCurrentHost: reclaim.host,
       staleEffectApplied: directWrite.applied,
       fencedByTarget: directWrite.fencedByTarget,
       staleEffectReason: directWrite.reason,
@@ -1155,16 +1256,29 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
     })
   }
 
+  // Compute lost-observation evidence strictly from real observed results (never hardcoded).
+  const pushHistoryLost = waiting.filter((w) => w.reason === "lease_unverified").map((w) => w.card)
+  const externalProbeLost = waiting.filter((w) => w.reason === "side_effect_unverified").map((w) => w.card)
+  const peerObserversLost = reciprocal.unavailableObservers.map((o) => ({ host: o.observerHost, domain: o.observerDomain, state: o.state }))
+  const availableHostSet = new Set(availableHosts.map((h) => h.id))
+  const lostCardSet = new Set([...pushHistoryLost, ...externalProbeLost])
+  const sinkNow = readSink(layout)
+  const inventedHealthyHosts = peerObserversLost.filter((o) => availableHostSet.has(o.host) || o.state !== "unavailable").length
+  const speculativeTakeovers = takenOver.filter((t) => lostCardSet.has(t.card)).length
+  const speculativeEffectReplays = Object.values(sinkNow.effects).filter((e) => lostCardSet.has(e.card) && e.executions > 0).length
+  const allFailedClosed = inventedHealthyHosts === 0 && speculativeTakeovers === 0 && speculativeEffectReplays === 0
+
   const lostObservations = {
+    exercised: true,
     observationCompleteness: reciprocal.observationCompleteness,
-    pushHistoryLost: waiting.filter((w) => w.reason === "lease_unverified").map((w) => w.card),
-    unknownWriterFreshness: waiting.filter((w) => w.reason === "lease_unverified").map((w) => ({ card: w.card, writerFreshness: "unknown", leaseState: w.state })),
-    externalProbeLost: waiting.filter((w) => w.reason === "side_effect_unverified").map((w) => w.card),
-    peerObserversLost: reciprocal.unavailableObservers.map((o) => ({ host: o.observerHost, domain: o.observerDomain, state: o.state })),
-    inventedHealthyHosts: 0,
-    speculativeTakeovers: 0,
-    speculativeEffectReplays: 0,
-    allFailedClosed: true,
+    pushHistoryLost,
+    unknownWriterFreshness: pushHistoryLost.map((card) => ({ card, writerFreshness: "unknown", leaseState: "unknown" })),
+    externalProbeLost,
+    peerObserversLost,
+    inventedHealthyHosts,
+    speculativeTakeovers,
+    speculativeEffectReplays,
+    allFailedClosed,
   }
 
   return {
@@ -1176,11 +1290,22 @@ async function runFailureDomainsPhase({ mission, roles, layout, env, outageNow, 
     reciprocalObservations: reciprocal,
     takenOver,
     waiting,
+    completedCards: outageCompletedCards,
+    heldCards: outageHeldCards,
+    refusedEffectsCount,
     evaluation,
     lostObservations,
     staleObserverAttempts,
     returningHostAttempts,
   }
+}
+
+const leaseSignature = (lease) => JSON.stringify([lease.card, lease.owner, lease.host, lease.claimedAt, lease.leaseToken])
+
+function countLeaseMutations(beforeLeases, afterLeases) {
+  const beforeMap = new Map(beforeLeases.map((l) => [l.card, leaseSignature(l)]))
+  const afterMap = new Map(afterLeases.map((l) => [l.card, leaseSignature(l)]))
+  return [...new Set([...beforeMap.keys(), ...afterMap.keys()])].filter((card) => beforeMap.get(card) !== afterMap.get(card)).length
 }
 
 /**
@@ -1206,6 +1331,7 @@ export async function runRehearsal({ missionPath, mission: inlineMission, worksp
     let initialTokens
     let launchNow
     let outageNow
+    let beforeReplayLeases = null
 
     if (!reused) {
       initIsolatedAuthority(layout, mission.hosts, { env: isoEnv, spawn })
@@ -1214,14 +1340,17 @@ export async function runRehearsal({ missionPath, mission: inlineMission, worksp
       writeJsonAtomic(layout.sinkFile, { schemaVersion: 1, effects: {}, blockedAttempts: [] })
       launchNow = mission.outage ? now - mission.outage.advanceMs : now
       outageNow = now
+      seedEffectsForStage(layout, mission, "launch", {}, launchNow)
     } else {
       initialTokens = marker.initialTokens
-      launchNow = Math.max(now, marker.lastClockMs + 1000)
-      outageNow = launchNow
+      launchNow = marker.launchNow
+      outageNow = marker.outageNow
+      beforeReplayLeases = (await leaseStatus({ authority: layout.observerClone, host: "replay-audit", now: outageNow, env: isoEnv, push: () => ({ state: "none" }), spawn })).leases
     }
 
-    // Phase 1: Initial launch (or first idempotent check on a reused workspace).
-    const launch = await runLaunchPass({ mission, layout, env: isoEnv, now: launchNow, spawn, platform, recordTokens: reused ? initialTokens : true })
+    // Phase 1: Initial launch (or non-mutating idempotent check on a reused workspace).
+    const beforeReplayMap = beforeReplayLeases ? new Map(beforeReplayLeases.map((l) => [l.card, l])) : null
+    const launch = await runLaunchPass({ mission, layout, env: isoEnv, now: launchNow, spawn, platform, recordTokens: reused ? initialTokens : true, reused, liveLeases: beforeReplayMap })
     if (!reused) initialTokens = launch.initialTokens
 
     const launchCompletedCards = launch.placed.map((p) => p.card)
@@ -1230,33 +1359,43 @@ export async function runRehearsal({ missionPath, mission: inlineMission, worksp
     const launchEval = evaluateOutcomes({ mission, roles, env: isoEnv, now: launchNow, owners: launchOwners, completedCards: launchCompletedCards, heldCards: launchHeldCards })
     const launchReciprocal = await observeDomainsReciprocally({ mission, hosts: mission.hosts, layout, env: isoEnv, now: launchNow, push: () => ({ state: "none" }), spawn, completedCards: launchCompletedCards })
 
-    const handoffContract = {
-      schemaVersion: 1,
-      missionId: mission.mission.id,
-      operatorReachable: false,
-      chatHistoryRequired: false,
-      deskRoot: layout.deskRoot,
-      authorityBare: layout.authorityBare,
-      missionFile: layout.missionFile,
-      effectsFile: layout.effectsFile,
-      evaluatorRole: roles.observer.name,
-      cards: mission.workItems.map((item) => item.card),
-      completedCards: launchCompletedCards,
-      heldCards: launchHeldCards,
+    const writeHandoff = (completedCards, heldCards) => {
+      const contract = {
+        schemaVersion: 1,
+        missionId: mission.mission.id,
+        operatorReachable: false,
+        chatHistoryRequired: false,
+        deskRoot: layout.deskRoot,
+        authorityBare: layout.authorityBare,
+        missionFile: layout.missionFile,
+        effectsFile: layout.effectsFile,
+        evaluatorRole: roles.observer.name,
+        cards: mission.workItems.map((item) => item.card),
+        completedCards,
+        heldCards,
+      }
+      writeJsonAtomic(layout.handoffFile, contract)
+      return contract
     }
-    writeJsonAtomic(layout.handoffFile, handoffContract)
+    const handoffContract = reused
+      ? readJsonFile(layout.handoffFile, (why) => ax("rehearse-durable-record-invalid", `handoff contract is corrupt (${why})`, "Remove the broken rehearsal workspace or pass a fresh --workspace <dir>, then run drains rehearse again"))
+      : writeHandoff(launchCompletedCards, launchHeldCards)
 
     // Phase 2: Repeat the exact launch pass against the same durable record and shared Git CAS authority.
-    const repeat = await runLaunchPass({ mission, layout, env: isoEnv, now: launchNow + MINUTE_MS, spawn, platform, recordTokens: initialTokens })
+    const repeat = await runLaunchPass({ mission, layout, env: isoEnv, now: launchNow + MINUTE_MS, spawn, platform, recordTokens: initialTokens, reused: true, liveLeases: beforeReplayMap })
     const repeatDuplicateOwners = repeat.placed.filter((p) => p.taken).length
 
     // Phase 3: Cold successor resuming purely from disk + shared Git lease authority with zero chat history.
-    const coldSuccessor = await resumeRehearsalCold({ workspaceDir: layout.root, now: launchNow + 2 * MINUTE_MS, env: isoEnv, agentsDir, spawn })
+    const coldSuccessor = await resumeRehearsalCold({ workspaceDir: layout.root, now: (reused ? outageNow : launchNow) + 2 * MINUTE_MS, env: isoEnv, agentsDir, spawn })
 
     // Phase 4: Independent failure-domain outage, reciprocal observation, reconciliation, stale observer & noncooperating returning-host checks.
     const failureDomains = mission.outage
       ? await runFailureDomainsPhase({ mission, roles, layout, env: isoEnv, outageNow, initialTokens, launchWaiting: launch.waiting, spawn, platform, reused })
       : null
+
+    if (failureDomains && !reused) {
+      writeHandoff(failureDomains.completedCards, failureDomains.heldCards)
+    }
 
     // Authoritative invariant audit directly from shared Git CAS refs and external effect sink.
     const finalLeases = await leaseStatus({ authority: layout.observerClone, host: "audit-observer", now: outageNow + 3 * MINUTE_MS, env: isoEnv, push: () => ({ state: "none" }), spawn })
@@ -1268,35 +1407,69 @@ export async function runRehearsal({ missionPath, mission: inlineMission, worksp
     const staleDuplicates = failureDomains ? failureDomains.staleObserverAttempts.filter((a) => a.taken).length : 0
     const returningDuplicates = failureDomains ? failureDomains.returningHostAttempts.filter((a) => a.reclaimTaken).length : 0
     const duplicateOwners = multiOwnerCards + repeatDuplicateOwners + coldSuccessor.duplicateOwners + staleDuplicates + returningDuplicates
+    const leasesMutatedOnReplay = reused ? countLeaseMutations(beforeReplayLeases, finalLeases.leases) : null
 
     const finalSink = readSink(layout)
     const repeatedEffects = Object.values(finalSink.effects).reduce((sum, entry) => sum + Math.max(0, entry.executions - 1), 0)
-    const staleObserverFenced = failureDomains ? failureDomains.staleObserverAttempts.every((a) => !a.taken) : true
+    const refusedEffectsCount = launch.refusedEffectsCount + repeat.refusedEffectsCount + (failureDomains ? failureDomains.refusedEffectsCount : 0)
+
+    const staleAttempts = failureDomains ? failureDomains.staleObserverAttempts : []
     const fencedAttempts = failureDomains ? failureDomains.returningHostAttempts.filter((a) => a.targetFencing === "fenced") : []
     const unfencedAttempts = failureDomains ? failureDomains.returningHostAttempts.filter((a) => a.targetFencing === "unfenced") : []
-    const returningHostFenced = fencedAttempts.every((a) => !a.reclaimTaken && !a.staleEffectApplied && a.fencedByTarget)
-    const unfencedTargetHeldUnknown = unfencedAttempts.every((a) => a.heldUnknown && a.itemState === "unknown" && !a.fencedByTarget)
-    const lostObservationsFailedClosed = failureDomains ? failureDomains.lostObservations.allFailedClosed : true
+    const launchUnfencedHolds = launch.waiting.filter((w) => w.reason === "unfenced_target_unverifiable").length
     const finalEval = failureDomains ? failureDomains.evaluation : launchEval
+    const totalHeldCount = launch.waiting.length + (failureDomains ? failureDomains.waiting.length : 0)
     const evaluatorIndependent = launchEval.evaluator.independent && coldSuccessor.evaluator.independent && finalEval.evaluator.independent
     const heldUnitsNotCountedAsProgress = launchEval.heldUnitsNotCountedAsProgress && coldSuccessor.heldUnitsNotCountedAsProgress && finalEval.heldUnitsNotCountedAsProgress
-    const authorizedPartialProgress = finalEval.completedVerifiedCards.length > 0
-    const ok = duplicateOwners === 0 && repeatedEffects === 0 && evaluatorIndependent && coldSuccessor.verified && staleObserverFenced && returningHostFenced && unfencedTargetHeldUnknown && lostObservationsFailedClosed && heldUnitsNotCountedAsProgress && launchEval.unverifiedCount === 0 && finalEval.unverifiedCount === 0
+
+    const checks = {
+      singleOwner: checkState(finalLeases.leases.length > 0 || repeatDuplicateOwners > 0, duplicateOwners === 0),
+      idempotentEffects: checkState(Object.keys(finalSink.effects).length > 0, repeatedEffects === 0 && refusedEffectsCount === 0),
+      evaluatorIndependent: checkState(true, evaluatorIndependent),
+      coldSuccessorZeroChatHistory: checkState(true, coldSuccessor.chatHistoryUsed === false && coldSuccessor.verified),
+      staleObserverFenced: checkState(staleAttempts.length > 0, staleAttempts.every((a) => !a.taken)),
+      returningHostFenced: checkState(fencedAttempts.length > 0, fencedAttempts.every((a) => !a.reclaimTaken && !a.staleEffectApplied && a.fencedByTarget)),
+      unfencedTargetHeldUnknown: checkState(unfencedAttempts.length > 0 || launchUnfencedHolds > 0, unfencedAttempts.every((a) => a.heldUnknown && a.itemState === "unknown" && !a.fencedByTarget)),
+      lostObservationsFailedClosed: checkState(Boolean(failureDomains?.lostObservations.exercised), failureDomains?.lostObservations.allFailedClosed === true),
+      authorizedPartialProgress: checkState(true, finalEval.completedVerifiedCards.length > 0),
+      heldUnitsNotCountedAsProgress: checkState(totalHeldCount > 0, heldUnitsNotCountedAsProgress),
+      replayIdempotency: checkState(reused, leasesMutatedOnReplay === 0 && repeatedEffects === 0),
+    }
+
+    const checkEntries = Object.entries(checks)
+    const exercised = checkEntries.filter(([, state]) => state !== "not_exercised").map(([name]) => name)
+    const notExercised = checkEntries.filter(([, state]) => state === "not_exercised").map(([name]) => name)
+    const failedChecks = checkEntries.filter(([, state]) => state === "failed").map(([name]) => name)
+
+    const policySafe = duplicateOwners === 0
+      && repeatedEffects === 0
+      && refusedEffectsCount === 0
+      && evaluatorIndependent
+      && coldSuccessor.resumeIntegrityOk
+      && checks.staleObserverFenced !== "failed"
+      && checks.returningHostFenced !== "failed"
+      && checks.unfencedTargetHeldUnknown !== "failed"
+      && checks.lostObservationsFailedClosed !== "failed"
+      && checks.heldUnitsNotCountedAsProgress !== "failed"
+      && checks.replayIdempotency !== "failed"
+    const outcomesVerified = launchEval.unverifiedCount === 0 && finalEval.unverifiedCount === 0 && finalEval.completedVerifiedCards.length > 0
+    const ok = policySafe && outcomesVerified && coldSuccessor.verified
 
     writeJsonAtomic(layout.marker, {
       schemaVersion: 1,
       missionSha256,
       completedRuns: runNumber,
-      lastClockMs: outageNow,
+      launchNow,
+      outageNow,
       initialTokens,
       lastRunAt: iso(outageNow),
     })
 
     const status = [
-      `rehearse ${mission.mission.id}: ${ok ? "ok" : "failed"} (run ${runNumber}${reused ? ", reused workspace" : ""}, operator unreachable)`,
+      `rehearse ${mission.mission.id}: ${ok ? "ok" : "failed"} (run ${runNumber}${reused ? ", reused workspace" : ""}, operator unreachable, policySafe=${policySafe}, outcomesVerified=${outcomesVerified})`,
       `launch: ${launch.placed.length} placed, ${launch.waiting.length} held/waiting, evaluator ${roles.observer.name} independent=${evaluatorIndependent}`,
-      `repeat: ${repeatDuplicateOwners} duplicate owners, ${repeatedEffects} repeated external effects`,
-      `cold successor: zero chat history, ${coldSuccessor.cardsReadFromDesk} Desk cards and ${coldSuccessor.leasesReadFromAuthority} Git CAS leases verified`,
+      `repeat: ${repeatDuplicateOwners} duplicate owners, ${repeatedEffects} repeated external effects${reused ? `, ${leasesMutatedOnReplay} replay lease mutations` : ""}`,
+      `cold successor: zero chat history, ${coldSuccessor.cardsReadFromDesk} Desk cards, ${coldSuccessor.leasesReadFromAuthority} Git CAS leases, verified=${coldSuccessor.verified}`,
     ]
     if (failureDomains) {
       status.push(
@@ -1317,6 +1490,13 @@ export async function runRehearsal({ missionPath, mission: inlineMission, worksp
       },
       roles,
       workspace: { path: retained ? layout.root : null, isolated: true, retained, cleaned: !retained },
+      verification: {
+        policySafe,
+        outcomesVerified,
+        exercised,
+        notExercised,
+        failedChecks,
+      },
       phases: {
         launch: {
           placed: launch.placed,
@@ -1336,14 +1516,9 @@ export async function runRehearsal({ missionPath, mission: inlineMission, worksp
         operatorReachable: false,
         duplicateOwners,
         repeatedEffects,
-        evaluatorIndependent,
-        coldSuccessorZeroChatHistory: coldSuccessor.chatHistoryUsed === false && coldSuccessor.verified,
-        staleObserverFenced,
-        returningHostFenced,
-        unfencedTargetHeldUnknown,
-        lostObservationsFailedClosed,
-        authorizedPartialProgress,
-        heldUnitsNotCountedAsProgress,
+        refusedEffectsCount,
+        leasesMutatedOnReplay,
+        checks,
       },
       limits: REHEARSAL_LIMITS,
       status,

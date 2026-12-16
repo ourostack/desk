@@ -558,7 +558,11 @@ test("claimCard, leaseStatus and verifyLease expose claimedAt and fencing leaseT
   assert.equal((await verifyLease({ paths, card: "t/local", owner: "other", host: "host-a", leaseToken: localClaim.leaseToken, env })).reason, "owner_mismatch")
   assert.equal((await verifyLease({ paths, card: "t/local", owner: "s1", host: "host-b", leaseToken: localClaim.leaseToken, env })).reason, "host_mismatch")
 
-  // Legacy claim without host or claimedAt still verifies and omits claimedAt cleanly in leaseStatus.
+  // Legacy claim without host or claimedAt still verifies, omits claimedAt in leaseStatus, and omits host on claimCard refusal.
+  writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/legacy", owner: "s9", claimedAt: new Date(NOW).toISOString() }] }))
+  const legacyRefused = await claimCard({ paths, card: "t/legacy", owner: "s2", host: "host-a", now: NOW + MIN, env, push: () => null })
+  assert.equal(legacyRefused.taken, false)
+  assert.equal("host" in legacyRefused, false)
   writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/legacy", owner: "s9" }] }))
   const legacyStat = await leaseStatus({ paths, host: "host-a", now: NOW, env, push: () => null })
   assert.equal("claimedAt" in legacyStat.leases[0], false)

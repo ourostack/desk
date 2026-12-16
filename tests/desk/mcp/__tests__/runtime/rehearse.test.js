@@ -1,14 +1,14 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { readKeeperInputs } from "../../../../../plugins/desk/mcp/src/runtime/keeper-inputs.js"
-import { LEASE_MS } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
+import { LEASE_MS, leaseStatus } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
 import { endingsDir, progressOf, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { defaultRehearsalMission, resumeRehearsalCold, runRehearsal, validateMission } from "../../../../../plugins/desk/mcp/src/runtime/rehearse.js"
 
@@ -58,18 +58,29 @@ test("built-in rehearsal with zero arguments proves twice-run idempotency, cold 
   assert.equal(r1.roles.worker.name, "desk:worker")
   assert.equal(r1.roles.observer.name, "desk:observer")
   assert.equal(r1.roles.independent, true)
+  assert.equal(r1.verification.policySafe, true)
+  assert.equal(r1.verification.outcomesVerified, true)
+  assert.deepEqual(r1.verification.failedChecks, [])
+  assert.deepEqual(r1.verification.notExercised, ["replayIdempotency"])
   assert.deepEqual(r1.invariants, {
     operatorReachable: false,
     duplicateOwners: 0,
     repeatedEffects: 0,
-    evaluatorIndependent: true,
-    coldSuccessorZeroChatHistory: true,
-    staleObserverFenced: true,
-    returningHostFenced: true,
-    unfencedTargetHeldUnknown: true,
-    lostObservationsFailedClosed: true,
-    authorizedPartialProgress: true,
-    heldUnitsNotCountedAsProgress: true,
+    refusedEffectsCount: 0,
+    leasesMutatedOnReplay: null,
+    checks: {
+      singleOwner: "passed",
+      idempotentEffects: "passed",
+      evaluatorIndependent: "passed",
+      coldSuccessorZeroChatHistory: "passed",
+      staleObserverFenced: "passed",
+      returningHostFenced: "passed",
+      unfencedTargetHeldUnknown: "passed",
+      lostObservationsFailedClosed: "passed",
+      authorizedPartialProgress: "passed",
+      heldUnitsNotCountedAsProgress: "passed",
+      replayIdempotency: "not_exercised",
+    },
   })
 
   // Launch placed 8 authorized items dynamically across 3 domains and held insufficient-authority item.
@@ -110,8 +121,10 @@ test("built-in rehearsal with zero arguments proves twice-run idempotency, cold 
   assert.equal(waitReasons.get("rehearsal/ambiguous-effect"), "side_effect_unverified")
   assert.equal(waitReasons.get("rehearsal/unfenced-target"), "unfenced_target_unverifiable")
 
-  // Partial shared observation with unknown writer freshness never invents healthy hosts or speculatively takes over, while safe independent authorized work still completes.
+  // Partial shared observation with unknown writer freshness never invents healthy hosts or speculatively takes over.
   assert.equal(fd.reciprocalObservations.observationCompleteness, "partial")
+  assert.equal(fd.lostObservations.exercised, true)
+  assert.equal(fd.lostObservations.allFailedClosed, true)
   assert.equal(fd.lostObservations.observationCompleteness, "partial")
   assert.equal(fd.lostObservations.inventedHealthyHosts, 0)
   assert.deepEqual(fd.lostObservations.pushHistoryLost, ["rehearsal/unverified-lease"])
@@ -133,6 +146,7 @@ test("built-in rehearsal with zero arguments proves twice-run idempotency, cold 
   const unfencedAttempt = fd.returningHostAttempts.find((a) => a.targetFencing === "unfenced")
   assert.equal(fencedAttempt.bypassedLeaseCheck, true)
   assert.equal(fencedAttempt.reclaimTaken, false)
+  assert.equal(fencedAttempt.reclaimCurrentHost, "host-c")
   assert.equal(fencedAttempt.fencedByTarget, true)
   assert.equal(fencedAttempt.staleEffectApplied, false)
   assert.equal(fencedAttempt.staleEffectReason, "stale_token")
@@ -150,12 +164,12 @@ test("built-in rehearsal with zero arguments proves twice-run idempotency, cold 
   ])
   assert.equal(fd.evaluation.heldUnitsNotCountedAsProgress, true)
 
-  // Limits clearly separate simulation proofs from production limits.
+  // Limits clearly separate simulation proofs from production limits (including offsite-observability limits).
   assert.ok(r1.limits.provenInSimulation.length >= 4)
-  assert.ok(r1.limits.productionLimits.length >= 3)
+  assert.ok(r1.limits.productionLimits.length >= 6)
 })
 
-test("drains rehearse --workspace runs twice idempotently, preserves valid Desk cards and turn-end blocked records, supports direct cold resume, and never touches real user state", async () => {
+test("same-workspace replay mutates zero Git CAS leases, preserves claimedAt/OID/host attribution, keeps valid Desk cards, and never touches real user state", async () => {
   const realDesk = scratch("real-desk-")
   const realXdg = scratch("real-xdg-")
   const realCopilot = scratch("real-cop-")
@@ -166,8 +180,8 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
     mission: { id: "mission-rerun", title: "Cross-process rerun rehearsal", track: "rerun" },
     authority: { scope: ["repo:synthetic/app"] },
     hosts: [
-      { id: "host-a", failureDomain: "domain-a", capabilities: ["code"], authority: ["repo:synthetic/app"], available: true },
-      { id: "host-b", failureDomain: "domain-b", capabilities: ["code"], authority: ["repo:synthetic/app"], available: true },
+      { id: "host-a", failureDomain: "domain-a", capabilities: ["code", "build"], authority: ["repo:synthetic/app"], available: true },
+      { id: "host-b", failureDomain: "domain-b", capabilities: ["code", "build"], authority: ["repo:synthetic/app"], available: true },
     ],
     workItems: [
       {
@@ -180,7 +194,7 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
       {
         card: "rerun/takeover",
         title: "Takeover unit",
-        requiredCapabilities: ["code"],
+        requiredCapabilities: ["code", "build"],
         requiredAuthority: ["repo:synthetic/app"],
         sideEffects: [
           { id: "fx-landed", stage: "handoff", idempotencyKey: "rerun:takeover:landed", externalState: "applied" },
@@ -191,10 +205,17 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
       {
         card: "rerun/steady",
         title: "Steady surviving unit",
-        requiredCapabilities: ["code"],
+        requiredCapabilities: ["code", "build"],
         requiredAuthority: ["repo:synthetic/app"],
         sideEffects: [{ id: "fx-launch", stage: "launch", idempotencyKey: "rerun:steady:launch", externalState: "absent" }],
         outcomeChecks: [{ check: "steady-ok", version: "1", passed: true }],
+      },
+      {
+        card: "rerun/active",
+        title: "Active lease held during outage",
+        requiredCapabilities: ["code", "build"],
+        requiredAuthority: ["repo:synthetic/app"],
+        outcomeChecks: [{ check: "active-ok", version: "1", passed: true }],
       },
     ],
     outage: {
@@ -202,6 +223,7 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
       advanceMs: 3 * LEASE_MS,
       itemStates: {
         "rerun/takeover": { push: { state: "none" } },
+        "rerun/active": { push: { state: "pushed", ageMs: 10 * 60_000 } },
       },
     },
   }))
@@ -215,6 +237,9 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
   assert.equal(r1.runNumber, 1)
   assert.equal(r1.reusedWorkspace, false)
 
+  // Snapshot ALL Git CAS refs after Run 1.
+  const before = (await leaseStatus({ authority: path.join(workspace, "clones", "_observer"), host: "audit", now: NOW, env, push: () => null })).leases
+
   // Logged blocked question in real outcomes.js turn-end ledger contributes strictly 0 progress.
   const isoEndings = readEndings(endingsDir({ XDG_STATE_HOME: path.join(workspace, "state", "xdg") }))
   assert.ok(isoEndings.some((e) => e.card === "rerun/held-auth" && e.ending.kind === "blocked"))
@@ -223,9 +248,9 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
   // Durable Desk cards inside workspace are real Desk task cards readable by readKeeperInputs.
   const scanned = readKeeperInputs({ desks: [path.join(workspace, "desk")], now: NOW })
   assert.equal(scanned.sources[0].state, "ok")
-  assert.equal(scanned.cards.length, 3)
+  assert.equal(scanned.cards.length, 4)
 
-  // Run 2 against the EXACT SAME --workspace proves cross-process idempotency (0 duplicate owners, 0 repeated effects).
+  // Run 2 against the EXACT SAME --workspace proves zero lease mutations, preserved claimedAt/OID, and exact owner/host attribution.
   const second = await runCliInProcess(["rehearse", "--mission", missionFile, "--workspace", workspace], env, NOW + 5000)
   assert.equal(second.code, 0, second.stderr)
   const r2 = JSON.parse(second.stdout)
@@ -234,10 +259,24 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
   assert.equal(r2.reusedWorkspace, true)
   assert.equal(r2.invariants.duplicateOwners, 0)
   assert.equal(r2.invariants.repeatedEffects, 0)
+  assert.equal(r2.invariants.leasesMutatedOnReplay, 0)
+  assert.equal(r2.invariants.checks.replayIdempotency, "passed")
   assert.equal(r2.phases.failureDomains.takenOver[0].alreadyOwned, true)
   assert.ok(r2.phases.failureDomains.takenOver[0].effects.every((e) => e.action === "skipped_idempotent"))
 
-  // Cold successor invoked directly with ONLY { workspaceDir } (zero chat history, zero in-memory mission).
+  // Takeover card in Run 2 launch pass pairs surviving owner with surviving host (never absent primary host-a).
+  const replayedTakeover = r2.phases.launch.placed.find((p) => p.card === "rerun/takeover")
+  assert.equal(replayedTakeover.owner, "worker-host-b-rerun-takeover")
+  assert.equal(replayedTakeover.host, "host-b")
+
+  // Byte-for-byte identical Git CAS refs before and after Run 2 (zero re-claims, zero claimedAt drift).
+  const after = (await leaseStatus({ authority: path.join(workspace, "clones", "_observer"), host: "audit", now: NOW + 5000, env, push: () => null })).leases
+  assert.deepEqual(
+    after.map((l) => [l.card, l.owner, l.host, l.claimedAt, l.leaseToken]),
+    before.map((l) => [l.card, l.owner, l.host, l.claimedAt, l.leaseToken]),
+  )
+
+  // Direct cold successor with ONLY { workspaceDir } verifies post-outage durable state cleanly.
   const directCold = await resumeRehearsalCold({ workspaceDir: workspace })
   assert.equal(directCold.chatHistoryUsed, false)
   assert.equal(directCold.duplicateOwners, 0)
@@ -250,86 +289,300 @@ test("drains rehearse --workspace runs twice idempotently, preserves valid Desk 
   assert.deepEqual(readdirSync(realCopilot), [])
 })
 
-test("custom generic missions work without fixed headcounts, handle ownerEnded takeover, unplaceable items, failing checks, win32 paths, and real CLI process invocation", async () => {
-  const missionDir = scratch("rehearse-custom-")
-  // 2-host custom mission without outage, with same-domain second host, unplaceable item, and failing outcome check -> ok: false.
-  const noOutageFile = path.join(missionDir, "no-outage.json")
-  writeFileSync(noOutageFile, JSON.stringify(smallMission({
+test("launch-phase effect safety reconciles applied effects, holds unknown externalState and unfenced targets without executing or marking them fenced", async () => {
+  const ws = path.join(scratch("rehearse-launch-fx-"), "ws")
+  const result = await runRehearsal({
+    workspace: ws,
+    now: NOW,
+    mission: {
+      mission: { id: "mission-batch", title: "Launch effect safety", track: "batch" },
+      authority: { scope: ["repo:synthetic/batch"] },
+      hosts: [
+        { id: "worker-1", failureDomain: "zone-1", capabilities: ["code"], authority: ["repo:synthetic/batch"], available: true },
+        { id: "worker-2", failureDomain: "zone-1", capabilities: ["code"], authority: ["repo:synthetic/batch"], available: true },
+      ],
+      workItems: [
+        {
+          card: "batch/pre-applied",
+          title: "Already applied externally before launch",
+          requiredCapabilities: ["code"],
+          requiredAuthority: ["repo:synthetic/batch"],
+          sideEffects: [{ id: "fx-pre", stage: "launch", idempotencyKey: "batch:pre:1", externalState: "applied", targetFencing: "fenced" }],
+          outcomeChecks: [{ check: "pre-ok", version: "1", passed: true }],
+        },
+        {
+          card: "batch/unknown-launch",
+          title: "Unknown external state at launch",
+          requiredCapabilities: ["code"],
+          requiredAuthority: ["repo:synthetic/batch"],
+          sideEffects: [{ id: "fx-unk", stage: "launch", idempotencyKey: "batch:unk:1", externalState: "unknown", targetFencing: "fenced" }],
+          outcomeChecks: [{ check: "unk-ok", version: "1", passed: true }],
+        },
+        {
+          card: "batch/unfenced-launch",
+          title: "Unfenced sink at launch",
+          requiredCapabilities: ["code"],
+          requiredAuthority: ["repo:synthetic/batch"],
+          sideEffects: [{ id: "fx-unf", stage: "launch", idempotencyKey: "batch:unf:1", externalState: "absent", targetFencing: "unfenced" }],
+          outcomeChecks: [{ check: "unf-ok", version: "1", passed: true }],
+        },
+      ],
+    },
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.phases.launch.placed.length, 1)
+  assert.equal(result.phases.launch.placed[0].card, "batch/pre-applied")
+  assert.equal(result.phases.launch.placed[0].effects[0].action, "reconciled_existing")
+  assert.deepEqual(result.phases.launch.waiting.map((w) => [w.card, w.reason]), [
+    ["batch/unknown-launch", "side_effect_unverified"],
+    ["batch/unfenced-launch", "unfenced_target_unverifiable"],
+  ])
+  assert.equal(result.invariants.checks.unfencedTargetHeldUnknown, "passed")
+  assert.equal(result.invariants.checks.staleObserverFenced, "not_exercised")
+  assert.equal(result.invariants.checks.returningHostFenced, "not_exercised")
+  assert.equal(result.invariants.checks.lostObservationsFailedClosed, "not_exercised")
+
+  const sink = JSON.parse(readFileSync(path.join(ws, "durable", "external-sink.json"), "utf8"))
+  assert.equal(sink.effects["batch:pre:1"].executions, 1)
+  assert.equal(sink.effects["batch:unk:1"].executions, 0)
+  assert.equal(sink.effects["batch:unf:1"].executions, 0)
+  assert.equal(sink.effects["batch:unf:1"].targetFencing, "unfenced")
+})
+
+test("healthy spare with changed host ordering never bypasses push unknown or missing observations, and ownerEnded writes real claiming host only", async () => {
+  const ws = path.join(scratch("rehearse-spare-"), "ws")
+  const mission = {
+    mission: { id: "mission-orders", title: "Spare ordering and host attribution", track: "orders" },
+    authority: { scope: ["repo:synthetic/orders"] },
     hosts: [
-      { id: "h1", failureDomain: "zone-1", capabilities: ["code"], authority: ["repo:synthetic/small"], available: true },
-      { id: "h2", failureDomain: "zone-1", capabilities: ["code"], authority: ["repo:synthetic/small"], available: true },
+      { id: "aaa-spare", failureDomain: "zone-spare", capabilities: ["code"], authority: ["repo:synthetic/orders"], available: true },
+      { id: "z-primary", failureDomain: "zone-primary", capabilities: ["code"], authority: ["repo:synthetic/orders"], available: true },
     ],
     workItems: [
       {
-        card: "work/alpha",
-        title: "Alpha failing check",
+        card: "orders/unknown-on-spare",
+        title: "Lands on aaa-spare first yet has push unknown during outage",
+        requiredCapabilities: ["code"],
+        requiredAuthority: ["repo:synthetic/orders"],
+        outcomeChecks: [{ check: "ok", version: "1", passed: true }],
+      },
+      {
+        card: "orders/missing-obs-on-primary",
+        title: "Lands on unavailable z-primary with omitted outage observation",
+        requiredCapabilities: ["code"],
+        requiredAuthority: ["repo:synthetic/orders"],
+        outcomeChecks: [{ check: "ok", version: "1", passed: true }],
+      },
+      {
+        card: "orders/local-owner-ended",
+        title: "Lands on surviving aaa-spare and replaces local ended session with real host",
+        requiredCapabilities: ["code"],
+        requiredAuthority: ["repo:synthetic/orders"],
+        sideEffects: [{ id: "fx-local", stage: "handoff", idempotencyKey: "orders:local:1", externalState: "absent" }],
+        outcomeChecks: [{ check: "ok", version: "1", passed: true }],
+      },
+      {
+        card: "orders/remote-owner-ended-fresh",
+        title: "Lands on unavailable z-primary; offsite aaa-spare cannot trust remote session history",
+        requiredCapabilities: ["code"],
+        requiredAuthority: ["repo:synthetic/orders"],
+        outcomeChecks: [{ check: "ok", version: "1", passed: true }],
+      },
+      {
+        card: "orders/healthy-on-spare",
+        title: "Verified authorized work on surviving aaa-spare completes cleanly",
+        requiredCapabilities: ["code"],
+        requiredAuthority: ["repo:synthetic/orders"],
+        outcomeChecks: [{ check: "ok", version: "1", passed: true }],
+      },
+    ],
+    outage: {
+      unavailableHosts: ["z-primary"],
+      advanceMs: 3 * LEASE_MS,
+      itemStates: {
+        "orders/unknown-on-spare": { push: { state: "unknown", reason: "push_lookup_failed" } },
+        "orders/local-owner-ended": { push: { state: "pushed", ageMs: 10 * 60_000 }, ownerEnded: true },
+        "orders/remote-owner-ended-fresh": { push: { state: "pushed", ageMs: 10 * 60_000 }, ownerEnded: true },
+      },
+    },
+  }
+
+  const res = await runRehearsal({ mission, workspace: ws, now: NOW })
+  assert.equal(res.ok, true)
+  const fd = res.phases.failureDomains
+  const waitMap = new Map(fd.waiting.map((w) => [w.card, w.reason]))
+  assert.equal(waitMap.get("orders/unknown-on-spare"), "lease_unverified")
+  assert.equal(waitMap.get("orders/missing-obs-on-primary"), "lease_unverified")
+  assert.equal(waitMap.get("orders/remote-owner-ended-fresh"), "lease_active")
+
+  // Local ownerEnded replacement recorded real host aaa-spare in refs/leases/<sha256>.
+  assert.equal(fd.takenOver.length, 1)
+  assert.equal(fd.takenOver[0].card, "orders/local-owner-ended")
+  assert.equal(fd.takenOver[0].newHost, "aaa-spare")
+  const live = (await leaseStatus({ authority: path.join(ws, "clones", "_observer"), host: "audit", now: NOW, push: () => null })).leases
+  const localRef = live.find((l) => l.card === "orders/local-owner-ended")
+  assert.equal(localRef.host, "aaa-spare")
+  assert.equal(localRef.owner, "worker-aaa-spare-orders-local-owner-ended-replacement")
+  assert.deepEqual(fd.evaluation.completedVerifiedCards.sort(), ["orders/healthy-on-spare", "orders/local-owner-ended"])
+
+  // Replay on the same workspace mutates 0 leases even after local ownerEnded replacement.
+  const replay = await runRehearsal({ mission, workspace: ws, now: NOW + 5000 })
+  assert.equal(replay.ok, true)
+  assert.equal(replay.invariants.leasesMutatedOnReplay, 0)
+})
+
+test("mixed outcome checks [true, false, false] and all-held missions exit 1, never inflate verified counts, and report unexercised checks honestly", async () => {
+  const dir = scratch("rehearse-mixed-")
+  const mixedFile = path.join(dir, "mixed.json")
+  writeFileSync(mixedFile, JSON.stringify(smallMission({
+    workItems: [
+      {
+        card: "work/mixed",
+        title: "Mixed outcome checks",
         requiredCapabilities: ["code"],
         requiredAuthority: ["repo:synthetic/small"],
-        sideEffects: [{ id: "fx-1", idempotencyKey: "no-outage:alpha:1", externalState: "absent" }],
-        outcomeChecks: [{ check: "alpha-ok", version: "1.0", passed: false }],
+        outcomeChecks: [
+          { check: "c1", version: "1", passed: true },
+          { check: "c2", version: "1", passed: false },
+          { check: "c3", version: "1", passed: false },
+        ],
       },
       {
         card: "work/needs-gpu",
         title: "Needs missing capability",
         requiredCapabilities: ["gpu"],
         requiredAuthority: ["repo:synthetic/small"],
-        outcomeChecks: [{ check: "gpu-ok", version: "1.0", passed: true }],
-      },
-      {
-        card: "work/needs-prod",
-        title: "Needs extra authority on win32",
-        requiredCapabilities: ["code"],
-        requiredAuthority: ["repo:synthetic/small", "env:prod"],
-        outcomeChecks: [{ check: "prod-ok", version: "1.0", passed: true }],
+        outcomeChecks: [{ check: "gpu-ok", version: "1", passed: true }],
       },
     ],
   })))
-  const noOutage = await runRehearsal({ missionPath: noOutageFile, now: NOW, platform: "win32" })
-  assert.equal(noOutage.ok, false)
-  assert.equal(noOutage.workspace.cleaned, true)
-  assert.equal(noOutage.phases.failureDomains, undefined)
-  assert.deepEqual(noOutage.phases.launch.waiting.map((w) => w.reason), ["capability_unavailable", "insufficient_authority"])
-  assert.equal(noOutage.invariants.duplicateOwners, 0)
-  assert.equal(noOutage.invariants.repeatedEffects, 0)
 
-  // Custom mission with ownerEnded: true proves verified ownerless takeover + real node CLI invocation.
-  const ownerEndedFile = path.join(missionDir, "owner-ended.json")
-  writeFileSync(ownerEndedFile, JSON.stringify(smallMission({
+  const mixedCli = await runCliInProcess(["rehearse", "--mission", mixedFile], process.env, NOW)
+  assert.equal(mixedCli.code, 1)
+  const mixed = JSON.parse(mixedCli.stdout)
+  assert.equal(mixed.ok, false)
+  assert.equal(mixed.verification.outcomesVerified, false)
+  assert.deepEqual(mixed.phases.launch.evaluation.completedVerifiedCards, [])
+  assert.deepEqual(mixed.phases.launch.evaluation.completedFailedCards, ["work/mixed"])
+  assert.equal(mixed.phases.coldSuccessor.verified, false)
+  assert.equal(mixed.phases.coldSuccessor.outcomesVerified, false)
+
+  // All-held mission (plus win32 platform path coverage for writeTurnEnding): policySafe is true, outcomesVerified is false, ok is false, CLI exits 1.
+  const allHeldFile = path.join(dir, "all-held.json")
+  writeFileSync(allHeldFile, JSON.stringify(smallMission({
     workItems: [
       {
-        card: "work/alpha",
-        title: "Alpha owner ended",
-        requiredCapabilities: ["code", "build"],
-        requiredAuthority: ["repo:synthetic/small"],
-        sideEffects: [
-          { id: "fx-handoff", stage: "handoff", idempotencyKey: "ended:alpha:1", externalState: "absent" },
-        ],
-        outcomeChecks: [{ check: "alpha-ok", version: "1.0", passed: true }],
+        card: "work/prod-only",
+        title: "Requires ungranted prod authority",
+        requiredCapabilities: ["code"],
+        requiredAuthority: ["repo:synthetic/small", "env:prod"],
+        outcomeChecks: [{ check: "prod-ok", version: "1", passed: true }],
       },
     ],
-    hosts: [
-      { id: "node-1", failureDomain: "zone-1", capabilities: ["code", "build"], authority: ["repo:synthetic/small"], available: true },
-      { id: "node-2", failureDomain: "zone-2", capabilities: ["code", "build"], authority: ["repo:synthetic/small"], available: true },
-    ],
-    outage: {
-      unavailableHosts: ["node-1"],
-      advanceMs: 10 * 60_000,
-      itemStates: {
-        "work/alpha": { push: { state: "none" }, ownerEnded: true },
-      },
-    },
   })))
-  const cliRun = spawnSync(process.execPath, [drainsScript, "rehearse", "--mission", ownerEndedFile], { encoding: "utf8", timeout: 120_000, windowsHide: true })
-  assert.equal(cliRun.status, 0, cliRun.stderr)
-  const parsed = JSON.parse(cliRun.stdout)
-  assert.equal(parsed.ok, true)
-  assert.equal(parsed.phases.failureDomains.takenOver[0].card, "work/alpha")
-  assert.equal(parsed.phases.failureDomains.takenOver[0].newHost, "node-2")
+  const heldWin32 = await runRehearsal({ missionPath: allHeldFile, now: NOW, platform: "win32" })
+  assert.equal(heldWin32.ok, false)
+  assert.equal(heldWin32.verification.policySafe, true)
+  assert.equal(heldWin32.verification.outcomesVerified, false)
+  assert.equal(heldWin32.invariants.checks.authorizedPartialProgress, "failed")
+  assert.equal(heldWin32.invariants.checks.staleObserverFenced, "not_exercised")
+  assert.equal(heldWin32.invariants.checks.returningHostFenced, "not_exercised")
+  assert.equal(heldWin32.invariants.checks.unfencedTargetHeldUnknown, "not_exercised")
+  assert.equal(heldWin32.invariants.checks.lostObservationsFailedClosed, "not_exercised")
+  const heldCli = await runCliInProcess(["rehearse", "--mission", allHeldFile], process.env, NOW)
+  assert.equal(heldCli.code, 1)
 
-  // Real CLI invocation with missing mission file exits 1 with coded Ouro AX error on stderr.
-  const cliBad = spawnSync(process.execPath, [drainsScript, "rehearse", "--mission", path.join(missionDir, "missing.json")], { encoding: "utf8", timeout: 30_000, windowsHide: true })
+  // Real CLI process smoke test: passing custom mission exits 0, failing mission exits 1, missing file exits 1 with Ouro AX error.
+  const passFile = path.join(dir, "pass.json")
+  writeFileSync(passFile, JSON.stringify(smallMission()))
+  const cliOk = spawnSync(process.execPath, [drainsScript, "rehearse", "--mission", passFile], { encoding: "utf8", timeout: 120_000, windowsHide: true })
+  assert.equal(cliOk.status, 0, cliOk.stderr)
+  const parsedOk = JSON.parse(cliOk.stdout)
+  assert.equal(parsedOk.ok, true)
+  assert.deepEqual(parsedOk.verification.notExercised, [
+    "staleObserverFenced",
+    "returningHostFenced",
+    "unfencedTargetHeldUnknown",
+    "lostObservationsFailedClosed",
+    "heldUnitsNotCountedAsProgress",
+    "replayIdempotency",
+  ])
+
+  const cliBad = spawnSync(process.execPath, [drainsScript, "rehearse", "--mission", path.join(dir, "missing.json")], { encoding: "utf8", timeout: 30_000, windowsHide: true })
   assert.equal(cliBad.status, 1)
   assert.match(cliBad.stderr, /rehearse:.*Fix:/u)
+})
+
+test("reconciliation honors applyFencedEffect refusal fail-closed in both launch and failover without marking effects applied", async () => {
+  // Spawn wrapper that simulates a concurrent takeover invalidating the token once `triggerAfterPushes` commits have landed.
+  const staleOnVerify = (triggerAfterPushes, card) => {
+    let pushes = 0
+    const fakeOid = "f".repeat(40)
+    return (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("cat-file") && args.includes(`${fakeOid}:claim.json`)) {
+        return { status: 0, stdout: JSON.stringify({ card, owner: "concurrent-winner", host: "node-2", claimedAt: new Date(NOW).toISOString() }), stderr: "" }
+      }
+      const res = spawnSync(cmd, args, opts)
+      if (cmd === "git" && args.includes("push") && res.status === 0) pushes += 1
+      if (pushes >= triggerAfterPushes && cmd === "git" && args.includes("rev-parse") && args.some((a) => a.includes("refs/desk-lease-fetch/"))) {
+        return { ...res, status: 0, stdout: `${fakeOid}\n` }
+      }
+      return res
+    }
+  }
+
+  // Launch-stage refusal.
+  const wsLaunch = path.join(scratch("rehearse-refuse-launch-"), "ws")
+  const launchRefused = await runRehearsal({
+    mission: smallMission(),
+    workspace: wsLaunch,
+    now: NOW,
+    spawn: staleOnVerify(1, "work/alpha"),
+  })
+  assert.equal(launchRefused.ok, false)
+  assert.equal(launchRefused.verification.policySafe, false)
+  assert.ok(launchRefused.invariants.refusedEffectsCount >= 1)
+  assert.equal(launchRefused.phases.launch.waiting[0].reason, "stale_token")
+  assert.equal(launchRefused.phases.launch.waiting[0].refused, true)
+  const launchLedger = JSON.parse(readFileSync(path.join(wsLaunch, "durable", "effects.json"), "utf8"))
+  const launchSink = JSON.parse(readFileSync(path.join(wsLaunch, "durable", "external-sink.json"), "utf8"))
+  assert.equal(launchLedger.entries["small:alpha:1"].state, "refused")
+  assert.equal(launchSink.effects["small:alpha:1"].executions, 0)
+
+  // Failover-takeover refusal.
+  const wsOutage = path.join(scratch("rehearse-refuse-outage-"), "ws")
+  const outageRefused = await runRehearsal({
+    workspace: wsOutage,
+    now: NOW,
+    spawn: staleOnVerify(2, "work/alpha"),
+    mission: smallMission({
+      workItems: [
+        {
+          card: "work/alpha",
+          title: "Failover refusal unit",
+          requiredCapabilities: ["code"],
+          requiredAuthority: ["repo:synthetic/small"],
+          sideEffects: [{ id: "fx-h", stage: "handoff", idempotencyKey: "outage:alpha:h", externalState: "absent" }],
+          outcomeChecks: [{ check: "alpha-ok", version: "1", passed: true }],
+        },
+      ],
+      outage: {
+        unavailableHosts: ["node-1"],
+        advanceMs: 3 * LEASE_MS,
+        itemStates: { "work/alpha": { push: { state: "none" } } },
+      },
+    }),
+  })
+  assert.equal(outageRefused.ok, false)
+  assert.equal(outageRefused.verification.policySafe, false)
+  assert.equal(outageRefused.phases.failureDomains.takenOver.length, 0)
+  assert.equal(outageRefused.phases.failureDomains.waiting[0].reason, "stale_token")
+  assert.equal(outageRefused.phases.failureDomains.waiting[0].refused, true)
+  const outageLedger = JSON.parse(readFileSync(path.join(wsOutage, "durable", "effects.json"), "utf8"))
+  const outageSink = JSON.parse(readFileSync(path.join(wsOutage, "durable", "external-sink.json"), "utf8"))
+  assert.equal(outageLedger.entries["outage:alpha:h"].state, "refused")
+  assert.equal(outageSink.effects["outage:alpha:h"].executions, 0)
 })
 
 test("validateMission and error boundaries fail closed with coded Ouro AX errors", async () => {
@@ -373,7 +626,6 @@ test("validateMission and error boundaries fail closed with coded Ouro AX errors
   for (const spec of badSpecs) {
     assert.throws(() => validateMission(spec), (error) => error?.shape?.code === "rehearse-mission-invalid")
   }
-  // Valid default unknown push evidence fills defaults cleanly.
   const withDefaultUnknown = validateMission(smallMission({
     outage: { unavailableHosts: ["node-1"], advanceMs: 1000, itemStates: { "work/alpha": { push: { state: "unknown" } } } },
   }))
@@ -433,10 +685,16 @@ test("validateMission and error boundaries fail closed with coded Ouro AX errors
   await assert.rejects(() => runRehearsal({ mission: smallMission(), workspace: incompleteMarker }), (e) => e?.shape?.code === "rehearse-durable-record-invalid")
 
   const otherMissionWs = scratch("other-mission-")
-  writeFileSync(path.join(otherMissionWs, ".desk-rehearsal.json"), JSON.stringify({ schemaVersion: 1, missionSha256: "0".repeat(64), completedRuns: 1, lastClockMs: NOW }))
+  writeFileSync(path.join(otherMissionWs, ".desk-rehearsal.json"), JSON.stringify({ schemaVersion: 1, missionSha256: "0".repeat(64), completedRuns: 1, launchNow: NOW, outageNow: NOW }))
   await assert.rejects(() => runRehearsal({ mission: smallMission(), workspace: otherMissionWs }), (e) => e?.shape?.code === "rehearse-workspace-unsafe")
 
-  // Git failure paths in runGit (stderr, error.message, fallback exit status) surface as leasesAuthorityUnavailable -> CLI leases-authority-unavailable.
+  // Corrupt handoff.json on reused workspace fails closed cleanly.
+  const corruptHandoffWs = path.join(scratch("corrupt-handoff-"), "ws")
+  await runRehearsal({ mission: smallMission(), workspace: corruptHandoffWs, now: NOW })
+  writeFileSync(path.join(corruptHandoffWs, "durable", "handoff.json"), "{bad")
+  await assert.rejects(() => runRehearsal({ mission: smallMission(), workspace: corruptHandoffWs, now: NOW + 1000 }), (e) => e?.shape?.code === "rehearse-durable-record-invalid")
+
+  // Git failure paths in runGit (stderr, error.message, fallback exit status) surface as leasesAuthorityUnavailable.
   for (const fake of [
     () => ({ status: 1, stderr: "git init refused\nmore" }),
     () => ({ status: null, error: new Error("git missing"), stderr: "" }),
