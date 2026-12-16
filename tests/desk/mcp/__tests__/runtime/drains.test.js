@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import {
-  acquireDrainLock, moveWithoutReplace, ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor, successorKickoff,
+  acquireDrainLock, moveWithoutReplace, ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
   readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf, withDrainLock,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
@@ -1651,6 +1651,19 @@ test("a launcher that cannot be refreshed never stops a command, and the output 
 })
 
 const ARCHIVED = "Failed to send message: invalid argument: This workspace is archived. Restore it before continuing."
+const setup = { model: "verified", context_tier: "long_context", reasoning_effort: "high" }
+const startSuccessor = (args, options) => launchSuccessor(args, { readSetup: () => setup, ...options })
+
+function replied(sessionId, model = setup.model, home = process.env.COPILOT_HOME) {
+  const dir = path.join(home, "session-state", sessionId)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, "events.jsonl"), [
+    { type: "session.start", data: { sessionId, contextTier: "long_context" } },
+    { type: "session.usage_record", data: { usage: { model, reasoningEffort: "high" } } },
+    { type: "assistant.message", data: { model } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  return { ok: true, session: sessionId, expected: setup }
+}
 
 test("a drain whose session is archived starts a successor and sends its wakes there, keeping the waiting events", async () => {
   const w = await world([issue(1, "2026-11-13T01:00:00Z")])
@@ -1661,7 +1674,7 @@ test("a drain whose session is archived starts a successor and sends its wakes t
   assert.equal(w.state().pending.length, 1)
   assert.match(w.state().targetGone.error, /archived/u)
   const started = []
-  const result = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: (input) => { started.push(input); return { ok: true, session: "11111111-2222-3333-4444-555555555555" } } })
+  const result = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: (input) => { started.push(input); return replied("11111111-2222-3333-4444-555555555555") } })
   assert.equal(result.changed, true)
   assert.deepEqual(started, [{ repo: DRAIN.repo, predecessor: DRAIN.session, account: "maintainer" }])
   assert.equal(w.state().targetGone, undefined)
@@ -1685,7 +1698,7 @@ test("a failed start of a successor is retried after ten minutes, never more oft
   assert.equal(tries, 1)
   const out = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000, ackCommand: [] })
   assert.match(out.status.find((line) => line.startsWith("issue drain")), /archived or gone, starting a successor: starting its successor failed: the app is not running/u)
-  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 11 * 60_000, start: () => ({ ok: true, session: "22222222-2222-3333-4444-555555555555" }) })
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 11 * 60_000, start: () => replied("22222222-2222-3333-4444-555555555555") })
   assert.equal(w.state().successor.to, "22222222-2222-3333-4444-555555555555")
 })
 
@@ -1699,15 +1712,59 @@ test("a successor lapses when the config names a new session, and an ordinary fa
   assert.equal(recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => assert.fail("no successor") }).changed, false)
   w.refuse = ARCHIVED
   await w.poll()
-  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => ({ ok: true, session: "33333333-2222-3333-4444-555555555555" }) })
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => replied("33333333-2222-3333-4444-555555555555") })
   writeFileSync(w.paths.config, JSON.stringify({ drains: [{ ...DRAIN, session: "44444444-2222-3333-4444-555555555555" }] }))
   assert.equal((await pollDrains({ paths: w.paths, connect: w.connect, now: NOW, ackCommand: [] })).status.some((line) => line.includes("-> 44444444: ")), true)
+})
+
+test("drain recovery holds wakes through missing evidence and host fallback, without spawning another successor", async () => {
+  const w = await world([])
+  await w.poll()
+  w.issues.push(issue(1, T("01")))
+  w.refuse = ARCHIVED
+  await w.poll()
+  const session = randomUUID()
+  const env = { COPILOT_HOME: await mkTempRoot("drain-history-") }
+  const launches = []
+  const start = args => launchSuccessor(args, { env, spawn: (_program, argv) => {
+    launches.push(argv)
+    return { status: 0, stdout: JSON.stringify({ session_id: session }) }
+  } })
+  const recover = () => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + HOUR, start })
+  assert.match(recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start }).error, /usage/u)
+  assert.equal(launches.length, 0)
+  replied(DRAIN.session, "verified", env.COPILOT_HOME)
+  recover()
+  assert.deepEqual(launches[0].slice(launches[0].indexOf("--model"), launches[0].indexOf("--model") + 6),
+    ["--model", "verified", "--reasoning-effort", "high", "--context-tier", "long_context"])
+  assert.deepEqual((await w.poll()).wakes, [])
+  replied(session, "fallback")
+  const held = await w.poll()
+  assert.deepEqual(held.wakes, [])
+  assert.match(held.status.join(" "), /fallback/u)
+  assert.equal(w.state().pending.length, 1)
+  replied(session)
+  assert.equal((await w.poll()).wakes[0].session, session)
+  assert.equal(launches.length, 1)
+})
+
+test("changing the configured drain while a successor is unverified releases the queued wake to the new target", async () => {
+  const w = await world([])
+  await w.poll()
+  w.issues.push(issue(1, T("01")))
+  w.refuse = ARCHIVED
+  await w.poll()
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => ({ ok: true, session: randomUUID(), expected: setup }) })
+  const session = randomUUID()
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ ...DRAIN, session }] }))
+  assert.equal((await w.poll()).wakes[0].session, session)
+  assert.equal(w.state().targetGone, undefined)
 })
 
 test("startSuccessor asks Shepherd to create the drain's session with a Succeeds line first, and reports why it could not", async () => {
   const seen = []
   const ok = startSuccessor({ repo: "acme/widgets", predecessor: DRAIN.session, account: "me" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn: (...call) => { seen.push(call); return { status: 0, stdout: '{"ok":true,"session_id":"abc"}' } } })
-  assert.deepEqual(ok, { ok: true, session: "abc" })
+  assert.deepEqual(ok, { ok: true, session: "abc", expected: setup })
   assert.equal(seen[0][0], "shep")
   const args = seen[0][1]
   assert.deepEqual(args.slice(0, 5), ["create", "--project", "acme/widgets", "--name", "Drain: acme/widgets"])
@@ -1764,7 +1821,7 @@ test("startSuccessor adopts the session the app created even though it answered 
   const spawn = (_program, args) => args.includes("sessions")
     ? { status: 0, stdout: JSON.stringify({ sessions: [{ id: "old", name: "Drain: a/b", created_at: recent }, { id: "other", name: "Drain: c/d", created_at: recent }, { id: "stale", name: "Drain: a/b", created_at: "2020-01-01T00:00:00Z" }, { id: "new", name: "Drain: a/b", created_at: recent }] }) }
     : { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' }
-  assert.deepEqual(startSuccessor({ repo: "a/b", predecessor: "old" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn }), { ok: true, session: "new" })
+  assert.deepEqual(startSuccessor({ repo: "a/b", predecessor: "old" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn }), { ok: true, session: "new", expected: setup })
 })
 
 test("every kind of failed token read names what gh said, or that it stopped", async () => {
@@ -1781,7 +1838,7 @@ test("startSuccessor with no options uses the process environment and reports a 
   const before = process.env.DESK_DRAINS_SHEPHERD
   process.env.DESK_DRAINS_SHEPHERD = "/no/such/shepherd-for-drains-test"
   try {
-    const result = startSuccessor({ repo: "a/b", predecessor: "x" })
+    const result = launchSuccessor({ repo: "a/b", predecessor: replied(randomUUID()).session })
     assert.equal(result.ok, false)
     assert.match(result.error, /ENOENT/u)
   } finally {
@@ -1798,7 +1855,7 @@ test("a drain whose session lost its workspace folder starts a successor like an
   await w.poll()
   assert.match(w.state().targetGone.error, /workspace folder is missing/u)
   const started = []
-  const result = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: (input) => { started.push(input); return { ok: true, session: "11111111-2222-3333-4444-555555555555" } } })
+  const result = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: (input) => { started.push(input); return replied("11111111-2222-3333-4444-555555555555") } })
   assert.equal(result.changed, true)
   assert.equal(started.length, 1)
   assert.equal((await w.poll()).wakes[0].session, "11111111-2222-3333-4444-555555555555")
@@ -1808,10 +1865,10 @@ test("startSuccessor finds the app's project by the repository its sessions list
   const seen = []
   const spawn = (_program, args) => {
     seen.push(args)
-    if (args.includes("sessions")) return { status: 0, stdout: JSON.stringify({ sessions: [{ project_repo: "o/other", project_id: "p0" }, { project_repo: "gim/CIT", project_id: "p1" }] }) }
+    if (args.includes("sessions")) return { status: 0, stdout: JSON.stringify({ sessions: [{ project_repo: "o/other", project_id: "p0" }, { project_repo: "acme/widgets", project_id: "p1" }] }) }
     return args[args.indexOf("--project") + 1] === "p1" ? { status: 0, stdout: '{"ok":true,"session_id":"new"}' } : { status: 1, stdout: '{"ok":false,"code":"no-project","error":"no project"}' }
   }
-  assert.deepEqual(startSuccessor({ repo: "gim/CIT", predecessor: "old" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn }), { ok: true, session: "new" })
+  assert.deepEqual(startSuccessor({ repo: "acme/widgets", predecessor: "old" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn }), { ok: true, session: "new", expected: setup })
   assert.deepEqual(seen.map((args) => args[0]), ["create", "sessions", "create"])
   const none = startSuccessor({ repo: "x/y", predecessor: "old" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn: (_p, args) => args.includes("sessions") ? { status: 0, stdout: "not json" } : { status: 1, stdout: '{"ok":false,"code":"no-project","error":"no project \'x/y\'"}' } })
   assert.deepEqual(none, { ok: false, error: "no project 'x/y'" })

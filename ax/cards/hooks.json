@@ -187,9 +187,14 @@
     {
       "id": "hook:desk copilot postToolUse copilot-safety-net.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "After Copilot spawns parallel lanes or checks lane/automation state: nudges safety-net setup, orients away from watchdog cadences/prompts/no-op wakes, and reconciles cleanup",
+      "when": "After Copilot spawns parallel lanes or checks their state: verifies successor replies on get_session, nudges safety-net setup and reconciles cleanup",
       "effect": "write",
       "errors": [
+        {
+          "code": "successor-unverified",
+          "means": "The first root response has missing usage or differs from the launch request.",
+          "fix": "Hold the handoff. Check the new session's actual model, effort and context on its host before transferring work."
+        },
         {
           "code": "safety-net-missing",
           "means": "Two or more parallel lanes are running in autopilot or unattended mode with no active session automation.",
@@ -226,9 +231,14 @@
     {
       "id": "hook:desk copilot preToolUse copilot-lane-model.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot's create_session, open_issue_session or open_pr_session runs: starts a lane with no mode in autopilot, and applies the operator's opt-in lane model when the call names none",
+      "when": "Before Copilot's create_session, open_issue_session or open_pr_session runs: checks a successor against its predecessor's usage or fills missing defaults for a new lane",
       "effect": "write",
       "errors": [
+        {
+          "code": "successor-setup",
+          "means": "Desk could not verify the predecessor's setup or the kickoff requested different settings.",
+          "fix": "Follow fleet-stewardship to verify and pass the model, effort and context for this handoff."
+        },
         {
           "code": "model-defaulted",
           "means": "The call named no kickoff.model and the operator opted in with DESK_LANE_MODEL or config.json's laneModel, so the lane starts on that model instead of the app's choice.",
@@ -245,7 +255,7 @@
           "fix": "Pass kickoff as an object with model and mode fields."
         }
       ],
-      "uses": []
+      "uses": ["skill:desk:fleet-stewardship"]
     },
     {
       "id": "hook:desk copilot preToolUse copilot-durable-files.cjs",

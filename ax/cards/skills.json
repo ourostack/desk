@@ -849,7 +849,7 @@
     {
       "id": "skill:desk:fleet-stewardship",
       "group": "desk-skills-foundation",
-      "when": "Keeping a multi-session host healthy: role boundaries, daily wind-down and reboot rosters, disk and memory triage, and runtime or quota recovery",
+      "when": "Handing a session's job to a successor, planning daily wind-down or reboot, or recovering from host resource pressure, runtime failure or quota limits",
       "effect": "read",
       "errors": [
         { "code": "unsafe-reclaim", "means": "Ad-hoc cleanup is about to delete active session state, local state, desks, active npm caches or unpushed worktrees outside verified retention rules.", "fix": "Measure folder growth first, leave active state untouched, apply task-lifecycle retention for aged-out storage and check owner rules before removing." },

@@ -48,6 +48,35 @@ function hookPayload(ctx, toolName, toolArgs = {}, textResultForLlm = "{}", extr
   }
 }
 
+test("get_session verifies a detached successor from its own first reply, even when the creator's history is unavailable", () => scratch(async ctx => {
+  const check = async () => (await checkSafetyNet({ ...hookPayload(ctx, "get_session", { project_session_id: WAKE_ID }), sessionId: "77777777-1111-2222-3333-444444444444" }, { env: ctx.env })).additionalContext
+  const dir = path.join(ctx.env.COPILOT_HOME, "session-state", WAKE_ID)
+  await fs.mkdir(dir, { recursive: true })
+  const reply = model => [
+    { type: "session.usage_record", data: { usage: { model, reasoningEffort: "high" } } },
+    { type: "assistant.message", data: { model } },
+  ]
+  await writeEvents(ctx, [
+    { type: "session.start", data: { sessionId: ID, contextTier: "long_context" } },
+    ...reply("expected"),
+  ])
+  const write = (model, content = `Succeeds: ${ID}\nTake over.`) => fs.writeFile(path.join(dir, "events.jsonl"), [
+    { type: "session.start", data: { sessionId: WAKE_ID, selectedModel: "expected", contextTier: "long_context" } },
+    { type: "user.message", data: { content } },
+    ...(model ? [...reply(model), ...reply("expected")] : []),
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  await write("other", "Review this work.")
+  assert.equal(await check(), undefined)
+  await write(null)
+  assert.match(await check(), /hold/i)
+  await write("fallback")
+  assert.match(await check(), /hold.*fallback/i)
+  await write("expected")
+  assert.match(await check(), /verified.*expected/i)
+  await write("chosen", `Succeeds: ${ID}\nOperator model override: chosen`)
+  assert.match(await check(), /verified.*chosen/i)
+}))
+
 test("prompts once when an autopilot coordinator spawns >=2 background task subagents without a safety net, then stays quiet on repeated spawns", () => scratch(async ctx => {
   const events = [
     ...baseEvents(ctx),

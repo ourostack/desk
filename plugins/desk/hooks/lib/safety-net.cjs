@@ -11,6 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
 const { UUID, matchesCopilotSession, isScheduledWake, createWakeTracker, nextWakeSeq, recordWakeTool, activeSessionWake } = require("./wake-state.cjs");
+const { sessionSetup, expectedSetup, firstReplyProblem } = require("../../mcp/src/runtime/successor-setup.cjs");
 
 const TAG = "[DESK_SAFETY_NET]";
 const MAX_STDIN = 262144;
@@ -257,6 +258,20 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
   if (payload.agentId || payload.agentType || payload.parentAgentId) return {};
   if (!text(payload.sessionId) || !UUID.test(payload.sessionId) || !text(payload.cwd) || !path.isAbsolute(payload.cwd)) return {};
   if (!text(payload.toolName) || !WATCHED_TOOLS.has(payload.toolName)) return {};
+  const toolArgs = parseJson(payload.toolArgs) ?? {};
+  const toolResult = plain(payload.toolResult) ? payload.toolResult : {};
+  const failed = toolResult.resultType !== undefined && toolResult.resultType !== "success";
+  // A retiring creator's history can already exceed the safety-net replay limit.
+  if (!failed && payload.toolName === "get_session") {
+    const id = toolArgs.project_session_id;
+    const handoff = sessionSetup(id, env, "kickoff");
+    if (handoff) {
+      const expected = expectedSetup(handoff, env);
+      if (!expected) return { additionalContext: "Hold the handoff. Verify the predecessor's root usage on its host." };
+      const problem = firstReplyProblem(id, expected, env);
+      return { additionalContext: problem ?? `Verified the successor's first reply on ${expected.model}, ${expected.reasoning_effort} effort, ${expected.context_tier} context.` };
+    }
+  }
   const home = env.COPILOT_HOME || path.join(env.HOME || homeDir, ".copilot");
   const log = path.join(home, "session-state", payload.sessionId, "events.jsonl");
   const until = Number.isSafeInteger(payload.timestamp) ? payload.timestamp : now();
@@ -300,9 +315,6 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
   } catch { return {}; }
   if (!s.envelope) return {};
   // Fold the current postToolUse event if it is not yet reflected in the transcript.
-  const toolArgs = parseJson(payload.toolArgs) ?? {};
-  const toolResult = plain(payload.toolResult) ? payload.toolResult : {};
-  const failed = toolResult.resultType !== undefined && toolResult.resultType !== "success";
   const currentContent = toolResult.textResultForLlm ?? toolResult.content;
   const currentSeq = payload.toolName === "save_session_automation" || payload.toolName === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
   applyToolComplete(s, { toolCallId: text(payload.toolCallId) ? payload.toolCallId : `hook-${until}`, name: payload.toolName, args: toolArgs, seq: currentSeq, failed, content: currentContent, eventTime: until });
