@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1251 — 2026-12-16
+
+Desk's MCP server now vendors Ouro UI v1.3.1166, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1250 — 2026-12-16
 
 `task_update` now returns each updated step's committed post-refresh state in `step`, matching `steps_refreshed` and the saved `task.md` card when step delivery derivation advances or blocks that step in the same call.
