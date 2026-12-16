@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1247 — 2026-12-16
+
+Desk's MCP server now vendors Ouro UI v1.3.1163, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1246 — 2026-12-16
 
 The pull-request delivery gate ([delivery-gate.js](mcp/src/tools/delivery-gate.js)) now checks cross-account private repositories across every `github.com` account signed in to `gh` (`hosts.yml`). When no explicit `GH_TOKEN` or `GITHUB_TOKEN` is set, `prDelivery` tries remembered repository and owner routes, a signed-in login matching the repository owner, and then the remaining signed-in `github.com` logins (active account first). When `/repos/<owner>/<repo>` is hidden (`404` or `403`) or a token is revoked (`401`), it tries the next account, records each request in the spend ledger under the login whose token was sent, and returns `not_verified` when no signed-in account can read the repository.
