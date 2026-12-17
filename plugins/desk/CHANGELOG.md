@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1313 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1230, moved by Ouro Current.
+
+On Windows, `task_archive` removes `New-Object` and sets `$PSModuleAutoLoadingPreference = 'None'` in the native archive session helper so it runs with zero external PowerShell cmdlets and never triggers module auto-loading, and retries once within the existing 45 s capture readiness budget (15 s + 30 s) when a fresh PowerShell helper stalls with zero output and its first process is confirmed closed.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1312 — 2026-12-17
 
 Desk's MCP server now vendors Ouro UI v1.3.1228, moved by Ouro Current.
