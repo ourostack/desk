@@ -27,8 +27,13 @@ function fixture() {
   return root
 }
 function git(root, ...args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 5000 })
-  assert.equal(result.status, 0, result.stderr)
+  // Fixture setup and readback only: a git process on a loaded Windows runner can take well over 5 s (#614, #2832).
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 60_000, windowsHide: true })
+  assert.equal(
+    result.status,
+    0,
+    `git ${args.join(" ")} (status: ${result.status}, error: ${result.error?.code ?? "none"}, signal: ${result.signal ?? "none"}): ${result.stderr || result.stdout || ""}`,
+  )
   return result.stdout.trim()
 }
 const env = () => ({
@@ -167,8 +172,7 @@ for (const deferred of [false, true]) {
   test(`${deferred ? "deferred publication commits and leaves the remote alone" : "without deferral the same write reaches the remote"}`, async () => {
     const root = fixture()
     const remote = `${root}-remote`
-    const init = spawnSync("git", ["init", "--bare", "-b", "main", remote], { encoding: "utf8", timeout: 5000 })
-    assert.equal(init.status, 0, init.stderr)
+    git(here, "init", "--bare", "-b", "main", remote)
     git(root, "remote", "add", "origin", remote)
     git(root, "push", "--quiet", "-u", "origin", "main")
     const before = git(root, "--git-dir", remote, "rev-parse", "refs/heads/main")
@@ -642,7 +646,7 @@ test("a mixed update keeps the observed card commit and the queued log separate,
   assert.match(readFileSync(path.join(root, "work/one/task.md"), "utf8"), /status: processing/u)
   // Whichever commit lands first, the log ends committed once, under its own path.
   const stop = Date.now() + 30000
-  while (Date.now() < stop && spawnSync("git", ["cat-file", "-e", "HEAD:work/one/log.md"], { cwd: root }).status !== 0) await new Promise((resolve) => setTimeout(resolve, 200))
+  while (Date.now() < stop && spawnSync("git", ["cat-file", "-e", "HEAD:work/one/log.md"], { cwd: root, timeout: 60_000, windowsHide: true }).status !== 0) await new Promise((resolve) => setTimeout(resolve, 200))
   assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
   assert.equal(Number(git(root, "rev-list", "--count", `${headBefore}..HEAD`)), 2)
   assert.equal(git(root, "log", "--format=%H", "--", "work/one/log.md").split("\n").length, 1)
