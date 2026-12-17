@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1286 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1195, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1285 — 2026-12-17
 
 `overlayVerifyFiles` in [`mcp/src/runtime/launch.js`](mcp/src/runtime/launch.js) now reads `lstatSync` with `EXACT` (`{ bigint: true }`) and compares protected file identities with `sameFile` from [`mcp/src/util/file-identity.js`](mcp/src/util/file-identity.js), preventing 64-bit Windows NTFS file ids above `2^53` from rounding to the same Number and aliasing distinct neighboring files.
