@@ -57,7 +57,8 @@ function sessionSetup(id, env = process.env, read = "latest") {
           && ["default", "long_context"].includes(tier) && ["none", "low", "medium", "high", "xhigh", "max"].includes(reasoning)
           ? { model, reasoning_effort: reasoning, context_tier: tier } : null;
       } else {
-        tier = data.contextTier;
+        // The app records the default context as null or "none"; a tier left out entirely proves nothing.
+        tier = "contextTier" in data && (data.contextTier === null || data.contextTier === "none") ? "default" : data.contextTier;
         effort = data.reasoningEffort;
         setup = null;
       }
