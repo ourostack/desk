@@ -95,15 +95,15 @@ export async function realpathExistingPrefix(target) {
   }
 }
 
-// macOS: a path this process already found free of extended ACLs is not looked at again while its identity is unchanged.
-// `chmod`, an ACL edit, a rename-over and a replacement all move the change time or the inode, so a path that was loosened
-// since is checked again. A directory this process writes into moves its own change time, so it is checked on its next
-// use; its unchanged ancestors and an unchanged file are not. The key is taken from the `lstat` made before the check,
-// and only a clean pass is recorded, so a change that raced the check can only make the next call check again.
 const aclFreePaths = new Map()
-// The change time is the signal: `chmod`, an ACL edit and a rename-over each move it, and a mode change always moves it too, so the mode needs no part in the key.
-const identityKey = (stat) => `${stat.dev}:${stat.ino}:${stat.ctimeMs}`
+const identityKey = (stat) => `${stat.dev}:${stat.ino}:${stat.ctimeMs}:${stat.mode}`
 const leafObservationKey = (stat) => `${identityKey(stat)}:${stat.size}:${stat.mtimeMs}`
+
+// An ACL edit need not change mode and can share the proof's ctime. Allow a full
+// second for whole-second filesystems, measured before ls, never after it returns.
+function rememberAclFree(target, stat, startedAt) {
+  if (stat.ctimeMs < startedAt - 1000) aclFreePaths.set(target, identityKey(stat))
+}
 
 /**
  * macOS ACL grants can survive `chmod 0700`/`0600`; a no-op on every other platform. Listing the ACL first and clearing it
@@ -125,7 +125,8 @@ export function clearExtendedAcl(target, platform, naming) {
 /** `clearExtendedAcl`, skipped when `stat` is the identity this process last proved ACL-free for `target`. */
 function clearExtendedAclOnce(target, stat, platform, naming) {
   if (platform !== "darwin" || aclFreePaths.get(target) === identityKey(stat)) return
-  if (clearExtendedAcl(target, platform, naming)) aclFreePaths.set(target, identityKey(stat))
+  const startedAt = Date.now()
+  if (clearExtendedAcl(target, platform, naming)) rememberAclFree(target, stat, startedAt)
 }
 
 /** Observe ACL-free files in bounded native batches; ordinary leaf and parent guards still run at use. */
@@ -154,6 +155,7 @@ export async function primeAclFreeFiles(files, platform, naming) {
       if (current !== null && leafObservationKey(current) === leafObservationKey(entry.stat)) witnessed.push(entry)
     }
     if (witnessed.length > 0) {
+      const startedAt = Date.now()
       const output = childProcess.execFileSync("/bin/ls", ["-ldeq", ...witnessed.map(({ file }) => file)], {
         encoding: "utf8", timeout: 5000, maxBuffer: 65536,
       })
@@ -168,7 +170,7 @@ export async function primeAclFreeFiles(files, platform, naming) {
           const current = await lstatIfPresent(dir, naming)
           if (current === null || identityKey(current) !== identity) stable = false
         }
-        if (stable) for (const { file, stat } of clean) aclFreePaths.set(file, identityKey(stat))
+        if (stable) for (const { file, stat } of clean) rememberAclFree(file, stat, startedAt)
       }
     }
     batch = []
