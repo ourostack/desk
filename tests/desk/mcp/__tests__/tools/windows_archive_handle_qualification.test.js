@@ -607,6 +607,17 @@ $refuseThrows = @($refuseFn[0].FindAll({ param($n) $n -is [Management.Automation
 $jsonCmdlets = @($ast.FindAll({ param($n)
   $n -is [Management.Automation.Language.CommandAst] -and
   $n.GetCommandName() -cin @('ConvertTo-Json', 'ConvertFrom-Json') }, $true)).Count
+$localFns = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object Name)
+$externalCommands = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true) |
+  ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -and $localFns -notcontains $_ }).Count
+$moduleAutoLoadingNone = @($ast.EndBlock.Statements | Where-Object {
+  $_ -is [Management.Automation.Language.AssignmentStatementAst] -and
+  $_.Extent.StartOffset -lt $tryNode[0].Extent.StartOffset -and
+  $_.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+  $_.Left.VariablePath.UserPath -ceq 'PSModuleAutoLoadingPreference' -and
+  $_.Right -is [Management.Automation.Language.CommandExpressionAst] -and
+  $_.Right.Expression -is [Management.Automation.Language.StringConstantExpressionAst] -and
+  $_.Right.Expression.Value -ceq 'None' }).Count
 $exitStmts = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ExitStatementAst] }, $true))
 $allExitsAfterTry = $exitStmts.Count -eq 3 -and (@($exitStmts | Where-Object { $_.Extent.StartOffset -le $tryNode[0].Extent.EndOffset }).Count -eq 0)
 $envExits = @($ast.FindAll({ param($n)
@@ -623,6 +634,8 @@ Refuse 'delete_open' 'api' 32
 [Console]::WriteLine((@{
   refuseThrows = $refuseThrows
   jsonCmdlets = $jsonCmdlets
+  externalCommands = $externalCommands
+  moduleAutoLoadingNone = $moduleAutoLoadingNone
   envExits = $envExits
   allExitsAfterTry = $allExitsAfterTry
   errorCount = $Error.Count
@@ -637,6 +650,8 @@ Refuse 'delete_open' 'api' 32
   assert.deepEqual(JSON.parse(checked.stdout), {
     refuseThrows: 0,
     jsonCmdlets: 0,
+    externalCommands: 0,
+    moduleAutoLoadingNone: 1,
     envExits: 0,
     allExitsAfterTry: true,
     errorCount: 0,
@@ -653,7 +668,30 @@ test("synthetic: candidate pins Windows PowerShell PSModulePath, uses 45 s captu
     assert.equal(f.args().settings.env.PSModulePath, "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\Modules")
     assert.equal(error.details.phase, "awaiting_first_output")
     assert.equal(error.details.readinessMs, 45000)
+    assert.equal(error.details.attempts, 2)
     assert.equal(error.handleReceipt.bounds.readinessMs, 45000)
     return true
   })
+})
+
+test("synthetic: candidate retries once when attempt 1 stalls silently before output and retires cleanly", async () => {
+  let spawns = 0
+  const first = fakeNative({ capture() {}, finish() {} })
+  first.child.pid = 101
+  first.child.stdin.write = (_text, callback) => { callback?.(null); return false }
+  const second = fakeNative()
+  second.child.pid = 202
+  const baseWrite = second.child.stdin.write
+  second.child.stdin.write = (text, callback) => { callback?.(null); return baseWrite(text) }
+  const session = await openArchiveHandleSession(pair, {
+    ...second.dependencies,
+    spawn(executable, argv, settings) {
+      spawns += 1
+      return spawns === 1 ? first.dependencies.spawn(executable, argv, settings) : second.dependencies.spawn(executable, argv, settings)
+    },
+  })
+  assert.equal(spawns, 2)
+  assert.equal(session.receipt.captureAttempts, 2)
+  assert.equal(session.receipt.childPid, 202)
+  await session.close()
 })

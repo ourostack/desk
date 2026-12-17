@@ -592,7 +592,7 @@ test("production factory with synthetic transport selects the actual native sour
   await session.move(async () => {})
   await session.close()
   assert.equal(session.receipt.scope, "archive_native_preadmission_session")
-  assert.equal(session.receipt.programSha256, "62e741756424deef482adb866441ac92f5630a842b8d022f214507579ca0764b")
+  assert.equal(session.receipt.programSha256, "97dc5fee998b1a775bafb493b748ad4cdfcdd72d97ab9288b72f6e3215693136")
   assert.equal(session.receipt.capturedValidated, true)
   assert.equal(session.receipt.admissionValidated, true)
   assert.equal(session.receipt.archiveMove.movement, "confirmed")
@@ -996,6 +996,17 @@ $refuseThrows = @($refuseFn[0].FindAll({ param($n) $n -is [Management.Automation
 $jsonCmdlets = @($ast.FindAll({ param($n)
   $n -is [Management.Automation.Language.CommandAst] -and
   $n.GetCommandName() -cin @('ConvertTo-Json', 'ConvertFrom-Json') }, $true)).Count
+$localFns = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object Name)
+$externalCommands = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true) |
+  ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -and $localFns -notcontains $_ }).Count
+$moduleAutoLoadingNone = @($ast.EndBlock.Statements | Where-Object {
+  $_ -is [Management.Automation.Language.AssignmentStatementAst] -and
+  $_.Extent.StartOffset -lt $tryNode[0].Extent.StartOffset -and
+  $_.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+  $_.Left.VariablePath.UserPath -ceq 'PSModuleAutoLoadingPreference' -and
+  $_.Right -is [Management.Automation.Language.CommandExpressionAst] -and
+  $_.Right.Expression -is [Management.Automation.Language.StringConstantExpressionAst] -and
+  $_.Right.Expression.Value -ceq 'None' }).Count
 $exitStmts = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.ExitStatementAst] }, $true))
 $allExitsAfterTry = $exitStmts.Count -eq 3 -and (@($exitStmts | Where-Object { $_.Extent.StartOffset -le $tryNode[0].Extent.EndOffset }).Count -eq 0)
 $envExits = @($ast.FindAll({ param($n)
@@ -1012,6 +1023,8 @@ Refuse 'delete_open' 'api' 32
 [Console]::WriteLine((@{
   refuseThrows = $refuseThrows
   jsonCmdlets = $jsonCmdlets
+  externalCommands = $externalCommands
+  moduleAutoLoadingNone = $moduleAutoLoadingNone
   envExits = $envExits
   allExitsAfterTry = $allExitsAfterTry
   errorCount = $Error.Count
@@ -1026,6 +1039,8 @@ Refuse 'delete_open' 'api' 32
   assert.deepEqual(JSON.parse(checked.stdout), {
     refuseThrows: 0,
     jsonCmdlets: 0,
+    externalCommands: 0,
+    moduleAutoLoadingNone: 1,
     envExits: 0,
     allExitsAfterTry: true,
     errorCount: 0,
@@ -1083,6 +1098,7 @@ for (const scenario of [
       assert.equal(Object.isFrozen(error.details), true)
       assert.equal(error.details.phase, scenario.name)
       assert.equal(error.details.readinessMs, 45000)
+      assert.equal(error.details.attempts, scenario.name === "awaiting_first_output" ? 2 : 1)
       assert.equal(error.details.spawned, scenario.emitSpawn)
       assert.equal(error.details.writeAccepted, scenario.writeResult === "ok")
       assert.equal(error.details.stdoutBytes > 0, scenario.partial)
@@ -1097,3 +1113,80 @@ for (const scenario of [
     })
   })
 }
+
+test("production transport synthetic: retries once and succeeds when attempt 1 stalls silently before output and retires cleanly", async () => {
+  let spawns = 0
+  const first = fakeNative({ capture() {}, finish() {} })
+  first.child.pid = 101
+  first.child.stdin.write = (_text, callback) => { callback?.(null); return false }
+  const second = fakeNative()
+  second.child.pid = 202
+  const baseWrite = second.child.stdin.write
+  second.child.stdin.write = (text, callback) => { callback?.(null); return baseWrite(text) }
+  let firstClosedBeforeSecondSpawn = false
+  let firstClosed = false
+  first.child.once("close", () => { firstClosed = true })
+  const dependencies = {
+    ...second.dependencies,
+    spawn(executable, argv, settings) {
+      spawns += 1
+      if (spawns === 1) return first.dependencies.spawn(executable, argv, settings)
+      firstClosedBeforeSecondSpawn = firstClosed
+      return second.dependencies.spawn(executable, argv, settings)
+    },
+  }
+  const session = await openArchiveHandleSession(pair, dependencies)
+  assert.equal(spawns, 2)
+  assert.equal(firstClosedBeforeSecondSpawn, true)
+  assert.equal(session.receipt.captureAttempts, 2)
+  assert.equal(session.receipt.childPid, 202)
+  assert.equal(session.receipt.bounds.readinessMs, 45000)
+  await session.admit()
+  await session.move(async () => {})
+  assert.equal(session.receipt.archiveMove.movement, "confirmed")
+  assert.equal(session.receipt.handles.confirmedDisposed, true)
+  await session.close()
+})
+
+test("production transport synthetic: never retries a silent capture stall when attempt 1 fails to retire, already exited, or hits protocol issues", async () => {
+  for (const mode of ["unretired", "exited_no_close", "close_stderr"]) {
+    let spawns = 0
+    const f = fakeNative({
+      holdKill: mode === "unretired",
+      capture() {},
+      finish({ child, close }) {
+        if (mode === "close_stderr") {
+          child.stderr.emit("data", Buffer.from("unexpected"))
+          close(4)
+        }
+      },
+    })
+    f.child.stdin.write = (_text, callback) => {
+      callback?.(null)
+      if (mode === "exited_no_close") f.child.emit("exit", 1, null)
+      return false
+    }
+    const baseSpawn = f.dependencies.spawn
+    f.dependencies.spawn = (executable, argv, settings) => {
+      spawns += 1
+      return baseSpawn(executable, argv, settings)
+    }
+    await assert.rejects(openArchiveHandleSession(pair, f.dependencies), error => {
+      assert.equal(error.details.phase, "awaiting_first_output")
+      assert.equal(error.details.attempts, 1)
+      if (mode === "unretired") {
+        assert.equal(error.archiveMove.closed, false)
+        assert.equal(error.archiveMove.retirement, "unconfirmed")
+        assert.equal(error.details.readinessMs, 15000)
+      } else if (mode === "exited_no_close") {
+        assert.equal(error.details.exited, true)
+        assert.equal(error.details.readinessMs, 45000)
+      } else {
+        assert.ok(error.handleReceipt.protocolIssues.includes("stderr_nonempty"))
+        assert.equal(error.details.readinessMs, 15000)
+      }
+      return true
+    })
+    assert.equal(spawns, 1, `mode=${mode} must not spawn a second child`)
+  }
+})

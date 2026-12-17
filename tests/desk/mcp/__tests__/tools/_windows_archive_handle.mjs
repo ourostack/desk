@@ -4,15 +4,17 @@ import { promises as fs, readFileSync } from "node:fs"
 import { createHash, randomBytes } from "node:crypto"
 import path from "node:path"
 
-// Covers a cold Windows PowerShell 5.1 start plus first-script setup (bare start measured up to 23.4 s and first-script load up to 13.7 s on hosted runners, matching windows-acl's 45 s bound; #573, #2854).
+// Total capture readiness budget (45 s) split across at most two pre-capture attempts when a fresh Windows PowerShell 5.1 child stalls silently before producing its first byte (15 s + 30 s; #573, #2854, #2863).
 const CAPTURE_READINESS_MS = 45000
+const CAPTURE_STALL_PROBE_MS = 15000
 
 const PROGRAM = `
 $ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$PSModuleAutoLoadingPreference = 'None'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 [void][Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
-$script:json = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$script:json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
 $phase = 'setup'
 $native = $null
 $baseline = $null
@@ -24,7 +26,7 @@ $script:opened = 0
 $script:closed = 0
 $script:closeAttempts = 0
 $script:closeFailures = 0
-$script:disposals = New-Object 'System.Collections.Generic.List[System.Object]'
+$script:disposals = [System.Collections.Generic.List[object]]::new()
 $script:failure = $null
 $script:disposition = 'closed'
 $moved = $false
@@ -82,7 +84,7 @@ function Read-Entry([string]$file, [string]$role) {
   $entry.handle = $handle
   $script:opened++
   try {
-    $name = New-Object Text.StringBuilder(32)
+    $name = [Text.StringBuilder]::new(32)
     $ok = $native::GetVolumeInformationByHandleW($handle, [IntPtr]::Zero, [uint32]0,
       [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, $name, [uint32]32)
     $last = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
@@ -98,7 +100,7 @@ function Read-Entry([string]$file, [string]$role) {
       $sample.idSuccess = [bool]$ok
       $sample.idError = Error-Code $ok $last
       if ($ok) {
-        $bytes = New-Object byte[] 24
+        $bytes = [byte[]]::new(24)
         [Runtime.InteropServices.Marshal]::Copy($buffer, $bytes, 0, 24)
         $sample.volumeHex = [BitConverter]::ToString($bytes, 0, 8).Replace('-', '').ToLowerInvariant()
         $sample.fileIdHex = [BitConverter]::ToString($bytes, 8, 16).Replace('-', '').ToLowerInvariant()
@@ -111,7 +113,7 @@ function Read-Entry([string]$file, [string]$role) {
       $sample.attributeSuccess = [bool]$ok
       $sample.attributeError = Error-Code $ok $last
       if ($ok) {
-        $bytes = New-Object byte[] 8
+        $bytes = [byte[]]::new(8)
         [Runtime.InteropServices.Marshal]::Copy($buffer, $bytes, 0, 8)
         $sample.attributes = [BitConverter]::ToUInt32($bytes, 0)
         $sample.reparseTag = [BitConverter]::ToUInt32($bytes, 4)
@@ -165,7 +167,7 @@ function Build-RenameBuffer([string]$destination) {
   $size = 20 + $nameBytes.Length + 2
   $pointer = [Runtime.InteropServices.Marshal]::AllocHGlobal($size)
   try {
-    $zeros = New-Object byte[] $size
+    $zeros = [byte[]]::new($size)
     [Runtime.InteropServices.Marshal]::Copy($zeros, 0, $pointer, $size)
     [Runtime.InteropServices.Marshal]::WriteInt32($pointer, 16, $nameBytes.Length)
     [Runtime.InteropServices.Marshal]::Copy($nameBytes, 0, [IntPtr]::Add($pointer, 20), $nameBytes.Length)
@@ -177,7 +179,7 @@ function Build-RenameBuffer([string]$destination) {
 }
 try {
   if ([IntPtr]::Size -ne 8 -or $env:PROCESSOR_ARCHITECTURE -cne 'AMD64') { throw 'unsupported_process' }
-  $assemblyName = New-Object Reflection.AssemblyName('DeskArchiveHandleExperiment')
+  $assemblyName = [Reflection.AssemblyName]::new('DeskArchiveHandleExperiment')
   $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly($assemblyName, [Reflection.Emit.AssemblyBuilderAccess]::Run)
   $module = $assembly.DefineDynamicModule('InMemory')
   $type = $module.DefineType('DeskArchiveNative', [Reflection.TypeAttributes]'Public, Abstract, Sealed')
@@ -321,13 +323,14 @@ function supported(file) {
     throw problem("unsupported Windows path")
 }
 
-export async function openArchiveHandleSession({ source, destination }, {
+async function openArchiveHandleAttempt({ source, destination }, {
   platform = process.platform, arch = process.arch, env = process.env, realpath = fs.realpath, spawn = spawnChild,
   setTimeout: startTimer = setTimeout, clearTimeout: stopTimer = clearTimeout,
-} = {}) {
+}, { attempt, readinessMs, stallProbeMs, sessionStartNs }) {
   const state = { released: false, closed: false, forced: false, movement: "not_released", retirement: "unconfirmed" }
   const receipt = { scope: "test_only_native_preadmission_session", additionalNativeAdmission: true, nodeIdentityBridge: false,
     capturedValidated: false, admissionValidated: false, cleanupConfirmed: false, cleanupFailure: false, operationFailure: false,
+    captureAttempts: attempt,
     helperSha256, programSha256, executedProgramSha256: null, childPid: null, runtime: null, layout: null, metadata: [],
     bounds: { readinessMs: CAPTURE_READINESS_MS, ackAndCloseMs: 5000, closeGraceMs: 2000, retirementMs: 2000,
       stdoutBytes: 16384, stderrBytes: 16384, events: 128 },
@@ -335,8 +338,8 @@ export async function openArchiveHandleSession({ source, destination }, {
     rename: null, handles: { confirmedDisposed: false }, archiveMove: state,
     events: [], protocolIssues: [], droppedEvents: 0, stdoutBytes: 0, stderrBytes: 0, exit: null, close: null }
   const salt = randomBytes(32)
-  let spawnedNs = 0n, spawned = false, captureWriteAccepted = false
-  let mode = "opening", child, pending = "", captured, ready, result, issueError, operationError, retirePromise
+  let spawned = false, captureWriteAccepted = false
+  let mode = "opening", child, pending = "", captured, ready, result, issueError, operationError, retirePromise, detachListeners
   const raw = { baseline: null, admitted: null, held: null, current: null }
   let waiting, closeResolve
   const closed = new Promise(resolve => { closeResolve = resolve })
@@ -359,13 +362,14 @@ export async function openArchiveHandleSession({ source, destination }, {
       timer = startTimer(() => reject(typeof onTimeout === "function" ? onTimeout() : problem(onTimeout)), ms)
     })]).finally(() => stopTimer(timer))
   }
-  function captureTimeoutError() {
+  function captureTimeoutError(limitMs) {
     const phase = !spawned ? "awaiting_spawn" : !captureWriteAccepted ? "awaiting_write_accept" :
       receipt.stdoutBytes + receipt.stderrBytes === 0 ? "awaiting_first_output" : "awaiting_capture_line"
     const details = Object.freeze({
       phase,
-      elapsedMs: Math.max(0, Math.floor(Number((process.hrtime.bigint() - spawnedNs) / 1_000_000n))),
-      readinessMs: CAPTURE_READINESS_MS,
+      elapsedMs: Math.max(0, Math.floor(Number((process.hrtime.bigint() - sessionStartNs) / 1_000_000n))),
+      readinessMs: limitMs,
+      attempts: attempt,
       spawned,
       writeAccepted: captureWriteAccepted,
       stdoutBytes: receipt.stdoutBytes,
@@ -376,10 +380,21 @@ export async function openArchiveHandleSession({ source, destination }, {
     })
     receipt.captureTimeout = { ...details }
     const error = problem(
-      `capture readiness timeout (phase=${details.phase}, elapsedMs=${details.elapsedMs}, readinessMs=${details.readinessMs}, spawned=${details.spawned}, writeAccepted=${details.writeAccepted}, stdoutBytes=${details.stdoutBytes}, stderrBytes=${details.stderrBytes}, exited=${details.exited})`,
+      `capture readiness timeout (phase=${details.phase}, elapsedMs=${details.elapsedMs}, readinessMs=${details.readinessMs}, attempts=${details.attempts}, spawned=${details.spawned}, writeAccepted=${details.writeAccepted}, stdoutBytes=${details.stdoutBytes}, stderrBytes=${details.stderrBytes}, exited=${details.exited})`,
     )
     Object.defineProperty(error, "details", { value: details })
     return error
+  }
+  function awaitCapture(promise) {
+    if (!stallProbeMs) return bounded(promise, readinessMs, () => captureTimeoutError(CAPTURE_READINESS_MS))
+    let probeTimer
+    return bounded(Promise.race([promise, new Promise((_, reject) => {
+      probeTimer = startTimer(() => {
+        if (spawned && captureWriteAccepted && receipt.stdoutBytes === 0 && receipt.stderrBytes === 0 && receipt.exit === null) {
+          reject(captureTimeoutError(stallProbeMs))
+        }
+      }, stallProbeMs)
+    })]), readinessMs, () => captureTimeoutError(CAPTURE_READINESS_MS)).finally(() => stopTimer(probeTimer))
   }
   function issue(code) {
     if (!receipt.protocolIssues.includes(code) && receipt.protocolIssues.length < 16) receipt.protocolIssues.push(code)
@@ -493,6 +508,7 @@ export async function openArchiveHandleSession({ source, destination }, {
     retirePromise = (async () => {
       let failure
       mode = "closing"
+      waiting = undefined
       if (!state.released && !receipt.close) { event("close_requested"); send("close\n", true) }
       if (!receipt.close) {
         try { await bounded(closed, state.released ? 5000 : 2000, "native close unconfirmed") }
@@ -506,6 +522,7 @@ export async function openArchiveHandleSession({ source, destination }, {
         try { child.kill() } catch { /* No name-based signal or retry. */ }
         try { await bounded(closed, 2000, "native retirement unconfirmed") } catch { /* Remains uncertain. */ }
       }
+      detachListeners()
       state.closed = receipt.close !== null
       state.retirement = !receipt.close || !receipt.exit ? "unconfirmed" : state.forced ? "forced" : "confirmed"
       try {
@@ -618,17 +635,16 @@ export async function openArchiveHandleSession({ source, destination }, {
     const executable = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== "psmodulepath"))
     childEnv.PSModulePath = path.win32.join(path.win32.dirname(executable), "Modules")
-    spawnedNs = process.hrtime.bigint()
     try { child = spawn(executable,
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", PROGRAM],
       { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: childEnv }) } catch { throw problem("spawn unavailable") }
     receipt.childPid = child.pid ?? null
-    child.on("spawn", () => { spawned = true; event("native_spawn") })
-    child.on("error", () => issue("spawn_error"))
-    child.stdin.on("error", () => issue("stdin_error"))
-    child.stdout.on("error", () => issue("stdout_error"))
-    child.stderr.on("error", () => issue("stderr_error"))
-    child.stdout.on("data", chunk => {
+    const onSpawn = () => { spawned = true; event("native_spawn") }
+    const onError = () => issue("spawn_error")
+    const onStdinError = () => issue("stdin_error")
+    const onStdoutError = () => issue("stdout_error")
+    const onStderrError = () => issue("stderr_error")
+    const onStdoutData = chunk => {
       receipt.stdoutBytes += chunk.length
       if (receipt.stdoutBytes > 16384) { issue("stdout_oversized"); return }
       pending += chunk.toString("utf8")
@@ -640,22 +656,39 @@ export async function openArchiveHandleSession({ source, destination }, {
         try { item = JSON.parse(line) } catch { issue("malformed_json"); continue }
         response(item)
       }
-    })
-    child.stderr.on("data", chunk => {
+    }
+    const onStderrData = chunk => {
       receipt.stderrBytes += chunk.length
       issue(receipt.stderrBytes > 16384 ? "stderr_oversized" : "stderr_nonempty")
-    })
-    child.on("exit", (code, signal) => { receipt.exit = { code, signal }; event("native_exit") })
-    child.once("close", (code, signal) => {
+    }
+    const onExit = (code, signal) => { receipt.exit = { code, signal }; event("native_exit") }
+    const onClose = (code, signal) => {
       receipt.close = { code, signal }; event("native_close")
       if (pending.trim()) issue("unterminated_output")
       if (waiting) issue("closed_before_requested_stage")
       closeResolve()
-    })
+    }
+    child.on("spawn", onSpawn)
+    child.on("error", onError)
+    child.stdin.on("error", onStdinError)
+    child.stdout.on("error", onStdoutError)
+    child.stderr.on("error", onStderrError)
+    child.stdout.on("data", onStdoutData)
+    child.stderr.on("data", onStderrData)
+    child.on("exit", onExit)
+    child.once("close", onClose)
+    detachListeners = () => {
+      // Keep error listeners attached so a late EPIPE on a killed child never becomes an uncaught exception.
+      child.removeListener("spawn", onSpawn)
+      child.removeListener("exit", onExit)
+      child.removeListener("close", onClose)
+      child.stdout.removeListener("data", onStdoutData)
+      child.stderr.removeListener("data", onStderrData)
+    }
     const capture = expect("captured")
     event("capture_requested")
     send(JSON.stringify({ source, destination }) + "\n", false, error => { if (!error) captureWriteAccepted = true })
-    await bounded(capture, CAPTURE_READINESS_MS, captureTimeoutError)
+    await awaitCapture(capture)
     if (issueError || !captured) throw issueError || problem("capture missing")
     mode = "captured"
   } catch (error) {
@@ -701,5 +734,20 @@ export async function openArchiveHandleSession({ source, destination }, {
       if (args.length) return finishWithPrimary(args[0])
       return structuredClone(await retire())
     },
+  }
+}
+
+export async function openArchiveHandleSession({ source, destination }, dependencies = {}) {
+  const sessionStartNs = process.hrtime.bigint()
+  try {
+    return await openArchiveHandleAttempt({ source, destination }, dependencies, {
+      attempt: 1, readinessMs: CAPTURE_READINESS_MS, stallProbeMs: CAPTURE_STALL_PROBE_MS, sessionStartNs,
+    })
+  } catch (error) {
+    if (error.details?.phase !== "awaiting_first_output" || error.details.exited ||
+        error.archiveMove.closed !== true || error.handleReceipt.protocolIssues.length !== 0) throw error
+    return openArchiveHandleAttempt({ source, destination }, dependencies, {
+      attempt: 2, readinessMs: CAPTURE_READINESS_MS - CAPTURE_STALL_PROBE_MS, stallProbeMs: 0, sessionStartNs,
+    })
   }
 }
