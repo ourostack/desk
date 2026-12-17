@@ -148,6 +148,7 @@ test("ACL batch observation is a no-op off macOS and for an empty list", async (
 })
 
 test("ACL-free batches retain the native limits and leave ordinary leaf checks in place", async (t) => {
+  t.mock.method(Date, "now", () => new Date().getTime() + 2000)
   await scratch(async (base) => {
     await fs.mkdir(path.join(base, "left"))
     await fs.mkdir(path.join(base, "right"))
@@ -525,12 +526,56 @@ test("clearExtendedAcl clears a listed ACL entry and lists again to prove it is 
   }
 })
 
-test("a directory and a file proved ACL-free are not listed again until their identity or change time moves (darwin)", { skip: NO_POSIX_MODES }, async (t) => {
+for (const proof of ["directory", "file", "batch"]) {
+  test(`a same-tick ACL grant with unchanged mode invalidates a ${proof} proof (darwin)`, async (t) => {
+    await scratch(async (base) => {
+      const target = path.join(base, "owned")
+      const directory = proof === "directory"
+      if (directory) await fs.mkdir(target, { mode: 0o700 })
+      else await fs.writeFile(target, "{}", { mode: 0o600 })
+      const protect = () => directory ? ensureOwnerOnlyDirectory(target, "darwin", NAMING) : protectLeafFile(target, "darwin", NAMING)
+      const tick = Date.now()
+      let now = tick
+      t.mock.method(Date, "now", () => now)
+      const lstat = fs.lstat
+      t.mock.method(fs, "lstat", async (file, ...args) => {
+        const stat = await lstat(file, ...args)
+        if (file === target) stat.ctimeMs = tick
+        return stat
+      })
+      const calls = []
+      let granted = false
+      t.mock.method(childProcess, "execFileSync", (command) => {
+        calls.push(command)
+        if (command === "/bin/chmod") granted = false
+        if (calls.length === 1) {
+          granted = true // The grant lands after ls reads the ACL but before it returns.
+          now = tick + 2000
+          return "x\n"
+        }
+        return granted ? "x\n 0: group:everyone allow read\n" : "x\n"
+      })
+      if (proof === "batch") await primeAclFreeFiles([target], "darwin", NAMING)
+      else await protect()
+      assert.deepEqual(calls, ["/bin/ls"])
+      await protect()
+      assert.deepEqual(calls, ["/bin/ls", "/bin/ls", "/bin/chmod", "/bin/ls"])
+    })
+  })
+}
+
+test("stable ACL proofs track mode changes even with frozen ctime (darwin)", { skip: NO_POSIX_MODES }, async (t) => {
   await scratch(async (base) => {
     const dir = path.join(base, "owned")
     const file = path.join(dir, "leaf.json")
     await ensureOwnerOnlyDirectory(dir, "linux", NAMING)
     await fs.writeFile(file, "{}", { mode: 0o600 })
+    const lstat = fs.lstat
+    t.mock.method(fs, "lstat", async (target, ...args) => {
+      const stat = await lstat(target, ...args)
+      stat.ctimeMs = 1
+      return stat
+    })
     const calls = []
     let withAcl = false
     const mocked = t.mock.method(childProcess, "execFileSync", (command, args) => {
@@ -546,13 +591,12 @@ test("a directory and a file proved ACL-free are not listed again until their id
       await protectLeafFile(file, "darwin", NAMING)
       assert.equal(calls.length, 2, "the second use is answered from what was proved")
 
-      // Anything that touches the path moves its change time, so it is listed again.
       await fs.chmod(file, 0o640)
       await protectLeafFile(file, "darwin", NAMING)
       assert.equal(calls.length, 3, "a drifted mode is listed again and repaired")
       assert.equal((await fs.stat(file)).mode & 0o777, 0o600)
       await protectLeafFile(file, "darwin", NAMING)
-      assert.equal(calls.length, 4, "the repair moved the change time, so the next call lists once more")
+      assert.equal(calls.length, 4, "the repair changed the mode, so the next call lists once more")
       await protectLeafFile(file, "darwin", NAMING)
       assert.equal(calls.length, 4)
 
@@ -579,7 +623,8 @@ test("native macOS: a real ACL added to a file this process proved clean is list
   await scratch(async (base) => {
     const file = path.join(base, "leaf.json")
     await fs.writeFile(file, "{}", { mode: 0o600 })
-    // Nothing is stubbed: the real ls and chmod run, and the real execFileSync is only counted.
+    // Model an aged file without waiting; stat, ls and chmod are real.
+    t.mock.method(Date, "now", () => new Date().getTime() + 2000)
     const real = childProcess.execFileSync.bind(childProcess)
     const calls = []
     const counted = t.mock.method(childProcess, "execFileSync", (command, ...rest) => {
