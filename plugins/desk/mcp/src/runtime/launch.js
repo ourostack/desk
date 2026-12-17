@@ -639,7 +639,7 @@ function killProcessGroup(child, platform) {
   try { child.kill("SIGKILL") } catch { /* already exited */ }
 }
 
-function spawnBoundedChild({ spawn, cmd, args, cwd, env, timeoutMs, maxBytes, platform }) {
+function runBoundedChild({ spawn, cmd, args, cwd, env, timeoutMs, maxBytes, platform }) {
   return new Promise((resolve) => {
     let child
     try {
@@ -2058,7 +2058,7 @@ async function runHostRole({ hostInfo, role, cwd, extraDirs, prompt, pluginRoot,
       ])
     : workerConfig.args
   const started = Date.now()
-  const run = await spawnBoundedChild({
+  const run = await runBoundedChild({
     spawn,
     cmd: hostInfo.launch.cmd,
     args: [...hostInfo.launch.prefix, ...hostArgs],
