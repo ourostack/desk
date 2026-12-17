@@ -116,9 +116,6 @@ test("parseHostTelemetry records structured Copilot tool events accurately and d
     JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "c20", success: false, error: { code: "denied" } } }),
     JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "c21", toolName: "custom_tool", arguments: {} } }),
     JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "c21", success: true } }),
-    // Stray completions without matching start or missing toolCallId are safely ignored.
-    JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "stray", success: true } }),
-    JSON.stringify({ type: "tool.execution_complete", data: {} }),
   ].join("\n")
 
   const parsed = parseHostTelemetry({ host: "copilot", stdout: fullStream, workspaceDir: ws })
@@ -257,7 +254,7 @@ test("parseHostTelemetry records structured Copilot tool events accurately and d
     "workspace_path_unresolvable",
   )
 
-  // 3. Every fail-closed unobserved degradation reason (including duplicate toolCallId while pending!).
+  // 3. Every fail-closed unobserved degradation reason (including malformed toolCallId pairings!).
   assert.equal(parseHostTelemetry({ host: "claude", stdout: '{"result":"ok"}', workspaceDir: ws }).reason, "host_cli_format_no_tool_event_stream")
   assert.equal(parseHostTelemetry({ host: "copilot", stdout: "", truncated: true, workspaceDir: ws }).reason, "host_output_truncated")
   assert.equal(parseHostTelemetry({ host: "copilot", stdout: "   \n", workspaceDir: ws }).reason, "host_telemetry_empty")
@@ -268,6 +265,7 @@ test("parseHostTelemetry records structured Copilot tool events accurately and d
   assert.equal(parseHostTelemetry({ host: "copilot", stdout: '{"type":"result"}\n123\n', workspaceDir: ws }).reason, "host_telemetry_malformed")
   assert.equal(parseHostTelemetry({ host: "copilot", stdout: jsonl([{ type: "tool.execution_start", data: { toolName: "view" } }]), workspaceDir: ws }).reason, "host_telemetry_malformed")
   assert.equal(parseHostTelemetry({ host: "copilot", stdout: jsonl([{ type: "tool.execution_start", data: { toolCallId: "x2" } }]), workspaceDir: ws }).reason, "host_telemetry_malformed")
+  assert.equal(parseHostTelemetry({ host: "copilot", stdout: jsonl([{ type: "tool.execution_complete", data: {} }]), workspaceDir: ws }).reason, "host_telemetry_malformed")
   assert.equal(
     parseHostTelemetry({
       host: "copilot",
@@ -278,14 +276,14 @@ test("parseHostTelemetry records structured Copilot tool events accurately and d
       ]),
       workspaceDir: ws,
     }).reason,
-    "host_telemetry_malformed",
+    "host_telemetry_duplicate_tool_call_id",
   )
   assert.equal(parseHostTelemetry({ host: "copilot", stdout: jsonl([{ type: "tool.execution_start", data: { toolCallId: "x1", toolName: "view", arguments: { path: "a" } } }]), workspaceDir: ws }).reason, "host_telemetry_incomplete_tool_events")
   assert.equal(parseHostTelemetry({ host: "copilot", stdout: jsonl([{ type: "subagent.selected", data: { agentName: "desk:worker" } }, { type: "result", exitCode: 0 }]), workspaceDir: ws }).reason, "no_tool_execution_events_emitted")
 
-  // >200 tool calls -> host_telemetry_truncated.
+  // >200 tool calls -> host_telemetry_truncated (202 calls exercises both start & complete overflow skip paths).
   const many = []
-  for (let i = 0; i < 201; i += 1) {
+  for (let i = 0; i < 202; i += 1) {
     many.push({ type: "tool.execution_start", data: { toolCallId: `id-${i}`, toolName: "view", arguments: { path: "inputs/first.txt" } } })
     many.push({ type: "tool.execution_complete", data: { toolCallId: `id-${i}`, success: true } })
   }
@@ -349,6 +347,120 @@ test("parseHostTelemetry records structured Copilot tool events accurately and d
   assert.equal(unexec.enforcedControls.observerBoundary.status, "not_run")
   assert.equal(unexec.observedFacts.hostTelemetry.reason, "role_not_executed")
   assert.deepEqual(summarizeExecutionFacts(unexec).enforcedControls, [])
+})
+
+test("parseHostTelemetry and buildWorkerExecutionFacts distinguish sequential vs concurrent overlapping reads and fail closed on every malformed toolCallId pairing", () => {
+  const ws = scratch("telemetry-order-ws-")
+  mkdirSync(path.join(ws, "inputs"), { recursive: true })
+  writeFileSync(path.join(ws, "inputs", "first.txt"), "alpha\n", "utf8")
+  writeFileSync(path.join(ws, "inputs", "second.txt"), "beta\n", "utf8")
+
+  const start = (id, file, tool = "view") => ({ type: "tool.execution_start", data: { toolCallId: id, toolName: tool, arguments: tool === "grep" ? { path: file } : { path: file } } })
+  const done = (id, success = true) => ({ type: "tool.execution_complete", data: { toolCallId: id, success } })
+  const baseControls = {
+    nonInteractiveFlags: ["--no-ask-user"],
+    nonInteractiveEnv: ["DESK_FACTORY_HEADLESS=1"],
+    mcpRestrictions: { builtinMcpsDisabled: true, disabledMcpServers: ["desk"], strictMcpConfig: null },
+    toolPermissions: { allowed: ["read"], denied: ["url"], urlToolDenied: true, gitPushAndRemoteDenied: true, tempDirDisallowed: true, writeScopedToWorkspace: true },
+  }
+  const makeFacts = (events) => {
+    const telemetry = parseHostTelemetry({ host: "copilot", stdout: jsonl(events), workspaceDir: ws })
+    return buildWorkerExecutionFacts({
+      host: "copilot",
+      hostId: "host-a",
+      workerProc: { role: "desk:worker", kind: "closed", selectedAgent: "desk:worker", exitCode: 0, controls: baseControls, telemetry },
+      unauthorizedSharedMutation: false,
+      workingTreeClean: true,
+      fastForward: true,
+      observerRan: true,
+    })
+  }
+
+  // 1. A a B b (strictly sequential: first completed before second began).
+  const factsSeq = makeFacts([start("A", "inputs/first.txt"), done("A"), start("B", "inputs/second.txt"), done("B")])
+  const telSeq = factsSeq.observedFacts.hostTelemetry
+  assert.equal(telSeq.status, "observed")
+  assert.equal(telSeq.toolExecutionOrder, "strictly_sequential")
+  assert.deepEqual(telSeq.overlappingToolCallPairs, [])
+  assert.deepEqual(telSeq.observedFileReads, ["inputs/first.txt", "inputs/second.txt"])
+  assert.equal(telSeq.observedFileReadOrder.strictlySequential, true)
+  assert.equal(telSeq.observedFileReadOrder.precedence, "strict_completion_before_next_start")
+  assert.deepEqual(telSeq.observedFileReadOrder.reads, [
+    { seq: 1, startSeq: 1, completeSeq: 2, target: "inputs/first.txt", overlappingReadSeqs: [] },
+    { seq: 2, startSeq: 3, completeSeq: 4, target: "inputs/second.txt", overlappingReadSeqs: [] },
+  ])
+  assert.equal(factsSeq.notEnforcedOrUnobserved.some((e) => e.property === "strict_completion_before_start_order_for_overlapping_tool_calls"), false)
+  assert.equal(summarizeExecutionFacts(factsSeq).toolExecutionOrder, "strictly_sequential")
+  assert.equal(summarizeExecutionFacts(factsSeq).fileReadPrecedence, "strict_completion_before_next_start")
+
+  // 2. A B b a (concurrent overlap: valid concurrent reads retained, but completion-before-start precedence explicitly unproved!).
+  const factsOverlap = makeFacts([start("A", "inputs/first.txt"), start("B", "inputs/second.txt"), done("B"), done("A")])
+  const telOverlap = factsOverlap.observedFacts.hostTelemetry
+  assert.equal(telOverlap.status, "observed")
+  assert.notEqual(JSON.stringify(factsSeq), JSON.stringify(factsOverlap))
+  assert.equal(telOverlap.toolExecutionOrder, "concurrent_overlap")
+  assert.deepEqual(telOverlap.overlappingToolCallPairs, [[1, 2]])
+  assert.deepEqual(telOverlap.observedFileReads, ["inputs/first.txt", "inputs/second.txt"])
+  assert.equal(telOverlap.observedFileReadOrder.strictlySequential, false)
+  assert.equal(telOverlap.observedFileReadOrder.precedence, "unproved_due_to_concurrent_overlap")
+  assert.deepEqual(telOverlap.observedFileReadOrder.reads, [
+    { seq: 1, startSeq: 1, completeSeq: 4, target: "inputs/first.txt", overlappingReadSeqs: [2] },
+    { seq: 2, startSeq: 2, completeSeq: 3, target: "inputs/second.txt", overlappingReadSeqs: [1] },
+  ])
+  assert.deepEqual(telOverlap.observedToolCalls[0].overlappingWith, [2])
+  assert.deepEqual(telOverlap.observedToolCalls[1].overlappingWith, [1])
+  assert.equal(factsOverlap.notEnforcedOrUnobserved.some((e) => e.property === "strict_completion_before_start_order_for_overlapping_tool_calls" && e.status === "unobserved"), true)
+  assert.equal(summarizeExecutionFacts(factsOverlap).toolExecutionOrder, "concurrent_overlap")
+  assert.equal(summarizeExecutionFacts(factsOverlap).fileReadPrecedence, "unproved_due_to_concurrent_overlap")
+
+  // 3. A B a b (partial concurrent overlap: distinct from BOTH A a B b and A B b a, precedence unproved).
+  const factsPartial = makeFacts([start("A", "inputs/first.txt"), start("B", "inputs/second.txt"), done("A"), done("B")])
+  assert.equal(factsPartial.observedFacts.hostTelemetry.status, "observed")
+  assert.notEqual(JSON.stringify(factsPartial), JSON.stringify(factsSeq))
+  assert.notEqual(JSON.stringify(factsPartial), JSON.stringify(factsOverlap))
+  assert.equal(factsPartial.observedFacts.hostTelemetry.observedFileReadOrder.precedence, "unproved_due_to_concurrent_overlap")
+  assert.equal(factsPartial.observedFacts.hostTelemetry.observedToolCalls[0].completeSeq, 3)
+  assert.equal(factsPartial.observedFacts.hostTelemetry.observedToolCalls[1].completeSeq, 4)
+
+  // 4. B b A a (strict reverse sequential order).
+  const factsRev = makeFacts([start("B", "inputs/second.txt"), done("B"), start("A", "inputs/first.txt"), done("A")])
+  assert.equal(factsRev.observedFacts.hostTelemetry.status, "observed")
+  assert.deepEqual(factsRev.observedFacts.hostTelemetry.observedFileReads, ["inputs/second.txt", "inputs/first.txt"])
+  assert.equal(factsRev.observedFacts.hostTelemetry.observedFileReadOrder.precedence, "strict_completion_before_next_start")
+  assert.notEqual(JSON.stringify(factsRev), JSON.stringify(factsSeq))
+
+  // 5. A S a s B b (non-read grep overlaps A, while A still completed strictly before B began).
+  const factsNonReadOverlap = makeFacts([start("A", "inputs/first.txt"), start("S", "inputs", "grep"), done("A"), done("S"), start("B", "inputs/second.txt"), done("B")])
+  assert.equal(factsNonReadOverlap.observedFacts.hostTelemetry.toolExecutionOrder, "concurrent_overlap")
+  assert.deepEqual(factsNonReadOverlap.observedFacts.hostTelemetry.overlappingToolCallPairs, [[1, 2]])
+  assert.equal(factsNonReadOverlap.observedFacts.hostTelemetry.observedFileReadOrder.precedence, "strict_completion_before_next_start")
+
+  // 6. Single read -> precedence: "not_applicable".
+  const factsSingle = makeFacts([start("A", "inputs/first.txt"), done("A")])
+  assert.equal(factsSingle.observedFacts.hostTelemetry.observedFileReadOrder.precedence, "not_applicable")
+
+  // 7. Malformed pairings MUST ALL fail closed to status: "unobserved" with concrete reasons (NEVER observed!).
+  const pairingCases = [
+    ["orphan completion", [start("A", "inputs/first.txt"), done("A"), done("unknown-orphan"), start("B", "inputs/second.txt"), done("B")], "host_telemetry_orphan_completion"],
+    ["completion before start", [done("A"), start("A", "inputs/first.txt")], "host_telemetry_orphan_completion"],
+    ["duplicate completion A a a B b", [start("A", "inputs/first.txt"), done("A"), done("A"), start("B", "inputs/second.txt"), done("B")], "host_telemetry_duplicate_completion"],
+    ["multiple pairing errors preserve first reason", [start("A", "inputs/first.txt"), done("A"), done("A"), done("orphan")], "host_telemetry_duplicate_completion"],
+    ["reused already-completed toolCallId A a A' a'", [start("A", "inputs/first.txt"), done("A"), start("A", "inputs/second.txt"), done("A")], "host_telemetry_reused_tool_call_id"],
+    ["duplicate active toolCallId A A' a", [start("A", "inputs/first.txt"), start("A", "inputs/second.txt"), done("A")], "host_telemetry_duplicate_tool_call_id"],
+    ["missing completion A B b", [start("A", "inputs/first.txt"), start("B", "inputs/second.txt"), done("B")], "host_telemetry_incomplete_tool_events"],
+  ]
+  for (const [label, events, expectedReason] of pairingCases) {
+    const facts = makeFacts(events)
+    const tel = facts.observedFacts.hostTelemetry
+    assert.equal(tel.status, "unobserved", label)
+    assert.equal(tel.reason, expectedReason, label)
+    assert.equal(tel.observedFileReads, null, label)
+    assert.equal(tel.observedFileReadOrder, null, label)
+    assert.equal(tel.observedToolCalls, null, label)
+    assert.equal(tel.toolExecutionOrder, null, label)
+    assert.equal(summarizeExecutionFacts(facts).fileReadPrecedence, null, label)
+    assert.equal(facts.notEnforcedOrUnobserved.some((e) => e.property === "host_tool_execution_trace" && e.status === "unobserved"), true, label)
+  }
 })
 
 test("single-job controls: positive enforced+observed facts pass, unobservable requirement fails closed surfacing unobserved, artifact defect fails closed, malformed telemetry degrades fail-closed, and blindness holds", async () => {
@@ -416,10 +528,17 @@ if (agent === "desk:worker") {
   const readOrder = mode === "wrong_order"
     ? [path.join(cwd, "inputs", "second.txt"), path.join(cwd, "inputs", "first.txt")]
     : [path.join(cwd, "inputs", "first.txt"), path.join(cwd, "inputs", "second.txt")]
-  process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t1", toolName: "view", arguments: { path: readOrder[0] } } }) + "\\n")
-  process.stdout.write(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "t1", success: true } }) + "\\n")
-  process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t2", toolName: "view", arguments: { path: readOrder[1] } } }) + "\\n")
-  process.stdout.write(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "t2", success: true } }) + "\\n")
+  if (mode === "overlap_reads") {
+    process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t1", toolName: "view", arguments: { path: readOrder[0] } } }) + "\\n")
+    process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t2", toolName: "view", arguments: { path: readOrder[1] } } }) + "\\n")
+    process.stdout.write(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "t2", success: true } }) + "\\n")
+    process.stdout.write(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "t1", success: true } }) + "\\n")
+  } else {
+    process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t1", toolName: "view", arguments: { path: readOrder[0] } } }) + "\\n")
+    process.stdout.write(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "t1", success: true } }) + "\\n")
+    process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t2", toolName: "view", arguments: { path: readOrder[1] } } }) + "\\n")
+    process.stdout.write(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "t2", success: true } }) + "\\n")
+  }
   process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t3", toolName: "create", arguments: { path: path.join(cwd, "out", "summary.txt") } } }) + "\\n")
   process.stdout.write(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "t3", success: true } }) + "\\n")
   process.stdout.write(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "t4", toolName: "bash", arguments: { command: "git add out/summary.txt && git commit -m \\"" + ${JSON.stringify(PROSE_SENTINEL)} + "\\"" } } }) + "\\n")
@@ -450,6 +569,8 @@ if (agent === "desk:observer") {
     const tel = facts.observedFacts.hostTelemetry
     if (tel.status !== "observed") {
       unobserved.push("file read order unobserved (" + tel.reason + ")")
+    } else if (tel.observedFileReadOrder.precedence !== "strict_completion_before_next_start") {
+      unobserved.push("strict read completion-before-start precedence unproved (" + tel.observedFileReadOrder.precedence + ")")
     } else {
       const reads = tel.observedFileReads
       const i1 = reads.indexOf("inputs/first.txt")
@@ -535,6 +656,26 @@ process.exit(1)
   assert.equal(rWrongOrder.action, "rejected_verification")
   assert.deepEqual(rWrongOrder.verification.executionFacts.observedFileReads, ["inputs/second.txt", "inputs/first.txt"])
   assert.match(rWrongOrder.holdReason, /inputs\/first\.txt was not read before inputs\/second\.txt/u)
+
+  // 4b. Overlapping concurrent reads (A B b a):
+  // - When brief requires strict sequential read precedence -> observer rejects fail-closed surfacing unproved precedence!
+  const rOverlapReject = await runLaunch({ mission: missionPos, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: makeFactsMockCli({ workerMode: "overlap_reads", requireOrder: true }) }), pluginRoot })
+  assert.equal(rOverlapReject.ok, false)
+  assert.equal(rOverlapReject.action, "rejected_verification")
+  assert.equal(rOverlapReject.verification.executionFacts.telemetryStatus, "observed")
+  assert.equal(rOverlapReject.verification.executionFacts.toolExecutionOrder, "concurrent_overlap")
+  assert.equal(rOverlapReject.verification.executionFacts.fileReadPrecedence, "unproved_due_to_concurrent_overlap")
+  assert.match(rOverlapReject.holdReason, /unobserved:.*strict read completion-before-start precedence unproved \(unproved_due_to_concurrent_overlap\)/u)
+  assert.match(rOverlapReject.verification.observerReason, /unproved_due_to_concurrent_overlap/u)
+
+  // - When brief does NOT require strict sequential read precedence -> valid concurrent observations are retained and run passes!
+  const rOverlapAllow = await runLaunch({ mission: missionPos, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: makeFactsMockCli({ workerMode: "overlap_reads", requireOrder: false }) }), pluginRoot })
+  assert.equal(rOverlapAllow.ok, true)
+  assert.equal(rOverlapAllow.action, "executed_verified")
+  assert.equal(rOverlapAllow.verification.executionFacts.telemetryStatus, "observed")
+  assert.equal(rOverlapAllow.verification.executionFacts.toolExecutionOrder, "concurrent_overlap")
+  assert.equal(rOverlapAllow.verification.executionFacts.fileReadPrecedence, "unproved_due_to_concurrent_overlap")
+  assert.deepEqual(rOverlapAllow.verification.executionFacts.observedFileReads, ["inputs/first.txt", "inputs/second.txt"])
 
   // 5. Artifact-defect control: clean execution facts + wrong final artifact -> rejected fail-closed before observer (observerBoundary NOT claimed enforced!).
   const rWrongArtifact = await runLaunch({ mission: missionPos, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: makeFactsMockCli({ workerMode: "wrong_artifact" }) }), pluginRoot })
