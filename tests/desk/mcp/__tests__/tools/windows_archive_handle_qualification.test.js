@@ -644,3 +644,16 @@ Refuse 'delete_open' 'api' 32
     failure: { phase: "delete_open", kind: "api", code: 32 },
   })
 })
+
+test("synthetic: candidate pins Windows PowerShell PSModulePath, uses 45 s capture readiness, and reports timeout phase", async () => {
+  const f = fakeNative({ capture() {} })
+  f.dependencies.env = { systemroot: "D:\\Win", PSModulePath: "C:\\Program Files\\PowerShell\\7\\Modules" }
+  f.child.stdin.write = (text, callback) => { callback?.(null); return false }
+  await assert.rejects(openArchiveHandleSession(pair, f.dependencies), error => {
+    assert.equal(f.args().settings.env.PSModulePath, "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\Modules")
+    assert.equal(error.details.phase, "awaiting_first_output")
+    assert.equal(error.details.readinessMs, 45000)
+    assert.equal(error.handleReceipt.bounds.readinessMs, 45000)
+    return true
+  })
+})

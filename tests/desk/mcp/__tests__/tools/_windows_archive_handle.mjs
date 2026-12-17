@@ -4,8 +4,8 @@ import { promises as fs, readFileSync } from "node:fs"
 import { createHash, randomBytes } from "node:crypto"
 import path from "node:path"
 
-// Covers a cold Windows PowerShell 5.1 start plus native type setup; the start alone measured up to about 20 s on hosted runners (#573).
-const CAPTURE_READINESS_MS = 30000
+// Covers a cold Windows PowerShell 5.1 start plus first-script setup (bare start measured up to 23.4 s and first-script load up to 13.7 s on hosted runners, matching windows-acl's 45 s bound; #573, #2854).
+const CAPTURE_READINESS_MS = 45000
 
 const PROGRAM = `
 $ErrorActionPreference = 'Stop'
@@ -335,6 +335,7 @@ export async function openArchiveHandleSession({ source, destination }, {
     rename: null, handles: { confirmedDisposed: false }, archiveMove: state,
     events: [], protocolIssues: [], droppedEvents: 0, stdoutBytes: 0, stderrBytes: 0, exit: null, close: null }
   const salt = randomBytes(32)
+  let spawnedNs = 0n, spawned = false, captureWriteAccepted = false
   let mode = "opening", child, pending = "", captured, ready, result, issueError, operationError, retirePromise
   const raw = { baseline: null, admitted: null, held: null, current: null }
   let waiting, closeResolve
@@ -352,11 +353,33 @@ export async function openArchiveHandleSession({ source, destination }, {
     } else receipt.primaryErrorAttachment = "non_extensible_or_non_object"
     return error
   }
-  function bounded(promise, ms, label) {
+  function bounded(promise, ms, onTimeout) {
     let timer
     return Promise.race([promise, new Promise((_, reject) => {
-      timer = startTimer(() => reject(problem(label)), ms)
+      timer = startTimer(() => reject(typeof onTimeout === "function" ? onTimeout() : problem(onTimeout)), ms)
     })]).finally(() => stopTimer(timer))
+  }
+  function captureTimeoutError() {
+    const phase = !spawned ? "awaiting_spawn" : !captureWriteAccepted ? "awaiting_write_accept" :
+      receipt.stdoutBytes + receipt.stderrBytes === 0 ? "awaiting_first_output" : "awaiting_capture_line"
+    const details = Object.freeze({
+      phase,
+      elapsedMs: Math.max(0, Math.floor(Number((process.hrtime.bigint() - spawnedNs) / 1_000_000n))),
+      readinessMs: CAPTURE_READINESS_MS,
+      spawned,
+      writeAccepted: captureWriteAccepted,
+      stdoutBytes: receipt.stdoutBytes,
+      stderrBytes: receipt.stderrBytes,
+      exited: receipt.exit !== null,
+      exitCode: receipt.exit ? receipt.exit.code : null,
+      exitSignal: receipt.exit ? receipt.exit.signal : null,
+    })
+    receipt.captureTimeout = { ...details }
+    const error = problem(
+      `capture readiness timeout (phase=${details.phase}, elapsedMs=${details.elapsedMs}, readinessMs=${details.readinessMs}, spawned=${details.spawned}, writeAccepted=${details.writeAccepted}, stdoutBytes=${details.stdoutBytes}, stderrBytes=${details.stderrBytes}, exited=${details.exited})`,
+    )
+    Object.defineProperty(error, "details", { value: details })
+    return error
   }
   function issue(code) {
     if (!receipt.protocolIssues.includes(code) && receipt.protocolIssues.length < 16) receipt.protocolIssues.push(code)
@@ -445,9 +468,12 @@ export async function openArchiveHandleSession({ source, destination }, {
     if (waiting) throw problem("concurrent native request")
     return new Promise((resolve, reject) => { waiting = { stage, resolve, reject } })
   }
-  function send(text, end = false) {
-    try { if (end) child.stdin.end(text); else child.stdin.write(text) }
-    catch { issue("stdin_error") }
+  function send(text, end = false, onWrite) {
+    try {
+      if (end) child.stdin.end(text)
+      else if (onWrite) child.stdin.write(text, onWrite)
+      else child.stdin.write(text)
+    } catch { issue("stdin_error") }
   }
   async function validateDestinationParent(allowMissing) {
     let physical
@@ -587,13 +613,17 @@ export async function openArchiveHandleSession({ source, destination }, {
     catch { throw problem("path resolution unavailable") }
     supported(physicalSource)
     await validateDestinationParent(true)
-    const systemRoot = env.SystemRoot || env.SYSTEMROOT
+    const systemRoot = Object.entries(env).find(([key, value]) => key.toLowerCase() === "systemroot" && typeof value === "string" && value)?.[1]
     if (!systemRoot) throw problem("system runtime unavailable")
-    try { child = spawn(path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    const executable = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== "psmodulepath"))
+    childEnv.PSModulePath = path.win32.join(path.win32.dirname(executable), "Modules")
+    spawnedNs = process.hrtime.bigint()
+    try { child = spawn(executable,
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", PROGRAM],
-      { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env }) } catch { throw problem("spawn unavailable") }
+      { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: childEnv }) } catch { throw problem("spawn unavailable") }
     receipt.childPid = child.pid ?? null
-    child.on("spawn", () => event("native_spawn"))
+    child.on("spawn", () => { spawned = true; event("native_spawn") })
     child.on("error", () => issue("spawn_error"))
     child.stdin.on("error", () => issue("stdin_error"))
     child.stdout.on("error", () => issue("stdout_error"))
@@ -624,8 +654,8 @@ export async function openArchiveHandleSession({ source, destination }, {
     })
     const capture = expect("captured")
     event("capture_requested")
-    send(JSON.stringify({ source, destination }) + "\n")
-    await bounded(capture, CAPTURE_READINESS_MS, "capture readiness timeout")
+    send(JSON.stringify({ source, destination }) + "\n", false, error => { if (!error) captureWriteAccepted = true })
+    await bounded(capture, CAPTURE_READINESS_MS, captureTimeoutError)
     if (issueError || !captured) throw issueError || problem("capture missing")
     mode = "captured"
   } catch (error) {

@@ -1,0 +1,1 @@
+On Windows, `task_archive` pins the native archive session helper's `PSModulePath` to Windows PowerShell's system modules folder, raises its capture readiness bound to 45 s (matching the Windows ACL provider's cold-start bound), and attaches privacy-safe phase diagnostics when capture readiness times out while leaving admission, close, and retirement budgets unchanged.
