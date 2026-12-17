@@ -40,9 +40,6 @@ test("cold macOS marker enumeration verifies forty unchanged files with bounded 
     if (command === "/bin/ls" && args.some((arg) => arg.startsWith(`${dir}${path.sep}`))) inspections += 1
     return native(command, args, options)
   })
-  // Model a cold read of settled markers, outside the same-tick ACL guard.
-  const readAt = Date.now() + 2000
-  t.mock.method(Date, "now", () => readAt)
   const markers = await listMarkers(ctx.env)
   assert.deepEqual(markers.map((marker) => marker.session_id).sort(), [...ids].sort())
   assert.ok(inspections <= 2, `expected at most two native batches, observed ${inspections}`)
