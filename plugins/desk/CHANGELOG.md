@@ -1,5 +1,29 @@
 # desk plugin — changelog
 
+## 3.2.1271 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1183, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1270 — 2026-12-17
+
+Separated blind `desk:observer` deliverable judgment from launcher-recorded execution facts on `drains launch` ([launch.js](mcp/src/runtime/launch.js), [org-launch.js](mcp/src/runtime/org-launch.js), [keep-the-work-moving.md](docs/keep-the-work-moving.md), Addresses #2789). Single-job, per-role, and organization-critic observer runs now receive a launcher-generated `execution-facts.json` alongside `file-digests.json` that records only enforced launcher/host-CLI controls and verified structured host CLI tool telemetry (degrading fail-closed to `unobserved` on empty, truncated, malformed, incomplete, summary-only, offsite, or adopted runs, without leaking worker prose or automated check verdicts) while listing unenforced or unlogged runtime properties explicitly in `notEnforcedOrUnobserved`. Observer prompts verify deliverable requirements against exported files, diffs, and `file-digests.json`, verify stated runtime or process requirements strictly against `execution-facts.json`, and surface observer `unobserved` rejections in `holdReason`, `verification.observerReason`, `status`, receipts, and `log.md`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1269 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1182, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1268 — 2026-12-16
+
+Desk's MCP server now vendors Ouro UI v1.3.1181, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1267 — 2026-12-16
 
 `drains schedule poll` now supports optional per-schedule `"lease": { "card": "<card>" }` bindings that read the shared Git compare-and-swap lease ref from `keepers.json` read-only and emit verified single-hop `wake.cutover` (`{ from, to, confirmedAt, schedule }`) for Shepherd scoped handoffs while leaving unrelated schedules on the same predecessor untouched. Static cutover fields in `schedules.json` are rejected, active handoffs (`transferring` or `transfer_held`) and missing, unreachable, corrupt, or unverified lease states hold delivery fail-closed with Shepherd-compatible `decisions` entries and actionable `drains schedule status` lines, and owed wakes retain their `seenAt` timing across holds and handoffs until delivered once and acknowledged with `drains schedule ack` (Addresses #2793). See [docs/schedules.md](docs/schedules.md#scoped-handoff-cutovers-with-lease).
