@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1306 — 2026-12-17
+
+Copilot's first-prompt hook (`hooks/copilot-boot-prompt.cjs`) now delivers the Plain Language and no-disclaimer pointer once on main Desk sessions alongside the session boot (including when `sessionStart` already claimed the boot on older Copilot builds). Plain Language `0.2.20` and Desk's startup/child pointers also close the loophole where requests asking to model a book-derived skill on existing files caused agents to add copyright notices or read-the-original lines.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1305 — 2026-12-17
 
 On Windows, `task_archive` pins the native archive session helper's `PSModulePath` to Windows PowerShell's system modules folder, raises its capture readiness bound to 45 s (matching the Windows ACL provider's cold-start bound), and attaches privacy-safe phase diagnostics when capture readiness times out while leaving admission, close, and retirement budgets unchanged.
