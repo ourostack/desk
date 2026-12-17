@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1305 — 2026-12-17
+
+On Windows, `task_archive` pins the native archive session helper's `PSModulePath` to Windows PowerShell's system modules folder, raises its capture readiness bound to 45 s (matching the Windows ACL provider's cold-start bound), and attaches privacy-safe phase diagnostics when capture readiness times out while leaving admission, close, and retirement budgets unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1304 — 2026-12-17
 
 Every brief the Superpowers mapper builds for an implementer or reviewer now carries a process and scratch cleanup rule. A child that starts a test server or makes a temporary copy records it, stops only its own process by exact PID (never `pkill`, `killall` or a pattern kill), verifies the exit or reports `cleanup_pending`, and leaves a file in its scratch folder when `rm` is forbidden or needs approval. [`using-superpowers-with-desk`](skills/using-superpowers-with-desk/SKILL.md) tells the coordinator to copy it into every brief, even a read-only review's. This changes guidance, not shell permissions.
