@@ -3,7 +3,7 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFile, execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -935,7 +935,7 @@ test("exhaustive validation and failure-branch coverage for fenced-destination h
     assert.throws(() => initFencedDestination({ destination: destLink, authority: authBare, card: "work/s" }), (e) => typeof e.leasesDestinationInvalid === "string")
     const hooksLinkBare = path.join(root, "hooks-link.git")
     gitOut(root, "init", "-q", "--bare", hooksLinkBare)
-    rmSync(path.join(hooksLinkBare, "hooks"), { recursive: true, force: true })
+    await removeTree(path.join(hooksLinkBare, "hooks"))
     symlinkSync(notGitDir, path.join(hooksLinkBare, "hooks"))
     assert.throws(() => initFencedDestination({ destination: hooksLinkBare, authority: authBare, card: "work/s" }), (e) => typeof e.leasesDestinationInvalid === "string")
     const hookFileLinkBare = path.join(root, "hookfile-link.git")
@@ -992,7 +992,7 @@ test("exhaustive validation and failure-branch coverage for fenced-destination h
   assert.equal(verifyFencedDestination({ destination: tamperedAuthBare, expectedAuthorityGitDir: otherAuth, env }).code, "authority_mismatch")
 
   // Missing hooks directory
-  rmSync(path.join(tamperedAuthBare, "hooks"), { recursive: true, force: true })
+  await removeTree(path.join(tamperedAuthBare, "hooks"))
   assert.equal(verifyFencedDestination({ destination: tamperedAuthBare, env }).code, "hooks_missing")
 
   // Windows platform check branch (platform: "win32" skips X_OK)

@@ -92,7 +92,13 @@ if (hook === "reference-transaction" && phase !== "prepared") process.exit(0)
 if (hook !== "pre-receive" && hook !== "reference-transaction") reject("invalid_hook_mode", "unsupported hook invocation")
 
 const destGitDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const rawInput = readFileSync(0, "utf8")
+const readStdin = async () => {
+  process.stdin.setEncoding("utf8")
+  let text = ""
+  for await (const chunk of process.stdin) text += chunk
+  return text
+}
+const rawInput = await readStdin()
 const lines = rawInput.split(/\\r?\\n/u).map((l) => l.trim()).filter(Boolean)
 if (lines.length === 0) process.exit(0)
 
@@ -489,23 +495,23 @@ function readTargetOids(destGitDir, targetRefs, { env, spawn }) {
 
 function createBareCommit(gitDir, { fileName, json, parentOid, subject, env, spawn }) {
   const blobRun = runBareGit(gitDir, ["hash-object", "-w", "--stdin"], { env, input: `${JSON.stringify(json, null, 1)}\n`, spawn })
-  if (blobRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(blobRun, "git hash-object failed") }
+  if (blobRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(blobRun, "git hash-object exited non-zero without stderr output") }
   const treeRun = runBareGit(gitDir, ["mktree"], { env, input: `100644 blob ${blobRun.stdout.trim()}\t${fileName}\n`, spawn })
-  if (treeRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(treeRun, "git mktree failed") }
+  if (treeRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(treeRun, "git mktree exited non-zero without stderr output") }
   const commitArgs = ["-c", "user.name=desk-fence", "-c", "user.email=desk-fence@localhost", "commit-tree", treeRun.stdout.trim(), ...(parentOid ? ["-p", parentOid] : []), "-m", subject]
   const commitRun = runBareGit(gitDir, commitArgs, { env, spawn })
-  if (commitRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(commitRun, "git commit-tree failed") }
+  if (commitRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(commitRun, "git commit-tree exited non-zero without stderr output") }
   return commitRun.stdout.trim()
 }
 
 function createCloneCommit(cloneDir, { fileName, json, parentOid, subject, env, spawn }) {
   const blobRun = runGit(["-C", cloneDir, "hash-object", "-w", "--stdin"], { env, input: `${JSON.stringify(json, null, 1)}\n`, spawn })
-  if (blobRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(blobRun, "git hash-object failed") }
+  if (blobRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(blobRun, "git hash-object exited non-zero without stderr output") }
   const treeRun = runGit(["-C", cloneDir, "mktree"], { env, input: `100644 blob ${blobRun.stdout.trim()}\t${fileName}\n`, spawn })
-  if (treeRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(treeRun, "git mktree failed") }
+  if (treeRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(treeRun, "git mktree exited non-zero without stderr output") }
   const commitArgs = ["-C", cloneDir, "-c", "user.name=desk-fence", "-c", "user.email=desk-fence@localhost", "commit-tree", treeRun.stdout.trim(), ...(parentOid ? ["-p", parentOid] : []), "-m", subject]
   const commitRun = runGit(commitArgs, { env, spawn })
-  if (commitRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(commitRun, "git commit-tree failed") }
+  if (commitRun.status !== 0) throw { leasesDestinationUnavailable: gitFailure(commitRun, "git commit-tree exited non-zero without stderr output") }
   return commitRun.stdout.trim()
 }
 
