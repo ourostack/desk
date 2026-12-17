@@ -283,7 +283,7 @@
     {
       "id": "cli:drains leases status",
       "group": "drains-keep-moving",
-      "when": "Listing each card claim as held, lapsed, ownerless, unknown, transferring (ready for scoped acceptance), or transfer_held (held fail-closed on host release, effect readback, or unfenced destinations)",
+      "when": "Listing each card claim as held, lapsed, ownerless, unknown, transferring, transfer_held, or recovery_held",
       "effect": "read",
       "errors": [
         {
@@ -429,6 +429,54 @@
           "code": "leases-authority-invalid",
           "means": "The shared Git lease authority holds unreadable claim or transfer data, so nothing was changed",
           "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases accept"
+        }
+      ]
+    },
+    {
+      "id": "cli:drains leases recover",
+      "group": "drains-keep-moving",
+      "when": "Recovering one abruptly lost active lease to one cold successor after verifying a signed Shepherd receipt and frozen fenced-destination readback",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "leases-recovery-input-invalid",
+          "means": "Required recovery inputs (--card, --owner, --receipt, --public-key, or mutually exclusive --destination/--op vs --effects) are missing or malformed, so nothing was changed",
+          "fix": "Pass non-empty --card, --owner, --receipt, and --public-key values with either --destination plus --op or --effects, then rerun drains leases recover"
+        },
+        {
+          "code": "leases-effects-invalid",
+          "means": "The --effects JSON file cannot be read, parsed, or validated as unique effect readback records, so ownership was not changed",
+          "fix": "Pass --effects <file> containing [] when zero external effects exist, or use --destination with --op for live fenced readback, then rerun drains leases recover"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be used, so no lease authority was read",
+          "fix": "Repair keepers.json in the drains folder and rerun drains leases recover"
+        },
+        {
+          "code": "leases-authority-required",
+          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local recovery was written",
+          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun drains leases recover"
+        },
+        {
+          "code": "leases-authority-unavailable",
+          "means": "The shared Git lease authority could not be reached or updated, so ownership was not recovered",
+          "fix": "Check the repo clone and its origin remote in keepers.json and rerun drains leases recover"
+        },
+        {
+          "code": "leases-authority-invalid",
+          "means": "The shared Git lease authority holds unreadable claim or recovery data, so nothing was changed",
+          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun drains leases recover"
+        },
+        {
+          "code": "leases-destination-invalid",
+          "means": "The destination or authority path passed for live frozen readback is invalid",
+          "fix": "Pass an initialized disposable fenced bare Git destination via --destination and valid --op values, then rerun drains leases recover"
+        },
+        {
+          "code": "leases-destination-unavailable",
+          "means": "Git failed while syncing the fenced destination before reading durable receipt refs",
+          "fix": "Check that git is installed and the destination and lease authority paths are writable local bare Git repositories, then rerun drains leases recover"
         }
       ]
     },

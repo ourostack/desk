@@ -15,7 +15,7 @@ import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
 import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
 import { initFencedDestination, publishFencedEffect, readDestinationEffects } from "./fenced-destination.js"
-import { acceptTransfer, claimCard, initiateTransfer, leasePaths, leaseStatus } from "./leases.js"
+import { acceptTransfer, claimCard, initiateTransfer, leasePaths, leaseStatus, recoverAbruptLoss } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
 import { runRehearsal } from "./rehearse.js"
@@ -103,6 +103,7 @@ async function leaseFile(run) {
     if (error?.leasesAuthorityInvalid) throw new AxError({ code: "leases-authority-invalid", exit: 1, thing: "leases", problem: `the shared lease authority holds unreadable claim data (${error.leasesAuthorityInvalid}), so no claim is judged`, fix: "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, then run the leases command again." })
     if (error?.leasesEffectsInvalid) throw new AxError({ code: "leases-effects-invalid", exit: 1, thing: "leases", problem: `effect readback data is invalid (${error.leasesEffectsInvalid}), so the transfer was not changed`, fix: "Pass --effects <file> pointing to a readable JSON array or drains leases readback output, then rerun the leases command." })
     if (error?.leasesTransferInputInvalid) throw new AxError({ code: "leases-transfer-input-invalid", exit: 2, thing: "leases", problem: `${error.leasesTransferInputInvalid}, so nothing was changed`, fix: "Pass valid non-empty --card, --owner, and --token values (and valid scope or release options when opening or updating a handoff), then rerun the leases command." })
+    if (error?.leasesRecoveryInputInvalid) throw new AxError({ code: "leases-recovery-input-invalid", exit: 2, thing: "leases", problem: `${error.leasesRecoveryInputInvalid}, so nothing was changed`, fix: "Pass non-empty --card, --owner, --receipt, and --public-key values with either --destination plus --op or --effects, then rerun drains leases recover." })
     if (error?.leasesDestinationInvalid) throw new AxError({ code: "leases-destination-invalid", exit: 2, thing: "leases", problem: `${error.leasesDestinationInvalid}, so nothing was changed`, fix: "Pass valid --destination, --card, and local bare Git --authority (plus --clone, --owner, --token, --op, and --ref for publish or readback), then rerun the leases command." })
     if (error?.leasesDestinationUnavailable) throw new AxError({ code: "leases-destination-unavailable", exit: 1, thing: "leases", problem: `the fenced Git destination is unreachable or rejected the Git operation: ${error.leasesDestinationUnavailable}, so the destination was not updated`, fix: "Check that git is installed and the destination and lease authority paths are writable local bare Git repositories, then rerun the leases command." })
     throw error
@@ -164,7 +165,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       schedule: "The prompts due to a session (schedules.json), at most one per schedule however many intervals were missed; see docs/schedules.md.",
       stalled: "The nudges due to sessions that went idle with their focused task card unfinished and nothing running, once per idle stretch; see docs/stalled-nudges.md.",
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
-      leases: "Card claims that lapse after two hours with nothing pushed, scoped durable planned handoffs (`handoff` / `accept`), and opt-in disposable fenced Git destinations (`fence` / `publish` / `readback`); see docs/keep-the-work-moving.md.",
+      leases: "Card claims that lapse after two hours with nothing pushed, scoped durable planned handoffs (`handoff` / `accept`), verifiable abrupt-loss recovery (`recover`), and opt-in disposable fenced Git destinations (`fence` / `publish` / `readback`); see docs/keep-the-work-moving.md.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
@@ -225,7 +226,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         const result = progressOf({ card: input.card, endings: readEndings(endingsDir(env)) })
         return withDesk({ ...result, status: [`${input.card}: ${result.count} shipped, ${result.unverified.length} claimed but not confirmed`] }, { script, env })
       }),
-      command("leases status", { ...READ, summary: "List each card claim as held, lapsed, ownerless, unknown, transferring (ready for scoped acceptance), or transfer_held (held fail-closed on host release, effect readback, or unfenced destinations).", flags: { config: CONFIG } }, async (input) => {
+      command("leases status", { ...READ, summary: "List each card claim as held, lapsed, ownerless, unknown, transferring (ready for scoped acceptance), transfer_held (held fail-closed on host release, effect readback, or unfenced destinations), or recovery_held (abrupt-loss recovery frozen pending reconciliation).", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await leaseFile(() => leaseStatus({ paths: leasePaths({ env, config: input.config }), now: now(), env })), { script, env })
       }),
       command("leases take", { effect: "private", summary: "Atomically claim a card for a session; held, unverified, and transferring claims stay untouched, and claiming again does not restart a lease.", flags: { card: { type: "string", required: true, placeholder: "<card>", description: "The card to claim." }, owner: { type: "string", required: true, placeholder: "<session id>", description: "The session that will own it." }, repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to." }, branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to." }, config: CONFIG } }, async (input) => {
@@ -280,6 +281,42 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
           owner: input.owner,
           transferToken: input.token,
           newEffects: readEffectsFile(input.effects),
+          repo: input.repo,
+          branch: input.branch,
+          now: now(),
+          env,
+        })), { script, env })
+      }),
+      command("leases recover", {
+        effect: "private",
+        summary: "Atomically recover one abruptly lost active lease to a single cold successor after verifying a signed Shepherd abrupt host-release receipt and frozen fenced-destination readback.",
+        flags: {
+          card: { type: "string", required: true, placeholder: "<card>", description: "The card whose abruptly lost lease is being recovered." },
+          owner: { type: "string", required: true, placeholder: "<session id>", description: "The cold successor session taking exclusive ownership." },
+          receipt: { type: "string", required: true, placeholder: "<file>", description: "Path to the Ed25519-signed Shepherd abrupt host-release receipt JSON file." },
+          "public-key": { type: "string", required: true, placeholder: "<file>", description: "Path to the trusted Shepherd Ed25519 recovery public key PEM file." },
+          destination: { type: "string", placeholder: "<dir>", description: "Path to the opt-in disposable fenced bare Git destination for live frozen readback." },
+          op: { type: "string", repeat: true, placeholder: "<operation id>", description: "Operation id to read back from --destination; repeat for multiple operations." },
+          ref: { type: "string", placeholder: "<refs/heads/...>", description: "Optional expected target branch ref to lock and verify inside --destination." },
+          effects: { type: "string", placeholder: "<file>", description: "JSON file containing [] when zero external effects exist; omit when using --destination." },
+          schedule: { type: "string", placeholder: "<schedule>", description: "Optional schedule name that the signed receipt must match." },
+          repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to; defaults to the prior claim's repository." },
+          branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to; defaults to the prior claim's branch." },
+          config: CONFIG,
+        },
+        examples: ["leases recover --card work/task --owner s3 --receipt receipt.json --public-key public.pem --destination ./dest.git --op op-1 --op op-2 --ref refs/heads/work"],
+      }, async (input) => {
+        return withDesk(await leaseFile(() => recoverAbruptLoss({
+          paths: leasePaths({ env, config: input.config }),
+          card: input.card,
+          owner: input.owner,
+          receipt: input.receipt,
+          publicKeyPath: input["public-key"],
+          destination: input.destination,
+          operations: input.op,
+          targetRef: input.ref,
+          effects: readEffectsFile(input.effects),
+          schedule: input.schedule,
           repo: input.repo,
           branch: input.branch,
           now: now(),
