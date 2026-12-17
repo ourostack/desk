@@ -20,6 +20,7 @@ import {
   protectLeafFile,
   realpathExistingPrefix,
 } from "../../../../../plugins/desk/mcp/src/factory/os-protect.js"
+import { different } from "../_file_identity.js"
 import { NO_ENOTDIR, NO_POSIX_MODES } from "../_platform.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -544,7 +545,7 @@ for (const proof of ["directory", "file", "batch", "batch with a newer clock on 
         const stat = await lstat(file, ...args)
         stat.ctimeMs = tick
         if (proof.endsWith("another device") && file === target) {
-          stat.dev += 1
+          stat.dev = different(stat.dev)
           stat.ctimeMs -= 1
         }
         return stat
