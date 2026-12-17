@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1289 — 2026-12-17
+
+On macOS, Desk checks private files and folders again when a permission change could share the timestamp of the last check. This catches new access grants even when the file mode stays the same.
+
+Desk's MCP server now vendors Ouro UI v1.3.1198, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1288 — 2026-12-17
 
 Desk's MCP server now vendors Ouro UI v1.3.1197, moved by Ouro Current.
