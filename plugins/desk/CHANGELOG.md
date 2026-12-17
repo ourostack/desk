@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1273 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1184, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1272 — 2026-12-17
 
 Recorded exact tool start/completion lifecycle ordering (`startSeq`, `completeSeq`, `overlappingWith`, `toolExecutionOrder`, `overlappingToolCallPairs`, and `observedFileReadOrder.precedence`) and tightened `toolCallId` pairing checks in `drains launch` `execution-facts.json` telemetry ([launch.js](mcp/src/runtime/launch.js), [keep-the-work-moving.md](docs/keep-the-work-moving.md), Addresses #2789). Sequential (`A a B b`) and overlapping concurrent (`A B b a`) tool calls now produce distinct observer facts: valid concurrent observations remain `status: "observed"` while completion-before-start precedence across overlapping calls is explicitly marked `unproved_due_to_concurrent_overlap` and listed in `notEnforcedOrUnobserved`. Orphan completions, duplicate completions, duplicate active IDs, reused completed IDs, and missing completions all fail closed to `status: "unobserved"` with concrete machine-readable reasons.
