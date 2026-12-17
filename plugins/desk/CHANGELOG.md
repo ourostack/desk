@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1282 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1192, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1281 — 2026-12-17
 
 Add verifiable abrupt-loss lease recovery (`drains leases recover`) consuming Ed25519-signed `shepherd-ed25519-v1` host-release receipts (`hostRelease: "released"` and `loss: "verified"`) together with live frozen fenced-destination readback on `refs/leases/<sha256(card)>`, electing one cold successor via Git compare-and-swap (with signed supersession for abandoned freezes) and verifying pinned `"recoveryPublicKeys"` in `keepers.json` to preserve lawful lease-bound schedule wake lineage across `A -> B -> C` while keeping stale second-hop planned transfers, plain takeovers, and unverified receipts held fail-closed ([docs/keep-the-work-moving.md](docs/keep-the-work-moving.md#verifiable-abrupt-loss-recovery), [docs/schedules.md](docs/schedules.md#scoped-handoff-cutovers-with-lease)).
