@@ -433,6 +433,75 @@
       ]
     },
     {
+      "id": "cli:drains leases fence",
+      "group": "drains-keep-moving",
+      "when": "Opting one disposable local bare Git destination into repo-local atomic generation, operation ID, and target commit enforcement bound to a local bare Git lease authority",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "leases-destination-invalid",
+          "means": "The destination, card, target ref, or local bare Git authority is missing, malformed, non-bare, a symlink, co-located with the authority, or points at a non-local remote",
+          "fix": "Pass a fresh or existing disposable bare Git directory via --destination, a card via --card, and a separate local bare Git authority via --authority (or repo in keepers.json), then rerun leases fence"
+        },
+        {
+          "code": "leases-destination-unavailable",
+          "means": "Git could not initialize or configure the disposable fenced destination repository",
+          "fix": "Confirm git is available on PATH and the destination path is writable, then rerun leases fence"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be used to resolve the default lease authority",
+          "fix": "Repair keepers.json or pass --authority explicitly, then rerun leases fence"
+        }
+      ]
+    },
+    {
+      "id": "cli:drains leases publish",
+      "group": "drains-keep-moving",
+      "when": "Atomically pushing one target commit, its create-only operation receipt, and its fence chain update to an opt-in disposable fenced Git destination under a live lease token",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "leases-destination-invalid",
+          "means": "Required publish inputs (--destination, --clone, --card, --owner, --token, --op, --ref, or --commit) are missing, malformed, or point to an unfenced destination",
+          "fix": "Initialize the destination with drains leases fence and pass valid --destination, --clone, --card, --owner, --token, --op, and --ref values, then rerun leases publish"
+        },
+        {
+          "code": "leases-destination-unavailable",
+          "means": "Git could not read the destination fence or construct the commit objects needed for the atomic push",
+          "fix": "Check that the clone and destination repositories are readable and writable, then rerun leases publish"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be read while resolving the default host name",
+          "fix": "Repair keepers.json or pass --host explicitly, then rerun leases publish"
+        }
+      ]
+    },
+    {
+      "id": "cli:drains leases readback",
+      "group": "drains-keep-moving",
+      "when": "Inspecting a Git destination's fence and durable refs, syncing its card fence, and emitting verifiable effect readback JSON for handoff and accept",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "leases-destination-invalid",
+          "means": "Required readback inputs (--destination, --card, --op, or optional --ref / --authority) are missing or invalid",
+          "fix": "Pass --destination, --card, and at least one --op value (and a local bare Git --authority if specified), then rerun leases readback"
+        },
+        {
+          "code": "leases-destination-unavailable",
+          "means": "Git failed while syncing the destination fence commit before reading durable receipt refs",
+          "fix": "Check that git is installed and the destination and lease authority paths are writable local bare Git repositories, then rerun leases readback"
+        },
+        {
+          "code": "keepers-config-invalid",
+          "means": "keepers.json cannot be used while resolving the expected lease authority",
+          "fix": "Repair keepers.json or pass --authority explicitly, then rerun leases readback"
+        }
+      ]
+    },
+    {
       "id": "cli:drains rehearse",
       "group": "drains-keep-moving",
       "when": "Rehearsing an organization launch in an isolated dry-run to prove Git CAS leases, independent observer outcomes, cold handoff, reciprocal observation, and fencing",

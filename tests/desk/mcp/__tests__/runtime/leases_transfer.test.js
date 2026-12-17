@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
+import { initFencedDestination, publishFencedEffect, readDestinationEffects } from "../../../../../plugins/desk/mcp/src/runtime/fenced-destination.js"
 import { LEASE_MS, acceptTransfer, assessLease, claimCard, initiateTransfer, leasePaths, leaseRef, leaseStatus, verifyLease } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
 
 const owned = []
@@ -59,6 +60,24 @@ const spawnTransferWorker = (payload) => new Promise((resolve, reject) => {
   })
 })
 
+const initFencedDest = (bareAuthority, card) => {
+  const root = scratch("leases-xfer-dest-")
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "pipe", windowsHide: true }).toString("utf8").trim()
+  const dest = path.join(root, "dest.git")
+  const info = initFencedDestination({ destination: dest, authority: bareAuthority, card, now: NOW })
+  git(root, "clone", "-q", info.destination, "work")
+  const clone = path.join(root, "work")
+  git(clone, "config", "user.name", "writer")
+  git(clone, "config", "user.email", "writer@example.test")
+  const commitFile = (name, text) => {
+    writeFileSync(path.join(clone, name), text)
+    git(clone, "add", name)
+    git(clone, "commit", "-q", "-m", name)
+    return git(clone, "rev-parse", "HEAD")
+  }
+  return { root, dest: info.destination, clone, commitFile, git }
+}
+
 const pushRawCommit = (clone, git, ref, content) => {
   const blob = spawnSync("git", ["-C", clone, "hash-object", "-w", "--stdin"], { input: content, encoding: "utf8", windowsHide: true }).stdout.trim()
   const tree = spawnSync("git", ["-C", clone, "mktree"], { input: `100644 blob ${blob}\tclaim.json\n`, encoding: "utf8", windowsHide: true }).stdout.trim()
@@ -83,6 +102,23 @@ test("planned exclusive handoff on real bare Git rotates tokens, rejects survivi
   const initial = await claimCard({ authority: clones.a, host: "host-a", card: "work/handoff", owner: "sa", repo: "o/r", branch: "feat/1", now: NOW, env: envA, push: () => null })
   assert.equal(initial.taken, true)
   const t0 = initial.leaseToken
+
+  // Opt-in disposable fenced destination bound to this bare Git authority + card, with one committed op and one absent op.
+  const fenced = initFencedDest(bare, "work/handoff")
+  fenced.commitFile("step-1.txt", "step 1\n")
+  const pub1 = publishFencedEffect({
+    destination: fenced.dest,
+    clone: fenced.clone,
+    card: "work/handoff",
+    owner: "sa",
+    host: "host-a",
+    leaseToken: t0,
+    operationId: "commit:step-1",
+    targetRef: "refs/heads/feat/1",
+    now: NOW + 30_000,
+    env: envA,
+  })
+  assert.equal(pub1.published, true)
 
   // Active predecessor blocks ordinary `claimCard` takeover from host-b.
   const blockedTake = await claimCard({ authority: clones.b, host: "host-b", card: "work/handoff", owner: "sb", now: NOW + MIN, env: envB, push: () => null })
@@ -132,11 +168,18 @@ test("planned exclusive handoff on real bare Git rotates tokens, rejects survivi
   assert.equal(refusedHeld.reason, "incomplete_host_release")
   assert.deepEqual(refusedHeld.holds.map((h) => h.code), ["incomplete_host_release", "missing_old_effect_readback", "missing_new_effect_readback"])
 
-  // Phase 1b: Host layer confirms release and records pre-transfer fenced effect readback (no artificial session.shutdown required).
-  const oldEffects = [
-    { key: "commit:step-1", destination: "git:origin/feat/1", fencing: "fenced", state: "applied", ref: "abc1234" },
-    { key: "deploy:step-2", destination: "sink:staging", fencing: "fenced", state: "absent" },
-  ]
+  // Phase 1b: Host layer confirms release and runs real destination readback (atomically freezing the destination fence at T1).
+  const oldReadback = await readDestinationEffects({
+    destination: fenced.dest,
+    card: "work/handoff",
+    operations: ["commit:step-1", "deploy:step-2"],
+    targetRef: "refs/heads/feat/1",
+    authority: bare,
+    now: NOW + 3.5 * MIN,
+    env: envA,
+  })
+  assert.equal(oldReadback.fenced, true)
+  const oldEffects = oldReadback.effects
   const updated = await initiateTransfer({
     authority: clones.a,
     host: "host-a",
@@ -152,7 +195,7 @@ test("planned exclusive handoff on real bare Git rotates tokens, rejects survivi
   assert.equal(updated.updated, true)
   assert.equal(updated.state, "transferring")
   assert.deepEqual(updated.holds, [])
-  assert.deepEqual(updated.fencingCoverage.reportedFencedDestinations, ["git:origin/feat/1", "sink:staging"])
+  assert.deepEqual(updated.fencingCoverage.reportedFencedDestinations, [fenced.dest])
   assert.equal(updated.fencingCoverage.allReportedDestinationsFenced, true)
   const t1Ready = updated.transferToken
 
@@ -170,14 +213,24 @@ test("planned exclusive handoff on real bare Git rotates tokens, rejects survivi
   assert.equal(noop.reason, "no_transfer_change")
   assert.equal(noop.transferToken, t1Ready)
 
-  // Phase 2: Successor verifies external effects and atomically accepts exclusive ownership.
+  // Phase 2: Successor runs its own independent destination readback and atomically accepts exclusive ownership.
+  const newReadback = await readDestinationEffects({
+    destination: fenced.dest,
+    card: "work/handoff",
+    operations: ["commit:step-1", "deploy:step-2"],
+    targetRef: "refs/heads/feat/1",
+    authority: bare,
+    now: NOW + 4.5 * MIN,
+    env: envB,
+  })
+  assert.equal(newReadback.fenced, true)
   const accepted = await acceptTransfer({
     authority: clones.b,
     host: "host-b",
     card: "work/handoff",
     owner: "sb",
     transferToken: t1Ready,
-    newEffects: oldEffects,
+    newEffects: newReadback.effects,
     now: NOW + 5 * MIN,
     env: envB,
   })
@@ -258,8 +311,8 @@ test("two contenders racing concurrently on real bare Git elect strictly one win
   assert.equal(initial.taken, true)
 
   // Open a handoff explicitly scoped to two contenders: sb@host-b and sc@host-c (sd@host-d is out of scope).
-  const fx = [{ key: "k1", destination: "git:origin/main", fencing: "fenced", state: "absent" }]
-  const open = await initiateTransfer({
+  const raceDest = initFencedDest(bare, "work/race")
+  const freezeOpen = await initiateTransfer({
     authority: clones.a,
     host: "host-a",
     card: "work/race",
@@ -268,11 +321,23 @@ test("two contenders racing concurrently on real bare Git elect strictly one win
     toOwners: ["sb", "sc", "sb"],
     toHosts: ["host-b", "host-c"],
     hostRelease: "released",
-    oldEffects: fx,
     now: NOW + MIN,
     env,
   })
+  assert.equal(freezeOpen.initiated, true)
+  const fx = (await readDestinationEffects({ destination: raceDest.dest, card: "work/race", operations: ["k1"], authority: bare, now: NOW + MIN + 1000, env })).effects
+  const open = await initiateTransfer({
+    authority: clones.a,
+    host: "host-a",
+    card: "work/race",
+    owner: "sa",
+    leaseToken: freezeOpen.transferToken,
+    oldEffects: fx,
+    now: NOW + MIN + 2000,
+    env,
+  })
   assert.equal(open.initiated, true)
+  assert.equal(open.state, "transferring")
   assert.deepEqual(open.transfer.toOwners, ["sb", "sc"])
 
   // Out-of-scope contender (owner or host) is rejected fail-closed before touching Git.
@@ -337,11 +402,27 @@ test("two contenders racing concurrently on real bare Git elect strictly one win
 })
 
 test("uncertain effects, unfenced destinations, readback drift, and unknown host release all hold fail-closed without claiming coverage", async () => {
-  const { clones } = initSharedAuthority()
+  const { clones, bare } = initSharedAuthority()
   const env = { ...process.env, COPILOT_HOME: scratch("cop-fx-") }
 
   const base = await claimCard({ authority: clones.a, host: "host-a", card: "work/fx", owner: "sa", now: NOW, env, push: () => null })
-  // Open with unknown host release + uncertain, unfenced, and unknown-fencing effects.
+  const fxDest = initFencedDest(bare, "work/fx")
+  fxDest.commitFile("applied.txt", "applied\n")
+  const pubApplied = publishFencedEffect({
+    destination: fxDest.dest,
+    clone: fxDest.clone,
+    card: "work/fx",
+    owner: "sa",
+    host: "host-a",
+    leaseToken: base.leaseToken,
+    operationId: "k-applied",
+    targetRef: "refs/heads/b",
+    now: NOW + 10_000,
+    env,
+  })
+  assert.equal(pubApplied.published, true)
+
+  // Open with unknown host release + uncertain, unfenced, unknown-fencing, and unverified caller-supplied "fenced" effects.
   const held = await initiateTransfer({
     authority: clones.a,
     host: "host-a",
@@ -364,9 +445,10 @@ test("uncertain effects, unfenced destinations, readback drift, and unknown host
   assert.equal(held.state, "transfer_held")
   assert.deepEqual(held.fencingCoverage.reportedFencedDestinations, [])
   assert.deepEqual(held.fencingCoverage.unfencedDestinations, ["sink:fenced-a", "webhook:external"])
-  assert.deepEqual(held.fencingCoverage.unknownFencingDestinations, ["api:opaque"])
+  assert.deepEqual(held.fencingCoverage.unknownFencingDestinations, ["api:opaque", "sink:fenced-a"])
   assert.equal(held.fencingCoverage.allReportedDestinationsFenced, false)
   assert.match(held.fencingCoverage.note, /never covered/i)
+  assert.ok(held.holds.some((h) => h.code === "unverified_destination_fencing"))
 
   const refuseHeld = await acceptTransfer({ authority: clones.b, host: "host-b", card: "work/fx", owner: "sb", transferToken: held.transferToken, newEffects: [], now: NOW + 2 * MIN, env })
   assert.equal(refuseHeld.transferred, false)
@@ -375,11 +457,8 @@ test("uncertain effects, unfenced destinations, readback drift, and unknown host
   assert.ok(refuseHeld.holds.some((h) => h.code === "unknown_destination_fencing"))
   assert.ok(refuseHeld.holds.some((h) => h.code === "uncertain_effect_outcome"))
 
-  // Reconcile pre-transfer effects cleanly so we can test every post-transfer readback failure mode.
-  const cleanOld = [
-    { key: "k-applied", destination: "git:origin/b", fencing: "fenced", state: "applied", ref: "sha-1" },
-    { key: "k-absent", destination: "sink:fenced", fencing: "fenced", state: "absent" },
-  ]
+  // Reconcile pre-transfer effects cleanly from real destination readback so we can test every post-transfer readback failure mode.
+  const cleanOld = (await readDestinationEffects({ destination: fxDest.dest, card: "work/fx", operations: ["k-applied", "k-absent"], targetRef: "refs/heads/b", authority: bare, now: NOW + 2.5 * MIN, env })).effects
   const ready = await initiateTransfer({
     authority: clones.a,
     host: "host-a",
@@ -427,33 +506,33 @@ test("uncertain effects, unfenced destinations, readback drift, and unknown host
     card: "work/fx",
     owner: "sb",
     transferToken: ready.transferToken,
-    newEffects: [cleanOld[0], { key: "k-absent", destination: "sink:fenced", fencing: "fenced", state: "applied", ref: "rogue-1" }],
+    newEffects: [cleanOld[0], { ...cleanOld[1], state: "applied", ref: "rogue-1" }],
     now: NOW + 4 * MIN,
     env,
   })
   assert.equal(stateFlip.transferred, false)
-  assert.equal(stateFlip.reason, "effect_readback_mismatch")
+  assert.ok(stateFlip.holds.some((h) => h.code === "effect_readback_mismatch"))
 
-  // 4. Surviving writer drift: applied ref changed (sha-1 -> sha-2), and absent ref added or removed.
+  // 4. Surviving writer drift: applied ref changed, and absent ref added or removed.
   const refDrift = await acceptTransfer({
     authority: clones.b,
     host: "host-b",
     card: "work/fx",
     owner: "sb",
     transferToken: ready.transferToken,
-    newEffects: [{ key: "k-applied", destination: "git:origin/b", fencing: "fenced", state: "applied", ref: "sha-2" }, cleanOld[1]],
+    newEffects: [{ ...cleanOld[0], ref: "sha-2" }, cleanOld[1]],
     now: NOW + 4 * MIN,
     env,
   })
   assert.equal(refDrift.transferred, false)
-  assert.equal(refDrift.reason, "effect_readback_mismatch")
+  assert.ok(refDrift.holds.some((h) => h.code === "effect_readback_mismatch"))
   const absentRefAdded = await acceptTransfer({
     authority: clones.b,
     host: "host-b",
     card: "work/fx",
     owner: "sb",
     transferToken: ready.transferToken,
-    newEffects: [cleanOld[0], { key: "k-absent", destination: "sink:fenced", fencing: "fenced", state: "absent", ref: "r-new" }],
+    newEffects: [cleanOld[0], { ...cleanOld[1], ref: "r-new" }],
     now: NOW + 4 * MIN,
     env,
   })
@@ -465,7 +544,7 @@ test("uncertain effects, unfenced destinations, readback drift, and unknown host
     card: "work/fx",
     owner: "sa",
     leaseToken: ready.transferToken,
-    oldEffects: [cleanOld[0], { key: "k-absent", destination: "sink:fenced", fencing: "fenced", state: "absent", ref: "r-old" }],
+    oldEffects: [cleanOld[0], { ...cleanOld[1], ref: "r-old" }],
     now: NOW + 4 * MIN,
     env,
   })
@@ -475,7 +554,7 @@ test("uncertain effects, unfenced destinations, readback drift, and unknown host
     card: "work/fx",
     owner: "sb",
     transferToken: withAbsentRef.transferToken,
-    newEffects: [cleanOld[0], { key: "k-absent", destination: "sink:fenced", fencing: "fenced", state: "absent" }],
+    newEffects: [cleanOld[0], cleanOld[1]],
     now: NOW + 4 * MIN,
     env,
   })
@@ -514,12 +593,13 @@ test("uncertain effects, unfenced destinations, readback drift, and unknown host
     card: "work/fx",
     owner: "sb",
     transferToken: readyToken,
-    newEffects: [{ key: "k-applied", destination: "git:other/b", fencing: "fenced", state: "applied", ref: "sha-1" }, cleanOld[1]],
+    newEffects: [{ ...cleanOld[0], destination: "git:other/b" }, cleanOld[1]],
     now: NOW + 4 * MIN,
     env,
   })
   assert.equal(destDrift.transferred, false)
-  assert.equal(destDrift.reason, "effect_readback_mismatch")
+  assert.ok(destDrift.holds.some((h) => h.code === "effect_readback_mismatch"))
+  assert.ok(destDrift.holds.some((h) => h.code === "unverified_destination_fencing"))
 
   // 6. Successor observes unknown state or unfenced/unknown fencing on a known key, and divergent old/new fencing preserves both holds with exact destination attribution.
   const postUnknown = await acceptTransfer({
@@ -529,15 +609,15 @@ test("uncertain effects, unfenced destinations, readback drift, and unknown host
     owner: "sb",
     transferToken: readyToken,
     newEffects: [
-      { key: "k-applied", destination: "git:origin/b", fencing: "unfenced", state: "unknown" },
-      { key: "k-absent", destination: "sink:fenced", fencing: "unknown", state: "absent" },
+      { key: "k-applied", destination: fxDest.dest, fencing: "unfenced", state: "unknown" },
+      { key: "k-absent", destination: fxDest.dest, fencing: "unknown", state: "absent" },
     ],
     now: NOW + 4 * MIN,
     env,
   })
   assert.equal(postUnknown.transferred, false)
-  assert.ok(postUnknown.holds.some((h) => h.code === "unfenced_destination" && h.destination === "git:origin/b"))
-  assert.ok(postUnknown.holds.some((h) => h.code === "unknown_destination_fencing" && h.destination === "sink:fenced"))
+  assert.ok(postUnknown.holds.some((h) => h.code === "unfenced_destination" && h.destination === fxDest.dest))
+  assert.ok(postUnknown.holds.some((h) => h.code === "unknown_destination_fencing" && h.destination === fxDest.dest))
   assert.ok(postUnknown.holds.some((h) => h.code === "uncertain_effect_outcome"))
 
   const mixedOld = await initiateTransfer({
@@ -717,18 +797,21 @@ test("validation, guardrails, local-mode token rotation, conflicts, and corrupt 
   await assert.rejects(() => initiateTransfer({ paths: mhPaths, card: "t/c", owner: "s1", leaseToken: "tok", toOwner: "s2", env: mhEnv }), (e) => typeof e.leasesAuthorityRequired === "string")
   await assert.rejects(() => acceptTransfer({ paths: mhPaths, card: "t/c", owner: "s2", transferToken: "tok", newEffects: [], env: mhEnv }), (e) => typeof e.leasesAuthorityRequired === "string")
 
-  // Single-host local claims.json mode rotates tokens monotonically even at identical timestamps and handles malformed stored transfers fail-closed.
+  // Single-host local claims.json mode rotates tokens monotonically even at identical timestamps, holds unverified fenced claims fail-closed, and handles malformed stored transfers fail-closed.
   const localDir = scratch("local-xfer-")
   const localPaths = { claims: path.join(localDir, "claims.json") }
   const localEnv = { ...process.env, COPILOT_HOME: path.join(localDir, "cop") }
   const l0 = await claimCard({ paths: localPaths, host: "host-local", card: "t/local", owner: "s1", now: NOW, env: localEnv, push: () => null })
   const l1 = await initiateTransfer({ paths: localPaths, host: "host-local", card: "t/local", owner: "s1", leaseToken: l0.leaseToken, toOwner: "s2", hostRelease: "incomplete", oldEffects: [{ key: "k", destination: "d", fencing: "fenced", state: "absent", ref: "r0" }], now: NOW, env: localEnv })
   assert.equal(l1.initiated, true)
+  assert.equal(l1.state, "transfer_held")
+  assert.ok(l1.holds.some((h) => h.code === "unverified_destination_fencing"))
   assert.notEqual(l1.transferToken, l0.leaseToken)
-  const l1b = await initiateTransfer({ paths: localPaths, host: "host-local", card: "t/local", owner: "s1", leaseToken: l1.transferToken, hostRelease: "released", now: NOW, env: localEnv })
+  // Local mode cannot verify fenced external destinations; clearing to zero external effects ([]) completes cleanly.
+  const l1b = await initiateTransfer({ paths: localPaths, host: "host-local", card: "t/local", owner: "s1", leaseToken: l1.transferToken, hostRelease: "released", oldEffects: [], now: NOW, env: localEnv })
   assert.equal(l1b.initiated, true)
   assert.notEqual(l1b.transferToken, l1.transferToken)
-  const l2 = await acceptTransfer({ paths: localPaths, host: "host-local", card: "t/local", owner: "s2", transferToken: l1b.transferToken, newEffects: [{ key: "k", destination: "d", fencing: "fenced", state: "absent", ref: "r0" }], now: NOW, env: localEnv })
+  const l2 = await acceptTransfer({ paths: localPaths, host: "host-local", card: "t/local", owner: "s2", transferToken: l1b.transferToken, newEffects: [], now: NOW, env: localEnv })
   assert.equal(l2.transferred, true)
   assert.notEqual(l2.leaseToken, l1b.transferToken)
 
@@ -884,17 +967,62 @@ test("drains leases handoff and accept work end to end through runDrainsCli and 
   assert.equal(blankInput.code, 2)
   assert.match(blankInput.stderr, /requires non-empty card, owner, and transferToken/)
 
-  // Valid effects file -> open handoff via CLI on host-a, inspect cold & accept via real subprocess drains.js on host-b!
-  const effectsFile = path.join(stateA, "effects.json")
-  writeFileSync(effectsFile, JSON.stringify([{ key: "pr:1", destination: "git:origin/work", fencing: "fenced", state: "applied", ref: "deadbeef" }]))
+  // Real opt-in fenced destination -> publish op via CLI -> freeze handoff -> readback -> update handoff -> cold subprocess readback & accept on host-b!
+  const cliDestRoot = scratch("cli-dest-")
+  const cliDest = path.join(cliDestRoot, "dest.git")
+  const fenceRes = await runInProc(["leases", "fence", "--destination", cliDest, "--card", "work/cli", "--config", cfgA], envA)
+  assert.equal(fenceRes.code, 0, fenceRes.stderr)
+  const cliWork = path.join(cliDestRoot, "work")
+  execFileSync("git", ["clone", "-q", cliDest, cliWork], { stdio: "pipe", windowsHide: true })
+  execFileSync("git", ["-C", cliWork, "config", "user.name", "sa"], { stdio: "pipe", windowsHide: true })
+  execFileSync("git", ["-C", cliWork, "config", "user.email", "sa@example.test"], { stdio: "pipe", windowsHide: true })
+  writeFileSync(path.join(cliWork, "op.txt"), "pr:1\n")
+  execFileSync("git", ["-C", cliWork, "add", "op.txt"], { stdio: "pipe", windowsHide: true })
+  execFileSync("git", ["-C", cliWork, "commit", "-q", "-m", "pr:1"], { stdio: "pipe", windowsHide: true })
 
-  const handoff = await runInProc([
+  const pubCli = await runInProc([
+    "leases", "publish",
+    "--destination", cliDest,
+    "--clone", cliWork,
+    "--card", "work/cli",
+    "--owner", "sa",
+    "--token", takenJson.leaseToken,
+    "--op", "pr:1",
+    "--ref", "refs/heads/work",
+    "--config", cfgA,
+  ], envA)
+  assert.equal(pubCli.code, 0, pubCli.stderr)
+  assert.equal(JSON.parse(pubCli.stdout).published, true)
+
+  const openFreeze = await runInProc([
     "leases", "handoff",
     "--card", "work/cli",
     "--owner", "sa",
     "--token", takenJson.leaseToken,
     "--to-owner", "sb",
     "--to-host", "host-b",
+    "--config", cfgA,
+  ], envA)
+  assert.equal(openFreeze.code, 0, openFreeze.stderr)
+  const openFreezeJson = JSON.parse(openFreeze.stdout)
+
+  const oldReadbackCli = await runInProc([
+    "leases", "readback",
+    "--destination", cliDest,
+    "--card", "work/cli",
+    "--op", "pr:1",
+    "--ref", "refs/heads/work",
+    "--config", cfgA,
+  ], envA)
+  assert.equal(oldReadbackCli.code, 0, oldReadbackCli.stderr)
+  const effectsFile = path.join(stateA, "effects.json")
+  writeFileSync(effectsFile, oldReadbackCli.stdout)
+
+  const handoff = await runInProc([
+    "leases", "handoff",
+    "--card", "work/cli",
+    "--owner", "sa",
+    "--token", openFreezeJson.transferToken,
     "--host-release", "released",
     "--effects", effectsFile,
     "--config", cfgA,
@@ -904,19 +1032,31 @@ test("drains leases handoff and accept work end to end through runDrainsCli and 
   assert.equal(handoffJson.initiated, true)
   assert.equal(handoffJson.state, "transferring")
 
-  // Real CLI subprocess cold-reads status and accepts on host-b.
+  // Real CLI subprocess cold-reads status, runs its own destination readback, and accepts on host-b.
   const subStatus = spawnSync(process.execPath, [DRAINS_SCRIPT, "leases", "status", "--config", cfgB], { encoding: "utf8", env: envB, windowsHide: true })
   assert.equal(subStatus.status, 0, subStatus.stderr)
   const statusJson = JSON.parse(subStatus.stdout)
   assert.equal(statusJson.leases[0].state, "transferring")
   assert.equal(statusJson.leases[0].transfer.transferToken, handoffJson.transferToken)
 
+  const subReadback = spawnSync(process.execPath, [
+    DRAINS_SCRIPT, "leases", "readback",
+    "--destination", cliDest,
+    "--card", "work/cli",
+    "--op", "pr:1",
+    "--ref", "refs/heads/work",
+    "--config", cfgB,
+  ], { encoding: "utf8", env: envB, windowsHide: true })
+  assert.equal(subReadback.status, 0, subReadback.stderr)
+  const newEffectsFile = path.join(stateB, "new-effects.json")
+  writeFileSync(newEffectsFile, subReadback.stdout)
+
   const subAccept = spawnSync(process.execPath, [
     DRAINS_SCRIPT, "leases", "accept",
     "--card", "work/cli",
     "--owner", "sb",
     "--token", statusJson.leases[0].transfer.transferToken,
-    "--effects", effectsFile,
+    "--effects", newEffectsFile,
     "--config", cfgB,
   ], { encoding: "utf8", env: envB, windowsHide: true })
   assert.equal(subAccept.status, 0, subAccept.stderr)
@@ -932,7 +1072,7 @@ test("drains leases handoff and accept work end to end through runDrainsCli and 
     "--card", "work/cli",
     "--owner", "sb",
     "--token", handoffJson.transferToken,
-    "--effects", effectsFile,
+    "--effects", newEffectsFile,
     "--config", cfgB,
   ], envB)
   assert.equal(already.code, 0)

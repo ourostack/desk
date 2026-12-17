@@ -9,6 +9,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
+import { initFencedDestination, publishFencedEffect, readDestinationEffects } from "../../../../../plugins/desk/mcp/src/runtime/fenced-destination.js"
 import { acceptTransfer, claimCard, initiateTransfer, inspectLeaseTransfer, leasePaths, leaseRef } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
 import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleStates, schedulePaths, scheduleStatusLines } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 
@@ -140,9 +141,28 @@ test("verified Git lease transfer emits exact wake.cutover only for the bound sc
     assert.equal(ackSchedule({ paths: sPaths, name: wake.name, wake: wake.id, now: due1 }).changed, true)
   }
 
-  // Complete verified #2790 handoff ONLY on work/alpha: SESSION_A@host-a -> SESSION_B@host-b.
-  const fx = [{ key: "pr:1", destination: "git:origin/main", fencing: "fenced", state: "applied", ref: "abc1234" }]
-  const handoff = await initiateTransfer({
+  // Complete verified #2790/#2802 handoff ONLY on work/alpha: SESSION_A@host-a -> SESSION_B@host-b using real opt-in fenced destination.
+  const alphaDest = initFencedDestination({ destination: path.join(path.dirname(clones.a), "alpha-dest.git"), authority: clones.a, card: "work/alpha", now: NOW, env }).destination
+  const alphaWork = path.join(path.dirname(clones.a), "alpha-work")
+  git(path.dirname(clones.a), "clone", "-q", alphaDest, "alpha-work")
+  git(alphaWork, "config", "user.name", "sa")
+  git(alphaWork, "config", "user.email", "sa@example.test")
+  writeFileSync(path.join(alphaWork, "pr1.txt"), "pr:1\n")
+  git(alphaWork, "add", "pr1.txt")
+  git(alphaWork, "commit", "-q", "-m", "pr:1")
+  assert.equal(publishFencedEffect({
+    destination: alphaDest,
+    clone: alphaWork,
+    card: "work/alpha",
+    owner: SESSION_A,
+    host: "host-a",
+    leaseToken: takeA.leaseToken,
+    operationId: "pr:1",
+    targetRef: "refs/heads/main",
+    now: due1 + 5 * MIN,
+    env,
+  }).published, true)
+  const handoffOpen = await initiateTransfer({
     authority: clones.a,
     host: "host-a",
     card: "work/alpha",
@@ -150,20 +170,32 @@ test("verified Git lease transfer emits exact wake.cutover only for the bound sc
     leaseToken: takeA.leaseToken,
     toOwner: SESSION_B,
     toHost: "host-b",
+    now: due1 + 9 * MIN,
+    env,
+  })
+  assert.equal(handoffOpen.initiated, true)
+  const fxOld = (await readDestinationEffects({ destination: alphaDest, card: "work/alpha", operations: ["pr:1"], targetRef: "refs/heads/main", authority: clones.a, now: due1 + 9.5 * MIN, env })).effects
+  const handoff = await initiateTransfer({
+    authority: clones.a,
+    host: "host-a",
+    card: "work/alpha",
+    owner: SESSION_A,
+    leaseToken: handoffOpen.transferToken,
     hostRelease: "released",
-    oldEffects: fx,
+    oldEffects: fxOld,
     now: due1 + 10 * MIN,
     env,
   })
   assert.equal(handoff.initiated, true)
   assert.equal(handoff.state, "transferring")
+  const fxNew = (await readDestinationEffects({ destination: alphaDest, card: "work/alpha", operations: ["pr:1"], targetRef: "refs/heads/main", authority: clones.b, now: due1 + 11 * MIN, env })).effects
   const accepted = await acceptTransfer({
     authority: clones.b,
     host: "host-b",
     card: "work/alpha",
     owner: SESSION_B,
     transferToken: handoff.transferToken,
-    newEffects: fx,
+    newEffects: fxNew,
     now: due1 + 12 * MIN,
     env,
   })
@@ -452,13 +484,17 @@ test("inspectLeaseTransfer fails closed on missing, corrupt, unreachable, unconf
   assert.equal(multiForB.cutover.from, SESSION_B)
   assert.equal(multiForB.cutover.to, SESSION_C)
 
-  // 10. Build a real valid transfer baseline to mutate one field at a time for adversarial verification.
+  // 10. Build a real valid transfer baseline (with real opt-in fenced destination) to mutate one field at a time for adversarial verification.
   const baseCard = "work/forge"
   const ref = leaseRef(baseCard)
   const validT0 = (await claimCard({ authority: clones.a, host: "host-a", card: baseCard, owner: SESSION_A, now: NOW, env, push: () => null })).leaseToken
-  const validFx = [{ key: "k1", destination: "sink:a", fencing: "fenced", state: "absent" }]
-  const validT1 = (await initiateTransfer({ authority: clones.a, host: "host-a", card: baseCard, owner: SESSION_A, leaseToken: validT0, toOwner: SESSION_B, toHost: "host-b", hostRelease: "released", oldEffects: validFx, now: NOW + MIN, env })).transferToken
-  const validAcc = await acceptTransfer({ authority: clones.b, host: "host-b", card: baseCard, owner: SESSION_B, transferToken: validT1, newEffects: validFx, now: NOW + 2 * MIN, env })
+  const forgeDest = initFencedDestination({ destination: path.join(path.dirname(clones.a), "forge-dest.git"), authority: clones.a, card: baseCard, now: NOW, env }).destination
+  const validOpen = (await initiateTransfer({ authority: clones.a, host: "host-a", card: baseCard, owner: SESSION_A, leaseToken: validT0, toOwner: SESSION_B, toHost: "host-b", now: NOW + 30_000, env })).transferToken
+  const validFx = (await readDestinationEffects({ destination: forgeDest, card: baseCard, operations: ["k1"], authority: clones.a, now: NOW + 45_000, env })).effects
+  const validT1 = (await initiateTransfer({ authority: clones.a, host: "host-a", card: baseCard, owner: SESSION_A, leaseToken: validOpen, hostRelease: "released", oldEffects: validFx, now: NOW + MIN, env })).transferToken
+  const validNewFx = (await readDestinationEffects({ destination: forgeDest, card: baseCard, operations: ["k1"], authority: clones.b, now: NOW + MIN + 30_000, env })).effects
+  const validAcc = await acceptTransfer({ authority: clones.b, host: "host-b", card: baseCard, owner: SESSION_B, transferToken: validT1, newEffects: validNewFx, now: NOW + 2 * MIN, env })
+  assert.equal(validAcc.transferred, true)
   const validTf = validAcc.transferredFrom
   const baseClaim = { card: baseCard, owner: SESSION_B, host: "host-b", claimedAt: validTf.acceptedAt, transferredFrom: validTf }
   const checkForged = (claimObj, parents = [validT1], at = NOW + 5 * MIN) => {
@@ -480,11 +516,12 @@ test("inspectLeaseTransfer fails closed on missing, corrupt, unreachable, unconf
   assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, initiatedAt: new Date(NOW + 3 * MIN).toISOString() } }).code, "invalid_transfer_timestamp")
   assert.equal(checkForged({ ...baseClaim, claimedAt: new Date(NOW + MIN).toISOString() }).code, "invalid_transfer_timestamp")
 
-  // Malformed / unverified effects and tampered fencingCoverage/reconciledEffects
+  // Malformed / unverified effects (including bare caller-supplied "fenced" without proof) and tampered fencingCoverage/reconciledEffects
   assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, oldEffects: "not-an-array" } }).code, "unverified_transfer_effects")
-  assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, oldEffects: [{ key: " k1 ", destination: "sink:a", fencing: "fenced", state: "absent" }] } }).code, "unverified_transfer_effects")
-  assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, newEffects: [{ key: " k1 ", destination: "sink:a", fencing: "fenced", state: "absent" }] } }).code, "unverified_transfer_effects")
-  assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, newEffects: [{ key: "k1", destination: "sink:a", fencing: "unfenced", state: "absent" }] } }).code, "unverified_transfer_effects")
+  assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, oldEffects: [{ ...validFx[0], key: " k1 " }] } }).code, "unverified_transfer_effects")
+  assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, newEffects: [{ ...validNewFx[0], key: " k1 " }] } }).code, "unverified_transfer_effects")
+  assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, newEffects: [{ key: "k1", destination: forgeDest, fencing: "fenced", state: "absent" }] } }).code, "unverified_transfer_effects")
+  assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, newEffects: [{ key: "k1", destination: forgeDest, fencing: "unfenced", state: "absent" }] } }).code, "unverified_transfer_effects")
   assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, reconciledEffects: [] } }).code, "unverified_transfer_effects")
   assert.equal(checkForged({ ...baseClaim, transferredFrom: { ...validTf, fencingCoverage: { ...validTf.fencingCoverage, allReportedDestinationsFenced: false } } }).code, "unverified_transfer_effects")
 

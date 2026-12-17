@@ -13,6 +13,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { readFileWithRetryAsync, renameWithRetry } from "../util/rename-retry.js"
 import { drainsHome } from "./drains.js"
+import { checkReconciledProofs, checkStructuralEffectProof, cleanAllGitEnv, normalizeEffectProof, resolveLocalBareAuthority, verifyEffectReadbackProof } from "./fenced-destination.js"
 import { readKeeperConfig } from "./keepers.js"
 import { lastActivity, sessionStateDir } from "./session-activity.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -29,11 +30,10 @@ const REPO_NAME = /^[\w.-]+\/[\w.-]+$/u
 const SAFE_OWNER_SEGMENT = /^(?!\.\.?$)[^/\\\0]+$/u
 const COMMIT_OID = /^[0-9a-f]{40,64}$/u
 const CAS_CONFLICT = /\((?:stale info|fetch first|non-fast-forward)\)|cannot lock ref|failed to lock|reference already exists/iu
-const GIT_STRIP_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
 const HOST_RELEASE_STATES = new Set(["released", "incomplete", "unknown"])
 const EFFECT_FENCING_STATES = new Set(["fenced", "unfenced", "unknown"])
 const EFFECT_OUTCOME_STATES = new Set(["absent", "applied", "unknown"])
-const FENCING_COVERAGE_NOTE = "Lease fencing covers only destinations verified to enforce the live leaseToken; unlisted, unfenced, or unknown-fencing destinations are never covered."
+const FENCING_COVERAGE_NOTE = "Lease fencing covers only destinations with verified opt-in fenced-destination proof enforcing the live leaseToken; unverified caller-supplied flags, unlisted, unfenced, or unknown-fencing destinations are never covered."
 
 /** Deterministic, valid Git ref for one card on the shared lease authority. */
 export function leaseRef(card) {
@@ -103,9 +103,22 @@ function normalizeEffects(raw, fieldName, errorKey) {
       ref = nonEmptyTrimmed(entry.ref)
       if (!ref) throw { [errorKey]: `${fieldName}[${i}].ref must be a non-empty string when provided` }
     }
-    out.push({ key, destination, fencing: entry.fencing, state: entry.state, ...(ref !== undefined ? { ref } : {}) })
+    let proof
+    if (entry.proof !== undefined) {
+      proof = normalizeEffectProof(entry.proof, `${fieldName}[${i}].proof`, errorKey)
+    }
+    out.push({ key, destination, fencing: entry.fencing, state: entry.state, ...(ref !== undefined ? { ref } : {}), ...(proof !== undefined ? { proof } : {}) })
   }
   return out
+}
+
+function verifyEffectEntry(fx, { card, liveContext }) {
+  if (!liveContext) return checkStructuralEffectProof(fx, card)
+  const key = JSON.stringify([card, fx])
+  if (liveContext.effectCache.has(key)) return liveContext.effectCache.get(key)
+  const verdict = verifyEffectReadbackProof(fx, { card, ...liveContext })
+  liveContext.effectCache.set(key, verdict)
+  return verdict
 }
 
 function checkTransferRecord(transfer, expectedOwner, expectedHost) {
@@ -138,7 +151,7 @@ function checkTransferRecord(transfer, expectedOwner, expectedHost) {
   return { ok: true }
 }
 
-function buildFencingCoverage(oldEffects, newEffects = undefined) {
+function buildFencingCoverage(oldEffects, newEffects = undefined, { card = null, liveContext = null } = {}) {
   const unfenced = new Set()
   const unknown = new Set()
   const fenced = new Set()
@@ -147,7 +160,12 @@ function buildFencingCoverage(oldEffects, newEffects = undefined) {
     for (const fx of list) {
       if (fx.fencing === "unfenced") unfenced.add(fx.destination)
       else if (fx.fencing === "unknown") unknown.add(fx.destination)
-      else fenced.add(fx.destination)
+      else {
+        const verified = verifyEffectEntry(fx, { card, liveContext })
+        if (verified.ok) fenced.add(fx.destination)
+        else if (verified.fencing === "unfenced") unfenced.add(fx.destination)
+        else unknown.add(fx.destination)
+      }
     }
   }
   for (const d of [...unfenced, ...unknown]) fenced.delete(d)
@@ -163,7 +181,7 @@ function buildFencingCoverage(oldEffects, newEffects = undefined) {
   }
 }
 
-function evaluateTransfer(transfer, expectedOwner, expectedHost) {
+function evaluateTransfer(transfer, expectedOwner, expectedHost, { card, liveContext }) {
   const valid = checkTransferRecord(transfer, expectedOwner, expectedHost)
   if (!valid.ok) {
     const hold = { code: "invalid_transfer_record", detail: valid.reason }
@@ -184,10 +202,14 @@ function evaluateTransfer(transfer, expectedOwner, expectedHost) {
     for (const fx of transfer.oldEffects) {
       if (fx.fencing === "unfenced") holds.push({ code: "unfenced_destination", key: fx.key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${fx.key} is unfenced and not covered by lease fencing` })
       else if (fx.fencing === "unknown") holds.push({ code: "unknown_destination_fencing", key: fx.key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${fx.key} has unknown fencing and is not covered by lease fencing` })
+      else {
+        const verified = verifyEffectEntry(fx, { card, liveContext })
+        if (!verified.ok) holds.push({ code: verified.code, key: fx.key, destination: fx.destination, detail: verified.detail })
+      }
       if (fx.state === "unknown") holds.push({ code: "uncertain_effect_outcome", key: fx.key, destination: fx.destination, detail: `effect ${fx.key} on ${fx.destination} has an unknown pre-transfer outcome` })
     }
   }
-  const fencingCoverage = buildFencingCoverage(transfer.oldEffects)
+  const fencingCoverage = buildFencingCoverage(transfer.oldEffects, undefined, { card, liveContext })
   if (holds.length > 0) {
     return {
       state: "transfer_held",
@@ -223,7 +245,7 @@ function summarizeTransfer(transfer, transferToken, assessment) {
   }
 }
 
-function reconcileTransferEffects(oldEffects, newEffects) {
+function reconcileTransferEffects(oldEffects, newEffects, { card, liveContext }) {
   const holds = []
   const reconciled = []
   if (oldEffects === null) holds.push({ code: "missing_old_effect_readback", detail: "pre-transfer effect readback has not been recorded" })
@@ -243,6 +265,10 @@ function reconcileTransferEffects(oldEffects, newEffects) {
         holds.push({ code: "unexpected_effect_readback", key, destination: newFx.destination, detail: `successor readback reported unrecorded effect ${key} on ${newFx.destination} (state ${newFx.state})` })
         if (newFx.fencing === "unfenced") holds.push({ code: "unfenced_destination", key, destination: newFx.destination, detail: `destination ${newFx.destination} for effect ${key} is unfenced and not covered by lease fencing` })
         else if (newFx.fencing === "unknown") holds.push({ code: "unknown_destination_fencing", key, destination: newFx.destination, detail: `destination ${newFx.destination} for effect ${key} has unknown fencing and is not covered by lease fencing` })
+        else {
+          const verified = verifyEffectEntry(newFx, { card, liveContext })
+          if (!verified.ok) holds.push({ code: verified.code, key, destination: newFx.destination, detail: verified.detail })
+        }
         if (newFx.state === "unknown") holds.push({ code: "uncertain_effect_outcome", key, destination: newFx.destination, detail: `effect ${key} on ${newFx.destination} has an unknown post-transfer outcome` })
         continue
       }
@@ -253,6 +279,9 @@ function reconcileTransferEffects(oldEffects, newEffects) {
           hold({ code: "unfenced_destination", key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${key} is unfenced and not covered by lease fencing` })
         } else if (fx.fencing === "unknown") {
           hold({ code: "unknown_destination_fencing", key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${key} has unknown fencing and is not covered by lease fencing` })
+        } else {
+          const verified = verifyEffectEntry(fx, { card, liveContext })
+          if (!verified.ok) hold({ code: verified.code, key, destination: fx.destination, detail: verified.detail })
         }
       }
       if (oldFx.state === "unknown" || newFx.state === "unknown") {
@@ -264,6 +293,9 @@ function reconcileTransferEffects(oldEffects, newEffects) {
         hold({ code: "effect_readback_mismatch", key, destination: newFx.destination, detail: `effect ${key} on ${newFx.destination} changed from ${oldFx.state} to ${newFx.state}` })
       } else if (oldFx.state !== "unknown" && newFx.state !== "unknown" && (oldFx.ref ?? null) !== (newFx.ref ?? null)) {
         hold({ code: "effect_readback_mismatch", key, destination: newFx.destination, detail: `effect ${key} on ${newFx.destination} ref changed from ${oldFx.ref ?? "none"} to ${newFx.ref ?? "none"}` })
+      } else if (!keyHeld && oldFx.fencing === "fenced" && newFx.fencing === "fenced") {
+        const aligned = checkReconciledProofs(oldFx, newFx, { live: Boolean(liveContext), authorityGitDir: liveContext?.authorityGitDir ?? null, env: liveContext?.env, spawn: liveContext?.spawn })
+        if (!aligned.ok) hold({ code: "effect_readback_mismatch", key, destination: newFx.destination, detail: aligned.detail })
       }
       if (!keyHeld) {
         reconciled.push({
@@ -278,7 +310,7 @@ function reconcileTransferEffects(oldEffects, newEffects) {
       }
     }
   }
-  return { ok: holds.length === 0, holds, reconciled, fencingCoverage: buildFencingCoverage(oldEffects, newEffects) }
+  return { ok: holds.length === 0, holds, reconciled, fencingCoverage: buildFencingCoverage(oldEffects, newEffects, { card, liveContext }) }
 }
 
 function dedupeHolds(holds) {
@@ -315,8 +347,8 @@ function normalizePushEvidence(push, lastPushMs) {
  * `held` (local active owner within the two-hour window), or `unknown` (push history or owner liveness could not be verified,
  * with explicit `uncertainty` entries; takeover is refused).
  */
-export function assessLease({ claim, now, lastPushMs = null, push = null, ownerEnded = false, owner = null }) {
-  if (claim.transfer !== undefined) return evaluateTransfer(claim.transfer, claim.owner, claim.host)
+export function assessLease({ claim, now, lastPushMs = null, push = null, ownerEnded = false, owner = null, liveContext = null }) {
+  if (claim.transfer !== undefined) return evaluateTransfer(claim.transfer, claim.owner, claim.host, { card: claim.card, liveContext })
   const ownerInfo = normalizeOwnerEvidence(owner, ownerEnded)
   if (ownerInfo.state === "ended") return { state: "ownerless", why: "the session that owns it has ended" }
   const pushInfo = normalizePushEvidence(push, lastPushMs)
@@ -469,17 +501,30 @@ function resolveAuthority({ paths, authority, host, env }) {
   return { kind: "local", host: pickHost(host, null) }
 }
 
-function cleanGitEnv(env) {
-  const out = { ...(env ?? process.env), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }
-  for (const key of GIT_STRIP_ENV) delete out[key]
-  return out
+function resolveLiveAuthorityGitDir(auth, { env, spawn }) {
+  if (auth.kind !== "git") return null
+  const resolved = resolveLocalBareAuthority(auth.repo, auth.remote, { env, spawn })
+  return resolved.ok ? resolved.gitDir : null
+}
+
+function buildLiveContext({ auth, fromToken, transferToken, acceptedOid = null, env, spawn }) {
+  return {
+    authorityGitDir: resolveLiveAuthorityGitDir(auth, { env, spawn }),
+    fromToken,
+    transferToken,
+    acceptedOid,
+    env,
+    spawn,
+    effectCache: new Map(),
+    destCache: new Map(),
+  }
 }
 
 function runGit(repo, args, { env, input, spawn }) {
   const run = spawn("git", ["-C", repo, ...args], {
     encoding: "utf8",
     input,
-    env: cleanGitEnv(env),
+    env: cleanAllGitEnv(env),
     timeout: 30_000,
     windowsHide: true,
   })
@@ -628,12 +673,15 @@ async function withLeaseLock(lockFile, work, { timeoutMs, pollMs, env }) {
   }
 }
 
-async function decideClaim({ existing, card, owner, host, repo, branch, now, env, push, spawn, allowTakeover }) {
+async function decideClaim({ existing, existingToken, auth, card, owner, host, repo, branch, now, env, push, spawn, allowTakeover }) {
   const claims = existing ? [existing] : []
   const isTransferring = existing?.transfer !== undefined
   const ownerInfo = existing && !isTransferring ? await inspectOwner(existing, { currentHost: host, env }) : null
   const pushInfo = existing && !isTransferring ? invokePush(push, existing, { now, env, spawn }) : null
-  const assess = (c) => assessLease({ claim: c, now, push: pushInfo, owner: ownerInfo })
+  const liveContext = isTransferring
+    ? buildLiveContext({ auth, fromToken: existing.transfer.fromToken, transferToken: existingToken, env, spawn })
+    : null
+  const assess = (c) => assessLease({ claim: c, now, push: pushInfo, owner: ownerInfo, liveContext })
   const result = takeClaim({ claims, card, owner, host, repo, branch, now, assess, allowTakeover })
   if (!result.taken) {
     const { assessment } = result
@@ -679,12 +727,12 @@ async function decideClaim({ existing, card, owner, host, repo, branch, now, env
 const sameClaim = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 const localLeaseToken = (claim) => createHash("sha256").update(JSON.stringify(claim)).digest("hex")
 
-function matchLeaseToken({ card, owner, host, leaseToken, currentClaim, currentToken }) {
+function matchLeaseToken({ card, owner, host, leaseToken, currentClaim, currentToken, liveContext }) {
   if (!currentClaim) return { valid: false, reason: "no_lease", card, currentOwner: null, currentHost: null, currentToken: null }
   const currentHost = currentClaim.host ?? null
   if (currentToken !== leaseToken) return { valid: false, reason: "stale_token", card, currentOwner: currentClaim.owner, currentHost, currentToken }
   if (currentClaim.transfer !== undefined) {
-    const assessment = evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host)
+    const assessment = evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host, { card, liveContext })
     return { valid: false, reason: "transfer_in_progress", card, currentOwner: currentClaim.owner, currentHost, currentToken, transferState: assessment.state }
   }
   if (currentClaim.owner !== owner) return { valid: false, reason: "owner_mismatch", card, currentOwner: currentClaim.owner, currentHost, currentToken }
@@ -703,7 +751,7 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       const current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card, env, spawn })
       try {
-        const decision = await decideClaim({ existing: current.claim, card, owner, host: auth.host, repo, branch, now, env, push, spawn, allowTakeover })
+        const decision = await decideClaim({ existing: current.claim, existingToken: current.exists ? current.oid : null, auth, card, owner, host: auth.host, repo, branch, now, env, push, spawn, allowTakeover })
         if (!decision.taken) return decision.reply
         const pushed = commitGitClaim({ repo: auth.repo, remote: auth.remote, card, oid: current.oid, nextClaim: decision.nextClaim, env, spawn })
         if (pushed.ok) return { ...decision.reply, leaseToken: pushed.commit }
@@ -718,7 +766,7 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
     const initialClaims = await readClaims(resolvedPaths)
     const expected = initialClaims.find((c) => c.card === card) ?? null
-    const decision = await decideClaim({ existing: expected, card, owner, host: auth.host, repo, branch, now, env, push, spawn, allowTakeover })
+    const decision = await decideClaim({ existing: expected, existingToken: expected ? localLeaseToken(expected) : null, auth, card, owner, host: auth.host, repo, branch, now, env, push, spawn, allowTakeover })
     if (!decision.taken) return decision.reply
     const committed = await withLeaseLock(lockFile, async () => {
       const latest = await readClaims(resolvedPaths)
@@ -733,9 +781,12 @@ export async function claimCard({ paths, authority, host, card, owner, repo, bra
   throw { leasesAuthorityUnavailable: "local lease store remained under contention after repeated compare-and-swap attempts" }
 }
 
-function snapshotOf(claim, token) {
+function snapshotOf(claim, token, { auth, env, spawn }) {
   if (!claim) return { currentClaim: null, currentOwner: null, currentHost: null, currentToken: null }
-  const state = claim.transfer !== undefined ? evaluateTransfer(claim.transfer, claim.owner, claim.host).state : undefined
+  const liveContext = claim.transfer !== undefined
+    ? buildLiveContext({ auth, fromToken: claim.transfer.fromToken, transferToken: token, env, spawn })
+    : null
+  const state = claim.transfer !== undefined ? evaluateTransfer(claim.transfer, claim.owner, claim.host, { card: claim.card, liveContext }).state : undefined
   return { currentClaim: claim, currentOwner: claim.owner, currentHost: claim.host ?? null, currentToken: token, ...(state ? { state } : {}) }
 }
 
@@ -743,14 +794,14 @@ async function readLatestSnapshot({ auth, resolvedPaths, card, env, spawn }) {
   if (auth.kind === "git") {
     const latest = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card, env, spawn })
     try {
-      return snapshotOf(latest.claim, latest.exists ? latest.oid : null)
+      return snapshotOf(latest.claim, latest.exists ? latest.oid : null, { auth, env, spawn })
     } finally {
       latest.cleanup()
     }
   }
   const claims = await readClaims(resolvedPaths)
   const claim = claims.find((c) => c.card === card) ?? null
-  return snapshotOf(claim, claim ? localLeaseToken(claim) : null)
+  return snapshotOf(claim, claim ? localLeaseToken(claim) : null, { auth, env, spawn })
 }
 
 function conflictReply({ card, flag, latest, statusLine }) {
@@ -766,13 +817,16 @@ function conflictReply({ card, flag, latest, statusLine }) {
   }
 }
 
-function planTransferInitiation({ currentClaim, currentToken, card, owner, host, authorityKind, leaseToken, toOwners, toHosts, hostRelease, oldEffects, now }) {
+function planTransferInitiation({ currentClaim, currentToken, card, owner, host, auth, leaseToken, toOwners, toHosts, hostRelease, oldEffects, now, env, spawn }) {
   const refuse = (reason, statusLine, extra) => ({ ok: false, reply: { card, initiated: false, reason, ...extra, status: [statusLine] } })
   if (!currentClaim) {
     return refuse("no_lease", `${card}: handoff refused; no active lease exists (run drains leases take first)`, { currentOwner: null, currentHost: null, currentToken: null })
   }
   const currentHost = currentClaim.host ?? null
-  const existingState = currentClaim.transfer !== undefined ? evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host).state : undefined
+  const existingLiveContext = currentClaim.transfer !== undefined
+    ? buildLiveContext({ auth, fromToken: currentClaim.transfer.fromToken, transferToken: currentToken, env, spawn })
+    : null
+  const existingState = currentClaim.transfer !== undefined ? evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host, { card, liveContext: existingLiveContext }).state : undefined
   if (currentToken !== leaseToken) {
     return refuse("stale_token", `${card}: handoff refused; token is stale for current owner ${currentClaim.owner} (inspect drains leases status for the live token)`, { currentOwner: currentClaim.owner, currentHost, currentToken, ...(existingState ? { state: existingState } : {}) })
   }
@@ -794,7 +848,7 @@ function planTransferInitiation({ currentClaim, currentToken, card, owner, host,
   if (!nextToOwners) {
     return refuse("transfer_scope_required", `${card}: handoff refused; opening a planned handoff requires --to-owner <session id>`, { currentOwner: currentClaim.owner, currentHost, currentToken })
   }
-  const nextToHosts = toHosts ?? (updating ? existing.toHosts : (authorityKind === "git" ? null : [host]))
+  const nextToHosts = toHosts ?? (updating ? existing.toHosts : (auth.kind === "git" ? null : [host]))
   if (!nextToHosts) {
     return refuse("transfer_scope_required", `${card}: handoff refused; opening a planned handoff on a shared Git authority requires --to-host <host>`, { currentOwner: currentClaim.owner, currentHost, currentToken })
   }
@@ -806,7 +860,7 @@ function planTransferInitiation({ currentClaim, currentToken, card, owner, host,
   const nextHostRelease = hostRelease !== undefined ? hostRelease : (updating ? existing.hostRelease : "incomplete")
   const nextOldEffects = oldEffects !== undefined ? oldEffects : (updating ? existing.oldEffects : null)
   if (updating && sameClaim(nextToOwners, existing.toOwners) && sameClaim(nextToHosts, existing.toHosts) && nextHostRelease === existing.hostRelease && sameClaim(nextOldEffects, existing.oldEffects)) {
-    const evalCurrent = evaluateTransfer(existing, currentClaim.owner, currentClaim.host)
+    const evalCurrent = evaluateTransfer(existing, currentClaim.owner, currentClaim.host, { card, liveContext: existingLiveContext })
     return refuse("no_transfer_change", `${card}: handoff unchanged; active transfer token ${currentToken.slice(0, 12)} already records this scope, release, and effect readback`, {
       currentOwner: currentClaim.owner,
       currentHost,
@@ -840,7 +894,14 @@ function planTransferInitiation({ currentClaim, currentToken, card, owner, host,
     revision: (currentClaim.revision ?? 0) + 1,
     transfer: nextTransfer,
   }
-  const evaluation = evaluateTransfer(nextTransfer, owner, fromHost)
+  const nextLiveContext = buildLiveContext({
+    auth,
+    fromToken: nextTransfer.fromToken,
+    transferToken: updating ? currentToken : null,
+    env,
+    spawn,
+  })
+  const evaluation = evaluateTransfer(nextTransfer, owner, fromHost, { card, liveContext: nextLiveContext })
   return { ok: true, updating, previousToken: currentToken, nextClaim, nextTransfer, evaluation }
 }
 
@@ -907,13 +968,15 @@ export async function initiateTransfer({ paths, authority, host, card, owner, le
         card: cleanCard,
         owner: cleanOwner,
         host: auth.host,
-        authorityKind: auth.kind,
+        auth,
         leaseToken: cleanToken,
         toOwners: normToOwners,
         toHosts: normToHosts,
         hostRelease,
         oldEffects: normOldEffects,
         now,
+        env,
+        spawn,
       })
       if (!plan.ok) return plan.reply
       pushed = commitGitClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, oid: current.oid, nextClaim: plan.nextClaim, env, spawn, message: `handoff ${cleanCard}` })
@@ -934,13 +997,15 @@ export async function initiateTransfer({ paths, authority, host, card, owner, le
     card: cleanCard,
     owner: cleanOwner,
     host: auth.host,
-    authorityKind: auth.kind,
+    auth,
     leaseToken: cleanToken,
     toOwners: normToOwners,
     toHosts: normToHosts,
     hostRelease,
     oldEffects: normOldEffects,
     now,
+    env,
+    spawn,
   })
   if (!plan.ok) return plan.reply
   const committed = await withLeaseLock(lockFile, async () => {
@@ -955,7 +1020,7 @@ export async function initiateTransfer({ paths, authority, host, card, owner, le
   return onConflict()
 }
 
-function planTransferAcceptance({ currentClaim, currentToken, card, owner, host, transferToken, newEffects, repo, branch, now }) {
+function planTransferAcceptance({ currentClaim, currentToken, card, owner, host, auth, transferToken, newEffects, repo, branch, now, env, spawn }) {
   const refuse = (reason, statusLine, extra) => ({ ok: false, reply: { card, transferred: false, reason, ...extra, status: [statusLine] } })
   if (!currentClaim) {
     return refuse("no_lease", `${card}: transfer acceptance refused; no lease exists on this card`, { currentOwner: null, currentHost: null, currentToken: null })
@@ -968,7 +1033,8 @@ function planTransferAcceptance({ currentClaim, currentToken, card, owner, host,
       : `${card}: transfer acceptance refused; no planned handoff is active (current owner ${currentClaim.owner})`
     return refuse("no_active_transfer", note, { currentOwner: currentClaim.owner, currentHost, currentToken, alreadyAcceptedByCaller })
   }
-  const transferEval = evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host)
+  const liveContext = buildLiveContext({ auth, fromToken: currentClaim.transfer?.fromToken ?? null, transferToken: currentToken, env, spawn })
+  const transferEval = evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host, { card, liveContext })
   if (currentToken !== transferToken) {
     return refuse("stale_transfer_token", `${card}: transfer acceptance refused; transfer token is stale (run drains leases status for the live transfer token)`, {
       currentOwner: currentClaim.owner,
@@ -1017,7 +1083,7 @@ function planTransferAcceptance({ currentClaim, currentToken, card, owner, host,
       fencingCoverage: transferEval.fencingCoverage,
     })
   }
-  const fxEval = reconcileTransferEffects(transfer.oldEffects, newEffects)
+  const fxEval = reconcileTransferEffects(transfer.oldEffects, newEffects, { card, liveContext })
   const holds = dedupeHolds([...transferEval.holds, ...fxEval.holds])
   if (holds.length > 0) {
     const why = holds.map((h) => h.detail).join("; ")
@@ -1110,11 +1176,14 @@ export async function acceptTransfer({ paths, authority, host, card, owner, tran
         card: cleanCard,
         owner: cleanOwner,
         host: auth.host,
+        auth,
         transferToken: cleanToken,
         newEffects: normNewEffects,
         repo,
         branch,
         now,
+        env,
+        spawn,
       })
       if (!plan.ok) return plan.reply
       pushed = commitGitClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, oid: current.oid, nextClaim: plan.nextClaim, env, spawn, message: `accept ${cleanCard}` })
@@ -1135,11 +1204,14 @@ export async function acceptTransfer({ paths, authority, host, card, owner, tran
     card: cleanCard,
     owner: cleanOwner,
     host: auth.host,
+    auth,
     transferToken: cleanToken,
     newEffects: normNewEffects,
     repo,
     branch,
     now,
+    env,
+    spawn,
   })
   if (!plan.ok) return plan.reply
   const committed = await withLeaseLock(lockFile, async () => {
@@ -1164,14 +1236,21 @@ export async function verifyLease({ paths, authority, host, card, owner, leaseTo
   if (auth.kind === "git") {
     const current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card, env, spawn })
     try {
-      return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: current.claim, currentToken: current.exists ? current.oid : null })
+      const liveContext = current.claim?.transfer !== undefined
+        ? buildLiveContext({ auth, fromToken: current.claim.transfer.fromToken, transferToken: current.oid, env, spawn })
+        : null
+      return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: current.claim, currentToken: current.exists ? current.oid : null, liveContext })
     } finally {
       current.cleanup()
     }
   }
   const claims = await readClaims(resolvedPaths)
   const existing = claims.find((c) => c.card === card) ?? null
-  return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: existing, currentToken: existing ? localLeaseToken(existing) : null })
+  const existingToken = existing ? localLeaseToken(existing) : null
+  const liveContext = existing?.transfer !== undefined
+    ? buildLiveContext({ auth, fromToken: existing.transfer.fromToken, transferToken: existingToken, env, spawn })
+    : null
+  return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: existing, currentToken: existingToken, liveContext })
 }
 
 /** Reads the authoritative claims store and judges every claim against GitHub's last push, its owner's history, and any durable planned transfer boundary. */
@@ -1186,7 +1265,10 @@ export async function leaseStatus({ paths, authority, host, now = Date.now(), en
     const isTransferring = claim.transfer !== undefined
     const ownerInfo = isTransferring ? null : await inspectOwner(claim, { currentHost: auth.host, env })
     const pushInfo = isTransferring ? null : invokePush(push, claim, { now, env, spawn })
-    const assessment = assessLease({ claim, now, push: pushInfo, owner: ownerInfo })
+    const liveContext = isTransferring
+      ? buildLiveContext({ auth, fromToken: claim.transfer.fromToken, transferToken: leaseToken, env, spawn })
+      : null
+    const assessment = assessLease({ claim, now, push: pushInfo, owner: ownerInfo, liveContext })
     const validTransfer = isTransferring && assessment.holds?.[0]?.code !== "invalid_transfer_record"
     leases.push({
       card: claim.card,
@@ -1206,7 +1288,8 @@ function holdLeaseResult(card, code, reason) {
   return { state: "held", card, code, reason }
 }
 
-function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, now, repo, env, spawn }) {
+function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, now, auth, env, spawn }) {
+  const repo = auth.repo
   const tf = claim.transferredFrom
   if (!isPlainObject(tf) || "transferredFrom" in tf || !isExactTrimmed(tf.fromOwner)) {
     return { ok: false, code: "invalid_transfer_record", detail: `transferredFrom on ${card} is malformed` }
@@ -1230,8 +1313,8 @@ function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, no
   } catch (error) {
     return { ok: false, code: "unverified_transfer_effects", detail: error.leasesAuthorityInvalid }
   }
-  const fxEval = reconcileTransferEffects(normOld, normNew)
-  if (!sameClaim(normOld, tf.oldEffects) || !sameClaim(normNew, tf.newEffects) || !fxEval.ok || !sameClaim(tf.reconciledEffects, fxEval.reconciled) || !sameClaim(tf.fencingCoverage, fxEval.fencingCoverage)) {
+  const structuralFxEval = reconcileTransferEffects(normOld, normNew, { card, liveContext: null })
+  if (!sameClaim(normOld, tf.oldEffects) || !sameClaim(normNew, tf.newEffects) || !structuralFxEval.ok || !sameClaim(tf.reconciledEffects, structuralFxEval.reconciled) || !sameClaim(tf.fencingCoverage, structuralFxEval.fencingCoverage)) {
     return { ok: false, code: "unverified_transfer_effects", detail: `transferredFrom effect readback or fencing coverage on ${card} is unverified` }
   }
   const parentsRun = runGit(repo, ["rev-list", "--parents", "-n", "1", oid], { env, spawn })
@@ -1252,9 +1335,9 @@ function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, no
   if (parentClaim.transfer === undefined) {
     return { ok: false, code: "unverified_transfer_lineage", detail: `parent commit for ${card} is not a transfer commit` }
   }
-  const parentEval = evaluateTransfer(parentClaim.transfer, parentClaim.owner, parentClaim.host)
+  const parentStructural = evaluateTransfer(parentClaim.transfer, parentClaim.owner, parentClaim.host, { card, liveContext: null })
   const pt = parentClaim.transfer
-  if (parentEval.state !== "transferring" || parentClaim.owner !== tf.fromOwner || parentClaim.host !== tf.fromHost || pt.fromToken !== tf.fromToken || pt.initiatedAt !== tf.initiatedAt || !pt.toOwners.includes(claim.owner) || !pt.toHosts.includes(claim.host) || !sameClaim(pt.oldEffects, tf.oldEffects)) {
+  if (parentStructural.state !== "transferring" || parentClaim.owner !== tf.fromOwner || parentClaim.host !== tf.fromHost || pt.fromToken !== tf.fromToken || pt.initiatedAt !== tf.initiatedAt || !pt.toOwners.includes(claim.owner) || !pt.toHosts.includes(claim.host) || !sameClaim(pt.oldEffects, tf.oldEffects)) {
     return { ok: false, code: "unverified_transfer_lineage", detail: `parent transfer commit for ${card} disagrees with accepted owner, host, scope, or readback` }
   }
   if (!COMMIT_OID.test(tf.fromToken) || runGit(repo, ["merge-base", "--is-ancestor", tf.fromToken, tf.transferToken], { env, spawn }).status !== 0) {
@@ -1272,6 +1355,12 @@ function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, no
   }
   if (fromClaim.owner !== tf.fromOwner || fromClaim.host !== tf.fromHost || fromClaim.transfer !== undefined) {
     return { ok: false, code: "unverified_transfer_lineage", detail: `predecessor lease commit for ${card} does not prove prior exclusive ownership` }
+  }
+  const liveContext = buildLiveContext({ auth, fromToken: tf.fromToken, transferToken: tf.transferToken, acceptedOid: oid, env, spawn })
+  const liveFxEval = reconcileTransferEffects(normOld, normNew, { card, liveContext })
+  const parentLive = evaluateTransfer(parentClaim.transfer, parentClaim.owner, parentClaim.host, { card, liveContext })
+  if (!liveFxEval.ok || parentLive.state !== "transferring" || !sameClaim(tf.reconciledEffects, liveFxEval.reconciled) || !sameClaim(tf.fencingCoverage, liveFxEval.fencingCoverage)) {
+    return { ok: false, code: "unverified_transfer_effects", detail: `transferredFrom live fenced-destination verification failed on ${card}` }
   }
   return { ok: true, cutover: { from: expectedPredecessor, to: claim.owner, confirmedAt: tf.acceptedAt } }
 }
@@ -1315,7 +1404,8 @@ export function inspectLeaseTransfer({ paths, authority, host, card, expectedPre
       return holdLeaseResult(cleanCard, "lease_authority_invalid", `lease claim for ${cleanCard} has missing owner/host or invalid claimedAt; inspect refs/leases/* and run drains leases status`)
     }
     if (claim.transfer !== undefined) {
-      const assessment = evaluateTransfer(claim.transfer, claim.owner, claim.host)
+      const liveContext = buildLiveContext({ auth, fromToken: claim.transfer.fromToken, transferToken: oid, env, spawn })
+      const assessment = evaluateTransfer(claim.transfer, claim.owner, claim.host, { card: cleanCard, liveContext })
       if (assessment.state === "transferring") {
         return holdLeaseResult(cleanCard, "transferring", `run drains leases accept --card ${cleanCard} --owner ${claim.transfer.toOwners[0]} --token ${oid} --effects <file> (handoff awaiting acceptance)`)
       }
@@ -1331,7 +1421,7 @@ export function inspectLeaseTransfer({ paths, authority, host, card, expectedPre
     if (claim.owner.toLowerCase() === expected.toLowerCase() || claim.transferredFrom === undefined) {
       return holdLeaseResult(cleanCard, "owner_mismatch", `card ${cleanCard} is owned by ${claim.owner}, not ${expected}, without a verified planned handoff; run drains leases status`)
     }
-    const verified = verifyTransferredFromRecord({ claim, oid, card: cleanCard, expectedPredecessor: expected, now, repo: auth.repo, env, spawn })
+    const verified = verifyTransferredFromRecord({ claim, oid, card: cleanCard, expectedPredecessor: expected, now, auth, env, spawn })
     if (!verified.ok) {
       const fix = verified.code === "predecessor_mismatch"
         ? "run drains leases status and update schedules.json"
