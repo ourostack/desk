@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1271 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1183, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1270 — 2026-12-17
 
 Separated blind `desk:observer` deliverable judgment from launcher-recorded execution facts on `drains launch` ([launch.js](mcp/src/runtime/launch.js), [org-launch.js](mcp/src/runtime/org-launch.js), [keep-the-work-moving.md](docs/keep-the-work-moving.md), Addresses #2789). Single-job, per-role, and organization-critic observer runs now receive a launcher-generated `execution-facts.json` alongside `file-digests.json` that records only enforced launcher/host-CLI controls and verified structured host CLI tool telemetry (degrading fail-closed to `unobserved` on empty, truncated, malformed, incomplete, summary-only, offsite, or adopted runs, without leaking worker prose or automated check verdicts) while listing unenforced or unlogged runtime properties explicitly in `notEnforcedOrUnobserved`. Observer prompts verify deliverable requirements against exported files, diffs, and `file-digests.json`, verify stated runtime or process requirements strictly against `execution-facts.json`, and surface observer `unobserved` rejections in `holdReason`, `verification.observerReason`, `status`, receipts, and `log.md`.
