@@ -104,7 +104,7 @@ The first `briefRules` entry is a `Desk-Task: <track>/<slug>` line, which must b
 
 The mapper also adds the rule `Never call task_signoff.` to `briefRules`, and it is always there, with or without the `Desk-Task` line. Copy it into every brief the same way: only the main agent records the operator's answer to a delivery, so a child never calls `task_signoff`.
 
-The mapper's `briefRules` also carry the scratch sentence from `work-orchestration` ("Write down the exact path of everything you create..."). Copy it into every brief the same way, whether or not the brief mentions scratch: a reviewer may make a temporary copy unasked, and a deletion through a shell variable stops Claude Code for approval.
+Copy the mapper's scratch and process cleanup rules into every brief, even for a read-only review. A reviewer may create a temporary copy or start a test server. The brief must tell them what to leave in place and how to verify that their own processes exited.
 
 The mapper's `briefRules` also carry `work-orchestration`'s visual-proof sentence ("Capture visual proof as you go..."). Copy it into every brief the same way, and check the Evidence list it asks for when you integrate each return.
 
