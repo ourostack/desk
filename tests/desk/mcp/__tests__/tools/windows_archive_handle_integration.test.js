@@ -258,7 +258,7 @@ if (process.platform === "win32") {
 }
 
 test("actual Windows: candidate refuses a destination occupied after the real freshness check",
-  { skip: process.platform !== "win32", timeout: 35000 }, async () => {
+  { skip: process.platform !== "win32", timeout: 60000 }, async () => {
     const f = await harness.fixture("candidate-late-occupied", { onGit: true, status: "done" })
     const original = await fs.readFile(f.card), foreign = Buffer.from("OWNED_INDEPENDENT_OCCUPIED_DESTINATION\n")
     const head = harness.git(f.root, "rev-parse", "HEAD"), index = harness.git(f.root, "ls-files", "-s")
@@ -291,7 +291,7 @@ test("actual Windows: candidate refuses a destination occupied after the real fr
   })
 
 test("actual Windows: candidate preserves payload through Unicode and PowerShell-metacharacter path components",
-  { skip: process.platform !== "win32", timeout: 35000 }, async () => {
+  { skip: process.platform !== "win32", timeout: 60000 }, async () => {
     const f = await harness.fixture("candidate-\u8eab\u4efd's & $(literal)", { status: "done" })
     const original = await fs.readFile(f.card), companion = await fs.readFile(path.join(f.src, "companion.txt"))
     const result = await harness.archiveOwned(f, { input: { track: "t", slug: harness.SLUG } }, {
@@ -305,7 +305,7 @@ test("actual Windows: candidate preserves payload through Unicode and PowerShell
   })
 
 test("actual Windows: native capture defers an absent parent until the real operation creates it",
-  { skip: process.platform !== "win32", timeout: 35000 }, async () => {
+  { skip: process.platform !== "win32", timeout: 60000 }, async () => {
     const f = await harness.fixture("candidate-missing-destination-parent", { status: "done" })
     const parent = path.dirname(f.dst), original = await fs.readFile(f.card)
     assert.deepEqual(await fs.readdir(parent), [])
@@ -342,7 +342,7 @@ async function substituteOwnedSource(f, reparse) {
 
 for (const stage of ["capture_before_prepare", "prepare_before_admit", "freshness_before_delete", "reparse_before_delete"]) {
   test(`actual Windows: candidate rejects source substitution at ${stage}`,
-    { skip: process.platform !== "win32", timeout: 35000 }, async () => {
+    { skip: process.platform !== "win32", timeout: 60000 }, async () => {
       const f = await harness.fixture(`candidate-${stage}`, { status: "done" })
       const requests = await harness.requests(f)
       let substitution, callbacks = 0

@@ -11,7 +11,7 @@ if (process.platform === "win32") {
   await import("./archive_handoff_qualification.test.js")
 }
 const nativeCase = (name, body) => test(`actual Windows production default: ${name}`,
-  { skip: process.platform !== "win32", timeout: 35000 }, body)
+  { skip: process.platform !== "win32", timeout: 60000 }, body)
 
 nativeCase("occupied destination after real freshness refuses without publication", async () => {
   const f = await harness.fixture("source-late-occupied", { onGit: true, status: "done" })

@@ -1033,3 +1033,67 @@ Refuse 'delete_open' 'api' 32
     failure: { phase: "delete_open", kind: "api", code: 32 },
   })
 })
+
+test("production transport synthetic: pins Windows PowerShell PSModulePath, resolves SystemRoot case-insensitively, and uses 45 s capture readiness", async () => {
+  const callerEnv = { systemroot: "D:\\Win", psmodulepath: "C:\\Program Files\\PowerShell\\7\\Modules", PSModulePath: "C:\\Modules\\az", KEEP: "1" }
+  const f = fakeNative()
+  f.dependencies.env = callerEnv
+  const session = await openArchiveHandleSession(pair, f.dependencies)
+  assert.equal(f.args().executable, "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+  assert.equal(f.args().settings.env.PSModulePath, "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\Modules")
+  assert.equal(Object.keys(f.args().settings.env).filter(key => key.toLowerCase() === "psmodulepath").length, 1)
+  assert.equal(f.args().settings.env.KEEP, "1")
+  assert.equal(callerEnv.PSModulePath, "C:\\Modules\\az", "caller env must not be mutated")
+  assert.equal(session.receipt.bounds.readinessMs, 45000)
+  assert.equal(session.receipt.bounds.ackAndCloseMs, 5000)
+  assert.equal(session.receipt.bounds.closeGraceMs, 2000)
+  assert.equal(session.receipt.bounds.retirementMs, 2000)
+  await session.close()
+  for (const badEnv of [{ SystemRoot: "" }, { SystemRoot: 42 }]) {
+    await assert.rejects(openArchiveHandleSession(pair, { ...fakeNative().dependencies, env: badEnv }), /system runtime unavailable/u)
+  }
+})
+
+for (const scenario of [
+  { name: "awaiting_spawn", emitSpawn: false, writeResult: "none", partial: false, exitBeforeTimeout: null },
+  { name: "awaiting_write_accept", emitSpawn: true, writeResult: "error", partial: false, exitBeforeTimeout: null },
+  { name: "awaiting_first_output", emitSpawn: true, writeResult: "ok", partial: false, exitBeforeTimeout: null },
+  { name: "awaiting_capture_line", emitSpawn: true, writeResult: "ok", partial: true, exitBeforeTimeout: { code: 1, signal: null } },
+]) {
+  test(`production transport synthetic: capture readiness timeout records privacy-safe ${scenario.name} diagnostics`, async () => {
+    const f = fakeNative({ capture() {} })
+    f.child.stdin.write = (text, callback) => {
+      if (scenario.writeResult === "ok") callback?.(null)
+      else if (scenario.writeResult === "error") callback?.(new Error("EPIPE"))
+      if (scenario.partial) f.child.stdout.emit("data", Buffer.from("{\"state\":\"PRIVATE_PARTIAL"))
+      if (scenario.exitBeforeTimeout) f.child.emit("exit", scenario.exitBeforeTimeout.code, scenario.exitBeforeTimeout.signal)
+      return false
+    }
+    const baseSpawn = f.dependencies.spawn
+    f.dependencies.spawn = (executable, argv, settings) => {
+      const child = baseSpawn(executable, argv, settings)
+      if (!scenario.emitSpawn) {
+        child.on = (name, listener) => name === "spawn" ? child : EventEmitter.prototype.on.call(child, name, listener)
+      }
+      return child
+    }
+    await assert.rejects(openArchiveHandleSession(pair, f.dependencies), error => {
+      assert.equal(error.code, "ARCHIVE_NATIVE_MOVE")
+      assert.match(error.message, new RegExp(`capture readiness timeout \\(phase=${scenario.name},`, "u"))
+      assert.equal(Object.isFrozen(error.details), true)
+      assert.equal(error.details.phase, scenario.name)
+      assert.equal(error.details.readinessMs, 45000)
+      assert.equal(error.details.spawned, scenario.emitSpawn)
+      assert.equal(error.details.writeAccepted, scenario.writeResult === "ok")
+      assert.equal(error.details.stdoutBytes > 0, scenario.partial)
+      assert.equal(error.details.stderrBytes, 0)
+      assert.equal(error.details.exited, scenario.exitBeforeTimeout !== null)
+      assert.equal(error.details.exitCode, scenario.exitBeforeTimeout ? scenario.exitBeforeTimeout.code : null)
+      assert.equal(error.details.exitSignal, scenario.exitBeforeTimeout ? scenario.exitBeforeTimeout.signal : null)
+      assert.deepEqual(error.handleReceipt.captureTimeout, error.details)
+      assert.equal(error.message.includes("PRIVATE_"), false)
+      assert.equal(JSON.stringify(error.details).includes("PRIVATE_"), false)
+      return true
+    })
+  })
+}

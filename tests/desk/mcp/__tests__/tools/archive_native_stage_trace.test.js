@@ -274,7 +274,7 @@ test("an unavailable stage program fails typed before any spawn, and only when t
   off.dependencies.spawn = (...a) => { spawns++; return offSpawn(...a) }
   const offError = await openArchiveHandleSession(pair, { ...off.dependencies, buildStageProgram: throwing }).then(() => null, e => e)
   assert.equal(offError.code, "ARCHIVE_NATIVE_MOVE")
-  assert.equal(offError.message, "task_archive: Check the native session handle: native handle capture readiness timeout")
+  assert.match(offError.message, /^task_archive: Check the native session handle: native handle capture readiness timeout \(phase=/u)
   assert.equal(builds, 1)
   assert.equal(spawns, 1)
   assert.equal(createHash("sha256").update(off.argv()[4]).digest("hex"), DEFAULT_SHA)

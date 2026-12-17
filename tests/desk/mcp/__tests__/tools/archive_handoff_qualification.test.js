@@ -162,7 +162,7 @@ async function attempt(action) {
   catch (error) { return { result: null, error: errorData(error) } }
 }
 function scenario(name, body) {
-  test(name, { timeout: 35000 }, async () => {
+  test(name, { timeout: 60000 }, async () => {
     const report = { name, startedAt: new Date().toISOString() }
     try {
       const detail = await body()
