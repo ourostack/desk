@@ -311,13 +311,21 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
   await bootAhead({ env, key: bootKey({ sessionId: "hook-1" }), folder: desk, sessionId: "hook-1" })
   const first = run("copilot-boot-prompt.cjs", { sessionId: "hook-1", cwd: desk, prompt: "hi" })
   if (process.platform === "win32") {
-    assert.equal(first.additionalContext, WINDOWS_BOOT_LINE, "a Windows hook starts no boot: the Desk server does, with the first tool reply")
+    assert.ok(first.additionalContext.startsWith(`${WINDOWS_BOOT_LINE}\n\n`), "a Windows hook starts no boot: the Desk server does, with the first tool reply")
   } else {
     assert.match(first.additionalContext, /^Desk boot \(session start, [\d.]+ s; /u)
     assert.match(first.additionalContext, /Desk boot: (ready|degraded|setup_required)/u)
   }
+  assert.match(first.additionalContext, /load the `plain-language` skill and follow it/u, "first prompt also carries the Plain Language pointer")
   assert.doesNotMatch(first.additionalContext, /session-boot/u, "the agent is never told to run the script")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { sessionId: "hook-1", cwd: desk, prompt: "again" }), {}, "once per session")
+  // When sessionStart already claimed the boot (as on older Copilot builds), the first prompt still carries the Plain Language pointer once.
+  await bootAhead({ env, key: bootKey({ sessionId: "hook-claimed" }), folder: desk, sessionId: "hook-claimed" })
+  claimDelivery(bootPaths({ stateDir: path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk"), key: bootKey({ sessionId: "hook-claimed" }) }))
+  const afterSessionStart = run("copilot-boot-prompt.cjs", { sessionId: "hook-claimed", cwd: desk, prompt: "hi" })
+  assert.match(afterSessionStart.additionalContext, /load the `plain-language` skill and follow it/u)
+  assert.doesNotMatch(afterSessionStart.additionalContext, /Desk boot/u)
+  assert.deepEqual(run("copilot-boot-prompt.cjs", { sessionId: "hook-claimed", cwd: desk, prompt: "again" }), {}, "once per session after claimed boot")
   const session = run("copilot-session-start.cjs", { sessionId: "hook-1", cwd: desk, source: "new" })
   assert.doesNotMatch(session.additionalContext, /Desk boot \(Desk ran it/u, "sessionStart after the prompt hook adds no second copy")
   assert.match(session.additionalContext, /Desk runs the session boot itself, so there is nothing for you to run/u)

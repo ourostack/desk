@@ -29,7 +29,7 @@ process.stdin.on("end", async () => {
     const payload = JSON.parse(input);
     const { sessionId, cwd } = payload;
     // A subagent's brief is its instruction: it gets one short line, once, and no boot of its own.
-    const { CHILD_AGENT_LINE, isChildAgentInput } = require("./lib/child-agent.cjs");
+    const { PLAIN_LANGUAGE_POINTER, CHILD_AGENT_LINE, isChildAgentInput } = require("./lib/child-agent.cjs");
     if (isChildAgentInput(payload)) {
       const { markBootDirected: claimChild } = await import("../mcp/src/runtime/copilot-session.js");
       process.stdout.write(claimChild({ sessionId, env: process.env }) ? `${JSON.stringify({ additionalContext: CHILD_AGENT_LINE })}\n` : "{}\n");
@@ -46,23 +46,26 @@ process.stdin.on("end", async () => {
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      process.stdout.write(markBootDirected({ sessionId, env: process.env }) ? `${JSON.stringify({ additionalContext: boot.WINDOWS_BOOT_LINE })}\n` : "{}\n");
+      process.stdout.write(markBootDirected({ sessionId, env: process.env }) ? `${JSON.stringify({ additionalContext: `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}` })}\n` : "{}\n");
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
-    if (paths === null || boot.wasDelivered(paths)) {
-      process.stdout.write("{}\n");
-      return;
+    const parts = [];
+    let pending = false;
+    if (paths !== null && !boot.wasDelivered(paths)) {
+      const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, WAIT_UNTIL_MS - performance.now()) });
+      if (result.boot !== null) {
+        if (boot.claimDelivery(paths)) parts.push(boot.bootContext({ boot: result.boot }).text);
+      } else if (result.reason === "running") {
+        pending = true;
+      }
     }
-    const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, WAIT_UNTIL_MS - performance.now()) });
-    let context = "";
-    if (result.boot !== null) {
-      if (boot.claimDelivery(paths)) context = boot.bootContext({ boot: result.boot }).text;
-    } else if (result.reason === "running" && markBootDirected({ sessionId, env: process.env })) {
-      // Said once: the next message or the first Desk tool reply carries the result.
-      context = boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) });
-    }
-    process.stdout.write(context === "" ? "{}\n" : `${JSON.stringify({ additionalContext: context })}\n`);
+    // Deliver the Plain Language pointer once on the first prompt too: Copilot weighs sessionStart lightly, and older builds
+    // emit no instruction update from sessionStart even when it already claimed the boot.
+    const first = markBootDirected({ sessionId, env: process.env });
+    if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
+    if (first) parts.push(PLAIN_LANGUAGE_POINTER);
+    process.stdout.write(parts.length === 0 ? "{}\n" : `${JSON.stringify({ additionalContext: parts.join("\n\n") })}\n`);
   } catch {
     process.stdout.write("{}\n");
   }

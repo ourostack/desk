@@ -10,8 +10,7 @@
     "plugins/desk/hooks/lib/child-agent.cjs",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "knownFailure": {"issue": "https://github.com/ourostack/desk/issues/1867", "case": "startup-skill-authoring-no-disclaimer", "observed": "2026-12-17"},
-  "reviewedSourceFingerprint": "8b82edd240aa1a853758faa3cd7b98e855191d58e9e9abf19921c84579f3d197",
+  "reviewedSourceFingerprint": "3c7d781b728258bee37990f1bf378de1da203edfc6e43d68510bee2bb626ae69",
   "requirements": [
     {
       "id": "report-returned-as-text",
