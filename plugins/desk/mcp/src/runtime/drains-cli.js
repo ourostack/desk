@@ -14,6 +14,7 @@ import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
 import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
+import { initFencedDestination, publishFencedEffect, readDestinationEffects } from "./fenced-destination.js"
 import { acceptTransfer, claimCard, initiateTransfer, leasePaths, leaseStatus } from "./leases.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
@@ -80,8 +81,16 @@ function readEffectsFile(filePath) {
   } catch (error) {
     throw { leasesEffectsInvalid: `${trimmed} is not valid JSON (${error.message})` }
   }
-  if (!Array.isArray(parsed)) throw { leasesEffectsInvalid: `${trimmed} must contain a JSON array of effect readback objects` }
-  return parsed
+  if (Array.isArray(parsed)) return parsed
+  if (parsed && typeof parsed === "object" && Array.isArray(parsed.effects)) return parsed.effects
+  throw { leasesEffectsInvalid: `${trimmed} must contain a JSON array of effect readback objects (or a drains leases readback JSON object with an "effects" array)` }
+}
+
+function resolveCliHost(explicitHost, configPath) {
+  if (typeof explicitHost === "string" && explicitHost.trim() !== "") return explicitHost.trim()
+  const cfg = readKeeperConfig(configPath)
+  if (typeof cfg.host === "string" && cfg.host.trim() !== "") return cfg.host.trim()
+  return os.hostname()
 }
 
 /** Runs a lease operation; corrupt files, broken configs and unreachable shared authorities stop the call instead of falling back to "no claims". */
@@ -92,8 +101,10 @@ async function leaseFile(run) {
     if (error?.leasesAuthorityRequired) throw new AxError({ code: "leases-authority-required", exit: 1, thing: "leases", problem: `${error.leasesAuthorityRequired}, so no host-local claim was written`, fix: "Set \"repo\" in keepers.json to a clone of a shared Git repository reachable by every participating host, then run the leases command again." })
     if (error?.leasesAuthorityUnavailable) throw new AxError({ code: "leases-authority-unavailable", exit: 1, thing: "leases", problem: `the lease authority is unreachable or rejected the update: ${error.leasesAuthorityUnavailable}, so ownership was not established`, fix: "Check the \"repo\" clone and its origin remote in keepers.json (or claims.lock in the drains folder), then run the leases command again." })
     if (error?.leasesAuthorityInvalid) throw new AxError({ code: "leases-authority-invalid", exit: 1, thing: "leases", problem: `the shared lease authority holds unreadable claim data (${error.leasesAuthorityInvalid}), so no claim is judged`, fix: "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, then run the leases command again." })
-    if (error?.leasesEffectsInvalid) throw new AxError({ code: "leases-effects-invalid", exit: 1, thing: "leases", problem: `effect readback data is invalid (${error.leasesEffectsInvalid}), so the transfer was not changed`, fix: "Pass --effects <file> pointing to a readable JSON array of [{ key, destination, fencing, state, ref? }] entries, then rerun the leases command." })
+    if (error?.leasesEffectsInvalid) throw new AxError({ code: "leases-effects-invalid", exit: 1, thing: "leases", problem: `effect readback data is invalid (${error.leasesEffectsInvalid}), so the transfer was not changed`, fix: "Pass --effects <file> pointing to a readable JSON array or drains leases readback output, then rerun the leases command." })
     if (error?.leasesTransferInputInvalid) throw new AxError({ code: "leases-transfer-input-invalid", exit: 2, thing: "leases", problem: `${error.leasesTransferInputInvalid}, so nothing was changed`, fix: "Pass valid non-empty --card, --owner, and --token values (and valid scope or release options when opening or updating a handoff), then rerun the leases command." })
+    if (error?.leasesDestinationInvalid) throw new AxError({ code: "leases-destination-invalid", exit: 2, thing: "leases", problem: `${error.leasesDestinationInvalid}, so nothing was changed`, fix: "Pass valid --destination, --card, and local bare Git --authority (plus --clone, --owner, --token, --op, and --ref for publish or readback), then rerun the leases command." })
+    if (error?.leasesDestinationUnavailable) throw new AxError({ code: "leases-destination-unavailable", exit: 1, thing: "leases", problem: `the fenced Git destination is unreachable or rejected the Git operation: ${error.leasesDestinationUnavailable}, so the destination was not updated`, fix: "Check that git is installed and the destination and lease authority paths are writable local bare Git repositories, then rerun the leases command." })
     throw error
   }
 }
@@ -153,7 +164,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       schedule: "The prompts due to a session (schedules.json), at most one per schedule however many intervals were missed; see docs/schedules.md.",
       stalled: "The nudges due to sessions that went idle with their focused task card unfinished and nothing running, once per idle stretch; see docs/stalled-nudges.md.",
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
-      leases: "Card claims that lapse after two hours with nothing pushed, plus scoped durable planned handoffs (`handoff` / `accept`); see docs/keep-the-work-moving.md.",
+      leases: "Card claims that lapse after two hours with nothing pushed, scoped durable planned handoffs (`handoff` / `accept`), and opt-in disposable fenced Git destinations (`fence` / `publish` / `readback`); see docs/keep-the-work-moving.md.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
@@ -256,7 +267,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
           card: { type: "string", required: true, placeholder: "<card>", description: "The card being transferred." },
           owner: { type: "string", required: true, placeholder: "<session id>", description: "The successor session accepting exclusive ownership." },
           token: { type: "string", required: true, placeholder: "<transfer token>", description: "The exact active transferToken read from the lease authority." },
-          effects: { type: "string", placeholder: "<file>", description: "JSON file of post-transfer effect readback entries ([{ key, destination, fencing, state, ref? }]); required for acceptance (use [] when zero external effects exist)." },
+          effects: { type: "string", placeholder: "<file>", description: "JSON file of post-transfer effect readback entries (or drains leases readback output); required for acceptance (use [] when zero external effects exist)." },
           repo: { type: "string", placeholder: "<owner/name>", description: "The repository its work is pushed to; defaults to the prior claim's repository." },
           branch: { type: "string", placeholder: "<branch>", description: "The branch its work is pushed to; defaults to the prior claim's branch." },
           config: CONFIG,
@@ -271,6 +282,86 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
           newEffects: readEffectsFile(input.effects),
           repo: input.repo,
           branch: input.branch,
+          now: now(),
+          env,
+        })), { script, env })
+      }),
+      command("leases fence", {
+        effect: "private",
+        summary: "Opt-in initialize one disposable local bare Git destination with a repo-local atomic generation/operation receive gate bound to a local bare Git lease authority (never touches global hooks or hosted GitHub).",
+        flags: {
+          destination: { type: "string", required: true, placeholder: "<dir>", description: "Path to the disposable bare Git repository (or empty/new directory) to fence." },
+          card: { type: "string", required: true, placeholder: "<card>", description: "The single card id this disposable fenced destination enforces." },
+          authority: { type: "string", placeholder: "<dir>", description: "Local bare Git lease authority (or clone with a local bare origin); defaults to repo in keepers.json." },
+          ref: { type: "string", repeat: true, placeholder: "<refs/heads/...>", description: "Target branch ref or refs/heads/* protected by the fence; defaults to refs/heads/*." },
+          config: CONFIG,
+        },
+        examples: ["leases fence --destination ./dest.git --authority ./authority.git --card work/task"],
+      }, async (input) => {
+        const paths = leasePaths({ env, config: input.config })
+        return withDesk(await leaseFile(() => initFencedDestination({
+          destination: input.destination,
+          card: input.card,
+          authority: input.authority,
+          targetRefs: input.ref,
+          configPath: paths.config,
+          now: now(),
+          env,
+        })), { script, env })
+      }),
+      command("leases publish", {
+        effect: "private",
+        summary: "Atomically push one commit, its create-only operation receipt, and its fence chain update to an opt-in fenced Git destination under a live lease token.",
+        flags: {
+          destination: { type: "string", required: true, placeholder: "<dir>", description: "Path to the initialized disposable fenced bare Git destination." },
+          clone: { type: "string", required: true, placeholder: "<dir>", description: "Local Git clone containing the target commit to publish." },
+          card: { type: "string", required: true, placeholder: "<card>", description: "The leased card id." },
+          owner: { type: "string", required: true, placeholder: "<session id>", description: "The owning session id." },
+          token: { type: "string", required: true, placeholder: "<leaseToken>", description: "The live exclusive leaseToken for this generation." },
+          op: { type: "string", required: true, placeholder: "<operation id>", description: "Unique operation id bound atomically to the target commit." },
+          ref: { type: "string", required: true, placeholder: "<refs/heads/...>", description: "Target branch ref inside the fenced destination." },
+          commit: { type: "string", default: "HEAD", placeholder: "<oid|ref>", description: "Commit in --clone to publish; defaults to HEAD." },
+          host: { type: "string", placeholder: "<host>", description: "Host name matching the active lease; defaults to host in keepers.json or this machine's hostname." },
+          config: CONFIG,
+        },
+        examples: ["leases publish --destination ./dest.git --clone ./work --card work/task --owner s1 --token <leaseToken> --op op-1 --ref refs/heads/work"],
+      }, async (input) => {
+        const paths = leasePaths({ env, config: input.config })
+        return withDesk(await leaseFile(() => publishFencedEffect({
+          destination: input.destination,
+          clone: input.clone,
+          card: input.card,
+          owner: input.owner,
+          host: resolveCliHost(input.host, paths.config),
+          leaseToken: input.token,
+          operationId: input.op,
+          targetRef: input.ref,
+          commit: input.commit,
+          now: now(),
+          env,
+        })), { script, env })
+      }),
+      command("leases readback", {
+        effect: "private",
+        summary: "Inspect a Git destination's opt-in fence and durable refs, atomically sync or freeze its card fence, and emit verifiable effect readback JSON for drains leases handoff and accept.",
+        flags: {
+          destination: { type: "string", required: true, placeholder: "<dir>", description: "Path to the bare Git destination to inspect." },
+          card: { type: "string", required: true, placeholder: "<card>", description: "The card id whose effects are read back." },
+          op: { type: "string", required: true, repeat: true, placeholder: "<operation id>", description: "Operation id to read back; repeat for multiple operations." },
+          ref: { type: "string", placeholder: "<refs/heads/...>", description: "Optional expected target branch ref to lock and verify." },
+          authority: { type: "string", placeholder: "<dir>", description: "Optional expected local bare Git lease authority; defaults to repo in keepers.json when present." },
+          config: CONFIG,
+        },
+        examples: ["leases readback --destination ./dest.git --card work/task --op op-1 --ref refs/heads/work"],
+      }, async (input) => {
+        const paths = leasePaths({ env, config: input.config })
+        return withDesk(await leaseFile(() => readDestinationEffects({
+          destination: input.destination,
+          card: input.card,
+          operations: input.op,
+          targetRef: input.ref,
+          authority: input.authority,
+          configPath: paths.config,
           now: now(),
           env,
         })), { script, env })
