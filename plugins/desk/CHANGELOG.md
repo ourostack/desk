@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1291 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1200, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1290 — 2026-12-17
 
 On macOS, Desk checks newly written markers in batches when the filesystem clock has advanced, instead of starting a separate permission check for each marker.
