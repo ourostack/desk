@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1304 — 2026-12-17
+
+Every brief the Superpowers mapper builds for an implementer or reviewer now carries a process and scratch cleanup rule. A child that starts a test server or makes a temporary copy records it, stops only its own process by exact PID (never `pkill`, `killall` or a pattern kill), verifies the exit or reports `cleanup_pending`, and leaves a file in its scratch folder when `rm` is forbidden or needs approval. [`using-superpowers-with-desk`](skills/using-superpowers-with-desk/SKILL.md) tells the coordinator to copy it into every brief, even a read-only review's. This changes guidance, not shell permissions.
+
+Desk's MCP server now vendors Ouro UI v1.3.1219, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1303 — 2026-12-17
 
 Desk's MCP server now vendors Ouro UI v1.3.1218, moved by Ouro Current.
