@@ -271,7 +271,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], env
     }
     let cutover
     if (schedule.lease) {
-      const checked = inspectLease({ paths: leasePaths({ env }), card: schedule.lease.card, expectedPredecessor: schedule.session, now, env })
+      const checked = inspectLease({ paths: leasePaths({ env }), card: schedule.lease.card, expectedPredecessor: schedule.session, expectedSchedule: schedule.name, now, env })
       if (checked.state === "held") {
         delete state.offered
         delete state.lastCutover

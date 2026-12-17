@@ -242,7 +242,7 @@ if (targetUpdates.length === 0 && receiptUpdates.length === 0 && fenceUpdates.le
   const prev = checkFenceChain(f, fence)
   const live = readLiveLease()
   if (!live || live.corrupt) reject("authority_unverified", "live lease claim for " + manifest.card + " is missing or corrupt")
-  const expectedStatus = live.claim.transfer !== undefined ? "frozen" : "active"
+  const expectedStatus = (live.claim.transfer !== undefined || live.claim.recovery !== undefined) ? "frozen" : "active"
   if (
     fence.generation !== live.oid ||
     fence.status !== expectedStatus ||
@@ -311,6 +311,9 @@ if (targetUpdates.length === 1 && receiptUpdates.length === 1 && fenceUpdates.le
   if (!live || live.corrupt) reject("no_active_lease", "no valid lease exists for card " + manifest.card + " on bound authority")
   if (live.claim.transfer !== undefined) {
     reject("transfer_in_progress", "card " + manifest.card + " is in planned handoff; writes are fenced until successor acceptance")
+  }
+  if (live.claim.recovery !== undefined) {
+    reject("recovery_in_progress", "card " + manifest.card + " is in abrupt-loss recovery; writes are fenced until recovery completes")
   }
   if (live.oid !== receipt.generation) {
     reject("stale_generation", "generation " + receipt.generation.slice(0, 12) + " is stale; live lease token is " + live.oid.slice(0, 12))
@@ -863,7 +866,7 @@ async function syncDestinationFence({ destGitDir, authorityGitDir, manifest, req
     if (!isPlainObject(claim) || claim.card !== card || !isExactTrimmed(claim.owner)) {
       return { ok: false, code: "authority_corrupt", detail: `lease commit ${liveLeaseOid.slice(0, 12)} on bound authority is malformed` }
     }
-    const desiredStatus = claim.transfer !== undefined ? "frozen" : "active"
+    const desiredStatus = (claim.transfer !== undefined || claim.recovery !== undefined) ? "frozen" : "active"
     const desiredHost = claim.host ?? null
 
     const curFenceOid = readBareRef(destGitDir, fRef, { env, spawn })

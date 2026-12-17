@@ -346,7 +346,8 @@ export function readKeeperConfig(file) {
     ambiguous(host, peers)
     if (raw.desks !== undefined && (!Array.isArray(raw.desks) || raw.desks.some((d) => typeof d !== "string" || !path.isAbsolute(d)))) throw { keepersConfigInvalid: "desks must be a list of absolute Desk root paths" }
     if (raw.session !== undefined && (typeof raw.session !== "string" || raw.session.trim() === "")) throw { keepersConfigInvalid: "session must be a non-empty session id" }
-    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
+    if (raw.recoveryPublicKeys !== undefined && (!Array.isArray(raw.recoveryPublicKeys) || raw.recoveryPublicKeys.some((k) => typeof k !== "string" || k.trim() === ""))) throw { keepersConfigInvalid: "recoveryPublicKeys must be a list of non-empty public key paths or PEM strings" }
+    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(raw.recoveryPublicKeys === undefined ? {} : { recoveryPublicKeys: raw.recoveryPublicKeys }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
   } catch (error) {
     if (error?.code === "ENOENT") return { host: null, repo: null, peers: [] }
     throw { keepersConfigInvalid: error.keepersConfigInvalid ?? error.message } // an unreadable config must not read as "no peers", which would switch off the peer check

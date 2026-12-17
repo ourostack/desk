@@ -13,7 +13,8 @@ import { setTimeout as delay } from "node:timers/promises"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { readFileWithRetryAsync, renameWithRetry } from "../util/rename-retry.js"
 import { drainsHome } from "./drains.js"
-import { checkReconciledProofs, checkStructuralEffectProof, cleanAllGitEnv, normalizeEffectProof, resolveLocalBareAuthority, verifyEffectReadbackProof } from "./fenced-destination.js"
+import { loadTrustedPublicKeySet, readReceiptInput, verifyReceiptIntegrity, verifyShepherdAbruptReceipt } from "./abrupt-recovery.js"
+import { checkReconciledProofs, checkStructuralEffectProof, cleanAllGitEnv, normalizeEffectProof, readDestinationEffects, resolveLocalBareAuthority, verifyEffectReadbackProof, verifyFencedDestination } from "./fenced-destination.js"
 import { readKeeperConfig } from "./keepers.js"
 import { lastActivity, sessionStateDir } from "./session-activity.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -313,6 +314,97 @@ function reconcileTransferEffects(oldEffects, newEffects, { card, liveContext })
   return { ok: holds.length === 0, holds, reconciled, fencingCoverage: buildFencingCoverage(oldEffects, newEffects, { card, liveContext }) }
 }
 
+function checkRecoveryRecord(recovery, expectedOwner, expectedHost) {
+  if (!isPlainObject(recovery)) return { ok: false, reason: "recovery record must be an object" }
+  if (recovery.kind !== "abrupt") return { ok: false, reason: 'recovery.kind must be "abrupt"' }
+  if (!isExactTrimmed(recovery.fromOwner) || recovery.fromOwner !== expectedOwner) return { ok: false, reason: "recovery.fromOwner must match claim.owner" }
+  if (!isExactTrimmed(recovery.fromHost)) return { ok: false, reason: "recovery.fromHost must be a non-empty string" }
+  if (expectedHost !== undefined && recovery.fromHost !== expectedHost) return { ok: false, reason: "recovery.fromHost must match claim.host" }
+  if (typeof recovery.fromToken !== "string" || !COMMIT_OID.test(recovery.fromToken)) return { ok: false, reason: "recovery.fromToken must be a Git commit OID" }
+  if (!isExactTrimmed(recovery.targetOwner) || recovery.targetOwner === recovery.fromOwner) return { ok: false, reason: "recovery.targetOwner must name a different successor session" }
+  if (!isExactTrimmed(recovery.targetHost)) return { ok: false, reason: "recovery.targetHost must be a non-empty host name" }
+  if (typeof recovery.initiatedAt !== "string" || !Number.isFinite(Date.parse(recovery.initiatedAt))) return { ok: false, reason: "recovery.initiatedAt must be a valid ISO 8601 string" }
+  if (!isPlainObject(recovery.receipt)) return { ok: false, reason: "recovery.receipt must be an object" }
+  const hasSup = recovery.supersededToken !== undefined || recovery.supersededTargetOwner !== undefined || recovery.supersededTargetHost !== undefined || recovery.supersededReceipt !== undefined
+  if (hasSup) {
+    if (
+      typeof recovery.supersededToken !== "string" ||
+      !COMMIT_OID.test(recovery.supersededToken) ||
+      !isExactTrimmed(recovery.supersededTargetOwner) ||
+      recovery.supersededTargetOwner === recovery.targetOwner ||
+      !isExactTrimmed(recovery.supersededTargetHost) ||
+      !isPlainObject(recovery.supersededReceipt)
+    ) {
+      return { ok: false, reason: "recovery supersession fields are malformed" }
+    }
+  }
+  return { ok: true }
+}
+
+function evaluateRecovery(recovery, expectedOwner, expectedHost) {
+  const valid = checkRecoveryRecord(recovery, expectedOwner, expectedHost)
+  if (!valid.ok) {
+    const hold = { code: "invalid_recovery_record", detail: valid.reason }
+    return {
+      state: "recovery_held",
+      why: `recovery record is malformed (${valid.reason})`,
+      holds: [hold],
+      uncertainty: [{ aspect: "recovery", reason: hold.code, detail: hold.detail }],
+    }
+  }
+  const detail = `abrupt-loss recovery from ${recovery.fromOwner} to ${recovery.targetOwner} on ${recovery.targetHost} is frozen awaiting destination readback and finalization`
+  return {
+    state: "recovery_held",
+    why: detail,
+    holds: [{ code: "recovery_in_progress", detail }],
+  }
+}
+
+function summarizeRecovery(recovery, recoveryToken) {
+  return {
+    kind: recovery.kind,
+    fromOwner: recovery.fromOwner,
+    fromHost: recovery.fromHost,
+    fromToken: recovery.fromToken,
+    recoveryToken,
+    targetOwner: recovery.targetOwner,
+    targetHost: recovery.targetHost,
+    initiatedAt: recovery.initiatedAt,
+    state: "recovery_held",
+  }
+}
+
+function reconcileRecoveryEffects(effects, { card, liveContext }) {
+  const holds = []
+  const reconciled = []
+  for (const fx of effects) {
+    let keyHeld = false
+    const hold = (entry) => { keyHeld = true; holds.push(entry) }
+    if (fx.fencing === "unfenced") {
+      hold({ code: "unfenced_destination", key: fx.key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${fx.key} is unfenced and not covered by lease fencing` })
+    } else if (fx.fencing === "unknown") {
+      hold({ code: "unknown_destination_fencing", key: fx.key, destination: fx.destination, detail: `destination ${fx.destination} for effect ${fx.key} has unknown fencing and is not covered by lease fencing` })
+    } else {
+      const verified = verifyEffectEntry(fx, { card, liveContext })
+      if (!verified.ok) hold({ code: verified.code, key: fx.key, destination: fx.destination, detail: verified.detail })
+    }
+    if (fx.state === "unknown") {
+      hold({ code: "uncertain_effect_outcome", key: fx.key, destination: fx.destination, detail: `effect ${fx.key} on ${fx.destination} has an unknown outcome` })
+    }
+    if (!keyHeld) {
+      reconciled.push({
+        key: fx.key,
+        destination: fx.destination,
+        fencing: "fenced",
+        state: fx.state,
+        ...(fx.ref !== undefined ? { ref: fx.ref } : {}),
+        disposition: fx.state === "applied" ? "already_applied_do_not_replay" : "confirmed_absent_safe_to_apply",
+      })
+    }
+  }
+  return { ok: holds.length === 0, holds: dedupeHolds(holds), reconciled, fencingCoverage: buildFencingCoverage(effects, undefined, { card, liveContext }) }
+}
+
 function dedupeHolds(holds) {
   const seen = new Set()
   const out = []
@@ -343,12 +435,14 @@ function normalizePushEvidence(push, lastPushMs) {
 
 /**
  * One claim's state: `transferring` or `transfer_held` (active planned handoff on the durable record; never lapses or becomes
- * ownerless), `ownerless` (its session ended), `lapsed` (confirmed nothing pushed for two hours since it began),
+ * ownerless), `recovery_held` (abrupt-loss recovery frozen on the durable record; never lapses or becomes ownerless),
+ * `ownerless` (its session ended), `lapsed` (confirmed nothing pushed for two hours since it began),
  * `held` (local active owner within the two-hour window), or `unknown` (push history or owner liveness could not be verified,
  * with explicit `uncertainty` entries; takeover is refused).
  */
 export function assessLease({ claim, now, lastPushMs = null, push = null, ownerEnded = false, owner = null, liveContext = null }) {
   if (claim.transfer !== undefined) return evaluateTransfer(claim.transfer, claim.owner, claim.host, { card: claim.card, liveContext })
+  if (claim.recovery !== undefined) return evaluateRecovery(claim.recovery, claim.owner, claim.host)
   const ownerInfo = normalizeOwnerEvidence(owner, ownerEnded)
   if (ownerInfo.state === "ended") return { state: "ownerless", why: "the session that owns it has ended" }
   const pushInfo = normalizePushEvidence(push, lastPushMs)
@@ -489,12 +583,12 @@ function resolveAuthority({ paths, authority, host, env }) {
     return { kind: "git", repo: authority.trim(), remote: "origin", host: pickHost(host, null) }
   }
   if (authority && typeof authority === "object") {
-    return { kind: "git", repo: authority.repo, remote: authority.remote ?? "origin", host: pickHost(host, authority.host) }
+    return { kind: "git", repo: authority.repo, remote: authority.remote ?? "origin", host: pickHost(host, authority.host), ...(authority.recoveryPublicKeys !== undefined ? { recoveryPublicKeys: authority.recoveryPublicKeys } : {}) }
   }
   if (paths?.config) {
     const config = readKeeperConfig(paths.config)
     const resolvedHost = pickHost(host, config.host)
-    if (config.repo) return { kind: "git", repo: config.repo, remote: "origin", host: resolvedHost }
+    if (config.repo) return { kind: "git", repo: config.repo, remote: "origin", host: resolvedHost, ...(config.recoveryPublicKeys !== undefined ? { recoveryPublicKeys: config.recoveryPublicKeys } : {}) }
     if (config.peers.length > 0) return { kind: "unconfigured_multi_host", host: resolvedHost, peers: config.peers.map((p) => p.host) }
     return { kind: "local", host: resolvedHost }
   }
@@ -547,8 +641,15 @@ function parseClaimRecord(raw, expectedCard) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.card !== "string" || typeof parsed.owner !== "string" || (expectedCard !== null && parsed.card !== expectedCard)) {
     throw { leasesAuthorityInvalid: "stored claim record is malformed" }
   }
+  if (parsed.transfer !== undefined && parsed.recovery !== undefined) {
+    throw { leasesAuthorityInvalid: "stored claim record cannot carry both transfer and recovery" }
+  }
   if (parsed.transfer !== undefined) {
     const check = checkTransferRecord(parsed.transfer, parsed.owner, parsed.host)
+    if (!check.ok) throw { leasesAuthorityInvalid: check.reason }
+  }
+  if (parsed.recovery !== undefined) {
+    const check = checkRecoveryRecord(parsed.recovery, parsed.owner, parsed.host)
     if (!check.ok) throw { leasesAuthorityInvalid: check.reason }
   }
   return parsed
@@ -676,8 +777,9 @@ async function withLeaseLock(lockFile, work, { timeoutMs, pollMs, env }) {
 async function decideClaim({ existing, existingToken, auth, card, owner, host, repo, branch, now, env, push, spawn, allowTakeover }) {
   const claims = existing ? [existing] : []
   const isTransferring = existing?.transfer !== undefined
-  const ownerInfo = existing && !isTransferring ? await inspectOwner(existing, { currentHost: host, env }) : null
-  const pushInfo = existing && !isTransferring ? invokePush(push, existing, { now, env, spawn }) : null
+  const isRecovering = existing?.recovery !== undefined
+  const ownerInfo = existing && !isTransferring && !isRecovering ? await inspectOwner(existing, { currentHost: host, env }) : null
+  const pushInfo = existing && !isTransferring && !isRecovering ? invokePush(push, existing, { now, env, spawn }) : null
   const liveContext = isTransferring
     ? buildLiveContext({ auth, fromToken: existing.transfer.fromToken, transferToken: existingToken, env, spawn })
     : null
@@ -693,7 +795,9 @@ async function decideClaim({ existing, existingToken, auth, card, owner, host, r
           ? `${card}: takeover refused; planned handoff from ${result.owner} is ready for scoped acceptance (${assessment.why}); run drains leases accept with the active transfer token`
           : assessment.state === "transfer_held"
             ? `${card}: takeover refused; planned handoff from ${result.owner} is held (${assessment.why}); resolve the hold via drains leases handoff before accepting`
-            : `${card}: takeover disabled; prior claim by ${result.owner} is ${assessment.state} (${assessment.why})`
+            : assessment.state === "recovery_held"
+              ? `${card}: takeover refused; abrupt-loss recovery from ${result.owner} is in progress (${assessment.why}); finish recovery via drains leases recover`
+              : `${card}: takeover disabled; prior claim by ${result.owner} is ${assessment.state} (${assessment.why})`
     return {
       taken: false,
       reply: {
@@ -734,6 +838,9 @@ function matchLeaseToken({ card, owner, host, leaseToken, currentClaim, currentT
   if (currentClaim.transfer !== undefined) {
     const assessment = evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host, { card, liveContext })
     return { valid: false, reason: "transfer_in_progress", card, currentOwner: currentClaim.owner, currentHost, currentToken, transferState: assessment.state }
+  }
+  if (currentClaim.recovery !== undefined) {
+    return { valid: false, reason: "recovery_in_progress", card, currentOwner: currentClaim.owner, currentHost, currentToken, recoveryState: "recovery_held" }
   }
   if (currentClaim.owner !== owner) return { valid: false, reason: "owner_mismatch", card, currentOwner: currentClaim.owner, currentHost, currentToken }
   if (currentHost && currentHost !== host) return { valid: false, reason: "host_mismatch", card, currentOwner: currentClaim.owner, currentHost, currentToken }
@@ -786,7 +893,11 @@ function snapshotOf(claim, token, { auth, env, spawn }) {
   const liveContext = claim.transfer !== undefined
     ? buildLiveContext({ auth, fromToken: claim.transfer.fromToken, transferToken: token, env, spawn })
     : null
-  const state = claim.transfer !== undefined ? evaluateTransfer(claim.transfer, claim.owner, claim.host, { card: claim.card, liveContext }).state : undefined
+  const state = claim.transfer !== undefined
+    ? evaluateTransfer(claim.transfer, claim.owner, claim.host, { card: claim.card, liveContext }).state
+    : claim.recovery !== undefined
+      ? "recovery_held"
+      : undefined
   return { currentClaim: claim, currentOwner: claim.owner, currentHost: claim.host ?? null, currentToken: token, ...(state ? { state } : {}) }
 }
 
@@ -826,7 +937,11 @@ function planTransferInitiation({ currentClaim, currentToken, card, owner, host,
   const existingLiveContext = currentClaim.transfer !== undefined
     ? buildLiveContext({ auth, fromToken: currentClaim.transfer.fromToken, transferToken: currentToken, env, spawn })
     : null
-  const existingState = currentClaim.transfer !== undefined ? evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host, { card, liveContext: existingLiveContext }).state : undefined
+  const existingState = currentClaim.transfer !== undefined
+    ? evaluateTransfer(currentClaim.transfer, currentClaim.owner, currentClaim.host, { card, liveContext: existingLiveContext }).state
+    : currentClaim.recovery !== undefined
+      ? "recovery_held"
+      : undefined
   if (currentToken !== leaseToken) {
     return refuse("stale_token", `${card}: handoff refused; token is stale for current owner ${currentClaim.owner} (inspect drains leases status for the live token)`, { currentOwner: currentClaim.owner, currentHost, currentToken, ...(existingState ? { state: existingState } : {}) })
   }
@@ -835,6 +950,9 @@ function planTransferInitiation({ currentClaim, currentToken, card, owner, host,
   }
   if (currentHost && currentHost !== host) {
     return refuse("host_mismatch", `${card}: handoff refused; card belongs to host ${currentHost}, not ${host}`, { currentOwner: currentClaim.owner, currentHost, currentToken })
+  }
+  if (currentClaim.recovery !== undefined) {
+    return refuse("recovery_in_progress", `${card}: handoff refused; abrupt-loss recovery from ${currentClaim.owner} to ${currentClaim.recovery.targetOwner} is in progress (finish via drains leases recover)`, { currentOwner: currentClaim.owner, currentHost, currentToken, state: "recovery_held" })
   }
   const updating = currentClaim.transfer !== undefined
   const existing = currentClaim.transfer
@@ -1253,7 +1371,897 @@ export async function verifyLease({ paths, authority, host, card, owner, leaseTo
   return matchLeaseToken({ card, owner, host: auth.host, leaseToken, currentClaim: existing, currentToken: existingToken, liveContext })
 }
 
-/** Reads the authoritative claims store and judges every claim against GitHub's last push, its owner's history, and any durable planned transfer boundary. */
+function priorFencedDestinations(claim) {
+  const out = new Set()
+  for (const record of [claim?.transferredFrom, claim?.recoveredFrom]) {
+    const list = record?.fencingCoverage?.reportedFencedDestinations
+    if (Array.isArray(list)) {
+      for (const dest of list) {
+        if (isExactTrimmed(dest)) out.add(dest)
+      }
+    }
+  }
+  return [...out].sort()
+}
+
+function singleParentOf(repo, oid, { env, spawn }) {
+  const run = runGit(repo, ["rev-list", "--parents", "-n", "1", oid], { env, spawn })
+  const parts = run.status === 0 ? run.stdout.trim().split(/\s+/u) : []
+  return parts.length === 2 && parts[0] === oid ? parts[1] : null
+}
+
+function buildRecoveryTrustedKeys(primaryKey, auth) {
+  const keys = new Map([[primaryKey.keyId, primaryKey]])
+  if (Array.isArray(auth.recoveryPublicKeys) && auth.recoveryPublicKeys.length > 0) {
+    const extra = loadTrustedPublicKeySet(auth.recoveryPublicKeys)
+    if (!extra.ok) return extra
+    for (const [id, entry] of extra.keys) keys.set(id, entry)
+  }
+  return { ok: true, keys }
+}
+
+function walkRecoveryFreezeChain({ repo, card, freezeOid, freezeClaim, expectedFromOwner, expectedFromHost, expectedFromToken, expectedReceipt, expectedSchedule, trustedKeys, now, env, spawn }) {
+  let curOid = freezeOid
+  let curClaim = freezeClaim
+  const freezeClaims = []
+  for (;;) {
+    const r = curClaim.recovery
+    if (
+      curClaim.owner !== expectedFromOwner ||
+      curClaim.host !== expectedFromHost ||
+      r.fromOwner !== expectedFromOwner ||
+      r.fromHost !== expectedFromHost ||
+      r.fromToken !== expectedFromToken ||
+      !sameClaim(r.receipt, expectedReceipt)
+    ) {
+      return { ok: false, code: "unverified_recovery_lineage", detail: `recovery freeze commit ${curOid.slice(0, 12)} for ${card} disagrees with recovery metadata or receipt` }
+    }
+    freezeClaims.push(curClaim)
+    const parentOid = singleParentOf(repo, curOid, { env, spawn })
+    if (r.supersededToken !== undefined) {
+      if (parentOid !== r.supersededToken) {
+        return { ok: false, code: "unverified_recovery_lineage", detail: `superseding recovery freeze ${curOid.slice(0, 12)} parent does not match supersededToken` }
+      }
+      const prevRead = readCommitClaim(repo, parentOid, card, { env, spawn })
+      if (!prevRead.ok || prevRead.claim.recovery === undefined) {
+        return { ok: false, code: "unverified_recovery_lineage", detail: `superseded freeze commit ${parentOid.slice(0, 12)} for ${card} is missing or invalid` }
+      }
+      const prevR = prevRead.claim.recovery
+      if (prevR.targetOwner !== r.supersededTargetOwner || prevR.targetHost !== r.supersededTargetHost) {
+        return { ok: false, code: "unverified_recovery_lineage", detail: `superseding freeze ${curOid.slice(0, 12)} disagrees with superseded successor identity` }
+      }
+      const prevInitMs = Date.parse(prevR.initiatedAt)
+      const curInitMs = Date.parse(r.initiatedAt)
+      if (!Number.isFinite(prevInitMs) || !Number.isFinite(curInitMs) || curInitMs < prevInitMs) {
+        return { ok: false, code: "invalid_recovery_timestamp", detail: `superseding recovery freeze on ${card} predates prior freeze` }
+      }
+      const supCheck = verifyReceiptIntegrity(r.supersededReceipt, {
+        trustedKeys,
+        expectedCard: card,
+        expectedLeaseToken: parentOid,
+        expectedSessionId: r.supersededTargetOwner,
+        expectedHost: r.supersededTargetHost,
+        expectedSchedule,
+        requireScheduleMatch: false,
+        claimedAt: prevR.initiatedAt,
+        now,
+      })
+      if (!supCheck.ok || supCheck.observedMs > curInitMs) {
+        return {
+          ok: false,
+          code: "unverified_recovery_receipt",
+          detail: supCheck.ok ? `superseding receipt observedAt postdates superseding freeze on ${card}` : supCheck.detail,
+        }
+      }
+      curOid = parentOid
+      curClaim = prevRead.claim
+      continue
+    }
+    if (parentOid !== expectedFromToken) {
+      return { ok: false, code: "unverified_recovery_lineage", detail: `recovery freeze parent for ${card} does not match fromToken` }
+    }
+    const fromRead = readCommitClaim(repo, expectedFromToken, card, { env, spawn })
+    if (!fromRead.ok) {
+      return { ok: false, code: "unverified_recovery_lineage", detail: `predecessor lease commit for ${card} is invalid (${fromRead.detail})` }
+    }
+    const fromClaim = fromRead.claim
+    if (fromClaim.owner !== expectedFromOwner || fromClaim.host !== expectedFromHost || fromClaim.transfer !== undefined || fromClaim.recovery !== undefined) {
+      return { ok: false, code: "unverified_recovery_lineage", detail: `predecessor lease commit for ${card} does not prove prior exclusive ownership` }
+    }
+    if (freezeClaims.some((fc) => fc.claimedAt !== fromClaim.claimedAt)) {
+      return { ok: false, code: "unverified_recovery_lineage", detail: `recovery freeze claimedAt for ${card} disagrees with predecessor lease commit` }
+    }
+    const origReceiptCheck = verifyReceiptIntegrity(expectedReceipt, {
+      trustedKeys,
+      expectedCard: card,
+      expectedLeaseToken: expectedFromToken,
+      expectedSessionId: expectedFromOwner,
+      expectedHost: expectedFromHost,
+      expectedSchedule,
+      requireScheduleMatch: false,
+      claimedAt: fromClaim.claimedAt,
+      now,
+    })
+    if (!origReceiptCheck.ok) {
+      return { ok: false, code: "unverified_recovery_receipt", detail: origReceiptCheck.detail }
+    }
+    return { ok: true, fromClaim, initialInitiatedAt: r.initiatedAt, receiptCheck: origReceiptCheck }
+  }
+}
+
+function readCommitClaim(repo, oid, card, { env, spawn }) {
+  const cat = runGit(repo, ["cat-file", "-p", `${oid}:claim.json`], { env, spawn })
+  if (cat.status !== 0) return { ok: false, detail: `commit ${oid.slice(0, 12)} has no claim.json` }
+  try {
+    return { ok: true, claim: parseClaimRecord(cat.stdout, card) }
+  } catch (error) {
+    return { ok: false, detail: `commit ${oid.slice(0, 12)} is invalid (${error.leasesAuthorityInvalid})` }
+  }
+}
+
+function buildRecoveryLineage({ card, fromToken, fromClaim, recoveryToken, leaseToken, toOwner, now, auth, env, spawn }) {
+  const base = {
+    mode: "abrupt_recovery",
+    fromOwner: fromClaim.owner,
+    toOwner,
+    hops: [fromClaim.owner, toOwner],
+    predecessorToken: fromToken,
+    recoveryToken,
+    leaseToken,
+  }
+  if (fromClaim.transferredFrom !== undefined && isExactTrimmed(fromClaim.transferredFrom?.fromOwner)) {
+    const originOwner = fromClaim.transferredFrom.fromOwner
+    const planned = verifyTransferredFromRecord({ claim: fromClaim, oid: fromToken, card, expectedPredecessor: originOwner, now, auth, env, spawn })
+    if (planned.ok) {
+      return {
+        mode: "planned_handoff_then_abrupt_recovery",
+        originOwner,
+        fromOwner: fromClaim.owner,
+        toOwner,
+        hops: [originOwner, fromClaim.owner, toOwner],
+        originToken: fromClaim.transferredFrom.fromToken,
+        predecessorToken: fromToken,
+        recoveryToken,
+        leaseToken,
+      }
+    }
+  }
+  return base
+}
+
+function normalizeRecoveryOps(raw) {
+  const list = Array.isArray(raw) ? raw : [raw]
+  if (list.length === 0) throw { leasesRecoveryInputInvalid: "--destination requires at least one operation id via --op <id>" }
+  const seen = new Set()
+  const out = []
+  for (const item of list) {
+    const clean = nonEmptyTrimmed(item)
+    if (!clean) throw { leasesRecoveryInputInvalid: "--op contains an empty or non-string operation id" }
+    if (!seen.has(clean)) {
+      seen.add(clean)
+      out.push(clean)
+    }
+  }
+  return out
+}
+
+function destinationMatchesRef(targetRef, targetRefs) {
+  return targetRefs.some((p) => (p === "refs/heads/*" ? targetRef.startsWith("refs/heads/") && targetRef.length > "refs/heads/".length : targetRef === p))
+}
+
+/**
+ * Verifiable abrupt-loss recovery for a single cold successor (`C`) on the shared Git CAS lease authority
+ * (`refs/leases/<sha256(card)>`). Requires BOTH a cryptographically verified Shepherd `shepherd-ed25519-v1`
+ * host-release receipt (`kind: "abrupt"`, `hostRelease: "released"`, `loss: "verified"`) scoped to the exact
+ * predecessor `(card, leaseToken, owner, host)` AND live frozen `#2802` fenced-destination readback (or an
+ * explicit empty `effects: []` when zero external effects exist). Never allows timeout steals or fake shutdowns.
+ */
+export async function recoverAbruptLoss({
+  paths,
+  authority,
+  host,
+  card,
+  owner,
+  receipt,
+  publicKeyPath,
+  publicKeyPem,
+  destination,
+  operations,
+  targetRef,
+  effects,
+  schedule,
+  repo,
+  branch,
+  now = Date.now(),
+  env,
+  spawn = spawnSync,
+}) {
+  const cleanCard = nonEmptyTrimmed(card)
+  const cleanOwner = nonEmptyTrimmed(owner)
+  if (!cleanCard || !cleanOwner) {
+    throw { leasesRecoveryInputInvalid: "abrupt-loss recovery requires non-empty --card and --owner values" }
+  }
+  let cleanSchedule
+  if (schedule !== undefined && schedule !== null) {
+    cleanSchedule = nonEmptyTrimmed(schedule)
+    if (!cleanSchedule) throw { leasesRecoveryInputInvalid: "--schedule must be a non-empty string when provided" }
+  }
+  const hasDest = destination !== undefined && destination !== null
+  let cleanDest = null
+  let normOps = null
+  let cleanTargetRef = null
+  if (hasDest) {
+    cleanDest = nonEmptyTrimmed(destination)
+    if (!cleanDest) throw { leasesRecoveryInputInvalid: "--destination must be a non-empty path when provided" }
+    if (effects !== undefined) {
+      throw { leasesRecoveryInputInvalid: "pass either --destination with --op or --effects, not both" }
+    }
+    if (operations === undefined || operations === null) {
+      throw { leasesRecoveryInputInvalid: "--destination requires at least one operation id via --op <id>" }
+    }
+    normOps = normalizeRecoveryOps(operations)
+    if (targetRef !== undefined && targetRef !== null) {
+      cleanTargetRef = nonEmptyTrimmed(targetRef)
+      if (!cleanTargetRef) throw { leasesRecoveryInputInvalid: "--ref must be a non-empty Git ref when provided" }
+    }
+  } else if (operations !== undefined || targetRef !== undefined) {
+    throw { leasesRecoveryInputInvalid: "--op and --ref require --destination <dir>" }
+  }
+  const normEffects = !hasDest && effects !== undefined && effects !== null
+    ? normalizeEffects(effects, "effects", "leasesEffectsInvalid")
+    : undefined
+
+  const resolvedPaths = paths ?? leasePaths({ env })
+  const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
+  if (auth.kind === "unconfigured_multi_host") {
+    throw { leasesAuthorityRequired: `keepers.json names peer host(s) (${auth.peers.join(", ")}) without a shared repo` }
+  }
+
+  const hold = (reason, statusLine, extra = {}) => ({
+    card: cleanCard,
+    recovered: false,
+    reason,
+    state: "recovery_held",
+    ...extra,
+    status: [statusLine],
+  })
+
+  if (auth.kind !== "git") {
+    return hold("lease_authority_required", `${cleanCard}: abrupt-loss recovery refused; a shared Git lease authority ("repo" in keepers.json) is required`)
+  }
+
+  const onConflict = async () => {
+    const latest = await readLatestSnapshot({ auth, resolvedPaths, card: cleanCard, env, spawn })
+    return {
+      card: cleanCard,
+      recovered: false,
+      reason: "recovery_conflict",
+      currentOwner: latest.currentOwner,
+      currentHost: latest.currentHost,
+      currentToken: latest.currentToken,
+      ...(latest.state ? { state: latest.state } : {}),
+      status: [`${cleanCard}: abrupt-loss recovery lost compare-and-swap race (current owner ${latest.currentOwner ?? "none"}); run drains leases status`],
+    }
+  }
+
+  const current = readGitCardClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, env, spawn })
+  try {
+    if (!current.exists) {
+      return hold("no_lease", `${cleanCard}: abrupt-loss recovery refused; no active lease exists (run drains leases take first)`, { currentOwner: null, currentHost: null, currentToken: null })
+    }
+    const curClaim = current.claim
+    const curToken = current.oid
+    const curHost = curClaim.host ?? null
+
+    if (curClaim.transfer !== undefined) {
+      return hold("transfer_in_progress", `${cleanCard}: abrupt-loss recovery refused; planned handoff is active (use drains leases accept or drains leases handoff)`, { currentOwner: curClaim.owner, currentHost: curHost, currentToken: curToken })
+    }
+
+    // Idempotent lost-reply retry when THIS exact successor already completed recovery for this exact receipt (either B's receipt or a superseding receipt for an abandoned freeze).
+    if (isPlainObject(curClaim.recoveredFrom) && curClaim.owner === cleanOwner && curHost === auth.host) {
+      const loaded = readReceiptInput(receipt)
+      const rf = curClaim.recoveredFrom
+      if (loaded.ok && COMMIT_OID.test(rf.fromToken ?? "")) {
+        const fromRead = readCommitClaim(auth.repo, rf.fromToken, cleanCard, { env, spawn })
+        if (fromRead.ok) {
+          let idemMatched = false
+          if (loaded.receipt.leaseToken === rf.fromToken) {
+            const idemCheck = verifyShepherdAbruptReceipt({
+              receipt: loaded.receipt,
+              publicKeyPath,
+              publicKeyPem,
+              expectedCard: cleanCard,
+              expectedLeaseToken: rf.fromToken,
+              expectedSessionId: rf.fromOwner,
+              expectedHost: rf.fromHost,
+              expectedSchedule: cleanSchedule,
+              claimedAt: fromRead.claim.claimedAt,
+              now,
+            })
+            idemMatched = idemCheck.ok && sameClaim(idemCheck.receipt, rf.receipt)
+          } else if (COMMIT_OID.test(rf.recoveryToken ?? "")) {
+            const recFreeze = readCommitClaim(auth.repo, rf.recoveryToken, cleanCard, { env, spawn })
+            const fr = recFreeze.ok ? recFreeze.claim.recovery : null
+            if (fr?.supersededToken && loaded.receipt.leaseToken === fr.supersededToken) {
+              const prevFreeze = readCommitClaim(auth.repo, fr.supersededToken, cleanCard, { env, spawn })
+              if (prevFreeze.ok && prevFreeze.claim.recovery) {
+                const supIdem = verifyShepherdAbruptReceipt({
+                  receipt: loaded.receipt,
+                  publicKeyPath,
+                  publicKeyPem,
+                  expectedCard: cleanCard,
+                  expectedLeaseToken: fr.supersededToken,
+                  expectedSessionId: fr.supersededTargetOwner,
+                  expectedHost: fr.supersededTargetHost,
+                  expectedSchedule: cleanSchedule,
+                  claimedAt: prevFreeze.claim.recovery.initiatedAt,
+                  now,
+                })
+                idemMatched = supIdem.ok && sameClaim(supIdem.receipt, fr.supersededReceipt)
+              }
+            }
+          }
+          if (idemMatched) {
+            const lineage = buildRecoveryLineage({
+              card: cleanCard,
+              fromToken: rf.fromToken,
+              fromClaim: fromRead.claim,
+              recoveryToken: rf.recoveryToken,
+              leaseToken: curToken,
+              toOwner: cleanOwner,
+              now,
+              auth,
+              env,
+              spawn,
+            })
+            return {
+              card: cleanCard,
+              recovered: true,
+              alreadyRecoveredByCaller: true,
+              owner: cleanOwner,
+              host: auth.host,
+              leaseToken: curToken,
+              previousOwner: rf.fromOwner,
+              previousHost: rf.fromHost,
+              previousToken: rf.fromToken,
+              recoveryToken: rf.recoveryToken,
+              reconciledEffects: rf.reconciledEffects,
+              fencingCoverage: rf.fencingCoverage,
+              recoveredFrom: rf,
+              lineage,
+              status: [`${cleanCard}: abrupt-loss recovery was already completed by ${cleanOwner} on ${auth.host} (live token ${curToken.slice(0, 12)})`],
+            }
+          }
+        }
+      }
+    }
+
+    const precheckDestinationAndPrior = (targetFromClaim, targetFromToken) => {
+      const priorDests = priorFencedDestinations(targetFromClaim)
+      if (!hasDest && normEffects === undefined) {
+        const detail = "abrupt-loss recovery requires --destination <dir> --op <id>... for live fenced readback (or --effects <file> containing [] when zero external effects exist)"
+        return hold("missing_effect_readback", `${cleanCard}: abrupt-loss recovery held (${detail})`, {
+          currentOwner: curClaim.owner,
+          currentHost: curHost,
+          currentToken: curToken,
+          holds: [{ code: "missing_effect_readback", detail }],
+          fencingCoverage: buildFencingCoverage(null),
+        })
+      }
+      if (!hasDest && normEffects.length > 0) {
+        const preLive = buildLiveContext({ auth, fromToken: targetFromToken, transferToken: null, env, spawn })
+        const fxCheck = reconcileRecoveryEffects(normEffects, { card: cleanCard, liveContext: preLive })
+        const code = fxCheck.holds[0]?.code ?? "pre_freeze_readback_forbidden"
+        const detail = fxCheck.holds.length > 0
+          ? fxCheck.holds.map((h) => h.detail).join("; ")
+          : "pre-freeze effect readbacks cannot authorize abrupt recovery before freezing the lease"
+        return hold(code, `${cleanCard}: abrupt-loss recovery held (${detail}); pass --destination <dir> --op <id>... for live frozen readback`, {
+          currentOwner: curClaim.owner,
+          currentHost: curHost,
+          currentToken: curToken,
+          holds: fxCheck.holds.length > 0 ? fxCheck.holds : [{ code, detail }],
+          fencingCoverage: fxCheck.fencingCoverage,
+        })
+      }
+      if (!hasDest && priorDests.length > 0) {
+        const detail = `prior lease lineage requires live frozen readback for fenced destination(s): ${priorDests.join(", ")}`
+        return hold("missing_effect_readback", `${cleanCard}: abrupt-loss recovery held (${detail}); pass --destination <dir> --op <id>...`, {
+          currentOwner: curClaim.owner,
+          currentHost: curHost,
+          currentToken: curToken,
+          holds: [{ code: "missing_effect_readback", detail }],
+          fencingCoverage: buildFencingCoverage(null),
+        })
+      }
+      if (hasDest) {
+        const authGitDir = resolveLiveAuthorityGitDir(auth, { env, spawn })
+        if (!authGitDir) {
+          const detail = "fenced destination readback requires a local bare Git lease authority"
+          return hold("unverified_destination_fencing", `${cleanCard}: abrupt-loss recovery held (${detail})`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code: "unverified_destination_fencing", detail }],
+            fencingCoverage: buildFencingCoverage(null),
+          })
+        }
+        const preDest = verifyFencedDestination({ destination: cleanDest, expectedAuthorityGitDir: authGitDir, expectedCard: cleanCard, env, spawn })
+        if (!preDest.ok) {
+          const code = preDest.fencing === "unfenced" ? "unfenced_destination" : "unverified_destination_fencing"
+          return hold(code, `${cleanCard}: abrupt-loss recovery held (${preDest.detail}); repair or fence the destination before retrying`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code, destination: path.resolve(cleanDest), detail: preDest.detail }],
+            fencingCoverage: buildFencingCoverage(normOps.map((op) => ({ key: op, destination: path.resolve(cleanDest), fencing: preDest.fencing, state: "unknown" }))),
+          })
+        }
+        if (cleanTargetRef && !destinationMatchesRef(cleanTargetRef, preDest.manifest.targetRefs)) {
+          const detail = `target ref ${cleanTargetRef} is outside this destination's fenced targetRefs (${preDest.manifest.targetRefs.join(", ")})`
+          return hold("unfenced_destination", `${cleanCard}: abrupt-loss recovery held (${detail})`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code: "unfenced_destination", destination: preDest.destinationGitDir, detail }],
+            fencingCoverage: buildFencingCoverage(normOps.map((op) => ({ key: op, destination: preDest.destinationGitDir, fencing: "unfenced", state: "unknown" }))),
+          })
+        }
+        const missingPrior = priorDests.filter((d) => d !== preDest.destinationGitDir)
+        if (missingPrior.length > 0) {
+          const detail = `prior lease lineage requires live frozen readback for fenced destination(s): ${missingPrior.join(", ")}`
+          return hold("missing_effect_readback", `${cleanCard}: abrupt-loss recovery held (${detail})`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code: "missing_effect_readback", detail }],
+            fencingCoverage: buildFencingCoverage(null),
+          })
+        }
+      }
+      return null
+    }
+
+    let freezeOid
+    let freezeClaim
+    let fromToken
+    let fromClaim
+    let verifiedReceipt
+
+    if (curClaim.recovery !== undefined) {
+      const rec = curClaim.recovery
+      if (rec.targetOwner !== cleanOwner || rec.targetHost !== auth.host) {
+        // Allow superseding an abandoned freeze ONLY when caller presents a verified Shepherd abrupt receipt proving the frozen target (C1) itself died on curToken (T_freeze).
+        const loadedSup = readReceiptInput(receipt)
+        if (!loadedSup.ok || loadedSup.receipt.leaseToken !== curToken || loadedSup.receipt.sessionId !== rec.targetOwner) {
+          return {
+            card: cleanCard,
+            recovered: false,
+            reason: "recovery_conflict",
+            state: "recovery_held",
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            targetOwner: rec.targetOwner,
+            targetHost: rec.targetHost,
+            status: [`${cleanCard}: abrupt-loss recovery refused; successor ${rec.targetOwner} on ${rec.targetHost} already holds recovery freeze ${curToken.slice(0, 12)}; run drains leases status`],
+          }
+        }
+        if (cleanOwner === rec.fromOwner || cleanOwner === rec.targetOwner) {
+          return hold("self_recovery_forbidden", `${cleanCard}: abrupt-loss recovery refused; dead session ${cleanOwner} cannot supersede recovery freeze ${curToken.slice(0, 12)}`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+          })
+        }
+        const supVerified = verifyShepherdAbruptReceipt({
+          receipt: loadedSup.receipt,
+          publicKeyPath,
+          publicKeyPem,
+          expectedCard: cleanCard,
+          expectedLeaseToken: curToken,
+          expectedSessionId: rec.targetOwner,
+          expectedHost: rec.targetHost,
+          expectedSchedule: cleanSchedule,
+          claimedAt: rec.initiatedAt,
+          now,
+        })
+        if (!supVerified.ok) {
+          return hold(supVerified.code, `${cleanCard}: abrupt-loss recovery supersession held (${supVerified.detail}); obtain a verified Shepherd abrupt receipt for ${rec.targetOwner} on ${curToken.slice(0, 12)}`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code: supVerified.code, detail: supVerified.detail }],
+          })
+        }
+        const supKeys = buildRecoveryTrustedKeys(supVerified.trustedKey, auth)
+        if (!supKeys.ok) {
+          return hold(supKeys.code, `${cleanCard}: abrupt-loss recovery supersession held (${supKeys.detail}); repair recoveryPublicKeys in keepers.json`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+          })
+        }
+        const chainCheck = walkRecoveryFreezeChain({
+          repo: auth.repo,
+          card: cleanCard,
+          freezeOid: curToken,
+          freezeClaim: curClaim,
+          expectedFromOwner: rec.fromOwner,
+          expectedFromHost: rec.fromHost,
+          expectedFromToken: rec.fromToken,
+          expectedReceipt: rec.receipt,
+          expectedSchedule: cleanSchedule,
+          trustedKeys: supKeys.keys,
+          now,
+          env,
+          spawn,
+        })
+        if (!chainCheck.ok) {
+          return hold(chainCheck.code, `${cleanCard}: abrupt-loss recovery supersession held (${chainCheck.detail}); inspect refs/leases/* and run drains leases status`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+          })
+        }
+        const priorRefusal = precheckDestinationAndPrior(chainCheck.fromClaim, rec.fromToken)
+        if (priorRefusal) return priorRefusal
+        const supFreezeRecord = {
+          card: cleanCard,
+          owner: rec.fromOwner,
+          host: rec.fromHost,
+          claimedAt: chainCheck.fromClaim.claimedAt,
+          ...(curClaim.repo !== undefined ? { repo: curClaim.repo } : {}),
+          ...(curClaim.branch !== undefined ? { branch: curClaim.branch } : {}),
+          revision: (curClaim.revision ?? 0) + 1,
+          recovery: {
+            kind: "abrupt",
+            fromOwner: rec.fromOwner,
+            fromHost: rec.fromHost,
+            fromToken: rec.fromToken,
+            targetOwner: cleanOwner,
+            targetHost: auth.host,
+            initiatedAt: new Date(now).toISOString(),
+            receipt: rec.receipt,
+            supersededTargetOwner: rec.targetOwner,
+            supersededTargetHost: rec.targetHost,
+            supersededToken: curToken,
+            supersededReceipt: supVerified.receipt,
+          },
+        }
+        const frozenSup = commitGitClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, oid: curToken, nextClaim: supFreezeRecord, env, spawn, message: `recover-supersede ${cleanCard}` })
+        if (!frozenSup.ok) return onConflict()
+        freezeOid = frozenSup.commit
+        freezeClaim = supFreezeRecord
+        fromToken = rec.fromToken
+        fromClaim = chainCheck.fromClaim
+        verifiedReceipt = { receipt: rec.receipt }
+      } else {
+        const loadedRes = readReceiptInput(receipt)
+        const resumingWithSupReceipt = Boolean(rec.supersededToken && loadedRes.ok && loadedRes.receipt.leaseToken === rec.supersededToken)
+        let resumed
+        if (resumingWithSupReceipt) {
+          const prevSupRead = readCommitClaim(auth.repo, rec.supersededToken, cleanCard, { env, spawn })
+          if (!prevSupRead.ok || prevSupRead.claim.recovery === undefined) {
+            return hold("unverified_recovery_lineage", `${cleanCard}: abrupt-loss recovery held (superseded freeze commit ${rec.supersededToken.slice(0, 12)} is missing or invalid); inspect refs/leases/*`, {
+              currentOwner: curClaim.owner,
+              currentHost: curHost,
+              currentToken: curToken,
+            })
+          }
+          resumed = verifyShepherdAbruptReceipt({
+            receipt: loadedRes.receipt,
+            publicKeyPath,
+            publicKeyPem,
+            expectedCard: cleanCard,
+            expectedLeaseToken: rec.supersededToken,
+            expectedSessionId: rec.supersededTargetOwner,
+            expectedHost: rec.supersededTargetHost,
+            expectedSchedule: cleanSchedule,
+            claimedAt: prevSupRead.claim.recovery.initiatedAt,
+            now,
+          })
+        } else {
+          resumed = verifyShepherdAbruptReceipt({
+            receipt,
+            publicKeyPath,
+            publicKeyPem,
+            expectedCard: cleanCard,
+            expectedLeaseToken: rec.fromToken,
+            expectedSessionId: rec.fromOwner,
+            expectedHost: rec.fromHost,
+            expectedSchedule: cleanSchedule,
+            claimedAt: curClaim.claimedAt,
+            now,
+          })
+        }
+        if (!resumed.ok) {
+          return hold(resumed.code, `${cleanCard}: abrupt-loss recovery held (${resumed.detail}); pass the verified Shepherd host-release receipt for ${curToken.slice(0, 12)}`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code: resumed.code, detail: resumed.detail }],
+          })
+        }
+        const expectedFreezeReceipt = resumingWithSupReceipt ? rec.supersededReceipt : rec.receipt
+        if (!sameClaim(resumed.receipt, expectedFreezeReceipt)) {
+          return hold("receipt_scope_mismatch", `${cleanCard}: abrupt-loss recovery held (receipt disagrees with active recovery freeze ${curToken.slice(0, 12)}); pass the exact receipt that opened recovery`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code: "receipt_scope_mismatch", detail: "receipt disagrees with active recovery freeze" }],
+          })
+        }
+        const resKeys = buildRecoveryTrustedKeys(resumed.trustedKey, auth)
+        if (!resKeys.ok) {
+          return hold(resKeys.code, `${cleanCard}: abrupt-loss recovery held (${resKeys.detail}); repair recoveryPublicKeys in keepers.json`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+          })
+        }
+        const chainCheck = walkRecoveryFreezeChain({
+          repo: auth.repo,
+          card: cleanCard,
+          freezeOid: curToken,
+          freezeClaim: curClaim,
+          expectedFromOwner: rec.fromOwner,
+          expectedFromHost: rec.fromHost,
+          expectedFromToken: rec.fromToken,
+          expectedReceipt: rec.receipt,
+          expectedSchedule: cleanSchedule,
+          trustedKeys: resKeys.keys,
+          now,
+          env,
+          spawn,
+        })
+        if (!chainCheck.ok) {
+          return hold(chainCheck.code, `${cleanCard}: abrupt-loss recovery held (${chainCheck.detail}); inspect refs/leases/* and run drains leases status`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+          })
+        }
+        if (now < Date.parse(rec.initiatedAt)) {
+          return hold("invalid_recovery_timestamp", `${cleanCard}: abrupt-loss recovery held (current time predates recovery freeze initiatedAt ${rec.initiatedAt}); check host clock before retrying`, {
+            currentOwner: curClaim.owner,
+            currentHost: curHost,
+            currentToken: curToken,
+            holds: [{ code: "invalid_recovery_timestamp", detail: "current time predates recovery freeze initiatedAt" }],
+          })
+        }
+        freezeOid = curToken
+        freezeClaim = curClaim
+        fromToken = rec.fromToken
+        fromClaim = chainCheck.fromClaim
+        verifiedReceipt = { receipt: rec.receipt }
+      }
+    } else {
+      if (!isExactTrimmed(curHost)) {
+        return hold("invalid_claim_host", `${cleanCard}: abrupt-loss recovery refused; active claim is missing a host binding (inspect drains leases status)`, { currentOwner: curClaim.owner, currentHost: null, currentToken: curToken })
+      }
+      if (cleanOwner === curClaim.owner) {
+        return hold("self_recovery_forbidden", `${cleanCard}: abrupt-loss recovery refused; dead predecessor ${cleanOwner} cannot recover its own lease (start a fresh cold successor session)`, { currentOwner: curClaim.owner, currentHost: curHost, currentToken: curToken })
+      }
+      verifiedReceipt = verifyShepherdAbruptReceipt({
+        receipt,
+        publicKeyPath,
+        publicKeyPem,
+        expectedCard: cleanCard,
+        expectedLeaseToken: curToken,
+        expectedSessionId: curClaim.owner,
+        expectedHost: curHost,
+        expectedSchedule: cleanSchedule,
+        claimedAt: curClaim.claimedAt,
+        now,
+      })
+      if (!verifiedReceipt.ok) {
+        return hold(verifiedReceipt.code, `${cleanCard}: abrupt-loss recovery held (${verifiedReceipt.detail}); obtain a verified Shepherd abrupt host-release receipt before retrying`, {
+          currentOwner: curClaim.owner,
+          currentHost: curHost,
+          currentToken: curToken,
+          holds: [{ code: verifiedReceipt.code, detail: verifiedReceipt.detail }],
+        })
+      }
+
+      // Pre-validate destination, effects, and prior fenced destinations BEFORE committing any freeze ref (zero mutation!).
+      const preRefusal = precheckDestinationAndPrior(curClaim, curToken)
+      if (preRefusal) return preRefusal
+
+      // Step 1: Single-shot Git CAS freeze T_B -> T_freeze (elects strictly one winner C and fences B's generation).
+      const freezeRecord = {
+        card: cleanCard,
+        owner: curClaim.owner,
+        host: curHost,
+        claimedAt: curClaim.claimedAt,
+        ...(curClaim.repo !== undefined ? { repo: curClaim.repo } : {}),
+        ...(curClaim.branch !== undefined ? { branch: curClaim.branch } : {}),
+        revision: (curClaim.revision ?? 0) + 1,
+        recovery: {
+          kind: "abrupt",
+          fromOwner: curClaim.owner,
+          fromHost: curHost,
+          fromToken: curToken,
+          targetOwner: cleanOwner,
+          targetHost: auth.host,
+          initiatedAt: new Date(now).toISOString(),
+          receipt: verifiedReceipt.receipt,
+        },
+      }
+      const frozen = commitGitClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, oid: curToken, nextClaim: freezeRecord, env, spawn, message: `recover-freeze ${cleanCard}` })
+      if (!frozen.ok) return onConflict()
+      freezeOid = frozen.commit
+      freezeClaim = freezeRecord
+      fromToken = curToken
+      fromClaim = curClaim
+    }
+
+    // Step 2: Live frozen `#2802` destination readback & verification at T_freeze (or explicit empty `[]` when zero prior fenced destinations exist).
+    const requiredPriorDests = priorFencedDestinations(fromClaim)
+    let finalEffects
+    let reconciledEffects
+    let fencingCoverage
+    if (hasDest) {
+      const authGitDir = resolveLiveAuthorityGitDir(auth, { env, spawn })
+      if (!authGitDir) {
+        const detail = "fenced destination readback requires a local bare Git lease authority"
+        return hold("unverified_destination_fencing", `${cleanCard}: abrupt-loss recovery held after freeze ${freezeOid.slice(0, 12)} (${detail})`, {
+          currentOwner: freezeClaim.owner,
+          currentHost: freezeClaim.host,
+          currentToken: freezeOid,
+          recoveryToken: freezeOid,
+          holds: [{ code: "unverified_destination_fencing", detail }],
+          fencingCoverage: buildFencingCoverage(null),
+        })
+      }
+      const rb = await readDestinationEffects({
+        destination: cleanDest,
+        card: cleanCard,
+        operations: normOps,
+        targetRef: cleanTargetRef,
+        authority: authGitDir,
+        now,
+        env,
+        spawn,
+      })
+      if (!rb.fenced) {
+        const code = rb.fencing === "unfenced" ? "unfenced_destination" : "unverified_destination_fencing"
+        return hold(code, `${cleanCard}: abrupt-loss recovery held after freeze ${freezeOid.slice(0, 12)} (${rb.detail}); fix the destination and rerun drains leases recover`, {
+          currentOwner: freezeClaim.owner,
+          currentHost: freezeClaim.host,
+          currentToken: freezeOid,
+          recoveryToken: freezeOid,
+          holds: [{ code, destination: rb.destination, detail: rb.detail }],
+          fencingCoverage: buildFencingCoverage(rb.effects, undefined, { card: cleanCard, liveContext: null }),
+        })
+      }
+      const liveContext = buildLiveContext({ auth, fromToken, transferToken: freezeOid, env, spawn })
+      const recEval = reconcileRecoveryEffects(rb.effects, { card: cleanCard, liveContext })
+      if (!recEval.ok) {
+        const detail = recEval.holds.map((h) => h.detail).join("; ")
+        return hold(recEval.holds[0].code, `${cleanCard}: abrupt-loss recovery held after freeze ${freezeOid.slice(0, 12)} (${detail}); inspect the destination and rerun drains leases recover`, {
+          currentOwner: freezeClaim.owner,
+          currentHost: freezeClaim.host,
+          currentToken: freezeOid,
+          recoveryToken: freezeOid,
+          holds: recEval.holds,
+          fencingCoverage: recEval.fencingCoverage,
+        })
+      }
+      finalEffects = rb.effects
+      reconciledEffects = recEval.reconciled
+      fencingCoverage = recEval.fencingCoverage
+    } else if (normEffects === undefined) {
+      const detail = "abrupt-loss recovery requires --destination <dir> --op <id>... for live fenced readback (or --effects <file> containing [] when zero external effects exist)"
+      return hold("missing_effect_readback", `${cleanCard}: abrupt-loss recovery held after freeze ${freezeOid.slice(0, 12)} (${detail})`, {
+        currentOwner: freezeClaim.owner,
+        currentHost: freezeClaim.host,
+        currentToken: freezeOid,
+        recoveryToken: freezeOid,
+        holds: [{ code: "missing_effect_readback", detail }],
+        fencingCoverage: buildFencingCoverage(null),
+      })
+    } else if (normEffects.length > 0) {
+      const liveContext = buildLiveContext({ auth, fromToken, transferToken: freezeOid, env, spawn })
+      const recEval = reconcileRecoveryEffects(normEffects, { card: cleanCard, liveContext })
+      if (!recEval.ok) {
+        const detail = recEval.holds.map((h) => h.detail).join("; ")
+        return hold(recEval.holds[0].code, `${cleanCard}: abrupt-loss recovery held after freeze ${freezeOid.slice(0, 12)} (${detail}); pass --destination <dir> --op <id>...`, {
+          currentOwner: freezeClaim.owner,
+          currentHost: freezeClaim.host,
+          currentToken: freezeOid,
+          recoveryToken: freezeOid,
+          holds: recEval.holds,
+          fencingCoverage: recEval.fencingCoverage,
+        })
+      }
+      finalEffects = normEffects
+      reconciledEffects = recEval.reconciled
+      fencingCoverage = recEval.fencingCoverage
+    } else {
+      finalEffects = []
+      reconciledEffects = []
+      fencingCoverage = buildFencingCoverage([], undefined, { card: cleanCard, liveContext: null })
+    }
+
+    const uncoveredPrior = requiredPriorDests.filter((d) => !fencingCoverage.reportedFencedDestinations.includes(d))
+    if (uncoveredPrior.length > 0) {
+      const detail = `prior lease lineage requires live frozen readback for fenced destination(s): ${uncoveredPrior.join(", ")}`
+      return hold("missing_effect_readback", `${cleanCard}: abrupt-loss recovery held after freeze ${freezeOid.slice(0, 12)} (${detail})`, {
+        currentOwner: freezeClaim.owner,
+        currentHost: freezeClaim.host,
+        currentToken: freezeOid,
+        recoveryToken: freezeOid,
+        holds: [{ code: "missing_effect_readback", detail }],
+        fencingCoverage,
+      })
+    }
+
+    // Step 3: Single-shot Git CAS finalization T_freeze -> T_C with durable verifiable provenance.
+    const recoveredAt = new Date(now).toISOString()
+    const recoveredFrom = {
+      kind: "abrupt",
+      fromOwner: freezeClaim.recovery.fromOwner,
+      fromHost: freezeClaim.recovery.fromHost,
+      fromToken,
+      recoveryToken: freezeOid,
+      initiatedAt: freezeClaim.recovery.initiatedAt,
+      recoveredAt,
+      hostRelease: "released",
+      loss: "verified",
+      receipt: verifiedReceipt.receipt,
+      effects: finalEffects,
+      reconciledEffects,
+      fencingCoverage,
+    }
+    const nextRepo = repo ?? freezeClaim.repo
+    const nextBranch = branch ?? freezeClaim.branch
+    const finalClaim = {
+      card: cleanCard,
+      owner: cleanOwner,
+      host: auth.host,
+      claimedAt: recoveredAt,
+      ...(nextRepo !== undefined ? { repo: nextRepo } : {}),
+      ...(nextBranch !== undefined ? { branch: nextBranch } : {}),
+      revision: (freezeClaim.revision ?? 0) + 1,
+      recoveredFrom,
+    }
+    const finalized = commitGitClaim({ repo: auth.repo, remote: auth.remote, card: cleanCard, oid: freezeOid, nextClaim: finalClaim, env, spawn, message: `recover ${cleanCard}` })
+    if (!finalized.ok) return onConflict()
+
+    const lineage = buildRecoveryLineage({
+      card: cleanCard,
+      fromToken,
+      fromClaim,
+      recoveryToken: freezeOid,
+      leaseToken: finalized.commit,
+      toOwner: cleanOwner,
+      now,
+      auth,
+      env,
+      spawn,
+    })
+    return {
+      card: cleanCard,
+      recovered: true,
+      owner: cleanOwner,
+      host: auth.host,
+      leaseToken: finalized.commit,
+      previousOwner: recoveredFrom.fromOwner,
+      previousHost: recoveredFrom.fromHost,
+      previousToken: fromToken,
+      recoveryToken: freezeOid,
+      reconciledEffects,
+      fencingCoverage,
+      recoveredFrom,
+      lineage,
+      status: [`${cleanCard}: abrupt-loss recovery completed by ${cleanOwner} on ${auth.host}; exclusive lease token rotated (${finalized.commit.slice(0, 12)})`],
+    }
+  } finally {
+    current.cleanup()
+  }
+}
+
+/** Reads the authoritative claims store and judges every claim against GitHub's last push, its owner's history, and any durable planned transfer or recovery boundary. */
 export async function leaseStatus({ paths, authority, host, now = Date.now(), env, push = ghLastPush, spawn = spawnSync }) {
   const resolvedPaths = paths ?? leasePaths({ env })
   const auth = resolveAuthority({ paths: resolvedPaths, authority, host, env })
@@ -1263,13 +2271,15 @@ export async function leaseStatus({ paths, authority, host, now = Date.now(), en
   const leases = []
   for (const { claim, leaseToken } of records) {
     const isTransferring = claim.transfer !== undefined
-    const ownerInfo = isTransferring ? null : await inspectOwner(claim, { currentHost: auth.host, env })
-    const pushInfo = isTransferring ? null : invokePush(push, claim, { now, env, spawn })
+    const isRecovering = claim.recovery !== undefined
+    const ownerInfo = isTransferring || isRecovering ? null : await inspectOwner(claim, { currentHost: auth.host, env })
+    const pushInfo = isTransferring || isRecovering ? null : invokePush(push, claim, { now, env, spawn })
     const liveContext = isTransferring
       ? buildLiveContext({ auth, fromToken: claim.transfer.fromToken, transferToken: leaseToken, env, spawn })
       : null
     const assessment = assessLease({ claim, now, push: pushInfo, owner: ownerInfo, liveContext })
     const validTransfer = isTransferring && assessment.holds?.[0]?.code !== "invalid_transfer_record"
+    const validRecovery = isRecovering && assessment.holds?.[0]?.code !== "invalid_recovery_record"
     leases.push({
       card: claim.card,
       owner: claim.owner,
@@ -1278,7 +2288,9 @@ export async function leaseStatus({ paths, authority, host, now = Date.now(), en
       leaseToken,
       ...assessment,
       ...(validTransfer ? { transfer: summarizeTransfer(claim.transfer, leaseToken, assessment) } : {}),
+      ...(validRecovery ? { recovery: summarizeRecovery(claim.recovery, leaseToken) } : {}),
       ...(claim.transferredFrom ? { transferredFrom: claim.transferredFrom } : {}),
+      ...(claim.recoveredFrom ? { recoveredFrom: claim.recoveredFrom } : {}),
     })
   }
   return { leases, status: leases.map((l) => `${l.card}: ${l.state} (${l.why})`) }
@@ -1353,7 +2365,7 @@ function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, no
   } catch (error) {
     return { ok: false, code: "unverified_transfer_lineage", detail: `predecessor lease commit for ${card} is invalid (${error.leasesAuthorityInvalid})` }
   }
-  if (fromClaim.owner !== tf.fromOwner || fromClaim.host !== tf.fromHost || fromClaim.transfer !== undefined) {
+  if (fromClaim.owner !== tf.fromOwner || fromClaim.host !== tf.fromHost || fromClaim.transfer !== undefined || fromClaim.recovery !== undefined) {
     return { ok: false, code: "unverified_transfer_lineage", detail: `predecessor lease commit for ${card} does not prove prior exclusive ownership` }
   }
   const liveContext = buildLiveContext({ auth, fromToken: tf.fromToken, transferToken: tf.transferToken, acceptedOid: oid, env, spawn })
@@ -1365,11 +2377,118 @@ function verifyTransferredFromRecord({ claim, oid, card, expectedPredecessor, no
   return { ok: true, cutover: { from: expectedPredecessor, to: claim.owner, confirmedAt: tf.acceptedAt } }
 }
 
+function verifyRecoveredFromRecord({ claim, oid, card, expectedPredecessor, expectedSchedule, recoveryPublicKeys, now, auth, env, spawn }) {
+  const repo = auth.repo
+  const rf = claim.recoveredFrom
+  if (
+    !isPlainObject(rf) ||
+    rf.kind !== "abrupt" ||
+    "recoveredFrom" in rf ||
+    "transferredFrom" in rf ||
+    !isExactTrimmed(rf.fromOwner) ||
+    !isExactTrimmed(rf.fromHost) ||
+    !COMMIT_OID.test(rf.fromToken ?? "") ||
+    !COMMIT_OID.test(rf.recoveryToken ?? "") ||
+    rf.hostRelease !== "released" ||
+    rf.loss !== "verified"
+  ) {
+    return { ok: false, code: "invalid_recovery_record", detail: `recoveredFrom on ${card} is malformed or missing verified host release` }
+  }
+  const initMs = typeof rf.initiatedAt === "string" ? Date.parse(rf.initiatedAt) : NaN
+  const recMs = typeof rf.recoveredAt === "string" ? Date.parse(rf.recoveredAt) : NaN
+  if (!Number.isFinite(initMs) || !Number.isFinite(recMs) || initMs > now || recMs > now || recMs < initMs || claim.claimedAt !== rf.recoveredAt) {
+    return { ok: false, code: "invalid_recovery_timestamp", detail: `recoveredFrom timestamps on ${card} are invalid, out of order, or in the future` }
+  }
+
+  let normEffects
+  try {
+    normEffects = normalizeEffects(rf.effects, "recoveredFrom.effects", "leasesAuthorityInvalid")
+  } catch (error) {
+    return { ok: false, code: "unverified_recovery_effects", detail: error.leasesAuthorityInvalid }
+  }
+  const structuralFx = reconcileRecoveryEffects(normEffects, { card, liveContext: null })
+  if (!sameClaim(normEffects, rf.effects) || !structuralFx.ok || !sameClaim(rf.reconciledEffects, structuralFx.reconciled) || !sameClaim(rf.fencingCoverage, structuralFx.fencingCoverage)) {
+    return { ok: false, code: "unverified_recovery_effects", detail: `recoveredFrom effect readback or fencing coverage on ${card} is unverified` }
+  }
+
+  const keyEntries = recoveryPublicKeys !== undefined ? recoveryPublicKeys : auth.recoveryPublicKeys
+  const loadedKeys = loadTrustedPublicKeySet(keyEntries)
+  if (!loadedKeys.ok) {
+    return {
+      ok: false,
+      code: loadedKeys.code === "recovery_public_key_required" ? "recovery_public_key_required" : "unverified_recovery_receipt",
+      detail: loadedKeys.detail,
+    }
+  }
+
+  if (singleParentOf(repo, oid, { env, spawn }) !== rf.recoveryToken) {
+    return { ok: false, code: "unverified_recovery_lineage", detail: `lease commit parent for ${card} does not match recoveredFrom.recoveryToken` }
+  }
+  const freezeRead = readCommitClaim(repo, rf.recoveryToken, card, { env, spawn })
+  if (!freezeRead.ok || freezeRead.claim.recovery === undefined) {
+    return { ok: false, code: "unverified_recovery_lineage", detail: `parent recovery freeze commit for ${card} is missing or not a recovery freeze` }
+  }
+  const pr = freezeRead.claim.recovery
+  if (pr.targetOwner !== claim.owner || pr.targetHost !== claim.host || pr.initiatedAt !== rf.initiatedAt) {
+    return { ok: false, code: "unverified_recovery_lineage", detail: `parent recovery freeze commit for ${card} disagrees with recoveredFrom target or timestamp` }
+  }
+
+  const chainCheck = walkRecoveryFreezeChain({
+    repo,
+    card,
+    freezeOid: rf.recoveryToken,
+    freezeClaim: freezeRead.claim,
+    expectedFromOwner: rf.fromOwner,
+    expectedFromHost: rf.fromHost,
+    expectedFromToken: rf.fromToken,
+    expectedReceipt: rf.receipt,
+    expectedSchedule,
+    trustedKeys: loadedKeys.keys,
+    now,
+    env,
+    spawn,
+  })
+  if (!chainCheck.ok) return chainCheck
+  const { fromClaim, initialInitiatedAt, receiptCheck } = chainCheck
+  if (receiptCheck.observedMs > recMs) {
+    return {
+      ok: false,
+      code: "unverified_recovery_receipt",
+      detail: `recovery receipt observedAt postdates recovery completion on ${card}`,
+    }
+  }
+
+  const liveContext = buildLiveContext({ auth, fromToken: rf.fromToken, transferToken: rf.recoveryToken, acceptedOid: oid, env, spawn })
+  const liveFx = reconcileRecoveryEffects(normEffects, { card, liveContext })
+  if (!liveFx.ok || !sameClaim(rf.reconciledEffects, liveFx.reconciled) || !sameClaim(rf.fencingCoverage, liveFx.fencingCoverage)) {
+    return { ok: false, code: "unverified_recovery_effects", detail: `recoveredFrom live fenced-destination verification failed on ${card}` }
+  }
+  const missingPrior = priorFencedDestinations(fromClaim).filter((d) => !liveFx.fencingCoverage.reportedFencedDestinations.includes(d))
+  if (missingPrior.length > 0) {
+    return { ok: false, code: "unverified_recovery_effects", detail: `recoveredFrom on ${card} omitted prior fenced destination(s): ${missingPrior.join(", ")}` }
+  }
+
+  if (rf.fromOwner === expectedPredecessor) {
+    return { ok: true, cutover: { from: expectedPredecessor, to: claim.owner, confirmedAt: rf.recoveredAt } }
+  }
+
+  // Lawful lineage across ONE planned handoff (expectedPredecessor -> B) followed by ONE verified abrupt recovery (B -> C).
+  if (fromClaim.transferredFrom === undefined) {
+    return { ok: false, code: "predecessor_mismatch", detail: `card ${card} recovered from ${rf.fromOwner} to ${claim.owner}, not from ${expectedPredecessor}` }
+  }
+  const plannedCheck = verifyTransferredFromRecord({ claim: fromClaim, oid: rf.fromToken, card, expectedPredecessor, now, auth, env, spawn })
+  if (!plannedCheck.ok) return plannedCheck
+  if (Date.parse(fromClaim.transferredFrom.acceptedAt) > Date.parse(initialInitiatedAt)) {
+    return { ok: false, code: "invalid_recovery_timestamp", detail: `abrupt recovery on ${card} predates prior planned handoff acceptance` }
+  }
+  return { ok: true, cutover: { from: expectedPredecessor, to: claim.owner, confirmedAt: rf.recoveredAt } }
+}
+
 /**
  * Read-only verification of one card's exclusive lease on the shared Git CAS authority (`refs/leases/<sha256(card)>`)
  * for a schedule expecting `expectedPredecessor`. Never writes or mutates any ref; fails closed with a concrete recovery step.
  */
-export function inspectLeaseTransfer({ paths, authority, host, card, expectedPredecessor, now = Date.now(), env, spawn = spawnSync }) {
+export function inspectLeaseTransfer({ paths, authority, host, card, expectedPredecessor, expectedSchedule, recoveryPublicKeys, now = Date.now(), env, spawn = spawnSync }) {
   const cleanCard = nonEmptyTrimmed(card)
   const expected = nonEmptyTrimmed(expectedPredecessor)
   if (!cleanCard || !expected) {
@@ -1412,20 +2531,33 @@ export function inspectLeaseTransfer({ paths, authority, host, card, expectedPre
       const codes = [...new Set(assessment.holds.map((h) => h.code))].join(", ")
       return holdLeaseResult(cleanCard, "transfer_held", `run drains leases handoff --card ${cleanCard} --owner ${claim.owner} --token ${oid} (held: ${codes})`)
     }
+    if (claim.recovery !== undefined) {
+      return holdLeaseResult(cleanCard, "recovery_held", `run drains leases recover --card ${cleanCard} --owner ${claim.recovery.targetOwner} (abrupt recovery frozen at ${oid.slice(0, 12)})`)
+    }
+    if (claim.transferredFrom !== undefined && claim.recoveredFrom !== undefined) {
+      return holdLeaseResult(cleanCard, "invalid_recovery_record", `lease claim for ${cleanCard} carries both transferredFrom and recoveredFrom; inspect drains leases status and repair refs/leases/*`)
+    }
     if (claim.owner === expected) {
       if (claim.transferredFrom !== undefined && (!isPlainObject(claim.transferredFrom) || claim.transferredFrom.fromOwner === expected)) {
         return holdLeaseResult(cleanCard, "invalid_transfer_record", `lease claim for ${cleanCard} has a corrupt transferredFrom record; inspect drains leases status and repair refs/leases/*`)
       }
+      if (claim.recoveredFrom !== undefined && (!isPlainObject(claim.recoveredFrom) || claim.recoveredFrom.fromOwner === expected)) {
+        return holdLeaseResult(cleanCard, "invalid_recovery_record", `lease claim for ${cleanCard} has a corrupt recoveredFrom record; inspect drains leases status and repair refs/leases/*`)
+      }
       return { state: "active", card: cleanCard, owner: claim.owner, leaseToken: oid }
     }
-    if (claim.owner.toLowerCase() === expected.toLowerCase() || claim.transferredFrom === undefined) {
-      return holdLeaseResult(cleanCard, "owner_mismatch", `card ${cleanCard} is owned by ${claim.owner}, not ${expected}, without a verified planned handoff; run drains leases status`)
+    if (claim.owner.toLowerCase() === expected.toLowerCase() || (claim.transferredFrom === undefined && claim.recoveredFrom === undefined)) {
+      return holdLeaseResult(cleanCard, "owner_mismatch", `card ${cleanCard} is owned by ${claim.owner}, not ${expected}, without a verified planned handoff or abrupt-loss recovery; run drains leases status`)
     }
-    const verified = verifyTransferredFromRecord({ claim, oid, card: cleanCard, expectedPredecessor: expected, now, auth, env, spawn })
+    const verified = claim.recoveredFrom !== undefined
+      ? verifyRecoveredFromRecord({ claim, oid, card: cleanCard, expectedPredecessor: expected, expectedSchedule, recoveryPublicKeys, now, auth, env, spawn })
+      : verifyTransferredFromRecord({ claim, oid, card: cleanCard, expectedPredecessor: expected, now, auth, env, spawn })
     if (!verified.ok) {
       const fix = verified.code === "predecessor_mismatch"
         ? "run drains leases status and update schedules.json"
-        : "inspect drains leases status and repair refs/leases/*"
+        : verified.code === "recovery_public_key_required"
+          ? 'pin Shepherd public key(s) in "recoveryPublicKeys" of keepers.json'
+          : "inspect drains leases status and repair refs/leases/*"
       return holdLeaseResult(cleanCard, verified.code, `${verified.detail}; ${fix}`)
     }
     return { state: "cutover", card: cleanCard, owner: claim.owner, leaseToken: oid, cutover: verified.cutover }
