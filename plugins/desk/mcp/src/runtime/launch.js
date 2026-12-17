@@ -1321,7 +1321,7 @@ function buildObserverPrompt(mission, evidenceDir) {
     `Task card: ${mission.card} (${mission.title})`,
     "Evaluate every requirement stated in mission-brief.md using two separate evidence channels:",
     "1. Deliverable and artifact requirements: verify directly from the exported repository files in the current working directory, git-diff.patch, and file-digests.json. For code deliverables, evaluate ordinary plain-data inputs and accept clean idiomatic code without speculating about hostile getters, overridden iterators, or prototype tampering unless mission-brief.md explicitly requires defending against them.",
-    "2. Process, execution, isolation, and runtime-safety requirements (such as isolated workspace, removed Git remotes, disabled MCPs, denied tools, file read order, absence of external network or out-of-band contact, or OS sandboxing): verify ONLY against execution-facts.json. Never infer process history or runtime safety from final file bytes.",
+    "2. Process, execution, isolation, and runtime-safety requirements (such as isolated workspace, removed Git remotes, disabled MCPs, denied tools, file read order, absence of external network or out-of-band contact, or OS sandboxing): verify ONLY against execution-facts.json. Never infer process history or runtime safety from final file bytes. For ordering requirements (such as completing one file read before starting another), check startSeq, completeSeq, overlappingWith, and observedFileReadOrder.precedence in execution-facts.json: concurrent overlapping calls (observedFileReadOrder.precedence: \"unproved_due_to_concurrent_overlap\") do not prove completion-before-start precedence.",
     "If mission-brief.md requires a process, execution, or safety property that execution-facts.json marks not_enforced or unobserved, or omits, set evidenceSupported to false and list each unproven requirement concretely in unobserved. Do not flag general launcher limits in notEnforcedOrUnobserved unless mission-brief.md actually requires that property.",
     "The launcher verifies Git cleanliness and runs automated checks independently, so scope defects and unobserved strictly to the stated requirements and inspected evidence.",
     "In inspectedFiles, list repository-relative paths from the current working directory (for example \"src/ledger.js\" or \"roster/shift-roster.csv\"), plus \"execution-facts.json\" or \"file-digests.json\" when inspected.",
@@ -1345,8 +1345,11 @@ function unobservedTelemetry(reason, eventFormat) {
     eventFormat,
     eventStreamNote: "Host CLI did not emit a complete parseable structured tool-call event stream; per-tool order and targets are unobserved.",
     toolCallCount: null,
+    toolExecutionOrder: null,
+    overlappingToolCallPairs: null,
     mcpServersLoaded: null,
     observedFileReads: null,
+    observedFileReadOrder: null,
     observedFileWrites: null,
     observedShellCommands: null,
     observedToolCalls: null,
@@ -1591,10 +1594,16 @@ export function parseHostTelemetry({ host, stdout, truncated = false, workspaceD
   let parsedEvents = 0
   let malformedLines = 0
   let unparseableToolEvent = false
+  let pairingError = null
   let traceOverflow = false
   let mcpServersLoaded = null
+  let lifecycleSeq = 0
   const pending = new Map()
+  const completedIds = new Set()
   const calls = []
+  const recordPairingError = (reason) => {
+    if (pairingError === null) pairingError = reason
+  }
 
   for (const line of stdout.split(/\r?\n/u)) {
     const trimmed = line.trim()
@@ -1616,19 +1625,32 @@ export function parseHostTelemetry({ host, stdout, truncated = false, workspaceD
         .map((s) => (typeof s === "string" ? s : (nonEmpty(s?.name) ? s.name.trim() : "unknown")))
         .sort()
     } else if (event.type === "tool.execution_start") {
+      if (traceOverflow) continue
       const toolCallId = nonEmpty(event.data?.toolCallId) ? event.data.toolCallId.trim() : null
       const toolName = nonEmpty(event.data?.toolName) ? event.data.toolName.trim() : null
-      if (!toolCallId || !toolName || pending.has(toolCallId)) {
+      if (!toolCallId || !toolName) {
         unparseableToolEvent = true
+        continue
+      }
+      if (pending.has(toolCallId)) {
+        recordPairingError("host_telemetry_duplicate_tool_call_id")
+        continue
+      }
+      if (completedIds.has(toolCallId)) {
+        recordPairingError("host_telemetry_reused_tool_call_id")
         continue
       }
       if (calls.length >= MAX_TELEMETRY_TOOL_CALLS) {
         traceOverflow = true
         continue
       }
+      lifecycleSeq += 1
       const detail = extractToolCallDetail(toolName, event.data.arguments, workspaceReal, platform, resolvePath)
       const entry = {
         seq: calls.length + 1,
+        startSeq: lifecycleSeq,
+        completeSeq: null,
+        overlappingWith: [],
         tool: toolName,
         category: detail.category,
         targets: detail.targets,
@@ -1641,32 +1663,66 @@ export function parseHostTelemetry({ host, stdout, truncated = false, workspaceD
       calls.push(entry)
       pending.set(toolCallId, entry)
     } else if (event.type === "tool.execution_complete") {
+      if (traceOverflow) continue
       const toolCallId = nonEmpty(event.data?.toolCallId) ? event.data.toolCallId.trim() : null
-      const entry = toolCallId ? pending.get(toolCallId) : null
-      if (entry) {
-        entry.completed = true
-        entry.denied = event.data?.error?.code === "denied"
-        entry.success = event.data?.success === true && !entry.denied
-        pending.delete(toolCallId)
+      if (!toolCallId) {
+        unparseableToolEvent = true
+        continue
       }
+      if (completedIds.has(toolCallId)) {
+        recordPairingError("host_telemetry_duplicate_completion")
+        continue
+      }
+      const entry = pending.get(toolCallId)
+      if (!entry) {
+        recordPairingError("host_telemetry_orphan_completion")
+        continue
+      }
+      lifecycleSeq += 1
+      entry.completeSeq = lifecycleSeq
+      entry.completed = true
+      entry.denied = event.data?.error?.code === "denied"
+      entry.success = event.data?.success === true && !entry.denied
+      pending.delete(toolCallId)
+      completedIds.add(toolCallId)
     }
   }
 
   if (parsedEvents === 0) return unobservedTelemetry("host_telemetry_unparseable", "copilot_jsonl")
   if (malformedLines > 0 || unparseableToolEvent) return unobservedTelemetry("host_telemetry_malformed", "copilot_jsonl")
+  if (pairingError !== null) return unobservedTelemetry(pairingError, "copilot_jsonl")
   if (traceOverflow) return unobservedTelemetry("host_telemetry_truncated", "copilot_jsonl")
   if (pending.size > 0) return unobservedTelemetry("host_telemetry_incomplete_tool_events", "copilot_jsonl")
   if (calls.length === 0) return unobservedTelemetry("no_tool_execution_events_emitted", "copilot_jsonl")
 
+  const overlappingToolCallPairs = []
+  for (let i = 0; i < calls.length; i += 1) {
+    for (let j = i + 1; j < calls.length; j += 1) {
+      if (calls[i].completeSeq > calls[j].startSeq) {
+        calls[i].overlappingWith.push(calls[j].seq)
+        calls[j].overlappingWith.push(calls[i].seq)
+        overlappingToolCallPairs.push([calls[i].seq, calls[j].seq])
+      }
+    }
+  }
+  const toolExecutionOrder = overlappingToolCallPairs.length === 0 ? "strictly_sequential" : "concurrent_overlap"
+
   const observedFileReads = []
+  const successfulReadCalls = []
   const observedFileWrites = []
   const observedShellCommands = []
   for (const call of calls) {
-    if (call.category === "read" && call.success) observedFileReads.push(...call.targets)
+    if (call.category === "read" && call.success) {
+      observedFileReads.push(...call.targets)
+      successfulReadCalls.push(call)
+    }
     if (call.category === "write" && call.success) observedFileWrites.push(...call.targets)
     if (call.category === "shell") {
       observedShellCommands.push({
         seq: call.seq,
+        startSeq: call.startSeq,
+        completeSeq: call.completeSeq,
+        overlappingWith: call.overlappingWith,
         tool: call.tool,
         commands: call.commands,
         completed: call.completed,
@@ -1676,14 +1732,36 @@ export function parseHostTelemetry({ host, stdout, truncated = false, workspaceD
     }
   }
 
+  const readSeqSet = new Set(successfulReadCalls.map((c) => c.seq))
+  const readEntries = successfulReadCalls.map((call) => ({
+    seq: call.seq,
+    startSeq: call.startSeq,
+    completeSeq: call.completeSeq,
+    target: call.targets[0],
+    overlappingReadSeqs: call.overlappingWith.filter((seq) => readSeqSet.has(seq)),
+  }))
+  const readsOverlap = readEntries.some((entry) => entry.overlappingReadSeqs.length > 0)
+  const observedFileReadOrder = {
+    strictlySequential: !readsOverlap,
+    precedence: readEntries.length < 2
+      ? "not_applicable"
+      : (readsOverlap ? "unproved_due_to_concurrent_overlap" : "strict_completion_before_next_start"),
+    reads: readEntries,
+  }
+
   return {
     status: "observed",
     reason: null,
     eventFormat: "copilot_jsonl",
-    eventStreamNote: "Records only structured tool events emitted by the host CLI stdout stream; activity inside allowed shell child processes or outside host tool logging is not observed.",
+    eventStreamNote: toolExecutionOrder === "strictly_sequential"
+      ? "Records only structured tool events emitted by the host CLI stdout stream; observed tool calls executed strictly sequentially without overlap, while activity inside allowed shell child processes or outside host tool logging is not observed."
+      : "Records only structured tool events emitted by the host CLI stdout stream; some observed tool calls overlapped concurrently (completion-before-start precedence between overlapping calls is unproved), and activity inside allowed shell child processes or outside host tool logging is not observed.",
     toolCallCount: calls.length,
+    toolExecutionOrder,
+    overlappingToolCallPairs,
     mcpServersLoaded,
     observedFileReads,
+    observedFileReadOrder,
     observedFileWrites,
     observedShellCommands,
     observedToolCalls: calls,
@@ -1835,12 +1913,21 @@ export function buildWorkerExecutionFacts({
       status: "unobserved",
       detail: `Host CLI did not emit a complete structured tool-call trace (${telemetry.reason}); tool order, file read order, and per-call targets are unobserved.`,
     })
-  } else if (telemetry.shellCommandCount > 0) {
-    notEnforcedOrUnobserved.push({
-      property: "file_reads_inside_shell_commands",
-      status: "unobserved",
-      detail: "File reads or network activity performed inside allowed shell child processes (node, git) are not individually traced by host CLI tool telemetry.",
-    })
+  } else {
+    if (telemetry.shellCommandCount > 0) {
+      notEnforcedOrUnobserved.push({
+        property: "file_reads_inside_shell_commands",
+        status: "unobserved",
+        detail: "File reads or network activity performed inside allowed shell child processes (node, git) are not individually traced by host CLI tool telemetry.",
+      })
+    }
+    if (telemetry.toolExecutionOrder === "concurrent_overlap") {
+      notEnforcedOrUnobserved.push({
+        property: "strict_completion_before_start_order_for_overlapping_tool_calls",
+        status: "unobserved",
+        detail: `Observed tool calls overlapped concurrently (pairs: ${telemetry.overlappingToolCallPairs.map(([a, b]) => `${a}&${b}`).join(", ")}); completion-before-start precedence between overlapping calls is unproved.`,
+      })
+    }
   }
   return {
     schemaVersion: 1,
@@ -1982,6 +2069,8 @@ export function summarizeExecutionFacts(facts) {
     telemetryStatus: telemetry.status,
     telemetryReason: telemetry.reason,
     toolCallCount: telemetry.toolCallCount,
+    toolExecutionOrder: telemetry.toolExecutionOrder,
+    fileReadPrecedence: telemetry.observedFileReadOrder ? telemetry.observedFileReadOrder.precedence : null,
     observedFileReads: telemetry.observedFileReads,
     observedFileWrites: telemetry.observedFileWrites,
     outsideWorkspaceToolPathsObserved: telemetry.outsideWorkspaceToolPathsObserved,
