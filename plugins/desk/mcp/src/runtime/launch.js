@@ -4,7 +4,7 @@
 // defaults, credentials, schedules, or production workers. See docs/keep-the-work-moving.md.
 import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { accessSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import fs, { accessSync, closeSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -14,6 +14,7 @@ import { billingVariableBlocks, childEnvironment, findAgentCli, HEADLESS_BUDGET_
 import { isHeadlessFactorySession } from "../factory/headless-flag.js"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { deskPluginRoot } from "../package-metadata.js"
+import { EXACT, sameFile } from "../util/file-identity.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
 import { claimCard, leaseStatus, verifyLease } from "./leases.js"
@@ -143,7 +144,8 @@ function asIsoString(value, fallback) {
 
 function lstatIfPresent(target) {
   try {
-    return lstatSync(target)
+    // Read exact BigInt file ids: on Windows NTFS an ino can exceed 2^53, where lossy Numbers alias distinct neighboring files.
+    return fs.lstatSync(target, EXACT)
   } catch (error) {
     /* istanbul ignore next -- defensive: unexpected OS errors (EACCES/ENOTDIR) propagate directly */
     if (error?.code !== "ENOENT") throw error
@@ -865,14 +867,10 @@ function exportCommitTree(repoDir, destDir, { env, spawn, entries }) {
   return exportedBlobs
 }
 
-function inodeKey(stat) {
-  return `${stat.dev}:${stat.ino}`
-}
-
 function snapshotProtectedFiles(verifyDir, expectedFiles, changedFiles, { requireExpectedFiles, exportedBlobs }) {
   const expectedFileHashes = {}
   const beforeHashes = {}
-  const protectedInodes = new Set()
+  const protectedStats = []
   const record = (rel, required) => {
     if (exportedBlobs && !exportedBlobs.has(rel)) {
       return required ? { ok: false, reason: `missing_expected_file:${rel}` } : { ok: true }
@@ -889,7 +887,7 @@ function snapshotProtectedFiles(verifyDir, expectedFiles, changedFiles, { requir
     }
     if (required) expectedFileHashes[rel] = digest
     beforeHashes[rel] = digest
-    protectedInodes.add(inodeKey(stat))
+    protectedStats.push(stat)
     return { ok: true }
   }
   for (const rel of expectedFiles) {
@@ -899,7 +897,7 @@ function snapshotProtectedFiles(verifyDir, expectedFiles, changedFiles, { requir
   for (const rel of changedFiles) {
     record(rel, false)
   }
-  return { ok: true, reason: null, expectedFileHashes, beforeHashes, protectedInodes }
+  return { ok: true, reason: null, expectedFileHashes, beforeHashes, protectedStats }
 }
 
 /**
@@ -947,7 +945,7 @@ export function overlayVerifyFiles({ verifyDir, verifyFiles, expectedFiles = [],
       if (existing.isSymbolicLink()) {
         return { ok: false, fixtureConflict: true, reason: `verify_fixture_symlink_alias:${rel}`, expectedFileHashes: snap.expectedFileHashes }
       }
-      const aliasesDeliverable = snap.protectedInodes.has(inodeKey(existing))
+      const aliasesDeliverable = snap.protectedStats.some((protectedStat) => sameFile(protectedStat, existing))
       return {
         ok: false,
         fixtureConflict: true,

@@ -2,7 +2,7 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -1685,6 +1685,66 @@ test("verify.files refuses overlap or host-filesystem aliasing with expected del
   assert.equal(existingRes.ok, false)
   assert.equal(existingRes.reason, "verify_fixture_host_alias:__desk_verify__/other.mjs")
   assert.equal(readFileSync(path.join(dExisting, "__desk_verify__", "other.mjs"), "utf8"), "keep")
+})
+
+test("overlayVerifyFiles compares exact 64-bit file ids above 2^53 instead of lossy Numbers", (t) => {
+  // Windows NTFS file ids exceed 2^53 (measured at 10414574139658612 on Windows CI), where
+  // adjacent files round to the same Number; exact BigInt stats keep distinct files distinct
+  // while still catching hardlink aliases above 2^53.
+  const DELIVERABLE_FILE_ID = 10414574139658612n
+  const NEIGHBOR_FILE_ID = 10414574139658613n
+  assert.equal(Number(DELIVERABLE_FILE_ID), Number(NEIGHBOR_FILE_ID))
+
+  const dir = scratch("launch-overlay-bigint-")
+  const deliverable = path.join(dir, "src", "ledger.js")
+  const unrelated = path.join(dir, "__desk_verify__", "other.mjs")
+  const alias = path.join(dir, "__desk_verify__", "alias.mjs")
+  mkdirSync(path.dirname(deliverable), { recursive: true })
+  mkdirSync(path.dirname(unrelated), { recursive: true })
+  writeFileSync(deliverable, "export const original = 1\n", "utf8")
+  writeFileSync(unrelated, "keep", "utf8")
+  writeFileSync(alias, "export const original = 1\n", "utf8")
+
+  const realLstat = fs.lstatSync
+  const ids = new Map([
+    [path.resolve(deliverable), DELIVERABLE_FILE_ID],
+    [path.resolve(unrelated), NEIGHBOR_FILE_ID],
+    [path.resolve(alias), DELIVERABLE_FILE_ID],
+  ])
+  let mappedCalls = 0
+  t.mock.method(fs, "lstatSync", (target, options) => {
+    const stat = realLstat(target, options)
+    const mapped = ids.get(path.resolve(String(target)))
+    if (mapped === undefined) return stat
+    mappedCalls += 1
+    const exact = options?.bigint === true
+    return {
+      dev: exact ? 5n : 5,
+      ino: exact ? mapped : Number(mapped),
+      isFile: () => stat.isFile(),
+      isDirectory: () => stat.isDirectory(),
+      isSymbolicLink: () => stat.isSymbolicLink(),
+    }
+  })
+
+  const unrelatedRes = overlayVerifyFiles({
+    verifyDir: dir,
+    verifyFiles: { "__desk_verify__/other.mjs": "forged" },
+    expectedFiles: ["src/ledger.js"],
+  })
+  assert.equal(unrelatedRes.ok, false)
+  assert.equal(unrelatedRes.reason, "verify_fixture_host_alias:__desk_verify__/other.mjs")
+  assert.equal(readFileSync(unrelated, "utf8"), "keep")
+
+  const aliasRes = overlayVerifyFiles({
+    verifyDir: dir,
+    verifyFiles: { "__desk_verify__/alias.mjs": "forged" },
+    expectedFiles: ["src/ledger.js"],
+  })
+  assert.equal(aliasRes.ok, false)
+  assert.equal(aliasRes.reason, "verify_fixture_aliases_deliverable:__desk_verify__/alias.mjs")
+  assert.equal(readFileSync(deliverable, "utf8"), "export const original = 1\n")
+  assert.equal(mappedCalls, 4)
 })
 
 test("reproduces cold-consumer blockers: dependency-free cold resume, non-ASCII paths, workspace child repo boundaries, honest blocked-publish audit, baseline calibration, offsite persistence, and temp-dir cleanup", async () => {
