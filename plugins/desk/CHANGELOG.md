@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1307 — 2026-12-17
+
+Desk's MCP server now vendors Ouro UI v1.3.1220, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1306 — 2026-12-17
 
 Copilot's first-prompt hook (`hooks/copilot-boot-prompt.cjs`) now delivers the Plain Language and no-disclaimer pointer once on main Desk sessions alongside the session boot (including when `sessionStart` already claimed the boot on older Copilot builds). Plain Language `0.2.20` and Desk's startup/child pointers also close the loophole where requests asking to model a book-derived skill on existing files caused agents to add copyright notices or read-the-original lines.
