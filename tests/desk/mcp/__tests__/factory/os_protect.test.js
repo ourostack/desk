@@ -147,8 +147,7 @@ test("ACL batch observation is a no-op off macOS and for an empty list", async (
   await primeAclFreeFiles([], "darwin", NAMING)
 })
 
-test("ACL-free batches retain the native limits and leave ordinary leaf checks in place", async (t) => {
-  t.mock.method(Date, "now", () => new Date().getTime() + 2000)
+test("fresh ACL-free batches reuse a proof after the filesystem tick advances", async (t) => {
   await scratch(async (base) => {
     await fs.mkdir(path.join(base, "left"))
     await fs.mkdir(path.join(base, "right"))
@@ -156,8 +155,11 @@ test("ACL-free batches retain the native limits and leave ordinary leaf checks i
     for (const file of files) await fs.writeFile(file, "{}", { mode: 0o600 })
     const lstat = fs.lstat.bind(fs)
     const ancestors = new Map()
+    const tick = Date.now()
+    t.mock.method(Date, "now", () => tick)
     t.mock.method(fs, "lstat", async (file, ...args) => {
       const stat = await lstat(file, ...args)
+      stat.ctimeMs = files.includes(file) ? tick - 1 : tick
       const relative = path.relative(base, String(file))
       if (stat.isDirectory() && (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))) {
         if (!ancestors.has(String(file))) ancestors.set(String(file), stat)
@@ -526,7 +528,7 @@ test("clearExtendedAcl clears a listed ACL entry and lists again to prove it is 
   }
 })
 
-for (const proof of ["directory", "file", "batch"]) {
+for (const proof of ["directory", "file", "batch", "batch with a newer clock on another device"]) {
   test(`a same-tick ACL grant with unchanged mode invalidates a ${proof} proof (darwin)`, async (t) => {
     await scratch(async (base) => {
       const target = path.join(base, "owned")
@@ -540,7 +542,11 @@ for (const proof of ["directory", "file", "batch"]) {
       const lstat = fs.lstat
       t.mock.method(fs, "lstat", async (file, ...args) => {
         const stat = await lstat(file, ...args)
-        if (file === target) stat.ctimeMs = tick
+        stat.ctimeMs = tick
+        if (proof.endsWith("another device") && file === target) {
+          stat.dev += 1
+          stat.ctimeMs -= 1
+        }
         return stat
       })
       const calls = []
@@ -555,7 +561,7 @@ for (const proof of ["directory", "file", "batch"]) {
         }
         return granted ? "x\n 0: group:everyone allow read\n" : "x\n"
       })
-      if (proof === "batch") await primeAclFreeFiles([target], "darwin", NAMING)
+      if (proof.startsWith("batch")) await primeAclFreeFiles([target], "darwin", NAMING)
       else await protect()
       assert.deepEqual(calls, ["/bin/ls"])
       await protect()

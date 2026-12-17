@@ -17,11 +17,12 @@
 // and a named-import binding does not reliably observe that kind of mutation.
 //
 // `src/factory/**` imports only `node:` built-ins and other `src/factory/`
-// files; this module needs `node:child_process`, `node:fs` and `node:path`
+// files; this module needs `node:child_process`, `node:fs`, `node:os` and `node:path`
 // only.
 
 import childProcess from "node:child_process"
 import { promises as fsp } from "node:fs"
+import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "../runtime/desk-failure.js"
 
@@ -101,8 +102,21 @@ const leafObservationKey = (stat) => `${identityKey(stat)}:${stat.size}:${stat.m
 
 // An ACL edit need not change mode and can share the proof's ctime. Allow a full
 // second for whole-second filesystems, measured before ls, never after it returns.
-function rememberAclFree(target, stat, startedAt) {
-  if (stat.ctimeMs < startedAt - 1000) aclFreePaths.set(target, identityKey(stat))
+function rememberAclFree(target, stat, startedAt, clock) {
+  if (stat.ctimeMs < startedAt - 1000 || (clock && clock.dev === stat.dev && stat.ctimeMs < clock.ctimeMs)) {
+    aclFreePaths.set(target, identityKey(stat))
+  }
+}
+
+// A later ctime on the same filesystem proves the tick ended without waiting
+// a full second. Sample before witnessing ancestors, outside the marker tree.
+async function sampleFilesystemClock() {
+  const dir = await fsp.mkdtemp(path.join(tmpdir(), "desk-acl-"))
+  try {
+    return await fsp.lstat(dir)
+  } finally {
+    await fsp.rmdir(dir)
+  }
 }
 
 /**
@@ -132,10 +146,13 @@ function clearExtendedAclOnce(target, stat, platform, naming) {
 /** Observe ACL-free files in bounded native batches; ordinary leaf and parent guards still run at use. */
 export async function primeAclFreeFiles(files, platform, naming) {
   if (platform !== "darwin") return
+  let clock
   let batch = []
   let bytes = 0
   const inspect = async () => {
     if (batch.length === 0) return
+    const startedAt = Date.now()
+    if (!clock && batch.some(({ stat }) => stat.ctimeMs >= startedAt - 1000)) clock = await sampleFilesystemClock()
     // A transient ancestor substitution can leave the leaf inode and its change time untouched.
     const ancestors = new Map()
     for (const { file } of batch) {
@@ -155,7 +172,6 @@ export async function primeAclFreeFiles(files, platform, naming) {
       if (current !== null && leafObservationKey(current) === leafObservationKey(entry.stat)) witnessed.push(entry)
     }
     if (witnessed.length > 0) {
-      const startedAt = Date.now()
       const output = childProcess.execFileSync("/bin/ls", ["-ldeq", ...witnessed.map(({ file }) => file)], {
         encoding: "utf8", timeout: 5000, maxBuffer: 65536,
       })
@@ -170,7 +186,7 @@ export async function primeAclFreeFiles(files, platform, naming) {
           const current = await lstatIfPresent(dir, naming)
           if (current === null || identityKey(current) !== identity) stable = false
         }
-        if (stable) for (const { file, stat } of clean) rememberAclFree(file, stat, startedAt)
+        if (stable) for (const { file, stat } of clean) rememberAclFree(file, stat, startedAt, clock)
       }
     }
     batch = []
