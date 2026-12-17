@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1274 — 2026-12-17
+
+Added an opt-in disposable fenced Git destination (`drains leases fence`, `drains leases publish`) and a real destination readback producer (`drains leases readback`) in `plugins/desk/mcp/src/runtime/fenced-destination.js` (`Addresses #2802`). The destination enforces repo-local `pre-receive` and `reference-transaction` gates strictly inside that disposable bare repository to atomically bind the live lease generation, create-only operation receipt, and target commit without touching global Git hooks or claiming support for hosted GitHub. `leases.js` now requires live-verified frozen-fence proof for every `fencing: "fenced"` effect readback and holds unverified caller-supplied `"fenced"` flags, tampered hooks, and uncertain evidence fail-closed as `transfer_held`. See [docs/keep-the-work-moving.md](docs/keep-the-work-moving.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1273 — 2026-12-17
 
 Desk's MCP server now vendors Ouro UI v1.3.1184, moved by Ouro Current.
