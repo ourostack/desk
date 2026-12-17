@@ -11,7 +11,7 @@ Apply these rules to prose that people or agents will read, including skills, do
 
 Skip defensive disclaiming (prolepsis): never preemptively answer an unasked objection by tacking a caveat onto a statement whose wording already carries its maturity. Writing "These are early relationships, not committed roadmaps" after "early conversations", or "These are proposed priorities, not commitments" after "proposed", reads as hedging and wastes attention. State the actual maturity once, plainly.
 
-When you write or brief a skill, doc, prompt, or reference file, include no copyright or legal notice, no "this is our own rendering, nothing is copied", no "read the original for more", and no provenance caveat the reader did not ask for. It is implicit, adds nothing the reader acts on, and confuses downstream agents. This holds for a skill written from a book or other source, and when an existing file opens with one: leave that part out. A brief never tells a subagent to add one. Keep concrete safety warnings, concrete blockers, attribution a licence requires, exact quotations, and the plain statement that a check was not run or failed.
+When you write or brief a skill, doc, prompt, or reference file, include no copyright or legal notice, no "this is our own rendering, nothing is copied", no "read the original for more", and no provenance caveat. It is implicit, adds nothing the reader acts on, and confuses downstream agents. This holds for a skill written in your own words from a copyrighted book or other source, even when existing files open with those lines and the request tells you to model yours on them: follow the structure and leave those lines out. Naming the source and author in plain prose suffices; a published book's copyright is never a licence requirement to add a copyright notice or a "read the original" line. A brief never tells a subagent to add one. Keep concrete safety warnings, concrete blockers, attribution a licence explicitly requires for quoted or reused licensed text, exact quotations, and the plain statement that a check was not run or failed.
 
 ## Serve the reader
 
@@ -134,6 +134,7 @@ Read the draft once and fix these failures:
 
 - The opening sentence does not answer the reader's question or state the outcome.
 - A sentence tells the reader what they can already see, adds a defensive disclaimer (prolepsis), or keeps a tell from "Don't write like an AI", such as negative parallelism.
+- A skill, doc, prompt, reference file, or brief contains a copyright or legal notice, a "nothing is copied" statement, or a "read the original" line.
 - The reader must infer who acts, what happens next, why a constraint exists, or whether work is verified.
 - Internal codes or acronyms carry the explanation instead of a reader-facing name.
 - A wall of prose hides parallel items or ordered steps.
@@ -158,3 +159,7 @@ Write: `This release focuses on stability.`
 Instead of: `Next focus: onboarding speed and search latency. These are proposed priorities, not commitments.`
 
 Write: `Proposed next focus: onboarding speed and search latency.`
+
+Instead of: `Copyright notice: *Example Book* is copyrighted by its author. Read the original book for its full treatment.`
+
+Write: `Use the method from Jane Doe's *Example Book*.`

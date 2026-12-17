@@ -5,7 +5,7 @@
   "sources": [
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "4fbf1750316c7ddf0543929f6f630f9d18b55ab24298f0483476c3d1ae5a6ca4",
+  "reviewedSourceFingerprint": "cca2ea9a49acd849118a6c8c67ca2aeae5df7feeb3f03eb0ca257dcd4a92e1fd",
   "requirements": [
     {
       "id": "no-chat-shorthand",
