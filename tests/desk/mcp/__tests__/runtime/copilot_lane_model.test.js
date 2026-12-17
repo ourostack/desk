@@ -125,6 +125,32 @@ test("a planned successor must match the last root usage even if its creator sup
   assert.equal(invoke(env, call("create_session", { kickoff })).permissionDecision, "deny")
 })
 
+test("a successor of a session on the default context verifies, as the app records that tier as null or none", async () => {
+  const env = await envWith()
+  env.COPILOT_HOME = env.XDG_STATE_HOME
+  const sessionId = "22222222-2222-4222-8222-222222222222"
+  const dir = path.join(env.COPILOT_HOME, "session-state", sessionId)
+  mkdirSync(dir, { recursive: true })
+  const usage = { type: "session.usage_record", data: { usage: { model: "claude-sonnet-5.5", reasoningEffort: "medium", interactionType: "conversation-agent" } } }
+  const prompt = `Succeeds: ${sessionId}\nContinue from the checkpoint.`
+  const kickoff = { prompt, model: "claude-sonnet-5.5", reasoning_effort: "medium", mode: "interactive" }
+  for (const recorded of [null, "none"]) {
+    const events = [
+      { type: "session.start", data: { sessionId, selectedModel: "claude-sonnet-5.5", contextTier: null } },
+      { type: "session.resume", data: { selectedModel: "claude-sonnet-5.5", contextTier: recorded } },
+      usage,
+    ]
+    writeFileSync(path.join(dir, "events.jsonl"), events.map(row => JSON.stringify(row)).join("\n") + "\n")
+    assert.equal(invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "default" } })).permissionDecision, "allow", String(recorded))
+    const longer = invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "long_context" } }))
+    assert.equal(longer.permissionDecision, "deny", String(recorded))
+    assert.match(longer.permissionDecisionReason, /"context_tier":"default"/u)
+  }
+  // A resume that names no tier at all still proves nothing.
+  writeFileSync(path.join(dir, "events.jsonl"), [{ type: "session.start", data: { sessionId } }, { type: "session.resume", data: {} }, usage].map(row => JSON.stringify(row)).join("\n") + "\n")
+  assert.equal(invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "default" } })).permissionDecision, "deny")
+})
+
 test("an explicit mode is never changed, and a missing one becomes autopilot", async () => {
   const env = await envWith()
   assert.deepEqual(invoke(env, call("create_session", { kickoff: { model: "m", mode: "plan" } })), {})
