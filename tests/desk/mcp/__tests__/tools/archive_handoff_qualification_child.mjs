@@ -190,9 +190,15 @@ export function realGit(file, args, options = {}) {
 }
 realGit.real = spawnSync
 export function git(root, ...args) {
+  const began = Date.now()
   const answer = realGit("git", ["-C", root, ...args], { encoding: "utf8" })
-  if (answer.status !== 0) throw new Error(`fixture git ${args[0]} failed: ${answer.stderr}`)
+  if (answer.status !== 0) throw new Error(fixtureGitFailure(args, answer, Date.now() - began))
   return answer.stdout.trimEnd()
+}
+// A killed or unspawned git has no stderr; name the status, signal, spawn error and time so the cause is in the log.
+export function fixtureGitFailure(args, answer, elapsedMs) {
+  return `fixture git ${args[0]} failed: status=${answer.status} signal=${answer.signal ?? "none"} error=${answer.error?.code ?? "none"} ` +
+    `elapsed=${elapsedMs}ms stderr=${JSON.stringify(String(answer.stderr ?? "").trim())}`
 }
 export function envFor(base, root) {
   const env = { ...process.env, DESK: root, XDG_STATE_HOME: path.join(base, "state") }
