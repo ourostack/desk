@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1321 — 2026-12-18
+
+Successor launches from a session on the default context work again. The Copilot app records that tier as `null` or `"none"` when a session starts or resumes, and the successor check accepted only `"default"` or `"long_context"`, so it denied every successor of such a session. It now reads `null` and `"none"` as the default tier.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1320 — 2026-12-17
 
 Desk's MCP server now vendors Ouro UI v1.3.1239, moved by Ouro Current.
