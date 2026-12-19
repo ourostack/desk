@@ -1,1 +1,0 @@
-When a card’s pull request merges after `task_update` reports `commit_unknown`, follow `commit.route_around` to reconcile the original feature worktree. Desk verifies the published commit and staged files before advancing the branch, so the next update can proceed without publishing the first one again (#2920).

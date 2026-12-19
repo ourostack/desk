@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1359 — 2026-12-19
+
+When a card’s pull request merges after `task_update` reports `commit_unknown`, follow `commit.route_around` to reconcile the original feature worktree. Desk verifies the published commit and staged files before advancing the branch, so the next update can proceed without publishing the first one again (#2920).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1358 — 2026-12-19
 
 Desk's MCP server now vendors Ouro UI v1.3.1287, moved by Ouro Current.
