@@ -243,8 +243,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     tracked = [...originals.keys()]
     // Files the desk's Git ignores (evidence media, .DS_Store) move with the folder and stay out of the index, as `git mv` leaves them.
     // A file Git tracks at the source stays tracked: after an interrupted move it reads as ignored at the destination.
+    // Git is asked only when the folder holds an untracked file, so a clean folder spawns nothing before the rename (#2657).
     const folder = relocated ? destination : source
-    for (const file of readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", folder], spawnGit).split("\0").filter(Boolean)) {
+    const loose = [...snapshot].some(([name, entry]) => entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`))
+    for (const file of loose ? readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", folder], spawnGit).split("\0").filter(Boolean) : []) {
       const name = file.slice(folder.length + 1)
       if (!originals.has(`${source}/${name}`)) ignoredNames.add(name)
     }
@@ -270,10 +272,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     for (const args of relocated ? [] : [
       ["diff", "--name-only", "-z", "--", source],
       ["diff", "--cached", "--name-only", "-z", "--", source],
-      ["ls-files", "--others", "--exclude-standard", "-z", "--", source],
+      ["ls-files", "--others", "-z", "--", source],
     ]) {
       const changes = readGit(git.root, args, spawnGit).split("\0").filter(Boolean)
-      if (changes.some((file) => file !== card))
+      if (changes.some((file) => file !== card && !ignoredNames.has(file.slice(source.length + 1))))
         throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: dirty, staged, or untracked companion bytes cannot be adopted; nothing was moved"), { code: "task_archive_dirty_staged_or_untracked_companion" })
     }
     if (stagedRelocation && trackFile) {
