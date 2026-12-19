@@ -152,6 +152,9 @@ test("archive cannot assume there are no readers when the committed card is unre
   await assert.rejects(task_archive({ deskRoot: f.root, input: { track: "t", slug: "mode-proof", outcome: "cancelled" }, schedulePush: noPush }),
     { code: "task_archive_unreadable_card" })
   assert.deepEqual(await fs.readFile(file), f.card)
+  await fs.writeFile(file, "---\nstatus: cancelled\n---\n")
+  await assert.rejects(task_update({ deskRoot: f.root, input: { track: "t", slug: "mode-proof", note: "Unrelated" }, schedulePush: noPush }),
+    { code: "task_update_live_readers_changed" })
 })
 
 test("a reader added while planning the move is checked before renaming the folder", async () => {

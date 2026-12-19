@@ -29,6 +29,7 @@ import { isDeepStrictEqual } from "node:util"
 import { loadGrayMatter } from "../desk/organization.js"
 import { nextStepText } from "../desk/card-text.js"
 import { replaceNextStep } from "../tools/task-body.js"
+import { setTaskArchiveLinks } from "../tools/track-row.js"
 import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
@@ -379,7 +380,7 @@ function alreadyAddedOnHead(git, file, theirs) {
   return false
 }
 
-function resolveConflict({ git, tree, scratch, file, prefix, commit }) {
+function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlug }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
   if (stages[1] === undefined && stages[2] !== undefined && stages[3] !== undefined && alreadyAddedOnHead(git, file, stages[3])) {
@@ -401,7 +402,10 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit }) {
   }
   const oursTime = Number(git(["log", "-1", "--format=%ct", "HEAD", "--", file]).stdout.trim())
   const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
-  const merged = kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
+  // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
+  const merged = archivedSlug && file.endsWith("/track.md") && ours && theirs && setTaskArchiveLinks(base, archivedSlug) === theirs
+    ? setTaskArchiveLinks(ours, archivedSlug)
+    : kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
   if (merged === null) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
   writeFileSync(path.join(tree, file), merged)
@@ -430,18 +434,17 @@ const exactPattern = (file) => `/${file.replace(/[\\*?[\]!#]/gu, "\\$&").replace
 
 // Every path the commits add, change, delete or rename, from both sides of a rename, from the repository's top.
 // (`git log --no-walk` lists each commit against its own parent; `git diff-tree` given exactly two commits would compare
-// them with each other instead.) The list only saves disk: a path missing from it is still merged in the index, and a
-// conflict on it is written out and staged with `--sparse`, so a failed read falls back to checking out nothing.
+// them with each other instead.) If this optimization fails, check each commit separately before replay.
 function touchedPaths(git, commits) {
   const listed = git(["log", "--no-walk=unsorted", "--no-relative", "--format=", "--name-only", "-z", "--no-renames", ...commits])
-  if (listed.status !== 0) return []
+  if (listed.status !== 0) return null
   return [...new Set(listed.stdout.split("\0").filter((file) => file !== ""))]
 }
 
 // Check both sides of an archive move, including sibling files. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
-export function protectedArchivePaths(git, revision, files, prefix) {
+export function protectedArchivePaths(git, revision, files, prefix, changedCards = []) {
   const paths = new Set(files)
-  const cards = new Set()
+  const cards = new Set(changedCards)
   for (const file of paths) {
     const source = file.replace("/_archive/", "/")
     if (source === file || !paths.has(source)) continue
@@ -477,26 +480,31 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix }) {
   mkdirSync(path.dirname(patternFile), { recursive: true })
   // A pattern no file matches keeps the list from ever being empty, which some Git versions refuse.
   const files = touchedPaths(git, commits)
-  const hasArchive = files.some(file => file.includes("/_archive/"))
-  writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...files.map(exactPattern)].join("\n") + "\n")
+  const hasArchive = files === null || files.some(file => file.includes("/_archive/"))
+  writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
   if (populated.status !== 0) return { error: populated.stderr }
   const replayed = []
   const skipped = []
   for (const commit of commits) {
+    let archivedSlug
     if (hasArchive) {
-      const held = protectedArchivePaths(wt, "HEAD", touchedPaths(git, [commit]), prefix)
+      const listed = git(["diff-tree", "--root", "--no-relative", "--no-commit-id", "-r", "--no-renames", "--name-only", "-z", commit])
+      if (listed.status !== 0) return { code: "replay_failed", error: "Check the commit's paths before replaying it: Git could not list them for the live reader check." }
+      const changed = listed.stdout.split("\0")
+      const held = protectedArchivePaths(wt, "HEAD", changed, prefix)
       if (held.length) {
         skipped.push({ commit, paths: held.map(item => item.card) })
         continue
       }
+      archivedSlug = /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1]
     }
     if (wt(["cherry-pick", "--allow-empty-message", commit], CHECKOUT_TIMEOUT_MS).status === 0) {
       replayed.push(commit)
       continue
     }
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
-    const unresolved = conflicted.filter((file) => !resolveConflict({ git: wt, tree: paths.tree, scratch: paths.scratch, file, prefix, commit }))
+    const unresolved = conflicted.filter((file) => !resolveConflict({ git: wt, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0

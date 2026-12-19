@@ -111,8 +111,21 @@ test("a stale default-branch checkout also respects a fetched reader", async () 
   await fs.writeFile(path.join(worktree, "track/existing/task.md"), CARD.replace("status: processing", "status: done\nlive_readers: [importer]"))
   git(worktree, ["commit", "-qam", "register importer"])
   git(worktree, ["push", "-q", "origin", "HEAD:main"])
+  const config = path.join(root, ".git/config")
+  await fs.writeFile(config, (await fs.readFile(config, "utf8")).replace("merge = refs/heads/main", 'merge = "refs/heads/main"'))
   await assert.rejects(task_archive({ deskRoot: root, input: { track: "track", slug: "existing", outcome: "cancelled" }, schedulePush() {} }), /importer/u)
   assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("a note from a stale worktree cannot drop a new reader when it publishes", async () => {
+  const { root, origin, worktree } = await fixture()
+  await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: processing\nlive_readers: [importer]"))
+  git(root, ["commit", "-qam", "register importer"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  const result = await update(worktree, { note: "Unrelated" })
+  assert.equal(result.status, "commit_failed")
+  assert.match(remoteCard(origin), /live_readers: \[importer\]/u)
 })
 
 test("a worktree cannot publish a sibling move after a reader appears on main", async () => {

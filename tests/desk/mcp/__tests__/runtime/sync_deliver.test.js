@@ -93,6 +93,8 @@ test("replay skips a move if a new upstream reader needs its source, but deliver
     await write(desk, `reports/${slug}/task.md`, `---\ntitle: ${slug}\nstatus: done\n---\n`)
     await write(desk, `reports/${slug}/payload.txt`, slug)
   }
+  const table = "| Slug | State | Doing doc |\n|---|---|---|\n| source | done | [card](source/task.md) |\n| ordinary | done | [card](ordinary/task.md) |\n"
+  await write(desk, "reports/track.md", table)
   git(desk, ["add", "reports"])
   git(desk, ["commit", "-qm", "seed tasks"])
   git(desk, ["push", "-q", "origin", "main"])
@@ -105,11 +107,16 @@ test("replay skips a move if a new upstream reader needs its source, but deliver
     await commit(elsewhere, `reports/${slug}/task.md`, `---\ntitle: ${slug}\nstatus: done\nlive_readers: [importer]\n---\n`, "declare reader")
   }
   git(elsewhere, ["push", "-q", "origin", "main"])
-  const result = deliver({ root: desk })
+  const noDiff = intercept(args => args.includes("diff-tree") && args.includes("--root"), () => ({ status: 128, stdout: "", stderr: "read failed" }))
+  assert.equal(deliver({ root: desk, spawnGit: noDiff }).reason, "replay_failed")
+  assert.equal(bare(origin, ["show", "main:reports/source/payload.txt"]), "source")
+  const noPaths = intercept(args => args.includes("log") && args.includes("--no-walk=unsorted"), () => ({ status: 128, stdout: "", stderr: "read failed" }))
+  const result = deliver({ root: desk, spawnGit: noPaths })
   assert.deepEqual(result.skipped.map(item => item.paths), [["reports/source/task.md"], ["reports/feed/task.md"]])
   assert.equal(bare(origin, ["show", "main:reports/source/payload.txt"]), "source")
   assert.equal(bare(origin, ["show", "main:reports/feed/payload.txt"]), "feed")
   assert.equal(bare(origin, ["show", "main:reports/_archive/ordinary/payload.txt"]), "ordinary")
+  assert.equal(bare(origin, ["show", "main:reports/track.md"]), table.replace("(ordinary/", "(_archive/ordinary/"))
 })
 
 test("publication checks a crew task once and distinguishes missing cards from unreadable ones", async () => {

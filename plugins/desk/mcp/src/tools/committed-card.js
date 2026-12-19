@@ -51,7 +51,7 @@ export function readCommittedCard(filePath, spawnGit, revision = "HEAD") {
 export function committedArchiveBlock(file, spawnGit = spawnSync, committed = readCommittedCard(file, spawnGit)) {
   if (!committed.onGit) return null
   const dir = path.dirname(file)
-  const target = defaultBranchForPublication(dir, spawnGit)
+  const target = defaultBranchForPublication(dir, spawnGit, { includeCurrent: true })
   const revision = target === null ? readUpstreamRefs(dir)?.tracking : `refs/remotes/origin/${target}`
   const versions = [committed]
   if (revision) versions.push(readCommittedCard(file, spawnGit, revision))

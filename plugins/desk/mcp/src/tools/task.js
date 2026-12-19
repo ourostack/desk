@@ -1253,10 +1253,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` cannot skip the done checks (#2680).
   const committed = readCommittedCard(filePath, spawnGit)
-  const readers = committed.data?.live_readers
-  if (frontmatter?.live_readers === undefined && readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)) {
-    throw Object.assign(new Error("task_update: Check the reader list against the committed card. Local edits changed `live_readers`; pass the full list in `frontmatter.live_readers` after verifying the change."), { code: "task_update_live_readers_changed" })
-  }
   const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
   if (merged.status === "done" && uncommittedDoneOnDisk && frontmatter?.status !== "done") {
     const revertHint = committed.state === "present" && LIFECYCLE_STATES.includes(committed.status)
@@ -1270,6 +1266,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       keepWorking: "nothing was written or committed, so the card was not committed as done",
       fix: `call task_update with \`status: "done"\` and \`evidence\` to close it through Desk's checks, or pass ${revertHint} to restore its status before updating`,
     }))
+  }
+  const readers = committed.data?.live_readers
+  if (frontmatter?.live_readers === undefined && (committed.state === "unreadable" || (readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)))) {
+    throw Object.assign(new Error("task_update: Check the committed reader list. Desk could not verify that `live_readers` is unchanged. Pass the full list in `frontmatter.live_readers` after verifying the change."), { code: "task_update_live_readers_changed" })
   }
   const recordBaseline = uncommittedDoneOnDisk ? (committed.data ?? { ...existing.data, status: "drafting" }) : existing.data
   // A backwards move without a reason is refused here, before anything is written or requested.
