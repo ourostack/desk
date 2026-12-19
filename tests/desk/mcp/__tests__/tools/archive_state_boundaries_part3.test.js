@@ -90,7 +90,7 @@ for (const staged of [false,true]) test(`preflight refuses a ${staged ? "staged"
   await fs.writeFile(f.file,"OUTSIDE_COMPANION\n")
   if (staged) git(f.root,"add","--",`${sourceRelative}/companion.txt`)
   const index = git(f.root,"ls-files","-s")
-  await assert.rejects(prepare(f),/staged or dirty companion/u)
+  await assert.rejects(prepare(f),/dirty, staged, or untracked companion/u)
   assert.equal(git(f.root,"ls-files","-s"),index)
   assert.equal(await fs.readFile(f.file,"utf8"),"OUTSIDE_COMPANION\n")
 })

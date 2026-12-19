@@ -113,7 +113,7 @@ test("a commit the remote cannot take is refused with what happened, its cause a
     [gitCall("--full-name"), { status: 0, stdout: "100644 0123456789012345678901234567890123456789 1\tnotes.md\0", stderr: "" }, /has a merge conflict/u, "absent"],
     [gitCall("fetch"), { status: null }, /could not fetch origin\/main: git fetch failed/u, "unknown"],
     [gitCall("read-tree"), { status: 1, stdout: "", stderr: "" }, /could not read origin\/main into a private index/u, "absent"],
-    [gitCall("update-index"), { status: 1, stdout: "", stderr: "" }, /could not stage notes\.md/u, "absent"],
+    [gitCall("update-index"), { status: 1, stdout: "", stderr: "" }, /could not stage the captured paths/u, "absent"],
     [gitCall("write-tree"), { status: 1, stdout: "", stderr: "" }, /could not write the tree/u, "absent"],
     [gitCall("commit-tree"), { status: 1, stdout: "", stderr: "" }, /could not create the commit/u, "absent"],
     [gitCall("push"), { status: 128, stdout: "", stderr: "fatal: unrelated" }, /remote refused the push to main\. Probable cause: the remote rejected the commit/u, "absent"],

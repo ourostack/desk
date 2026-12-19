@@ -26,22 +26,12 @@
   },
   {
     "file": "archive-state.js",
-    "match": "if (!staged.ok) return { status: \"failed\", reason: staged.stderr, route_around: admittedRoute",
+    "match": "so run route_around`, route_around: admittedRoute",
     "reason": "archive publication route; task_archive wraps its pending answer with withNext (task.js)"
   },
   {
     "file": "archive-state.js",
-    "match": "staged archive differs from the admitted bytes",
-    "reason": "archive publication route; task_archive wraps its pending answer with withNext (task.js)"
-  },
-  {
-    "file": "archive-state.js",
-    "match": "Git metadata staging failed\", route_around: admittedRoute",
-    "reason": "archive publication route; task_archive wraps its pending answer with withNext (task.js)"
-  },
-  {
-    "file": "archive-state.js",
-    "match": "the admitted Git mode/type metadata could not be staged",
+    "match": "the staged archive differs from the admitted entries",
     "reason": "archive publication route; task_archive wraps its pending answer with withNext (task.js)"
   },
   {
@@ -85,4 +75,3 @@
     "reason": "stageAndCommitTrackCard's stage failure; track_create and track_update carry it under commit and lead with withNext"
   }
 ]
-

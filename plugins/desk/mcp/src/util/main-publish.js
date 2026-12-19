@@ -37,8 +37,8 @@ const REJECTED = /rejected|non-fast-forward|fetch first|failed to push/iu
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 
 function runner(spawnGit, cwd, env) {
-  return (args, timeout = GIT_TIMEOUT_MS) => {
-    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, maxBuffer: 64 * 1024 * 1024 })
+  return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
+    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
     return {
       status: result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
@@ -237,13 +237,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (indexGit(["read-tree", onto]).status !== 0) return fail(relPaths, `Desk could not read ${REMOTE}/${defaultBranch} into a private index`, "git read-tree failed", `git -C ${root} log -1 ${remoteRef}`, "nothing was written; retry the write")
       const previous = treeLines(spawnGit, top, onto, full)
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
-      for (const file of new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])) {
-        const entry = entries.get(file)
-        const step = entry === undefined
-          ? indexGit(["update-index", "--force-remove", "--", file])
-          : indexGit(["update-index", "--add", "--cacheinfo", entry.mode, entry.sha, file])
-        if (step.status !== 0) return fail(relPaths, `Desk could not stage ${file} for ${defaultBranch}`, "git update-index failed", `git -C ${root} status`, "nothing was written; retry the write")
-      }
+      // One index update for every path, so a big folder costs one Git call, not one per file.
+      const input = [...new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])].map((file) =>
+        entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
+      if (indexGit(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, input).status !== 0)
+        return fail(relPaths, `Desk could not stage the captured paths for ${defaultBranch}`, "git update-index failed", `git -C ${root} status`, "nothing was written; retry the write")
       const tree = indexGit(["write-tree"]).stdout.trim()
       if (tree === "") return fail(relPaths, "Desk could not write the tree", "git write-tree failed", `git -C ${root} status`, "nothing was written; retry the write")
       if (JSON.stringify(treeLines(spawnGit, top, tree, full)) !== JSON.stringify(wanted))

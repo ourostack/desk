@@ -256,6 +256,44 @@ test("task_archive stages and commits exactly the moved paths", async () => {
   )
 })
 
+test("task_archive moves a tracked file a .gitignore pattern matches, as `git mv` does, in one commit", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "logs", title: "Logs" }, schedulePush: () => {} })
+  const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
+  await fs.writeFile(path.join(root, "t", "logs", "run.log"), "tracked before the ignore rule\n")
+  await fs.writeFile(path.join(root, ".gitignore"), "*.log\n")
+  git("add", "-f", "--", ".gitignore", "t/logs/run.log")
+  git("commit", "-q", "-m", "seed")
+
+  const result = await task_archive({ deskRoot: root, input: { track: "t", slug: "logs", outcome: "cancelled" }, schedulePush: () => {} })
+
+  assert.equal(result.status, "archived")
+  assert.equal(gitStatus(root), "")
+  assert.deepEqual(lastCommitFiles(root), ["t/_archive/logs/run.log", "t/_archive/logs/task.md", "t/logs/run.log", "t/logs/task.md"])
+})
+
+test("task_archive of a big folder hashes only the card it rewrites, so its Git work does not grow with the folder", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "big", title: "Big" }, schedulePush: () => {} })
+  await fs.mkdir(path.join(root, "t", "big", "data"))
+  for (let i = 0; i < 40; i++) await fs.writeFile(path.join(root, "t", "big", "data", `f${i}.txt`), `file ${i}\n`)
+  spawnSync("git", ["-C", root, "add", "-A"])
+  spawnSync("git", ["-C", root, "commit", "-q", "-m", "seed"])
+  const calls = []
+  // Not the real spawnSync, so every Git command really runs and is counted.
+  const spawnGit = (cmd, args, options) => { calls.push(args[2]); return spawnSync(cmd, args, options) }
+
+  const result = await task_archive({ deskRoot: root, input: { track: "t", slug: "big", outcome: "cancelled" }, spawnGit, schedulePush: () => {} })
+
+  assert.equal(result.status, "archived")
+  assert.equal(gitStatus(root), "")
+  assert.equal(lastCommitFiles(root).length, 82)
+  assert.ok(calls.filter((name) => name === "hash-object").length <= 2, `hash-object ran ${calls.filter((name) => name === "hash-object").length} times`)
+  assert.equal(calls.filter((name) => name === "add").length, 0, "no git add: one index update moves the folder")
+})
+
 test("task_archive archives a task whose screenshot a sparse checkout leaves out (a hosted desk), commits it at the archive path and leaves it out again", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
@@ -369,7 +407,7 @@ test("task_archive reports a staging failure without losing the move", async () 
   initGit(root)
   await task_create({ deskRoot: root, input: { track: "t", slug: "book-flights", title: "Some task" }, schedulePush: () => {} })
   const spawnGit = (cmd, args, opts) => {
-    if (args.includes("add")) return { status: 1, stdout: "", stderr: "add boom" }
+    if (args.includes("--index-info")) return { status: 1, stdout: "", stderr: "add boom" }
     return spawnSync(cmd, args, opts)
   }
 

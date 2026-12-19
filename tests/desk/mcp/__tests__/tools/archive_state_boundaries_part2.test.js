@@ -9,7 +9,7 @@ import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/t
 import {
   prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure,
 } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
-import { archiveFixture,git } from "./_archive_state_helpers.js"
+import { archiveFixture,git,interrupted } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
 
@@ -149,9 +149,9 @@ for (const [answer,message] of [
   await assert.rejects(prepare(f,{spawnGit:failedGit(a => a[2] === "rev-parse" && a[3] === "--show-toplevel",answer)}),message)
 })
 
-test("a malformed clean blob response cannot qualify a source companion",async () => {
-  const f = await archiveFixture()
-  await assert.rejects(prepare(f,{spawnGit:failedGit(a => a[2] === "hash-object",
+test("a malformed clean blob response cannot qualify an interrupted move's companion",async () => {
+  const f = await interrupted()
+  await assert.rejects(prepare(f,{relocated:true,spawnGit:failedGit(a => a[2] === "hash-object",
     {status:0,stdout:"not-a-blob\n",stderr:""})}),/qualified clean blob/u)
 })
 
@@ -176,32 +176,20 @@ test("publication refuses a HEAD advance after the actual move",async () => {
   assert.equal(git(f.root,"ls-files","-s"),f.index)
 })
 
-for (const fault of ["stage failure","missing stage","wrong stage","metadata readback","metadata stderr","metadata error","metadata status","commit failure"])
+for (const [fault,answer] of [["stage failure",failed],["stage error",{status:null,stdout:"",stderr:"",error:{code:"EIO"}}],
+  ["stage status",{status:1,stdout:"",stderr:""}],["missing stage",failed],["wrong stage",{status:0,stdout:"",stderr:""}],["commit failure",failed]])
   test(`publication reports ${fault} without claiming a commit`,async () => {
-    const metadata = fault.startsWith("metadata")
-    const f = await archiveFixture(metadata ? {filemode:false,mode:"100755"} : {})
-    let active = false, staged = false, updated = false, intercepted = false
+    const f = await archiveFixture()
+    let active = false, staged = false, intercepted = false
     const spawnGit = (command,args,options) => {
       if (!active) return spawnSync(command,args,options)
-      if (args[2] === "add") {
+      if (args[2] === "update-index" && args.includes("--index-info") && !options.env?.GIT_INDEX_FILE) {
         staged = true
-        if (fault === "stage failure") { intercepted = true; return failed }
+        if (fault.startsWith("stage")) { intercepted = true; return answer }
       }
-      if (staged && args[2] === "ls-files" && args.includes("-s")) {
-        if (fault === "missing stage") { intercepted = true; return failed }
-        if (fault === "wrong stage" || (fault === "metadata readback" && updated)) {
-          intercepted = true
-          return {status:0,stdout:"",stderr:""}
-        }
-      }
-      if (args[2] === "update-index" && !options.env?.GIT_INDEX_FILE) {
-        updated = true
-        if (fault === "metadata stderr") { intercepted = true; return failed }
-        if (fault === "metadata error") {
-          intercepted = true
-          return {status:null,stdout:"",stderr:"",error:{code:"EIO"}}
-        }
-        if (fault === "metadata status") { intercepted = true; return {status:1,stdout:"",stderr:""} }
+      if (staged && args[2] === "ls-files" && args.includes("-s") && fault.endsWith("stage") && !fault.startsWith("stage")) {
+        intercepted = true
+        return answer
       }
       // The archive's commit is refused before it lands: its pre-commit step (#632 commits without `git commit`).
       if (beforeLanding(args) && fault === "commit failure") { intercepted = true; return failed }

@@ -278,7 +278,8 @@ function afterPostCommit({ spawnGit, root, branch, commitId, post, bound }) {
   return { state: "finished", reason: "committed exactly the captured change", ...facts }
 }
 
-const inScope = (scope, name) => scope.some((p) => p === "." || name === p || name.startsWith(`${p}/`))
+// A name is in scope when it or one of its folders is a captured path: a lookup per folder, so a big capture stays linear.
+const inScope = (scope, name) => scope.has(".") || name.split("/").some((_, i, parts) => scope.has(parts.slice(0, i + 1).join("/")))
 
 /** null when `tree` holds exactly `wanted` at `paths` and HEAD's entries everywhere else; otherwise what differs. */
 function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
@@ -289,7 +290,8 @@ function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
   const compare = head === "" ? ["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree] : ["diff-tree", "-r", "-z", "--name-only", "--no-renames", head, tree]
   const changed = git(spawnGit, root, compare)
   if (!changed.ok) return `Git could not compare it with HEAD (git ${compare[0]}: ${changed.stderr})`
-  const outside = changed.stdout.split("\0").filter(Boolean).filter((name) => !inScope(scope, name))
+  const captured = new Set(scope)
+  const outside = changed.stdout.split("\0").filter(Boolean).filter((name) => !inScope(captured, name))
   return outside.length === 0 ? null : `outside the captured paths: ${outside.join(", ")}`
 }
 

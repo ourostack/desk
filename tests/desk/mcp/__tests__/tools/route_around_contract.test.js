@@ -124,7 +124,7 @@ test("the allow-list only shrinks: every entry still matches a failing result, w
 // literal is covered when that literal names `next`, calls unfinishedNext or withNext, or is withNext's argument. A route built
 // for another result to carry (a commit's route, a card's route) is on route_next_allow.json instead; that list can only shrink.
 const NEXT_ALLOW_FILE = path.join(here, "route_next_allow.json")
-const NEXT_ALLOWED_AT_MOST = 17
+const NEXT_ALLOWED_AT_MOST = 15
 
 const ROUTE_WRITTEN = /\b\w*route_around\b\s*(?::|=(?!=))/gu
 const NEXT_BESIDE = /\bnext:|\bwithNext\(|\bunfinishedNext\(/u
