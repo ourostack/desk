@@ -215,6 +215,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   let sourceIndex = new Map()
   let destinationIndex = new Map()
   let stagedRelocation = false
+  const ignoredNames = new Set()
   let recoveredTrack = false
   let trackEntry = null
   // Files outside the moved folder that the archive rewrote, keyed by Git path; they join the archive commit.
@@ -240,8 +241,17 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     } else destinationVacant(git, archiveDir)
     originals = stagedRelocation ? baseline : sourceIndex
     tracked = [...originals.keys()]
+    // Files the desk's Git ignores (evidence media, .DS_Store) move with the folder and stay out of the index, as `git mv` leaves them.
+    // A file Git tracks at the source stays tracked: after an interrupted move it reads as ignored at the destination.
+    // Git is asked only when the folder holds an untracked file, so a clean folder spawns nothing before the rename (#2657).
+    const folder = relocated ? destination : source
+    const loose = [...snapshot].some(([name, entry]) => entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`))
+    for (const file of loose ? readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", folder], spawnGit).split("\0").filter(Boolean) : []) {
+      const name = file.slice(folder.length + 1)
+      if (!originals.has(`${source}/${name}`)) ignoredNames.add(name)
+    }
     for (const [name, entry] of snapshot) {
-      if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`))
+      if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name))
         throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved"), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
@@ -249,7 +259,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           entries.some((entry) => baseline.get(entry.path)?.sha !== entry.sha || baseline.get(entry.path)?.mode !== entry.mode)))
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
       for (const [key, entry] of snapshot) {
-        if (entry.kind === "directory") continue
+        if (entry.kind === "directory" || ignoredNames.has(key)) continue
         const held = baseline.get(`${source}/${key}`)
         const mode = gitMode(entry, held, git)
         const sha = blobHash(git, path.join(srcDir, key), entry.bytes, mode)
@@ -265,7 +275,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       ["ls-files", "--others", "-z", "--", source],
     ]) {
       const changes = readGit(git.root, args, spawnGit).split("\0").filter(Boolean)
-      if (changes.some((file) => file !== card))
+      if (changes.some((file) => file !== card && !ignoredNames.has(file.slice(source.length + 1))))
         throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: dirty, staged, or untracked companion bytes cannot be adopted; nothing was moved"), { code: "task_archive_dirty_staged_or_untracked_companion" })
     }
     if (stagedRelocation && trackFile) {
@@ -394,7 +404,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const destination = gitPath(git, archiveDir)
       // A moved file the preflight found clean keeps its tracked entry, as `git mv` keeps it; only bytes the archive rewrote are hashed.
       for (const [name, entry] of snapshot) {
-        if (entry.kind === "directory") continue
+        if (entry.kind === "directory" || ignoredNames.has(name)) continue
         const original = originals.get(`${source}/${name}`)
         const mode = gitMode(entry, original, git)
         expected.set(`${destination}/${name}`, original && !rewritten.has(name) && original.mode === mode ? { sha: original.sha, mode }

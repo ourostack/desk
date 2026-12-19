@@ -23,7 +23,7 @@ function recoverableIndexFailure(error) {
 const TIDY_SOURCE = `
   const { workerData } = require("node:worker_threads")
   Promise.all([import(workerData.ignore), import(workerData.guard)]).then(([ignore, guard]) => {
-    ignore.ensureStateIgnored(workerData.root)
+    ignore.ensureDeskIgnores(workerData.root)
     guard.ensureCardGuard(workerData.root)
   })
 `
@@ -35,7 +35,7 @@ function tidyRepository(root) {
       eval: true,
       workerData: {
         root,
-        ignore: new URL("../util/state-ignore.js", import.meta.url).href,
+        ignore: new URL("../util/desk-ignores.js", import.meta.url).href,
         guard: new URL("../desk/card-commit-guard.js", import.meta.url).href,
       },
     })
