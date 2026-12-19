@@ -14,6 +14,7 @@ import { acquireSyncLock, readSyncStatus, runPushWorker, runSyncPushCli, updateS
 import { rememberCheckout, savesFor, settleSaves, stuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 
 const MINUTE = 60_000
 const upstream = { remote: "origin", merge: "refs/heads/main", tracking: "refs/remotes/origin/main" }
@@ -178,6 +179,7 @@ test("a late merge unblocks the next scoped feature update without replaying the
   await assert.rejects(update("Paid."), /content_home_dirty_target/u)
   const { commit, next } = failed
   assert.match(commit.reason, /--recover-publication/u)
+  assert.doesNotMatch(commit.reason, /run it again|run the same gh command/iu)
   assert.doesNotMatch(next, /not committed|not on the remote/u)
   const [check, recovery] = commit.route_around.steps
   assert.equal(git(check.argv[2], check.argv.slice(3)), "")
@@ -211,6 +213,19 @@ test("a late merge unblocks the next scoped feature update without replaying the
   assert.equal(git(origin, ["diff", "--name-only", pr.base, "main"]), card)
   assert.equal(git(feature, ["status", "--porcelain"]), "")
   t.diagnostic(`task_update: ${failed.status}; ${result.stdout.trim()} Next task_update: ${second.status}, desk_pushed=${second.desk_pushed}; ${gh.prs.size} PRs.`)
+})
+
+test("a pending feature PR names the check without asking to repeat the write (#2920)", async () => {
+  const { origin, desk } = await world("pending-feature")
+  git(desk, ["switch", "-qc", "feature"])
+  await fs.appendFile(path.join(desk, "log.md"), "Pending update\n")
+  git(desk, ["add", "log.md"])
+  const answer = publishCardCommit({
+    root: desk, relPaths: ["log.md"], message: "Update", defaultBranch: "main", spawnGit: pinnedBaseGh(origin, { pending: true }), clock: clockOf(),
+  })
+  assert.equal(answer.readback, "unknown")
+  assert.match(answer.stderr, /checks still missing or pending: workspace-policy/u)
+  assert.doesNotMatch(answer.stderr, /run it again|retry the write/iu)
 })
 
 test("feature recovery holds on uncertain publication, other writers and changed files (#2920)", async () => {

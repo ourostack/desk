@@ -282,7 +282,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           // A call cut off after GitHub merged the pull request still published the card.
           target = landedOn(git, commit, defaultBranch, fetchedRef)
           if (target === null) {
-            const cause = error.message.split(". Fix:")[0].replace(/^Run it again: /u, "")
+            // The generic publisher's retry instructions could replay this write. Keep its diagnosis only.
+            const cause = error.message.split(". Fix:")[0].replace(/^.*?: /u, "").replaceAll("Run it again: ", "").split(";")[0]
             const look = `gh pr list --head desk/publish/${commit} --state all`
             const saved = rememberCheckout({ root, env, publication: error.publication, checkout })
             const recovery = saved
