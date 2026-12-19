@@ -425,7 +425,7 @@ async function saveDesk({ deskRoot, input, person = null, env = process.env, spa
   }
 }
 
-const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. To protect one, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
+const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. Screenshots and recordings in an evidence/ folder stay out of Git on purpose: link them from the card. To protect anything else, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
 
 // A directory or glob entry in `paths` can cover a live task card whose edit would otherwise ride through `desk_save`
 // via Desk's trusted commit path; check unstaged, untracked, and staged changes under such entries before staging anything.

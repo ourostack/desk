@@ -9,7 +9,7 @@ import { readFileSync, mkdirSync, existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as path from "node:path"
 import Database from "./sqlite.js"
-import { ensureStateIgnored } from "../util/state-ignore.js"
+import { ensureDeskIgnores } from "../util/desk-ignores.js"
 import { ensureCardGuard } from "../desk/card-commit-guard.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -44,7 +44,7 @@ export function openDb(deskRoot, opts = {}) {
   }
   // Only the index in its own place: a test's `dbPath` override says nothing about the desk.
   if (opts.dbPath === undefined) {
-    ensureStateIgnored(deskRoot)
+    ensureDeskIgnores(deskRoot)
     ensureCardGuard(deskRoot)
   }
   const db = new Database(dbPath)

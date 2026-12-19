@@ -277,3 +277,23 @@ for (const kind of ["dirty","staged","untracked"]) test(`${kind} track edits are
   await assert.rejects(prepare(f,{trackPlan}),/track row\/link has outside edits/u)
   assert.equal(git(f.root,"ls-files","-s"),index)
 })
+
+test("ignored evidence media and .DS_Store move with the archived folder and stay out of Git, while an untracked file still refuses",async () => {
+  const f = await archiveFixture()
+  await fs.writeFile(path.join(f.root,".git","info","exclude"),".DS_Store\n**/evidence/**/*.png\n")
+  await fs.mkdir(path.join(f.source,"evidence","run"),{recursive:true})
+  await fs.writeFile(path.join(f.source,"evidence","run","shot.png"),"PNG")
+  await fs.writeFile(path.join(f.source,".DS_Store"),"finder")
+  const result = await task_archive({ deskRoot:f.root,input:{track:"t",slug:"mode-proof"},spawnGit:spawnSync,schedulePush:() => {} })
+  assert.equal(result.status,"archived")
+  assert.equal(await fs.readFile(path.join(f.destination,"evidence","run","shot.png"),"utf8"),"PNG")
+  assert.equal(await fs.readFile(path.join(f.destination,".DS_Store"),"utf8"),"finder")
+  await assert.rejects(fs.lstat(f.source),{code:"ENOENT"})
+  assert.equal(git(f.root,"ls-files","--","t/_archive/mode-proof/evidence","t/_archive/mode-proof/.DS_Store"),"")
+  assert.equal(git(f.root,"status","--porcelain"),"")
+
+  const g = await archiveFixture()
+  await fs.writeFile(path.join(g.source,"draft.txt"),"not ignored")
+  await assert.rejects(task_archive({ deskRoot:g.root,input:{track:"t",slug:"mode-proof"},spawnGit:spawnSync,schedulePush:() => {} }),{code:/^task_archive_(?:an_untracked_companion_is_not|dirty_staged_or_untracked_companion)$/u})
+  assert.ok(await fs.stat(path.join(g.source,"draft.txt")))
+})
