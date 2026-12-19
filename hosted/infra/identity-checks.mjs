@@ -117,7 +117,12 @@ export function alertText({ env, now, results }) {
   return `Identity checks for ${env === "prod" ? "prod" : "test"} failed on ${day(now)}.\n\n${lines.join("\n")}\n`;
 }
 
-const isNotFound = (error) => /NotFound|not found|HTTP 404|\(404\)/i.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`);
+// Key Vault's RBAC refusal says "Assignment: (not found)", so a refusal is checked first: a secret the identity may not
+// read is unreadable, never missing, or the alert would ask for a new upload when a role is what's lacking.
+const isNotFound = (error) => {
+  const text = `${error?.stderr ?? ""} ${error?.message ?? ""}`;
+  return !/Forbidden|not authorized|HTTP 403|\(403\)/i.test(text) && /NotFound|not found|HTTP 404|\(404\)/i.test(text);
+};
 const addMonths = (ms, months) => {
   const date = new Date(ms);
   date.setUTCMonth(date.getUTCMonth() + months);
