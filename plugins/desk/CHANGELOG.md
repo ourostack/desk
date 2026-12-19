@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1366 — 2026-12-19
+
+Desk's MCP server now vendors Ouro UI v1.3.1288, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1365 — 2026-12-19
 
 If a tool reads files at a fixed task path, [name it with `task_update`](mcp/README.md#protect-a-task-folder). Desk keeps the folder in place even when the work is done. `task_archive` names the readers instead of moving the folder or a file inside it, and archive reminders skip the task.
