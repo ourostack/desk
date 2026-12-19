@@ -41,7 +41,7 @@ import { reportLink } from "./factory-context.js"
 import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
 import { checkDelivery } from "./delivery-gate.js"
 import { assertLocalOnlyUnchanged, repoKey, withLocalOnlyRecorded } from "./local-only.js"
-import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
@@ -58,7 +58,7 @@ import { applyResource, cleanupAnswer, dueResources, openResources } from "../de
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 import { recordArchivedDisposition } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
-import { archiveDueAnswer } from "./task-archive-due.js"
+import { archiveDueAnswer, assertArchiveAllowed, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
 import { appendCardLog } from "./task-log.js"
@@ -531,48 +531,6 @@ const RESOURCE_INPUT = { tool: "task_update", field: "resource", effect: "no res
 const CARD_WARN_BYTES = 64 * 1024
 
 const asList = (value) => (Array.isArray(value) ? value : [])
-const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
-
-function runReadGit(cwd, args, spawnGit) {
-  const fast = isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null
-  return fast ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: 5000 })
-}
-
-// Reads the card's committed (HEAD) frontmatter so the done-evidence guard compares against HEAD rather than an
-// uncommitted working-tree edit (#2680). On a non-Git desk `onGit` is false; on a Git desk `state` is "present",
-// "absent" (unborn HEAD or untracked card), or "unreadable" (Git or YAML failure, which callers fail closed on).
-function readCommittedCard(filePath, spawnGit) {
-  const dir = path.dirname(filePath)
-  if (!isGitRepository(dir, spawnGit)) return { onGit: false, state: "not_git", status: null, data: null }
-  const head = runReadGit(dir, ["rev-parse", "--verify", "-q", "HEAD"], spawnGit)
-  if (head.status === 1 && String(head.stdout).trim() === "") {
-    return { onGit: true, state: "absent", status: null, data: null }
-  }
-  if (head.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  const headCommit = String(head.stdout).trim()
-  const topRes = runReadGit(dir, ["rev-parse", "--show-toplevel"], spawnGit)
-  const prefixRes = runReadGit(dir, ["rev-parse", "--show-prefix"], spawnGit)
-  if (topRes.status !== 0 || prefixRes.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  const top = String(topRes.stdout).trim()
-  const repoRel = `${String(prefixRes.stdout).trim()}${path.basename(filePath)}`
-  const listed = runReadGit(top, ["ls-tree", "-r", "-z", headCommit, "--", repoRel], spawnGit)
-  if (listed.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  const record = String(listed.stdout).split("\0").find((entry) => {
-    const tab = entry.indexOf("\t")
-    return tab !== -1 && entry.slice(tab + 1) === repoRel
-  })
-  if (record === undefined) return { onGit: true, state: "absent", status: null, data: null }
-  const [, type, sha] = record.split("\t")[0].split(" ")
-  if (type !== "blob") return { onGit: true, state: "unreadable", status: null, data: null }
-  const blob = runReadGit(top, ["cat-file", "blob", sha], spawnGit)
-  if (blob.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  try {
-    const parsed = parseMarkdownText(String(blob.stdout), filePath)
-    return { onGit: true, state: "present", status: parsed.data.status ?? null, data: parsed.data }
-  } catch {
-    return { onGit: true, state: "unreadable", status: null, data: null }
-  }
-}
 
 function withCommittedRepos(committedRepos, currentRepos) {
   const current = asList(currentRepos)
@@ -636,12 +594,12 @@ function stagingAllowed(filePath, spawnGit) {
 // A failure carries `route_around` (#561, #623); `card` names a live card (`<track>/<slug>`), whose route only reads and stops:
 // the card guard refuses a hand commit of it, and a new task_update is a new write, not this change. A commit that timed out but
 // landed is `undefined`.
-function stageAndCommitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath)) {
+function stageAndCommitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), cardBase) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
   const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }
-  const committed = commitPaths(dir, paths, message, spawnGit)
+  const committed = commitPaths(dir, paths, message, spawnGit, undefined, { cardBase })
   return committed.ok ? undefined : commitFailure({ root: dir, paths, message, committed, card, deskRoot })
 }
 
@@ -1151,6 +1109,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // Checked before anything is read or written: a string spread into the
   // card would write one key per character.
   const givenFrontmatter = objectInput(values.frontmatter, { tool: "task_update", field: "frontmatter" })
+  if (!validLiveReaders(givenFrontmatter?.live_readers)) {
+    throw Object.assign(new Error("task_update: Pass `frontmatter.live_readers` as a list of nonempty, single-line names, such as [\"nightly importer\"]. Use [] only after verifying no reader needs the old path."), { code: "task_update_invalid_live_readers" })
+  }
   // Top-level `status` is an alias for `frontmatter.status`, the field an agent reaches for first.
   if (values.status !== undefined && givenFrontmatter != null && Object.hasOwn(givenFrontmatter, "status") && givenFrontmatter.status !== values.status) {
     throw Object.assign(new Error("task_update: Pass the status once, as `status`: `status` and `frontmatter.status` disagree; pass the status once, as `status`"), { code: "task_update_status_and_frontmatter_status_disagree" })
@@ -1291,9 +1252,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason, at: merged.updated }))]
   }
   // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` cannot skip the done checks (#2680).
-  const committed = merged.status === "done" || existing.data.status === "done"
-    ? readCommittedCard(filePath, spawnGit)
-    : { onGit: false, state: "skipped", status: null, data: null }
+  const committed = readCommittedCard(filePath, spawnGit)
   const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
   if (merged.status === "done" && uncommittedDoneOnDisk && frontmatter?.status !== "done") {
     const revertHint = committed.state === "present" && LIFECYCLE_STATES.includes(committed.status)
@@ -1307,6 +1266,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       keepWorking: "nothing was written or committed, so the card was not committed as done",
       fix: `call task_update with \`status: "done"\` and \`evidence\` to close it through Desk's checks, or pass ${revertHint} to restore its status before updating`,
     }))
+  }
+  const readers = committed.data?.live_readers
+  if (frontmatter?.live_readers === undefined && (committed.state === "unreadable" || (readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)))) {
+    throw Object.assign(new Error("task_update: Check the committed task.md. Its reader list is unreadable or differs from the working copy. Verify who still needs this path, then pass the full list in `frontmatter.live_readers`."), { code: "task_update_live_readers_changed" })
   }
   const recordBaseline = uncommittedDoneOnDisk ? (committed.data ?? { ...existing.data, status: "drafting" }) : existing.data
   // A backwards move without a reason is refused here, before anything is written or requested.
@@ -1419,7 +1382,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
-  const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
+  const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot, committed.revision) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // A worktree on a feature branch publishes the card to the remote's default branch itself, so there is nothing left to push and its commit is that branch's tip.
   const published = stage && !commit && defaultBranchForPublication(path.dirname(filePath), spawnGit) !== null
@@ -1495,7 +1458,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     const proposal = makeSessionLabelProposal({ task: { track, slug }, displayLabel: values.display_label, focused })
     if (proposal.code !== "missing_safe_label") result.session_label = proposal
   }
-  Object.assign(result, archiveDueAnswer({ track, slug, status: merged.status }))
+  Object.assign(result, archiveDueAnswer({ track, slug, data: merged, committedBlock: () => committedArchiveBlock(filePath, spawnGit) }))
   // The note is the second field, right after `status`, so it is read before the rest of the response (in boot round H a Copilot run ran `git push` on the desk after this response, with the note as the last of several fields).
   const answer = deskCommit !== null ? { status: result.status, desk_note: result.desk_note, ...result } : result
   // A commit that did not finish says what to do first, as the answer's first key: the route is easy to read past in a long answer (#623).
@@ -1593,6 +1556,17 @@ function withArchiveFocus(statusContext, target, result) {
   return note === undefined ? result : { ...result, focus_note: note }
 }
 
+// An archive can include uncommitted card edits. A local edit or deletion must not erase a reader that still depends on the committed path.
+async function archiveSource(file, spawnGit) {
+  const bytes = await pathExists(file) ? await fs.readFile(file) : null
+  const card = bytes === null ? null : parseMarkdownText(bytes.toString("utf8"), file)
+  assertArchiveAllowed(card?.data)
+  const committed = readCommittedCard(file, spawnGit)
+  const block = committedArchiveBlock(file, spawnGit, committed)
+  if (block) throw Object.assign(new Error(`task_archive: ${block.message}`), { code: block.code })
+  return { bytes, card, committed }
+}
+
 /**
  * task_archive
  *
@@ -1645,6 +1619,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     throw Object.assign(new Error("task_archive: Pass `track` and `slug`: `track` and `slug` are required"), { code: "task_archive_track_and_slug_are_required" })
   }
   if (values.file !== undefined) {
+    const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"], createPersonRoot: false })
+    await archiveSource(file, spawnGit)
     return archiveTaskFile({
       deskRoot,
       track,
@@ -1698,7 +1674,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
     if (publication.status === "pending" && (retainedStatus === null || TERMINAL_STATUSES.has(retainedStatus))) {
       relocated = true
-      if (await pathExists(archivedFile)) sourceCardBytes = await fs.readFile(archivedFile)
+      if (await pathExists(archivedFile)) {
+        sourceCardBytes = await fs.readFile(archivedFile)
+        assertArchiveAllowed(parseMarkdownText(sourceCardBytes.toString("utf8"), archivedFile).data)
+      }
     } else if (publication.status === "pending" || publication.status === "unknown") {
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
       return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), publication,
@@ -1748,12 +1727,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   // terminal, or no card at all, makes no completion claim and needs
   // neither.
   let archiveBump = null
-  if (await pathExists(srcFile)) {
-    sourceCardBytes = await fs.readFile(srcFile)
-    const sourceCard = parseMarkdownText(sourceCardBytes.toString("utf8"), srcFile)
-    const committed = sourceCard.data.status === "done"
-      ? readCommittedCard(srcFile, spawnGit)
-      : { onGit: false, state: "skipped", status: null, data: null }
+  const source = relocated ? null : await archiveSource(srcFile, spawnGit)
+  if (source?.card) {
+    sourceCardBytes = source.bytes
+    const { card: sourceCard, committed } = source
     const uncommittedDoneOnDisk = sourceCard.data.status === "done" && committed.onGit && committed.status !== "done"
     if (!TERMINAL_STATUSES.has(sourceCard.data.status) || uncommittedDoneOnDisk) {
       const recordSource = uncommittedDoneOnDisk ? (committed.data ?? { ...sourceCard.data, status: "drafting" }) : sourceCard.data
@@ -1829,6 +1806,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         status: "unknown", reason: error.message,
       }, archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "unknown" } }))))
     }
+    // Planning links and opening the move can yield to a reader declaration. atUse guards this snapshot from here on.
+    const capturedCard = prepared.snapshot.get("task.md")?.bytes
+    if (capturedCard && !sourceCardBytes?.equals(capturedCard))
+      assertArchiveAllowed(parseMarkdownText(capturedCard.toString("utf8"), srcFile).data)
     await withCreatedDirs(path.dirname(archiveDir), async () => {
       if (relocated) await prepared.atUse()
       else {

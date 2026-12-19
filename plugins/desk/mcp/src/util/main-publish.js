@@ -20,7 +20,7 @@ import { closeSync, existsSync, openSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
-import { gitEnv } from "../runtime/deliver.js"
+import { gitEnv, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
@@ -52,7 +52,7 @@ function runner(spawnGit, cwd, env) {
  * The default branch a card write must publish to, when the checkout at `root` is on a different named branch; null when
  * the checkout's own branch is the target, when it is detached, or when the remote names no default branch.
  */
-export function defaultBranchForPublication(root, spawnGit) {
+export function defaultBranchForPublication(root, spawnGit, { includeCurrent = false } = {}) {
   const git = runner(spawnGit, root, gitEnv())
   const head = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
   if (head.status !== 0 || head.stdout.trim() === "") return null
@@ -64,7 +64,7 @@ export function defaultBranchForPublication(root, spawnGit) {
   const name = remote.status === 0 ? remote.stdout.trim() : ""
   if (!name.startsWith(`${REMOTE}/`)) return null
   const branch = name.slice(REMOTE.length + 1)
-  return branch === head.stdout.trim() ? null : branch
+  return !includeCurrent && branch === head.stdout.trim() ? null : branch
 }
 
 /**
@@ -192,7 +192,7 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD" }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -218,7 +218,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const wanted = [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
-  const baseline = requireUnchanged ? treeLines(spawnGit, top, "HEAD", full) : null
+  const updating = message.startsWith("task_update: ")
+  const baseline = requireUnchanged || updating ? treeLines(spawnGit, top, cardBase, full) : null
   const localCapture = { root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal }
   const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
@@ -239,8 +240,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (indexGit(["read-tree", onto]).status !== 0) return fail(relPaths, `Desk could not read ${REMOTE}/${defaultBranch} into a private index`, "git read-tree failed", `git -C ${root} log -1 ${remoteRef}`, "nothing was written; retry the write")
       const previous = treeLines(spawnGit, top, onto, full)
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
-      if (requireUnchanged && !same(previous, baseline))
-        return fail(relPaths, "the restore remains staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
+      if ((message.startsWith("task_archive: ") || updating) && !same(previous, wanted)) {
+        const changedCards = updating && !same(previous, baseline) ? full.filter(file => file.endsWith("/task.md")) : []
+        const [held] = protectedArchivePaths(git, onto, full, prefix, changedCards)
+        if (held) return fail(relPaths, "the changes remain staged", `the published ${held.card} protects this path`, `git -C ${root} diff HEAD ${remoteRef}`, held.message)
+      }
+      if (requireUnchanged && !same(previous, baseline) && !same(previous, wanted))
+        return fail(relPaths, "the changes remain staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])].map((file) =>
         entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
