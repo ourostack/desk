@@ -17,6 +17,9 @@
 //   3. Refuses, in Claude Code only, a Bash command that declares a bash associative array (`declare -A`, `local -A`):
 //      Claude Code's shell safety parser can't rule out rm in those expansions and stops the session on a false
 //      "Dangerous rm operation not ruled out" prompt, even with bypass permissions on (six stalls, 2026-11-07 to 11-20).
+//   4. Refuses `gh run watch` and `gh pr checks --watch` with no `--interval` or one under 60 seconds. Their defaults (3 and
+//      10 seconds) let a few parallel watchers drain the account's shared GitHub API quota for every agent on it
+//      (2026-10-01 and 2026-11-29: core quota at 0, every gh call failing with HTTP 403).
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -99,6 +102,13 @@ const ASSOC_ARRAY_DENIAL =
   'Keep seen keys in a file (grep -qxF "$k" seen || echo "$k" >> seen) instead of declare -A. ' +
   "Claude Code's shell safety parser can't rule out rm in bash associative arrays, so it stops this session on a false " +
   '"Dangerous rm operation not ruled out" prompt, even with bypass permissions on. Use a seen-file, jq or a python3 script.';
+
+const MIN_WATCH_INTERVAL_SECONDS = 60;
+const WATCH_INTERVAL_DENIAL =
+  "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time. " +
+  "Their defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an hour per watcher, and a few parallel " +
+  "watchers have drained the account's shared quota, failing every agent's gh calls with HTTP 403. " +
+  `Desk refuses watch intervals under ${MIN_WATCH_INTERVAL_SECONDS} seconds.`;
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -3133,6 +3143,79 @@ function formatWarning(host, phase, warning) {
     : { additionalContext: warning };
 }
 
+function shellSegments(command) {
+  const segments = [];
+  let tokens = [];
+  let word = null;
+  let quote = null;
+  const endWord = () => {
+    if (word !== null) tokens.push(word);
+    word = null;
+  };
+  const endSegment = () => {
+    endWord();
+    if (tokens.length > 0) segments.push(tokens);
+    tokens = [];
+  };
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else word += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      word = word ?? "";
+    } else if (ch === "\\" && i + 1 < command.length) {
+      i += 1;
+      if (command[i] !== "\n") word = (word ?? "") + command[i];
+    } else if (/[;&|()`\n]/u.test(ch)) {
+      endSegment();
+    } else if (/\s/u.test(ch)) {
+      endWord();
+    } else {
+      word = (word ?? "") + ch;
+    }
+  }
+  endSegment();
+  return segments;
+}
+
+/** The parsed watch interval in seconds: null when none is given, NaN when it can't be read (a variable), a number otherwise. */
+function watchInterval(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    let value;
+    if (arg === "-i" || arg === "--interval") value = args[i + 1] ?? "";
+    else if (arg.startsWith("--interval=")) value = arg.slice("--interval=".length);
+    else if (/^-i./u.test(arg)) value = arg.slice(2);
+    else continue;
+    return /^\d+$/u.test(value) ? Number(value) : Number.NaN;
+  }
+  return null;
+}
+
+/** True when a command starts `gh run watch` or `gh pr checks --watch` with no interval or one under the minimum. */
+function hasFastGhWatch(command) {
+  for (const tokens of shellSegments(command)) {
+    for (let g = 0; g < tokens.length; g += 1) {
+      if (!/^gh(?:\.exe)?$/iu.test(baseCommandName(tokens[g]))) continue;
+      const args = tokens.slice(g + 1);
+      const positionals = [];
+      for (let i = 0; i < args.length && positionals.length < 2; i += 1) {
+        if (args[i] === "-R" || args[i] === "--repo") i += 1;
+        else if (!args[i].startsWith("-")) positionals.push(args[i]);
+      }
+      const watching =
+        (positionals[0] === "run" && positionals[1] === "watch") ||
+        (positionals[0] === "pr" && positionals[1] === "checks" && args.some((a) => a === "--watch" || a === "--watch=true"));
+      if (!watching) continue;
+      const interval = watchInterval(args);
+      if (interval === null || interval < MIN_WATCH_INTERVAL_SECONDS) return true;
+    }
+  }
+  return false;
+}
+
 function postToolFailed(payload) {
   if (payload?.toolResult?.resultType === "failure" || payload?.toolResult?.isError === true) return true;
   if (payload?.tool_response?.is_error === true || payload?.is_error === true) return true;
@@ -3142,7 +3225,7 @@ function postToolFailed(payload) {
 
 /**
  * Evaluates a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload for git force-push and staging rules,
- * and for bash associative arrays that stall Claude Code's shell safety parser.
+ * for bash associative arrays that stall Claude Code's shell safety parser, and for fast gh CI watchers.
  * Returns `{}` when no guard applies.
  */
 function decide(payload, options = {}) {
@@ -3161,6 +3244,9 @@ function decide(payload, options = {}) {
     const isPowerShell = /powershell$/iu.test(toolName);
     if (host === "claude" && phase === "pre" && !isPowerShell && ASSOC_ARRAY_RE.test(command)) {
       return formatDeny(host, ASSOC_ARRAY_DENIAL);
+    }
+    if (phase === "pre" && /\bgh\b/iu.test(command) && hasFastGhWatch(command)) {
+      return formatDeny(host, WATCH_INTERVAL_DENIAL);
     }
     if (!/\bgit(?:\.exe)?\b/iu.test(command)) return {};
     if (phase === "post" && postToolFailed(payload)) return {};
@@ -3251,4 +3337,5 @@ module.exports = {
   decide,
   FORCE_PUSH_FIRST_SENTENCE,
   ASSOC_ARRAY_DENIAL,
+  WATCH_INTERVAL_DENIAL,
 };
