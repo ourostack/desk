@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1362 — 2026-12-19
+
+Desk's Bash guard now refuses `gh run watch` and `gh pr checks --watch` with no `--interval`, or one under 60 seconds, in Copilot CLI and Claude Code. Their default polls (every 3 and 10 seconds) let a few parallel CI watchers drain the account's shared GitHub API quota, so every agent on the account failed its `gh` calls with HTTP 403 until the hourly reset. The refusal names the fix: add `--interval 120` and watch one run at a time. See [the guard](hooks/lib/git-guard.cjs).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1361 — 2026-12-19
 
 `task_update` with `unarchive: true` now restores a saved Git task beside local files and empty folders without staging them. If a file or folder blocks the restore, the error names the path to inspect.

@@ -15,7 +15,7 @@ import { createMcpServer } from "../../../../../plugins/desk/mcp/src/server.js"
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const pluginRoot = path.join(repoRoot, "plugins", "desk")
 const mcpRoot = path.join(pluginRoot, "mcp")
-const expectedPluginVersion = "3.2.1361"
+const expectedPluginVersion = "3.2.1362"
 const expectedMcpVersion = "1.4.0-alpha.6"
 const expectedReleaseDate = "2026-12-19"
 
@@ -33,7 +33,7 @@ function recordMismatch(errors, label, actual, expected) {
   }
 }
 
-test("Desk 3.2.1361 and MCP 1.4.0-alpha.6 candidate surfaces move together", async () => {
+test("Desk 3.2.1362 and MCP 1.4.0-alpha.6 candidate surfaces move together", async () => {
   const errors = []
   const deskPlugin = readJson("plugins", "desk", "plugin.json")
   const claudePlugin = readJson("plugins", "desk", ".claude-plugin", "plugin.json")
