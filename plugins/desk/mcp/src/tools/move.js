@@ -375,7 +375,7 @@ async function restoreLeaves(root, { moves, parents }, spawnGit) {
           const after = stat(live)
           const held = indexEntries(root, [file, dest], spawnGit)
           if (before?.ino !== after?.ino || before?.dev !== after?.dev || held?.length !== 1) {
-            throw Object.assign(new Error(`task_update: Inspect ${shownPath(file)} and ${shownPath(dest)} before retrying: Git stopped and Desk could not confirm the file's location`, { cause: error }), { code: "task_update_move_unconfirmed" })
+            throw Object.assign(new Error(`task_update: Inspect ${shownPath(file)} and ${shownPath(dest)} before retrying: Desk stopped recovery because the file changed identity or the index did not identify exactly one copy`, { cause: error }), { code: "task_update_move_unconfirmed" })
           }
           if (held[0].path === dest) move(dest, file)
           else if (before) {
