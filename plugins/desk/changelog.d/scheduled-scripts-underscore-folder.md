@@ -1,0 +1,1 @@
+The [directory-structure skill](skills/directory-structure/SKILL.md) now says that anything a scheduler runs (an Orca automation, a launchd agent, a cron job, CI) lives in an underscore folder such as `<track>/_team/`, never in a task folder. `task_archive` moves a task folder whole, so a script kept there stops working when the card is archived.
