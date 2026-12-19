@@ -83,6 +83,28 @@ export function savesFor({ root, env, now }) {
   return { record: (receipt) => recordUnmerged({ root, env, receipt, at: now() }), clear: (receipt) => clearUnmerged({ root, env, url: receipt.url }) }
 }
 
+// Settling a PR can remove it from unmerged_saves before its checkout has caught up.
+export function rememberCheckout({ root, env, publication, checkout }) {
+  if (!publication || !checkout.branch) return false
+  try {
+    return updateSyncStatus(root, env, (current) => ({
+      checkout_recoveries: { ...current.checkout_recoveries, [publication.head]: { ...publication, checkout } },
+    })) !== null
+  } catch { return false }
+}
+
+export function recordedPublication({ root, env, head }) {
+  const save = readSyncStatus({ root, env })?.checkout_recoveries?.[head]
+  return OBJECT_ID.test(head) && save?.head === head && save.branch === `desk/publish/${head}` ? save : null
+}
+
+export function clearCheckout({ root, env, save }) {
+  updateSyncStatus(root, env, (current) => {
+    const { [save.head]: removed, ...remaining } = current.checkout_recoveries
+    return { checkout_recoveries: remaining, [KEY]: entries(current).filter((item) => item.url !== save.url) }
+  })
+}
+
 /** Notes a publication PR as waiting to merge; the first time it was noted stays its start. Never throws. */
 function recordUnmerged({ root, env, receipt, at }) {
   try {

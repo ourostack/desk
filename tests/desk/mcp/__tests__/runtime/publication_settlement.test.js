@@ -10,9 +10,11 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
-import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { savesFor, settleSaves, stuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
+import { acquireSyncLock, readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { rememberCheckout, savesFor, settleSaves, stuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 
 const MINUTE = 60_000
 const upstream = { remote: "origin", merge: "refs/heads/main", tracking: "refs/remotes/origin/main" }
@@ -137,6 +139,165 @@ function pinnedBaseGh(origin, options = {}) {
 function publish({ desk, env, gh, head, onto, prPolicy = policy }) {
   return publishPullRequest({ git: runner(gh, desk), spawnGit: gh, root: desk, upstream, head, onto, policy: prPolicy, clock: clockOf(), track: savesFor({ root: desk, env, now: Date.now }) })
 }
+
+const card = "trip/book/task.md"
+
+async function interruptedUpdate() {
+  const { origin, desk } = await world("feature")
+  git(desk, ["config", "core.autocrlf", "false"])
+  await fs.mkdir(path.join(desk, "trip/book"), { recursive: true })
+  await fs.writeFile(path.join(desk, card), "---\nschema_version: 1\ntitle: Book\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Book\n")
+  await fs.writeFile(path.join(desk, ".desk/content-home.json"), JSON.stringify({
+    schema_version: 1, mode: "declared-purpose", repository: "sample/context", context_purposes: ["coordination"], product_purposes: ["product-contract"],
+  }))
+  git(desk, ["add", card, ".desk/content-home.json"])
+  git(desk, ["commit", "-qm", "Seed the protected card"])
+  git(desk, ["push", "-q", "origin", "main"])
+  const feature = await mkTempRoot("desk-feature-")
+  git(desk, ["worktree", "add", "-q", "-b", "feature", feature, "origin/main"])
+  const gh = pinnedBaseGh(origin)
+  const update = (note, spawnGit = gh) => task_update({
+    deskRoot: feature, spawnGit, schedulePush() { assert.fail("feature writes publish directly") },
+    input: { track: "trip", slug: "book", content_home: { purpose: "coordination", lifecycle: "current" }, note },
+  })
+  const failed = await update("Reserved seats.", (cmd, args, opts) =>
+    cmd === "gh" && args.some((arg) => arg.includes("/check-runs")) ? { status: 1, stderr: "API unavailable" } : gh(cmd, args, opts))
+  assert.equal(failed.status, "commit_unknown", JSON.stringify(failed))
+  assert.equal(gh.prs.size, 1)
+  const pr = gh.prs.get(1)
+  assert.equal(pr.state, "OPEN")
+  const merge = () => gh("gh", ["api", "PUT", "repos/team/workspace/pulls/1/merge"])
+  return { origin, desk, feature, update, failed, gh, pr, merge }
+}
+
+test("a late merge unblocks the next scoped feature update without replaying the failed write (#2920)", async (t) => {
+  const { origin, desk, feature, update, failed, gh, pr, merge } = await interruptedUpdate()
+  merge()
+  const blob = git(feature, ["hash-object", card])
+  for (const rev of [":", `${pr.head}:`]) assert.equal(git(feature, ["rev-parse", `${rev}${card}`]), blob)
+  assert.equal(git(origin, ["rev-parse", `main:${card}`]), blob)
+  await assert.rejects(update("Paid."), /content_home_dirty_target/u)
+  const { commit, next } = failed
+  assert.match(commit.reason, /--recover-publication/u)
+  assert.doesNotMatch(commit.reason, /run it again|run the same gh command/iu)
+  assert.doesNotMatch(next, /not committed|not on the remote/u)
+  const [check, recovery] = commit.route_around.steps
+  assert.equal(git(check.argv[2], check.argv.slice(3)), "")
+  // Ordinary PR settlement can forget a merged PR before its feature checkout catches up.
+  const recordRoot = path.dirname(path.join(feature, card))
+  settleSaves({ root: recordRoot, env: process.env, spawnGit: gh })
+  assert.deepEqual(readSyncStatus({ root: recordRoot, env: process.env }).unmerged_saves, [])
+  const unrelated = { url: "https://github.example/team/workspace/pull/99", since: new Date().toISOString() }
+  updateSyncStatus(recordRoot, process.env, { unmerged_saves: [unrelated] })
+  const [exe, ...args] = recovery.argv
+  const run = () => spawnSync(exe, args, { encoding: "utf8", timeout: 30_000 })
+  const result = run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /reconciled/u)
+  assert.deepEqual(readSyncStatus({ root: recordRoot, env: process.env }).checkout_recoveries, {})
+  assert.deepEqual(readSyncStatus({ root: recordRoot, env: process.env }).unmerged_saves, [unrelated])
+  updateSyncStatus(recordRoot, process.env, { unmerged_saves: [] })
+  assert.equal(git(feature, ["status", "--porcelain"]), "")
+  assert.equal(git(origin, ["rev-parse", "main"]), pr.mergeCommit)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), pr.base)
+  assert.equal(git(feature, ["rev-parse", "HEAD"]), pr.mergeCommit)
+  assert.notEqual(run().status, 0, "the receipt was consumed")
+  assert.equal(git(feature, ["rev-parse", "HEAD"]), pr.mergeCommit)
+  const second = await update("Paid.")
+  assert.equal(second.status, "updated", JSON.stringify(second))
+  assert.equal(second.desk_pushed, true)
+  assert.equal(gh.prs.size, 2)
+  const remote = git(origin, ["show", `main:${card}`])
+  assert.equal(remote.match(/Reserved seats\./gu)?.length, 1)
+  assert.equal(remote.match(/Paid\./gu)?.length, 1)
+  assert.equal(git(origin, ["diff", "--name-only", pr.base, "main"]), card)
+  assert.equal(git(feature, ["status", "--porcelain"]), "")
+  t.diagnostic(`task_update: ${failed.status}; ${result.stdout.trim()} Next task_update: ${second.status}, desk_pushed=${second.desk_pushed}; ${gh.prs.size} PRs.`)
+})
+
+test("a pending feature PR names the check without asking to repeat the write (#2920)", async () => {
+  const { origin, desk } = await world("pending-feature")
+  git(desk, ["switch", "-qc", "feature"])
+  await fs.appendFile(path.join(desk, "log.md"), "Pending update\n")
+  git(desk, ["add", "log.md"])
+  const answer = publishCardCommit({
+    root: desk, relPaths: ["log.md"], message: "Update", defaultBranch: "main", spawnGit: pinnedBaseGh(origin, { pending: true }), clock: clockOf(),
+  })
+  assert.equal(answer.readback, "unknown")
+  assert.match(answer.stderr, /checks still missing or pending: workspace-policy/u)
+  assert.doesNotMatch(answer.stderr, /run it again|retry the write/iu)
+})
+
+test("feature recovery holds on uncertain publication, other writers and changed files (#2920)", async () => {
+  const { origin, desk, feature, failed, gh, pr, merge } = await interruptedUpdate()
+  const argv = failed.commit.route_around.steps[1].argv.slice(2)
+  const snapshot = () => [git(feature, ["rev-parse", "HEAD"]), git(feature, ["ls-files", "-s"]), git(feature, ["hash-object", card]), git(origin, ["show-ref"])]
+  const held = async (expected, spawnGit = spawnSync) => {
+    let error = ""
+    const io = { stdout: { write: assert.fail }, stderr: { write(text) { error += text } } }
+    assert.equal(await runSyncPushCli({ argv, io, spawnGit, runWorker: assert.fail }), 1, error)
+    assert.match(error, expected)
+    assert.equal(gh.prs.size, 1)
+  }
+  const before = snapshot()
+  await held(/could not verify/u)
+  assert.deepEqual(snapshot(), before)
+  const other = git(feature, ["commit-tree", `${pr.head}^{tree}`, "-p", pr.base, "-m", "Same tree, different commit"])
+  git(feature, ["push", "-q", "origin", `${other}:refs/heads/main`])
+  await held(/could not verify/u)
+  merge()
+  const merged = snapshot()
+  const refuse = (verb) => (cmd, args, opts) => args.includes(verb) ? { status: null, stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
+  await held(/could not verify/u, refuse("fetch"))
+  await held(/could not verify/u, refuse("ls-remote"))
+  await held(/no longer match/u, refuse("symbolic-ref"))
+  await held(/no matching/u, refuse("--show-toplevel"))
+  await held(/no longer match/u, refuse("--absolute-git-dir"))
+  await held(/no longer match/u, refuse("diff-tree"))
+  await held(/no longer match/u, refuse("hash-object"))
+  const lock = await acquireSyncLock({ root: feature, env: process.env })
+  try { await held(/could not lock/u) } finally { lock.release() }
+  for (const [name, expected] of [["index.lock", /lock the index/u], ["MERGE_HEAD", /Git operation/u]]) {
+    const marker = path.join(git(feature, ["rev-parse", "--absolute-git-dir"]), name)
+    await fs.writeFile(marker, `${pr.base}\n`, { flag: "wx" })
+    try { await held(expected) } finally { await fs.unlink(marker) }
+  }
+  git(feature, ["branch", "-m", "another-branch"])
+  await held(/no longer match/u)
+  git(feature, ["branch", "-m", "feature"])
+  assert.deepEqual(snapshot(), merged)
+  const original = await fs.readFile(path.join(feature, card))
+  git(feature, ["update-index", "--assume-unchanged", card])
+  await fs.appendFile(path.join(feature, card), "hidden edit\n")
+  await held(/no longer match/u)
+  assert.match(await fs.readFile(path.join(feature, card), "utf8"), /hidden edit/u)
+  await fs.writeFile(path.join(feature, card), original)
+  git(feature, ["update-index", "--no-assume-unchanged", card])
+  git(feature, ["commit", "-qm", "Local history", "--only", "--allow-empty"])
+  const history = snapshot()
+  await held(/branch update/u)
+  assert.deepEqual(snapshot(), history)
+  await fs.appendFile(path.join(feature, "log.md"), "other writer\n")
+  await held(/no longer match/u)
+  assert.match(await fs.readFile(path.join(feature, "log.md"), "utf8"), /other writer/u)
+  git(feature, ["add", "log.md"])
+  const staged = snapshot()
+  await held(/no longer match/u)
+  assert.deepEqual(snapshot(), staged)
+  git(feature, ["commit", "-qm", "Someone else's log", "--", "log.md"])
+  await held(/no longer match/u)
+  await fs.appendFile(path.join(feature, card), "later draft\n")
+  await held(/no longer match/u)
+  git(feature, ["add", card])
+  const later = snapshot()
+  await held(/no longer match/u)
+  assert.deepEqual(snapshot(), later)
+  git(desk, ["pull", "--ff-only", "-q"])
+  await appendTo(desk, "Independent change", "Move main")
+  git(desk, ["push", "-q", "origin", "main"])
+  await held(/no longer match/u)
+  assert.equal(rememberCheckout({ root: feature, env: { XDG_STATE_HOME: path.join(feature, card) }, publication: pr, checkout: { branch: "feature" } }), false)
+})
 
 test("settlement qualifies, labels merge-when-green, and merges a non-conflicting PR whose pinned baseRefOid is behind moved main (#2407, #2412)", async () => {
   const { origin, seed, desk, env } = await world("pinned-base-moved-main")
