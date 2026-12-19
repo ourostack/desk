@@ -12,8 +12,6 @@
 //         entra-client-secret   the credential the gateway uses (the keyId tagged on entra-client-secret-<env>) ends
 //                               more than 30 days from now
 //         apple-secret-age      the Apple client secret (six months from apple-renewed-at) ends more than 30 days out
-//         legacy-cutoff         (prod) DESK_LEGACY_CUTOFF is set on the app's ready (serving) revision once
-//                               releasedAt is more than a day old, or whenever that revision maps GitHub accounts
 //       Any failure exits 1 with one line on stderr. --alert-file then holds the alert: check names and dates only,
 //       because the issue it becomes is public.
 //   node hosted/infra/identity-checks.mjs --env test|prod --show-apple-key
@@ -31,14 +29,14 @@
 //
 // Graph calls go to az's current account, which must be the Ouro tenant (the automation app in the workflow), or with
 // --admin-app to the admin app's own token, which must be for the record's tenant; Key
-// Vault and Container Apps calls name the subscription, which selects the id-ouro-identity-checks sign-in. Nothing
+// Vault calls name the subscription, which selects the id-ouro-identity-checks sign-in. Nothing
 // here calls Graph in the subscription's own tenant. Every call goes through `runner`, so tests replace it. No key,
 // secret, hint or accountId is ever an argument or printed.
 import { writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { APPLE_RENEWED_TAG, ENVIRONMENTS, KEY_ID_TAG, SUBSCRIPTION, APPS_RESOURCE_GROUP, VAULT, appleActiveSecretName, appleActiveSetArgs, appleCertificateData, appleKeyProblem, appleKeySecretName, entraSecretName, environment, isRevoked, loadRecord } from "./identity-record.mjs";
+import { APPLE_RENEWED_TAG, KEY_ID_TAG, SUBSCRIPTION, VAULT, appleActiveSecretName, appleActiveSetArgs, appleCertificateData, appleKeyProblem, appleKeySecretName, entraSecretName, environment, isRevoked, loadRecord } from "./identity-record.mjs";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
 import { adminKeychainService, createAdminGraph, readAdminSecret } from "./admin-graph.mjs";
 
@@ -54,8 +52,6 @@ const SLOTS = ["a", "b"];
 // A renewal date up to this far past now is clock skew between the machine that wrote it and this one; further is a
 // wrong tag. Five minutes, the same skew the gateway allows an ID token (Task 7 re-review Minor 2).
 const SKEW_MS = 5 * 60 * 1000;
-// Container Apps through plain ARM (Reader is enough), so the workflow needs no az extension.
-const APP_API_VERSION = "2024-03-01";
 
 // Every line an alert or a check result can say, by check and result code. `{date}` is the only variable part, so the
 // alert (a public issue) never carries an id, a key or an error text.
@@ -85,16 +81,6 @@ export const ALERT_PHRASES = {
     future: "the recorded renewal date {date} is in the future",
     unreadable: "the renewal date could not be read",
   },
-  "legacy-cutoff": {
-    ok: "DESK_LEGACY_CUTOFF is set",
-    "not-released": "no release is recorded yet",
-    "not-due": "released {date}; the cutoff is due a day later",
-    "no-mappings": "the app maps no GitHub accounts, so no cutoff is needed",
-    missing: "released {date}, and DESK_LEGACY_CUTOFF is still not set",
-    "unreleased-mapped": "the app maps GitHub accounts, but no release is recorded and DESK_LEGACY_CUTOFF is not set",
-    "no-ready-revision": "the app has no ready revision, so what it runs can't be checked",
-    unreadable: "the app's settings could not be read",
-  },
   "apple-renewal": {
     renewed: "sent the other key slot on {date}",
     "resent-live": "the next key slot is revoked or missing; re-sent the live slot on {date}, and the renewal date is unchanged",
@@ -116,7 +102,7 @@ export const ALERT_PHRASES = {
   },
 };
 
-const OK_CODES = new Set(["ok", "renewed", "recorded", "not-released", "not-due", "no-mappings"]);
+const OK_CODES = new Set(["ok", "renewed", "recorded"]);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const result = (check, code, dates = [], detail = undefined) => ({ check, ok: OK_CODES.has(code), code, dates, ...(detail ? { detail } : {}) });
 
@@ -267,17 +253,25 @@ async function checkEntraSecret(ctx) {
   }
 }
 
+// No date means no one can say when the Apple client secret ends. The run log (never the public alert) says how to
+// make the date true: send the other key slot now and record that, never today's date for an older upload.
+function appleUnrecorded(ctx) {
+  const how = ctx.record.apple?.outcome === "A" ? "--renew-apple --admin-app" : "--show-apple-key --admin-app, upload the other slot's key in the Entra admin center, then --record-apple-upload <that slot> --admin-app";
+  ctx.log(`apple-secret-age: ${appleActiveSecretName(ctx.env)} has no ${APPLE_RENEWED_TAG} tag. Fix: on the operator's machine run node hosted/infra/identity-checks.mjs --env ${ctx.env} ${how} (hosted/README.md, "The first upload record").`);
+  return result("apple-secret-age", "unrecorded");
+}
+
 async function checkAppleAge(ctx) {
   try {
     let tags;
     try {
       tags = await azJson(ctx, ["keyvault", "secret", "show", "--vault-name", VAULT, "--name", appleActiveSecretName(ctx.env), "--query", "tags", "-o", "json", ...SUB]);
     } catch (error) {
-      if (isNotFound(error)) return result("apple-secret-age", "unrecorded");
+      if (isNotFound(error)) return appleUnrecorded(ctx);
       throw error;
     }
     const renewed = Date.parse(tags?.[APPLE_RENEWED_TAG] ?? "");
-    if (!Number.isFinite(renewed)) return result("apple-secret-age", "unrecorded");
+    if (!Number.isFinite(renewed)) return appleUnrecorded(ctx);
     if (renewed > ctx.now + SKEW_MS) return result("apple-secret-age", "future", [day(renewed)]);
     const ends = addMonths(renewed, APPLE_SECRET_MONTHS);
     const dates = [day(renewed), day(ends)];
@@ -286,31 +280,6 @@ async function checkAppleAge(ctx) {
     return result("apple-secret-age", "ok", dates);
   } catch (error) {
     return result("apple-secret-age", "unreadable", [], detailOf(ctx, error));
-  }
-}
-
-// Production only: a forgotten cutoff would let legacy tokens live forever (plan ruling on DESK_LEGACY_CUTOFF).
-// Also when main's record has no releasedAt yet: an app that already maps GitHub accounts has been released, so a
-// missing cutoff then is an alert too (review minor 6).
-async function checkCutoff(ctx) {
-  const releasedAt = Date.parse(ctx.record.releasedAt ?? "");
-  const released = Number.isFinite(releasedAt);
-  if (released && ctx.now - releasedAt <= DAY) return result("legacy-cutoff", "not-due", [day(releasedAt)]);
-  try {
-    // --subscription is needed: az's current account is the Ouro tenant here, which has no subscription to resolve --ids
-    // against (rehearsal, 2026-10-12). The revision that serves now, not the app's template: a newer revision that never became ready (a bad setting,
-    // say) leaves the older one running without the cutoff.
-    const id = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${APPS_RESOURCE_GROUP}/providers/Microsoft.App/containerApps/${ENVIRONMENTS.prod.app}`;
-    const revisions = await azJson(ctx, ["resource", "show", "--ids", id, "--api-version", APP_API_VERSION, "--query", "{latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName}", "-o", "json", ...SUB]);
-    if (!revisions?.ready) return result("legacy-cutoff", "no-ready-revision");
-    // Only the names of env vars that hold a value or a secret reference leave az; no value does.
-    const names = (await azJson(ctx, ["resource", "show", "--ids", `${id}/revisions/${revisions.ready}`, "--api-version", APP_API_VERSION, "--query", "properties.template.containers[].env[] | [?value || secretRef].name", "-o", "json", ...SUB])) ?? [];
-    if (names.includes("DESK_LEGACY_CUTOFF")) return result("legacy-cutoff", "ok");
-    if (!names.includes("DESK_GITHUB_ACCOUNTS")) return result("legacy-cutoff", released ? "no-mappings" : "not-released", released ? [day(releasedAt)] : []);
-    if (!released) return result("legacy-cutoff", "unreleased-mapped");
-    return result("legacy-cutoff", "missing", [day(releasedAt)]);
-  } catch (error) {
-    return result("legacy-cutoff", "unreadable", [], detailOf(ctx, error));
   }
 }
 
@@ -473,7 +442,6 @@ export async function runChecks({ env, renewApple: renew = false, recordAppleUpl
     } else {
       if (renew) results.push(await renewApple(ctx));
       results.push(await checkEntraSecret(ctx), await checkAppleAge(ctx));
-      if (env === "prod") results.push(await checkCutoff(ctx));
     }
   }
   return { ok: results.every(({ ok }) => ok), results, now: ctx.now, redact };

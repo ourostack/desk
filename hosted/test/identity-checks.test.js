@@ -39,7 +39,7 @@ class CallFailed extends Error {
   }
 }
 
-function record(env, { outcome = "A", releasedAt = null, legacyCutoff = null, gatewayApp = { appId: GATEWAY_APP_ID, objectId: GATEWAY_OBJECT } } = {}) {
+function record(env, { outcome = "A", gatewayApp = { appId: GATEWAY_APP_ID, objectId: GATEWAY_OBJECT } } = {}) {
   return {
     env,
     tenant: { name: env === "prod" ? "ourobot" : "ourobottest", subdomain: env === "prod" ? "ourobot" : "ourobottest", id: env === "prod" ? PROD_TENANT : TENANT },
@@ -47,8 +47,6 @@ function record(env, { outcome = "A", releasedAt = null, legacyCutoff = null, ga
     adminApp: { appId: ADMIN_APP_ID },
     apple: { outcome, developerId: "TEAMID1234", serviceId: "bot.ouro.identity.test", keyIds: { a: "KEYIDAAAAA", b: "KEYIDBBBBB" }, providerId: APPLE_PROVIDER_ID },
     ari: { accountId: ACCOUNT, githubUserId: 16390116, githubLogin: "arimendelow" },
-    legacyCutoff,
-    releasedAt,
   };
 }
 
@@ -69,13 +67,6 @@ function healthyCloud(env = "test") {
       // The gateway's client secret names the Entra credential it holds (review I3).
       [`entra-client-secret-${env}`]: { value: "Gw~not-read-by-the-checks", tags: { "key-id": "k-new" } },
       [`apple-siwa-active-${env}`]: { value: "a", tags: { "apple-renewed-at": iso(NOW - 10 * DAY) } },
-    },
-    appEnv: {
-      "ouro-desk-hosted": [
-        { name: "DESK_GITHUB_ACCOUNTS", value: `16390116=${ACCOUNT}` },
-        { name: "DESK_LEGACY_CUTOFF", value: iso(NOW + 10 * DAY) },
-        { name: "DESK_SIGNING_KEY", secretRef: "desk-signing-key" },
-      ],
     },
   };
 }
@@ -146,19 +137,6 @@ function fakeAz(cloud) {
       cloud.vault[opt(args, "--name")] = { value: input, tags };
       cloud.sets.push({ name: opt(args, "--name"), at: calls.length });
       return tsv("https://kv/secrets/x/v2");
-    }
-    if (joined.startsWith("resource show")) {
-      // With az's current account in an Ouro tenant (both the local run and the workflow's second azure/login), az
-      // resolves --ids against that account, which has no subscription, unless --subscription names it (rehearsal,
-      // 2026-10-12: SubscriptionNotFound).
-      if (opt(args, "--subscription") !== "261e0bf1-934d-41ab-9295-229b0d254418") throw new CallFailed("az resource show failed", "ERROR: (SubscriptionNotFound) The subscription 'c12edfb6-c5ab-4bf8-b1d5-1f053311d396' could not be found.");
-      const [, app, revision] = /\/containerApps\/([^/]+)(?:\/revisions\/([^/]+))?$/.exec(opt(args, "--ids")) ?? [];
-      if (!cloud.appEnv[app]) notFound(opt(args, "--ids"));
-      // The app itself: its latest and latest ready revisions. By default one revision, ready, running the template.
-      if (!revision) return json(cloud.revisions?.[app] ?? { latest: `${app}--r1`, ready: `${app}--r1` });
-      // A revision: its env, as --query "properties.template.containers[].env[] | [?value || secretRef].name" prints it.
-      const env = cloud.revisionEnv?.[revision] ?? (revision === `${app}--r1` ? cloud.appEnv[app] : notFound(opt(args, "--ids")));
-      return json(env.filter((entry) => entry.value || entry.secretRef).map(({ name }) => name));
     }
     throw new CallFailed(`fake az has no ${joined}`, "");
   }
@@ -419,34 +397,6 @@ test("alerts when the Apple secret is older than 5 months", async (t) => {
   assert.equal((await go()).results.find(({ check }) => check === "apple-secret-age").code, "unrecorded");
 });
 
-test("alerts when production has no cutoff a day after releasedAt", async (t) => {
-  const released = iso(NOW - 2 * DAY);
-  const { go, cloud } = setup(t, { env: "prod", rec: record("prod", { releasedAt: released }) });
-  cloud.appEnv["ouro-desk-hosted"] = cloud.appEnv["ouro-desk-hosted"].filter(({ name }) => name !== "DESK_LEGACY_CUTOFF");
-  const missing = await go();
-  assert.deepEqual(failed(missing), ["legacy-cutoff"]);
-  assert.deepEqual(missing.results.find(({ check }) => check === "legacy-cutoff").dates, ["2026-10-08"]);
-  // Within a day of the release it isn't due yet.
-  assert.equal((await go({ now: () => Date.parse(released) + 23 * 3600 * 1000 })).ok, true);
-  // Set on the app: fine.
-  cloud.appEnv["ouro-desk-hosted"].push({ name: "DESK_LEGACY_CUTOFF", value: iso(NOW + 12 * DAY) });
-  assert.equal((await go()).ok, true);
-  // An empty value counts as unset.
-  cloud.appEnv["ouro-desk-hosted"].at(-1).value = "";
-  assert.deepEqual(failed(await go()), ["legacy-cutoff"]);
-});
-
-test("the cutoff check is production's only, and waits for releasedAt", async (t) => {
-  const testRun = setup(t);
-  await testRun.go();
-  assert.ok(!testRun.fake.calls.some(({ args }) => args[0] === "resource"));
-  const prod = setup(t, { env: "prod", rec: record("prod", { releasedAt: null }) });
-  prod.cloud.appEnv["ouro-desk-hosted"] = [];
-  const result = await prod.go();
-  assert.equal(result.ok, true);
-  assert.equal(result.results.find(({ check }) => check === "legacy-cutoff").code, "not-released");
-});
-
 test("no key material appears in stdout, stderr or argv", async (t) => {
   for (const scenario of ["renew", "revoked", "refused", "all-failing"]) {
     const { cloud, fake, cli, dir } = setup(t);
@@ -475,11 +425,10 @@ test("no key material appears in stdout, stderr or argv", async (t) => {
 
 test("the alert text holds only check names and dates", async (t) => {
   // Every check failing in every way it can, each rendered into the alert.
-  const { cloud, cli, dir } = setup(t, { env: "prod", rec: record("prod", { releasedAt: iso(NOW - 3 * DAY) }) });
+  const { cloud, cli, dir } = setup(t, { env: "prod", rec: record("prod") });
   cloud.passwordCredentials = [{ keyId: "k", endDateTime: iso(NOW + 2 * DAY), hint: SECRET_HINT }];
   cloud.vault["apple-siwa-active-prod"].tags["apple-renewed-at"] = "2026-03-01T00:00:00Z";
   cloud.vault["apple-siwa-key-b-prod"].tags.revoked = "2026-10-01";
-  cloud.appEnv["ouro-desk-hosted"] = [{ name: "DESK_GITHUB_ACCOUNTS", value: `16390116=${ACCOUNT}` }];
   const alertFile = join(dir, "alert.md");
   const { code } = await cli(["--env", "prod", "--renew-apple", "--alert-file", alertFile]);
   assert.notEqual(code, 0);
@@ -488,7 +437,7 @@ test("the alert text holds only check names and dates", async (t) => {
   assert.equal(lines[0], "Identity checks for prod failed on 2026-10-10.");
   const allowed = new Set(Object.entries(ALERT_PHRASES).flatMap(([check, phrases]) => Object.values(phrases).map((phrase) => `- ${check}: ${phrase}`)));
   const body = lines.slice(1).filter(Boolean);
-  assert.equal(body.length, 4, alert);
+  assert.equal(body.length, 3, alert);
   for (const line of body) assert.ok(allowed.has(line.replace(/\d{4}-\d{2}-\d{2}/g, "{date}")), `not a known phrase: ${line}`);
   for (const id of [ACCOUNT, PROD_TENANT, GATEWAY_OBJECT, GATEWAY_APP_ID, "KEYIDAAAAA", "KEYIDBBBBB", APPLE_PROVIDER_ID, "TEAMID1234", SECRET_HINT]) assert.ok(!alert.includes(id), `alert holds ${id}`);
   // A read that fails renders as a fixed phrase, never as az's error text.
@@ -537,11 +486,11 @@ test("the command line takes --env, --renew-apple, --record-apple-upload and --a
 });
 
 test("a passing run exits 0, prints one ok line per check and writes no alert", async (t) => {
-  const { cli, dir } = setup(t, { env: "prod", rec: record("prod", { releasedAt: iso(NOW - 5 * DAY) }) });
+  const { cli, dir } = setup(t, { env: "prod", rec: record("prod") });
   const alertFile = join(dir, "alert.md");
   const { code, stdout, stderr } = await cli(["--env", "prod", "--alert-file", alertFile]);
   assert.equal(code, 0, stderr);
-  assert.deepEqual(stdout.trim().split("\n").filter((line) => /^(ok|FAIL) /.test(line)).map((line) => line.split(":")[0]), ["ok graph-tenant", "ok entra-client-secret", "ok apple-secret-age", "ok legacy-cutoff"]);
+  assert.deepEqual(stdout.trim().split("\n").filter((line) => /^(ok|FAIL) /.test(line)).map((line) => line.split(":")[0]), ["ok graph-tenant", "ok entra-client-secret", "ok apple-secret-age"]);
   assert.equal(stderr, "");
   assert.equal(existsSync(alertFile), false);
 });
@@ -732,6 +681,17 @@ test("I3: the Entra secret's value is never read, only its tags", async (t) => {
   for (const { args } of reads) assert.equal(args[args.indexOf("--query") + 1], "tags");
 });
 
+test("no recorded Apple date is an alert whose run-log line gives the command that records a true one", async (t) => {
+  for (const [outcome, fix] of [["A", "--renew-apple --admin-app"], [null, "--record-apple-upload <that slot> --admin-app"]]) {
+    const { go, cloud, logs } = setup(t, { rec: record("test", { outcome }) });
+    delete cloud.vault["apple-siwa-active-test"];
+    const result = await go();
+    assert.equal(result.results.find(({ check }) => check === "apple-secret-age").code, "unrecorded");
+    const line = logs.find((entry) => entry.startsWith("apple-secret-age:"));
+    assert.ok(line?.includes(`--env test ${outcome === "A" ? fix : "--show-apple-key"}`) && line.includes(fix), line);
+  }
+});
+
 test("an apple-renewed-at later than now is an alert, not a pass", async (t) => {
   const { go, cloud } = setup(t);
   cloud.vault["apple-siwa-active-test"].tags["apple-renewed-at"] = "2099-01-01T00:00:00Z";
@@ -743,15 +703,7 @@ test("an apple-renewed-at later than now is an alert, not a pass", async (t) => 
   assert.equal((await go()).results.find(({ check }) => check === "apple-secret-age").code, "ok");
 });
 
-test("with no releasedAt on main, an app that maps GitHub accounts and has no cutoff is an alert", async (t) => {
-  const { go, cloud } = setup(t, { env: "prod", rec: record("prod", { releasedAt: null }) });
-  cloud.appEnv["ouro-desk-hosted"] = [{ name: "DESK_GITHUB_ACCOUNTS", value: `16390116=${ACCOUNT}` }];
-  const result = await go();
-  assert.equal(result.results.find(({ check }) => check === "legacy-cutoff").code, "unreleased-mapped");
-  assert.equal(result.ok, false);
-});
-
-test("thresholds: exactly 30 days out alerts and a moment more doesn't, for both secrets; no mappings needs no cutoff", async (t) => {
+test("thresholds: exactly 30 days out alerts and a moment more doesn't, for both secrets", async (t) => {
   const { go, cloud } = setup(t);
   cloud.passwordCredentials[1].endDateTime = iso(NOW + 30 * DAY);
   assert.equal((await go()).results.find(({ check }) => check === "entra-client-secret").code, "ends-soon");
@@ -761,40 +713,6 @@ test("thresholds: exactly 30 days out alerts and a moment more doesn't, for both
   assert.equal((await go()).results.find(({ check }) => check === "apple-secret-age").code, "ok");
   cloud.vault["apple-siwa-active-test"].tags["apple-renewed-at"] = "2026-05-09T06:00:00.000Z"; // ends 2026-11-09T06:00, 30 days
   assert.equal((await go()).results.find(({ check }) => check === "apple-secret-age").code, "ends-soon");
-  const prod = setup(t, { env: "prod", rec: record("prod", { releasedAt: iso(NOW - 2 * DAY) }) });
-  prod.cloud.appEnv["ouro-desk-hosted"] = [{ name: "DESK_SIGNING_KEY", secretRef: "desk-signing-key" }];
-  const entry = (await prod.go()).results.find(({ check }) => check === "legacy-cutoff");
-  assert.equal(entry.code, "no-mappings");
-  assert.equal(entry.ok, true);
-});
-
-test("combined round: the cutoff check reads the revision that is running, not the app's template", async (t) => {
-  const { go, cloud } = setup(t, { env: "prod", rec: record("prod", { releasedAt: iso(NOW - 2 * DAY) }) });
-  const withCutoff = cloud.appEnv["ouro-desk-hosted"];
-  assert.ok(withCutoff.some(({ name }) => name === "DESK_LEGACY_CUTOFF"));
-  // The template (and its newest revision, which failed to start) has the cutoff; the revision still serving doesn't.
-  cloud.revisions = { "ouro-desk-hosted": { latest: "ouro-desk-hosted--r2", ready: "ouro-desk-hosted--r1" } };
-  cloud.revisionEnv = { "ouro-desk-hosted--r1": withCutoff.filter(({ name }) => name !== "DESK_LEGACY_CUTOFF"), "ouro-desk-hosted--r2": withCutoff };
-  const entry = (await go()).results.find(({ check }) => check === "legacy-cutoff");
-  assert.equal(entry.code, "missing");
-  // Once the new revision is the ready one, the check passes.
-  cloud.revisions["ouro-desk-hosted"].ready = "ouro-desk-hosted--r2";
-  assert.equal((await go()).results.find(({ check }) => check === "legacy-cutoff").code, "ok");
-  // No ready revision at all: the check can't say what is running, which is an alert.
-  cloud.revisions["ouro-desk-hosted"].ready = null;
-  const none = (await go()).results.find(({ check }) => check === "legacy-cutoff");
-  assert.equal(none.code, "no-ready-revision");
-  assert.equal(none.ok, false);
-});
-
-test("the app is read through ARM by resource id, with no Container Apps extension", async (t) => {
-  const { go, fake } = setup(t, { env: "prod", rec: record("prod", { releasedAt: iso(NOW - 2 * DAY) }) });
-  await go();
-  const reads = fake.calls.filter(({ args }) => args[0] === "resource").map(({ args }) => args[args.indexOf("--ids") + 1]);
-  const app = "/subscriptions/261e0bf1-934d-41ab-9295-229b0d254418/resourceGroups/rg-ouro-work-substrate/providers/Microsoft.App/containerApps/ouro-desk-hosted";
-  assert.deepEqual(reads, [app, `${app}/revisions/ouro-desk-hosted--r1`]);
-  assert.ok(!fake.calls.some(({ args }) => args[0] === "containerapp"));
-  assert.ok(!workflow.includes("az extension add"));
 });
 
 // The workflow's security-relevant lines, pinned (review finding 9).

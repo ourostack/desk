@@ -5,9 +5,8 @@ name: Identity checks
 #
 # Each env's job runs in the GitHub environment `identity` (deployments from main only, no required reviewers, which
 # would block a scheduled run) and signs in twice with OIDC:
-#   1. as the managed identity id-ouro-identity-checks, for Key Vault (key slots and the renewal tag) and the
-#      production Container App (the cutoff, read through plain ARM, so no az extension is installed). Its federated credential trusts only
-#      repo:ourostack@265728804/desk@1386529300:environment:identity.
+#   1. as the managed identity id-ouro-identity-checks, for Key Vault (key slots and the renewal tag). Its federated
+#      credential trusts only repo:ourostack@265728804/desk@1386529300:environment:identity.
 #   2. as the ouro-identity-automation app in that env's Ouro tenant, for Graph (the gateway app's client-secret
 #      expiry and the Apple provider). It trusts the same subject. This sign-in becomes az's current account, and the
 #      script refuses to run when that account's tenant isn't the one identity-<env>.json records.
@@ -91,7 +90,7 @@ jobs:
           echo "Apple outcome for $ENV: ${outcome:-not recorded}; renewal: $renew"
           echo "renew=$renew" >> "$GITHUB_OUTPUT"
 
-      # id-ouro-identity-checks: Key Vault and the Container App. Every such call names the subscription.
+      # id-ouro-identity-checks: Key Vault. Every such call names the subscription.
       - name: Sign in to Azure as the checks identity
         uses: azure/login@v2
         with:
