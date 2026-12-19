@@ -124,6 +124,22 @@ On a Git desk, `unarchive: true` can restore a saved task beside untracked or ig
 
 All 22 tools are wired to real implementations. There is no work-measurement tool either: the factory accounts for each session when it ends and reports each finished job ([local capture](../docs/factory-local-capture.md)). There is no qualitative feedback tool: preview feedback a participant chooses to offer is written as Markdown in their own desk at `_meta/preview-feedback.md`, and the protected store that already holds private records is retained as a [storage primitive](docs/private-feedback.md) with no route from this server. The optional `desk_doctor` input `{"format":"preview"}` returns a [minimal local diagnostic snapshot](../docs/preview-diagnostics.md), not feedback collection or a network report.
 
+### Protect a task folder
+
+Before a tool starts reading files at a fixed path, put them outside the task folder, for example in `<track>/_team/`. For an existing dependency, call `task_update` on the live card before archiving:
+
+```json
+{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":["nightly importer","daily report"]}}
+```
+
+Pass the full list of reader names. Check that the update reached the branch the readers use. You can still mark the task `done` or `cancelled`. Desk returns `archive_blocked` instead of `archive_due` on terminal updates and reinspection. `task_archive` refuses the whole folder and individual files, even if the working copy drops a reader still declared in Git HEAD.
+
+In a batch, skip `task_archive_live_readers` and continue. Set aside `task_archive_invalid_live_readers` for repair with `task_update`. A scheduler outside Desk must handle these per-card replies itself. Desk cannot discover undeclared readers or stop manual moves, task moves or track renames.
+
+Sync before sweeping. A worktree that publishes to the default branch also checks its local copy of that branch. If the publish fetch first reveals a change to the paths in a whole-task move, Desk leaves the remote untouched and returns `archive_pending`. Preserve the staged move and reconcile it with the published card before retrying.
+
+To retire the dependency, redirect or stop every listed reader. Verify that each works without the old path, then call `task_update` with `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":[]}}`. Once the update lands, call `task_archive` as usual.
+
 ## How consumers wire this up
 
 Desk ships host-specific declarations for hosts with different plugin-root contracts. Both start `mcp/bootstrap.cjs` with whatever `node` the host finds, so Desk never depends on which Node a host or shell puts first on `PATH`. The bootstrap is written in ES5 and runs on Node 8 and later. It lists the Node binaries on `PATH` and under nvm, fnm, Volta, asdf, mise and Homebrew (on Windows: nvm-windows, fnm, Volta, mise and Program Files, and, when none of those holds a usable Node, the folders on the registry's current machine and user PATH, which a process started before a Node install does not have in its own environment), keeps the ones that satisfy `engines.node` in `package.json`, and prefers the newest whose ABI has a shipped runtime pack, so `index.js` never restarts itself. It runs `index.js` in its own process when the running Node is that choice, and otherwise as a child with inherited stdio. When no compatible Node is installed, the bootstrap answers the MCP handshake itself, lists every Desk tool, and answers each call with `{"state":"degraded:node_missing","fix":"<install command for this machine>"}`. The one case it cannot cover is a machine with no `node` executable at all; Desk's setup and `desk_doctor` make sure Node is installed.

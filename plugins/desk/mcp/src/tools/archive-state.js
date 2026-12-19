@@ -169,7 +169,8 @@ function publishExpected(git, paths, expected, message) {
   // `keepLocal: true` preserves a diverged feature branch's earlier commits by also committing the published archive locally.
   const target = defaultBranchForPublication(git.root, git.spawnGit)
   if (target !== null) {
-    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit, keepLocal: true })
+    // The publish fetch can reveal a reader declared after the worktree admitted this move.
+    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit, keepLocal: true, requireUnchanged: true })
     if (!published.ok) return commitFailure({ root: git.root, paths, message, committed: published, deskRoot: git.deskRoot })
     git.published = {
       commit: published.commit,

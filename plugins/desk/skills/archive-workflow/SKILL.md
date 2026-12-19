@@ -17,34 +17,21 @@ when a task is done — merged or set aside — i slide it toward the back of th
 
 ## Archive a task
 
-When a task result carries `archive_due: { track, slug }`, the owning main agent uses that key with the normal `task_archive` MCP tool before final delivery, not the shell move/commit sequence below. The tool owns its evidence checks, track link, search update and exact Git publication. Inspect its actual answer: a refusal or `archive_pending` remains unresolved and names the retained path or repair action. The cue is advice, not proof that a move happened or authority over another agent's work; preserve the existing unsigned delivery packet.
+If a tool reads files at a fixed path in the folder, name every reader with `task_update`, for example `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":["nightly importer"]}}`. Check that the declaration reaches the branch the tools use. Desk cannot discover undeclared readers. Keep the task, its files and its track in place even if the work is done. Only after redirecting or retiring every reader and verifying that none uses the old path, set `frontmatter.live_readers` to `[]` with `task_update`.
 
-1. move the entire task directory to the track's `_archive/`:
-   ```bash
-   mv $DESK/<track>/<task> $DESK/<track>/_archive/<task>
-   ```
+Use `task_archive` for each task. Never move a task by hand. When a result carries `archive_due: { track, slug }`, the owning main agent calls the tool with that key before final delivery. The cue grants no ownership. Preserve the unsigned delivery packet.
 
-2. commit the move, staging only the two paths it touched (the task's old and new locations), per `git-hygiene`'s targeted staging. never `git add -A`, `git add .` or `git commit -a`: in a shared desk those sweep other sessions' in-flight edits into the archive commit.
-   ```bash
-   cd <desk path> && git add -A -- <track>/<task> <track>/_archive/<task> \
-     && git commit -m "archive: <task> (done)" -- <track>/<task> <track>/_archive/<task>
-   ```
-   for cancelled tasks:
-   ```bash
-   cd <desk path> && git add -A -- <track>/<task> <track>/_archive/<task> \
-     && git commit -m "archive: <task> (cancelled)" -- <track>/<task> <track>/_archive/<task>
-   ```
-   `git add -A -- <paths>` stages the deletions at the old path and the files at the new one, and nothing outside those paths; `git commit ... -- <paths>` commits only them, even when another session has staged something else.
+Sync before sweeping. Skip `archive_blocked` cards. If the tool refuses with `task_archive_live_readers`, report the readers and continue with the next task. For `task_archive_invalid_live_readers`, leave the folder in place and flag the declaration for repair. Follow the named repair action for any other refusal or `archive_pending`. Count only confirmed archives.
 
-3. push if remote is configured.
-
-4. then proceed to "Archive a track" check below.
+After a successful archive, check whether the track can move. Follow `git-hygiene`'s targeted staging for the iteration and track moves below.
 
 ## Archiving a delivered task
 
 Archiving a task at `done` does not accept it or create another delivery. `task_archive` preserves an unsigned, evidenced delivery's three sign-off lines, including on an already-archived card. Until the delivery reply is sent, carry those literal lines as a required next action through any compaction or handoff; never make them optional. Do not ask again in the same session after sending them (`task-lifecycle`, "Done is a delivery"). An archived card that is still `delivered_unsigned` stays on the sign-off list until the operator answers, and `task_signoff` still finds it. A refusal brings the card back from the archive and sends it to `processing`; `task_create` refuses a slug that exists in the archive, so reopen archived work with `task_update` (`unarchive: true`) and then `task_update` with `return_reason`. A card whose whole track was archived is found too: an acceptance is recorded where it is, and for a refusal `task_signoff` names the `git mv` that brings the track or the task back first.
 
 ## Archive an iteration
+
+Leave iterations in place while the task has live readers or an invalid reader declaration.
 
 the three archive operations (iteration / task / track) nest cleanly: archive individual iterations as they terminate; archive the whole task when its final iteration merges and no further iteration is planned; archive the track when all tasks are terminal. iteration archival is a **new operation layered on top** of task/track archival — it does not replace either.
 
@@ -86,7 +73,7 @@ after archiving any task, i check whether the parent track — the whole drawer 
    ls -d $DESK/<track>/*/  | grep -v _archive
    ```
 
-2. for each remaining task, read its `task.md` and check the `status` field.
+2. Read each remaining `task.md`. Leave the track in place if any `live_readers` list has names, a declaration is invalid, a card is unreadable, or a tool still needs a fixed path anywhere in the track, including underscore folders. Otherwise check `status`.
 
 3. if every remaining task is `done` or `cancelled` (OR there are no remaining tasks — all already archived):
    - move the entire track directory to the top-level `_archive/`:

@@ -1125,13 +1125,18 @@ contract("boot prints the bound desk's AGENTS.md, and no step orders a read of i
   assert.match(hint, /mcp__plugin_desk_desk__task_update/u);
 });
 // Kaizen card 5: archiving stages only the paths it moved, as git-hygiene's targeted staging requires.
-contract("archive-workflow stages only the paths it moved", () => {
-  const body = text("plugins/desk/skills/archive-workflow/SKILL.md");
+contract("archive-workflow uses the guarded task tool and stages only paths it moves itself", () => {
+  const body = text("plugins/desk/skills/archive-workflow/SKILL.md").replace(/\r\n/gu, "\n");
+  const task = body.split("## Archive a task\n")[1].split("\n## ")[0];
+  assert.match(task, /`task_archive`/u);
+  assert.match(task, /`task_archive_live_readers`/u);
+  assert.doesNotMatch(task, /\bmv\s|git (?:add|commit)\b/u, "no hand move around task_archive");
+  assert.match(body.split("## Archive a track\n")[1], /`live_readers`/u);
   const code = (body.match(/```bash\n[\s\S]*?```/gu) ?? []).join("\n");
   const adds = code.match(/git add [^\n]+/gu) ?? [];
   const commits = code.match(/git commit [^\n]+/gu) ?? [];
-  assert.equal(adds.length, 4, "the four archive stagings");
-  assert.equal(commits.length, 4, "the four archive commits");
+  assert.equal(adds.length, 2, "only iteration and track moves stage paths by hand");
+  assert.equal(commits.length, 2, "only iteration and track moves commit by hand");
   for (const add of adds) assert.match(add, /^git add -A -- \S/u, `staging names its paths: ${add}`);
   for (const commit of commits) {
     assert.doesNotMatch(commit, /^git commit -[a-z]*a/u, `no commit -a: ${commit}`);

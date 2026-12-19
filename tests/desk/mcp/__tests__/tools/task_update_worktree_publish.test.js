@@ -44,7 +44,7 @@ async function fixture() {
   git(root, ["remote", "set-head", "origin", "main"])
   const worktree = `${root}-feature`
   git(root, ["worktree", "add", "-q", "-b", "feature-card", worktree, "origin/main"])
-  return { origin, worktree }
+  return { origin, worktree, root }
 }
 
 const update = (deskRoot, input, spawnGit) => task_update({ deskRoot, input: { track: "track", slug: "existing", content_home: CONTEXT, ...input }, schedulePush() {}, ...(spawnGit ? { spawnGit } : {}) })
@@ -87,6 +87,37 @@ test("a push cut off after the remote took the card is reported as published", a
   assert.equal(answer.desk_pushed, true)
   assert.match(remoteCard(origin), /Cut off\./u)
   assert.equal(git(worktree, ["status", "--porcelain"]), "")
+})
+
+test("a stale worktree cannot archive over readers declared on the published branch", async () => {
+  const { root, origin, worktree } = await fixture()
+  await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: done\nlive_readers: [importer]"))
+  git(root, ["commit", "-qam", "register importer"])
+  git(root, ["push", "-q", "origin", "main"])
+  const before = git(worktree, ["rev-parse", "HEAD"])
+  const archive = () => task_archive({
+    deskRoot: worktree,
+    input: { track: "track", slug: "existing", outcome: "cancelled" },
+    schedulePush() { assert.fail("refusal must not push") },
+  })
+  await assert.rejects(archive(), /importer/u)
+  assert.equal(git(worktree, ["rev-parse", "HEAD"]), before)
+  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+  assert.match(remoteCard(origin), /live_readers: \[importer\]/u)
+})
+
+test("a worktree archive stays pending if the publish fetch first reveals a new reader", async () => {
+  const { root, origin, worktree } = await fixture()
+  await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: done\nlive_readers: [importer]"))
+  git(root, ["commit", "-qam", "register importer"])
+  git(root, ["push", "-q", "origin", "main"])
+  // Simulate a writer in another clone: this checkout has not fetched the declaration yet.
+  git(worktree, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  assert.equal(git(worktree, ["show", "origin/main:track/existing/task.md"]), CARD.trim())
+  const result = await task_archive({ deskRoot: worktree, input: { track: "track", slug: "existing", outcome: "cancelled" }, schedulePush() {} })
+  assert.equal(result.status, "archive_pending")
+  assert.match(result.commit.reason, /remote files differ/u)
+  assert.match(remoteCard(origin), /live_readers: \[importer\]/u)
 })
 
 test("#2682: task_archive from a worktree publishes to origin/main, fast-forwards HEAD, and unblocks follow-up archives and updates", async () => {

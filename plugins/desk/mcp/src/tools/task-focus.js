@@ -211,7 +211,7 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
   if (lessons !== undefined) result.shelved_lessons = lessons
   const proposal = makeSessionLabelProposal({ task: { track: targetTrack, slug: targetSlug }, displayLabel })
   if (proposal.code !== "missing_safe_label") result.session_label = proposal
-  Object.assign(result, archiveDueAnswer({ track: targetTrack, slug: targetSlug, status: card.data.status, archived: found.archived }))
+  Object.assign(result, archiveDueAnswer({ track: targetTrack, slug: targetSlug, data: card.data, archived: found.archived }))
   return result
 }
 
