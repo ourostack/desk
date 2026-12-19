@@ -143,6 +143,12 @@ test("the git guard's associative-array refusal opens with the fix", () => {
   assertActionable(assert, out.hookSpecificOutput.permissionDecisionReason, "git guard associative array")
 })
 
+test("the git guard's fast CI-watcher refusal opens with the fix", () => {
+  const out = decideGitGuard({ toolName: "bash", toolArgs: { command: "gh run watch 123" } }, { host: "copilot", phase: "pre" })
+  assert.equal(out.permissionDecision, "deny")
+  assertActionable(assert, out.permissionDecisionReason, "git guard CI watcher interval")
+})
+
 test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-status force-push refusals open with the fix", () => {
   const headOid = "abcdef0123456789abcdef0123456789abcdef01"
   const spawnGit = (args) => {

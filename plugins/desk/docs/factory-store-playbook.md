@@ -201,7 +201,7 @@ git commit -m "Add the factory workflows"
 git push -u origin maintenance/workflows
 gh pr create --repo "$STORE" --base main --head maintenance/workflows --label maintenance \
   --title "Add the factory workflows" --body "Adds factory-validate, factory-merge and factory-build."
-gh pr checks --repo "$STORE" --watch maintenance/workflows
+gh pr checks --repo "$STORE" --watch --interval 120 maintenance/workflows
 gh pr merge --repo "$STORE" maintenance/workflows --merge
 ```
 
@@ -858,7 +858,7 @@ git switch -c maintenance/remove-proof-facts
 git rm -r facts && git commit -m "Remove the synthetic proof facts" && git push -u origin maintenance/remove-proof-facts
 gh pr create --repo "$STORE" --base main --head maintenance/remove-proof-facts --label maintenance \
   --title "Remove the synthetic proof facts" --body "Removes the proof data."
-gh pr checks --repo "$STORE" --watch maintenance/remove-proof-facts
+gh pr checks --repo "$STORE" --watch --interval 120 maintenance/remove-proof-facts
 gh pr merge --repo "$STORE" maintenance/remove-proof-facts --merge
 ```
 

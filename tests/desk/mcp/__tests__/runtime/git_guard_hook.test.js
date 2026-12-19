@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { decide, FORCE_PUSH_FIRST_SENTENCE, ASSOC_ARRAY_DENIAL } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { decide, FORCE_PUSH_FIRST_SENTENCE, ASSOC_ARRAY_DENIAL, WATCH_INTERVAL_DENIAL } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const hookScript = path.join(plugin, "hooks", "git-guard.cjs")
@@ -978,6 +978,45 @@ test("refuses bash associative arrays in Claude Code pre-tool calls only, since 
   assert.deepEqual(claude("declare -A seen", { phase: "post" }), {})
   assert.deepEqual(claude("declare -A seen", { tool: "PowerShell" }), {})
   assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "declare -A seen" } }, { host: "copilot", phase: "pre" }), {})
+})
+
+test("refuses gh CI watchers that poll faster than once a minute, on every host and shell", () => {
+  const hosts = [
+    (command) => decide({ tool_name: "Bash", tool_input: { command } }, { host: "claude", phase: "pre" }),
+    (command) => decide({ toolName: "bash", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
+    (command) => decide({ toolName: "powershell", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
+  ]
+  const denied = [
+    "gh run watch 123",
+    "gh run watch 123 --exit-status",
+    "gh run watch 123 -i 20",
+    "gh run watch 123 -i5",
+    "gh -R ourostack/desk run watch 123 --interval=30",
+    "gh pr checks 42 --watch",
+    "gh pr checks 42 --watch --interval 10",
+    "cd repo && GH_PAGER= gh run watch 9 --compact",
+    "for id in 1 2; do gh run watch $id; done",
+    "out=$(gh run watch 1 -i 59)",
+  ]
+  const allowed = [
+    "gh run watch 123 --interval 120",
+    "gh run watch 123 -i 60",
+    "gh pr checks 42 --watch -i 120",
+    "gh pr checks 42",
+    "gh run view 123",
+    "gh run watch 123 -i \"$INTERVAL\"",
+    "echo 'gh run watch 123'",
+    "git commit -m \"gh run watch 1\"",
+  ]
+  for (const run of hosts) {
+    for (const command of denied) {
+      const out = run(command)
+      const reason = out.hookSpecificOutput?.permissionDecisionReason ?? out.permissionDecisionReason
+      assert.equal(reason, WATCH_INTERVAL_DENIAL, command)
+    }
+    for (const command of allowed) assert.deepEqual(run(command), {}, command)
+  }
+  assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "gh run watch 1" } }, { host: "copilot", phase: "post" }), {})
 })
 
 test("allows explicit --force-with-lease=<branch>:<expected-sha> on single-writer open PRs targeting a REBASE merge queue", async () => {
