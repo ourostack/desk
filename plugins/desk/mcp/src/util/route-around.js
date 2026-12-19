@@ -156,6 +156,24 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
 
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
+  if (committed.publication) {
+    const head = committed.publication
+    const check = ["git", "-C", root, "diff", "--cached", "--exit-code", head, "--", ...paths]
+    return {
+      status: "unknown", reason: committed.stderr,
+      route_around: {
+        publication: head,
+        summary: "The publication may have merged. Preserve the staged files and do not repeat the write.",
+        steps: [
+          { step: "Compare the staged files with the publication. If Git fails or prints a difference, preserve the edits and stop.", argv: check },
+          committed.recoverable
+            ? { step: "After the PR merges, verify it and fast-forward only the matching feature checkout. On failure, stop and report the reason.", argv: [process.execPath, SYNC_PUSH_SCRIPT, "--root", root, "--recover-publication", head] }
+            : { step: "Desk has no checkout record. Stop and report the comparison with the publication error." },
+        ],
+        committed_locally_when: { argv: ["git", "-C", root, "merge-base", "--is-ancestor", head, "HEAD"], expect: "exits 0 when this checkout includes the publication" },
+      },
+    }
+  }
   const readback = committed.readback === "absent" ? "absent" : "unknown"
   const capture = committed.capture ?? null
   const captureId = card !== null && capture !== null ? recordCapture({ root, paths, message, capture }) : null
@@ -175,6 +193,7 @@ export const UNFINISHED = Object.freeze({ COMMIT: "commit", PULL_REQUEST: "pull_
 
 // `where` names the route's field in the result, so the sentence points at it.
 export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
+  if (route.publication) return `The publication may have merged. Do not repeat the write. Follow ${where}.steps to check this checkout.`
   if (kind === UNFINISHED.PULL_REQUEST) return `The change is on a pull request that has not merged: run ${where}.steps now, in order, then read back that it merged.`
   if (kind === UNFINISHED.UNOPENED_CARD) return `The lesson is recorded but its improvement card isn't written yet: run ${where}.steps now, in order, then read back that the card is open.`
   if (kind === UNFINISHED.UNPUBLISHED) return `The change was not published: no pull request for it has opened. Run ${where}.steps now, in order, then read back that it landed.`

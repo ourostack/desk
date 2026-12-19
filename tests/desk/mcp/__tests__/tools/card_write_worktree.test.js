@@ -8,6 +8,7 @@ import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { commitPaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
+import { commitFailure } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { deliveryIsPublication } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { runPushWorker, schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
@@ -165,8 +166,12 @@ test("a repository with a pull-request policy hands the commit to its pull reque
   git(worktree, ["add", "notes.md"])
   const refused = commitPaths(worktree, ["notes.md"], "notes", answering((command) => command === "gh", { status: 1, stdout: "", stderr: "" }))
   assert.equal(refused.ok, false)
-  assert.match(refused.stderr, /publication pull request did not merge/u)
+  assert.match(refused.stderr, /could not verify publication/u)
+  assert.doesNotMatch(refused.stderr, /did not merge|retry the write|recover-publication/u)
   assert.equal(refused.readback, "unknown")
+  const { route_around } = commitFailure({ root: worktree, paths: ["notes.md"], message: "notes", committed: refused })
+  assert.equal(route_around.steps[1].argv, undefined, "without a receipt there is no dispatch")
+  assert.doesNotMatch(JSON.stringify(route_around), /retry the write|same write|recover-publication/u)
 })
 
 test("a card write that changes nothing on the default branch succeeds without a new commit, and a removed card is removed from it", async () => {

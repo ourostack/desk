@@ -16,16 +16,16 @@
 // `spawnGit` is a test seam over `spawnSync`; real callers never pass it.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, rmSync } from "node:fs"
+import { closeSync, existsSync, openSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
 import { gitEnv } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
-import { publicationPolicy, publishPullRequest } from "../runtime/pr-publication.js"
-import { abandonedComment, closeSaved, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
+import { publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
+import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { commitIndexPaths } from "./git-stage.js"
-import { treeLines } from "./cas-commit.js"
+import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const NETWORK_TIMEOUT_MS = 60_000
@@ -83,7 +83,49 @@ export function deliveryIsPublication(root, spawnGit = spawnSync) {
 /** The commit the remote's default branch holds when it contains `commit`, else null. Reads the remote, so a cut-off call is judged by what landed. */
 function landedOn(git, commit, defaultBranch, fetchedRef) {
   const fetched = git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
-  return fetched.status === 0 && git(["merge-base", "--is-ancestor", commit, fetchedRef]).status === 0 ? git(["rev-parse", `${fetchedRef}^{commit}`]).stdout.trim() : null
+  if (fetched.status !== 0) return null
+  const target = git(["rev-parse", "--verify", `${fetchedRef}^{commit}`])
+  return target.status === 0 && git(["merge-base", "--is-ancestor", commit, target.stdout.trim()]).status === 0 ? target.stdout.trim() : null
+}
+
+// A feature write builds one commit on the remote base. Advance only its original branch from that exact
+// parent, and only if the fetched tree and the index both equal the complete published tree.
+export function recoverCardPublication({ save, spawnGit }) {
+  const { head, base, checkout: { top, branch, paths } } = save
+  const git = runner(spawnGit, top, { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0" })
+  const local = "Run git status in the original worktree and preserve all changes: the branch, index or files no longer match the recorded publication."
+  if (!branch || !Array.isArray(paths) || !paths.length || process.env.GIT_INDEX_FILE || defaultBranchForPublication(top, spawnGit) !== base) return local
+  // Content admission on the next write reads the tracking ref, which may still predate the merge.
+  const target = landedOn(git, head, base, `refs/remotes/${REMOTE}/${base}`)
+  const remote = git(["ls-remote", "--symref", REMOTE, "HEAD"], NETWORK_TIMEOUT_MS)
+  if (!target || remote.status !== 0 || remote.stdout.trim() !== `ref: refs/heads/${base}\tHEAD\n${target}\tHEAD`)
+    return `Check ${save.url} and retry recovery only after it merges: Desk could not verify the publication on origin/${base}.`
+  const changed = git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", `${head}^`, head])
+  if (changed.status !== 0 || !same(changed.stdout.split("\0").filter(Boolean).sort(), [...paths].sort()) ||
+      git(["diff", "--quiet", head, target]).status !== 0) return local
+  const dir = git(["rev-parse", "--absolute-git-dir"])
+  if (dir.status !== 0 || !path.isAbsolute(dir.stdout.trim())) return local
+  const lock = path.join(dir.stdout.trim(), "index.lock")
+  let fd
+  try { fd = openSync(lock, "wx") } catch { return "Wait for the Git writer to finish, then retry recovery: Desk could not lock the index." }
+  try {
+    if (operationAnswer(spawnGit, top) || existsSync(path.join(dir.stdout.trim(), "BISECT_LOG"))) return "Run git status and finish the Git operation before retrying recovery."
+    const parent = git(["rev-parse", "--verify", `${head}^`])
+    if (parent.status !== 0 || git(["diff", "--cached", "--quiet", head]).status !== 0 || git(["diff", "--quiet"]).status !== 0) return local
+    // Git's stat cache and clean filters can hide a later edit. Compare the files themselves too.
+    const hashes = git(["hash-object", "--no-filters", "--", ...paths])
+    const entries = treeLines(spawnGit, top, head, paths)
+    const raw = hashes.stdout.trim().split("\n").map((sha, i) => `100644 ${sha}\t${paths[i]}`).sort()
+    if (hashes.status !== 0 || !same(entries, raw) || readCurrentBranch(spawnGit, top).branch !== branch) return local
+    git(["update-ref", "--no-deref", "-m", "desk: reconcile published card", `refs/heads/${branch}`, target, parent.stdout.trim()])
+    const after = git(["rev-parse", "--verify", "HEAD"])
+    if (after.status !== 0 || after.stdout.trim() !== target || readCurrentBranch(spawnGit, top).branch !== branch)
+      return "Run git status and git log -1 before trying anything else: Desk could not confirm the branch update."
+    return null
+  } finally {
+    closeSync(fd)
+    rmSync(lock)
+  }
 }
 
 /**
@@ -176,6 +218,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const wanted = [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   const localCapture = { root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal }
+  const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
   // that ref between the fetch's read of it and its update ("is at X but expected Y").
@@ -238,7 +281,18 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           // A PR that conflicts or fell behind stays recorded; the next write or the sync worker rebuilds it or closes it as superseded.
           // A call cut off after GitHub merged the pull request still published the card.
           target = landedOn(git, commit, defaultBranch, fetchedRef)
-          if (target === null) return fail(relPaths, error.message, "the publication pull request did not merge", `gh pr list --head desk/publish/${commit} --state all`, "the card is still staged; check the pull request, then retry the write", "unknown")
+          if (target === null) {
+            const cause = error.message.split(". Fix:")[0].replace(/^Run it again: /u, "")
+            const look = `gh pr list --head desk/publish/${commit} --state all`
+            const saved = rememberCheckout({ root, env, publication: error.publication, checkout })
+            const recovery = saved
+              ? `After the pull request merges, run ${publicationRecovery(root)} --recover-publication ${commit}`
+              : "Desk has no recovery record. Check the publication branch before deciding how to proceed."
+            return {
+              ok: false, readback: "unknown", publication: commit, recoverable: saved,
+              stderr: `Desk could not verify publication of ${relPaths.join(", ")}. Probable cause: ${cause}. Look further: ${look}. Keep working: preserve the staged files and do not repeat the write. ${recovery}`,
+            }
+          }
         }
       } else {
         const pushed = git(["push", "--quiet", REMOTE, `${commit}:refs/heads/${defaultBranch}`], NETWORK_TIMEOUT_MS)
