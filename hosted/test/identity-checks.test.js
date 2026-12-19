@@ -692,6 +692,15 @@ test("no recorded Apple date is an alert whose run-log line gives the command th
   }
 });
 
+test("a Key Vault refusal is unreadable, not unrecorded, though its text says the assignment was not found", async (t) => {
+  const { go, cloud, logs } = setup(t);
+  const refusal = new CallFailed("az keyvault secret show failed", "ERROR: (Forbidden) Caller is not authorized to perform action on resource.\nAssignment: (not found)\nCode: Forbidden");
+  cloud.vault = new Proxy(cloud.vault, { get: (target, name) => (name === "apple-siwa-active-test" ? (() => { throw refusal; })() : target[name]) });
+  const entry = (await go()).results.find(({ check }) => check === "apple-secret-age");
+  assert.equal(entry.code, "unreadable");
+  assert.ok(!logs.some((line) => line.startsWith("apple-secret-age:")), "no upload advice for a refused read");
+});
+
 test("an apple-renewed-at later than now is an alert, not a pass", async (t) => {
   const { go, cloud } = setup(t);
   cloud.vault["apple-siwa-active-test"].tags["apple-renewed-at"] = "2099-01-01T00:00:00Z";
