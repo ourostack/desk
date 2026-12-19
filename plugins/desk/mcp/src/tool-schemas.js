@@ -64,9 +64,9 @@ const CARD_UPDATE = {
 
 const TASK_MOVE = {
   handle: text("Only with a move: the task's handle from active_tasks, desk_status `detail: true` or a desk_doctor finding, in place of track and slug; use it for a name shown as <redacted segment>."),
-  to_track: text("Move the task to this track (live or archived; archived stays archived); its track.md must already exist. A move takes no other update field, and the target must not exist."),
+  to_track: text("Move the task to an existing track. Archived tasks stay archived unless you pass unarchive. Send the move separately from other updates."),
   to_slug: text("Rename the task to this name, an outcome name."),
-  unarchive: flag("Reopen an archived task into a live folder."),
+  unarchive: flag("Restore an archived task and its track row without changing its status. On Git desks, unrelated local files stay in place. If a path conflicts, inspect it or pass an unused to_slug. A conflict blocks the restore even with allow_dirty."),
   into_task: text("Merge this duplicate task into the named keeper task, under the keeper's _iterations/ folder; nothing is deleted. A live task cannot merge into a done or cancelled one."),
   allow_dirty: flag("With a move: move even though the folder has unstaged or untracked changes, which a Git desk otherwise refuses."),
 }

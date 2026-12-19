@@ -13,7 +13,7 @@
 // edited — right after (M4-6 Part 2); a plain rename with no commit is as
 // far as either goes on a non-Git desk.
 
-import { promises as fs } from "node:fs"
+import { lstatSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
@@ -27,7 +27,7 @@ import {
 } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
-import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries } from "../util/git-stage.js"
+import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
@@ -241,13 +241,13 @@ function stageWrites({ root, files, spawnGit }) {
  * attaches to its result under `commit` only on failure, so a normal,
  * silent success stays byte-identical to today's response shape.
  */
-function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot }) {
+function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive }) {
   if (!isGitRepository(root, spawnGit)) return undefined
   const relPaths = [...new Set([...movedDirs, ...writtenFiles].map((p) => relPath(root, p)))]
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   const target = defaultBranchForPublication(root, spawnGit)
   if (target !== null) {
-    const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit })
+    const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit, requireUnchanged: unarchive })
     return published.ok ? undefined : commitFailure({ root, paths: relPaths, message, committed: published, deskRoot })
   }
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
@@ -286,12 +286,118 @@ async function moveInto({ root, from, to, spawnGit }) {
     throw gitStepFailed("add", `staging ${shownPath(relFrom)}`, addResult.stderr)
   }
 
-  const mvResult = spawnGit("git", ["-C", root, "mv", "--sparse", relFrom, relTo], { windowsHide: true,
-    encoding: "utf8",
-  })
+  gitMove(root, relFrom, relTo, spawnGit)
+}
+
+function gitMove(root, relFrom, relTo, spawnGit) {
+  const mvResult = spawnGit("git", ["-C", root, "mv", "--sparse", "--", relFrom, relTo], { windowsHide: true, encoding: "utf8", timeout: 10000 })
   if (mvResult.status !== 0) {
     throw gitStepFailed("mv", `moving ${shownPath(relFrom)} to ${shownPath(relTo)}`, mvResult.stderr)
   }
+}
+
+function blockedRestore(deskRoot, blocker) {
+  throw Object.assign(new Error(`task_update: Inspect the path before retrying: ${shownRelPath(deskRoot, blocker)} blocks the restore. For a name conflict, retry with an unused \`to_slug\`.`), { code: "task_update_move_target_already_exists_at" })
+}
+
+function checkRestorePath(root, deskRoot, file, source) {
+  // Stage and publish take Git pathspecs. A legacy name must not widen one to another task.
+  if (/^:|[*?[\\\t\r\n]/u.test(file)) {
+    throw Object.assign(new Error(`task_update: Check the name before restoring: Git cannot safely scope this move to ${JSON.stringify(shownPath(file))}`), { code: "task_update_move_unsafe_path" })
+  }
+  // Even a link pointing inside the desk would make this a move through a different folder.
+  let dir = root
+  for (const segment of file.split("/").slice(0, -1)) {
+    dir = path.join(dir, segment)
+    const info = lstatSync(dir, { throwIfNoEntry: false })
+    if (!info) return
+    if (!info.isDirectory()) blockedRestore(deskRoot, dir)
+    const marker = path.join(dir, ".git")
+    if (lstatSync(marker, { throwIfNoEntry: false })) blockedRestore(deskRoot, marker)
+  }
+  const leaf = path.join(root, file)
+  const info = lstatSync(leaf, { throwIfNoEntry: false })
+  if (info && (!source || !info.isFile())) blockedRestore(deskRoot, leaf)
+}
+
+// Git treats an existing destination as a parent directory. Only an unarchive can share it, and only by
+// moving the archive's tracked leaves. Never add the live folder, even when allow_dirty is set.
+function planUnarchive({ root, deskRoot, from, to, exists, spawnGit }) {
+  const source = relPath(root, from)
+  const target = relPath(root, to)
+  // The index alone misses a staged deletion; the filesystem also misses sparse and staged-only entries.
+  const paths = [target, source]
+  const result = spawnGit("git", ["-C", root, "ls-files", "-z", "--with-tree=HEAD", "--", ...paths.map((file) => `:(literal)${file}`)],
+    { windowsHide: true, encoding: "utf8", timeout: 10000 })
+  if (result.status !== 0) throw gitStepFailed("ls-files", "checking the archive and live folder", result.stderr)
+  const files = result.stdout.split("\0").filter(Boolean)
+  const held = files.find((file) => !file.startsWith(`${source}/`) || file.startsWith(`${target}/`))
+  if (held) blockedRestore(deskRoot, path.join(root, held))
+  if (!files.includes(`${source}/task.md`) || stagedChanges(root, [`:(literal)${source}`], spawnGit)?.length !== 0) {
+    throw Object.assign(new Error("task_update: Finish saving the archive before reopening it: the archived card must be tracked with no pending staged changes"), { code: "task_update_move_archive_not_saved" })
+  }
+  if (!exists) return null
+
+  const parents = new Set([from])
+  const moves = []
+  for (const file of files) {
+    const suffix = file.slice(source.length + 1)
+    const dest = `${target}/${suffix}`
+    checkRestorePath(root, deskRoot, file, true)
+    checkRestorePath(root, deskRoot, dest, false)
+    let dir = from
+    for (const segment of suffix.split("/").slice(0, -1)) {
+      dir = path.join(dir, segment)
+      parents.add(dir)
+    }
+    moves.push({ file, dest })
+  }
+  return { moves, parents }
+}
+
+async function restoreLeaves(root, { moves, parents }, spawnGit) {
+  // Name the parent so Git refuses a racing directory at the leaf instead of nesting the file inside it.
+  const move = (file, dest) => gitMove(root, file, `${path.posix.dirname(dest)}/`, spawnGit)
+  async function restore(index) {
+    if (index === moves.length) return
+    const { file, dest } = moves[index]
+    await withCreatedDirs(path.dirname(path.join(root, dest)), async () => {
+      const original = path.join(root, file)
+      const live = path.join(root, dest)
+      const stat = (name) => lstatSync(name, { bigint: true, throwIfNoEntry: false })
+      const before = stat(original)
+      try {
+        move(file, dest)
+        await restore(index + 1)
+      } catch (error) {
+        // Git can stop between renaming a file and writing the index. Only reverse the file we saw.
+        if (!stat(original)) {
+          const after = stat(live)
+          const held = indexEntries(root, [file, dest], spawnGit)
+          if (before?.ino !== after?.ino || before?.dev !== after?.dev || held?.length !== 1) {
+            throw Object.assign(new Error(`task_update: Inspect ${shownPath(file)} and ${shownPath(dest)} before retrying: Git stopped and Desk could not confirm the file's location`, { cause: error }), { code: "task_update_move_unconfirmed" })
+          }
+          if (held[0].path === dest) move(dest, file)
+          else if (before) {
+            // The index still holds the archive path. Isolate the disk-only move before recovery so
+            // a writer arriving at the live name while we restore it cannot lose their file.
+            const dir = await fs.mkdtemp(path.join(path.dirname(original), ".restore-"))
+            const saved = path.join(dir, "file")
+            await fs.rename(live, saved)
+            const actual = stat(saved)
+            const ours = actual.dev === before.dev && actual.ino === before.ino
+            await fs.link(saved, ours ? original : live)
+            await fs.unlink(saved)
+            await fs.rmdir(dir)
+          }
+        }
+        throw error
+      }
+    })
+  }
+  await restore(0)
+  // Leave ignored companions and any directory that still contains local work in place.
+  for (const dir of [...parents].sort((a, b) => b.length - a.length)) await fs.rmdir(dir).catch(() => {})
 }
 
 // ── "## Tasks" table maintenance (best-effort — see module doc) ────────────
@@ -397,7 +503,7 @@ async function findMentions({ root, oldRelPath, exclude }) {
         await walk(abs)
         continue
       }
-      if (!entry.name.endsWith(".md")) continue
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue
       if (exclude.has(abs)) continue
       const text = await fs.readFile(abs, "utf8")
       if (text.includes(oldRelPath)) mentions.push(abs)
@@ -462,8 +568,8 @@ function trueOrAbsent(tool, field, value) {
  *
  * Moves `<track>/<slug>/` (or, if the task is archived,
  * `<track>/_archive/<slug>/`) to `<to_track ?? track>/<to_slug ?? slug>/`
- * (staying archived if it started archived). Refuses if the target already
- * exists, if `to_slug` isn't a valid outcome name (M4-1's `validateName` —
+ * (staying archived if it started archived). Refuses an occupied target
+ * (unarchive can share folders with disjoint local files on Git desks), if `to_slug` isn't a valid outcome name (M4-1's `validateName` —
  * only checked when renaming; an unchanged slug is never re-validated), if
  * `to_track` isn't a valid track name (M4-1's `validateTrackName` — same
  * rule, only checked when the destination track differs from the source),
@@ -589,13 +695,16 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
   const cardName = intoTask === undefined ? "task.md" : "merged-task.md"
   const destFile = await target([...destSegments, cardName])
 
-  if (await pathExists(destDir)) {
+  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
+  const exists = await pathExists(destDir)
+  const restore = unarchive && isGitRepository(effectiveRoot, spawnGit)
+    ? planUnarchive({ root: effectiveRoot, deskRoot, from: srcDir, to: destDir, exists, spawnGit }) : null
+  if (exists && !restore) {
     throw Object.assign(new Error(`task_update: Choose another name: target already exists at ${shownRelPath(deskRoot, destDir)}`), { code: "task_update_move_target_already_exists_at" })
   }
 
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
-  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   assertClean({ tool: "task_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   assertClean({
     tool: "task_update",
@@ -615,7 +724,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
       throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
-  await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
+  if (restore) await restoreLeaves(effectiveRoot, restore, spawnGit)
+  else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
   if (intoTask !== undefined) {
     await movePath({ root: effectiveRoot, from: path.join(destDir, "task.md"), to: destFile, spawnGit })
   }
@@ -694,7 +804,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
   })
   const commit = commitMove({
     root: effectiveRoot,
-    movedDirs: [srcDir, destDir],
+    movedDirs: restore ? restore.moves.flatMap(({ file, dest }) => [path.join(effectiveRoot, file), path.join(effectiveRoot, dest)]) : [srcDir, destDir],
+    unarchive,
     writtenFiles,
     message: `task_update: ${slug} → ${toTrack}`,
     spawnGit,
