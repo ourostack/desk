@@ -1359,7 +1359,8 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           })))
           if (top.status !== 0 || save?.checkout?.top !== top.stdout.trim())
             throw held("Check the original checkout and publication ID: Desk has no matching pending publication here.")
-          const lock = await acquireSyncLock({ root: save.checkout.top, env })
+          // The lock key hashes the native path. Git spells Windows paths with forward slashes.
+          const lock = await acquireSyncLock({ root: path.resolve(save.checkout.top), env })
           if (!lock || lock.refused) throw held("Wait for sync to finish, then retry recovery: Desk could not lock this checkout.")
           try {
             const reason = recoverCardPublication({ save, spawnGit })
