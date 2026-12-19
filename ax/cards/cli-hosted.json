@@ -121,7 +121,7 @@
         {
           "code": "unrecorded",
           "means": "apple-secret-age: no date says when the Apple client secret was made, so when it ends is unknown.",
-          "fix": "Run the command the run log prints: send the other key slot now and record that upload; never record today's date for an older upload."
+          "fix": "Run the command the run log prints. It sends the other key slot now and records that upload, so the date is true."
         },
         {
           "code": "unverified-key",
