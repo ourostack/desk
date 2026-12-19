@@ -26,9 +26,7 @@ Every task moves through a state machine with 8 states. The `status` field in `t
 
 ## Done is a delivery
 
-When a live task reaches `done` or `cancelled`, `task_update` and explicit `task_focus` reinspection return `archive_due: { track, slug }` and `archive_next_action` if eligible. If `live_readers` protects the folder, they return `archive_blocked` instead. Leave that folder and its track in place. Keep the existing unsigned signoff packet intact in either case.
-
-On `archive_due`, the owning main agent calls `task_archive` with that key before final delivery, then inspects the actual result. The cue itself performs no move, grants no ownership and records no acceptance. A refusal or `archive_pending` leaves the archive unresolved: follow its named repair action and retain the actual path. Already-archived and nonterminal cards carry no cue.
+A live terminal `task_update` result or explicit `task_focus` reinspection carries `archive_due: { track, slug }` and `archive_next_action`. The owning main agent calls the normal `task_archive` tool with that key before final delivery, then inspects the actual result. The cue itself performs no move, grants no ownership and records no acceptance. Keep an existing unsigned signoff packet intact. An archive refusal or `archive_pending` is unresolved: follow its named repair/next action, retain the actual path, and never claim archival from the cue alone. Already-archived and nonterminal cards carry no cue; this is not a global boot scan.
 
 Done is a delivery, not an acceptance. The task is accepted only when the operator says so.
 

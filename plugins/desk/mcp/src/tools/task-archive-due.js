@@ -3,7 +3,7 @@ import { redactCredentialLikeText } from "../util/redact.js"
 
 export const UNREADABLE_CARD = {
   code: "task_archive_unreadable_card",
-  message: "Check the committed task.md and fix any YAML errors before retrying. Desk could not read its live readers.",
+  message: "Check that Git can read the committed task.md and repair any invalid YAML. Desk needs the committed reader list before archiving.",
 }
 
 export function validLiveReaders(readers) {

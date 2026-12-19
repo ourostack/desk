@@ -1269,7 +1269,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   const readers = committed.data?.live_readers
   if (frontmatter?.live_readers === undefined && (committed.state === "unreadable" || (readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)))) {
-    throw Object.assign(new Error("task_update: Check the committed reader list. Desk could not verify that `live_readers` is unchanged. Pass the full list in `frontmatter.live_readers` after verifying the change."), { code: "task_update_live_readers_changed" })
+    throw Object.assign(new Error("task_update: Check the committed task.md. Its reader list is unreadable or differs from the working copy. Verify who still needs this path, then pass the full list in `frontmatter.live_readers`."), { code: "task_update_live_readers_changed" })
   }
   const recordBaseline = uncommittedDoneOnDisk ? (committed.data ?? { ...existing.data, status: "drafting" }) : existing.data
   // A backwards move without a reason is refused here, before anything is written or requested.

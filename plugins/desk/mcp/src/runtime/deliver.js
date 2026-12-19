@@ -493,7 +493,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix }) {
     let archivedSlug
     if (hasArchive) {
       const listed = git(["diff-tree", "--root", "--no-relative", "--no-commit-id", "-r", "--no-renames", "--name-only", "-z", commit])
-      if (listed.status !== 0) return { code: "replay_failed", error: "Check the commit's paths before replaying it: Git could not list them for the live reader check." }
+      if (listed.status !== 0) return { code: "replay_failed", error: `Run git diff-tree --root -r ${commit} before retrying delivery. Git returned no reliable list of paths to check for live readers.` }
       const changed = listed.stdout.split("\0")
       const held = protectedArchivePaths(wt, "HEAD", changed, prefix)
       if (held.length) {

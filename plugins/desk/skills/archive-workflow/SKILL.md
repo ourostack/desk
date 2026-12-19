@@ -19,7 +19,7 @@ when a task is done — merged or set aside — i slide it toward the back of th
 
 If a tool reads files at a fixed path in the folder, name every reader with `task_update`, for example `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":["nightly importer"]}}`. Check that the declaration reaches the branch the tools use. Desk cannot discover undeclared readers. Keep the task, its files and its track in place even if the work is done. Only after redirecting or retiring every reader and verifying that none uses the old path, set `frontmatter.live_readers` to `[]` with `task_update`.
 
-Use `task_archive` for each task. Never move a task by hand. When a result carries `archive_due: { track, slug }`, the owning main agent calls the tool with that key before final delivery. The cue grants no ownership. Preserve the unsigned delivery packet.
+Use `task_archive` for each task. Never move a task by hand. When a result carries `archive_due: { track, slug }`, the owning main agent calls the tool with that key before final delivery. A protected task is the exception to the usual `task-lifecycle` cue: terminal updates and reinspection return `archive_blocked` instead. The cue grants no ownership. Preserve the unsigned delivery packet.
 
 Sync before sweeping. Skip `archive_blocked` cards. If the tool refuses with `task_archive_live_readers`, report the readers and continue with the next task. For `task_archive_invalid_live_readers`, leave the folder in place and flag the declaration for repair. Follow the named repair action for any other refusal or `archive_pending`. Count only confirmed archives.
 
