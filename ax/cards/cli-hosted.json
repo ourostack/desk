@@ -104,7 +104,7 @@
     {
       "id": "cli:node hosted/infra/identity-checks.mjs",
       "group": "hosted-cli-identity",
-      "when": "Daily expiry checks on the tenant's Entra and Apple secrets and the legacy cutoff, or renewing or recording the Apple key slot",
+      "when": "Daily expiry checks on the tenant's Entra and Apple secrets, or renewing or recording the Apple key slot",
       "effect": "consequential",
       "confirm": "With --renew-apple or --record-apple-upload this PATCHes the tenant's Apple provider or writes Key Vault tags; go ahead?",
       "errors": [
@@ -119,9 +119,9 @@
           "fix": "Rotate it: provision-identity.mjs --rotate entra-secret, or --renew-apple for Apple."
         },
         {
-          "code": "unreleased-mapped",
-          "means": "The serving revision maps GitHub accounts but no release is recorded and DESK_LEGACY_CUTOFF is not set.",
-          "fix": "Record the release and set the legacy cutoff through provision.sh."
+          "code": "unrecorded",
+          "means": "apple-secret-age: no date says when the Apple client secret was made, so when it ends is unknown.",
+          "fix": "Run the command the run log prints: send the other key slot now and record that upload; never record today's date for an older upload."
         },
         {
           "code": "unverified-key",
