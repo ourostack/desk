@@ -792,6 +792,12 @@ test("m4: the default runner's error names the command's first words and stderr,
   assert.match(error.message, /failed: ERROR: refused/);
   assert.ok(!error.message.includes("SECRET-ARGUMENT") && !error.message.includes("SECRET-INPUT"));
   assert.equal((await defaultRunner(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], { input: "piped" })).stdout, "piped");
+  // #2922: az reads `@/dev/stdin` and `--file /dev/stdin` by path, which works only when stdin is a pipe, not the
+  // socket Node hands a child (on Linux the open fails and az sent the literal "@/dev/stdin" to Graph).
+  const byPath = "const fs = require('node:fs'); let text = ''; fs.createReadStream('/dev/stdin', 'utf8').on('data', (chunk) => (text += chunk)).on('end', () => process.stdout.write(`${fs.fstatSync(0).isFIFO()} ${text}`))";
+  assert.equal((await defaultRunner(process.execPath, ["-e", byPath], { input: "{\"keyId\":\"K\"}" })).stdout, 'true {"keyId":"K"}');
+  // Arguments stay arguments: shell text in one is passed through, never run.
+  assert.equal((await defaultRunner(process.execPath, ["-e", "process.stdout.write(process.argv[1])", "$(echo no); `echo no` 'q\" *"])).stdout, "$(echo no); `echo no` 'q\" *");
 });
 
 // --- Fix round 2 ------------------------------------------------------------------------------------------------
