@@ -1,1 +1,0 @@
-If a tool reads files at a fixed task path, [name it with `task_update`](mcp/README.md#protect-a-task-folder). Desk keeps the folder in place even when the work is done. `task_archive` names the readers instead of moving the folder or a file inside it, and archive reminders skip the task.
