@@ -192,7 +192,7 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD" }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -219,7 +219,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const wanted = [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const updating = message.startsWith("task_update: ")
-  const baseline = requireUnchanged || updating ? treeLines(spawnGit, top, "HEAD", full) : null
+  const baseline = requireUnchanged || updating ? treeLines(spawnGit, top, cardBase, full) : null
   const localCapture = { root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal }
   const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`

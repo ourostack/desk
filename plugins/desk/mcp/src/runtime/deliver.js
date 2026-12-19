@@ -29,7 +29,7 @@ import { isDeepStrictEqual } from "node:util"
 import { loadGrayMatter } from "../desk/organization.js"
 import { nextStepText } from "../desk/card-text.js"
 import { replaceNextStep } from "../tools/task-body.js"
-import { setTaskArchiveLinks } from "../tools/track-row.js"
+import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
 import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
@@ -403,8 +403,11 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
   const oursTime = Number(git(["log", "-1", "--format=%ct", "HEAD", "--", file]).stdout.trim())
   const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
-  const merged = archivedSlug && file.endsWith("/track.md") && ours && theirs && setTaskArchiveLinks(base, archivedSlug) === theirs
-    ? setTaskArchiveLinks(ours, archivedSlug)
+  const archiveRow = (text, status) => setTaskArchiveLinks(setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
+  const archivedStatus = archivedSlug && file.endsWith("/track.md") && ours && theirs &&
+    ["done", "cancelled"].find(status => archiveRow(base, status) === theirs)
+  const merged = archivedStatus
+    ? archiveRow(ours, archivedStatus)
     : kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
   if (merged === null) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })

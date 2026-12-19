@@ -589,6 +589,9 @@ export function fastGitAnswer(root, args, input, env) {
     const head = readText(path.join(dirs.gitDir, "HEAD"))
     const branch = /^ref: refs\/heads\/(.+?)\s*$/u.exec(head)?.[1]
     if (same(args, "symbolic-ref", "--short", "-q", "HEAD") || same(args, "symbolic-ref", "--quiet", "--short", "HEAD")) return branch === undefined ? null : answer(branch)
+    // A checkout with no branch merge setting has no upstream. Leave quoted or inherited settings to Git.
+    if (same(args, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{u}") && configSilentOn(dirs, "\\bmerge\\s*=", active))
+      return { ...answer(""), status: 1, stdout: "" }
     if (same(args, "rev-parse", "--verify", "-q", "HEAD") || same(args, "rev-parse", "HEAD")) {
       const sha = branch === undefined ? null : refValue(dirs.commonDir, `refs/heads/${branch}`)
       return sha === null ? null : answer(sha)

@@ -87,13 +87,13 @@ function subjectsOnOrigin(origin) {
   return bare(origin, ["log", "--format=%s", "main"]).trim().split("\n")
 }
 
-test("replay skips a move if a new upstream reader needs its source, but delivers the other archive", async () => {
+for (const state of ["done", "processing"]) test(`replay skips a move if a new upstream reader needs its source, but delivers the other archive (${state})`, async () => {
   const { origin, desk, elsewhere } = await mkShared()
   for (const slug of ["source", "ordinary", "feed"]) {
-    await write(desk, `reports/${slug}/task.md`, `---\ntitle: ${slug}\nstatus: done\n---\n`)
+    await write(desk, `reports/${slug}/task.md`, `---\ntitle: ${slug}\nstatus: ${slug === "ordinary" ? state : "done"}\n---\n`)
     await write(desk, `reports/${slug}/payload.txt`, slug)
   }
-  const table = "| Slug | State | Doing doc |\n|---|---|---|\n| source | done | [card](source/task.md) |\n| ordinary | done | [card](ordinary/task.md) |\n"
+  const table = `| Slug | State | Doing doc |\n|---|---|---|\n| source | done | [card](source/task.md) |\n| ordinary | ${state} | [card](ordinary/task.md) |\n`
   await write(desk, "reports/track.md", table)
   git(desk, ["add", "reports"])
   git(desk, ["commit", "-qm", "seed tasks"])
@@ -101,6 +101,7 @@ test("replay skips a move if a new upstream reader needs its source, but deliver
   git(elsewhere, ["pull", "--ff-only", "-q"])
   for (const slug of ["source", "ordinary", "feed"]) {
     const input = { track: "reports", slug, ...(slug === "feed" ? { file: "payload.txt" } : {}) }
+    if (slug === "ordinary" && state === "processing") input.outcome = "cancelled"
     assert.equal((await task_archive({ deskRoot: desk, input, schedulePush() {} })).status, "archived")
   }
   for (const slug of ["source", "feed"]) {
@@ -116,7 +117,7 @@ test("replay skips a move if a new upstream reader needs its source, but deliver
   assert.equal(bare(origin, ["show", "main:reports/source/payload.txt"]), "source")
   assert.equal(bare(origin, ["show", "main:reports/feed/payload.txt"]), "feed")
   assert.equal(bare(origin, ["show", "main:reports/_archive/ordinary/payload.txt"]), "ordinary")
-  assert.equal(bare(origin, ["show", "main:reports/track.md"]), table.replace("(ordinary/", "(_archive/ordinary/"))
+  assert.equal(bare(origin, ["show", "main:reports/track.md"]), table.replace("(ordinary/", "(_archive/ordinary/").replace("processing", "cancelled"))
 })
 
 test("publication checks a crew task once and distinguishes missing cards from unreadable ones", async () => {
