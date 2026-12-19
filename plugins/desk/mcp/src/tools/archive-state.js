@@ -154,7 +154,7 @@ function publishExpected(git, paths, expected, message) {
   assertGitState(git)
   const input = paths.map((file) => {
     const entry = expected.get(file)
-    return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${"0".repeat(git.head?.length ?? 40)}\t${file}\0`
+    return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${"0".repeat([...expected.values()][0].sha.length)}\t${file}\0`
   }).join("")
   const updated = git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input })
