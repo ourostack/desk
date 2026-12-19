@@ -1,1 +1,0 @@
-`task_update` with `unarchive: true` now restores a saved Git task beside local files and empty folders without staging them. If a file or folder blocks the restore, the error names the path to inspect.

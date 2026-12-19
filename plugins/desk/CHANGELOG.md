@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1361 — 2026-12-19
+
+`task_update` with `unarchive: true` now restores a saved Git task beside local files and empty folders without staging them. If a file or folder blocks the restore, the error names the path to inspect.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1360 — 2026-12-19
 
 `task_archive` now moves a card folder with one index update, the way `git mv` does, so it is fast whatever the folder's size. A tracked file that a `.gitignore` pattern matches now moves too: before, it left the archive stuck at `archive_pending`. Only the files the archive rewrites are hashed. Git's own checks still refuse dirty, staged or untracked companions. The Git fast paths behind it (`src/runtime/fast-refs.js`, `src/util/cas-commit.js`) and publishing from a branch other than `main` (`src/util/main-publish.js`) now scale linearly with the number of files.
