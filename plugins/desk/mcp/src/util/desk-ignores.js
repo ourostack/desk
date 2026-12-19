@@ -9,9 +9,11 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 
 const EVIDENCE_NOTE = "# Desk: screenshots and recordings in evidence/ folders stay on this machine, out of Git; link them from the card."
+// `.MOV` and `.PNG` from a phone too: Git matches case-sensitively where the file system is.
+function anyCase(ext) { return [...ext].map((c) => `[${c}${c.toUpperCase()}]`).join("") }
 // Each pattern with a path it covers, so a desk that already ignores it (its `.gitignore`, a global ignore) is left alone.
 const RULES = [[".state/", ".state/desk-index.sqlite"],
-  ...["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm"].map((ext) => [`**/evidence/**/*.${ext}`, `t/evidence/x.${ext}`])]
+  ...["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm"].map((ext) => [`**/evidence/**/*.${anyCase(ext)}`, `t/evidence/x.${ext}`])]
 const handled = new Set()
 
 /**

@@ -231,7 +231,7 @@ async function gitRoot() {
   assert.equal(gitIn(root, "init", "-q").status, 0)
   return root
 }
-const MEDIA = ["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm"].map((ext) => `**/evidence/**/*.${ext}`)
+const MEDIA = ["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm"].map((ext) => `**/evidence/**/*.${[...ext].map((c) => `[${c}${c.toUpperCase()}]`).join("")}`)
 const NOTE = "# Desk: screenshots and recordings in evidence/ folders stay on this machine, out of Git; link them from the card."
 
 test("ensureDeskIgnores keeps .state/ and evidence media out of git status through the exclude file, so the desk's files do not change", async () => {
