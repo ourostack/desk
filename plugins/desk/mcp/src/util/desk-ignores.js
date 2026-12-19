@@ -23,9 +23,9 @@ export function ensureDeskIgnores(root, { spawnGit = spawnSync } = {}) {
   try {
     const exclude = spawnGit("git", ["-C", root, "rev-parse", "--git-path", "info/exclude"], { windowsHide: true, encoding: "utf8", timeout: 5000 })
     if (exclude.status !== 0) return false
-    handled.add(root)
     const checked = spawnGit("git", ["-C", root, "check-ignore", "--no-index", "--", ...RULES.map(([, probe]) => probe)], { windowsHide: true, encoding: "utf8", timeout: 5000 })
     if (checked.status !== 0 && checked.status !== 1) return false
+    handled.add(root)
     const ignored = new Set(checked.stdout.split("\n"))
     const missing = RULES.filter(([, probe]) => !ignored.has(probe)).map(([pattern]) => pattern)
     if (missing.length === 0) return false

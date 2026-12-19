@@ -261,6 +261,7 @@ test("ensureDeskIgnores adds only what the desk does not already ignore, and lea
   assert.equal(ensureDeskIgnores(odd, { spawnGit: () => { throw new Error("no git") } }), false)
   const broken = await gitRoot()
   assert.equal(ensureDeskIgnores(broken, { spawnGit: (cmd, args) => (args.includes("check-ignore") ? { status: 128, stdout: "" } : spawnSync(cmd, args, { encoding: "utf8" })) }), false)
+  assert.equal(ensureDeskIgnores(broken), true, "a failed check is tried again")
 })
 
 test("ensureDeskIgnores keeps an existing exclude file's lines, with or without a final newline, and creates the file's folder", async () => {

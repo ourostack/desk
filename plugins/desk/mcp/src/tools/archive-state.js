@@ -242,9 +242,12 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     originals = stagedRelocation ? baseline : sourceIndex
     tracked = [...originals.keys()]
     // Files the desk's Git ignores (evidence media, .DS_Store) move with the folder and stay out of the index, as `git mv` leaves them.
+    // A file Git tracks at the source stays tracked: after an interrupted move it reads as ignored at the destination.
     const folder = relocated ? destination : source
-    for (const file of readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", folder], spawnGit).split("\0").filter(Boolean))
-      ignoredNames.add(file.slice(folder.length + 1))
+    for (const file of readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", folder], spawnGit).split("\0").filter(Boolean)) {
+      const name = file.slice(folder.length + 1)
+      if (!originals.has(`${source}/${name}`)) ignoredNames.add(name)
+    }
     for (const [name, entry] of snapshot) {
       if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name))
         throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved"), { code: "task_archive_an_untracked_companion_is_not" })
