@@ -57,6 +57,11 @@
           "fix": "Pass frontmatter.live_readers as a list of nonempty, single-line names."
         },
         {
+          "code": "task-update-live-readers-changed",
+          "means": "An uncommitted edit changed the reader list.",
+          "fix": "Check who still needs the path and pass the full list in frontmatter.live_readers."
+        },
+        {
           "code": "task-update-moving-this-task-from-back",
           "means": "Moving the task to an earlier status is a return, and the call gave no return_reason.",
           "fix": "Repeat the call with return_reason set to one of the listed values."

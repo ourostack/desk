@@ -1,7 +1,7 @@
 // task_focus — a session's main agent declares the task it is working on.
 //
 // The factory reads these calls from the transcript to credit the session's time to that task (the transcript is the
-// only record: nothing here is written to disk). The call is light on purpose: no network, no git, no card write. It
+// only record: nothing here is written to disk). Only archive advice on terminal tasks checks local Git history. It
 // answers with the card's status and its last progress entries, so declaring is also the cheapest way to see where
 // the task stands.
 //
@@ -18,6 +18,7 @@ import { nextStepOf } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer } from "./task-archive-due.js"
+import { committedArchiveBlock } from "./committed-card.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { logSummary } from "./task-log.js"
 import { otherDeskHoldingCard } from "../util/desk-owner.js"
@@ -211,7 +212,8 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
   if (lessons !== undefined) result.shelved_lessons = lessons
   const proposal = makeSessionLabelProposal({ task: { track: targetTrack, slug: targetSlug }, displayLabel })
   if (proposal.code !== "missing_safe_label") result.session_label = proposal
-  Object.assign(result, archiveDueAnswer({ track: targetTrack, slug: targetSlug, data: card.data, archived: found.archived }))
+  Object.assign(result, archiveDueAnswer({ track: targetTrack, slug: targetSlug, data: card.data, archived: found.archived,
+    committedBlock: () => committedArchiveBlock(found.file) }))
   return result
 }
 

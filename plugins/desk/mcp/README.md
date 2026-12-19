@@ -136,7 +136,7 @@ Pass the full list of reader names. Check that the update reached the branch the
 
 In a batch, skip `task_archive_live_readers` and continue. Set aside `task_archive_invalid_live_readers` for repair with `task_update`. A scheduler outside Desk must handle these per-card replies itself. Desk cannot discover undeclared readers or stop manual moves, task moves or track renames.
 
-Sync before sweeping. A worktree that publishes to the default branch also checks its local copy of that branch. If the publish fetch first reveals a change to the paths in a whole-task move, Desk leaves the remote untouched and returns `archive_pending`. Preserve the staged move and reconcile it with the published card before retrying.
+Sync before sweeping. Desk checks local Git history and the last fetched branch. If the publish fetch first reveals a reader, Desk leaves the remote path intact. For a worktree, preserve the staged move and reconcile it with the published card before retrying (`archive_pending` for a folder or `commit.status: "failed"` for a file). Background delivery skips the conflicting archive commit while replaying other work.
 
 To retire the dependency, redirect or stop every listed reader. Verify that each works without the old path, then call `task_update` with `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":[]}}`. Once the update lands, call `task_archive` as usual.
 

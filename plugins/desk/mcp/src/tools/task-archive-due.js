@@ -1,12 +1,17 @@
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 
+export const UNREADABLE_CARD = {
+  code: "task_archive_unreadable_card",
+  message: "Check the committed task.md and fix any YAML errors before retrying. Desk could not read its live readers.",
+}
+
 export function validLiveReaders(readers) {
   return readers === undefined || (Array.isArray(readers) &&
     readers.every(name => typeof name === "string" && name.trim() !== "" && !/[\r\n]/u.test(name)))
 }
 
-function archiveBlock(readers) {
+export function archiveBlock(readers) {
   if (!validLiveReaders(readers)) return {
     code: "task_archive_invalid_live_readers",
     message: "Use task_update to fix `frontmatter.live_readers`: expected a list of nonempty, single-line reader names. Leave the folder in place until you verify its readers.",
@@ -24,9 +29,9 @@ export function assertArchiveAllowed(data) {
   if (block) throw Object.assign(new Error(`task_archive: ${block.message}`), { code: block.code })
 }
 
-export function archiveDueAnswer({ track, slug, data, archived = false }) {
+export function archiveDueAnswer({ track, slug, data, archived = false, committedBlock }) {
   if (archived || !TERMINAL_STATES.includes(data.status)) return {}
-  const block = archiveBlock(data.live_readers)
+  const block = archiveBlock(data.live_readers) ?? committedBlock()
   if (block) return { archive_blocked: block.message }
   return {
     archive_due: { track, slug },

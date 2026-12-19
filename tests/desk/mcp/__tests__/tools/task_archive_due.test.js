@@ -124,6 +124,13 @@ test("local removal, a completion override and a retry cannot publish over a com
   const head = git(f.root, "rev-parse", "HEAD")
   const file = path.join(f.source, "task.md")
   const protectedBytes = await fs.readFile(file)
+  await fs.writeFile(file, f.card)
+  const seen = await taskFocus({ ...tools, input: key })
+  assertNotDue(seen)
+  assert.match(seen.archive_blocked, /dashboard/u)
+  await assert.rejects(task_update({ ...tools, input: { ...key, note: "Unrelated correction" } }),
+    { code: "task_update_live_readers_changed" })
+  assert.equal(git(f.root, "rev-parse", "HEAD"), head)
   await fs.writeFile(file, "---\nstatus: processing\nlive_readers: []\n---\n")
   await assert.rejects(task_archive({ ...tools, input: { ...key, outcome: "cancelled" } }), /dashboard/u)
   await assert.rejects(task_archive({ ...tools, input: { ...key, file: "companion.txt" } }), /dashboard/u)

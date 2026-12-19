@@ -20,7 +20,7 @@ import { closeSync, existsSync, openSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
-import { gitEnv } from "../runtime/deliver.js"
+import { gitEnv, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
@@ -239,7 +239,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (indexGit(["read-tree", onto]).status !== 0) return fail(relPaths, `Desk could not read ${REMOTE}/${defaultBranch} into a private index`, "git read-tree failed", `git -C ${root} log -1 ${remoteRef}`, "nothing was written; retry the write")
       const previous = treeLines(spawnGit, top, onto, full)
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
-      if (requireUnchanged && !same(previous, baseline))
+      if (message.startsWith("task_archive: ") && !same(previous, wanted)) {
+        const [held] = protectedArchivePaths(git, onto, full, prefix)
+        if (held) return fail(relPaths, "the archive remains staged", `the published ${held.card} protects this path`, `git -C ${root} diff HEAD ${remoteRef}`, held.message)
+      }
+      if (requireUnchanged && !same(previous, baseline) && !same(previous, wanted))
         return fail(relPaths, "the changes remain staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])].map((file) =>

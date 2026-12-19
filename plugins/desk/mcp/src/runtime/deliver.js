@@ -29,6 +29,7 @@ import { isDeepStrictEqual } from "node:util"
 import { loadGrayMatter } from "../desk/organization.js"
 import { nextStepText } from "../desk/card-text.js"
 import { replaceNextStep } from "../tools/task-body.js"
+import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
@@ -437,6 +438,28 @@ function touchedPaths(git, commits) {
   return [...new Set(listed.stdout.split("\0").filter((file) => file !== ""))]
 }
 
+// Check both sides of an archive move, including sibling files. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
+export function protectedArchivePaths(git, revision, files, prefix) {
+  const paths = new Set(files)
+  const cards = new Set()
+  for (const file of paths) {
+    const source = file.replace("/_archive/", "/")
+    if (source === file || !paths.has(source)) continue
+    const folder = /^(?:desks\/[^/]+\/)?[^/]+\/[^/]+\//u.exec(source.slice(prefix.length))
+    if (folder) cards.add(`${prefix}${folder[0]}task.md`)
+  }
+  const blocked = []
+  for (const card of cards) {
+    const held = treeEntryOf(git, revision, card)
+    if (held.ok && held.entry === null) continue
+    const blob = git(["show", `${revision}:${card}`])
+    const data = blob.status === 0 ? readMapping(blob.stdout) : null
+    const block = data === null ? UNREADABLE_CARD : archiveBlock(data.live_readers)
+    if (block) blocked.push({ card, ...block })
+  }
+  return blocked
+}
+
 // Replays `commits` onto `onto` in the private worktree: `{ head, replayed, skipped }`, or `{ error }` when the worktree
 // cannot be made. The worktree is sparse: it checks out only the files the commits touch, because a desk can be far
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
@@ -453,12 +476,21 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix }) {
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
   // A pattern no file matches keeps the list from ever being empty, which some Git versions refuse.
-  writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...touchedPaths(git, commits).map(exactPattern)].join("\n") + "\n")
+  const files = touchedPaths(git, commits)
+  const hasArchive = files.some(file => file.includes("/_archive/"))
+  writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...files.map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
   if (populated.status !== 0) return { error: populated.stderr }
   const replayed = []
   const skipped = []
   for (const commit of commits) {
+    if (hasArchive) {
+      const held = protectedArchivePaths(wt, "HEAD", touchedPaths(git, [commit]), prefix)
+      if (held.length) {
+        skipped.push({ commit, paths: held.map(item => item.card) })
+        continue
+      }
+    }
     if (wt(["cherry-pick", "--allow-empty-message", commit], CHECKOUT_TIMEOUT_MS).status === 0) {
       replayed.push(commit)
       continue

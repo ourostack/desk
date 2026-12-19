@@ -11,9 +11,10 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { blockedWords, catchUpBehind, deliver, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { blockedWords, catchUpBehind, deliver, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
+import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 
 const instantClock = { sleep: () => Promise.resolve() }
@@ -85,6 +86,47 @@ const bare = (origin, args) => git(origin, args, [`--git-dir=${origin}`])
 function subjectsOnOrigin(origin) {
   return bare(origin, ["log", "--format=%s", "main"]).trim().split("\n")
 }
+
+test("replay skips a move if a new upstream reader needs its source, but delivers the other archive", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  for (const slug of ["source", "ordinary", "feed"]) {
+    await write(desk, `reports/${slug}/task.md`, `---\ntitle: ${slug}\nstatus: done\n---\n`)
+    await write(desk, `reports/${slug}/payload.txt`, slug)
+  }
+  git(desk, ["add", "reports"])
+  git(desk, ["commit", "-qm", "seed tasks"])
+  git(desk, ["push", "-q", "origin", "main"])
+  git(elsewhere, ["pull", "--ff-only", "-q"])
+  for (const slug of ["source", "ordinary", "feed"]) {
+    const input = { track: "reports", slug, ...(slug === "feed" ? { file: "payload.txt" } : {}) }
+    assert.equal((await task_archive({ deskRoot: desk, input, schedulePush() {} })).status, "archived")
+  }
+  for (const slug of ["source", "feed"]) {
+    await commit(elsewhere, `reports/${slug}/task.md`, `---\ntitle: ${slug}\nstatus: done\nlive_readers: [importer]\n---\n`, "declare reader")
+  }
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  const result = deliver({ root: desk })
+  assert.deepEqual(result.skipped.map(item => item.paths), [["reports/source/task.md"], ["reports/feed/task.md"]])
+  assert.equal(bare(origin, ["show", "main:reports/source/payload.txt"]), "source")
+  assert.equal(bare(origin, ["show", "main:reports/feed/payload.txt"]), "feed")
+  assert.equal(bare(origin, ["show", "main:reports/_archive/ordinary/payload.txt"]), "ordinary")
+})
+
+test("publication checks a crew task once and distinguishes missing cards from unreadable ones", async () => {
+  const root = await mkTempRoot("desk-archive-guard-")
+  git(root, ["init", "-q", "--initial-branch=main"])
+  git(root, ["config", "user.email", "test@example.com"])
+  git(root, ["config", "user.name", "Test"])
+  const folder = "nested/desks/member/reports"
+  const file = `${folder}/input/task.md`
+  await commit(root, file, "---\nlive_readers: [broken\n---\n", "malformed declaration")
+  const files = [file, `${folder}/_archive/input/task.md`, `${folder}/input/a`, `${folder}/_archive/input/a`,
+    `${folder}/legacy/file`, `${folder}/_archive/legacy/file`, "nested/docs/one.md", "nested/docs/_archive/one.md"]
+  const read = args => ({ status: 0, stdout: git(root, args) })
+  for (const run of [read, args => args[0] === "show" ? { status: 1 } : read(args)]) {
+    assert.deepEqual(protectedArchivePaths(run, "HEAD", files, "nested/").map(item => item.card), [file])
+  }
+})
 
 test("incident 1: an untracked file matching an incoming tracked one never stops Desk's commits reaching the remote", async () => {
   const { origin, desk, elsewhere } = await mkShared()

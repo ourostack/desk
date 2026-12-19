@@ -41,7 +41,7 @@ import { reportLink } from "./factory-context.js"
 import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
 import { checkDelivery } from "./delivery-gate.js"
 import { assertLocalOnlyUnchanged, repoKey, withLocalOnlyRecorded } from "./local-only.js"
-import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
@@ -531,48 +531,6 @@ const RESOURCE_INPUT = { tool: "task_update", field: "resource", effect: "no res
 const CARD_WARN_BYTES = 64 * 1024
 
 const asList = (value) => (Array.isArray(value) ? value : [])
-const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
-
-function runReadGit(cwd, args, spawnGit) {
-  const fast = isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null
-  return fast ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: 5000 })
-}
-
-// Reads the card's committed (HEAD) frontmatter so the done-evidence guard compares against HEAD rather than an
-// uncommitted working-tree edit (#2680). On a non-Git desk `onGit` is false; on a Git desk `state` is "present",
-// "absent" (unborn HEAD or untracked card), or "unreadable" (Git or YAML failure, which callers fail closed on).
-function readCommittedCard(filePath, spawnGit, revision = "HEAD") {
-  const dir = path.dirname(filePath)
-  if (!isGitRepository(dir, spawnGit)) return { onGit: false, state: "not_git", status: null, data: null }
-  const head = runReadGit(dir, ["rev-parse", "--verify", "-q", revision], spawnGit)
-  if (head.status === 1 && String(head.stdout).trim() === "") {
-    return { onGit: true, state: "absent", status: null, data: null }
-  }
-  if (head.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  const headCommit = String(head.stdout).trim()
-  const topRes = runReadGit(dir, ["rev-parse", "--show-toplevel"], spawnGit)
-  const prefixRes = runReadGit(dir, ["rev-parse", "--show-prefix"], spawnGit)
-  if (topRes.status !== 0 || prefixRes.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  const top = String(topRes.stdout).trim()
-  const repoRel = `${String(prefixRes.stdout).trim()}${path.basename(filePath)}`
-  const listed = runReadGit(top, ["ls-tree", "-r", "-z", headCommit, "--", repoRel], spawnGit)
-  if (listed.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  const record = String(listed.stdout).split("\0").find((entry) => {
-    const tab = entry.indexOf("\t")
-    return tab !== -1 && entry.slice(tab + 1) === repoRel
-  })
-  if (record === undefined) return { onGit: true, state: "absent", status: null, data: null }
-  const [, type, sha] = record.split("\t")[0].split(" ")
-  if (type !== "blob") return { onGit: true, state: "unreadable", status: null, data: null }
-  const blob = runReadGit(top, ["cat-file", "blob", sha], spawnGit)
-  if (blob.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  try {
-    const parsed = parseMarkdownText(String(blob.stdout), filePath)
-    return { onGit: true, state: "present", status: parsed.data.status ?? null, data: parsed.data }
-  } catch {
-    return { onGit: true, state: "unreadable", status: null, data: null }
-  }
-}
 
 function withCommittedRepos(committedRepos, currentRepos) {
   const current = asList(currentRepos)
@@ -1294,9 +1252,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason, at: merged.updated }))]
   }
   // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` cannot skip the done checks (#2680).
-  const committed = merged.status === "done" || existing.data.status === "done"
-    ? readCommittedCard(filePath, spawnGit)
-    : { onGit: false, state: "skipped", status: null, data: null }
+  const committed = readCommittedCard(filePath, spawnGit)
+  const readers = committed.data?.live_readers
+  if (frontmatter?.live_readers === undefined && readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)) {
+    throw Object.assign(new Error("task_update: Check the reader list against the committed card. Local edits changed `live_readers`; pass the full list in `frontmatter.live_readers` after verifying the change."), { code: "task_update_live_readers_changed" })
+  }
   const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
   if (merged.status === "done" && uncommittedDoneOnDisk && frontmatter?.status !== "done") {
     const revertHint = committed.state === "present" && LIFECYCLE_STATES.includes(committed.status)
@@ -1498,7 +1458,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     const proposal = makeSessionLabelProposal({ task: { track, slug }, displayLabel: values.display_label, focused })
     if (proposal.code !== "missing_safe_label") result.session_label = proposal
   }
-  Object.assign(result, archiveDueAnswer({ track, slug, data: merged }))
+  Object.assign(result, archiveDueAnswer({ track, slug, data: merged, committedBlock: () => committedArchiveBlock(filePath, spawnGit) }))
   // The note is the second field, right after `status`, so it is read before the rest of the response (in boot round H a Copilot run ran `git push` on the desk after this response, with the note as the last of several fields).
   const answer = deskCommit !== null ? { status: result.status, desk_note: result.desk_note, ...result } : result
   // A commit that did not finish says what to do first, as the answer's first key: the route is easy to read past in a long answer (#623).
@@ -1602,16 +1562,8 @@ async function archiveSource(file, spawnGit) {
   const card = bytes === null ? null : parseMarkdownText(bytes.toString("utf8"), file)
   assertArchiveAllowed(card?.data)
   const committed = readCommittedCard(file, spawnGit)
-  // A feature worktree publishes to the default branch even when its own HEAD is behind.
-  const target = committed.onGit ? defaultBranchForPublication(path.dirname(file), spawnGit) : null
-  const versions = [committed]
-  if (target !== null) versions.push(readCommittedCard(file, spawnGit, `refs/remotes/origin/${target}`))
-  for (const version of versions) {
-    if (version.state === "unreadable") {
-      throw Object.assign(new Error("task_archive: Check the committed task.md and fix any YAML errors before retrying. Desk could not read its live readers, so nothing moved."), { code: "task_archive_unreadable_card" })
-    }
-    assertArchiveAllowed(version.data)
-  }
+  const block = committedArchiveBlock(file, spawnGit, committed)
+  if (block) throw Object.assign(new Error(`task_archive: ${block.message}`), { code: block.code })
   return { bytes, card, committed }
 }
 
