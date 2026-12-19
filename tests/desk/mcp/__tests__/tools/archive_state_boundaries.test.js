@@ -298,17 +298,18 @@ test("ignored evidence media and .DS_Store move with the archived folder and sta
   assert.ok(await fs.stat(path.join(g.source,"draft.txt")))
 })
 
-test("a retry after an interrupted move keeps evidence media Git already tracks, though the destination reads it as ignored",async () => {
+test("a retry after an interrupted move keeps evidence media Git already tracks, though the destination reads it as ignored beside a .DS_Store",async () => {
   const f = await archiveFixture()
   await fs.mkdir(path.join(f.source,"evidence"))
   await fs.writeFile(path.join(f.source,"evidence","shot.png"),"PNG")
   git(f.root,"add","--","t/mode-proof/evidence/shot.png")
   git(f.root,"commit","-q","-m","tracked evidence from before the ignore rule")
-  await fs.writeFile(path.join(f.root,".git","info","exclude"),"**/evidence/**/*.png\n")
+  await fs.writeFile(path.join(f.root,".git","info","exclude"),"**/evidence/**/*.png\n.DS_Store\n")
+  await fs.writeFile(path.join(f.source,".DS_Store"),"finder")
   await fs.rename(f.source,f.destination)
   const result = await task_archive({ deskRoot:f.root,input:{track:"t",slug:"mode-proof"},spawnGit:spawnSync,schedulePush:() => {} })
   assert.equal(result.status,"archived")
   assert.equal(git(f.root,"ls-files","--","t/_archive/mode-proof/evidence/shot.png"),"t/_archive/mode-proof/evidence/shot.png")
-  assert.equal(git(f.root,"ls-files","--","t/mode-proof"),"")
+  assert.equal(git(f.root,"ls-files","--","t/mode-proof","t/_archive/mode-proof/.DS_Store"),"")
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
