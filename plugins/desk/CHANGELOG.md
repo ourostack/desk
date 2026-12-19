@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1364 — 2026-12-19
+
+Screenshots and recordings in `evidence/` folders no longer go into a desk's Git. Desk adds `**/evidence/**/*.<png, jpg, jpeg, gif, webp, mp4, mov, webm>`, in either case, to each desk's own `info/exclude` when it opens the search index, as it already did for `.state/` ([`src/util/desk-ignores.js`](mcp/src/util/desk-ignores.js)). No desk file changes, every worktree of the desk is covered, and media already in Git stays tracked. The card links to the file on the machine that took it. In one real desk, 6 GB of its 7.4 GB of tracked media sat in `evidence/` folders. `task_archive` now moves ignored files (evidence media, `.DS_Store`) with the card folder instead of refusing them as untracked companions, and `desk_save`'s note on unsaved paths says evidence media stays out of Git on purpose. Why finished cards are still archived rather than deleted: [docs/finished-cards.md](docs/finished-cards.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1363 — 2026-12-19
 
 The [directory-structure skill](skills/directory-structure/SKILL.md) now says that anything a scheduler runs (an Orca automation, a launchd agent, a cron job, CI) lives in an underscore folder such as `<track>/_team/`, never in a task folder. `task_archive` moves a task folder whole, so a script kept there stops working when the card is archived.
