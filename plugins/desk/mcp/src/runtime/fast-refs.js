@@ -260,15 +260,19 @@ const UNQUOTED_ASCII = /^[\x20-\x7e]+$/u
 
 const isPlainPath = (p) => typeof p === "string" && p.length > 0 && !p.startsWith(":") && !/^[A-Za-z]:/u.test(p) &&
   !/[\\\0*?[\]]/u.test(p) && !p.split("/").some((seg) => seg === "" || seg === "." || seg === ".." || seg.toLowerCase() === ".git")
-const matchesPath = (entryPath, paths) => paths.some((p) => entryPath === p || entryPath.startsWith(`${p}/`))
-const hasCaseCollision = (entries, paths) => entries.some((entry) => {
-  if (matchesPath(entry.path, paths)) return false
-  const low = entry.path.toLowerCase()
-  return paths.some((p) => {
-    const lp = p.toLowerCase()
-    return low === lp || low.startsWith(`${lp}/`)
-  })
-})
+// Whether a path or one of its folders is in a set: a lookup per folder, so matching a big index against many paths stays linear.
+const under = (name, set) => {
+  for (let i = name.indexOf("/"); ; i = name.indexOf("/", i + 1)) {
+    if (set.has(i < 0 ? name : name.slice(0, i))) return true
+    if (i < 0) return false
+  }
+}
+const pathSets = new WeakMap()
+const setsOf = (paths) => pathSets.get(paths) ??
+  pathSets.set(paths, { exact: new Set(paths), folded: new Set(paths.map((p) => p.toLowerCase())) }).get(paths)
+const matchesPath = (entryPath, paths) => under(entryPath, setsOf(paths).exact)
+const hasCaseCollision = (entries, paths) => entries.some((entry) =>
+  !matchesPath(entry.path, paths) && under(entry.path.toLowerCase(), setsOf(paths).folded))
 const atRepoTop = (root, dirs) => path.relative(dirs.top, path.resolve(root)) === ""
 const asBuffer = (input) => (Buffer.isBuffer(input) ? input : Buffer.from(input, "utf8"))
 const blobSha = (buf) => createHash("sha1").update(`blob ${buf.length}\0`).update(buf).digest("hex")
@@ -455,29 +459,24 @@ function attributesFileHasRules(file) {
   })
 }
 
-function cleanFiltersSilent(dirs, relPath, buf, active, index = null) {
-  if (hasEnvVar(active, "GIT_ATTR_SOURCE")) return false
-  // When system config is active (notably Git for Windows's install-dir etc/gitconfig setting core.autocrlf), let Git handle CR bytes.
-  if (buf.includes(0x0d) && active.GIT_CONFIG_NOSYSTEM !== "1" && !active.GIT_CONFIG_SYSTEM) return false
-  if (!configSilentOn(dirs, CLEAN_CONFIG_GUARDS, active)) return false
+// Whether Git's clean filters leave each file's bytes alone, for many files at once: what holds for the whole checkout is read once,
+// and each attributes file once, so asking about every file in a big folder stays linear.
+function cleanFiltersSilent(dirs, active, index = null) {
   const entries = index ?? readIndexEntries(dirs, active)
-  if (entries === null || entries.some((e) => e.path === ".gitattributes" || e.path.endsWith("/.gitattributes"))) return false
+  const shared = !hasEnvVar(active, "GIT_ATTR_SOURCE") && configSilentOn(dirs, CLEAN_CONFIG_GUARDS, active) && entries !== null &&
+    !entries.some((e) => e.path === ".gitattributes" || e.path.endsWith("/.gitattributes"))
   const home = active.HOME || os.homedir()
-  const globalAttrs = active.XDG_CONFIG_HOME
-    ? path.join(active.XDG_CONFIG_HOME, "git", "attributes")
-    : path.join(home, ".config", "git", "attributes")
-  const attrFiles = [
-    globalAttrs,
-    path.join(dirs.commonDir, "info", "attributes"),
-    "/etc/gitattributes",
-    path.join(dirs.top, ".gitattributes"),
-  ]
-  let cur = dirs.top
-  for (const seg of relPath.split("/").slice(0, -1)) {
-    cur = path.join(cur, seg)
-    attrFiles.push(path.join(cur, ".gitattributes"))
+  const ruled = new Map()
+  const hasRules = (file) => ruled.get(file) ?? ruled.set(file, attributesFileHasRules(file)).get(file)
+  const top = [active.XDG_CONFIG_HOME ? path.join(active.XDG_CONFIG_HOME, "git", "attributes") : path.join(home, ".config", "git", "attributes"),
+    path.join(dirs.commonDir, "info", "attributes"), "/etc/gitattributes", path.join(dirs.top, ".gitattributes")]
+  return (relPath, buf) => {
+    // When system config is active (notably Git for Windows's install-dir etc/gitconfig setting core.autocrlf), let Git handle CR bytes.
+    if (!shared || (buf.includes(0x0d) && active.GIT_CONFIG_NOSYSTEM !== "1" && !active.GIT_CONFIG_SYSTEM)) return false
+    let cur = dirs.top
+    const dirsAttrs = relPath.split("/").slice(0, -1).map((seg) => path.join(cur = path.join(cur, seg), ".gitattributes"))
+    return ![...top, ...dirsAttrs].some(hasRules)
   }
-  return !attrFiles.some(attributesFileHasRules)
 }
 
 function fastUntracked(dirs, paths, nul, active) {
@@ -567,6 +566,7 @@ function fastWorktreeCleanDiff(dirs, paths, active) {
   const honorFileMode = filemode.status === 1 || filemode.stdout.trim() === "true"
   const index = readIndexEntries(dirs, active)
   if (index === null || hasCaseCollision(index, paths)) return null
+  const silent = cleanFiltersSilent(dirs, active, index)
   for (const entry of index) {
     if (!matchesPath(entry.path, paths)) continue
     if (entry.stage !== 0 || entry.mode !== "100644") return null
@@ -576,7 +576,7 @@ function fastWorktreeCleanDiff(dirs, paths, active) {
     if (!st?.isFile()) return null
     if (honorFileMode && (st.mode & 0o100) !== 0) return null
     const buf = readFileSync(abs)
-    if (!cleanFiltersSilent(dirs, entry.path, buf, active, index) || blobSha(buf) !== entry.sha) return null
+    if (!silent(entry.path, buf) || blobSha(buf) !== entry.sha) return null
   }
   return { ...answer(""), stdout: "" }
 }
@@ -608,7 +608,7 @@ export function fastGitAnswer(root, args, input, env) {
     if (args.length === 4 && args[0] === "hash-object" && args[1] === "--path" && args[3] === "--stdin" &&
         isPlainPath(args[2]) && (Buffer.isBuffer(input) || typeof input === "string") && atRepoTop(root, dirs)) {
       const buf = asBuffer(input)
-      return cleanFiltersSilent(dirs, args[2], buf, active) ? answer(blobSha(buf)) : null
+      return cleanFiltersSilent(dirs, active)(args[2], buf) ? answer(blobSha(buf)) : null
     }
     const lsStage = parsePathspecCommand(args, ["ls-files", "-s"], active)
     if (lsStage !== null && lsStage.nul && atRepoTop(root, dirs)) {

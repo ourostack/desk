@@ -1054,7 +1054,8 @@ test("task_archive performs zero pre-rename Git spawns on a plain Git desk (#265
     assert.equal(archived.status, "archived")
     assert.deepEqual(preMove, [], `expected zero pre-rename git spawns, got: ${JSON.stringify(preMove)}`)
     for (const forbidden of ["ls-files", "ls-tree", "hash-object", "diff ", "hook run", "rev-parse", "symbolic-ref", "config ", "stripspace"]) {
-      assert.equal(postMove.some((cmd) => cmd.startsWith(forbidden) || cmd === forbidden.trim()), false,
+      // Writing the rewritten card's blob is the archive's own work; reading a hash is what the fast path answers.
+      assert.equal(postMove.some((cmd) => (cmd.startsWith(forbidden) && !cmd.startsWith("hash-object -w")) || cmd === forbidden.trim()), false,
         `unexpected post-move git spawn (${forbidden.trim()}): ${JSON.stringify(postMove)}`)
     }
   })

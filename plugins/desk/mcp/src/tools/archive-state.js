@@ -6,7 +6,7 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
-import { indexEntries, stagePaths, commitIndexPaths } from "../util/git-stage.js"
+import { indexEntries, commitIndexPaths } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
@@ -107,7 +107,7 @@ function sameTree(actual, expected) {
   })
 }
 function cleanHash(git, file, bytes) {
-  const oid = readGit(git.root, ["hash-object", "--path", gitPath(git, file), "--stdin"], git.spawnGit, bytes).trim()
+  const oid = readGit(git.root, ["hash-object", "-w", "--path", gitPath(git, file), "--stdin"], git.spawnGit, bytes).trim()
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(oid)) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: Git did not return a qualified clean blob"), { code: "task_archive_git_did_not_return_a" })
   return oid
 }
@@ -118,7 +118,7 @@ function gitMode(entry, previous, git) {
 }
 function blobHash(git, file, bytes, mode) {
   return mode === "120000"
-    ? readGit(git.root, ["hash-object", "--stdin"], git.spawnGit, bytes).trim()
+    ? readGit(git.root, ["hash-object", "-w", "--stdin"], git.spawnGit, bytes).trim()
     : cleanHash(git, file, bytes)
 }
 function assertGitState(git) {
@@ -148,24 +148,22 @@ function admittedRoute(git, paths, expected, message) {
   const capture = name && git.head ? { before: git.head, branch: name, expected: [...expected].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort() } : null
   return commitRoute({ root: git.root, paths, message, readback: "absent", deskRoot: git.deskRoot, capture })
 }
-function publishExpected(git, paths, expected, message, stagingPaths = paths) {
+// The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every
+// entry in `expected` goes in as admitted. No `git add` runs, so a tracked file a .gitignore pattern matches moves like any other.
+function publishExpected(git, paths, expected, message) {
   assertGitState(git)
-  const staged = stagePaths(git.root, stagingPaths, git.spawnGit)
-  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: admittedRoute(git, paths, expected, message) }
-  let entries = indexEntries(git.root, paths, git.spawnGit)
-  const normalStage = new Map([...expected].map(([file, entry]) => [file, { sha: entry.stageSha, mode: entry.stageMode }]))
-  if (!indexMatches(entries, normalStage))
-    return { status: "failed", reason: "staged archive differs from the admitted bytes; no commit was attempted", route_around: differsRoute(git, paths, message) }
-  const metadata = [...expected].filter(([, entry]) => entry.mode !== entry.stageMode || entry.sha !== entry.stageSha)
-  if (metadata.length) {
-    const input = metadata.map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}\0`).join("")
-    const updated = git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
-      { windowsHide: true, encoding: "utf8", timeout: 10000, input })
-    if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || "Git metadata staging failed", route_around: admittedRoute(git, paths, expected, message) }
-    entries = indexEntries(git.root, paths, git.spawnGit)
-  }
+  const input = paths.map((file) => {
+    const entry = expected.get(file)
+    return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${"0".repeat(git.head?.length ?? 40)}\t${file}\0`
+  }).join("")
+  const updated = git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
+    { windowsHide: true, encoding: "utf8", timeout: 10000, input })
+  if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message) }
+  // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
+  git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+  const entries = indexEntries(git.root, paths, git.spawnGit)
   if (!indexMatches(entries, expected))
-    return { status: "failed", reason: "the admitted Git mode/type metadata could not be staged", route_around: differsRoute(git, paths, message) }
+    return { status: "failed", reason: "the staged archive differs from the admitted entries; no commit was attempted", route_around: differsRoute(git, paths, message) }
   assertGitState(git)
   // A worktree on another branch publishes to the remote's default branch the way task_update and desk_save do (#2682).
   // `keepLocal: true` preserves a diverged feature branch's earlier commits by also committing the published archive locally.
@@ -221,6 +219,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   let trackEntry = null
   // Files outside the moved folder that the archive rewrote, keyed by Git path; they join the archive commit.
   const inbound = new Map()
+  // Files inside the moved folder the archive rewrote (the card); every other moved file keeps its tracked entry.
+  const rewritten = new Set()
   if (git) {
     const source = gitPath(git, srcDir)
     const destination = gitPath(git, archiveDir)
@@ -258,16 +258,6 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       }
       if ([...baseline.keys()].some((file) => !snapshot.has(file.slice(source.length + 1))))
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move is missing a tracked source file"), { code: "task_archive_the_interrupted_move_is_missing" })
-    }
-    for (const entry of originals.values()) {
-      if (entry.path === card) continue
-      const previous = baseline.get(entry.path)
-      const key = entry.path.slice(source.length + 1)
-      const current = snapshot.get(key), bytes = current?.bytes
-      if (!previous || previous.sha !== entry.sha || previous.mode !== entry.mode || !bytes ||
-          gitMode(current, entry, git) !== entry.mode ||
-          blobHash(git, path.join(srcDir, key), bytes, entry.mode) !== entry.sha)
-        throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: a staged or dirty companion is not implicitly owned; nothing was moved"), { code: "task_archive_a_staged_or_dirty_companion" })
     }
     for (const args of relocated ? [] : [
       ["diff", "--name-only", "-z", "--", source],
@@ -364,6 +354,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       if (isPathContained(await fs.realpath(archiveDir), real)) {
         const key = relative(await fs.realpath(archiveDir), real)
         const stat = await fs.lstat(real, { bigint: true })
+        rewritten.add(key)
         snapshot.set(key, { ...snapshot.get(key), identity: identity(stat), bytes: Buffer.from(expectedBytes), hash: hash(expectedBytes) })
       }
     },
@@ -401,26 +392,18 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const expected = new Map()
       const source = gitPath(git, srcDir)
       const destination = gitPath(git, archiveDir)
+      // A moved file the preflight found clean keeps its tracked entry, as `git mv` keeps it; only bytes the archive rewrote are hashed.
       for (const [name, entry] of snapshot) {
         if (entry.kind === "directory") continue
-        const mode = gitMode(entry, originals.get(`${source}/${name}`), git)
-        const sha = blobHash(git, path.join(archiveDir, name), entry.bytes, mode)
-        const key = `${destination}/${name}`
-        const stageMode = gitMode(entry, destinationIndex.get(key), git)
-        expected.set(key, { sha, mode, stageMode,
-          stageSha: stageMode === mode ? sha : blobHash(git, path.join(archiveDir, name), entry.bytes, stageMode) })
+        const original = originals.get(`${source}/${name}`)
+        const mode = gitMode(entry, original, git)
+        expected.set(`${destination}/${name}`, original && !rewritten.has(name) && original.mode === mode ? { sha: original.sha, mode }
+          : { sha: blobHash(git, path.join(archiveDir, name), entry.bytes, mode), mode })
       }
-      for (const [key, entry] of inbound) {
-        const sha = cleanHash(git, entry.file, Buffer.from(entry.after))
-        expected.set(key, { sha, mode: entry.mode, stageSha: sha, stageMode: entry.mode })
-      }
-      if (track) {
-        const bytes = Buffer.from(track.after)
-        const sha = cleanHash(git, track.file, bytes), mode = gitMode({ kind: "file", mode: track.mode }, trackEntry, git)
-        expected.set(gitPath(git, track.file), { sha, mode, stageSha: sha, stageMode: mode })
-      }
-      const paths = [...new Set([...tracked, ...expected.keys()])]
-      return publishExpected(git, paths, expected, message, stagedRelocation ? [...expected.keys()] : paths)
+      for (const [key, entry] of inbound) expected.set(key, { sha: cleanHash(git, entry.file, Buffer.from(entry.after)), mode: entry.mode })
+      if (track) expected.set(gitPath(git, track.file),
+        { sha: cleanHash(git, track.file, Buffer.from(track.after)), mode: gitMode({ kind: "file", mode: track.mode }, trackEntry, git) })
+      return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message)
     },
   }
 }
@@ -469,7 +452,7 @@ export async function prepareArchivedCardPublication({ effectiveRoot, deskRoot =
       if (!git) return undefined
       const mode = gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, previous, git)
       const sha = cleanHash(git, physical, Buffer.from(expected))
-      return publishExpected(git, [key], new Map([[key, { sha, mode, stageSha: sha, stageMode: mode }]]), message)
+      return publishExpected(git, [key], new Map([[key, { sha, mode }]]), message)
     },
   }
 }
