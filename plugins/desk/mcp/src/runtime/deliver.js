@@ -403,9 +403,9 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
   const oursTime = Number(git(["log", "-1", "--format=%ct", "HEAD", "--", file]).stdout.trim())
   const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
-  const archiveRow = (text, status) => setTaskArchiveLinks(setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
+  const archiveRow = (text, status) => setTaskArchiveLinks(status === "links" ? text : setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
   const archivedStatus = archivedSlug && file.endsWith("/track.md") && ours && theirs &&
-    ["done", "cancelled"].find(status => archiveRow(base, status) === theirs)
+    ["links", "done", "cancelled"].find(status => archiveRow(base, status) === theirs)
   const merged = archivedStatus
     ? archiveRow(ours, archivedStatus)
     : kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
