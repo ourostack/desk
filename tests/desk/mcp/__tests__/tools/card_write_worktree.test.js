@@ -11,7 +11,7 @@ import { commitPaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.
 import { commitFailure } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { deliveryIsPublication } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { runPushWorker, schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { markLogsPending, runPushWorker, schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 function git(cwd, args) {
@@ -88,19 +88,24 @@ test("a card written from a worktree is published by Desk's own path, and its de
   assert.equal(delivered.state, "nothing")
   assert.equal(delivered.checkout.state, "other_branch")
   assert.equal(git(worktree, ["rev-parse", "HEAD"]), head)
+  git(root, ["switch", "-qc", "standalone-feature", "origin/main"])
+  schedulePush({ root, env: {}, spawnWorker: (options) => spawned.push(options) })
+  assert.equal(spawned.length, 1, "a standalone feature checkout also publishes synchronously")
 })
 
-test("a log entry written in a worktree starts the push worker, which publishes its commit to origin/main", async () => {
+test("a stale log marker never authorizes publishing worktree changes to origin/main", async () => {
   const { origin, worktree } = await mainAndWorktree()
   const spawned = []
   schedulePush({ root: worktree, env: {}, logs: true, spawnWorker: (options) => spawned.push(options) })
-  assert.deepEqual(spawned.map((options) => options.root), [worktree])
+  assert.deepEqual(spawned, [])
+  markLogsPending({ root: worktree, env: process.env })
   await fs.mkdir(path.join(worktree, "track", "work"), { recursive: true })
   await fs.writeFile(path.join(worktree, "track", "work", "task.md"), "card\n", "utf8")
   await fs.writeFile(path.join(worktree, "track", "work", "log.md"), "## entry\n", "utf8")
   const result = await runPushWorker({ root: worktree, env: process.env, clock: { sleep: () => Promise.resolve() }, quietMs: 0 })
   assert.deepEqual(result, { result: "skipped" })
-  assert.equal(remoteFile(origin, "track/work/log.md").stdout, "## entry\n")
+  assert.notEqual(remoteFile(origin, "track/work/log.md").status, 0)
+  assert.equal(await fs.readFile(path.join(worktree, "track", "work", "log.md"), "utf8"), "## entry\n")
 })
 
 test("a commit the remote cannot take is refused with what happened, its cause and the next step, and leaves the feature branch alone", async () => {

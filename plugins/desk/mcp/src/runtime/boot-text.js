@@ -10,7 +10,7 @@ import * as path from "node:path"
 import { AGENTS_MD_CAP_BYTES, PERSON_AGENTS_MIN_BYTES } from "./agents-md.js"
 import { topicList } from "./lessons-shelf.js"
 import { ELSEWHERE_NOTE, saysElsewhere } from "./elsewhere-note.js"
-import { readSyncStatus } from "./sync-worker.js"
+import { readSyncStatus, WORKTREE_SYNC } from "./sync-worker.js"
 import { sizeClause } from "./unmerged-saves.js"
 import { blockedWords } from "./deliver.js"
 import { unsignedLines } from "../desk/unsigned-deliveries.js"
@@ -59,6 +59,7 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
     return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}`
   }
   if (sync.nothingToSync === "headless") return "headless session; nothing synced"
+  if (sync.nothingToSync === "worktree") return WORKTREE_SYNC
   if (sync.nothingToSync === "no_remote") return "no remote; nothing to sync"
   if (sync.nothingToSync === "no_upstream") return "no upstream branch; branch sync skipped"
   return `sync ok${unpushed}`

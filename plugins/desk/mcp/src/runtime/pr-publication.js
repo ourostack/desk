@@ -138,6 +138,18 @@ export function publishPullRequest(args) {
 /** True ONLY when publication failed deterministically before or during the push itself (never on push timeouts or post-push API/readback errors). */
 export const confirmedUnpublishedError = (error) => error?.pushRefused === true || error?.beforePush === true
 
+export function publicationClient({ repo, root, spawnGit }) {
+  const [owner, repoName] = repo.name.split("/")
+  const loopEnv = ghLoopEnv(process.env, "desk-publication")
+  const ghEnv = spawnGit === spawnSync ? ghEnvFor({ host: repo.host, owner, repo: repoName, env: loopEnv, spawn: spawnSync }) : loopEnv
+  return (args, json = true) => {
+    const result = spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: 60_000, env: ghEnv })
+    if (result.status !== 0) throw ghFailure(args, result, repo.host)
+    if (!json) return result.stdout
+    try { return JSON.parse(result.stdout) } catch { throw Object.assign(new Error("Run it again: GitHub CLI returned invalid publication JSON"), { code: "pr_publication_run_it_again_github_cli" }) }
+  }
+}
+
 function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
   // Both candidates must be object ids: a head or base that was never read would build a branch name, and a command, with nothing in them.
   if (!OBJECT_ID.test(String(head)) || !OBJECT_ID.test(String(onto))) {
@@ -152,17 +164,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   try { repo = repository(remote.stdout.trim()) } catch (error) { error.beforePush = true; throw error }
   const base = upstream.merge.replace(/^refs\/heads\//u, "")
   const branch = `desk/publish/${head}`
-  // `spawnGit` is a test seam over `spawnSync`; only the real one asks which account can reach the repository.
-  const [owner, repoName] = repo.name.split("/")
-  const loopEnv = ghLoopEnv(process.env, "desk-publication")
-  /* istanbul ignore next -- only the real spawnSync asks gh which account can reach the repository; tests inject a fake. */
-  const ghEnv = spawnGit === spawnSync ? ghEnvFor({ host: repo.host, owner, repo: repoName, env: loopEnv, spawn: spawnSync }) : loopEnv
-  const gh = (args, json = true) => {
-    const result = spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: 60_000, env: ghEnv })
-    if (result.status !== 0) throw ghFailure(args, result, repo.host)
-    if (!json) return result.stdout
-    try { return JSON.parse(result.stdout) } catch { throw Object.assign(new Error("Run it again: GitHub CLI returned invalid publication JSON"), { code: "pr_publication_run_it_again_github_cli" }) }
-  }
+  const gh = publicationClient({ repo, root, spawnGit })
   const list = () => {
     const prs = gh(["pr", "list", "--repo", repo.full, "--head", branch, "--base", base, "--state", "all", "--json", FIELDS])
     if (!Array.isArray(prs) || prs.length > 1) throw Object.assign(new Error("Run it again: GitHub did not return one unambiguous publication PR"), { code: "pr_publication_run_it_again_github_did_5" })

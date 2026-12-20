@@ -115,7 +115,8 @@ const same = (args, ...wanted) => args.length === wanted.length && args.every((a
 const SHARED_PATHS = /^(?:config|packed-refs|objects|refs|hooks|info|lfs|modules)(?:\/|$)/u
 
 function gitPath(dirs, name) {
-  return path.join(SHARED_PATHS.test(name) ? dirs.commonDir : dirs.gitDir, name)
+  // Sparse patterns are the worktree-specific exception under info/.
+  return path.join(name !== "info/sparse-checkout" && SHARED_PATHS.test(name) ? dirs.commonDir : dirs.gitDir, name)
 }
 
 function sectionValue(config, header, name) {

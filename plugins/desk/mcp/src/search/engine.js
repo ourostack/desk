@@ -110,7 +110,8 @@ export function createSearchEngine(options) {
   }
   // The index lives in memory, so opening it does not keep `.state/` out of Git or install the card guard. Both run git
   // several times, which takes hundreds of milliseconds on Windows, so a worker does them off the server's event loop.
-  const tidying = tidyRepository(deskRoot)
+  // Linked sessions keep the cache outside Git and must not edit the primary checkout's shared hooks or excludes.
+  const tidying = options.linkedWorktree ? null : tidyRepository(deskRoot)
   let db = null
   const store = semantic === "unsupported" ? null : openVectorStore(stateDir, MODEL.id)
   let oldIndex = { removed: false, bytes: 0 }

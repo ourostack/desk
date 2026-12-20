@@ -22,7 +22,7 @@ import { redactMachineText } from "./argv-safe-reason.js"
 import { CARD_FRONTMATTER_REPAIR, DOCTOR_REPAIRS } from "./front-door.js"
 import { hostedRefusal } from "./hosted.js"
 import { deskSkill } from "./skills.js"
-import { appendRepairLog, createLastStartWriter, lastStartPath } from "./last-start.js"
+import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
 import { compactStatus } from "./status-compact.js"
 import { memberMessage, settleMember } from "../desk/crew-member.js"
@@ -456,11 +456,11 @@ export function createDeskSession(deps) {
     // Losing proof of intent is not permission to reselect a launch folder.
     // Keep the previous resolved intent through refusals, until renewed or
     // replaced by an association of at least its strength.
-    if (resolvedInputs && resolvedInputs.root.root !== inputs.root.root) {
+    if (resolvedInputs && (resolvedInputs.root.root !== inputs.root.root || resolvedInputs.root.worktree?.gitDir !== inputs.root.worktree?.gitDir)) {
       const previousPriority = rootRank(resolvedInputs.root)
       const incomingPriority = rootRank(inputs.root)
       // A home guess never replaces an established root, a weaker source never replaces a stronger one, and one folder never replaces another of its kind.
-      if (incomingPriority <= 1 || incomingPriority < previousPriority ||
+      if (resolvedInputs.root.worktree || incomingPriority <= 1 || incomingPriority < previousPriority ||
           inputs.root.source === "host-project" && incomingPriority === previousPriority) {
         forgetDesk()
         context.resolutionFailed = true
@@ -541,7 +541,7 @@ export function createDeskSession(deps) {
     let observedHead = headBinding === null ? null : await sampleHead(headBinding)
     let inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
     if (disposed) return null
-    if (!inspection.ok && inspection.automatic && startup) {
+    if (!inspection.ok && inspection.automatic && startup && !inputs.root.worktree) {
       const repaired = await repairStateBranch({ inspection, git })
       if (repaired.repaired) {
         repairs.push(recordRepair(repaired.line))
@@ -652,7 +652,10 @@ export function createDeskSession(deps) {
     setPhase("starting_search")
     let engine
     try {
-      engine = context.runtimeServer.createSearchEngine({ deskRoot, semantic: policy.semantic })
+      engine = context.runtimeServer.createSearchEngine({
+        deskRoot, semantic: policy.semantic,
+        ...(context.root.worktree ? { stateDir: path.join(deskStateDir, "search", lastStartRootKey(deskRoot)), linkedWorktree: true } : {}),
+      })
     } catch (error) {
       return searchUnavailableOutcome(error)
     }

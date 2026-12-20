@@ -14,6 +14,7 @@ import { deskFailure } from "./desk-failure.js"
 import { clearLogsPending, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
+import { isLinkedCheckout } from "../util/paths.js"
 import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
@@ -173,6 +174,7 @@ const logsChecked = new Set()
  * the last recorded push failure, if any. `scheduleDelivery` is a test seam.
  */
 export async function syncWorkspace(options) {
+  if (isLinkedCheckout(options.root)) return { state: "synced", nothingToSync: "worktree" }
   // Task log entries a server wrote and never committed (one that ended before its push worker committed them, or an older
   // Desk that committed them in-process) are committed first, so the pull carries them and the delivery below pushes them.
   // Only when a log was written here since, or this is the process's first pull: a whole-tree Git call is not paid on every pull.

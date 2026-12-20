@@ -60,6 +60,7 @@ export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
 import { SIBLING_DESK_TOOLS, resolveSiblingDesk } from "./tools/sibling-desk.js"
+import { withWorktreePublication } from "./runtime/worktree-publication.js"
 export { createSearchEngine } from "./search/engine.js"
 
 /**
@@ -329,16 +330,22 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     if (SIBLING_DESK_TOOLS.includes(name) && target.input.desk !== undefined) {
       const { desk, ...rest } = target.input
       const sibling = await resolveSiblingDesk({ tool: name, desk, boundRoot: deskRoot, person, env })
-      target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: {}, search: null }
+      const linked = statusContext.root?.worktree
+      if (linked && [linked.primary, deskRoot].includes(sibling.deskRoot)) {
+        if (sibling.person !== person) throw Object.assign(new Error("Reopen the registered desk as the same member: the worktree and desk roster disagree about who can write."), { code: "desk_worktree_member_mismatch" })
+        target.input = rest
+      } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: {}, search: null }
     }
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
       queryRouter: searchRouter(target.search), signal, env,
     })
     let stageStore = null
-    let result = name === "task_archive" && nativeStageTraceEnabled(env)
-      ? await runWithNativeStageScope(store => { stageStore = store; return invoke() })
-      : await invoke()
+    const run = () => name === "task_archive" && nativeStageTraceEnabled(env)
+      ? runWithNativeStageScope(store => { stageStore = store; return invoke() })
+      : invoke()
+    const binding = target.statusContext.root?.worktree
+    let result = binding && !NON_WRITE_TOOLS.has(name) ? await withWorktreePublication(deskRoot, binding, env, run) : await run()
     if (target.deskRoot !== deskRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
       result = { ...result, cwd_mismatch: statusContext.root.cwd_mismatch.warning }

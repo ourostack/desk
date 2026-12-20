@@ -16,6 +16,7 @@ import { objectInput } from "../util/object-input.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths } from "../util/git-stage.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 import {
   validateTrackName,
   validateScope,
@@ -128,7 +129,7 @@ export async function track_create({ deskRoot, input, person = null, search, spa
     throw Object.assign(new Error(`track_create: Pass a valid value: invalid \`scope\`: ${scopeResult.hint}`), { code: "track_create_invalid_scope" })
   }
 
-  if (await pathExists(filePath)) {
+  if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
       `track_create: Choose another name: track already exists at ${relPath(deskRoot, filePath)}`), { code: "track_create_track_already_exists_at" })
   }

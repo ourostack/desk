@@ -12,6 +12,7 @@ import { pathExists } from "../util/fm.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushNote } from "../runtime/sync-worker.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 
 const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
@@ -23,11 +24,9 @@ const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
 /**
- * Appends `text` to the task's log and schedules the push worker that commits it. Returns the answer fields: the log's path
- * and the note that says no git is needed. Throws before writing anything when the task does not exist or the purpose policy
- * refuses; `admission` is the receipt `admitContent` gave this call, which has checked the base.
+ * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */
-export async function appendCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date() }) {
+export async function prepareCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date() }) {
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
@@ -35,26 +34,31 @@ export async function appendCardLog({ deskRoot, person, track, slug, text, child
   if (!(await pathExists(card))) {
     throw Object.assign(new Error(`task_update: Check the track and slug, then try again: task does not exist at ${deskRelativePath(deskRoot, card)}`), { code: "task_update_task_does_not_exist_at" })
   }
-  const file = path.join(path.dirname(card), LOG_FILE)
+  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, LOG_FILE] })
   const rel = deskRelativePath(deskRoot, file)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
   const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
-  if (existsSync(file)) appendFileSync(file, entry)
-  else writeFileSync(file, `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n${entry}`)
-  written.set(file, digest(file))
-  const onGit = isGitRepository(path.dirname(card), spawnGit)
-  if (onGit) schedulePush({ root: deskRoot, logs: true })
-  search?.noteChange(rel)
-  const scratch = scratchPathWarning(text, "This entry")
-  return {
-    ...(scratch === undefined ? {} : { scratch_paths: scratch }),
-    status: "logged",
-    path: rel,
-    ...(onGit ? {
-      commit: "queued",
-      ...deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_LOG_NOTE, hasPendingLocal: true }),
-    } : {}),
+  const exists = existsSync(file)
+  const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
+  worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
+  return () => {
+    if (exists) appendFileSync(file, entry)
+    else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
+    written.set(file, digest(file))
+    const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
+    if (onGit) schedulePush({ root: deskRoot, logs: true })
+    search?.noteChange(rel)
+    const scratch = scratchPathWarning(text, "This entry")
+    return {
+      ...(scratch === undefined ? {} : { scratch_paths: scratch }),
+      status: "logged",
+      path: rel,
+      ...(onGit ? {
+        commit: "queued",
+        ...deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_LOG_NOTE, hasPendingLocal: true }),
+      } : {}),
+    }
   }
 }
 

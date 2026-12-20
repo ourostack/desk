@@ -1,4 +1,5 @@
-// Card writes from a checkout on another branch (a worktree for parallel work) land on the remote's default branch.
+// A session bound to a linked desk worktree publishes the scoped capture through its branch's PR.
+// Other feature checkouts publish to the remote default branch as described below.
 //
 // A worktree cannot switch to the default branch while the main checkout holds it, so Desk does not commit on the
 // worktree's own branch. The files are staged as usual in the worktree, then one commit is built on the remote's
@@ -23,6 +24,7 @@ import * as path from "node:path"
 import { gitEnv, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { commitIndexPaths } from "./git-stage.js"
 import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
@@ -53,6 +55,8 @@ function runner(spawnGit, cwd, env) {
  * the checkout's own branch is the target, when it is detached, or when the remote names no default branch.
  */
 export function defaultBranchForPublication(root, spawnGit, { includeCurrent = false } = {}) {
+  const lane = worktreePublication()
+  if (lane) return lane.base
   const git = runner(spawnGit, root, gitEnv())
   const head = git(["symbolic-ref", "--quiet", "--short", "HEAD"])
   if (head.status !== 0 || head.stdout.trim() === "") return null
@@ -228,15 +232,16 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const fetchedRef = `refs/desk/publish-fetch/${path.basename(indexFile)}`
   try {
     // Saves still waiting from earlier writes are settled first: closed when superseded, rebuilt when they conflict with main.
-    process.stderr.write(settlementDiagnostic(settleSaves({ root, env, spawnGit, clock })))
+    const lane = worktreePublication()
+    if (!lane) process.stderr.write(settlementDiagnostic(settleSaves({ root, env, spawnGit, clock })))
     const abandoned = []
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
-      const fetched = git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
-      if (fetched.status !== 0) {
+      const fetched = lane ? null : git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
+      if (fetched && fetched.status !== 0) {
         return fail(relPaths, `Desk could not fetch ${REMOTE}/${defaultBranch}: ${fetched.stderr.split("\n")[0] || "git fetch failed"}`, "the remote is unreachable, refused this machine's credentials, or is not configured", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still on disk and staged, so the next write publishes it too; retry once the remote answers", fetched.timedOut ? "unknown" : "absent")
       }
-      const onto = git(["rev-parse", "--verify", "--quiet", `${fetchedRef}^{commit}`]).stdout.trim()
-      git(["update-ref", remoteRef, onto])
+      const onto = lane?.head ?? git(["rev-parse", "--verify", "--quiet", `${fetchedRef}^{commit}`]).stdout.trim()
+      if (!lane) git(["update-ref", remoteRef, onto])
       if (indexGit(["read-tree", onto]).status !== 0) return fail(relPaths, `Desk could not read ${REMOTE}/${defaultBranch} into a private index`, "git read-tree failed", `git -C ${root} log -1 ${remoteRef}`, "nothing was written; retry the write")
       const previous = treeLines(spawnGit, top, onto, full)
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
@@ -262,11 +267,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const stray = changed.stdout.split("\0").filter(Boolean).filter((file) => !full.some((card) => file === card || file.startsWith(`${card}/`)))
       if (stray.length > 0) return fail(relPaths, `the built tree would also change ${stray.length} path(s) outside the card, such as ${stray[0]}`, "the private index lost the remote's files while it was being built", `git -C ${root} diff-tree -r ${onto} ${tree}`, "nothing was published; the card stays staged, so retry the write")
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
+        if (lane) return { ok: true, stderr: "", commit: onto }
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
         return publishedAnswer(git, onto, localCapture)
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
+      if (lane) return lane.publish(top, commit)
       let policy
       try {
         policy = publicationPolicy(git, onto)

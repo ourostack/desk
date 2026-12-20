@@ -61,9 +61,10 @@ import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, assertArchiveAllowed, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
-import { appendCardLog } from "./task-log.js"
+import { prepareCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
@@ -597,6 +598,7 @@ function stagingAllowed(filePath, spawnGit) {
 function stageAndCommitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), cardBase) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
+  worktreePublication()?.beforeStage()
   const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { cardBase })
@@ -845,12 +847,13 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error(
       `task_create: Pass a valid value: invalid slug: ${describeNameRejection(nameResult)}`), { code: "task_create_invalid_slug" })
   }
-  if (await pathExists(filePath)) {
+  if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
       `task_create: Choose another name: task already exists at ${relPath(deskRoot, filePath)}`), { code: "task_create_task_already_exists_at" })
   }
   // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
-  if (await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] }))) {
+  const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
+  if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
     throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back, or choose another slug: ${track}/${slug} already exists in the archive. To work on it again, bring it back with task_update (unarchive: true), then task_update with return_reason. To start different work, choose another slug.`), { code: "task_create_true_to_bring_it_back" })
   }
 
@@ -937,6 +940,7 @@ async function updateTrackRow({ filePath, slug, status, spawnGit }) {
     if (isGitRepository(path.dirname(trackFile), spawnGit) && hasUnstagedWork(path.dirname(trackFile), ["track.md"], spawnGit)) return null
     const next = setTaskState(await fs.readFile(trackFile, "utf8"), slug, String(status))
     if (next === null) return null
+    worktreePublication()?.capture(trackFile, next)
     await fs.writeFile(trackFile, next, "utf8")
     return trackFile
   } catch {
@@ -1100,9 +1104,14 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_update: Pass `log` with `child_session`: the child's session id is recorded in the log entry that says what was delegated; nothing was changed. Example: {\"track\": \"t\", \"slug\": \"s\", \"child_session\": \"<its session id>\", \"log\": \"Delegated S2 to S4\"}."), { code: "task_update_child_session_needs_log" })
   }
   const logText = values.log === undefined ? undefined : requiredText(values.log, "log")
-  const appendLog = () => appendCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
+  const lane = worktreePublication()
+  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
-    logged = await appendLog()
+    logged = (await prepareLog())()
+    if (lane) {
+      const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
+      if (failure) return { status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure }
+    }
     if (contentAdmission !== null) logged.content_admission = contentAdmission
     return logged
   }
@@ -1369,7 +1378,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     assertCleanContentTarget(deskRoot, relPath(deskRoot, path.join(path.dirname(path.dirname(filePath)), "track.md")), contentAdmission, "task_update")
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
-  if (logText !== undefined) logged = await appendLog()
+  const appendLog = logText === undefined ? null : await prepareLog()
+  lane?.capture(filePath, serializeMarkdown(merged, newBody))
+  if (appendLog) logged = appendLog()
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
   // The per-machine index of cards with open resource rows follows each resource write; a state folder that cannot be written never fails the card write.
@@ -1382,7 +1393,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
-  const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot, committed.revision) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
+  const companions = trackRow === null ? [] : ["../track.md"]
+  if (lane && logged) companions.push("log.md")
+  const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot, committed.revision) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // A worktree on a feature branch publishes the card to the remote's default branch itself, so there is nothing left to push and its commit is that branch's tip.
   const published = stage && !commit && defaultBranchForPublication(path.dirname(filePath), spawnGit) !== null

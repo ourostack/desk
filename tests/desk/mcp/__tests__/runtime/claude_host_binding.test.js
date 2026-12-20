@@ -434,7 +434,7 @@ test("resolve-desk-root script reports the same root the server would use", () =
   }
 })
 
-test("#2682: launching from a desk worktree without CLAUDE_PROJECT_DIR reports cwd_mismatch in boot, desk_status, stderr, and write replies", async (t) => {
+test("#2682: a different host project keeps the binding and reports cwd_mismatch in boot, desk_status, stderr, and write replies", async (t) => {
   const { spawnSync } = await import("node:child_process")
   const { resolveBootRoot } = await import("../../../../../plugins/desk/mcp/src/runtime/boot.js")
   const { formatBootText } = await import("../../../../../plugins/desk/mcp/src/runtime/boot-text.js")
@@ -460,7 +460,7 @@ test("#2682: launching from a desk worktree without CLAUDE_PROJECT_DIR reports c
   mkdirSync(path.join(wt, "_archive"), { recursive: true })
   writeBinding(fixture.pluginData, fixture.bound)
 
-  const envNoProject = childEnv({ HOME: fixture.home, CLAUDE_PLUGIN_DATA: fixture.pluginData })
+  const envNoProject = childEnv({ HOME: fixture.home, CLAUDE_PLUGIN_DATA: fixture.pluginData, CLAUDE_PROJECT_DIR: fixture.codeRepo })
   // 1. resolveStartupDeskRoot + resolveBootRoot + formatBootText surface the mismatch.
   const resolved = entrypoint.resolveStartupDeskRoot({ args: {}, env: envNoProject, cwd: wt, homeDir: fixture.home })
   assert.equal(resolved.root, fixture.bound)
