@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1378 — 2026-12-20
+
+Desk's MCP server now vendors Ouro UI v1.3.1296, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1377 — 2026-12-20
 
 Open a session inside a linked worktree of your desk and `desk_status` names that checkout, even in a sparse task folder. Card changes go to a pull request from your branch. Desk returns the PR link and leaves the primary checkout and its staged changes alone.
