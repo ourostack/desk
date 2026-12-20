@@ -2634,11 +2634,30 @@ test("a member lookup that throws ends admission in a named degraded state, not 
   const runtime = fakeRuntime({ settleMember: async () => { throw new TypeError("unexpected member failure") } })
   const root = path.join(await mkTempRoot("desk-session-member-throws-"), "desk")
   mkdirSync(root, { recursive: true })
-  const member = { crew: true, person: null, source: null, identity: null, logins: [], pending: "whoami", problem: null }
+  let member = { crew: true, person: null, source: null, identity: null, logins: [], pending: "whoami", problem: null }
   const { session } = await makeSession(t, { runtime, resolveInputs: async () => ({ ...inputs({ root }), member }) })
   await session.admission.refresh({ force: true })
   assert.equal(session.admission.snapshot().state, "degraded:admission_exception")
   assert.equal(session.context.authorityAdmitted, false)
+  const status = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
+  assert.equal(status.code, "admission_exception")
+  assert.equal(status.root.path, root)
+  assert.equal(status.admission.writes, "refused")
+  assert.equal(status.write_scope, undefined)
+  const task = { track: "ops", slug: "member-card" }
+  for (const input of [task, { ...task, turn_end: { kind: "no_ready_work", checked: "queue" } }]) {
+    const refused = await session.callTool({ name: "task_focus", input })
+    assert.equal(refused.isError, true)
+    assert.equal(payload(refused).code, "admission_exception")
+    assert.match(payload(refused).summary, /Crew member/u)
+    assert.equal(payload(refused).observed.message, "unexpected member failure")
+    assert.match(payload(refused).fix, /desk_status/u)
+  }
+  assert.equal(runtime.calls.length, 0, "no workspace card lookup while membership is unresolved")
+  delete runtime.settleMember
+  member = { crew: true, person: "pat", source: "crew-roster", identity: "pat_example", problem: null }
+  const recovered = await session.callTool({ name: "task_focus", input: task })
+  assert.equal(payload(recovered).person, "pat", "a runtime without a resolver can use the launcher’s loaded one")
 })
 
 test("desk_doctor records the factory answer through the session's own call and returns only that record", async (t) => {

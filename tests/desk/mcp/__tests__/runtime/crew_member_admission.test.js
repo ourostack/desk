@@ -6,7 +6,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { callTool, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
+import { callTool, settleMember, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
 import { forgetMemberAnswers } from "../../../../../plugins/desk/mcp/src/desk/crew-member.js"
 import { idleSearchEngine, startInProcess } from "./_in_process_desk.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -34,7 +34,7 @@ async function start(t, { root, argv = [], env = {} }) {
     argv: ["--root", root, ...argv],
     env,
     readinessPolicy: { semantic: "unsupported" },
-    runtimeImporter: async () => ({ callTool, waitForStatusInspection, createSearchEngine: () => idleSearchEngine() }),
+    runtimeImporter: async () => ({ callTool, settleMember, waitForStatusInspection, createSearchEngine: () => idleSearchEngine() }),
   })
   t.after(async () => {
     await desk.handle.admission.idle({ waitMs: 10000 })

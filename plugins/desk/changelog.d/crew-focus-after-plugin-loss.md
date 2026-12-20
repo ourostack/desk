@@ -1,0 +1,1 @@
+Crew sessions keep the focused task when the session plugin folder disappears. Desk rechecks membership using the loaded runtime. If Desk cannot verify the member, `task_focus` and `turn_end` explain how to retry instead of saying the card is missing.
