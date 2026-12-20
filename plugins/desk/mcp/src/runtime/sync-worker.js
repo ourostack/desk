@@ -68,6 +68,8 @@ import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
+import { isLinkedCheckout } from "../util/paths.js"
+import { worktreePublication } from "./worktree-publication.js"
 import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
@@ -1180,9 +1182,11 @@ async function pushRound({
   if (lock === null) return { result: { result: "busy" } }
   let observedHead = ""
   try {
-    // A checkout on a feature branch publishes each commit, a log's included, to the default branch as it makes it.
+    // Only an explicitly queued legacy log can need this worker in a linked checkout. Never replay the branch.
     // An unreadable preflight is not a missing push target: only Git positively saying there is none skips the round.
-    const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
+    const linked = isLinkedCheckout(root)
+    if (linked && !logsMayBePending({ root, env })) return { result: { result: "skipped" } }
+    const pushable = !linked && !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
     await clock.sleep(debounceMs)
     // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
     await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
@@ -1231,6 +1235,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
  * Focus, pinned by `sync_worker.test.js`). `spawnWorker` is a test seam.
  */
 export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, logs = false, spawnWorker = defaultSpawnWorker }) {
+  if (worktreePublication()) return
   if (logs) markLogsPending({ root, env })
   if (publicationDeferred(env)) return
   // Card commits from a checkout on a feature branch were already published to the default branch when they were written; a log entry's commit is the worker's to make.
@@ -1276,9 +1281,12 @@ function recordPushNotStarted({ root, env, error }) {
 // The detached script's own CLI surface (`mcp/scripts/sync-push.js`).
 // ---------------------------------------------------------------------------
 
+export const WORKTREE_SYNC = "linked worktree; Desk publishes card changes through a pull request from this branch"
+
 function describeSkipped(root, outcome) {
   if (outcome?.reason === "upstream_gone") return "upstream branch disappeared before delivery"
   if (existsSync(root)) {
+    if (isLinkedCheckout(root)) return WORKTREE_SYNC
     if (deliveryIsPublication(root, spawnSync)) return "this checkout is on a feature branch that publishes directly to the default branch on write"
     if (upstreamAbsent(root, spawnSync)) return "no remote or upstream branch is configured for this checkout"
   }
@@ -1453,6 +1461,8 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
 export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
   if (!hasRemoteConfigured(root, spawnGit)) return { state: "clean" }
   const existing = readSyncStatus({ root, env })
+  if (existing?.worktree_pr && isLinkedCheckout(root) &&
+      run(spawnGit, root, ["rev-parse", "--verify", "HEAD"]).stdout.trim() === existing.worktree_pr.head) return { state: "clean" }
   const left = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })
   if (left === null || left.length === 0) return { state: "clean" }
 

@@ -456,11 +456,11 @@ export function createDeskSession(deps) {
     // Losing proof of intent is not permission to reselect a launch folder.
     // Keep the previous resolved intent through refusals, until renewed or
     // replaced by an association of at least its strength.
-    if (resolvedInputs && resolvedInputs.root.root !== inputs.root.root) {
+    if (resolvedInputs && (resolvedInputs.root.root !== inputs.root.root || resolvedInputs.root.worktree?.gitDir !== inputs.root.worktree?.gitDir)) {
       const previousPriority = rootRank(resolvedInputs.root)
       const incomingPriority = rootRank(inputs.root)
       // A home guess never replaces an established root, a weaker source never replaces a stronger one, and one folder never replaces another of its kind.
-      if (incomingPriority <= 1 || incomingPriority < previousPriority ||
+      if (resolvedInputs.root.worktree || incomingPriority <= 1 || incomingPriority < previousPriority ||
           inputs.root.source === "host-project" && incomingPriority === previousPriority) {
         forgetDesk()
         context.resolutionFailed = true
@@ -541,7 +541,7 @@ export function createDeskSession(deps) {
     let observedHead = headBinding === null ? null : await sampleHead(headBinding)
     let inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
     if (disposed) return null
-    if (!inspection.ok && inspection.automatic && startup) {
+    if (!inspection.ok && inspection.automatic && startup && !inputs.root.worktree) {
       const repaired = await repairStateBranch({ inspection, git })
       if (repaired.repaired) {
         repairs.push(recordRepair(repaired.line))

@@ -28,6 +28,7 @@ export function resolveHookDeskRoot({ env = process.env, cwd = process.cwd(), ho
       activationConfigPath: resolveActivationConfigPath({ env }),
       env, cwd, homeDir: env.HOME || os.homedir(),
       hostProjectRoot,
+      projectRootHint: hostProjectRoot === undefined ? cwd : undefined,
       readActivationConfig: (file) => readSmallText(file),
     })
     return { root: resolved.root, source: resolved.source, binding_path: bindingPath }

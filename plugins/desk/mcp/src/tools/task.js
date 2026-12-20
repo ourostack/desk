@@ -64,6 +64,7 @@ import { admitContent, assertCleanContentTarget, assertPublishedContentBase } fr
 import { appendCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
@@ -1100,9 +1101,15 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_update: Pass `log` with `child_session`: the child's session id is recorded in the log entry that says what was delegated; nothing was changed. Example: {\"track\": \"t\", \"slug\": \"s\", \"child_session\": \"<its session id>\", \"log\": \"Delegated S2 to S4\"}."), { code: "task_update_child_session_needs_log" })
   }
   const logText = values.log === undefined ? undefined : requiredText(values.log, "log")
+  const lane = worktreePublication()
   const appendLog = () => appendCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = await appendLog()
+    if (lane) {
+      const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
+      if (failure) return { status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure }
+      return { status: "logged", path: logged.path }
+    }
     if (contentAdmission !== null) logged.content_admission = contentAdmission
     return logged
   }
@@ -1382,7 +1389,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
-  const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot, committed.revision) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
+  const companions = trackRow === null ? [] : ["../track.md"]
+  if (lane && logged) companions.push("log.md")
+  const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot, committed.revision) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // A worktree on a feature branch publishes the card to the remote's default branch itself, so there is nothing left to push and its commit is that branch's tip.
   const published = stage && !commit && defaultBranchForPublication(path.dirname(filePath), spawnGit) !== null
@@ -1395,7 +1404,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
   const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
   if (contentAdmission !== null) result.content_admission = contentAdmission
-  if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
+  if (logged !== null) result.log = lane || logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
   if (scratch !== undefined) result.scratch_paths = scratch
   if (commit) result.commit = commit

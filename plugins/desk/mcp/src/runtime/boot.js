@@ -136,6 +136,7 @@ export function resolveBootRoot({
     const resolved = resolveStartupDeskRoot({ args: {}, env, cwd, homeDir, readActivationConfig })
     return {
       status: "ready", path: resolved.root, source: resolved.source, binding_path: bindingPath,
+      ...(resolved.worktree ? { worktree: true } : {}),
       ...(resolved.cwd_mismatch === undefined ? {} : { cwd_mismatch: resolved.cwd_mismatch }),
     }
   } catch (error) {
@@ -1585,7 +1586,7 @@ export async function bootOnce({
   // The desk's own pre-commit hook (refuses a hand commit that changes a task card; see desk/card-commit-guard.js). Installing is idempotent and quiet;
   // only a failure to install is worth a line.
   try {
-    const guard = headless ? { state: "skipped" } : cardGuardFn(root.path, { spawnGit })
+    const guard = headless || root.worktree ? { state: "skipped" } : cardGuardFn(root.path, { spawnGit })
     if (guard.state === "failed") degraded.push(`card guard: ${guard.reason}`)
     // A tracked hooks folder is the team's choice, not a fault: one note with the manual remedy, nothing degraded.
     if (guard.state === "tracked") pending.push(`card guard not installed: ${guard.reason}; ${guard.remedy}`)
@@ -1732,7 +1733,7 @@ export async function bootOnce({
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
   try {
-    await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ env, homeDir }) })
+    if (!root.worktree) await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ env, homeDir }) })
   } catch {
     // Recording is a convenience and never a reason to degrade a boot.
   }

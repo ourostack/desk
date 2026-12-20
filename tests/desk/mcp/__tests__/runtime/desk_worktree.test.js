@@ -1,0 +1,350 @@
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import childProcess, { execFileSync } from "node:child_process"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { createInterface } from "node:readline"
+import { main } from "../../../../../plugins/desk/mcp/index.js"
+import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { bootOnce, resolveBootRoot } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { finalUnpushedCheck, logsMayBePending, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+import * as server from "../../../../../plugins/desk/mcp/src/server.js"
+import { removeTree } from "../_remove_tree.js"
+import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
+import { withWorktreePublication } from "../../../../../plugins/desk/mcp/src/runtime/worktree-publication.js"
+
+const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()
+const branch = "repairs/cards"
+const url = "https://github.example/sample/desk/pull/17"
+const task = { track: "track", slug: "existing" }
+const card = "track/existing/task.md"
+
+function fixture(t) {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "desk-lane-")))
+  const primary = join(homeDir, "personal-desk")
+  const origin = join(homeDir, "origin.git")
+  const lane = join(homeDir, "lane")
+  const cwd = join(lane, "track", "existing")
+  const env = { HOME: homeDir, XDG_STATE_HOME: process.env.XDG_STATE_HOME, DESK_REGISTRY: join(homeDir, "registry.md") }
+  writeFileSync(env.DESK_REGISTRY, `| Desk | Local path | Repo |\n|---|---|---|\n| Solo | ${primary} | sample/desk |\n`)
+  git(homeDir, "init", "-q", "--bare", "-b", "main", origin)
+  git(homeDir, "init", "-q", "-b", "main", primary)
+  git(primary, "config", "user.name", "Fixture")
+  git(primary, "config", "user.email", "fixture@example.test")
+  for (const dir of ["_meta", "_archive", "track/existing", "other"]) mkdirSync(join(primary, dir), { recursive: true })
+  writeFileSync(join(primary, "_meta/desk.json"), "{}")
+  writeFileSync(join(primary, "_archive/old"), "old\n")
+  writeFileSync(join(primary, "other/work"), "other writer\n")
+  writeFileSync(join(primary, card), "---\nschema_version: 1\ntitle: Existing\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Existing\n")
+  writeFileSync(join(primary, "track/track.md"), "# Track\n\n## Tasks\n\n| Slug | State | Doing doc |\n|---|---|---|\n| `existing` | processing | [card](existing/task.md) |\n")
+  git(primary, "add", ".")
+  git(primary, "commit", "-qm", "Seed")
+  git(primary, "remote", "add", "origin", "https://github.example/sample/desk.git")
+  git(primary, "config", `url.${origin}.insteadOf`, "https://github.example/sample/desk.git")
+  git(primary, "commit", "--allow-empty", "-qm", "Remote work")
+  git(primary, "push", "-qu", "origin", "main")
+  git(primary, "remote", "set-head", "origin", "main")
+  const base = git(origin, "rev-parse", "main")
+  git(primary, "worktree", "add", "-qb", branch, lane, "origin/main")
+  git(lane, "sparse-checkout", "set", "--no-cone", "/track/existing/", "/track/track.md")
+  git(primary, "commit", "--amend", "--allow-empty", "-qm", "Diverged local work")
+  git(primary, "mv", "other/work", "_archive/work")
+  writeFileSync(join(primary, "other-draft"), "draft\n")
+  const snapshot = () => [git(primary, "rev-parse", "HEAD"), readFileSync(join(primary, ".git/index")), ...[card, "track/track.md", "_archive/work", "other-draft"].map(file => readFileSync(join(primary, file)))]
+  const before = snapshot()
+  const provider = { creates: 0, pushes: [], remoteChecks: 0 }
+  const spawn = childProcess.spawnSync
+  t.mock.method(childProcess, "spawnSync", (command, args, opts) => {
+    if (command === "git" && args.includes("get-url")) return { status: 0, stdout: "https://github.example/sample/desk.git\n" }
+    if (command === "git" && args.includes("ls-remote")) provider.onCheck?.(++provider.remoteChecks)
+    if (command === "git" && args.includes("push")) {
+      provider.pushes.push(args.at(-1))
+      if (provider.refusePush) return { status: null, stdout: "", stderr: "" }
+    }
+    if (command !== "gh") return spawn(command, args, opts)
+    if (args[0] === "pr" && args[1] === "create") {
+      provider.creates++
+      provider.head = args[args.indexOf("--head") + 1]
+      provider.base = args[args.indexOf("--base") + 1]
+      if (provider.lost) return { status: null, stdout: "", stderr: "" }
+      return { status: 0, stdout: url }
+    }
+    if (args[0] === "pr" && args[1] === "list") {
+      const prs = provider.creates ? [{
+        url, number: 17, state: "OPEN", baseRefName: provider.base, headRefName: provider.head, headRefOid: git(origin, "rev-parse", provider.head),
+        isCrossRepository: false, isDraft: false, ...provider.override,
+      }] : []
+      return { status: 0, stdout: JSON.stringify(prs) }
+    }
+    return { status: 1, stdout: "", stderr: "" }
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    assert.deepEqual(snapshot(), before)
+    assert.equal(git(origin, "rev-parse", "main"), base)
+    assert.equal(existsSync(join(lane, "other")), false)
+    assert.equal(existsSync(join(lane, "_meta")), false)
+  })
+  t.after(() => removeTree(homeDir))
+  const args = { person: null }
+  const options = { cwd, homeDir, env, args }
+  const resolve = () => resolveAdmissionInputs(options)
+  const call = async (name, input) => {
+    const session = createDeskSession({
+      args, env, deskStateDir: join(homeDir, "state"), readinessStateHome: join(homeDir, "readiness"),
+      resolveInputs: async () => resolve(),
+      loadRuntime: async () => ({ runtimeServer: { ...server, callTool: opts => server.callTool({ ...opts, env }) }, runtimeStatus: { state: "ready" } }),
+    })
+    try {
+      await session.admission.refresh({ force: true })
+      return JSON.parse((await session.callTool({ name, input })).content[0].text)
+    } finally {
+      await session.dispose()
+    }
+  }
+  return { primary, lane, origin, options, provider, call, base, resolve }
+}
+
+async function wireUpdate({ cwd, env, homeDir }, lane, update) {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const handle = await main({
+    argv: [], env, homeDir, cwd, input, output, stateHome: join(homeDir, "stdio-state"), admissionKickoffMs: 0,
+    runtimeInspector: null, runtimeImporter: async () => server, readinessPolicy: { semantic: "unsupported" },
+  })
+  const replies = createInterface({ input: output })[Symbol.asyncIterator]()
+  let id = 0
+  const rpc = async (method, params) => {
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params })}\n`)
+    for (;;) {
+      const reply = JSON.parse((await replies.next()).value)
+      if (reply.id === id) return reply.result
+    }
+  }
+  try {
+    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "desk-fixture", version: "1" } })
+    await rpc("tools/list", {})
+    await handle.admission.idle({ waitMs: 60_000 })
+    assert.equal(handle.admission.snapshot().state, "ready", JSON.stringify(handle.admission.snapshot()))
+    const call = async (name, args) => JSON.parse((await rpc("tools/call", { name, arguments: args })).content[0].text)
+    const deadline = Date.now() + 60_000
+    let status = await call("desk_status", {})
+    while (!status.root?.path && (status.detail_pending || status.state === "starting") && Date.now() < deadline) {
+      await handle.admission.idle({ waitMs: 15_000 })
+      status = await call("desk_status", {})
+    }
+    assert.equal(status.root.path, lane, JSON.stringify(status))
+    assert.equal(status.root.cwd_mismatch, undefined)
+    return await call("task_update", update)
+  } finally {
+    input.end()
+    await handle.closed
+  }
+}
+
+test("only a registered Git worktree of the selected solo desk can replace the checkout", async t => {
+  const { options, lane, primary, resolve } = fixture(t)
+  const { env, homeDir } = options
+  env.DESK = primary
+  assert.equal(resolve().root.root, lane)
+  env.CLAUDE_PROJECT_DIR = primary
+  assert.equal(resolve().root.root, primary)
+  env.CLAUDE_PROJECT_DIR = options.cwd
+  options.cwd = primary
+  assert.equal(resolve().root.root, lane)
+  const other = join(homeDir, "other-desk")
+  git(homeDir, "init", "-q", other)
+  git(other, "remote", "add", "origin", "https://github.example/sample/desk.git")
+  env.DESK = other
+  assert.equal(resolve().root.root, other)
+  env.DESK = primary
+  env.CLAUDE_PROJECT_DIR = other
+  assert.equal(resolve().root.root, primary)
+  const forged = join(homeDir, "forged")
+  mkdirSync(forged)
+  copyFileSync(join(lane, ".git"), join(forged, ".git"))
+  env.CLAUDE_PROJECT_DIR = forged
+  assert.equal(resolve().rootError.code, "desk_worktree_unavailable")
+  env.CLAUDE_PROJECT_DIR = lane
+  const resolved = resolve().root
+  mkdirSync(join(primary, "desks/bea"), { recursive: true })
+  writeFileSync(join(primary, "_meta/desks.md"), "| alias | identity | path |\n|---|---|---|\n| bea | example | desks/bea |\n")
+  writeFileSync(join(primary, "_meta/crew.json"), "{}")
+  assert.equal(resolve().rootError.code, "desk_worktree_unavailable")
+  writeFileSync(env.DESK_REGISTRY, `| Crew | Local path | Repo |\n|---|---|---|\n| Team | ${primary} | sample/desk |\n`)
+  const refusal = await server.callTool({ deskRoot: lane, name: "task_update", input: { ...task, desk: "Team", note: "no" },
+    env: { ...env, DESK_PERSON: "bea" }, statusContext: { root: resolved }, person: "alex" })
+  assert.equal(JSON.parse(refusal.content[0].text).code, "desk_worktree_member_mismatch", refusal.content[0].text)
+})
+
+test("boot and fresh MCP sessions use the sparse desk worktree and one PR from its branch", async t => {
+  const { options, lane, origin, call, provider, base, resolve } = fixture(t)
+  assert.equal(resolveBootRoot(options).path, lane)
+  const boot = await bootOnce({
+    ...options, migrationsFn: async () => [], healCopiesFn: () => ({ state: "none" }),
+    staleDeskFn: () => null, otherSessionsFn: () => null, releaseAlertFn: () => null, pluginUpdateFn: () => null,
+    gh: async () => ({ status: 1 }), repoFn: () => ({ states: [], pending: [] }), prFn: () => ({ prs: [], pending: [] }),
+  })
+  assert.equal(boot.root.path, lane)
+  assert.equal(boot.sync.nothingToSync, "worktree")
+  assert.equal(existsSync(join(options.homeDir, "personal-desk/.git/hooks/pre-commit")), false)
+  const sparse = git(lane, "sparse-checkout", "list")
+  const update = await wireUpdate(options, lane, { ...task, status: "cancelled", note: "Stop here.", log: "Evidence." })
+  assert.equal(update.status, "updated", JSON.stringify(update))
+  assert.equal(update.desk_root, lane)
+  assert.equal(update.desk_pr.url, url)
+  assert.equal(update.desk_pr.branch, branch)
+  assert.equal(update.desk_pr.base, "main")
+  assert.match(update.desk_note, /pull request/iu)
+  assert.doesNotMatch(update.desk_note, /published .*default branch/iu)
+  assert.equal(git(origin, "rev-parse", branch), git(lane, "rev-parse", "HEAD"))
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.match(git(origin, "show", `${branch}:${card}`), /Stop here\./u)
+  assert.match(git(origin, "show", `${branch}:track/existing/log.md`), /Evidence\./u)
+  const log = await call("task_update", { ...task, desk: "Solo", log: "Second entry." })
+  assert.equal(log.status, "logged", JSON.stringify(log))
+  assert.equal(log.desk_pr.url, url)
+  const archived = await call("task_archive", task)
+  assert.equal(archived.status, "archived", JSON.stringify(archived))
+  assert.equal(archived.desk_pr.url, url)
+  assert.equal(archived.desk_pr.head, git(lane, "rev-parse", "HEAD"))
+  assert.equal(git(origin, "rev-parse", branch), archived.desk_pr.head)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(git(lane, "sparse-checkout", "list"), sparse)
+  assert.equal(existsSync(join(lane, "track/_archive/existing/task.md")), false)
+  assert.match(git(origin, "show", `${branch}:track/_archive/existing/log.md`), /Second entry\./u)
+  assert.match(git(origin, "show", `${branch}:track/track.md`), /_archive\/existing\/task\.md/u)
+  assert.deepEqual(git(origin, "diff", "--no-renames", "--name-only", base, branch).split("\n"), ["track/_archive/existing/log.md", "track/_archive/existing/task.md", card, "track/track.md"])
+  assert.equal(provider.creates, 1)
+  assert.deepEqual(provider.pushes, [update, log, archived].map(result => `${result.desk_pr.head}:refs/heads/${branch}`))
+  assert.equal(resolve().root?.root, lane, JSON.stringify(resolve()))
+  const detail = await server.callTool({ deskRoot: lane, name: "desk_status", statusContext: { root: resolve().root }, env: options.env })
+  assert.match(JSON.parse(detail.content[0].text).sync, /worktree/iu)
+  assert.ok(JSON.parse(detail.content[0].text).sync.includes(url))
+  assert.equal(finalUnpushedCheck({ root: lane, env: options.env }).state, "clean")
+  const sync = await syncWorkspace({ root: lane, env: options.env })
+  assert.equal(sync.nothingToSync, "worktree")
+  assert.match(syncSummary({ sync }), /worktree/iu)
+  assert.equal(logsMayBePending({ root: lane, env: process.env }), false)
+  let text = ""
+  await runSyncPushCli({ argv: ["--root", lane], io: { stdout: { write: line => { text += line } }, stderr: process.stderr } })
+  assert.match(text, /worktree.*pull request/iu)
+})
+
+test("unsafe worktrees refuse before editing and a named desk cannot redirect to the primary clone", async t => {
+  const { provider, options, lane, call, origin, base } = fixture(t)
+  const before = readFileSync(join(lane, card))
+  const refused = async () => {
+    const answer = await call("task_update", { ...task, desk: "Solo", note: "must not appear" })
+    assert.equal(answer.code, "desk_worktree_blocked", JSON.stringify(answer))
+    assert.deepEqual(readFileSync(join(lane, card)), before)
+    assert.equal(provider.pushes.length, 0)
+  }
+  options.env.DESK = join(options.homeDir, "personal-desk")
+  assert.equal((await call("task_update", { ...task, desk: lane, note: "no" })).code, "card_tool_desk_not_registered")
+  git(lane, "switch", "-q", "--detach")
+  assert.match(JSON.stringify(await call("task_update", { ...task, note: "no" })), /detached/iu)
+  git(lane, "switch", "-q", branch)
+  git(lane, "remote", "set-head", "origin", "-d")
+  git(lane, "update-ref", `refs/remotes/origin/${branch}`, base)
+  git(lane, "remote", "set-head", "origin", branch)
+  await refused()
+  git(lane, "remote", "set-head", "origin", "-d")
+  await refused()
+  git(lane, "remote", "set-head", "origin", "main")
+  git(origin, "update-ref", `refs/heads/${branch}`, `${base}^`)
+  await refused()
+  git(origin, "update-ref", "-d", `refs/heads/${branch}`)
+  git(lane, "commit", "-q", "--allow-empty", "-m", "not a Desk write")
+  assert.equal(finalUnpushedCheck({ root: lane, env: options.env }).state, "unpushed")
+  await refused()
+  git(lane, "switch", "-qc", "clean-lane", base)
+  writeFileSync(join(lane, "track/existing/draft"), "untracked\n")
+  await refused()
+  git(lane, "add", "track/existing/draft")
+  await refused()
+  writeFileSync(join(lane, "track/track.md"), "dirty\n")
+  await refused()
+})
+
+test("an unchanged capture needs no push; an interrupted log push is attempted just once", async t => {
+  const { lane, provider, call, resolve } = fixture(t)
+  await withWorktreePublication(lane, resolve().root.worktree, process.env, () => {
+    const saved = publishCardCommit({ root: lane, relPaths: [card], message: "unchanged", defaultBranch: "main", spawnGit: childProcess.spawnSync })
+    assert.equal(saved.ok, true)
+    return saved
+  })
+  assert.equal(provider.pushes.length, 0)
+  provider.refusePush = true
+  const result = await call("task_update", { ...task, log: "once" })
+  assert.equal(result.status, "commit_unknown", JSON.stringify(result))
+  assert.match(result.commit.reason, /do not repeat/iu)
+  assert.equal(provider.pushes.length, 1)
+  assert.equal(provider.creates, 0)
+})
+
+test("an ignored log is held instead of reported as queued", async t => {
+  const { primary, call, provider } = fixture(t)
+  writeFileSync(join(primary, ".git/info/exclude"), "log.md\n")
+  const result = await call("task_update", { ...task, log: "never queued" })
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("a provider reply for another head is not a publication receipt", async t => {
+  const { provider, call, base, lane } = fixture(t)
+  provider.override = { headRefOid: base }
+  const result = await call("task_update", { ...task, note: "inspect" })
+  assert.equal(result.status, "commit_unknown")
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  assert.equal(result.desk_pr, undefined)
+  assert.equal(provider.creates, 1)
+})
+
+test("a remote advance during the write holds the card without pushing or adopting the newer change", async t => {
+  const { provider, call, origin, lane, base } = fixture(t)
+  provider.onCheck = pass => {
+    if (pass === 2) git(origin, "update-ref", `refs/heads/${branch}`, `${base}^`)
+  }
+  const result = await call("task_update", { ...task, note: "racing" })
+  assert.equal(result.status, "commit_unknown", JSON.stringify(result))
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  assert.equal(git(origin, "rev-parse", branch), git(origin, "rev-parse", `${base}^`))
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("files staged while Desk checks the PR cannot enter the card capture", async t => {
+  const { provider, call, lane } = fixture(t)
+  provider.onCheck = pass => {
+    if (pass !== 1) return
+    writeFileSync(join(lane, card), "another writer\n")
+    git(lane, "add", card)
+  }
+  const result = await call("task_update", { ...task, note: "racing" })
+  assert.equal(result.code, "desk_worktree_blocked", JSON.stringify(result))
+  assert.equal(git(lane, "show", `:${card}`), "another writer")
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("a lost provider response leaves the staged write for inspection and cannot replay it", async t => {
+  const { provider, call, lane, origin, base } = fixture(t)
+  provider.lost = true
+  const input = { ...task, note: "once only" }
+  const result = await call("task_update", input)
+  assert.equal(result.status, "commit_unknown", JSON.stringify(result))
+  assert.match(result.commit.reason, /do not repeat/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  assert.equal(git(lane, "diff", "--cached", "--name-only"), card)
+  assert.equal((await call("task_update", input)).code, "desk_worktree_blocked")
+  assert.equal(provider.pushes.length, 1)
+  assert.equal(provider.creates, 1)
+  assert.equal(git(origin, "show", `${branch}:${card}`).split("once only").length, 2)
+})

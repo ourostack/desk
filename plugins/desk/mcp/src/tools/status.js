@@ -6,7 +6,7 @@ import { activeTasks } from "../desk/active-tasks.js"
 import { frictionBacklogSummary } from "../desk/friction-rollup.js"
 import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
-import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { createStatusInspection, waitForStatusInspection as waitForInspectionChild } from "../runtime/status-inspection.js"
 
@@ -30,7 +30,11 @@ export const DESK_STATUS_FIELDS = ["detail", "desk", "has_instructions"]
  * itself (`runtime/sync-worker.js`) and the SessionEnd safety net
  * (`finalUnpushedCheck`) ever decide what "blocked" means.
  */
-async function syncStatus({ deskRoot, env, signal }) {
+async function syncStatus({ deskRoot, env, signal, worktree }) {
+  if (worktree) {
+    const last = readSyncStatus({ root: deskRoot, env })?.worktree_pr
+    return last ? `${WORKTREE_SYNC}. Last verified pull request: ${last.url}` : WORKTREE_SYNC
+  }
   if (!await hasRemoteConfiguredAsync(deskRoot, { signal })) return "no remote configured"
   const recorded = readSyncStatus({ root: deskRoot, env })
   // How the last pull ended, when it failed: ahead/behind alone read "in sync" after an unreachable remote.
@@ -129,6 +133,7 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
     const search = await (stage ? stage("search_status", () => searchStatus(statusContext.search)) : searchStatus(statusContext.search))
     const factoryOptions = { env, deskRoot: root.valid ? root.path : null, signal }
     const backlogPrefix = root.valid ? deskRelativePath(root.path, personPrefix(root.path, person)) : ""
+    const readSync = () => syncStatus({ deskRoot: root.path, env, signal, worktree: statusContext.root?.worktree })
 
     return {
       status: root.valid ? "ok" : "error",
@@ -141,7 +146,7 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
       active_tasks: root.valid ? await (stage ? stage("active_tasks", () => activeTasks(root.path)) : activeTasks(root.path)) : null,
       friction_backlog: root.valid ? await (stage ? stage("friction_backlog", () => frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : null,
       factory: await (stage ? stage("factory_status", () => factoryStatusAsync(factoryOptions)) : factoryStatusAsync(factoryOptions)),
-      sync: root.valid ? await (stage ? stage("sync_status", () => syncStatus({ deskRoot: root.path, env, signal })) : syncStatus({ deskRoot: root.path, env, signal })) : null,
+      sync: root.valid ? await (stage ? stage("sync_status", readSync) : readSync()) : null,
       summary: summaryFor({ root, activation, search }),
     }
   } finally {

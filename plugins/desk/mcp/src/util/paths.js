@@ -101,7 +101,24 @@ const OVERLAY_HOME_DESKS = Object.freeze([
 // The Desk plugin root this module ships in (plugins/desk/mcp/src/util → plugins/desk).
 const MODULE_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
 
-export function resolveDeskRootWithSource({
+export function resolveDeskRootWithSource(options = {}) {
+  const selected = selectDesk(options)
+  const project = options.hostProjectRoot ?? options.projectRootHint
+  if (!hasText(project)) return selected
+  const folder = resolveRootPath(project, { cwd: options.cwd ?? process.cwd(), homeDir: options.homeDir })
+  const checkout = gitCheckoutOf(canonicalPath(folder))
+  if (!checkout?.gitDir) return selected
+  const root = canonicalPath(selected.root)
+  const primary = path.dirname(checkout.commonDir)
+  if (root !== checkout.top && (root !== primary || ["explicit-root", "host-session-root"].includes(selected.source))) return selected
+  // A copied .git file also names the real common directory. Only Git's registration in that directory can vouch for this checkout.
+  if (!registeredWorktree(checkout) || isCrewWorkspace(primary) !== isCrewWorkspace(checkout.top)) {
+    throw Object.assign(new Error("Reopen the registered desk with its roster available: Desk cannot verify this linked checkout."), { code: "desk_worktree_unavailable", path: checkout.top, source: selected.source })
+  }
+  return { ...selected, root: checkout.top, worktree: { primary, gitDir: checkout.gitDir } }
+}
+
+function selectDesk({
   activationConfigPath,
   cwd = process.cwd(),
   deskPluginRoot = MODULE_PLUGIN_ROOT,
@@ -217,7 +234,8 @@ export function resolveDeskRootWithSource({
   const sessionFolder = hasText(hostProjectRoot) ? hostProjectRoot : hasText(projectRootHint) ? projectRootHint : null
   if (sessionFolder !== null) {
     const folder = resolveRootPath(sessionFolder, { cwd, homeDir })
-    const desk = deskForRepoOwner(repoOwnerOf(folder), { homeDir })
+    // Archiving the task that held the launch folder removes that folder. Its worktree still owns the session.
+    const desk = deskForRepoOwner(repoOwnerOf(gitCheckoutOf(canonicalPath(folder))?.top ?? folder), { homeDir })
     if (desk !== null) {
       tried.push({ source: REPO_OWNER_DESK, path: desk.root })
       return { root: desk.root, source: REPO_OWNER_DESK, tried }
@@ -347,11 +365,21 @@ function gitCheckoutOf(dir) {
       if (pointer === null) return null
       const gitDir = canonicalPath(path.resolve(current, pointer[1]))
       const common = readTextIfFile(path.join(gitDir, "commondir")).trim()
-      return { top: current, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir }
+      return { top: current, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir, ...(common ? { gitDir } : {}) }
     }
     const parent = path.dirname(current)
     if (parent === current) return null
   }
+}
+
+function registeredWorktree({ top, gitDir, commonDir }) {
+  const back = readTextIfFile(path.join(gitDir, "gitdir")).trim()
+  return path.basename(commonDir) === ".git" && path.dirname(gitDir) === path.join(commonDir, "worktrees") &&
+    path.resolve(gitDir, back) === path.join(top, ".git")
+}
+
+export function isLinkedCheckout(root) {
+  return Boolean(root && gitCheckoutOf(canonicalPath(root))?.gitDir)
 }
 
 function deskWorkspaceAbove(dir) {
