@@ -22,7 +22,7 @@ import { redactMachineText } from "./argv-safe-reason.js"
 import { CARD_FRONTMATTER_REPAIR, DOCTOR_REPAIRS } from "./front-door.js"
 import { hostedRefusal } from "./hosted.js"
 import { deskSkill } from "./skills.js"
-import { appendRepairLog, createLastStartWriter, lastStartPath } from "./last-start.js"
+import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
 import { compactStatus } from "./status-compact.js"
 import { memberMessage, settleMember } from "../desk/crew-member.js"
@@ -652,7 +652,10 @@ export function createDeskSession(deps) {
     setPhase("starting_search")
     let engine
     try {
-      engine = context.runtimeServer.createSearchEngine({ deskRoot, semantic: policy.semantic })
+      engine = context.runtimeServer.createSearchEngine({
+        deskRoot, semantic: policy.semantic,
+        ...(context.root.worktree ? { stateDir: path.join(deskStateDir, "search", lastStartRootKey(deskRoot)), linkedWorktree: true } : {}),
+      })
     } catch (error) {
       return searchUnavailableOutcome(error)
     }

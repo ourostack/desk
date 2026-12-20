@@ -133,7 +133,7 @@ function selectDesk({
   hostSessionRoot,
   projectRootHint,
   readActivationConfig = readFileSync,
-} = {}) {
+}) {
   const tried = []
 
   // 1. Explicit --root argument — if passed, this is authoritative.

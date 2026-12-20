@@ -91,6 +91,8 @@ function fixture(t) {
     syncBuiltinESMExports()
     assert.deepEqual(snapshot(), before)
     assert.equal(git(origin, "rev-parse", "main"), base)
+    assert.equal(existsSync(join(lane, ".state")), false, "search must not dirty the worktree")
+    assert.equal(existsSync(join(primary, ".git/hooks/pre-commit")), false, "search must not change the shared hooks")
     assert.equal(existsSync(join(lane, "other")), false)
     assert.equal(existsSync(join(lane, "_meta")), false)
   })
@@ -119,7 +121,7 @@ async function wireUpdate({ cwd, env, homeDir }, lane, update) {
   const output = new PassThrough()
   const handle = await main({
     argv: [], env, homeDir, cwd, input, output, stateHome: join(homeDir, "stdio-state"), admissionKickoffMs: 0,
-    runtimeInspector: null, runtimeImporter: async () => server, readinessPolicy: { semantic: "unsupported" },
+    runtimeInspector: null, runtimeImporter: async () => server,
   })
   const replies = createInterface({ input: output })[Symbol.asyncIterator]()
   let id = 0
