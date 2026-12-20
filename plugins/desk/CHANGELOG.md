@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1377 — 2026-12-20
+
+Open a session inside a linked worktree of your desk and `desk_status` names that checkout, even in a sparse task folder. Card changes go to a pull request from your branch. Desk returns the PR link and leaves the primary checkout and its staged changes alone.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1376 — 2026-12-20
 
 The [git guard hook](hooks/lib/git-guard.cjs) now refuses shell commands that print a credential file (`~/.npmrc`, `~/.netrc`, `.pypirc`, `.git-credentials`, `~/.aws/credentials`, or `.env` and its local variants) through a reader such as `cat`, `head`, `grep`, `sed` or `Get-Content`. Agents printed a package-feed password from `~/.npmrc` into their session transcripts at least five times, even when their brief said not to, so the rule is now a check on Claude Code and Copilot CLI instead of prose. The refusal points at asking the tool for the one setting instead, such as `npm config get registry`. Example files (`.env.example`, `.env.sample`), writes, `sed -i` and `ls` or `test -f` checks still run.

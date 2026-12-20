@@ -1,1 +1,0 @@
-Open a session inside a linked worktree of your desk and `desk_status` names that checkout, even in a sparse task folder. Card changes go to a pull request from your branch. Desk returns the PR link and leaves the primary checkout and its staged changes alone.
