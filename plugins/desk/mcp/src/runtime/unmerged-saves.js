@@ -18,6 +18,7 @@ import { resolveDeskStateDir } from "./last-start.js"
 import { confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
+import { ghLoopEnv } from "./gh-loop.js"
 import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
 
 const STUCK_AFTER_MS = 10 * 60 * 1000
@@ -517,10 +518,11 @@ export function repositoryOf(args) {
 }
 
 function ghRun(spawnGit, root, args) {
+  const loopEnv = ghLoopEnv(process.env, "desk-settlement")
   /* istanbul ignore next -- only the real spawnSync asks gh which account can reach the repository; tests inject a fake. */
   const repo = spawnGit === spawnSync ? repositoryOf(args) : null
   /* istanbul ignore next -- see above. */
-  const env = repo === null ? process.env : ghEnvFor({ ...repo, env: process.env, spawn: spawnSync })
+  const env = repo === null ? loopEnv : ghEnvFor({ ...repo, env: loopEnv, spawn: spawnSync })
   const result = spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: NETWORK_TIMEOUT_MS, env })
   return { status: result.status, stdout: typeof result.stdout === "string" ? result.stdout : "" }
 }
