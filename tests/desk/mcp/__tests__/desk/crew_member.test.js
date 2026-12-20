@@ -103,6 +103,9 @@ test("several roster accounts signed in: GitHub says which one can push, once pe
   const calls = gh.calls.length
   assert.equal((await settleMember(local, { deskRoot: root, gh })).person, "ari")
   assert.equal(gh.calls.length, calls, "the answer is kept for the process")
+  await fs.writeFile(path.join(root, "_meta", "desks.md"), ROSTER.replace("| ari |", "| new-alias |"))
+  const renamed = localMember({ deskRoot: root, env: {}, readLogins: logins("bob_microsoft", "ari_microsoft") })
+  assert.equal((await settleMember(renamed, { deskRoot: root, gh })).person, "new-alias", "a cached account cannot restore its old roster row")
 })
 
 test("several roster accounts and no answer: a problem with one message, asked again after a minute", async () => {

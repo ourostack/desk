@@ -25,6 +25,7 @@ import { deskSkill } from "./skills.js"
 import { appendRepairLog, createLastStartWriter, lastStartPath } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
 import { compactStatus } from "./status-compact.js"
+import { memberMessage, settleMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
 import { runtimeIdentity } from "./runtime-identity.js"
 import { checkPluginUpdate } from "./plugin-update.js"
@@ -119,7 +120,7 @@ export function createFocusHolder({ onDeclare } = {}) {
 /** What a tool needs from admission: "status", "doctor", "focus", "read", "search" or "write". */
 export function toolRequirement(name) {
   if (name === "desk_status" || name === "desk_doctor") return name.slice(5)
-  // Focus is held in this session and read from the card on disk: it needs the desk and the runtime, never write authority.
+  // Focus reads the card in the session's scope without writing it.
   if (name === "task_focus") return "focus"
   if (READ_TOOLS.has(name)) return "read"
   return "write"
@@ -130,7 +131,8 @@ export function requirementMet(requirement, context) {
   if (context.resolutionFailed) return false
   if (context.launcher?.mode === "refuse") return false
   const readable = Boolean(context.runtimeServer && context.root)
-  if (requirement === "read" || requirement === "focus") return readable
+  if (requirement === "focus") return readable && (!context.crewMemberRequired || context.person != null)
+  if (requirement === "read") return readable
   if (requirement === "search") return readable && Boolean(context.search)
   const authorized = readable && context.authorityAdmitted === true
   if (requirement === "authority") return authorized
@@ -326,6 +328,8 @@ export function createDeskSession(deps) {
       const from = servingIdentity().plugin.version
       // The old runtime's search engine and authority stay with it; the next admission builds both with the new one.
       forgetAuthority()
+      // A queued revalidation can absorb the forced refresh below. It must rebuild authority even with identical inputs.
+      resolvedOwnershipKey = null
       context.runtimeServer = next.loaded.runtimeServer
       context.runtime = next.loaded.runtimeStatus
       rememberLoadedVersion(context.runtime)
@@ -393,6 +397,7 @@ export function createDeskSession(deps) {
     forgetAuthority()
     closeHeadWatch()
     context.root = null
+    context.crewMemberRequired = false
     context.stateBranch = null
     context.policyKey = null
     context.activation = null
@@ -506,6 +511,7 @@ export function createDeskSession(deps) {
     resolvedInputs = inputs
     resolvedOwnershipKey = key
     const policy = activation.readinessPolicy
+    context.crewMemberRequired = policy.authority_provider === null && inputs.member?.crew === true
 
     if (!context.runtimeServer) {
       setPhase("loading_runtime")
@@ -595,7 +601,7 @@ export function createDeskSession(deps) {
     setPhase("verifying_authority")
     // In a Crew workspace with no authority provider, the person is the session's member (crew-member.js), under either policy.
     // The last settled member stays reported while a recheck settles again.
-    if (policy.authority_provider === null && member?.crew === true) {
+    if (context.crewMemberRequired) {
       context.member ??= member
       return admitMember(policy, member)
     }
@@ -620,9 +626,7 @@ export function createDeskSession(deps) {
     let member
     let message
     try {
-      // Loaded here, not at the top: index.js imports this module, and everything it loads before the handshake must stay loadable on an old Node.
-      const { memberMessage, settleMember } = await import("../desk/crew-member.js")
-      // Tests replace the GitHub question through the runtime, as they do `verifyAuthority`.
+      // The admitted mirror owns any lazy GitHub imports. Older runtimes use the resolver already loaded with the admission worker.
       const settle = context.runtimeServer.settleMember ?? settleMember
       member = await settle(local, { deskRoot: context.root.root, env })
       message = memberMessage(member)
@@ -1046,9 +1050,10 @@ export function createDeskSession(deps) {
   async function dispatch(name, input, signal, release, requestId) {
     const requirement = toolRequirement(name)
     if (requirement === "doctor") return deskDoctor(input, signal, release)
-    // A focus call needs the runtime and a root, never a write: while Desk is still admitting it waits a short, bounded time, like the read tools, then refuses.
+    // Looking up a member's card without the person would silently search the workspace instead.
     if (requirement === "focus") {
-      return requirementMet(requirement, context) ? runtimeCall(name, input, signal, null, requestId) : refusal(name, requirement)
+      const gate = input?.clear === true ? "read" : requirement
+      return requirementMet(gate, context) ? runtimeCall(name, input, signal, null, requestId) : refusal(name, requirement)
     }
     if (!requirementMet(requirement, context)) return refusal(name, requirement)
     if (requirement === "write") return write(name, input, signal, requestId)
@@ -1080,7 +1085,8 @@ export function createDeskSession(deps) {
     } else if (launcher?.blocksWrites && requirement === "write" && requirementMet("authority", context)) {
       ({ code, fix } = launcherReadOnlyOutcome(launcher))
     }
-    return degradedResult(name, { ...snapshot.diagnostic, state: snapshot.state, code, fix, blockers }, REQUIREMENT_TEXT[requirement])
+    const needs = requirement === "focus" && context.crewMemberRequired ? "a verified Crew member" : REQUIREMENT_TEXT[requirement]
+    return degradedResult(name, { ...snapshot.diagnostic, state: snapshot.state, code, fix, blockers }, needs)
   }
 
   function toolException(name, error) {
@@ -1104,7 +1110,11 @@ export function createDeskSession(deps) {
     // The admission state the payload is stamped with. A detail computed by this very call is read after `snapshot` was taken, so it can describe a session that was still admitting when admission reaches ready a moment later; stamping it with the later state would report ready next to detail from before it. It is stamped with the state it was computed under instead, and the next call reports the newer one.
     let stamped = null
     let detailFrom = null
-    if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
+    // A runtime swap clears authority before rechecking the roster. Never cache a workspace scope from that gap.
+    const checkingMember = context.crewMemberRequired && !context.authorityAdmitted && !context.member?.problem
+    if (checkingMember && context.root && !context.resolutionFailed) {
+      payload = { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source } }
+    } else if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
       // A computation that is still running and not yet stuck is joined; otherwise this call starts a new one. Either way the call waits only for what is left of its own budget.
       const joined = statusRun !== null && Date.now() - statusRun.started < statusRunLimitMs
       const run = joined ? statusRun : startStatusRun(input, signal)
@@ -1178,7 +1188,7 @@ export function createDeskSession(deps) {
       }
     }
     return admission.running && snapshot.state === "ready" &&
-      (context.phase?.name !== "resolving_inputs" || context.resolutionFailed)
+      (context.phase?.name !== "resolving_inputs" || context.resolutionFailed || !context.authorityAdmitted)
       ? { ...snapshot, state: "admitting", code: null, diagnostic: null,
         summary: "Desk is verifying this session's destination; operations wait for resolution.",
         fix: "Call desk_status, then retry once destination verification completes." }

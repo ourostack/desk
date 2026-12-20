@@ -7,11 +7,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { fileURLToPath } from "node:url"
-import { indexPath, isolatedEnv, makeIsolatedHome } from "../launch/_mcp_handshake.js"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { indexPath, isolatedEnv, makeIsolatedHome, pluginRoot } from "../launch/_mcp_handshake.js"
 import { openSession } from "../launch/_mcp_session.js"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const BOOT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/session-boot.js", import.meta.url))
 const CREW = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/crew.js", import.meta.url))
@@ -48,6 +49,100 @@ async function fixture() {
   git(f.root, env, "clone", "-q", source, clone)
   return { f, env, clone: realpathSync(clone) }
 }
+
+test("a Crew session keeps the member's card across plugin loss and a release swap", { timeout: 180000 }, async () => {
+  const { f, env, clone } = await fixture()
+  const plugin = path.join(f.root, "plugins", "sessions", "agency-plugin-test", "desk")
+  const copy = (dest) => {
+    mkdirSync(path.join(dest, "mcp"), { recursive: true })
+    for (const item of ["plugin.json", "mcp/index.js", "mcp/package.json", "mcp/package-lock.json", "mcp/src", "mcp/artifacts"]) {
+      cpSync(path.join(pluginRoot, item), path.join(dest, item), { recursive: true })
+    }
+  }
+  copy(plugin)
+  const version = JSON.parse(readFileSync(path.join(plugin, "plugin.json"), "utf8")).version
+  const task = { track: "ops", slug: "member-card" }
+  const turnEnd = { kind: "no_ready_work", checked: "queue" }
+  const card = path.join(clone, "desks", "pat", task.track, task.slug, "task.md")
+  mkdirSync(path.dirname(card), { recursive: true })
+  writeFileSync(card, "---\ntitle: Original member card\nstatus: active\n---\n")
+  git(clone, env, "add", "desks/pat/ops/member-card/task.md")
+  git(clone, env, "commit", "-q", "-m", "member card")
+  const head = git(clone, env, "rev-parse", "HEAD")
+  // A pass-through loader makes Node resolve repeat imports on disk instead of satisfying them from its URL cache.
+  const offline = path.join(f.root, "offline.mjs")
+  writeFileSync(offline, `
+    import { register } from "node:module"
+    register("data:text/javascript,export async function resolve(specifier, context, next) { return next(specifier, context) }")
+    globalThis.fetch = async () => { throw new Error("offline") }
+  `)
+  const server = await openSession({
+    command: process.execPath, args: ["--import", pathToFileURL(offline).href, path.join(plugin, "mcp", "index.js")], cwd: clone,
+    env: { ...env, AGENCY_ENGINE: "copilot", DESK_RUNTIME_REFRESH_MINUTES: "0.0001" }, timeoutMs: 60000,
+  })
+  try {
+    const ready = async (when) => server.statusUntil((p) => {
+      assert.notEqual(p.write_scope?.mode, "workspace")
+      if (!when(p.runtime) || p.state === "admitting") return false
+      assert.equal(p.state, "ready", p.admission.summary)
+      if (!p.write_scope) return false
+      assert.equal(p.root.source, "host-project")
+      assert.equal(realpathSync(p.root.path), clone)
+      assert.deepEqual(p.write_scope, { mode: "person", person: "pat", relative_path: "desks/pat", source: "crew-roster", identity: "pat_example" })
+      return true
+    }, { deadlineMs: 60000 })
+    const focus = async (input) => {
+      const { isError, payload } = await server.call("task_focus", input)
+      assert.equal(isError, false, JSON.stringify(payload))
+      assert.equal(payload.status, "focused")
+      assert.equal(payload.title, "Original member card")
+      assert.deepEqual(payload.turn_end, input.turn_end)
+    }
+    await ready(() => true)
+    await focus(task)
+    removeTreeSync(plugin)
+    await ready(runtime => runtime.plugin_manifest === "missing")
+    await focus(task)
+    await focus({ ...task, turn_end: turnEnd })
+
+    // Both signed-in accounts now match. This needs the resolver's lazy GitHub import, but a local origin cannot settle the choice.
+    const roster = path.join(clone, "_meta", "desks.md")
+    writeFileSync(roster, ROSTER.replace("sam_example", "pat-personal"))
+    const ambiguous = await server.call("task_focus", { ...task, turn_end: turnEnd })
+    assert.equal(ambiguous.payload.code, "crew_member_unknown", JSON.stringify(ambiguous.payload))
+    assert.equal(ambiguous.payload.member.problem, "several_accounts")
+    writeFileSync(roster, ROSTER)
+    await focus(task)
+
+    const release = path.join(f.cache, "ouroboros-skills", "desk", "release-copies", version)
+    copy(release)
+    writeFileSync(path.join(release, ".complete.json"), JSON.stringify({ version }))
+    const after = await ready(runtime => runtime.swapped_at)
+    assert.equal(realpathSync(after.runtime.plugin_root), realpathSync(release))
+    await focus({ turn_end: turnEnd })
+    await focus(task)
+    await focus({ ...task, turn_end: turnEnd })
+    assert.equal((await server.call("task_focus", { ...task, slug: "absent" })).payload.code, "task_focus_check_the_track_and_slug")
+
+    writeFileSync(roster, ROSTER.replace("pat_example", "former_example"))
+    const revoked = await server.statusUntil(p => p.state === "degraded:crew_member_unknown" && p.write_scope)
+    assert.equal(revoked.write_scope.mode, "read_only")
+    for (const input of [task, { ...task, turn_end: turnEnd }]) {
+      const refused = await server.call("task_focus", input)
+      assert.equal(refused.isError, true)
+      assert.equal(refused.payload.code, "crew_member_unknown")
+      assert.match(refused.payload.fix, /desk_status/u)
+    }
+    assert.equal((await server.call("task_focus", { clear: true })).payload.status, "cleared")
+    writeFileSync(roster, ROSTER)
+    assert.equal((await server.call("task_focus", { turn_end: turnEnd })).payload.code, "task_focus_turn_end_needs_focus")
+    assert.equal(git(clone, env, "rev-parse", "HEAD"), head)
+    assert.equal(git(clone, env, "status", "--porcelain", "--untracked-files=all", "--", "desks", "ops"), "")
+    assert.equal(existsSync(path.join(f.desk, "ops")), false)
+  } finally {
+    await server.close()
+  }
+})
 
 test("boot and tool server in a Crew clone, with a user-wide DESK and no --person, bind the clone and the same member", { timeout: 180000 }, async () => {
   const { f, env, clone } = await fixture()

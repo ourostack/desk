@@ -6,7 +6,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { callTool, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
+import { callTool, settleMember, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
 import { forgetMemberAnswers } from "../../../../../plugins/desk/mcp/src/desk/crew-member.js"
 import { idleSearchEngine, startInProcess } from "./_in_process_desk.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -28,13 +28,13 @@ async function ghConfig(...logins) {
   return dir
 }
 
-async function start(t, { root, argv = [], env = {} }) {
+async function start(t, { root, argv = [], env = {}, settle = settleMember }) {
   forgetMemberAnswers()
   const desk = await startInProcess({
     argv: ["--root", root, ...argv],
     env,
     readinessPolicy: { semantic: "unsupported" },
-    runtimeImporter: async () => ({ callTool, waitForStatusInspection, createSearchEngine: () => idleSearchEngine() }),
+    runtimeImporter: async () => ({ callTool, settleMember: settle, waitForStatusInspection, createSearchEngine: () => idleSearchEngine() }),
   })
   t.after(async () => {
     await desk.handle.admission.idle({ waitMs: 10000 })
@@ -55,6 +55,21 @@ test("a member's session writes only to their own desk, found from the roster wi
   assert.equal(desk.handle.session.context.person, "ari")
   const compact = (await desk.call("desk_status")).payload
   assert.deepEqual(compact.write_scope, { mode: "person", person: "ari", source: "crew-roster" })
+})
+
+test("a cached GitHub login still needs a current roster row to focus a member card", async (t) => {
+  const root = await crewRoot()
+  const gh = async () => ({ code: 0, stdout: "ari_microsoft" })
+  const desk = await start(t, { root, env: { GH_CONFIG_DIR: await mkTempRoot("desk-crew-no-logins-") },
+    settle: (local, options) => settleMember(local, { ...options, gh }) })
+  const task = { track: "ops", slug: "member-card" }
+  const dir = path.join(root, "desks", "ari", task.track, task.slug)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, "task.md"), "---\ntitle: Member card\n---\n")
+  assert.equal((await desk.call("task_focus", task)).payload.status, "focused")
+  writeFileSync(path.join(root, "_meta", "desks.md"), ROSTER.replace("ari_microsoft", "former_example"))
+  assert.equal((await desk.call("task_focus", task)).payload.code, "crew_member_unknown")
+  assert.equal((await desk.call("task_update", { ...task, note: "no write" })).payload.code, "crew_member_unknown")
 })
 
 test("an account that is not on the roster can read but every write is refused with one plain message", async (t) => {
