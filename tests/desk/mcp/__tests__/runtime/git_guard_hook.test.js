@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { decide, FORCE_PUSH_FIRST_SENTENCE, ASSOC_ARRAY_DENIAL, WATCH_INTERVAL_DENIAL } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { decide, FORCE_PUSH_FIRST_SENTENCE, ASSOC_ARRAY_DENIAL, WATCH_INTERVAL_DENIAL, CREDENTIAL_PRINT_DENIAL } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const hookScript = path.join(plugin, "hooks", "git-guard.cjs")
@@ -1017,6 +1017,61 @@ test("refuses gh CI watchers that poll faster than once a minute, on every host 
     for (const command of allowed) assert.deepEqual(run(command), {}, command)
   }
   assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "gh run watch 1" } }, { host: "copilot", phase: "post" }), {})
+})
+
+test("refuses commands that print a credential file, on every host and shell", () => {
+  const hosts = [
+    (command) => decide({ tool_name: "Bash", tool_input: { command } }, { host: "claude", phase: "pre" }),
+    (command) => decide({ toolName: "bash", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
+    (command) => decide({ toolName: "powershell", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
+  ]
+  const denied = [
+    "cat ~/.npmrc",
+    "cat /Users/microsoft/.npmrc",
+    "cat \"$HOME/.npmrc\"",
+    "npm ping; head -20 ${HOME}/.npmrc",
+    "grep registry ~/.npmrc",
+    "sed -n 1,5p .npmrc 2>/dev/null",
+    "cd app && cat .env",
+    "cat .env.local",
+    "tail ~/.netrc",
+    "cat ~/.git-credentials",
+    "cat ~/.aws/credentials",
+    "/bin/cat ~/.pypirc | head",
+    "cat .env*",
+    "head .env.*",
+    "sudo cat ~/.netrc",
+    "grep -e token ~/.npmrc",
+    "rg _auth -- ~/.npmrc",
+    "Select-String token .env",
+  ]
+  const allowed = [
+    "npm config get registry",
+    "cat .env.example",
+    "cat package.json",
+    "ls -la ~/.npmrc",
+    "test -f ~/.npmrc && echo present",
+    "echo 'registry=https://example.invalid/' >> .npmrc",
+    "cat > .env <<'EOF'\nX=1\nEOF",
+    "sed -i '' 's/a/b/' .env",
+    "git commit -m \"cat ~/.npmrc\"",
+    "grep -rn \".env\" src",
+    "rg \"\\.env\" --type ts",
+    "rg -l .git-credentials",
+    "git grep -n .env",
+    "sed 's/.npmrc/x/' notes.md",
+  ]
+  for (const run of hosts) {
+    for (const command of denied) {
+      const out = run(command)
+      const reason = out.hookSpecificOutput?.permissionDecisionReason ?? out.permissionDecisionReason
+      assert.equal(reason, CREDENTIAL_PRINT_DENIAL, command)
+    }
+    for (const command of allowed) assert.deepEqual(run(command), {}, command)
+  }
+  const powershell = decide({ toolName: "powershell", toolArgs: { command: "Get-Content $env:USERPROFILE\\.npmrc" } }, { host: "copilot", phase: "pre" })
+  assert.equal(powershell.permissionDecisionReason, CREDENTIAL_PRINT_DENIAL)
+  assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "cat ~/.npmrc" } }, { host: "copilot", phase: "post" }), {})
 })
 
 test("allows explicit --force-with-lease=<branch>:<expected-sha> on single-writer open PRs targeting a REBASE merge queue", async () => {

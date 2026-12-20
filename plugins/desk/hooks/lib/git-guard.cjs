@@ -110,6 +110,19 @@ const WATCH_INTERVAL_DENIAL =
   "watchers have drained the account's shared quota, failing every agent's gh calls with HTTP 403. " +
   `Desk refuses watch intervals under ${MIN_WATCH_INTERVAL_SECONDS} seconds.`;
 
+const CREDENTIAL_PRINT_DENIAL =
+  "Ask the tool for one setting instead, such as npm config get registry or git config --get remote.origin.url. " +
+  "Files like ~/.npmrc, ~/.netrc, .git-credentials and .env hold passwords and tokens, and printing them puts the secret " +
+  "into the session transcript; agents leaked a package-feed password this way at least five times despite written rules. " +
+  "Desk refuses commands that print a credential file.";
+const CREDENTIAL_READERS = new Set([
+  "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "strings", "xxd", "od", "hexdump", "base64", "tac",
+  "grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "type", "get-content", "gc", "select-string", "sls",
+]);
+const PATTERN_READERS = new Set(["grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "select-string", "sls"]);
+const CREDENTIAL_GLOB_RE = /^\.(?:env|npmrc|netrc|pypirc|git-cred)/iu;
+const CREDENTIAL_FILE_RE = /^(?:\.npmrc|\.netrc|_netrc|\.pypirc|\.git-credentials|\.env(?:\.(?!example$|sample$|template$|dist$|defaults?$)[\w.-]+)?)$/iu;
+
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function baseCommandName(raw) {
@@ -3216,6 +3229,49 @@ function hasFastGhWatch(command) {
   return false;
 }
 
+function isCredentialFile(token) {
+  if (/^[\d&]*>/u.test(token) || token.startsWith("<")) return false;
+  const cleaned = token.replace(/^-[A-Za-z]+=/u, "").replace(/^-Path=?/iu, "");
+  const parts = cleaned.split("/");
+  const base = parts[parts.length - 1] || "";
+  if (CREDENTIAL_FILE_RE.test(base)) return true;
+  // The shell expands `.env*` to the real files before the reader runs.
+  if (/[*?[]/u.test(base) && CREDENTIAL_GLOB_RE.test(base)) return true;
+  return base.toLowerCase() === "credentials" && parts.length >= 2 && parts[parts.length - 2].toLowerCase() === ".aws";
+}
+
+/** True when a segment runs a file reader (cat, grep, sed, Get-Content and the like) on a credential file. */
+function printsCredentialFile(command, isPowerShell) {
+  // PowerShell paths use backslashes, which shellSegments would read as escapes.
+  for (const tokens of shellSegments(isPowerShell ? command.replace(/\\/gu, "/") : command)) {
+    let r = 0;
+    while (r < tokens.length && (/^[A-Za-z_]\w*=/u.test(tokens[r]) || /^(?:sudo|command|exec|env)$/u.test(tokens[r]))) r += 1;
+    if (r >= tokens.length) continue;
+    const reader = baseCommandName(tokens[r]).replace(/\.exe$/u, "");
+    if (!CREDENTIAL_READERS.has(reader)) continue;
+    const args = tokens.slice(r + 1);
+    // `sed -i` edits in place without printing.
+    if (reader === "sed" && args.some((t) => /^-[A-Za-z]*i/u.test(t) || t.startsWith("--in-place"))) continue;
+    // A search pattern or script is the first operand unless a flag (-e, -f, -Pattern) supplied it.
+    let patternPending = PATTERN_READERS.has(reader);
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (/^[\d&]*>>?$/u.test(arg) || /^(?:-e|-f|--regexp|--file|-Pattern)$/iu.test(arg)) {
+        if (!/^[\d&]*>>?$/u.test(arg)) patternPending = false;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-") && arg !== "-") continue;
+      if (patternPending) {
+        patternPending = false;
+        continue;
+      }
+      if (isCredentialFile(arg)) return true;
+    }
+  }
+  return false;
+}
+
 function postToolFailed(payload) {
   if (payload?.toolResult?.resultType === "failure" || payload?.toolResult?.isError === true) return true;
   if (payload?.tool_response?.is_error === true || payload?.is_error === true) return true;
@@ -3225,7 +3281,8 @@ function postToolFailed(payload) {
 
 /**
  * Evaluates a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload for git force-push and staging rules,
- * for bash associative arrays that stall Claude Code's shell safety parser, and for fast gh CI watchers.
+ * for bash associative arrays that stall Claude Code's shell safety parser, for fast gh CI watchers, and for commands
+ * that print a credential file into the transcript.
  * Returns `{}` when no guard applies.
  */
 function decide(payload, options = {}) {
@@ -3247,6 +3304,9 @@ function decide(payload, options = {}) {
     }
     if (phase === "pre" && /\bgh\b/iu.test(command) && hasFastGhWatch(command)) {
       return formatDeny(host, WATCH_INTERVAL_DENIAL);
+    }
+    if (phase === "pre" && /rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) {
+      return formatDeny(host, CREDENTIAL_PRINT_DENIAL);
     }
     if (!/\bgit(?:\.exe)?\b/iu.test(command)) return {};
     if (phase === "post" && postToolFailed(payload)) return {};
@@ -3338,4 +3398,5 @@ module.exports = {
   FORCE_PUSH_FIRST_SENTENCE,
   ASSOC_ARRAY_DENIAL,
   WATCH_INTERVAL_DENIAL,
+  CREDENTIAL_PRINT_DENIAL,
 };
