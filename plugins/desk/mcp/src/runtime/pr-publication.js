@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { ghEnvFor } from "./remote-identity.js"
+import { ghLoopEnv } from "./gh-loop.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { hasStructuredAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
@@ -153,8 +154,9 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   const branch = `desk/publish/${head}`
   // `spawnGit` is a test seam over `spawnSync`; only the real one asks which account can reach the repository.
   const [owner, repoName] = repo.name.split("/")
+  const loopEnv = ghLoopEnv(process.env, "desk-publication")
   /* istanbul ignore next -- only the real spawnSync asks gh which account can reach the repository; tests inject a fake. */
-  const ghEnv = spawnGit === spawnSync ? ghEnvFor({ host: repo.host, owner, repo: repoName, env: process.env, spawn: spawnSync }) : process.env
+  const ghEnv = spawnGit === spawnSync ? ghEnvFor({ host: repo.host, owner, repo: repoName, env: loopEnv, spawn: spawnSync }) : loopEnv
   const gh = (args, json = true) => {
     const result = spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: 60_000, env: ghEnv })
     if (result.status !== 0) throw ghFailure(args, result, repo.host)

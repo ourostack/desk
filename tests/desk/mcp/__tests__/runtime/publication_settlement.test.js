@@ -621,3 +621,41 @@ test("multi-save settlement refreshes main after merging save #1 before checking
   assert.deepEqual(failOutcome.rebased, [ghFail.prs.get(1).url])
   assert.equal(failOutcome.pending, undefined)
 })
+
+// A gh wrapper on PATH, like MS Desk's, that refuses a caller's third identical read (exit 3) unless the caller declares a loop.
+function repeatGuard(gh) {
+  const sent = new Map()
+  const guarded = (command, args, options) => {
+    if (command === "gh") {
+      const loop = options?.env?.DESK_GH_LOOP
+      guarded.loops.add(loop)
+      const write = args[0] === "label" || ["create", "close", "merge"].includes(args[1]) || args.some((arg) => ["PUT", "POST", "DELETE"].includes(arg))
+      const key = args.join(" ")
+      if (!write && !loop && (sent.set(key, (sent.get(key) ?? 0) + 1), sent.get(key) > 2)) {
+        return { status: 3, stdout: "", stderr: "Read it once later: this session already sent the same gh call 2 times in the last 10 min, so this one is refused by the repeat guard (no-polling rule)" }
+      }
+    }
+    return gh(command, args, options)
+  }
+  guarded.loops = new Set()
+  return guarded
+}
+
+test("a backlog of green publication PRs settles in one pass through a gh wrapper that refuses repeated reads, because Desk's own gh calls declare their loop", async () => {
+  const { origin, desk, env } = await world("repeat-guard-backlog")
+  const onto = git(desk, ["rev-parse", "HEAD"])
+  const options = { pending: true }
+  const gh = pinnedBaseGh(origin, options)
+  for (const name of ["first", "second", "third"]) {
+    const head = await appendTo(desk, `- ${name} save`, name)
+    assert.throws(() => publish({ desk, env, gh, head, onto }), /checks still missing or pending/u)
+  }
+  options.pending = false
+  const guarded = repeatGuard(gh)
+  // Each save's qualification reads the same base-branch rules, so a third save's read is the third identical one.
+  const settled = settleSaves({ root: desk, env, spawnGit: guarded, clock: clockOf() })
+  assert.equal(settled.merged?.length, 3, JSON.stringify(settled))
+  for (const number of [1, 2, 3]) assert.equal(gh.prs.get(number).state, "MERGED")
+  assert.deepEqual([...guarded.loops].sort(), ["desk-publication", "desk-settlement"])
+  assert.equal(process.env.DESK_GH_LOOP, undefined, "only each gh child carries the marker, never Desk's own environment")
+})
