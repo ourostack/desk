@@ -63,6 +63,7 @@ function fixture(t) {
   t.mock.method(childProcess, "spawnSync", (command, args, opts) => {
     if (command === "git" && args.includes("get-url")) return { status: 0, stdout: "https://github.example/sample/desk.git\n" }
     if (command === "git" && args.includes("ls-remote")) provider.onCheck?.(++provider.remoteChecks)
+    if (command === "git" && args.includes("ls-files") && args.at(-1) === "track/existing/log.md") provider.onLogRead?.()
     if (command === "git" && args.includes("push")) {
       provider.pushes.push(args.at(-1))
       if (provider.refusePush) return { status: null, stdout: "", stderr: "" }
@@ -186,6 +187,9 @@ test("only a registered Git worktree of the selected solo desk can replace the c
   assert.equal(resolve().rootError?.code, "desk_worktree_unavailable")
   mkdirSync(join(lane, "desks"))
   assert.equal(resolve().rootError?.code, "desk_worktree_unavailable")
+  await fs.rename(join(primary, "_meta/desks.md"), join(primary, "_meta/held"))
+  assert.equal(resolve().rootError?.code, "desk_worktree_unavailable")
+  await fs.rename(join(primary, "_meta/held"), join(primary, "_meta/desks.md"))
   copyFileSync(join(primary, "_meta/desks.md"), join(lane, "_meta/desks.md"))
   env.DESK_PERSON = "bea"
   assert.equal(resolve().member.person, "bea")
@@ -335,6 +339,29 @@ test("a tracked log outside the sparse checkout cannot be replaced by a new log"
   assert.equal(existsSync(join(lane, "track/existing/log.md")), false)
   assert.match(git(lane, "show", "HEAD:track/existing/log.md"), /Keep this history/u)
   assert.equal(provider.pushes.length, 1)
+})
+
+test("an explicit linked root remains PR-bound from another folder, and sparse cards still exist", async t => {
+  const { lane, options, resolve, provider, call, base } = fixture(t)
+  options.cwd = options.homeDir
+  options.args.root = lane
+  assert.equal(resolve().root.worktree?.primary, join(options.homeDir, "personal-desk"))
+  git(lane, "sparse-checkout", "set", "--no-cone", "/_archive/old")
+  const created = await call("task_create", { ...task, title: "Replacement" })
+  assert.equal(created.code, "task_create_task_already_exists_at", JSON.stringify(created))
+  const track = await call("track_create", { slug: "track", title: "Replacement", scope: "Test the cards; not the project." })
+  assert.equal(track.code, "track_create_track_already_exists_at", JSON.stringify(track))
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("a card edit arriving while the companion log is prepared is preserved", async t => {
+  const { lane, provider, call } = fixture(t)
+  provider.onLogRead = () => writeFileSync(join(lane, card), "another writer\n")
+  const answer = await call("task_update", { ...task, log: "details", note: "mine" })
+  assert.equal(readFileSync(join(lane, card), "utf8"), "another writer\n")
+  assert.equal(answer.code, "desk_worktree_blocked")
+  assert.equal(provider.pushes.length, 0)
 })
 
 for (const after of [false, true]) test(`a racing card edit ${after ? "after" : "before"} the task write cannot enter the PR`, async t => {

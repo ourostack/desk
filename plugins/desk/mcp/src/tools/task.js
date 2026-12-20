@@ -847,12 +847,13 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error(
       `task_create: Pass a valid value: invalid slug: ${describeNameRejection(nameResult)}`), { code: "task_create_invalid_slug" })
   }
-  if (await pathExists(filePath)) {
+  if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
       `task_create: Choose another name: task already exists at ${relPath(deskRoot, filePath)}`), { code: "task_create_task_already_exists_at" })
   }
   // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
-  if (await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] }))) {
+  const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
+  if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
     throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back, or choose another slug: ${track}/${slug} already exists in the archive. To work on it again, bring it back with task_update (unarchive: true), then task_update with return_reason. To start different work, choose another slug.`), { code: "task_create_true_to_bring_it_back" })
   }
 
@@ -1379,7 +1380,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
-  if (logText !== undefined) logged = await appendLog()
+  if (logText !== undefined) {
+    logged = await appendLog()
+    lane?.capture(filePath, serializeMarkdown(merged, newBody))
+  }
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
   // The per-machine index of cards with open resource rows follows each resource write; a state folder that cannot be written never fails the card write.

@@ -103,18 +103,20 @@ const MODULE_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 
 export function resolveDeskRootWithSource(options = {}) {
   const selected = selectDesk(options)
-  const project = options.hostProjectRoot ?? options.projectRootHint
+  const root = canonicalPath(selected.root)
+  // A client can name the linked root explicitly while running from outside the checkout.
+  const project = isLinkedCheckout(root) ? root : options.hostProjectRoot ?? options.projectRootHint
   if (!hasText(project)) return selected
   const folder = resolveRootPath(project, { cwd: options.cwd ?? process.cwd(), homeDir: options.homeDir })
   const checkout = gitCheckoutOf(canonicalPath(folder))
   if (!checkout?.gitDir) return selected
-  const root = canonicalPath(selected.root)
   const primary = path.dirname(checkout.commonDir)
   if (root !== checkout.top && (root !== primary || ["explicit-root", "host-session-root"].includes(selected.source))) return selected
   // A copied .git file also names the real common directory. Only Git's registration in that directory can vouch for this checkout.
   const crew = isCrewWorkspace(primary) || isCrewWorkspace(checkout.top)
+  const roster = crew ? readCrewRoster(primary) : null
   if (!registeredWorktree(checkout) || (crew && (!isCrewWorkspaceFolder(checkout.top) || !isCrewWorkspaceFolder(primary) ||
-      JSON.stringify(readCrewRoster(primary)) !== JSON.stringify(readCrewRoster(checkout.top))))) {
+      !roster?.some(row => row.alias && row.identity) || JSON.stringify(roster) !== JSON.stringify(readCrewRoster(checkout.top))))) {
     throw Object.assign(new Error("Reopen the registered desk with its roster available: Desk cannot verify this linked checkout."), { code: "desk_worktree_unavailable", path: checkout.top, source: selected.source })
   }
   return { ...selected, root: checkout.top, worktree: { primary, gitDir: checkout.gitDir } }

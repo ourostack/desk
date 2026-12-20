@@ -78,9 +78,11 @@ function prepare(root, binding) {
   const prior = head === target ? null : pull(head)
   checkClean()
   const expected = new Map()
+  const relative = file => path.relative(root, file).split(path.sep).join("/")
+  const listing = file => read(["--literal-pathspecs", "ls-files", "-v", "--", relative(file)])
   function capture(file, text) {
-    const rel = path.relative(root, file).split(path.sep).join("/")
-    const entry = read(["--literal-pathspecs", "ls-files", "-v", "--", rel])
+    const rel = relative(file)
+    const entry = listing(file)
     requireSafe(!entry || entry.startsWith("H "), `Include ${rel} in this worktree's sparse checkout and verify the original before editing it.`)
     requireSafe(!read(["--literal-pathspecs", "status", "--porcelain", "--", rel]),
       `Inspect ${rel} before continuing: another writer changed it during this call.`)
@@ -90,7 +92,7 @@ function prepare(root, binding) {
     requireSafe(git(["diff", "--cached", "--quiet", head]).status === 0,
       "Inspect the staged changes before continuing: another writer changed the index during this call.")
   }
-  const lane = { head, base, publish, capture, beforeStage }
+  const lane = { head, base, publish, capture, beforeStage, listing }
   function publish(top, commit) {
     try {
       checkRemote()
