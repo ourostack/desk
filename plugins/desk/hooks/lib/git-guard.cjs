@@ -117,8 +117,10 @@ const CREDENTIAL_PRINT_DENIAL =
   "Desk refuses commands that print a credential file.";
 const CREDENTIAL_READERS = new Set([
   "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "strings", "xxd", "od", "hexdump", "base64", "tac",
-  "grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "type", "get-content", "gc",
+  "grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "type", "get-content", "gc", "select-string", "sls",
 ]);
+const PATTERN_READERS = new Set(["grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "select-string", "sls"]);
+const CREDENTIAL_GLOB_RE = /^\.(?:env|npmrc|netrc|pypirc|git-cred)/iu;
 const CREDENTIAL_FILE_RE = /^(?:\.npmrc|\.netrc|_netrc|\.pypirc|\.git-credentials|\.env(?:\.(?!example$|sample$|template$|dist$|defaults?$)[\w.-]+)?)$/iu;
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -3230,9 +3232,11 @@ function hasFastGhWatch(command) {
 function isCredentialFile(token) {
   if (/^[\d&]*>/u.test(token) || token.startsWith("<")) return false;
   const cleaned = token.replace(/^-[A-Za-z]+=/u, "").replace(/^-Path=?/iu, "");
-  const parts = cleaned.split(/[\\/]/u);
+  const parts = cleaned.split("/");
   const base = parts[parts.length - 1] || "";
   if (CREDENTIAL_FILE_RE.test(base)) return true;
+  // The shell expands `.env*` to the real files before the reader runs.
+  if (/[*?[]/u.test(base) && CREDENTIAL_GLOB_RE.test(base)) return true;
   return base.toLowerCase() === "credentials" && parts.length >= 2 && parts[parts.length - 2].toLowerCase() === ".aws";
 }
 
@@ -3240,19 +3244,29 @@ function isCredentialFile(token) {
 function printsCredentialFile(command, isPowerShell) {
   // PowerShell paths use backslashes, which shellSegments would read as escapes.
   for (const tokens of shellSegments(isPowerShell ? command.replace(/\\/gu, "/") : command)) {
-    for (let r = 0; r < tokens.length; r += 1) {
-      const reader = baseCommandName(tokens[r]).replace(/\.exe$/u, "");
-      if (!CREDENTIAL_READERS.has(reader)) continue;
-      // `sed -i` edits in place without printing.
-      if (reader === "sed" && tokens.slice(r + 1).some((t) => /^-[A-Za-z]*i/u.test(t) || t.startsWith("--in-place"))) break;
-      for (let i = r + 1; i < tokens.length; i += 1) {
-        if (/^[\d&]*>>?$/u.test(tokens[i])) {
-          i += 1;
-          continue;
-        }
-        if (isCredentialFile(tokens[i])) return true;
+    let r = 0;
+    while (r < tokens.length && (/^[A-Za-z_]\w*=/u.test(tokens[r]) || /^(?:sudo|command|exec|env)$/u.test(tokens[r]))) r += 1;
+    if (r >= tokens.length) continue;
+    const reader = baseCommandName(tokens[r]).replace(/\.exe$/u, "");
+    if (!CREDENTIAL_READERS.has(reader)) continue;
+    const args = tokens.slice(r + 1);
+    // `sed -i` edits in place without printing.
+    if (reader === "sed" && args.some((t) => /^-[A-Za-z]*i/u.test(t) || t.startsWith("--in-place"))) continue;
+    // A search pattern or script is the first operand unless a flag (-e, -f, -Pattern) supplied it.
+    let patternPending = PATTERN_READERS.has(reader);
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (/^[\d&]*>>?$/u.test(arg) || /^(?:-e|-f|--regexp|--file|-Pattern)$/iu.test(arg)) {
+        if (!/^[\d&]*>>?$/u.test(arg)) patternPending = false;
+        i += 1;
+        continue;
       }
-      break;
+      if (arg.startsWith("-") && arg !== "-") continue;
+      if (patternPending) {
+        patternPending = false;
+        continue;
+      }
+      if (isCredentialFile(arg)) return true;
     }
   }
   return false;

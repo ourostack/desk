@@ -1038,6 +1038,12 @@ test("refuses commands that print a credential file, on every host and shell", (
     "cat ~/.git-credentials",
     "cat ~/.aws/credentials",
     "/bin/cat ~/.pypirc | head",
+    "cat .env*",
+    "head .env.*",
+    "sudo cat ~/.netrc",
+    "grep -e token ~/.npmrc",
+    "rg _auth -- ~/.npmrc",
+    "Select-String token .env",
   ]
   const allowed = [
     "npm config get registry",
@@ -1049,6 +1055,11 @@ test("refuses commands that print a credential file, on every host and shell", (
     "cat > .env <<'EOF'\nX=1\nEOF",
     "sed -i '' 's/a/b/' .env",
     "git commit -m \"cat ~/.npmrc\"",
+    "grep -rn \".env\" src",
+    "rg \"\\.env\" --type ts",
+    "rg -l .git-credentials",
+    "git grep -n .env",
+    "sed 's/.npmrc/x/' notes.md",
   ]
   for (const run of hosts) {
     for (const command of denied) {
