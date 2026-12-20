@@ -88,6 +88,9 @@ test("a card written from a worktree is published by Desk's own path, and its de
   assert.equal(delivered.state, "nothing")
   assert.equal(delivered.checkout.state, "other_branch")
   assert.equal(git(worktree, ["rev-parse", "HEAD"]), head)
+  git(root, ["switch", "-qc", "standalone-feature", "origin/main"])
+  schedulePush({ root, env: {}, spawnWorker: (options) => spawned.push(options) })
+  assert.equal(spawned.length, 1, "a standalone feature checkout also publishes synchronously")
 })
 
 test("a stale log marker never authorizes publishing worktree changes to origin/main", async () => {

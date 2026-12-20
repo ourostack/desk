@@ -176,7 +176,11 @@ test("only a registered Git worktree of the selected solo desk can replace the c
   copyFileSync(join(lane, ".git"), join(forged, ".git"))
   env.CLAUDE_PROJECT_DIR = forged
   assert.equal(resolve().rootError.code, "desk_worktree_unavailable")
-  writeFileSync(join(forged, ".git"), `gitdir: ${join(primary, ".git")}\n`)
+  // Git marks its gitfile hidden on Windows; opening the copied file for truncation fails with EPERM.
+  const direct = join(homeDir, "direct")
+  mkdirSync(direct)
+  writeFileSync(join(direct, ".git"), `gitdir: ${join(primary, ".git")}\n`)
+  env.CLAUDE_PROJECT_DIR = direct
   assert.equal(resolve().rootError?.code, "desk_worktree_unavailable")
   env.CLAUDE_PROJECT_DIR = lane
   const resolved = resolve().root
@@ -215,6 +219,10 @@ test("boot and fresh MCP sessions use the sparse desk worktree and one PR from i
   assert.equal(boot.root.path, lane)
   assert.equal(boot.sync.nothingToSync, "worktree")
   assert.equal(existsSync(join(options.homeDir, "personal-desk/.git/hooks/pre-commit")), false)
+  const before = await server.callTool({ deskRoot: lane, name: "desk_status", statusContext: { root: resolve().root }, env: options.env })
+  const syncBefore = JSON.parse(before.content[0].text).sync
+  assert.match(syncBefore, /worktree.*pull request/iu)
+  assert.ok(!syncBefore.includes(url))
   const sparse = git(lane, "sparse-checkout", "list")
   const update = await wireUpdate(options, lane, { ...task, status: "cancelled", note: "Stop here.", log: "Evidence." })
   assert.equal(update.status, "updated", JSON.stringify(update))
