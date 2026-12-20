@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1375 — 2026-12-20
+
+Desk's MCP server now vendors Ouro UI v1.3.1295, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1374 — 2026-12-20
 
 Workspace publication and settlement now mark each `gh` they start with `DESK_GH_LOOP=<loop>` (`desk-publication`, `desk-settlement`). Both re-read GitHub by design: publication polls a pull request and its checks and reads the base branch's rules once per publication, and settlement re-reads every open publication pull request on each pass. A `gh` wrapper on PATH that refuses an agent's repeated identical reads, such as MS Desk's repeat guard, refused them too, so a backlog of green publication pull requests merged only two per ten minutes. A wrapper can now tell these loops from an agent's own polling. Only those `gh` children get the variable, never Desk's own environment, so agents and commands Desk starts don't inherit it. It names the caller and grants nothing: any process can set it, so a wrapper that honors it trusts the declaration as it would any loop marker ([`mcp/src/runtime/gh-loop.js`](mcp/src/runtime/gh-loop.js)).
