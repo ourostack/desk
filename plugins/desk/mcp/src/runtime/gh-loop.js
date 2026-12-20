@@ -5,7 +5,7 @@
 // a declared loop. Only that child gets it, never Desk's own environment, so the agents and commands Desk starts don't
 // inherit it. It names the caller and grants nothing: any process can set an environment variable, so a wrapper that honors
 // it trusts the declaration, as it would any loop marker, and keeps its other limits such as a quota floor.
-export const GH_LOOP_VARIABLE = "DESK_GH_LOOP"
+const GH_LOOP_VARIABLE = "DESK_GH_LOOP"
 
 /** `env` for one `gh` child started by the Desk loop named `loop`. */
 export const ghLoopEnv = (env, loop) => ({ ...env, [GH_LOOP_VARIABLE]: loop })
