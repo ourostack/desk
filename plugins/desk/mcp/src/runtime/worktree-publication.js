@@ -86,6 +86,7 @@ function prepare(root, binding) {
     requireSafe(!entry || entry.startsWith("H "), `Include ${rel} in this worktree's sparse checkout and verify the original before editing it.`)
     requireSafe(!read(["--literal-pathspecs", "status", "--porcelain", "--", rel]),
       `Inspect ${rel} before continuing: another writer changed it during this call.`)
+    checkLocal()
     expected.set(file, text)
   }
   function beforeStage() {

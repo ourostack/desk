@@ -61,7 +61,7 @@ import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, assertArchiveAllowed, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
-import { appendCardLog } from "./task-log.js"
+import { prepareCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
@@ -1105,13 +1105,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   const logText = values.log === undefined ? undefined : requiredText(values.log, "log")
   const lane = worktreePublication()
-  const appendLog = () => appendCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
+  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
-    logged = await appendLog()
+    logged = (await prepareLog())()
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
       if (failure) return { status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure }
-      return { status: "logged", path: logged.path }
     }
     if (contentAdmission !== null) logged.content_admission = contentAdmission
     return logged
@@ -1379,11 +1378,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     assertCleanContentTarget(deskRoot, relPath(deskRoot, path.join(path.dirname(path.dirname(filePath)), "track.md")), contentAdmission, "task_update")
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
+  const appendLog = logText === undefined ? null : await prepareLog()
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
-  if (logText !== undefined) {
-    logged = await appendLog()
-    lane?.capture(filePath, serializeMarkdown(merged, newBody))
-  }
+  if (appendLog) logged = appendLog()
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
   // The per-machine index of cards with open resource rows follows each resource write; a state folder that cannot be written never fails the card write.
@@ -1411,7 +1408,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
   const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
   if (contentAdmission !== null) result.content_admission = contentAdmission
-  if (logged !== null) result.log = lane || logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
+  if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
   if (scratch !== undefined) result.scratch_paths = scratch
   if (commit) result.commit = commit

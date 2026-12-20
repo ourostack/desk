@@ -355,12 +355,16 @@ test("an explicit linked root remains PR-bound from another folder, and sparse c
   assert.equal(provider.pushes.length, 0)
 })
 
-test("a card edit arriving while the companion log is prepared is preserved", async t => {
+for (const commit of [false, true]) test(`preserve a card edit while preparing a log, committed: ${commit}`, async t => {
   const { lane, provider, call } = fixture(t)
-  provider.onLogRead = () => writeFileSync(join(lane, card), "another writer\n")
+  provider.onLogRead = () => {
+    writeFileSync(join(lane, card), "another writer\n")
+    if (commit) git(lane, "commit", "-qam", "Another writer")
+  }
   const answer = await call("task_update", { ...task, log: "details", note: "mine" })
   assert.equal(readFileSync(join(lane, card), "utf8"), "another writer\n")
   assert.equal(answer.code, "desk_worktree_blocked")
+  assert.equal(existsSync(join(lane, "track/existing/log.md")), false)
   assert.equal(provider.pushes.length, 0)
 })
 
