@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1373 — 2026-12-20
+
+Crew sessions keep the focused task when the session plugin folder disappears. Desk rechecks membership using the loaded runtime. If Desk cannot verify the member, `task_focus` and `turn_end` explain how to retry instead of saying the card is missing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1372 — 2026-12-20
 
 Desk's MCP server now vendors Ouro UI v1.3.1294, moved by Ouro Current.
