@@ -66,7 +66,8 @@ export function localMember({ deskRoot, person = null, env, platform = process.p
   } catch {
     logins = []
   }
-  if (logins.length === 0) return { crew: true, person: null, source: null, identity: null, logins, pending: "whoami", problem: null }
+  // Admission compares these inputs before reusing a settled member. Even a cached login needs a current roster row.
+  if (logins.length === 0) return { crew: true, person: null, source: null, identity: null, logins, candidates: rows, pending: "whoami", problem: null }
   const found = logins.map(rowsOf).filter((matches) => matches.length > 0)
   const doubled = found.find((matches) => matches.length > 1)
   if (doubled !== undefined || found.length < 2) return fromRows(doubled ?? found[0] ?? [], logins)
@@ -136,12 +137,12 @@ export async function settleMember(local, { deskRoot, env, gh, timeoutMs = DEFAU
       let unanswered = false
       for (const row of candidates) {
         const push = await canPush(gh, row.identity, repo, timeoutMs)
-        if (push === true) return { ok: true, row }
+        if (push === true) return { ok: true, login: row.identity }
         unanswered ||= push === null
       }
       return { ok: false, unreachable: unanswered }
     })
-    if (answer.ok) return { ...fromRows([answer.row], rest.logins), logins: rest.logins }
+    if (answer.ok) return fromRows(candidates.filter(row => same(row.identity, answer.login)), rest.logins)
     // `unreachable`: GitHub gave no answer for at least one account, so the cause is the network, not the account choice.
     return { ...rest, problem: "several_accounts", candidates: candidates.map((row) => row.identity), ...(answer.unreachable ? { unreachable: true } : {}) }
   }

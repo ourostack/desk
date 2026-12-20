@@ -2630,6 +2630,40 @@ test("a session disposed while the member's GitHub question is pending admits no
   assert.equal(session.context.authorityAdmitted, false)
 })
 
+test("a focus queued behind a roster check uses the replacement runtime's admitted person after a swap", async (t) => {
+  const root = await mkTempRoot("desk-session-member-swap-")
+  writeFileSync(path.join(root, "plugin.json"), JSON.stringify({ name: "desk", version: "9.0.1" }))
+  const member = { crew: true, person: "pat", source: "crew-roster", identity: "pat_example", problem: null }
+  const replacement = fakeRuntime()
+  const runtimeRefresher = {
+    ready: false, poke() {}, describe() { return {} }, swapped() {},
+    take() {
+      this.ready = false
+      return { loaded: { runtimeServer: replacement, runtimeStatus: { plugin_root: root } } }
+    },
+  }
+  let release
+  let block = false
+  const { session } = await makeSession(t, { runtimeRefresher, resolveInputs: async () => {
+    if (block) await new Promise(resolve => { release = resolve })
+    return { ...inputs({ root }), member }
+  } })
+  await session.start()
+  block = true
+  const checking = session.admission.refresh()
+  await waitUntil(() => release)
+  const focus = session.callTool({ name: "task_focus", input: { track: "ops", slug: "member-card" } })
+  await flush()
+  runtimeRefresher.ready = true
+  const status = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
+  block = false
+  release()
+  await checking
+  assert.equal(status.state, "admitting")
+  assert.equal(payload(await focus).person, "pat")
+  assert.equal(replacement.calls[0].person, "pat")
+})
+
 test("a member lookup that throws ends admission in a named degraded state, not a crash", async (t) => {
   const runtime = fakeRuntime({ settleMember: async () => { throw new TypeError("unexpected member failure") } })
   const root = path.join(await mkTempRoot("desk-session-member-throws-"), "desk")

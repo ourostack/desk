@@ -133,6 +133,9 @@ test("a Crew session keeps the member's card across plugin loss and a release sw
       assert.equal(refused.payload.code, "crew_member_unknown")
       assert.match(refused.payload.fix, /desk_status/u)
     }
+    assert.equal((await server.call("task_focus", { clear: true })).payload.status, "cleared")
+    writeFileSync(roster, ROSTER)
+    assert.equal((await server.call("task_focus", { turn_end: turnEnd })).payload.code, "task_focus_turn_end_needs_focus")
     assert.equal(git(clone, env, "rev-parse", "HEAD"), head)
     assert.equal(git(clone, env, "status", "--porcelain", "--untracked-files=all", "--", "desks", "ops"), "")
     assert.equal(existsSync(path.join(f.desk, "ops")), false)

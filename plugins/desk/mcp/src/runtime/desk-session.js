@@ -131,7 +131,7 @@ export function requirementMet(requirement, context) {
   if (context.resolutionFailed) return false
   if (context.launcher?.mode === "refuse") return false
   const readable = Boolean(context.runtimeServer && context.root)
-  if (requirement === "focus") return readable && (!context.member?.crew || context.person != null)
+  if (requirement === "focus") return readable && (!context.crewMemberRequired || context.person != null)
   if (requirement === "read") return readable
   if (requirement === "search") return readable && Boolean(context.search)
   const authorized = readable && context.authorityAdmitted === true
@@ -328,6 +328,8 @@ export function createDeskSession(deps) {
       const from = servingIdentity().plugin.version
       // The old runtime's search engine and authority stay with it; the next admission builds both with the new one.
       forgetAuthority()
+      // A queued revalidation can absorb the forced refresh below. It must rebuild authority even with identical inputs.
+      resolvedOwnershipKey = null
       context.runtimeServer = next.loaded.runtimeServer
       context.runtime = next.loaded.runtimeStatus
       rememberLoadedVersion(context.runtime)
@@ -395,6 +397,7 @@ export function createDeskSession(deps) {
     forgetAuthority()
     closeHeadWatch()
     context.root = null
+    context.crewMemberRequired = false
     context.stateBranch = null
     context.policyKey = null
     context.activation = null
@@ -508,6 +511,7 @@ export function createDeskSession(deps) {
     resolvedInputs = inputs
     resolvedOwnershipKey = key
     const policy = activation.readinessPolicy
+    context.crewMemberRequired = policy.authority_provider === null && inputs.member?.crew === true
 
     if (!context.runtimeServer) {
       setPhase("loading_runtime")
@@ -597,7 +601,7 @@ export function createDeskSession(deps) {
     setPhase("verifying_authority")
     // In a Crew workspace with no authority provider, the person is the session's member (crew-member.js), under either policy.
     // The last settled member stays reported while a recheck settles again.
-    if (policy.authority_provider === null && member?.crew === true) {
+    if (context.crewMemberRequired) {
       context.member ??= member
       return admitMember(policy, member)
     }
@@ -1048,7 +1052,8 @@ export function createDeskSession(deps) {
     if (requirement === "doctor") return deskDoctor(input, signal, release)
     // Looking up a member's card without the person would silently search the workspace instead.
     if (requirement === "focus") {
-      return requirementMet(requirement, context) ? runtimeCall(name, input, signal, null, requestId) : refusal(name, requirement)
+      const gate = input?.clear === true ? "read" : requirement
+      return requirementMet(gate, context) ? runtimeCall(name, input, signal, null, requestId) : refusal(name, requirement)
     }
     if (!requirementMet(requirement, context)) return refusal(name, requirement)
     if (requirement === "write") return write(name, input, signal, requestId)
@@ -1080,7 +1085,7 @@ export function createDeskSession(deps) {
     } else if (launcher?.blocksWrites && requirement === "write" && requirementMet("authority", context)) {
       ({ code, fix } = launcherReadOnlyOutcome(launcher))
     }
-    const needs = requirement === "focus" && context.member?.crew ? "a verified Crew member" : REQUIREMENT_TEXT[requirement]
+    const needs = requirement === "focus" && context.crewMemberRequired ? "a verified Crew member" : REQUIREMENT_TEXT[requirement]
     return degradedResult(name, { ...snapshot.diagnostic, state: snapshot.state, code, fix, blockers }, needs)
   }
 
@@ -1106,8 +1111,7 @@ export function createDeskSession(deps) {
     let stamped = null
     let detailFrom = null
     // A runtime swap clears authority before rechecking the roster. Never cache a workspace scope from that gap.
-    const checkingMember = resolvedInputs?.member?.crew && resolvedInputs.activation.readinessPolicy.authority_provider === null &&
-      !context.authorityAdmitted && !context.member?.problem
+    const checkingMember = context.crewMemberRequired && !context.authorityAdmitted && !context.member?.problem
     if (checkingMember && context.root && !context.resolutionFailed) {
       payload = { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source } }
     } else if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
