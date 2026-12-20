@@ -2,7 +2,7 @@
 // tool call: other sessions, sibling desks and background Git work must never inherit a process-wide switch.
 import { AsyncLocalStorage } from "node:async_hooks"
 import { spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { readToolCommits, recordToolCommit } from "../util/tool-commits.js"
@@ -77,12 +77,26 @@ function prepare(root, binding) {
   checkRemote()
   const prior = head === target ? null : pull(head)
   checkClean()
-  const lane = { head, base, publish }
+  const expected = new Map()
+  function capture(file, text) {
+    const rel = path.relative(root, file).split(path.sep).join("/")
+    const entry = read(["--literal-pathspecs", "ls-files", "-v", "--", rel])
+    requireSafe(!entry || entry.startsWith("H "), `Include ${rel} in this worktree's sparse checkout and verify the original before editing it.`)
+    requireSafe(!read(["--literal-pathspecs", "status", "--porcelain", "--", rel]),
+      `Inspect ${rel} before continuing: another writer changed it during this call.`)
+    expected.set(file, text)
+  }
+  function beforeStage() {
+    requireSafe(git(["diff", "--cached", "--quiet", head]).status === 0,
+      "Inspect the staged changes before continuing: another writer changed the index during this call.")
+  }
+  const lane = { head, base, publish, capture, beforeStage }
   function publish(top, commit) {
     try {
       checkRemote()
       checkLocal()
-      requireSafe(path.resolve(top) === root && git(["diff", "--cached", "--quiet", commit]).status === 0 && git(["diff", "--quiet"]).status === 0,
+      requireSafe(path.resolve(top) === root && [...expected].every(([file, text]) => readFileSync(file, "utf8") === text) &&
+        git(["diff", "--cached", "--quiet", commit]).status === 0 && git(["diff", "--quiet"]).status === 0,
         "Run git status: the staged paths or working files changed during the write.")
       requireSafe(git(["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", `${commit}:${ref}`], 60_000).status === 0,
         `Check git ls-remote origin ${ref}: Desk could not confirm the push.`)

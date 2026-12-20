@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import childProcess, { execFileSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -173,12 +173,25 @@ test("only a registered Git worktree of the selected solo desk can replace the c
   copyFileSync(join(lane, ".git"), join(forged, ".git"))
   env.CLAUDE_PROJECT_DIR = forged
   assert.equal(resolve().rootError.code, "desk_worktree_unavailable")
+  writeFileSync(join(forged, ".git"), `gitdir: ${join(primary, ".git")}\n`)
+  assert.equal(resolve().rootError?.code, "desk_worktree_unavailable")
   env.CLAUDE_PROJECT_DIR = lane
   const resolved = resolve().root
   mkdirSync(join(primary, "desks/bea"), { recursive: true })
   writeFileSync(join(primary, "_meta/desks.md"), "| alias | identity | path |\n|---|---|---|\n| bea | example | desks/bea |\n")
   writeFileSync(join(primary, "_meta/crew.json"), "{}")
   assert.equal(resolve().rootError.code, "desk_worktree_unavailable")
+  mkdirSync(join(lane, "_meta"))
+  writeFileSync(join(lane, "_meta/crew.json"), "{}")
+  assert.equal(resolve().rootError?.code, "desk_worktree_unavailable")
+  mkdirSync(join(lane, "desks"))
+  assert.equal(resolve().rootError?.code, "desk_worktree_unavailable")
+  copyFileSync(join(primary, "_meta/desks.md"), join(lane, "_meta/desks.md"))
+  env.DESK_PERSON = "bea"
+  assert.equal(resolve().member.person, "bea")
+  await fs.unlink(join(lane, "_meta/desks.md"))
+  await fs.unlink(join(lane, "_meta/crew.json"))
+  await fs.rmdir(join(lane, "_meta"))
   writeFileSync(env.DESK_REGISTRY, `| Crew | Local path | Repo |\n|---|---|---|\n| Team | ${primary} | sample/desk |\n`)
   const refusal = await server.callTool({ deskRoot: lane, name: "task_update", input: { ...task, desk: "Team", note: "no" },
     env: { ...env, DESK_PERSON: "bea" }, statusContext: { root: resolved }, person: "alex" })
@@ -249,6 +262,9 @@ test("unsafe worktrees refuse before editing and a named desk cannot redirect to
     assert.equal(provider.pushes.length, 0)
   }
   options.env.DESK = join(options.homeDir, "personal-desk")
+  options.env.DESK_PUBLICATION = "deferred"
+  await refused()
+  delete options.env.DESK_PUBLICATION
   assert.equal((await call("task_update", { ...task, desk: lane, note: "no" })).code, "card_tool_desk_not_registered")
   git(lane, "switch", "-q", "--detach")
   assert.match(JSON.stringify(await call("task_update", { ...task, note: "no" })), /detached/iu)
@@ -307,6 +323,40 @@ test("a provider reply for another head is not a publication receipt", async t =
   assert.equal(git(lane, "rev-parse", "HEAD"), base)
   assert.equal(result.desk_pr, undefined)
   assert.equal(provider.creates, 1)
+})
+
+test("a tracked log outside the sparse checkout cannot be replaced by a new log", async t => {
+  const { lane, call, provider } = fixture(t)
+  const first = await call("task_update", { ...task, log: "Keep this history" })
+  assert.equal(first.status, "logged")
+  git(lane, "sparse-checkout", "set", "--no-cone", "/track/existing/task.md", "/track/track.md")
+  const result = await call("task_update", { ...task, log: "Next" })
+  assert.equal(result.code, "desk_worktree_blocked")
+  assert.equal(existsSync(join(lane, "track/existing/log.md")), false)
+  assert.match(git(lane, "show", "HEAD:track/existing/log.md"), /Keep this history/u)
+  assert.equal(provider.pushes.length, 1)
+})
+
+for (const after of [false, true]) test(`a racing card edit ${after ? "after" : "before"} the task write cannot enter the PR`, async t => {
+  const { lane, call, provider } = fixture(t)
+  const file = join(lane, card)
+  const method = after ? "writeFile" : "readFile"
+  const original = fs[method]
+  let fired = false
+  t.mock.method(fs, method, async (name, ...args) => {
+    const result = await original(name, ...args)
+    if (!fired && name === file) {
+      fired = true
+      writeFileSync(file, `${readFileSync(file, "utf8")}\nAnother edit\n`)
+      if (!after) git(lane, "add", card)
+    }
+    return result
+  })
+  const answer = await call("task_update", { ...task, note: "mine" })
+  assert.equal(fired, true)
+  assert.equal(provider.pushes.length, 0)
+  assert.match(readFileSync(file, "utf8"), /Another edit/u)
+  assert.equal(after ? answer.status : answer.code, after ? "commit_unknown" : "desk_worktree_blocked")
 })
 
 test("a remote advance during the write holds the card without pushing or adopting the newer change", async t => {

@@ -598,6 +598,7 @@ function stagingAllowed(filePath, spawnGit) {
 function stageAndCommitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), cardBase) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
+  worktreePublication()?.beforeStage()
   const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { cardBase })
@@ -938,6 +939,7 @@ async function updateTrackRow({ filePath, slug, status, spawnGit }) {
     if (isGitRepository(path.dirname(trackFile), spawnGit) && hasUnstagedWork(path.dirname(trackFile), ["track.md"], spawnGit)) return null
     const next = setTaskState(await fs.readFile(trackFile, "utf8"), slug, String(status))
     if (next === null) return null
+    worktreePublication()?.capture(trackFile, next)
     await fs.writeFile(trackFile, next, "utf8")
     return trackFile
   } catch {
@@ -1376,6 +1378,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     assertCleanContentTarget(deskRoot, relPath(deskRoot, path.join(path.dirname(path.dirname(filePath)), "track.md")), contentAdmission, "task_update")
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
+  lane?.capture(filePath, serializeMarkdown(merged, newBody))
   if (logText !== undefined) logged = await appendLog()
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })

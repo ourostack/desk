@@ -69,7 +69,6 @@ import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
 import { isLinkedCheckout } from "../util/paths.js"
-import { worktreePublication } from "./worktree-publication.js"
 import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
@@ -1182,11 +1181,9 @@ async function pushRound({
   if (lock === null) return { result: { result: "busy" } }
   let observedHead = ""
   try {
-    // Only an explicitly queued legacy log can need this worker in a linked checkout. Never replay the branch.
-    // An unreadable preflight is not a missing push target: only Git positively saying there is none skips the round.
-    const linked = isLinkedCheckout(root)
-    if (linked && !logsMayBePending({ root, env })) return { result: { result: "skipped" } }
-    const pushable = !linked && !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
+    // A legacy marker identifies a checkout, not the bytes of a log. It cannot authorize publishing a held PR write.
+    if (isLinkedCheckout(root)) return { result: { result: "skipped" } }
+    const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
     await clock.sleep(debounceMs)
     // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
     await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
@@ -1235,7 +1232,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
  * Focus, pinned by `sync_worker.test.js`). `spawnWorker` is a test seam.
  */
 export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, logs = false, spawnWorker = defaultSpawnWorker }) {
-  if (worktreePublication()) return
+  if (isLinkedCheckout(root)) return
   if (logs) markLogsPending({ root, env })
   if (publicationDeferred(env)) return
   // Card commits from a checkout on a feature branch were already published to the default branch when they were written; a log entry's commit is the worker's to make.

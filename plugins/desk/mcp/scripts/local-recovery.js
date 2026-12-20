@@ -412,19 +412,23 @@ export async function runRecovery({
     const response = await client.request("tools/call", { name: report.operation, arguments: payload }, Math.min(Date.now() + dispatchTimeoutMs, totalDeadline))
     const result = toolPayload(response)
     report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload)
-    // Only an admitted queued log is accepted; a bare "logged" without it stays unexpected.
+    // A linked worktree publishes a log synchronously. Confirm its exact receipt and the log at the new HEAD.
     const queuedPath = result.status === "logged" && result.commit === "queued" ? result.path
       : result.status === "updated" && result.log?.commit === "queued" ? result.log.path : null
     report.git.headAfter = gitHead(root, env)
+    const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
+    const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
+      result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
+    const publishedLog = published && result.status === "logged" && logCommitState(root, env, result.path, report.git.headAfter) === "committed"
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
-    if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null)) {
+    if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
       throw failure("unexpected_tool_result")
     }
     report.effects.mutation = ["nothing_to_commit", "already_archived"].includes(result.status)
       ? "reported_complete" : "reported_applied"
-    const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const logOnly = result.status === "logged"
+    if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
       report.effects.log = logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
       report.queued = { path: queuedPath, state: logState, committer: options["publication"] === "deferred" ? "next_session_start" : "background_worker" }
@@ -435,7 +439,7 @@ export async function runRecovery({
       : report.git.headBefore !== null && report.git.headAfter !== null
         ? report.git.headBefore !== report.git.headAfter ? "observed" : "not_observed"
         : "unknown"
-    report.effects.push = status.sync === "no remote configured" ? "not_applicable" : options["publication"] === "deferred" ? "deferred" : "pending"
+    report.effects.push = published ? "pull_request" : status.sync === "no remote configured" ? "not_applicable" : options["publication"] === "deferred" ? "deferred" : "pending"
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {

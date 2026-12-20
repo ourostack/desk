@@ -12,6 +12,7 @@ import { pathExists } from "../util/fm.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushNote } from "../runtime/sync-worker.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 
 const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
@@ -35,13 +36,16 @@ export async function appendCardLog({ deskRoot, person, track, slug, text, child
   if (!(await pathExists(card))) {
     throw Object.assign(new Error(`task_update: Check the track and slug, then try again: task does not exist at ${deskRelativePath(deskRoot, card)}`), { code: "task_update_task_does_not_exist_at" })
   }
-  const file = path.join(path.dirname(card), LOG_FILE)
+  const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, LOG_FILE] })
   const rel = deskRelativePath(deskRoot, file)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
   const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
-  if (existsSync(file)) appendFileSync(file, entry)
-  else writeFileSync(file, `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n${entry}`)
+  const exists = existsSync(file)
+  const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
+  worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
+  if (exists) appendFileSync(file, entry)
+  else writeFileSync(file, `${header}${entry}`)
   written.set(file, digest(file))
   const onGit = isGitRepository(path.dirname(card), spawnGit)
   if (onGit) schedulePush({ root: deskRoot, logs: true })

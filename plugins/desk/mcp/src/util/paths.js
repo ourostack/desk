@@ -45,7 +45,7 @@ import * as os from "node:os"
 import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync, promises as fs } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { agencySessionPluginParents } from "./agency-session.cjs"
-import { isCrewWorkspace } from "../desk/crew-roster.js"
+import { isCrewWorkspace, readCrewRoster } from "../desk/crew-roster.js"
 import { deskForRepoOwner, repoOwnerOf } from "./desk-owner.js"
 
 // Raised only when no source names a desk at all, as opposed to an explicit
@@ -112,7 +112,9 @@ export function resolveDeskRootWithSource(options = {}) {
   const primary = path.dirname(checkout.commonDir)
   if (root !== checkout.top && (root !== primary || ["explicit-root", "host-session-root"].includes(selected.source))) return selected
   // A copied .git file also names the real common directory. Only Git's registration in that directory can vouch for this checkout.
-  if (!registeredWorktree(checkout) || isCrewWorkspace(primary) !== isCrewWorkspace(checkout.top)) {
+  const crew = isCrewWorkspace(primary) || isCrewWorkspace(checkout.top)
+  if (!registeredWorktree(checkout) || (crew && (!isCrewWorkspaceFolder(checkout.top) || !isCrewWorkspaceFolder(primary) ||
+      JSON.stringify(readCrewRoster(primary)) !== JSON.stringify(readCrewRoster(checkout.top))))) {
     throw Object.assign(new Error("Reopen the registered desk with its roster available: Desk cannot verify this linked checkout."), { code: "desk_worktree_unavailable", path: checkout.top, source: selected.source })
   }
   return { ...selected, root: checkout.top, worktree: { primary, gitDir: checkout.gitDir } }
@@ -365,7 +367,9 @@ function gitCheckoutOf(dir) {
       if (pointer === null) return null
       const gitDir = canonicalPath(path.resolve(current, pointer[1]))
       const common = readTextIfFile(path.join(gitDir, "commondir")).trim()
-      return { top: current, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir, ...(common ? { gitDir } : {}) }
+      // A gitfile pointing straight at the primary .git shares its index. Make it fail the registration check.
+      const linked = common || path.basename(gitDir) === ".git"
+      return { top: current, commonDir: common ? canonicalPath(path.resolve(gitDir, common)) : gitDir, ...(linked ? { gitDir } : {}) }
     }
     const parent = path.dirname(current)
     if (parent === current) return null

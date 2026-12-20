@@ -670,6 +670,20 @@ async function mixed(during, answer = MIXED, extra = []) {
 }
 const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n")
 
+test("a verified branch PR and the new committed log agree on successful worktree publication", async () => {
+  const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true }
+  const { report, exitCode } = await mixed(root => {
+    writeLog(root)
+    git(root, "add", answer.path)
+    git(root, "commit", "-m", "log")
+    answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+    answer.desk_root = root
+  }, answer)
+  assert.equal(report.effects.log, "observed")
+  assert.equal(report.effects.push, "pull_request")
+  assert.equal(exitCode, 0)
+})
+
 test("mixed update, log still pending after the card commit: card observed, log queued, exit 2", async () => {
   const { report, exitCode } = await mixed((root) => { commitCard(root); writeLog(root) })
   assert.equal(report.effects.commit, "observed")
