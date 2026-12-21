@@ -1,10 +1,8 @@
 "use strict";
 
-// Copilot postToolUse safety-net check (#2375): when an unattended or autopilot coordinator spawns >=2 parallel lanes
-// (background `task` subagents and/or coordinated app children) without an active session safety-net automation, prompts
-// attachment once (atomically deduplicated across concurrent hook processes), flags watchdog cadences (<30m), watchdog
-// prompt phrasing, and consecutive read-only scheduled wakes, reconciles attachment and clears, and emits one
-// terminal-cleanup reminder only when every tracked lane has positive terminal evidence.
+// Checks existing automations for polling and reminds their creator to clean up
+// after every tracked lane has positive terminal evidence. Never requests a timer
+// just because lanes exist.
 // Host-capability-aware, fail-open, read-only toward host APIs (never schedules or blocks from a hook).
 const fs = require("node:fs");
 const os = require("node:os");
@@ -36,9 +34,6 @@ const DESK_WRITE_TOOLS = new Set([
   "track_create", "track_update", "friction_add", "lesson_add", "desk_save",
   "note", "improvement_open", "improvement_next", "improvement_update",
 ]);
-const UNATTENDED_INTENT = /\b(?:overnight|logging off|stepping away|go to sleep|going to bed|unattended|while i(?:'m| am) away|autonomous(?:ly)?)\b/iu;
-const NO_SCHEDULE = /\b(?:no safety[- ]?net|don['’]?t schedule|do not schedule|no schedule|no (?:session )?automation|stop scheduling|without a safety[- ]?net|skip(?:ping)? (?:the )?safety[- ]?net|don['’]?t attach a safety[- ]?net|stop coordinating|stop all lanes)\b/iu;
-const ALLOW_SCHEDULE = /\b(?:attach|set|add|enable|use|turn on)\s+(?:a\s+|the\s+)?(?:safety[- ]?net|session automation|schedule)\b/iu;
 const NEGATED_WATCHDOG = /\b(?:not|never|no|avoid|don['’]?t\s+\w+)\s+(?:(?:be|act\s+as|run\s+as|send|emit|post|log|become|rot\s+into)\s+)?(?:a\s+|an\s+)?(?:(?:passive|idle|frozen|polling|periodic|all[- ]green|status)\s+){0,2}(?:watchdog|heartbeat|poll(?:ing)?|peek(?:ing)?)\b/giu;
 const PASSIVE_TIMER_PHRASE = /\b(?:check status and report|go back to sleep|wait for the next (?:wake|tick))\b/iu;
 const WATCHDOG_PHRASE = /\b(?:watchdog|heartbeat|poll(?:ing)?|peek(?:ing)?|check status and report|wait for the next (?:wake|tick)|go back to sleep)\b/iu;
@@ -186,11 +181,9 @@ function advanceEpisode(s) {
   if (total === 0) return;
   const open = [...s.subagents.values()].filter(x => !x.done).length + [...s.children.values()].filter(x => !x.done).length;
   if (open === 0 && s.episodeSafetyNetId === null && s.episodeCleared) {
-    s.episode += 1;
     s.subagents.clear();
     s.children.clear();
     s.episodeCleared = false;
-    s.promptedEpisode = false;
   }
 }
 
@@ -202,12 +195,7 @@ function foldEvent(s, e, sessionId, cwd, eventTime) {
     const hasSave = d.tools.some(item => plain(item) && text(item.name) && /(?:^|[^a-z_])save_session_automation$/u.test(item.name));
     s.capability = hasSave ? "available" : "unavailable";
   }
-  if (e.type === "session.mode_changed" && text(d.newMode)) s.mode = d.newMode.toLowerCase();
-  if (e.type === "session.mode_notice_delivered" && text(d.mode)) s.mode = d.mode.toLowerCase();
-  if (e.type === "assistant.turn_start" && text(d.agentMode)) s.mode = d.agentMode.toLowerCase();
   if (e.type === "user.message") {
-    if (text(d.agentMode)) s.mode = d.agentMode.toLowerCase();
-    if (d.isAutopilotContinuation === true) s.mode = "autopilot";
     if (isScheduledWake(d)) {
       const msgId = text(d.messageId) ? d.messageId : text(e.id) ? e.id : null;
       if (!msgId || !s.activeWake || s.activeWake.msgId !== msgId) {
@@ -217,9 +205,6 @@ function foldEvent(s, e, sessionId, cwd, eventTime) {
       }
     } else if (d.isAutopilotContinuation !== true) {
       if (!d.source && text(d.content)) {
-        if (UNATTENDED_INTENT.test(d.content)) s.unattendedIntent = true;
-        if (NO_SCHEDULE.test(d.content)) s.noSchedule = true;
-        else if (ALLOW_SCHEDULE.test(d.content)) s.noSchedule = false;
         s.activeWake = null;
         s.consecutiveNoOpWakes = 0;
       } else if (text(d.source) && s.activeWake) {
@@ -246,9 +231,6 @@ function foldEvent(s, e, sessionId, cwd, eventTime) {
       s.episodeCleared = true;
       advanceEpisode(s);
     }
-  }
-  if (e.type === "hook.end" && d.hookType === "postToolUse" && text(d.output?.additionalContext) && d.output.additionalContext.includes(TAG) && d.output.additionalContext.includes("parallel lanes")) {
-    s.promptedEpisode = true;
   }
 }
 
@@ -278,17 +260,12 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
   const s = {
     envelope: false,
     capability: "unknown",
-    mode: "interactive",
-    unattendedIntent: false,
-    noSchedule: false,
     calls: new Map(),
     wake: createWakeTracker(payload.sessionId),
     subagents: new Map(),
     children: new Map(),
-    episode: 1,
     episodeSafetyNetId: null,
     episodeCleared: false,
-    promptedEpisode: false,
     wakeSeq: 0,
     activeWake: null,
     consecutiveNoOpWakes: 0,
@@ -328,7 +305,7 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
     if (shortCadence || watchdogPrompt) {
       if (text(payload.toolCallId) && !claimOnce(env, payload.sessionId, `watchdog-${safeKey(payload.toolCallId)}`)) return {};
       const whyItHurts = "Why that hurts: background subagents and child sessions already deliver automatic completion notifications, so clock-paced polling burns turns printing heartbeats and stalls unblocked work behind timer ticks.";
-      const insteadAndWhy = "What to do instead and why: keep pulling ready work right now (desk_ready or the repo's pull queue) so capacity stays full; use an attached bash(mode=\"async\") waiter for bounded CI/post-merge waits (wakes immediately on completion with zero wasted turns) or a deterministic zero-token `when` gate for pure checks (plugins/desk/docs/schedules.md); and keep a 45–60 min living safety net strictly for crash/drop recovery that acts or refills capacity immediately on wake, stays quiet when live lanes already own every open bar, and gets its prompt updated as work lands.";
+      const insteadAndWhy = "What to do instead and why: keep pulling ready work right now (desk_ready or the repo's pull queue); use an attached bash(mode=\"async\") waiter for bounded CI/post-merge waits or a deterministic zero-token `when` gate for pure checks (plugins/desk/docs/schedules.md). Process recovery belongs outside the failed worker, not in an unconditional timer per coordinator.";
       if (shortCadence && watchdogPrompt) {
         return {
           additionalContext: `${TAG} This ${minutes}-min automation is set up as a polling watchdog rather than a crash/drop safety net. ${whyItHurts} ${insteadAndWhy}`,
@@ -350,14 +327,6 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
   const openLanes = [...s.subagents.values()].filter(x => !x.done).length + [...s.children.values()].filter(x => !x.done).length;
   const liveWake = activeSessionWake(s.wake, at);
 
-  if (openLanes >= LANE_THRESHOLD && (s.mode === "autopilot" || s.unattendedIntent) && !s.noSchedule && liveWake === null && !s.promptedEpisode) {
-    if (!claimOnce(env, payload.sessionId, `attach-ep${s.episode}`)) return {};
-    const reason = s.mode === "autopilot" ? "autopilot mode" : "an unattended run";
-    return {
-      additionalContext: `${TAG} You are coordinating ${openLanes} parallel lanes in ${reason} with no active session safety-net automation. Why add one: background subagents and child sessions already deliver automatic completion notifications, so a 45–60 min living safety net is strictly a crash/drop backstop outside the control loop (not a short polling watchdog). Call save_session_automation once at 45–60 min naming the concrete recovery or capacity-refill action to take on wake, update its prompt as work lands, and clear it with save_session_automation({ clear: true }) once all lanes finish.`,
-    };
-  }
-
   if (totalLanes >= LANE_THRESHOLD && openLanes === 0 && liveWake !== null && s.episodeSafetyNetId === liveWake.id) {
     if (!claimOnce(env, payload.sessionId, `cleanup-${liveWake.id}`)) return {};
     return {
@@ -371,7 +340,7 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
     if (noOpStreak >= NOOP_WAKE_THRESHOLD) {
       if (!claimOnce(env, payload.sessionId, `noop-wake-${s.activeWake.seq}`)) return {};
       return {
-        additionalContext: `${TAG} ${noOpStreak} consecutive scheduled wakes ran read-only with no mutating or launching action, which means this safety net is behaving like a peek-log-sleep watchdog. Why that hurts: background subagents and child sessions already deliver automatic completion notifications, so clock-paced status peeks burn turns on empty heartbeats while unblocked work waits behind timer ticks. What to do instead and why: pull and launch or fix ready work right now on this wake (desk_ready or the repo's pull queue); move bounded CI/post-merge waits onto an attached bash(mode="async") waiter (wakes immediately on completion with zero wasted turns) or pure checks behind a deterministic zero-token \`when\` gate (plugins/desk/docs/schedules.md); and keep a 45–60 min living safety net strictly for crash/drop recovery (updating its prompt as work lands, staying quiet while live lanes own every open bar, or clearing it with save_session_automation({ clear: true }) once no work remains).`,
+        additionalContext: `${TAG} ${noOpStreak} consecutive scheduled wakes ran read-only with no mutating or launching action, which means this safety net is behaving like a peek-log-sleep watchdog. Why that hurts: background subagents and child sessions already deliver automatic completion notifications, so clock-paced status peeks burn turns on empty heartbeats while unblocked work waits behind timer ticks. What to do instead and why: pull and launch or fix ready work right now on this wake (desk_ready or the repo's pull queue); move bounded CI/post-merge waits onto an attached bash(mode="async") waiter or pure checks behind a deterministic zero-token \`when\` gate (plugins/desk/docs/schedules.md). Clear an obsolete automation with save_session_automation({ clear: true }); do not replace it merely because lanes exist.`,
       };
     }
   }

@@ -4,14 +4,14 @@ A schedule sends one prompt to a session every N minutes without the app's sessi
 
 ## Safety nets, never watchdogs
 
-A recurring schedule is a **safety net**, never a **watchdog** ([`coordinating-lanes`](../skills/coordinating-lanes/SKILL.md#safety-nets-never-watchdogs-aint-no-rest-for-the-wicked)).
+Use schedules for actual scheduled jobs or concrete missed-work conditions. A coordinator does not need its own timer merely because it has lanes ([`coordinating-lanes`](../skills/coordinating-lanes/SKILL.md#safety-nets-never-watchdogs-aint-no-rest-for-the-wicked)). Completion and review events keep the existing author with the work; process recovery belongs to the host, outside the worker that can fail. Pull ready work in the live turn rather than behind the next tick.
 
 | Pattern | Cadence | Role | On wake |
 | --- | --- | --- | --- |
 | **Watchdog (forbidden)** | 5–15 min polling timer | Acts as the control loop | Stops working, wakes on a clock, peeks at status, logs "still waiting / all green", and goes back to sleep. |
-| **Safety net (required)** | 30–60 min (default `45` min) | Crash/drop backstop outside the event-driven control loop | Catches dead lanes, dropped handoffs, or silent holds and **acts or refills capacity immediately** (use a zero-token `when` gate for pure checks; never an "all green" heartbeat). |
+| **Conditional recovery** | Existing check's cadence | Deterministic missed-work detection | A zero-token `when` gate wakes the existing owner for actionable work or reports a broken check. |
 
-**To move a coordinator's safety net off its app automation:** add `{ "name": "<session name> safety net", "session": "<session id>", "prompt": "<the automation's prompt text>", "everyMinutes": 45 }` to `schedules` in `schedules.json` (below), run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` to see its next run, and clear the app automation once the first prompt has landed.
+**An obsolete app watchdog needs retiring, not moving.** Keep real scheduled jobs. For missed work, first identify the concrete actionable condition and gate the existing check with `when` (below); copying an unconditional status prompt to Desk only moves the waste.
 
 ```sh
 node <state>/ouroboros-skills/desk/drains/run.mjs schedule poll     # print the prompts that are due
@@ -27,11 +27,12 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 
 ```json
 { "schedules": [
-  { "name": "epoch 3 safety net", "session": "<session id>", "prompt": "Safety net: recover stalled or dropped lanes, land green pull requests, and launch the next ready work immediately.", "everyMinutes": 45 }
+  { "name": "missed work", "session": "<session id>", "prompt": "Act on the detected unfinished work.", "everyMinutes": 45,
+    "when": ["node", "<existing check>"] }
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more; `30`–`60`, default `45`, for a safety net) are required; `when`, `whenEveryMinutes`, `whenTimeoutSeconds`, and `lease` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when) and [Scoped handoff cutovers with `lease`](#scoped-handoff-cutovers-with-lease). `name` defaults to the session id and must be unique, so give each schedule on one session its own. Static cutover fields (`cutover`, `cutovers`, `from`, `to`, `confirmedAt`, `transferredFrom`, `leaseToken`, `transferToken`) are rejected anywhere in `schedules.json` because only a verified exclusive Git lease transfer authorizes a cutover. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would stop a safety net. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes`, `whenTimeoutSeconds`, and `lease` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when) and [Scoped handoff cutovers with `lease`](#scoped-handoff-cutovers-with-lease). `name` defaults to the session id and must be unique, so give each schedule on one session its own. Static cutover fields (`cutover`, `cutovers`, `from`, `to`, `confirmedAt`, `transferredFrom`, `leaseToken`, `transferToken`) are rejected anywhere in `schedules.json` because only a verified exclusive Git lease transfer authorizes a cutover. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would lose work. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
 
 ## How a schedule runs
 
