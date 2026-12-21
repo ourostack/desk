@@ -31,7 +31,7 @@ Put evidence in Delivered. Record the answer later with task_signoff, never in t
 
 ## Authority
 
-Authority follows the human's verb and surface owner; an instruction not to write overrides every capture habit (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Agent storage has retention (`task-lifecycle`): run unasked; verify reclaimed space, not exit. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"): before reporting an auth, permission, fork/PR or click blocker, exhaust host credentials and tools unread (env tokens, git helpers, keyrings, daemons), verify child claims and never paste expiring auth URLs. Ari sign-in: `shepherd signin queue`, carry on.
+Authority follows the human's verb and surface owner; an instruction not to write overrides every capture habit (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Agent storage has retention (`task-lifecycle`): run unasked; verify reclaimed space, not exit. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"): before reporting an auth, permission, fork/PR or click blocker, exhaust host credentials and tools unread (env tokens, git helpers, keyrings, daemons), verify child claims and never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
 ## Cite every factual claim
 
