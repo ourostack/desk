@@ -1,1 +1,0 @@
-Lane briefs now ask "How would a person first notice this broke? Add the check that notices first." ([work-orchestration](skills/work-orchestration/SKILL.md)), so a lane that fixes a bug also adds the check that catches it next time, and names it on the pull request's `Caught by:` line.

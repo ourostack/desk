@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1383 — 2026-12-21
+
+Lane briefs now ask "How would a person first notice this broke? Add the check that notices first." ([work-orchestration](skills/work-orchestration/SKILL.md)), so a lane that fixes a bug also adds the check that catches it next time, and names it on the pull request's `Caught by:` line.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1382 — 2026-12-20
 
 Desk's MCP server now vendors Ouro UI v1.3.1299, moved by Ouro Current.
