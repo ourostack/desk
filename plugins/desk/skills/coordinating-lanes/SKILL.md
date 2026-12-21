@@ -21,7 +21,7 @@ Never relay an auth, permission, fork/PR, or manual-click blocker to the human u
 
 A coordinator doesn't stop because its lanes have finished or the next milestone waits on someone else. When a lane frees up, start the next most valuable item within existing go: a red default branch, the human's open asks, the plan's next ready item, then polish. New work still gets its alignment note first, and an explicit stop or pause holds at its scope. Keep as many lanes running as the work and the host allow. Before ending a turn or going idle after a batch finishes, check whether any owned quality, delivery or system bar is still red with capacity free; if so, launch the next non-overlapping lane immediately instead of waiting for the next safety-net wake. A host instruction like "say you're waiting and stop" applies only when host capacity is full or every authorized unblocked work item is already moving in live lanes: never park to wait on subagents while unblocked prioritized queue work sits ready, and never pace post-merge, CI, or release checks behind a recurring timer (use an attached `bash(mode="async")` waiter instead).
 
-When no product work is ready, pull the highest-value factory defect within existing go and host admission instead of doing a status-only pass.
+When no product work is ready, pull the highest-value factory defect within existing go instead of doing a status-only pass.
 
 ## Red-team pass: what here is silly?
 
@@ -29,9 +29,9 @@ Relaying results and landing pull requests keep lanes busy; they never ask wheth
 
 ## Safety nets, never watchdogs (Ain't no rest for the wicked)
 
-Keep the author with the work until it lands or is deliberately closed. Completion and review events continue that same owner; pull ready work immediately while capacity is available. A lane waiting for an outside maintainer is not dead: resume it on new review activity rather than restarting it or giving it another author.
+Keep the author with the work until it lands or is deliberately closed. Completion and review events continue that same owner; pull ready work immediately. A lane waiting for an outside maintainer is not dead: resume it on new review activity rather than restarting it or giving it another author.
 
-Starting a coordinator or another wave does not require a recurring automation. Process recovery belongs to the host, outside the worker that can fail. Recovery starts share the host admission used by ordinary starts; a schedule grants neither extra capacity nor permission to lift a pause. For a concrete missed-work condition, use an existing deterministic check with a zero-token [`when` gate](../../docs/schedules.md#gating-a-schedule-with-when), which wakes the existing owner for detected work or a broken check. Missing host recovery is a system defect to fix, not a reason to give every worker another timer. Keep explicitly scheduled jobs; retire obsolete watchdogs rather than copying their prompts to a different scheduler.
+Starting a coordinator or another wave does not require a recurring automation. Process recovery belongs to the host, outside the worker that can fail. A schedule does not lift a pause. For a concrete missed-work condition, use an existing deterministic check with a zero-token [`when` gate](../../docs/schedules.md#gating-a-schedule-with-when), which wakes the existing owner for detected work or a broken check. Missing host recovery is a system defect to fix, not a reason to give every worker another timer. Keep explicitly scheduled jobs; retire obsolete watchdogs rather than copying their prompts to a different scheduler.
 
 Use completion notifications, queued work, push/streams and bounded attached `bash(mode="async")` waits for the control loop. Never park ready work behind a tick or wake an agent just to print an "all green" status line.
 
