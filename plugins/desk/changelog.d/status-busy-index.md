@@ -1,0 +1,1 @@
+When another session holds the search index open for writing, opening it could freeze `desk_status` for five seconds. Desk now gives up that wait after 20 ms. Search can read the files directly and try the index again on the next request.
