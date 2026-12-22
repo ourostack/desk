@@ -15,7 +15,7 @@ import * as path from "node:path"
 import { pathToFileURL } from "node:url"
 
 import "../_isolated_env.mjs"
-import { processAlive } from "../../../../../plugins/desk/mcp/src/factory/process-lock.js"
+import { processAlive } from "../../../../../plugins/desk/mcp/src/factory/loop-worker-state.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const LOOP_WORKER = pathToFileURL(path.resolve(import.meta.dirname, "../../../../../plugins/desk/mcp/src/factory/loop-worker.js")).href

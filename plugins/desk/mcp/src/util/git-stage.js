@@ -16,7 +16,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
-import { budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
+import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 
@@ -79,7 +79,7 @@ function run(spawnGit, root, args, extra = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
   if (fast !== null) return fast
   const timeout = extra.timeout ?? (spawnGit.budgeted ? COMMIT_RETRY_TIMEOUT_MS : GIT_TIMEOUT_MS)
-  const once = (limit = timeout) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", ...extra, timeout: limit })
+  const once = (limit = timeout) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, ...extra, timeout: limit })
   let result = once()
   if (READ_ONLY.has(args[0]) && timedOut(result) && !spawnGit.budgeted) return once(timeout * 3)
   if (!LOCK_RETRY_READS.has(args[0]) || result?.error || yieldsGitLock()) return result

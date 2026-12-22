@@ -17,19 +17,22 @@ process.stdin.on("data", c => { raw += c; }).on("end", () => {
 
 function main(argv = process.argv, stdin = process.stdin, io = { stdout: process.stdout, stderr: process.stderr, env: process.env }, deadlineMs = DEADLINE_MS) {
   const host = argv[2];
-  const finish = () => process.exit(0);
+  const finish = diagnostic => {
+    if (diagnostic) io.stderr.write(`[desk-turn-end] unverified: ${diagnostic}\n`);
+    process.exit(0);
+  };
   if (!["copilot", "claude"].includes(host)) { io.stderr.write("[desk-turn-end] unverified: unknown_host\n"); finish(); return; }
   let settled = false, stop = () => {};
   const settle = (diagnostic, output) => {
     if (settled) return;
     settled = true;
     stop();
-    if (diagnostic) io.stderr.write(`[desk-turn-end] unverified: ${diagnostic}\n`);
-    if (output) io.stdout.write(JSON.stringify(output));
-    finish();
+    // Copilot ignores a partial JSON decision. A pipe can still be flushing when write returns.
+    if (output) return io.stdout.write(JSON.stringify(output), error => finish(error ? "output_unavailable" : null));
+    finish(diagnostic);
   };
   // The deadline counts from process start, so a slow node boot spends it too.
-  setTimeout(() => settle("deadline"), Math.max(0, deadlineMs - process.uptime() * 1000));
+  setTimeout(() => settled ? finish("deadline") : settle("deadline"), Math.max(0, deadlineMs - process.uptime() * 1000));
   require("./factory-end.cjs").readInput(stdin).then(payload => {
     if (payload === null) return settle("input_unavailable");
     const child = spawn(process.execPath, ["-e", CHILD], { stdio: ["pipe", "pipe", "ignore"], env: io.env, windowsHide: true });

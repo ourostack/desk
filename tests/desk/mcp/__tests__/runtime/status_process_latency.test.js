@@ -1,16 +1,20 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { fork, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamTransport } from "./_in_process_desk.js"
+import { finishStatusFixture } from "./_status_diagnostics.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
+import { indexDbPath } from "../../../../../plugins/desk/mcp/src/db/init.js"
+import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 
-for (const phase of ["rootStatus"]) {
-test(`actual MCP and controller processes retain 200 ms status/list/ping caps through blocked ${phase} and late destination`, async (t) => {
+const phase = "rootStatus"
+for (const busyIndex of [false, true]) {
+test(`actual MCP and controller processes retain 200 ms status/list/ping caps through blocked ${phase} and late destination${busyIndex ? " with a busy search index" : ""}`, async (t) => {
   const base = await mkTempRoot("status-process-")
   const home = path.join(base, "home")
   const a = path.join(home, "desk")
@@ -87,29 +91,44 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     child.once("close", (code) => resolve(code))
   })
   const client = new Client({ name: "status-process-test", version: "1" })
-  t.after(async () => {
-    await client.close()
-    child.stdin.end()
-    assert.equal(await exited, 0, stderr)
-    assert.deepEqual(closedReport?.children, 0, "all exact-owned status readers and controllers must close")
-    assert.equal(closedReport.maxReaders, 1, "status calls must never pile up concurrent reader processes")
-    t.diagnostic(JSON.stringify({ owningMcpPid: child.pid, ownedChildrenAfterClose: closedReport.children,
-      inspectedPid: closedReport.inspected, maxReaders: closedReport.maxReaders, exitCode: 0 }))
-  })
-  await client.connect(new StreamTransport({ toServer: child.stdin, fromServer: child.stdout }))
   const statusTimes = []
+  let destination = "A"
+  let slowest
+  t.after(() => finishStatusFixture({
+    close: async () => {
+      await client.close()
+      child.stdin.end()
+      assert.equal(await exited, 0, stderr)
+      assert.deepEqual(closedReport?.children, 0, "all exact-owned status readers and controllers must close")
+      assert.equal(closedReport.maxReaders, 1, "status calls must never pile up concurrent reader processes")
+      t.diagnostic(JSON.stringify({ owningMcpPid: child.pid, ownedChildrenAfterClose: closedReport.children,
+        inspectedPid: closedReport.inspected, maxReaders: closedReport.maxReaders, exitCode: 0 }))
+    },
+    publish: () => {
+      t.diagnostic(JSON.stringify({ slowest }))
+      if (process.env.DESK_STATUS_DIAGNOSTICS === "1" && process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT) {
+        appendFileSync(process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT, `${JSON.stringify({ scenario: t.name, statusTimes })}\n`)
+      }
+    },
+  }))
+  await client.connect(new StreamTransport({ toServer: child.stdin, fromServer: child.stdout }))
   const status = async () => {
-    const start = Date.now()
+    const start = performance.now()
     const response = await client.callTool({ name: "desk_status", arguments: { detail: true } })
-    assert.ok(Date.now() - start < 200, `actual process status exceeded cap: ${Date.now() - start} ms; ${stderr}`)
-    statusTimes.push(Date.now() - start)
+    const sample = { call: statusTimes.length + 1, destination, wallMs: performance.now() - start, dispatch: response._meta?.dispatch }
+    statusTimes.push(sample)
+    if (!slowest || sample.wallMs > slowest.wallMs) slowest = sample
+    assert.ok(Number.isFinite(sample.dispatch?.cpuMs), "desk_status must return its MCP process timing")
+    assert.ok(sample.wallMs < 200, `actual process status exceeded cap: ${JSON.stringify(sample)}; ${stderr}`)
     return JSON.parse(response.content[0].text)
   }
   const current = async (root, requireSeam = false) => {
     const deadline = Date.now() + 15000
     while (Date.now() < deadline) {
       const value = await status()
-      if (value.root?.path === root && value.write_scope !== undefined && (!requireSeam || existsSync(marker))) return value
+      if (value.root?.path === root && value.write_scope !== undefined && (!requireSeam || existsSync(marker))) {
+        if (!busyIndex || root !== b || value.search?.index_error === "SQLITE_BUSY") return value
+      }
       if (value.root?.path && value.root.path !== root) {
         assert.equal(value.root.path, a, "only the still-admitted A context may be shown while B is unresolved")
         assert.equal(value.admission.phase, "resolving_inputs")
@@ -146,13 +165,22 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     assert.ok(Date.now() < idleDeadline, `admission never settled on A; ${stderr}`)
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
+  // Hold the new desk's index through the first real open. A synchronous SQLite wait also blocks unrelated status replies.
+  if (busyIndex) {
+    const state = path.join(b, ".state")
+    mkdirSync(state, { recursive: true })
+    const writer = new Database(indexDbPath(state))
+    t.after(() => writer.close())
+    writer.exec("BEGIN EXCLUSIVE")
+  }
+  destination = "B"
   writeFileSync(config, JSON.stringify({ schema_version: 1, desk: { root: b, state_branch: "main" },
     desk_runtime: { semantic: "unsupported" } }))
   const second = await current(b)
   assert.equal(second.root.path, b)
   assert.equal(second.write_scope.mode, "workspace")
   assert.notEqual(second.status_detail_from, first.status_detail_from)
-  t.diagnostic(JSON.stringify({ phase, maxStatusMs: Math.max(...statusTimes), statusCalls: statusTimes.length,
+  t.diagnostic(JSON.stringify({ phase, maxStatusMs: slowest.wallMs, statusCalls: statusTimes.length,
     controlMs, capMs: 200, currentDestinationAfterReplacement: true,
     fields: ["state", "root.path", "write_scope.mode", "status_detail_from"] }))
 })

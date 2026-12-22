@@ -21,16 +21,14 @@
 // witnessed shared quota leaves no evaluation launch now (spent, or held back for the ledger's unused triage windows).
 //
 // It starts nothing in a headless factory session, with the loop switched off (`DESK_FACTORY_LOOP`), without factory
-// state, with no request waiting, or while a loop worker holds its lock and is younger than the worker's own hard
-// stop. The kick changes no budget rule: the worker it starts runs the same evaluator step, under the same daily cap,
-// sign-in probe and billing rules (`disabled_would_bill` stays the person's decision), and a busy worker answers
-// `busy` as before. Answers are codes only.
+// state, with no request waiting, or while a loop worker is running (`runningWorkers`). The kick changes no budget rule: the worker it starts runs the same evaluator step, under the same daily cap,
+// sign-in probe and billing rules (`disabled_would_bill` stays the person's decision), and a worker that
+// finds another running answers `busy`. Answers are codes only.
 //
 // `src/factory/**` imports only `node:` built-ins and other `src/factory/` files; the launcher is a path, not an import.
 
 import { spawn as nodeSpawn } from "node:child_process"
 import { createRequire } from "node:module"
-import { promises as fsp } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -38,16 +36,12 @@ import { isHeadlessFactorySession } from "./headless-flag.js"
 import { MAX_HEADLESS_JOBS_PER_DAY } from "./headless.js"
 import { evaluationQuotaOpen } from "./headless-ledger.js"
 import { dueStep } from "./loop-status.js"
-import { processAlive } from "./process-lock.js"
+import { runningWorkers } from "./loop-worker-state.js"
 import { factoryStateRoot, listEvaluationRequests, readStatus, updateStatus } from "./outbox.js"
 import { contextEvaluationDue } from "./context-run.js"
 
 const { isLoopEnabled } = createRequire(import.meta.url)("./loop-switch.cjs")
 
-/** The loop worker's lock file name under `<state>/locks/` (`loop-worker.js`). */
-export const LOOP_LOCK_NAME = "loop-worker.running"
-/** A worker lock younger than this is a worker still running (the launcher's hard stop is 22 minutes, and a worker granted facts-scan time rewrites its lock then, with less than this left to run); an older one is left to the worker's own takeover. */
-export const KICK_LOCK_AGE_MS = 22 * 60 * 1000
 /** The launcher the kick starts, the one the session-start hook starts. */
 export const LOOP_START_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "hooks", "loop-start.cjs")
 export const LOOP_SCOPE_ENV = "DESK_FACTORY_LOOP_SCOPE"
@@ -121,29 +115,11 @@ export async function evaluationKickDue(env, { now = Date.now(), readStatusImpl 
     }
     const diagnostic = contextHeld === null ? {} : { context_held: contextHeld }
     if (newest === null && !contextDue) return { due: false, reason: "no_requests", ...diagnostic }
-    if (await workerRunning(root, now)) return { due: false, reason: "worker_running", ...diagnostic }
+    if ((await runningWorkers(root)).length > 0) return { due: false, reason: "worker_running", ...diagnostic }
     const due = contextDue || evaluateDue(status, new Date(now), { newWorkAt: newest, kick: true })
     return { due, reason: due ? "due" : "not_due", ...context, ...diagnostic }
   } catch {
     return { due: false, reason: "unreadable" }
-  }
-}
-
-async function workerRunning(root, now) {
-  try {
-    const locks = path.join(root, "locks")
-    // Windows reports ENOENT for a leaf below a non-directory too.
-    if (!(await fsp.lstat(locks)).isDirectory()) {
-      throw Object.assign(new Error("Make the factory loop locks path a directory: it is not one"), { code: "evaluate_kick_make_the_factory_loop_locks" })
-    }
-    const file = path.join(locks, LOOP_LOCK_NAME)
-    if (now - (await fsp.lstat(file)).mtimeMs >= KICK_LOCK_AGE_MS) return false
-    let pid = null
-    try { pid = JSON.parse(await fsp.readFile(file, "utf8")).pid } catch { /* not named yet */ }
-    return !Number.isSafeInteger(pid) || pid <= 0 || processAlive(pid)
-  } catch (error) {
-    if (error.code === "ENOENT") return false
-    throw error
   }
 }
 

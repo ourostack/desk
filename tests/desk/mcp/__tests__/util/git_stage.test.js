@@ -81,7 +81,7 @@ test("a read-only repository observation retries a transient lock with the same 
     const found = isGitRepository("/owned-read-probe", (command, args, options) => {
       assert.equal(command, "git")
       assert.deepEqual(args, ["-C", "/owned-read-probe", "rev-parse", "--is-inside-work-tree"])
-      assert.deepEqual(options, { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+      assert.deepEqual(options, { windowsHide: true, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10_000 })
       return ++dispatches === 1
         ? { status: 128, stdout: "", stderr: "fatal: cannot lock ref during owned read" }
         : { status: 0, stdout: "true\n", stderr: "" }
@@ -1681,4 +1681,25 @@ test("#2154: when the checkout genuinely leaves main and read-back is unknown, s
   assert.match(result.stderr, /the checkout left main while the hooks ran \(HEAD is now on elsewhere\)/u)
   assert.match(result.stderr, /Desk did not move main, but HEAD could not be confirmed unchanged/u)
   assert.doesNotMatch(result.stderr, /^nothing was committed:/u)
+})
+
+test("a save another commit to the same file beats is read again and committed on top of it", async () => {
+  const root = await mkTempRepo()
+  const file = path.join(root, "a.txt")
+  await fs.writeFile(file, "base\n")
+  git(root, ["add", "a.txt"])
+  git(root, ["commit", "-q", "-m", "base"])
+  // While the save's own hook runs, another writer commits the file once, and a later edit is staged over it.
+  await fs.writeFile(path.join(root, ".git/hooks/pre-commit"), `#!/bin/sh
+[ -e .git/raced ] && exit 0
+: > .git/raced
+unset GIT_INDEX_FILE
+echo theirs > a.txt && git add a.txt && git commit -q -m theirs && echo latest > a.txt && git add a.txt
+`, { mode: 0o755 })
+  await fs.writeFile(file, "ours\n")
+  git(root, ["add", "a.txt"])
+  assert.deepEqual(commitPaths(root, ["a.txt"], "ours", spawnSync), { ok: true, stderr: "" })
+  assert.equal(git(root, ["log", "--format=%s"]), "ours\ntheirs\nbase\n")
+  assert.equal(git(root, ["show", "HEAD^:a.txt"]).trim(), "theirs")
+  assert.equal(git(root, ["show", "HEAD:a.txt"]).trim(), "latest")
 })

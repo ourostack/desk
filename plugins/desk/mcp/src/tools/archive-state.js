@@ -6,8 +6,8 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
-import { operationAnswer } from "../util/cas-commit.js"
-import { indexEntries, commitIndexPaths } from "../util/git-stage.js"
+import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
+import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
@@ -15,7 +15,7 @@ import { setTaskArchiveLinks } from "./track-row.js"
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args, options.input, options.env) : null
-  return fast ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, ...options })
+  return fast ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options })
 }
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")
@@ -79,6 +79,16 @@ function destinationVacant(git, archiveDir) {
   if (entries.length || headEntries(git, archiveDir).length)
     throw Object.assign(new Error("task_archive: Remove or rename what occupies the archive destination, then run it again: archive destination is occupied in HEAD or the index (including a staged deletion); nothing was moved"), { code: "task_archive_archive_destination_is_occupied_in" })
 }
+const changedWhileRead = () => Object.assign(new Error("task_archive: Run it again: source changed while its bytes were being admitted"), { code: "task_archive_source_changed_while_its_bytes" })
+const readPayload = async (file, kind) => kind === "link" ? Buffer.from(await fs.readlink(file)) : fs.readFile(file)
+/** The admitted bytes of `entry`: kept for the card and what the archive rewrote, else read again and held to the admitted hash. */
+async function admittedBytes(file, entry) {
+  if (entry.bytes) return entry.bytes
+  const bytes = await readPayload(file, entry.kind)
+  if (hash(bytes) !== entry.hash) throw changedWhileRead()
+  return bytes
+}
+// A task folder can hold gigabytes of evidence, so only the card's bytes stay in memory.
 async function tree(directory) {
   const result = new Map()
   async function visit(file, key) {
@@ -92,12 +102,13 @@ async function tree(directory) {
     }
     if (!before.isFile() && !before.isSymbolicLink()) throw Object.assign(new Error("task_archive: Remove the unsupported entry from the task folder, then run it again: an unsupported companion type cannot be admitted"), { code: "task_archive_an_unsupported_companion_type_cannot" })
     entry.kind = before.isSymbolicLink() ? "link" : "file"
-    entry.bytes = before.isSymbolicLink() ? Buffer.from(await fs.readlink(file)) : await fs.readFile(file)
-    entry.hash = hash(entry.bytes)
+    const bytes = await readPayload(file, entry.kind)
+    entry.hash = hash(bytes)
+    if (key === "task.md") entry.bytes = bytes
     const after = await fs.lstat(file, { bigint: true })
     if (identity(after) !== entry.identity || before.size !== after.size ||
         before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs)
-      throw Object.assign(new Error("task_archive: Run it again: source changed while its bytes were being admitted"), { code: "task_archive_source_changed_while_its_bytes" })
+      throw changedWhileRead()
     result.set(key, entry)
   }
   await visit(directory, "")
@@ -200,17 +211,20 @@ function admittedRoute(git, paths, expected, message) {
 }
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every
 // entry in `expected` goes in as admitted. No `git add` runs, so a tracked file a .gitignore pattern matches moves like any other.
-function publishExpected(git, paths, expected, message) {
+// `files` can be tens of thousands, too many for a command line, so Git is given the paths that hold them (`git.scope`) instead.
+function publishExpected(git, files, expected, message) {
   assertGitState(git)
-  const input = paths.map((file) => {
+  const paths = git.scope
+  const none = "0".repeat([...expected.values()][0].sha.length)
+  const input = files.map((file) => {
     const entry = expected.get(file)
-    return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${"0".repeat([...expected.values()][0].sha.length)}\t${file}\0`
+    return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${none}\t${file}\0`
   }).join("")
   const updated = git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input })
   if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
-  git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+  git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
   const entries = indexEntries(git.root, paths, git.spawnGit)
   if (!indexMatches(entries, expected))
     return { status: "failed", reason: "the staged archive differs from the admitted entries; no commit was attempted", route_around: differsRoute(git, paths, message) }
@@ -228,7 +242,7 @@ function publishExpected(git, paths, expected, message) {
     }
     return undefined
   }
-  const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head })
+  const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }
 async function ancestry(boundary, destination) {
@@ -279,7 +293,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     const card = gitPath(git, srcFile)
     git.scope.push(source, destination)
     const entries = indexEntries(git.root, [source], spawnGit)
-    if (entries === null || entries.some((entry) => entry.stage !== "0" || entry.mode === "160000"))
+    if (entries === null)
+      throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: the task folder's index state is unavailable; nothing was moved"), { code: "task_archive_source_index_state_is_unavailable" })
+    if (entries.some((entry) => entry.stage !== "0" || entry.mode === "160000"))
       throw Object.assign(new Error("task_archive: Remove the unsupported entry from the task folder, then run it again: source index conflicts/submodules cannot be admitted; nothing was moved"), { code: "task_archive_source_index_conflicts_submodules_cannot" })
     const baseline = new Map(headEntries(git, srcDir).map((entry) => [entry.path, entry]))
     sourceIndex = new Map(entries.map((entry) => [entry.path, entry]))
@@ -317,7 +333,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const file = `${source}/${key}`
         const held = baseline.get(file)
         const mode = gitMode(entry, held, git)
-        const sha = hashRelocated(file, entry.bytes, mode)
+        const sha = hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode)
         if (!held || held.sha !== sha || held.mode !== mode)
           throw Object.assign(new Error("task_archive: Keep the archive and resolve the discrepancy, then run it again: relocated bytes differ from the source HEAD/index; preserve the archive and resolve the discrepancy before retrying"), { code: "task_archive_relocated_bytes_differ_from_the" })
         verified++
@@ -468,7 +484,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const original = originals.get(`${source}/${name}`)
         const mode = gitMode(entry, original, git)
         expected.set(`${destination}/${name}`, original && !rewritten.has(name) && original.mode === mode ? { sha: original.sha, mode }
-          : { sha: blobHash(git, path.join(archiveDir, name), entry.bytes, mode), mode })
+          : { sha: blobHash(git, path.join(archiveDir, name), await admittedBytes(path.join(archiveDir, name), entry), mode), mode })
       }
       for (const [key, entry] of inbound) expected.set(key, { sha: cleanHash(git, entry.file, Buffer.from(entry.after)), mode: entry.mode })
       if (track) expected.set(gitPath(git, track.file),
