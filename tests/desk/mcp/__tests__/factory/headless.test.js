@@ -648,6 +648,19 @@ test("the budget subtype is detected whether or not is_error is set", async () =
   assert.equal(bare.state, "budget_exceeded")
 })
 
+test("a run the subscription's usage limit ended is quota_reached, by its status or its message, and keeps the cost", async () => {
+  const limited = [
+    { is_error: true, subtype: "success", api_error_status: 429, result: "Request rejected (429)", total_cost_usd: 0.1 },
+    { is_error: true, subtype: "success", result: "You've hit your session limit \u00b7 resets 3:45pm", total_cost_usd: 0.1 },
+    { is_error: true, subtype: "success", api_error_status: null, result: "You\u2019ve hit your weekly limit", total_cost_usd: 0.1 },
+  ]
+  for (const output of limited) assert.deepEqual(await runHeadless(baseOpts({ spawn: fakeSpawn(status(output, 1)) })), { state: "quota_reached", cost_usd: 0.1, detail: null })
+  const others = [{ is_error: true, api_error_status: 500 }, { is_error: true, result: "The task mentions a rate limit" }]
+  for (const output of others) assert.equal((await runHeadless(baseOpts({ spawn: fakeSpawn(status(output, 1)) }))).detail, "agent_error")
+  const answered = await runHeadless(baseOpts({ spawn: fakeSpawn(status({ ...okRun, result: "You've hit your session limit" })) }))
+  assert.equal(answered.state, "ran", "an answer that only says so is an answer")
+})
+
 test("ran only on a positive success; every other shape is failed with a stable detail", async () => {
   const cases = [
     [status({ is_error: true, subtype: "error_during_execution" }), "agent_error"],

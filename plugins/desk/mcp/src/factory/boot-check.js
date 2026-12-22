@@ -111,7 +111,7 @@ import { readSmallText } from "./marker.js"
 import { expandHome } from "./os-protect.js"
 import { createRequire } from "node:module"
 import { readWorker } from "./loop-worker-state.js"
-import { BURST_LAUNCHES } from "./launch-guard.js"
+import { BURST_LAUNCHES, quotaHeldUntil } from "./launch-guard.js"
 import { isPlainObject } from "./schema.js"
 import { resolveStore } from "./store-route.js"
 import { normalizeTimestamp } from "./time.js"
@@ -250,7 +250,7 @@ export function hasContributingStore(env = process.env) {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_REQUEST_READS = 200
-const EVALUATOR_STATES = new Set(["idle", "ran", "no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown", "launch_burst", "disabled", "unsupported_host", "no_time_for_a_run"])
+const EVALUATOR_STATES = new Set(["idle", "ran", "no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown", "quota_reached", "launch_burst", "disabled", "unsupported_host", "no_time_for_a_run"])
 // The states in which a card opens after two blocked days (the evaluator step's blocked states that a person can change).
 const CARD_STATES = new Set(["no_agent_cli", "no_credentials", "unsupported_host", "sign_in_unknown"])
 
@@ -369,20 +369,22 @@ const HOUR_MS = 60 * 60 * 1000
 const { isLoopEnabled } = createRequire(import.meta.url)("./loop-switch.cjs")
 
 /**
- * `loopWorkerLine({ env, now })`: one status line when the loop worker's last recorded result is not a normal run, else `""`. It reads
- * `status.json`'s `loop.worker` and the small file beside the lock; both hold a code and two times. No card is involved.
+ * `loopWorkerLine({ env, now })`: one status line when the loop worker's last recorded result is not a normal run or its launches wait, else `""`. It reads
+ * `status.json`'s `loop.worker`, the small file beside it, and the launches held for the subscription's usage limit. No card is involved.
  */
 export function loopWorkerLine({ env = process.env, now = Date.now() } = {}) {
   // The switch is read here, not from the record: a loop that is off launches nothing, so no worker is left to record it.
   if (!isLoopEnabled(env)) return "Factory loop: switched off on this machine (DESK_FACTORY_LOOP)"
   const dir = factoryStateDir(env)
+  const heldUntil = quotaHeldUntil(dir, now)
+  const held = heldUntil === null ? "" : `Factory loop: starts no agent until ${new Date(heldUntil).toISOString().slice(11, 16)}Z because this subscription's usage limit was reached; the work waits and goes on by itself`
   const worker = readWorker(readState(path.join(dir, "status.json"), {}), dir)
-  if (worker === null) return ""
+  if (worker === null) return held
   if (worker.result === "busy") return `Factory loop: has not run for ${Math.max(0, Math.floor((now - Date.parse(worker.since)) / HOUR_MS))} hours because another worker is running`
   if (worker.result === "status_reset" || worker.result === "status_unavailable") return "Factory loop: stopped because its status file was damaged and was set aside; the evaluator rests for the rest of that UTC day"
   if (worker.result === "stale_worker_removed") return "Factory loop: runs again; it had waited on the record of a worker that ended over a day ago, which is now removed"
   if (worker.result === "budget_spent") return "Factory loop: the last run used its whole time budget before every step started"
-  return ""
+  return held
 }
 
 export function labelsBootCheck({ env = process.env, now = Date.now() } = {}) {

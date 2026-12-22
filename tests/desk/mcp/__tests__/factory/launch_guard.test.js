@@ -6,7 +6,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
 
-import { BURST_LAUNCHES, LAUNCHES_FILE, REPEAT_LAUNCHES, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
+import { BURST_LAUNCHES, LAUNCHES_FILE, QUOTA_WAIT_MS, REPEAT_LAUNCHES, finishAgentLaunch, quotaHeldUntil, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
 import { listStatusAside } from "../../../../../plugins/desk/mcp/src/factory/loop-worker-state.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -59,6 +59,22 @@ test("a job launched again and again with no result is held for a day, others ar
   assert.equal(await state(env, "a", NOW + 5 * 60 * MINUTE), "reserved")
   await finishAgentLaunch(env, { token: tokens[1], accepted: true })
   assert.equal(await state(env, "a", NOW + 2 * DAY), "reserved")
+}))
+
+test("a run that met the usage limit holds every launch for a while, counts as no launch, and says until when", () => scratch(async (env, file, written) => {
+  const dir = path.dirname(file)
+  assert.equal(quotaHeldUntil(dir, NOW), null, "with no record nothing is held")
+  for (let round = 0; round < REPEAT_LAUNCHES + 1; round += 1) {
+    const at = NOW + round * QUOTA_WAIT_MS
+    const { state: answer, token } = await reserveAgentLaunch(env, { job: "a", now: at })
+    assert.equal(answer, "reserved", "the wait is over, and none of these runs counts against the job")
+    await finishAgentLaunch(env, { token, quotaAt: at })
+    assert.equal(await state(env, "b", at + QUOTA_WAIT_MS - 1), "quota_reached")
+    assert.equal(quotaHeldUntil(dir, at + 1), at + QUOTA_WAIT_MS)
+    assert.equal(quotaHeldUntil(dir, at + QUOTA_WAIT_MS), null)
+  }
+  assert.equal(quotaHeldUntil(dir, NOW - 1), null, "a mark dated after the clock holds nothing")
+  assert.equal((await written()).every(({ quota }) => quota === true), true)
 }))
 
 test("launches made at the same moment are all written down", () => scratch(async (env, _file, written) => {

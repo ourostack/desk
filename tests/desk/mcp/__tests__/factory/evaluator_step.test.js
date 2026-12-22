@@ -15,8 +15,8 @@ import { runLoopWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-
 import { evaluateDue } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { STOP_FACTS_BINDING_VERSION } from "../../../../../plugins/desk/mcp/src/factory/evaluate-run.js"
 import { HEADLESS_TIMEOUT_MS } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
-import { BURST_LAUNCHES, LAUNCHES_FILE, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
-import { labelsBootCheck } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
+import { BURST_LAUNCHES, LAUNCHES_FILE, QUOTA_WAIT_MS, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
+import { labelsBootCheck, loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { factoryStateRoot, listEvaluationRequests, readStatus, requestEvaluation, setConsent, updateStatus, writeLocalFacts, writeLocalLabels, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { indexJob } from "./_index_helper.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -1075,6 +1075,42 @@ test("a burst of launches with no accepted result pauses the step, says so, and 
   assert.deepEqual([headless.state, headless.jobs, headless.deferred_jobs, headless.blocked_days], ["launch_burst", 0, 2, 1])
   assert.deepEqual((await readStatus(env)).loop.evaluate.attempts, {}, "no attempt is stamped")
   assert.deepEqual(await step(env, seams({ now: DAY0 + 10 * 60 * 1000 })), { ok: true, result: "ran" })
+}))
+
+test("no count stops a day's runs: 31 jobs run in one step", () => scratch(async (env, base) => {
+  for (let index = 1; index <= 31; index += 1) await seedJob(env, base, index)
+  const options = seams({ clock: () => DAY0 })
+  assert.deepEqual(await step(env, options), { ok: true, result: "ran" })
+  assert.equal(options.runHeadless.calls.length, 31)
+  assert.equal((await evaluatorOf(env)).headless.accepted, 31)
+}))
+
+test("a run that meets the usage limit backs off, says so at session start, costs no attempt, and goes on by itself", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  await seedJob(env, base, 2)
+  const limited = seams({ clock: () => DAY0, runHeadless: fakeRunner(() => ({ state: "quota_reached", cost_usd: 0 })) })
+  assert.deepEqual(await step(env, limited), { ok: true, result: "quota_reached" })
+  assert.equal(limited.runHeadless.calls.length, 1, "the second job is not tried into the same limit")
+  const { headless } = await evaluatorOf(env)
+  assert.deepEqual([headless.state, headless.jobs, headless.deferred_jobs], ["quota_reached", 0, 2])
+  assert.equal((await readStatus(env)).loop.evaluate.attempts[job], undefined)
+  assert.equal(loopWorkerLine({ env, now: DAY0 }), "Factory loop: starts no agent until 12:30Z because this subscription's usage limit was reached; the work waits and goes on by itself")
+  const waiting = seams({ now: DAY0 + QUOTA_WAIT_MS - 1000, clock: () => DAY0 })
+  assert.deepEqual(await step(env, waiting), { ok: true, result: "quota_reached" })
+  assert.equal(waiting.runHeadless.calls.length, 0)
+  const after = seams({ now: DAY0 + QUOTA_WAIT_MS, clock: () => DAY0 })
+  assert.deepEqual(await step(env, after), { ok: true, result: "ran" })
+  assert.equal(after.runHeadless.calls.length, 2)
+  assert.equal(loopWorkerLine({ env, now: DAY0 + QUOTA_WAIT_MS }), "")
+}))
+
+test("an environment that would bill per token still starts nothing, through the real runner", () => scratch(async (env, base) => {
+  await seedJob(env, base, 1)
+  const options = seams({ runHeadless: undefined, findAgentCli: () => process.execPath })
+  delete options.runHeadless
+  assert.deepEqual(await step({ ...env, ANTHROPIC_API_KEY: "synthetic" }, options), { ok: false, result: "disabled_would_bill" })
+  assert.equal(options.probes.length, 0)
+  assert.deepEqual(await launches(env), [])
 }))
 
 test("a job that keeps failing while its attempts are lost is given up by name, and other jobs run on", () => scratch(async (env, base) => {

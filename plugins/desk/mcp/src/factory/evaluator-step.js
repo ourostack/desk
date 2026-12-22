@@ -14,7 +14,8 @@
 //     every run.
 //   - Steps may run at the same time. A step claims a job by writing today as its last day in the status, in the one compare and swap that
 //     also reads it, so one step runs it and the others pass on; the day's counts are added to what the status says then.
-//   - No number of runs a day is too many. Only a runaway is held (`launch-guard.js`): `launch_burst` stops the step, and a job that keeps being
+//   - No number of runs a day is too many. A run told that the subscription's usage limit is reached stops the step as `quota_reached`, costs its
+//     job no attempt, and holds the next launches for half an hour. A runaway is held too (`launch-guard.js`): `launch_burst` stops the step, and a job that keeps being
 //     launched with no accepted result is given up. A run is written down there right before it starts, after every other check.
 //   - `maxRuns` (a positive whole number; default: no limit) caps the runs one step starts; the jobs left wait for the next step.
 //   - A headless session never starts another: with `DESK_FACTORY_HEADLESS` set (not empty, not `0`) the step
@@ -55,7 +56,7 @@
 //                  on (a run that timed out, spent its budget, failed or was rejected labels nothing)
 //   scan_ms        how long this step's backstop and sweep took to read the facts, in milliseconds
 //   state          `idle` | `ran` | a blocked state | `unsupported_host` (jobs waiting, every one unsupported)
-//                  | `launch_burst` | `disabled` | `no_time_for_a_run` (jobs a run could take were waiting, and none
+//                  | `quota_reached` | `launch_burst` | `disabled` | `no_time_for_a_run` (jobs a run could take were waiting, and none
 //                  started because no run would have finished in time); with `idle`, `waiting` above 0 means
 //                  nothing could run now by rule (each job already tried today, or at its attempt limit)
 //   day            the UTC day the counts below belong to; they start again each UTC day
@@ -66,7 +67,7 @@
 //   deferred_reason   `no_time_for_a_run` when at least one job was left only because no run would have finished
 //                  before the step's limit, else `null`
 //   blocked_days   consecutive days the step has seen a machine-level blocked state (`no_agent_cli`,
-//                  `no_credentials`, `disabled_would_bill`, `sign_in_unknown`, `disabled`, `launch_burst`)
+//                  `no_credentials`, `disabled_would_bill`, `sign_in_unknown`, `disabled`, `quota_reached`, `launch_burst`)
 //   lag            the label lag as this step left it: `at` (when it was read), `unlabeled_jobs` (finished
 //                  jobs with a session that has no labels yet and that the runner can label, not at the attempt
 //                  limit), `unsupported_jobs` and `gave_up_jobs` (the job IDs left out of the lag: an unlabeled
@@ -108,7 +109,7 @@ const COST_ROUNDING = 1e6
 // The runner's machine-level blocked states: the step stops, and the step itself did not do its work.
 const MACHINE_BLOCKED = new Set(["no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown"])
 // Every state that counts toward `blocked_days`.
-const BLOCKED_DAY_STATES = new Set([...MACHINE_BLOCKED, "disabled", "launch_burst"])
+const BLOCKED_DAY_STATES = new Set([...MACHINE_BLOCKED, "disabled", "quota_reached", "launch_burst"])
 
 const DEFAULT_SEAMS = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, requestFinishedJobs, reserveAgentLaunch, finishAgentLaunch, runTaskContextStep, clock: Date.now }
 const BRIEF_NAME = /^(claude-code|copilot-cli|codex-cli)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.brief\.json$/u
@@ -382,7 +383,7 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
     if (reservation.state !== "reserved") {
       ledger.deferred += 1
       await takeBack(reservation.state === "job_repeating" ? { attempts: MAX_ATTEMPTS, last_day: ledger.day } : undefined)
-      if (reservation.state === "launch_burst") stop = "launch_burst"
+      if (reservation.state !== "job_repeating") stop = reservation.state
       continue
     }
     reserved += 1
@@ -398,12 +399,12 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
       onChild,
       onChildExit,
     })
-    const started = !(run.state === "headless_session" || run.state === "unsupported_host" || MACHINE_BLOCKED.has(run.state))
+    const started = !(run.state === "headless_session" || run.state === "unsupported_host" || run.state === "quota_reached" || MACHINE_BLOCKED.has(run.state))
     // A launch the guard could not forget only makes it hold sooner.
-    const finish = (accepted) => impl.finishAgentLaunch(env, { token: reservation.token, accepted }).catch(() => {})
+    const finish = (accepted, quotaAt) => impl.finishAgentLaunch(env, { token: reservation.token, accepted, quotaAt }).catch(() => {})
     if (!started) {
-      // No run started: it counts nowhere.
-      await finish(false)
+      // No run started, or the usage limit ended it: it counts nowhere.
+      await finish(false, run.state === "quota_reached" ? nowMs + (impl.clock() - clockStart) : null)
       await takeBack()
       if (run.state === "headless_session") return { ok: false, result: "headless_session" }
       if (run.state === "unsupported_host") ledger.unsupported += 1

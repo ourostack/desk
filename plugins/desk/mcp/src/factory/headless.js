@@ -457,6 +457,10 @@ export async function qualifyHeadlessSource({
   return details !== null && effectiveContextSource(details, pluginVersion) ? { state: "qualified" } : refused
 }
 
+// The subscription has no room now: the CLI ends the run as an error with HTTP status 429, or with its own limit message ("You've hit your session
+// limit"). Only the message's shape is looked at; nothing of it leaves this module.
+const quotaReached = (output) => output.is_error === true && (output.api_error_status === 429 || (typeof output.result === "string" && /^You.ve hit your [^\n]*limit/u.test(output.result)))
+
 const result = (state, cost_usd = null, detail = null) => ({ state, cost_usd, detail })
 
 /**
@@ -464,7 +468,7 @@ const result = (state, cost_usd = null, detail = null) => ({ state, cost_usd, de
  * cli, signIn, exists, dirExists, timeoutMs, onChild, onChildExit }) ->
  * Promise<{ state, cost_usd, detail }>`. `job.host` is required; a missing or
  * unsupported host is `unsupported_host`. `state` is one of `ran`,
- * `no_agent_cli`, `no_credentials`, `timeout`, `budget_exceeded`, `failed`,
+ * `no_agent_cli`, `no_credentials`, `timeout`, `budget_exceeded`, `quota_reached`, `failed`,
  * `unsupported_host`, `disabled_would_bill`, `sign_in_unknown`,
  * `headless_session`. `workDir` is the scratch working folder and must exist
  * (`failed` with detail `work_dir_missing` otherwise). `signIn` is an optional
@@ -551,6 +555,9 @@ export async function runHeadless({
   const cost = Number.isFinite(output.total_cost_usd) && output.total_cost_usd >= 0 ? output.total_cost_usd : null
   if (typeof output.subtype === "string" && output.subtype.includes("budget")) {
     return result("budget_exceeded", cost)
+  }
+  if (quotaReached(output)) {
+    return result("quota_reached", cost)
   }
   if (output.is_error === true) {
     return result("failed", cost, "agent_error")

@@ -411,7 +411,7 @@ test("headless_blocked opens only after 2 consecutive blocked days and only for 
     await setStatus(ctx, evaluator({}, { state, blocked_days: 5 }))
     assert.deepEqual((await measure(ctx)).spy.calls[0].present, ["headless_blocked"], state)
   }
-  for (const state of ["disabled_would_bill", "disabled", "launch_burst", "idle", "ran"]) {
+  for (const state of ["disabled_would_bill", "disabled", "quota_reached", "launch_burst", "idle", "ran"]) {
     await setStatus(ctx, evaluator({}, { state, blocked_days: 9 }))
     assert.deepEqual((await measure(ctx)).spy.calls[0].present, [], state)
     assert.equal((await readStatus(ctx.env)).loop.health.evaluator.headless.state, state)

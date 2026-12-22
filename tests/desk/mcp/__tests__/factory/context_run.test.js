@@ -1268,6 +1268,27 @@ test("a throwing context provider leaves its launch counted and cannot retry tha
   assert.deepEqual(await readyTaskContexts(f.env, { store: STORE, entries: f.entries }), [])
 })
 
+test("a context run that meets the usage limit costs no attempt, holds the next launch, and runs later the same day", async () => {
+  const f = await fixture()
+  const limited = { ...f.options, runHeadless: async () => ({ state: "quota_reached", cost_usd: null }) }
+  const output = await runner.runTaskContextStep(f.env, limited)
+  assert.deepEqual([output.ok, output.result, output.accepted], [true, "quota_reached", 0])
+  const [work] = await listContextWork(f.env, { store: STORE })
+  assert.deepEqual([work.state.attempts, work.state.last_attempts], [{ candidate: 0, privacy: 0 }, {}])
+  assert.equal((await runner.runTaskContextStep(f.env, f.options)).result, "quota_reached")
+  const later = NOW + 30 * 60 * 1000
+  assert.equal((await runner.runTaskContextStep(f.env, { ...f.options, now: later, deadline: later + 3600000, clock: () => later })).result, "context_ran")
+})
+
+test("a requested context run that meets the usage limit can be asked for again", async () => {
+  const f = await fixture()
+  const request = { ...f.options, store: STORE, job: "1".padStart(32, "0") }
+  const limited = await runner.runRequestedTaskContext(f.env, { ...request, runHeadless: async () => ({ state: "quota_reached", cost_usd: null }) })
+  assert.deepEqual([limited.ok, limited.result], [false, "quota_reached"])
+  assert.equal(await launches(f.env), null, "a request leaves the guard's record alone")
+  assert.equal((await runner.runRequestedTaskContext(f.env, request)).ready, true)
+})
+
 test("a failed phase is attempted at most once a day and changed sources do not reset that day", async () => {
   assert.ok(runner)
   const f = await fixture()

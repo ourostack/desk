@@ -305,7 +305,7 @@ async function runContextStep(env, options, requestPolicy) {
       }
       const file = path.join(workDir, `${token}.brief.json`)
       await stageFile(runFiles, file, `${JSON.stringify(brief, null, 2)}\n`)
-      briefs.push({ ...work, file, output: brief.output })
+      briefs.push({ ...work, token, file, output: brief.output })
     }
     run = { state: "not_started", cost_usd: null }
     if (briefs.length > 0) {
@@ -332,6 +332,15 @@ async function runContextStep(env, options, requestPolicy) {
     if (requestPolicy !== null) await requestPolicy.finish({ token: reservation.token, state: run?.state === "ran" ? "ran" : !requested ? "not_started" : "failed" })
     else if (!requested) await impl.finishAgentLaunch(env, { token: reservation.token })
   }
+  const quota = run.state === "quota_reached"
+  if (quota) {
+    if (requestPolicy === null) await impl.finishAgentLaunch(env, { token: reservation.token, quotaAt: impl.clock() })
+    // The usage limit ended the run, not the work: the attempt is taken back.
+    for (const work of briefs) {
+      await updateTaskContextState(env, work.store, work.job, (state) => state.run !== work.token ? state :
+        { ...state, attempts: work.state.attempts, last_attempts: work.state.last_attempts, run: work.state.run })
+    }
+  }
   let accepted = 0
   let refused = 0
   if (run.state === "ran" && sourceQualified) {
@@ -346,8 +355,8 @@ async function runContextStep(env, options, requestPolicy) {
   } else refused = briefs.length
   if (requestPolicy === null && accepted > 0) await impl.finishAgentLaunch(env, { token: reservation.token, accepted: true })
   const output = {
-    ok: sourceQualified && run.state === "ran" && refused === 0,
-    result: !sourceQualified ? "context_source_unqualified" : run.state === "ran" ? "context_ran" : run.state,
+    ok: quota || sourceQualified && run.state === "ran" && refused === 0,
+    result: !quota && !sourceQualified ? "context_source_unqualified" : run.state === "ran" ? "context_ran" : run.state,
     launched: requested, accepted, refused,
   }
   if (requestPolicy !== null) output.cost_usd = Number.isFinite(run.cost_usd) && run.cost_usd >= 0 ? run.cost_usd : null

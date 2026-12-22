@@ -1462,7 +1462,7 @@ contract("no skill or doc tells an agent to remove or change a billing or sign-i
   }
   const section = text("plugins/desk/docs/factory-local-capture.md").split(/^## The improvement loop$/mu)[1].split(/^## /mu)[0];
   assert.match(section, /[Oo]nly `no_agent_cli`, `no_credentials`, `unsupported_host` and `sign_in_unknown` open the `loop_alarm:headless_blocked` card/u);
-  assert.match(section, /`disabled_would_bill`, `disabled` and `launch_burst` are shown on the health record and at session start and never carded/u);
+  assert.match(section, /`disabled_would_bill`, `disabled`, `quota_reached` and `launch_burst` are shown on the health record and at session start and never carded/u);
   assert.match(section, /the agent changes nothing/u);
   assert.match(section, /Desk problem that shipped a fix closes after 7 days quiet[^\n]*`closed_confirmed`[^.\n]*measured[^.\n]*`closed_unverified` otherwise/u);
   assert.match(section, /`unavailable` with the reason `not_recorded`[\s\S]+store_not_compared[\s\S]+kept on this machine/u);
