@@ -152,9 +152,10 @@ test("a repair leaves an unchanged, unavailable sibling's committed local_only m
   const sibling = entry(other, { name: "sibling" })
   await cardWith([{ name: "greenhouse", local_path: clone }, sibling], root)
   await fs.rename(other, `${other}-moved`)
-  for (const replacement of [{ ...sibling, local_only: true }, sibling]) {
-    assert.equal((await replaceRepos(root, [entry(clone), replacement])).status, "updated")
-    assert.deepEqual(await cardRepos(root), [entry(clone, { local_only: true }), { ...sibling, local_only: true }])
+  // Each repair must change the card even when both commits land in the same second.
+  for (const [target, replacement] of [[clone, { ...sibling, local_only: true }], [path.relative(root, clone), sibling]]) {
+    assert.equal((await replaceRepos(root, [entry(target), replacement])).status, "updated")
+    assert.deepEqual(await cardRepos(root), [entry(target, { local_only: true }), { ...sibling, local_only: true }])
   }
   await assert.rejects(replaceRepos(root, [entry(clone), { ...sibling, local_path: path.relative(root, other), local_only: true }]), localOnlyRefusal)
 })
