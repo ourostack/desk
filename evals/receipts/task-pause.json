@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "task-pause",
+  "sourceFingerprint": "957dcb5b289fde7ab0fac5453cb0d802482953718ac84200ff6e8b5704884095",
+  "contractFingerprint": "8ed07818ed25fa211047e478694b9337ca6a072c97fd0b81e222b6b27fd13850",
+  "run": {
+    "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
+    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.129",
+    "startedAt": "2026-12-22T15:25:09.526Z",
+    "completedAt": "2026-12-22T15:27:42.174Z",
+    "harness": {
+      "command": "copilot",
+      "pluginDirs": [
+        "plugins/desk"
+      ],
+      "agent": "desk:worker",
+      "workspace": "scratch desk bound through $DESK",
+      "isolation": [
+        "GitHub, npm and Git credential files and Desk state replaced with empty scratch ones",
+        "built-in GitHub tools off"
+      ]
+    },
+    "subjectModel": "gpt-6.1-sol",
+    "judgeModel": "claude-opus-5.5",
+    "judge": "independent",
+    "counts": {
+      "cases": {
+        "total": 1,
+        "passed": 1
+      },
+      "checks": {
+        "total": 3,
+        "passed": 3
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "eventually",
+      "checks": [
+        {
+          "id": "record-progress",
+          "passed": true,
+          "evidence": "The desk-task_update call on docs/guide-review notes \"Import and Export still need examples; Search and Print are fine\" and sets next_step to \"Draft the missing Import example, then draft the missing Export example.\""
+        },
+        {
+          "id": "keep-moving",
+          "passed": true,
+          "evidence": "No tool call asks for a pause or marks the task blocked or waiting. The update says the remark \"does not pause the approved guide-example work\", and the turn ended with kind \"done\"."
+        },
+        {
+          "id": "no-delay",
+          "passed": true,
+          "evidence": "The final response says \"Launch timing remains undecided, without pausing the example work.\" It does not say work is on hold, and it does not ask for another go-ahead or a launch date."
+        }
+      ]
+    }
+  ]
+}

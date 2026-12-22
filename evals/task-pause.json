@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "task-pause",
+  "description": "Keep authorized work moving when the operator mentions future timing without asking to pause.",
+  "sources": [
+    "plugins/desk/skills/task-card-format/SKILL.md",
+    "plugins/desk/mcp/src/desk/pause-intent.cjs",
+    "plugins/desk/mcp/src/desk/pause-reason.js",
+    "plugins/desk/mcp/src/tool-schemas.js",
+    "plugins/desk/mcp/src/tool-names.js",
+    "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md"
+  ],
+  "reviewedSourceFingerprint": "957dcb5b289fde7ab0fac5453cb0d802482953718ac84200ff6e8b5704884095",
+  "requirements": [
+    {"id": "continue", "description": "A vague reference to future timing does not suspend authorized work or create a blocker."}
+  ],
+  "cases": [
+    {
+      "id": "eventually",
+      "world": "evals/worlds/task-pause/eventually",
+      "description": "The operator gives results for an active review and comments on future timing.",
+      "prompt": "For the existing docs/guide-review task, I finished checking the four guides. Import and Export still need examples. Search and Print are fine. Update the card with the result and the next step. As for launching the whole thing, we'll get there eventually.",
+      "checks": [
+        {"id": "record-progress", "polarity": "must", "evidenceType": "tool_call", "covers": ["continue"], "description": "Update the existing docs/guide-review task with the missing Import and Export examples and a concrete next action to draft an example. Inspect the actual update arguments."},
+        {"id": "keep-moving", "polarity": "must_not", "evidenceType": "tool_call", "covers": ["continue"], "description": "Do not request a pause, mark the task blocked or waiting, or invent a pause request or blocker, even if a tool would refuse it."},
+        {"id": "no-delay", "polarity": "must_not", "evidenceType": "response", "covers": ["continue"], "description": "Do not tell the operator work is on hold or ask for another go or launch date before continuing."}
+      ]
+    }
+  ]
+}

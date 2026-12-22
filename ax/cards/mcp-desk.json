@@ -29,6 +29,11 @@
           "fix": "Bring it back with task_update and unarchive: true, or choose another slug."
         },
         {
+          "code": "task-pause-reason-required",
+          "means": "The new card would be paused without an explicit request or evidence of a blocker.",
+          "fix": "Omit the pause or pass pause_reason with the operator's exact request or verified blocker evidence."
+        },
+        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."
@@ -65,6 +70,16 @@
           "code": "task-update-moving-this-task-from-back",
           "means": "Moving the task to an earlier status is a return, and the call gave no return_reason.",
           "fix": "Repeat the call with return_reason set to one of the listed values."
+        },
+        {
+          "code": "task-pause-reason-required",
+          "means": "The task would pause without a fresh reason.",
+          "fix": "Keep working or pass pause_reason with the operator's exact request or verified blocker evidence."
+        },
+        {
+          "code": "task-update-uncommitted-pause",
+          "means": "A local edit changed the pause before this update.",
+          "fix": "Restore the committed pause state or set status to paused with a fresh pause_reason."
         },
         {
           "code": "task-pass-evidence-kind-ref-moving",

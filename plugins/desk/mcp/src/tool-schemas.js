@@ -73,6 +73,30 @@ const TASK_MOVE = {
 
 const REPOS_REMOVED_REASON = text("One line on why. Required to remove every repo from a card; not with `status: done`, and not needed with `status: cancelled`.")
 
+const PAUSE_REASON = {
+  type: "object",
+  description: "Only with `status: paused`. Give one reason for this pause. Without an explicit request or verified blocker, keep working.",
+  minProperties: 1,
+  maxProperties: 1,
+  additionalProperties: false,
+  properties: {
+    operator_words: text("Quote the operator's exact request to pause. “Later” or “eventually” alone is not a request."),
+    blocker: {
+      type: "object",
+      description: "Give one piece of evidence you verified. Omit secrets.",
+      minProperties: 1,
+      maxProperties: 1,
+      additionalProperties: false,
+      properties: {
+        error: text("The observed error message or code."),
+        url: text("The HTTP or HTTPS link to the blocker."),
+        step: text("The specific step you are waiting on, in kebab-case."),
+        id: text("The ID you are waiting on, such as BUILD-417 or #42."),
+      },
+    },
+  },
+}
+
 const RETURN_REASON = {
   type: "string",
   enum: ["agent_error", "changed_ask", "new_information", "external"],
@@ -161,6 +185,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     slug: text("The task folder name: an outcome name, 1-6 lowercase kebab-case words, at most 48 characters."),
     title: text("The task title."),
     status: text("Initial status; defaults to drafting. One of drafting, processing, validating, collaborating, paused, blocked, done, cancelled."),
+    pause_reason: PAUSE_REASON,
     body: text("Markdown body, without frontmatter."),
     focus: flag("Pass true to also declare this task as the session's focus (as task_focus does), for work that starts now. Main agent only."),
     display_label: DISPLAY_LABEL,
@@ -215,7 +240,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     origin_note: text("When the agent started the task: one line on what it noticed."),
     steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. A new step needs `id`, `repo` and `depends_on`." },
   }, ["track", "slug", "title"]),
-  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
+  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({
     ...TASK_TARGET,
     file: text("Optional path of a superseded sibling file inside <track>/<slug>/ (for example `old-script-draft.md`) to archive into <track>/<slug>/_archive/<file> while keeping the task active. Omit to archive the whole task."),

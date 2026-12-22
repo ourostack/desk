@@ -29,6 +29,7 @@ import * as path from "node:path"
 import { loadFrontmatterParser } from "./organization.js"
 import { LABEL_LINE, nextStepText, withoutFences } from "./card-text.js"
 import { redactCredentialLikeText, redactName, redactTitle, REDACTED_SEGMENT, REDACTED_TITLE } from "../util/redact.js"
+import { shownPauseReason } from "./pause-reason.js"
 import { folderHandle } from "./handles.js"
 import { TERMINAL_STATES } from "./lifecycle.js"
 import { readSteps, summarizeSteps } from "./steps.js"
@@ -306,7 +307,7 @@ function shownRepos(repos) {
     })
 }
 
-async function scanDesk(deskRoot, scanRoot, desk, counts) {
+async function scanDesk(deskRoot, scanRoot, desk, counts, includePauseReason) {
   const tracks = []
   for (const trackName of await listDirs(scanRoot)) {
     if (desk === null && trackName === "desks") continue
@@ -324,6 +325,7 @@ async function scanDesk(deskRoot, scanRoot, desk, counts) {
       const slug = redactName(taskName)
       const title = asText(data.title)
       const shownTitle = title === null ? null : redactTitle(title)
+      const pause = includePauseReason && status === "paused" ? shownPauseReason(data.pause_reason) : undefined
       if (slug === REDACTED_SEGMENT) counts.names += 1
       if (shownTitle === REDACTED_TITLE) counts.titles += 1
       tasks.push({
@@ -332,6 +334,7 @@ async function scanDesk(deskRoot, scanRoot, desk, counts) {
         handle: folderHandle("task", deskRoot, path.join(trackDir, taskName)),
         title: shownTitle,
         status: status === null ? null : redactName(status),
+        ...(pause && { pause_reason: pause }),
         updated: asText(data.updated),
         repos: shownRepos(data.repos),
         next_step: nextStepOf(content) ?? (truncated && raw?.size !== undefined ? await tailNextStep(raw) : null),
@@ -363,13 +366,13 @@ async function scanDesk(deskRoot, scanRoot, desk, counts) {
  * track_update take in place of a name, so a redacted folder can be renamed.
  * `redacted`: `{ names, titles }`, how many names and titles were hidden.
  */
-export async function activeTasks(deskRoot, { env = process.env } = {}) {
+export async function activeTasks(deskRoot, { env = process.env, includePauseReason = false } = {}) {
   const counts = { names: 0, titles: 0 }
-  const tracks = await scanDesk(deskRoot, deskRoot, null, counts)
+  const tracks = await scanDesk(deskRoot, deskRoot, null, counts, includePauseReason)
   for (const alias of await listDirs(path.join(deskRoot, "desks"))) {
     const desk = redactName(alias)
     if (desk === REDACTED_SEGMENT) counts.names += 1
-    tracks.push(...await scanDesk(deskRoot, path.join(deskRoot, "desks", alias), desk, counts))
+    tracks.push(...await scanDesk(deskRoot, path.join(deskRoot, "desks", alias), desk, counts, includePauseReason))
   }
   tracks.sort((a, b) => byUpdatedDesc(a.tasks[0], b.tasks[0]))
   const live = tracks.flatMap((track) => track.tasks.map((task) => task.cleanup_due_count ?? 0)).filter((count) => count > 0)
