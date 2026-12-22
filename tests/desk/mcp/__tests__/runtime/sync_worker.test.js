@@ -892,15 +892,17 @@ test("a zero-exit timeout gets a fresh pending list before and after fetch (#302
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   const first = git(cloneA, ["rev-parse", "HEAD"]).trim()
   await writeAndCommit(cloneA, "second.md", "second\n", "second")
-  const interrupted = new Set()
+  const reads = { before: 0, after: 0 }
   const spawnGit = (cmd, args, opts) => {
     if (args.includes("--cherry-pick")) {
-      const beforeFetch = args.at(-1).includes("@{u}")
-      if (!interrupted.has(beforeFetch)) {
-        interrupted.add(beforeFetch)
-        return { status: 0, error: { code: "ETIMEDOUT" }, stdout: beforeFetch ? "" : `${first}\n`, stderr: "" }
+      const phase = args.at(-1).includes("@{u}") ? "before" : "after"
+      reads[phase] += 1
+      if (reads[phase] === 1) {
+        return { status: 0, error: { code: "ETIMEDOUT" }, stdout: phase === "before" ? "" : `${first}\n`, stderr: "" }
       }
     }
+    if (args.includes("fetch")) assert.equal(reads.before, 2, "read the pending list again before fetching")
+    if (args.includes("push")) assert.equal(reads.after, 2, "read the fetched range again before pushing")
     return spawnSync(cmd, args, opts)
   }
   const reports = []

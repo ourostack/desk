@@ -67,7 +67,7 @@ function subcommand(args) {
   return args[at]
 }
 
-export function runner(spawnGit, cwd) {
+export function runner(spawnGit, cwd, { retryTimedOutExit = false } = {}) {
   return (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined) => {
     const fast = spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: "", signal: null, error: null, retried: false }
@@ -75,7 +75,7 @@ export function runner(spawnGit, cwd) {
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let result = once(timeout)
     let retried = false
-    const timedOutOnExit = result.status === 0 && result.error?.code === "ETIMEDOUT"
+    const timedOutOnExit = retryTimedOutExit && result.status === 0 && result.error?.code === "ETIMEDOUT"
     if ((result.status === null || timedOutOnExit) && LOCAL_READS.has(subcommand(args))) {
       retried = true
       result = once(timeout * 3)
@@ -166,8 +166,10 @@ function readFailureOf(result) {
   }
 }
 
-// A process can handle SIGTERM and exit zero after spawnSync timed out. Its stdout is still incomplete.
-function pendingList(result, delivered = []) {
+// A process can handle SIGTERM and exit zero after spawnSync timed out. Only retry here, where even the second answer is checked for a spawn error.
+function pendingList(spawnGit, root, args, delivered = []) {
+  const git = runner(spawnGit, root, { retryTimedOutExit: true })
+  const result = git(["rev-list", "--reverse", "--no-merges", ...args])
   if (result.status !== 0 || result.error !== null) return { ok: false, failure: readFailureOf(result) }
   const commits = result.stdout.split(/\r?\n/u)
   if (commits.pop() !== "" || commits.some((sha) => !OBJECT_ID.test(sha))) return { ok: false, failure: readFailureOf(result) }
@@ -183,13 +185,13 @@ function pendingList(result, delivered = []) {
  */
 export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null }) {
   const git = runner(spawnGit, root)
-  const list = (ref) => git(["rev-list", "--reverse", "--no-merges", "--right-only", "--cherry-pick", `${ref}...${head}`])
+  const list = (ref) => pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], delivered)
   let result = list(upstream ?? "@{u}")
-  if (upstream === null && result.status === 128 && git(["rev-parse", "--verify", "--quiet", "@{u}"]).status !== 0) {
+  if (upstream === null && result.failure?.status === 128 && git(["rev-parse", "--verify", "--quiet", "@{u}"]).status !== 0) {
     const resolved = upstreamOf(git)
     if (resolved !== null) result = list(resolved.tracking)
   }
-  return pendingList(result, delivered)
+  return result
 }
 
 /**
@@ -1268,7 +1270,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const effectiveDelivered = [...new Set([...delivered, ...(promoted?.delivered ?? [])])]
     const pending = activeQuarantine === null
       ? readUndeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head, upstream: onto })
-      : pendingList(topGit(["rev-list", "--reverse", "--no-merges", `${activeQuarantine.base_head}..${head}`]))
+      : pendingList(spawnGit, top, [`${activeQuarantine.base_head}..${head}`])
     if (!pending.ok) {
       return failedState(
         "pending_unreadable",
