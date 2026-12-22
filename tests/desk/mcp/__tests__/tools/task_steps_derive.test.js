@@ -257,6 +257,32 @@ test("another session's frontmatter change during the GitHub wait survives the c
   assert.deepEqual(await rows(file), { a: "in review" })
 })
 
+test("a step delivered during refresh cannot justify a pause", async () => {
+  const { root, file } = await newCard(`| a | — | widgets | in review | ${url(1)} |`)
+  const before = await fs.readFile(file, "utf8")
+  const delivered = github({ 1: { merged: true, labels: ["released"] } })
+  await assert.rejects(update(root, { status: "paused", pause_reason: { blocker: { step: "a" } } }, delivered), { code: "task_pause_step_unavailable" })
+  assert.equal(await fs.readFile(file, "utf8"), before)
+})
+
+test("a pause retry cannot overwrite a resume during step refresh", async () => {
+  const pause = { status: "paused", pause_reason: { operator_words: "Pause this." } }
+  const { root, file } = await newCard(`| a | — | widgets | pending | ${url(1)} |`, pause)
+  const fake = github({ 1: {} })
+  let resumed = false
+  const fetchFn = async (address, options) => {
+    if (!resumed) {
+      resumed = true
+      await update(root, { status: "processing" }, fake)
+    }
+    return fake.fetchFn(address, options)
+  }
+  await assert.rejects(update(root, pause, { fetchFn }), { code: "task_update_frontmatter_conflict" })
+  const { data } = await readFront(file)
+  assert.equal(data.status, "processing")
+  assert.equal(data.pause_reason, undefined)
+})
+
 test("a row added during the wait blocks the close, and the close is checked against the card as it is then", async () => {
   const { root, file } = await newCard(`| a | — | widgets | in review | ${url(1)} |`)
   const fake = github({ 1: { merged: true, labels: ["released"] } })

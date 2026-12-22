@@ -93,7 +93,7 @@
         },
         "include-paused": {
           "type": "boolean",
-          "description": "Pass true to include paused tasks at the bottom of the queue."
+          "description": "Pass true to include paused tasks and each recorded `pause_reason`."
         }
       }
     },

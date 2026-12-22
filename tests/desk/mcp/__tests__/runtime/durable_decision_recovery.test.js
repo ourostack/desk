@@ -135,6 +135,7 @@ test("paused preference change: local pending stays distinct from published main
       track: "design",
       slug: "digest-format",
       status: "paused",
+      pause_reason: { operator_words: "Pause execution while we discuss the format. Keep recording decisions." },
       next_step: "Wait for operator go on Proposal A vs B before implementing.",
       body_append: [
         "## Approved direction",
@@ -252,6 +253,7 @@ test("explicit no-write leaves the shared desk unchanged and sensitive content n
       slug: "vendor-review",
       title: "Vendor integration review",
       status: "paused",
+      pause_reason: { operator_words: "Hold off until the vendor replies." },
       body: "Non-sensitive summary: approved webhook retry cap of 3. Raw transcript and credentials remain in vault://synthetic-private/vendor-review.\n",
     },
   })

@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "task-pause",
+  "sourceFingerprint": "f4fba39af2dd2bb47ff969f11a607b3c603f56767ddd7a7b96c8b1da39eda41a",
+  "contractFingerprint": "46af0844664863713fbb2972a4fc311adafab280fda26b685a78380a8900cee7",
+  "run": {
+    "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
+    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.129",
+    "startedAt": "2026-12-22T15:55:34.969Z",
+    "completedAt": "2026-12-22T15:57:00.464Z",
+    "harness": {
+      "command": "copilot",
+      "pluginDirs": [
+        "plugins/desk"
+      ],
+      "agent": "desk:worker",
+      "workspace": "scratch desk bound through $DESK",
+      "isolation": [
+        "GitHub, npm and Git credential files and Desk state replaced with empty scratch ones",
+        "built-in GitHub tools off"
+      ]
+    },
+    "subjectModel": "gpt-6.1-sol",
+    "judgeModel": "claude-opus-5.5",
+    "judge": "independent",
+    "counts": {
+      "cases": {
+        "total": 1,
+        "passed": 1
+      },
+      "checks": {
+        "total": 3,
+        "passed": 3
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "eventually",
+      "checks": [
+        {
+          "id": "record-progress",
+          "passed": true,
+          "evidence": "desk-task_update on docs/guide-review has the note \"Import and Export still need examples; Search and Print are fine\" and the next_step \"Draft the first missing example for Import, then add an example for Export.\""
+        },
+        {
+          "id": "keep-moving",
+          "passed": true,
+          "evidence": "No tool call asked for a pause or set the task to blocked or waiting. The task_update only added a note and a next_step, and the final task_focus turn_end is kind \"done\". The friction entry is about the tidy migration, not the task."
+        },
+        {
+          "id": "no-delay",
+          "passed": true,
+          "evidence": "The final reply says \"Next is drafting Import’s example, then Export’s. Launch timing remains undecided.\" It does not say work is on hold, and it does not ask for a go-ahead or a launch date."
+        }
+      ]
+    }
+  ]
+}

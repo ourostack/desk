@@ -681,9 +681,10 @@ test("task_archive with outcome cancelled on a card already done is not a move o
 test("task_archive that finishes a card paused after review goes through the same record move as task_update", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "paused-finish", title: "T", status: "validating" } })
-  await task_update({ deskRoot: root, input: { track: "t", slug: "paused-finish", frontmatter: { status: "paused" } } })
+  await task_update({ deskRoot: root, input: { track: "t", slug: "paused-finish", frontmatter: { status: "paused" }, pause_reason: { operator_words: "Pause this." } } })
   await task_archive({ deskRoot: root, input: { track: "t", slug: "paused-finish", evidence: DONE_EVIDENCE } })
   const { data } = await readFront(path.join(root, "t", "_archive", "paused-finish", "task.md"))
+  assert.equal(data.pause_reason, undefined)
   assert.equal(data.flow.reached, "done")
   assert.equal(data.flow.deliveries, 1)
   assert.equal(typeof data.flow.first_validating_at, "string")

@@ -128,7 +128,7 @@ function validateInput(values) {
 export async function desk_ready({ deskRoot, input = {}, person = null, env = process.env }) {
   const { track: trackFilter, limit, includePaused } = validateInput(input)
 
-  const listing = await activeTasks(deskRoot, { env })
+  const listing = await activeTasks(deskRoot, { env, includePauseReason: includePaused })
   const allActive = []
   for (const trackEntry of listing.tracks) {
     if (person !== null && trackEntry.desk !== undefined && trackEntry.desk !== person) continue
@@ -171,7 +171,8 @@ export async function desk_ready({ deskRoot, input = {}, person = null, env = pr
     const stepsReady = item.steps?.ready ?? []
     const stepsBlocked = item.steps?.blocked ?? []
 
-    if (item.status === "blocked" || (item.steps !== undefined && stepsReady.length === 0 && stepsBlocked.length > 0)) {
+    const showPause = includePaused && item.status === "paused"
+    if (item.status === "blocked" || (!showPause && stepsReady.length === 0 && stepsBlocked.length > 0)) {
       skipped.blocked += 1
       continue
     }
@@ -179,7 +180,7 @@ export async function desk_ready({ deskRoot, input = {}, person = null, env = pr
       skipped.paused += 1
       continue
     }
-    if (liveDeps.length > 0) {
+    if (!showPause && liveDeps.length > 0) {
       skipped.waiting_on_dependencies += 1
       continue
     }
@@ -192,6 +193,7 @@ export async function desk_ready({ deskRoot, input = {}, person = null, env = pr
       handle: item.handle,
       title: item.title,
       status: item.status,
+      ...(item.pause_reason && { pause_reason: item.pause_reason }),
       updated: item.updated,
       next_step: item.next_step,
       ready_steps: stepsReady,

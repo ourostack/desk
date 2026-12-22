@@ -116,6 +116,40 @@ test("desk_ready ranks by blocking fanout, ready steps, status priority, and rec
   assert.ok(filtered.ready.every((item) => item.track === "api"))
 })
 
+test("desk_ready shows redacted pause reasons only for paused tasks, including legacy cards with no reason", async () => {
+  const root = await mkTempDeskRoot()
+  const create = (slug, fields) => task_create({ deskRoot: root, input: { track: "docs", slug, title: slug, ...fields } })
+  const words = { operator_words: "Please pause this until Friday." }
+  const link = { blocker: { url: "https://example.org/build/42" } }
+  await create("guide", { status: "paused", pause_reason: words })
+  await create("index", { status: "processing" })
+  await task_update({ deskRoot: root, input: { track: "docs", slug: "index", status: "paused", pause_reason: link } })
+  await create("translations", {
+    status: "paused",
+    pause_reason: { blocker: { step: "review-copy" } },
+    steps: [{ id: "review-copy", repo: "—", depends_on: [], state: "blocked", reason: "Waiting on review" }],
+  })
+  await seedCard(root, "docs", "waiting", { status: "paused", pause_reason: words, depends_on: ["active"] })
+  await seedCard(root, "docs", "private", { status: "paused", pause_reason: { blocker: { error: "Build failed: abcdefghijklmnop123456" } } })
+  await seedCard(root, "docs", "malformed", { status: "paused", pause_reason: { blocker: { hidden: "private notes" } } })
+  await seedCard(root, "docs", "legacy", { status: "paused" })
+  await task_update({ deskRoot: root, input: { track: "docs", slug: "legacy", note: "Saved a decision." } })
+  await seedCard(root, "docs", "active", { status: "processing", pause_reason: words })
+  const plain = await desk_ready({ deskRoot: root })
+  assert.deepEqual(plain.ready.map((item) => item.slug), ["active"])
+  assert.equal(plain.ready[0].pause_reason, undefined)
+  const { ready } = await desk_ready({ deskRoot: root, input: { include_paused: true } })
+  const reasons = Object.fromEntries(ready.map((item) => [item.slug, item.pause_reason]))
+  assert.deepEqual(reasons.guide, words)
+  assert.deepEqual(reasons.index, link)
+  assert.deepEqual(reasons.translations, { blocker: { step: "review-copy" } })
+  assert.deepEqual(reasons.waiting, words)
+  assert.match(reasons.private.blocker.error, /<redacted segment>/u)
+  assert.equal(reasons.malformed, undefined)
+  assert.equal(reasons.legacy, undefined)
+  assert.equal(reasons.active, undefined)
+})
+
 test("desk_ready validates track, limit, and include_paused inputs", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "ops", slug: "sample-task", title: "Sample" } })
