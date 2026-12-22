@@ -1,6 +1,6 @@
 ---
 name: preflight-actions
-description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
+description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
 ---
 
 # Preflight actions
@@ -32,6 +32,10 @@ When an investigation finds that a live action is possible (a capability, an acc
 For an edit or purchase, the preflight also says what it changes and its price from the source you read, linked, and ends the message as the question: stating that nothing was changed or bought is not the ask.
 
 This holds even when the action is reversible, approval gates would follow, you have permission, and no substitution is needed. It adds nothing inside an explicit mandate to apply, deploy, ship or fix, or an approved plan unit that names the change.
+
+## A heads-up is not an ask
+
+Taking yourself, your host or a peer down on purpose, such as a reboot, a recovery drill or killing a daemon to see it come back, needs the operator's explicit yes first. Saying it is about to happen is not asking, and standing authority does not cover it. A restart that is part of an approved update is not this. Why: on 2026-12-22 an agent only announced a reboot meant to test its own recovery. It came back with a new, near-empty login keychain, crash-looped for about 35 minutes and lost access to its sign-ins.
 
 ## Access is not ownership
 

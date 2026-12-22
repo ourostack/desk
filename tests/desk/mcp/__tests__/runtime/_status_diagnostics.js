@@ -3,12 +3,19 @@ import { performance } from "node:perf_hooks"
 
 const limitations = "Interval measurements, not request-only CPU: process CPU includes worker/background threads; main-thread CPU and event-loop active/idle include unrelated callbacks. Overlapping stages cannot be summed. Active time does not distinguish synchronous blocking from descheduling. Unsupported metrics are null."
 
-export async function finishStatusFixture({ close, publish }) {
+export async function finishStatusFixture({ close, publish, children }) {
   const errors = []
-  try { await close() } catch (error) { errors.push(error) }
+  let childrenAtClose
+  try {
+    await close()
+    // Waiting for diagnostic IPC first would give a leaked reader time to exit.
+    childrenAtClose = children?.size
+    if (childrenAtClose) throw new Error(`status qualification leaked ${childrenAtClose} owned children`)
+  } catch (error) { errors.push(error) }
   try { if (publish) await publish() } catch (error) { errors.push(error) }
   if (errors.length === 1) throw errors[0]
   if (errors.length > 1) throw new AggregateError(errors, errors.map(error => error.message).join("; and "))
+  return childrenAtClose
 }
 
 export function createStatusDiagnostics({ enabled = false, metrics = {
@@ -46,6 +53,26 @@ export function createStatusDiagnostics({ enabled = false, metrics = {
     entry.endMs = end.at
     entry.metrics = delta(start, end)
   }
+  const beginStage = (name, synchronous) => {
+    if (!enabled) return
+    const requestId = scope.getStore()
+    // Admission can block the answering thread without being started by any request.
+    if (requestId === null || (requestId === undefined && !synchronous)) {
+      dropped.stages++
+      if (requestId === undefined) dropped.unattributedStages++
+      else dropped.unrecordedRequestStages++
+      return
+    }
+    if (stages.length >= 2048) { dropped.stages++; return }
+    const start = sample()
+    const entry = { requestId: requestId ?? null, stage: name, ...(synchronous ? { synchronous } : {}),
+      startMs: start.at, endMs: null, metrics: null, outcome: "pending" }
+    stages.push(entry)
+    return (outcome) => {
+      entry.outcome = outcome
+      complete(entry, start)
+    }
+  }
   return {
     enabled,
     start(requestId) {
@@ -62,30 +89,30 @@ export function createStatusDiagnostics({ enabled = false, metrics = {
       return enabled ? scope.run(requests.has(requestId) ? requestId : null, operation) : operation()
     },
     stage(name, operation) {
-      if (!enabled) return operation()
-      const requestId = scope?.getStore()
-      if (requestId === undefined || requestId === null) {
-        dropped.stages++
-        if (requestId === undefined) dropped.unattributedStages++
-        else dropped.unrecordedRequestStages++
-        return operation()
-      }
-      if (stages.length >= 2048) { dropped.stages++; return operation() }
-      const start = sample()
-      const entry = { requestId, stage: name, startMs: start.at, endMs: null, metrics: null, outcome: "pending" }
-      stages.push(entry)
+      const finish = beginStage(name, false)
+      if (!finish) return operation()
       return (async () => {
         try {
           const value = await operation()
-          entry.outcome = "ok"
+          finish("ok")
           return value
         } catch (error) {
-          entry.outcome = "error"
+          finish("error")
           throw error
-        } finally {
-          complete(entry, start)
         }
       })()
+    },
+    stageSync(name, operation) {
+      const finish = beginStage(name, true)
+      if (!finish) return operation()
+      try {
+        const value = operation()
+        finish("ok")
+        return value
+      } catch (error) {
+        finish("error")
+        throw error
+      }
     },
     snapshot() {
       return { schemaVersion: 1, enabled, limitations, timeOrigin: "fixture-relative monotonic milliseconds",
