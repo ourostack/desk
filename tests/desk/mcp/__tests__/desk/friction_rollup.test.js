@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { osEnv } from "../_os_env.js"
+import { callsAgainstOpenReader } from "../_open_reader.js"
 import {
   archiveFrictionEntries,
   cardGithubRefs,
@@ -1421,6 +1422,20 @@ test("entries added while others are archived stay, and archiving the same entry
   const live = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
   assert.equal(live.includes("first note"), false)
   for (const kept of ["second note", "third note"]) assert.equal(live.split(kept).length, 2)
+  const [name] = await fs.readdir(path.join(deskRoot, "_meta", "_archive"))
+  assert.equal((await fs.readFile(path.join(deskRoot, "_meta", "_archive", name), "utf8")).split("first note").length, 2)
+})
+
+test("the same entry archived twice at once is archived once when Windows refuses to replace a file that is open", async (t) => {
+  const deskRoot = await mkTempRoot("desk-friction-open-")
+  for (const body of ["first note", "second note"]) await friction_add({ deskRoot, input: { body }, schedulePush: () => {} })
+  const file = path.join(deskRoot, "_meta", "friction.md")
+  const targets = (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.filter((entry) => entry.raw.includes("first note")).map(({ path: from, hash }) => ({ path: from, hash }))
+  const archive = () => archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", now: NOW, commit: false })
+  await callsAgainstOpenReader(t, file, [archive, archive])
+  const live = await fs.readFile(file, "utf8")
+  assert.equal(live.includes("first note"), false)
+  assert.equal(live.split("second note").length, 2)
   const [name] = await fs.readdir(path.join(deskRoot, "_meta", "_archive"))
   assert.equal((await fs.readFile(path.join(deskRoot, "_meta", "_archive", name), "utf8")).split("first note").length, 2)
 })
