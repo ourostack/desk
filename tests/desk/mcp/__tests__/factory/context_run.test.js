@@ -1046,7 +1046,7 @@ test("model-writable state cannot replenish a requested phase slot", async (t) =
   afterRename(t, (to) => {
     if (to !== stateFile || changed) return
     const state = JSON.parse(fsSync.readFileSync(stateFile))
-    if (state.phase !== "privacy") return
+    if (state.phase !== "privacy" || state.run !== null) return
     changed = true
     fsSync.writeFileSync(stateFile, json({ ...state, phase: "candidate", attempts: { candidate: 0, privacy: 0 }, last_attempts: {} }))
   })
@@ -1257,15 +1257,33 @@ for (const race of ["basis", "phase", "already_attempted"]) {
   })
 }
 
-test("a throwing context provider leaves its launch counted and cannot retry that phase today", async () => {
+test("a throwing context provider leaves its launch and attempt counted and the phase free, so the next step runs it the same day", async () => {
   const f = await fixture()
   await assert.rejects(runner.runTaskContextStep(f.env, {
     ...f.options, runHeadless: async () => { throw new Error("synthetic_provider_failure") },
   }), /synthetic_provider_failure/u)
   assert.equal(await launches(f.env), 1)
-  assert.equal((await runner.runTaskContextStep(f.env, f.options)).result, "no_context_waiting")
-  assert.equal(await launches(f.env), 1)
   assert.deepEqual(await readyTaskContexts(f.env, { store: STORE, entries: f.entries }), [])
+  assert.equal((await listContextWork(f.env, { store: STORE }))[0].state.attempts.candidate, 1)
+  assert.equal((await runner.runTaskContextStep(f.env, f.options)).result, "context_ran")
+})
+
+test("a context step that crashed after claiming is taken over the same day, and a running one is not", async () => {
+  const f = await fixture()
+  const job = "1".padStart(32, "0")
+  const run = { step: "other-step", pid: 4242, start: "then", at: NOW }
+  await updateTaskContextState(f.env, STORE, job, (state) => ({ ...state, attempts: { candidate: 1, privacy: 0 }, run }))
+  const running = { ...f.options, alive: () => true, startOf: async () => "then" }
+  assert.equal((await runner.runTaskContextStep(f.env, running)).result, "no_context_waiting")
+  // Another step takes the work over between this one's look and its own claim.
+  const raced = await runner.runTaskContextStep(f.env, { ...f.options, alive: () => false, reserveAgentLaunch: async () => {
+    await updateTaskContextState(f.env, STORE, job, (state) => ({ ...state, run: { ...run, step: "third-step" } }))
+    return { state: "reserved", token: { id: "x", job: null } }
+  } })
+  assert.equal(raced.launched, false)
+  assert.equal((await runner.runTaskContextStep(f.env, { ...f.options, alive: () => false })).result, "context_ran")
+  const [work] = await listContextWork(f.env, { store: STORE })
+  assert.deepEqual([work.state.run, work.state.last_attempts], [null, { candidate: new Date(NOW).toISOString() }])
 })
 
 test("a context run that meets the usage limit costs no attempt, holds the next launch, and runs later the same day", async () => {

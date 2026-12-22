@@ -83,7 +83,6 @@
 // pruned at every save, so it is bounded by the waiting requests plus the day's runs and never reaches a health
 // record.
 
-import { randomUUID } from "node:crypto"
 import { promises as fsp } from "node:fs"
 import * as path from "node:path"
 
@@ -101,9 +100,8 @@ import {
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { recordStep } from "./loop-status.js"
-import { processAlive } from "./loop-worker-state.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
-import { readProcessStart } from "../readiness/process-start.js"
+import { CLAIM_SEAMS, asStep, claimEnded, claimIn } from "./run-claim.js"
 
 const MAX_ATTEMPTS = 3
 // The step starts no run that could end after this long since it started, plus the facts scan its caller granted (`extendDeadline`).
@@ -116,7 +114,7 @@ const MACHINE_BLOCKED = new Set(["no_agent_cli", "no_credentials", "disabled_wou
 // Every state that counts toward `blocked_days`.
 const BLOCKED_DAY_STATES = new Set([...MACHINE_BLOCKED, "disabled", "quota_reached", "launch_burst"])
 
-const DEFAULT_SEAMS = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, requestFinishedJobs, reserveAgentLaunch, finishAgentLaunch, runTaskContextStep, clock: Date.now, alive: processAlive, startOf: readProcessStart }
+const DEFAULT_SEAMS = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, requestFinishedJobs, reserveAgentLaunch, finishAgentLaunch, runTaskContextStep, clock: Date.now, ...CLAIM_SEAMS }
 const BRIEF_NAME = /^(claude-code|copilot-cli|codex-cli)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.brief\.json$/u
 const DAY_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u
 
@@ -156,7 +154,7 @@ function readAttempts(status, retained, day) {
     const entry = isObject(stored) ? stored[job] : stored
     if (entry === undefined) continue
     const valid = isObject(entry) && Number.isSafeInteger(entry.attempts) && entry.attempts >= 0
-    const run = isObject(entry?.run) && typeof entry.run.step === "string" ? { run: entry.run } : {}
+    const run = claimIn(entry?.run) === null ? {} : { run: entry.run }
     // A job claimed before it ever finished a run has no day yet.
     const lastDay = DAY_TEXT.test(entry?.last_day) ? entry.last_day : entry?.last_day === "" && run.run !== undefined ? "" : day
     attempts[job] = valid ? { attempts: entry.attempts, last_day: lastDay, ...run } : { attempts: MAX_ATTEMPTS, last_day: day }
@@ -168,19 +166,6 @@ function readAttempts(status, retained, day) {
     }
   }
   return attempts
-}
-
-// The steps running in this process now.
-const stepsHere = new Set()
-const UNCONFIRMED_CLAIM_MS = 24 * 60 * 60 * 1000
-
-// Whether the step that claimed a job has ended without an outcome: its process is gone, or a later process has its id. Where a start time cannot be
-// read, a claim older than a day, far longer than any step runs, has ended too.
-async function claimEnded({ step, pid, start, at }, { alive, startOf, clock }) {
-  if (pid === process.pid) return !stepsHere.has(step)
-  if (!alive(pid)) return true
-  const now = await startOf(pid)
-  return now !== null && typeof start === "string" ? now !== start : !(clock() - at < UNCONFIRMED_CLAIM_MS)
 }
 
 // The day's counts from the stored record: zero when it is absent, damaged or from an earlier day. A later day stands, so a clock set back runs no job twice.
@@ -215,15 +200,11 @@ export async function runEvaluatorStep(env, options = {}) {
   const root = await factoryStateRoot(env, { create: false })
   if (root === null) return { ok: true, result: "no_factory_state" }
   const limitMs = Math.min(deadlineMs, impl.clock() + STEP_LIMIT_MS)
-  const stepId = randomUUID()
   let outcome
-  stepsHere.add(stepId)
   try {
-    outcome = await execute(env, { impl, stepId, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit })
+    outcome = await asStep(impl, (claimNow) => execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit }))
   } catch {
     outcome = { ok: false, result: "step_error" }
-  } finally {
-    stepsHere.delete(stepId)
   }
   if (outcome.result === "step_error") await recordStep(env, "evaluate", { ok: false, result: "step_error", now: nowMs })
   return outcome
@@ -237,7 +218,7 @@ const byPriority = (left, right) => Number(right.unlabeled > 0) - Number(left.un
 // A caller's grant as whole milliseconds from 0 to `scanMs`; anything that is not a number grants nothing.
 const grantOf = (value, scanMs) => (typeof value === "number" && !Number.isNaN(value) ? Math.min(scanMs, Math.max(0, Math.floor(value))) : 0)
 
-async function execute(env, { impl, stepId, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit }) {
+async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit }) {
   const clockStart = impl.clock()
   // The backstop never stops the step: a job it cannot ask for now is asked for at the next step.
   try {
@@ -357,7 +338,6 @@ async function execute(env, { impl, stepId, root, nowMs, limitMs, maxRuns, plugi
   let cli = null
   let signIn
   let workDir = null
-  let ownStart = null
   for (const entry of ready) {
     // The day is read from the clock before each run; a new day starts its count at zero, and never an earlier one.
     const clockDay = dayOf(nowMs + (impl.clock() - clockStart))
@@ -388,7 +368,6 @@ async function execute(env, { impl, stepId, root, nowMs, limitMs, maxRuns, plugi
       signIn = cli !== null && !billingVariableBlocks(env) ? await impl.probeSignIn({ cli, env, onChild, onChildExit }) : undefined
       workDir = path.join(root, "scratch", "evaluator")
       await fsp.mkdir(workDir, { recursive: true, mode: 0o700 })
-      ownStart = await impl.startOf(process.pid)
     }
     // The probe and the folder work took time: check the limit again right before the run.
     if (impl.clock() + HEADLESS_TIMEOUT_MS > limitMs) {
@@ -399,7 +378,7 @@ async function execute(env, { impl, stepId, root, nowMs, limitMs, maxRuns, plugi
     // The run is claimed and counted before it starts, so another step passes on and a throw or a killed worker never leaves an uncounted run.
     const priorAttempt = ledger.attempts[entry.job]
     const ended = priorAttempt?.run !== undefined && await claimEnded(priorAttempt.run, impl) ? priorAttempt.run.step : undefined
-    if (!(await save(entry.job, { ended, run: { step: stepId, pid: process.pid, start: ownStart, at: impl.clock() } }))) {
+    if (!(await save(entry.job, { ended, run: await claimNow() }))) {
       ledger.deferred += 1
       continue
     }
