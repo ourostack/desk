@@ -607,19 +607,60 @@ test("a run is counted as started before it starts: the day's count and the atte
     return { state: "ran", cost_usd: 0.4 }
   }) })
   await step(env, options)
-  assert.deepEqual(seen, { jobs: 1, attempts: { attempts: 1, last_day: TODAY }, cost: null })
+  assert.equal(typeof seen.attempts.run.step, "string")
+  delete seen.attempts.run
+  assert.deepEqual(seen, { jobs: 1, attempts: { attempts: 1, last_day: "" }, cost: null })
   assert.equal((await evaluatorOf(env)).headless.cost_usd, 0.4)
 }))
 
-test("a runner that throws still leaves the run counted, so the next step does not run the job again that day", () => scratch(async (env, base) => {
+test("a runner that throws leaves its attempt counted and the job free, so the next step runs it the same day", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   const first = seams({ runHeadless: async () => { throw new Error("boom") } })
   assert.deepEqual(await step(env, first), { ok: false, result: "step_error" })
   const evaluator = await evaluatorOf(env)
   assert.equal(evaluator.headless.jobs, 1)
   const second = seams()
-  assert.deepEqual(await step(env, second), { ok: true, result: "none_could_run" })
-  assert.equal(second.runHeadless.calls.length, 0)
+  assert.deepEqual(await step(env, second), { ok: true, result: "ran" })
+  assert.equal(second.runHeadless.calls.length, 1)
+  assert.equal((await evaluatorOf(env)).headless.jobs, 2)
+}))
+
+// A job another process's step claimed and never finished, as a killed worker leaves it.
+async function claimedElsewhere(env, job, { pid = 4242, start = "then", at = Date.now(), attempts = 1 } = {}) {
+  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, last_day: "", run: { step: "other-step", pid, start, at } } } } } }))
+}
+
+test("a step crashes after claiming a job: the next step runs that job the same day", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  await claimedElsewhere(env, job)
+  const next = seams({ alive: () => false })
+  assert.deepEqual(await step(env, next), { ok: true, result: "ran" })
+  assert.equal(next.runHeadless.calls.length, 1)
+  const attempts = (await readStatus(env)).loop.evaluate.attempts[job]
+  assert.deepEqual(attempts, { attempts: 0, last_day: TODAY }, "the outcome replaces the claim")
+}))
+
+test("a claim is taken over only from a step seen to have ended, and a job that keeps crashing is still given up", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  const old = Date.now() - 25 * HOURS
+  for (const [claim, now, runs] of [
+    [{}, "then", 0],
+    [{}, "later", 1],
+    [{}, null, 0],
+    [{ start: null }, "then", 0],
+    [{ at: old }, null, 1],
+    [{ at: "damaged" }, null, 1],
+    [{ at: old }, "then", 0],
+    [{ attempts: 3 }, "later", 0],
+  ]) {
+    await claimedElsewhere(env, job, claim)
+    const next = seams({ alive: () => true, startOf: async () => now, runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null })), reserveAgentLaunch: async () => ({ state: "reserved", token: { id: "x", job } }) })
+    await step(env, next)
+    assert.equal(next.runHeadless.calls.length, runs, JSON.stringify([claim, now]))
+    const entry = (await readStatus(env)).loop.evaluate.attempts[job]
+    if (runs === 0) assert.equal(entry.run.step, "other-step", "a claim that stands is left as it was")
+    else assert.deepEqual(entry, { attempts: 2, last_day: TODAY })
+  }
 }))
 
 test("a run that never started (a blocked answer) is taken back out of the counts", () => scratch(async (env, base) => {
@@ -1136,5 +1177,5 @@ test("a crash during a run leaves its launch and its attempt counted", () => scr
   assert.equal((await readStatus(env)).loop.evaluate.attempts[job].attempts, 1)
   const again = seams({ now: DAY0 + 1000 })
   await step(env, again)
-  assert.equal(again.runHeadless.calls.length, 0, "no replay the same day")
+  assert.equal(again.runHeadless.calls.length, 1, "a crash holds the job no longer than it lasted")
 }))

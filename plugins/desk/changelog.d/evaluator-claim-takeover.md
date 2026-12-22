@@ -1,0 +1,1 @@
+When a background evaluator run crashed after it had taken a finished job, that job waited until the next UTC day. Now the next step sees that the process has ended and runs the job at once. A crash still counts as one of the job's three attempts.
