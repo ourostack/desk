@@ -1,1 +1,0 @@
-Desk records a linked worktree’s publication before pushing. If `task_archive` loses confirmation, follow `route_around.steps` to verify the open or merged pull request without repeating the move. Recovery also works after a squash merge over unrelated changes. It stops if the published paths, checkout or staged files differ or another writer is active.
