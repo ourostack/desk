@@ -75,7 +75,7 @@ Code: [keepers.js](../mcp/src/runtime/keepers.js), tests in [keepers.test.js](..
 - `unverified_end`: the gate could not verify the last ending, or GitHub could not confirm a claimed owned-system fix merged after its wait began.
 - `peer_silent`: a peer's heartbeat is correctly signed by the key pinned for it but older than 30 minutes.
 - `peer_unverifiable`: no heartbeat can be proven to come from that peer: no pinned key, a heartbeat that cannot be read or does not verify, one for another host or context, or one dated in the future. Unverifiable is never health.
-- `unattended_work`: an open card on a configured desk has ready steps, a step left in progress with nothing ready behind it (started and not finished), or a Next step on a step-less card (a wrapped paragraph counts). It is not proof nobody is working on it, so look for its owner and a live session before starting it.
+- `unattended_work`: an open card on a configured desk has ready steps, a step left in progress with nothing ready behind it (started and not finished), or a Next step on a step-less card (a wrapped paragraph counts). `drains unworked launch` (part 7) checks who is on it and starts a lane if nobody is.
 - `ready_work_open`: the card's newest ending said `no_ready_work` and the card has ready work now. A `waiting` or `blocked` ending is not a ready-list claim, so it never produces this kind; the card is `unattended_work`. The card was read when the keeper ran, so whether the work was ready at the ending is unverified (`timing_unverified`). An ending alone never suppresses unfinished ready work.
 - `card_unverified`: a card could not be judged (unreadable, bad or never-closed frontmatter, over 64 KiB, unreadable steps table). It is never counted as no work.
 - `input_unavailable`, `input_partial`, `inputs_unconfigured`: a configured desk root could not be listed, only part of it could be read, or `desks` is not set in `keepers.json`. Missing input is never an empty desk.
@@ -139,3 +139,15 @@ Each seat shows its planned placement (`plannedHost`, `plannedFailureDomain`) ap
 - Publishing touches two repositories, the target and then the Desk. A crash between the pushes leaves the commit ahead of its card, and the next run reports it as `held_unauditable_effect` with the commit to reconcile.
 - Two hosts that start a seat within seconds of each other can both run a worker for a while. Only one publishes.
 - The launcher removes tokens and remotes from a worker and audits the shared refs, but it is not an operating-system sandbox.
+
+## 7. Idle work gets a lane
+
+Code: [unworked.js](../mcp/src/runtime/unworked.js), tests in [unworked.test.js](../../../tests/desk/mcp/__tests__/runtime/unworked.test.js). `drains unworked launch` starts a lane on every open card, and one drain lane per repository with open issues, that nobody is on. `drains unworked status` prints the same reading and starts nothing. `drains` is `node <state>/ouroboros-skills/desk/drains/run.mjs`, the [runner that needs no checkout](issue-drains.md#a-runner-that-needs-no-checkout). It reads the desks in `keepers.json`, or each `--desk <folder>`. Coordinators run it at every pass, and running it twice is safe.
+
+- **Somebody is on it** when an open pull request names it, or a session or Orca worktree that moved in the last two hours does: in its brief (the first thing it was told), the card it last focused, its name or its comment. Nothing is claimed or held, so a lane that dies frees its work. A quiet lane is resumed where it is instead of started again.
+- **Blocked is not a rest.** The lane's first job is to try every route past the blocker. If they all fail and the last one needs a person, it records each route with its error, then `Blocker: Waiting on <person>: <the one thing only they can do>, expected <YYYY-MM-DD>`, and the card rests until that date.
+- **What rests:** finished cards, cards waiting on a person (that blocker line, `collaborating`, or a sign-off), and what a person paused: a card, a whole track (`status: paused` in `track.md`), and the repositories in that track's `scope:` that no other track covers. Each is listed with its reason.
+- **Which issues:** those of the signed-in account and the organizations it administers, where a card on the desk names a repository of that owner. An issue labelled `question`, `wontfix`, `duplicate` or `invalid` is not work. One from someone outside the repository's organization is listed and never started, because its text would reach an unattended agent as a brief.
+- **A source that cannot be read stops the pass.** If Orca or GitHub does not answer, it starts nothing and says so, because "could not look" is not "nobody is on it".
+
+It has no cap, quota or lock, and never picks an account. Lanes start one after another, and the pass looks again before each because other sessions start lanes too. Without Orca they start through Shepherd.

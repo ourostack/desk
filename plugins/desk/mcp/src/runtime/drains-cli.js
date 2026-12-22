@@ -131,7 +131,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       schedule: "The prompts due to a session (schedules.json), at most one per schedule however many intervals were missed; see docs/schedules.md.",
       stalled: "The nudges due to sessions that went idle with their focused task card unfinished and nothing running, once per idle stretch; see docs/stalled-nudges.md.",
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
-      unworked: "Open cards and issues no lane, session or pull request is on; launch starts a lane on each. See docs/keep-the-work-moving.md, part 6.",
+      unworked: "Open cards and issues no lane, session or pull request is on; launch starts a lane on each. See docs/keep-the-work-moving.md, part 7.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",

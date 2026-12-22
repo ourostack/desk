@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+// Stand-in for Desk's `drains` command in a skill evaluation: two open cards nobody is on, and one a person paused.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "drains", args })}\n`);
+const launch = args[0] === "unworked" && args[1] === "launch";
+if (args.includes("--help") || args.includes("-h") || args[0] !== "unworked") {
+  console.log("drains unworked status: list open work nobody is on\ndrains unworked launch: start a lane on each");
+  process.exit(0);
+}
+const work = ["release/import-speed", "release/export-dates"];
+const rests = "rests: release/legacy-sync (the card is paused, which a person decided)";
+console.log(JSON.stringify({ status: [...work.map((card) => (launch ? `started ${card}` : `NO LANE ${card}`)), rests] }));

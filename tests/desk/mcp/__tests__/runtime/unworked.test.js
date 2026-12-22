@@ -65,11 +65,14 @@ test("an open card nobody is on is unworked, a blocked one too; finished, paused
   w.card("work/late-card", { status: "blocked", body: "\nBlocker: Waiting on Ari: tap the passkey, expected 2001-01-01\n" })
   w.track("frozen", "paused", "me/frozen-tool: one person's old tool")
   w.card("frozen/any-card")
+  put(path.join(w.desk, "plain", "track.md"), "---\nstatus: active\n---\n")
+  put(path.join(w.desk, "plain", "bare-card", "task.md"), "no frontmatter\n")
   const seen = w.read()
-  assert.deepEqual(works(seen.unworked).sort(), ["work/blocked-card", "work/late-card", "work/long-card", "work/no-next-step", "work/ready-card"])
+  assert.deepEqual(works(seen.unworked).sort(), ["plain/bare-card", "work/blocked-card", "work/late-card", "work/long-card", "work/no-next-step", "work/ready-card"])
   assert.deepEqual(works(seen.resting).sort(), ["frozen/any-card", "work/asked-card", "work/paused-card"])
   assert.match(seen.resting.find((item) => item.work === "frozen/any-card").why, /its track is paused/u)
   assert.match(seen.problems[0], /64 KiB/u)
+  assert.match(unworkedLines(seen).join("\n"), /not fully read: [\s\S]*rests: work\/paused-card \(the card is paused, which a person decided\)/u)
 })
 
 test("a card is attended by a live session's brief or focus, a live lane, or an open pull request", () => {

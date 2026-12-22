@@ -1,6 +1,6 @@
 // Idle work never sits: every open card nobody is on, and every repository with open issues nobody is on, gets a lane.
 // Who is on what is read from what is running now (each session's own history, Orca's worktrees, open pull requests), so nothing is
-// claimed, held or counted: a pass can run at any time, twice, or on another host. See docs/keep-the-work-moving.md, part 6.
+// claimed, held or counted: a pass can run at any time, twice, or on another host. See docs/keep-the-work-moving.md, part 7.
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import * as os from "node:os"
@@ -51,7 +51,7 @@ function sessionText(raw) {
     try { event = JSON.parse(line) } catch { continue }
     if (says && !event.isMeta) {
       const content = event.data?.content ?? event.message?.content
-      brief = (Array.isArray(content) ? content.map((part) => part.text ?? "").join("\n") : String(content ?? "")).trim()
+      brief = (Array.isArray(content) ? content.map((part) => part.text ?? "").join("\n") : String(content)).trim()
     }
     for (const input of focusInputs(event)) if (input?.track && input.slug) focus = `${input.track}/${input.slug}`
   }
@@ -74,8 +74,8 @@ function sessionLanes({ env, homeDir, now, born = 0 }) {
 /** Orca's worktrees as lanes; a quiet one is where its work resumes. */
 function orcaLanes(worktrees, now) {
   return worktrees.filter((tree) => !tree.isArchived && !tree.isMainWorktree).map((tree) => {
-    const agents = tree.agents ?? []
-    const moved = Math.max(tree.createdAt ?? 0, ...agents.map((agent) => agent.updatedAt ?? 0))
+    const { agents } = tree
+    const moved = Math.max(tree.createdAt, ...agents.map((agent) => agent.updatedAt))
     return {
       name: `lane ${tree.displayName}`,
       live: now - moved < QUIET_MS,

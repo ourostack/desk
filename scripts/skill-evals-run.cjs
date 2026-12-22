@@ -277,13 +277,13 @@ function subjectEnvironment(caseDirectory, desk, person, standIns) {
     GIT_TERMINAL_PROMPT: "0",
     GIT_SSH_COMMAND: "false",
   };
-  if (standIns !== null) {
-    // The stand-ins go first on PATH, so the subject's own commands of those names reach them before the real ones.
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === "PATH") env[key] = `${standIns.bin}${path.delimiter}${env[key]}`;
-    }
-    env.DESK_EVAL_STANDIN_LOG = standIns.log;
+  // The stand-ins go first on PATH, so the subject's own commands of those names reach them before the real ones. Every subject gets an
+  // `orca` that refuses, because the real one would start agents in the operator's app.
+  const bins = [...(standIns === null ? [] : [standIns.bin]), path.join(__dirname, "..", "evals", "stand-ins")];
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "PATH") env[key] = [...bins, env[key]].join(path.delimiter);
   }
+  if (standIns !== null) env.DESK_EVAL_STANDIN_LOG = standIns.log;
   return env;
 }
 
