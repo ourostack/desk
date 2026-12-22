@@ -76,6 +76,8 @@ Every answer's `x-ratelimit-*` headers are kept per account. When an account has
 
 If a drain's `session` is archived or gone, Desk passes the old session's verified model, reasoning effort and context tier to `shepherd create`. The first kickoff line is `Succeeds: <old id>`. Desk keeps the new ID in the drain's state and holds wakes until its first reply matches. Missing evidence or a fallback appears in `status`. Restore access to the usage records or point `session` in the config at a verified replacement. A failed start is retried after ten minutes. Desk does not start another session while checking a reply.
 
+A session the app will not resume, so each send is lost (`history_preserved`), counts as gone once its wakes fail that way 3 times in a row over at least 15 minutes with no delivery between; one such failure can pass, and `status` shows the count until then. Its waiting events go to the successor, whose first wake says the old session may already have seen them, since the app could not confirm delivery.
+
 If the old session resumed but stopped before recording more usage, Desk keeps its last confirmation only when the settings before and after each resume match the root conversation's model, reasoning effort and context tier. A change, missing setting or conflict requires fresh root usage, even if a later resume switches back.
 
 `gh auth token` is read up to three times, so a timeout or a busy keyring is retried; only gh's own "no oauth token" says to sign in.
