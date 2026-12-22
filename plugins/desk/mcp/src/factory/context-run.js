@@ -16,6 +16,7 @@ import {
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { dueStep } from "./loop-status.js"
+import { CLAIM_SEAMS, asStep, claimEnded, claimIn } from "./run-claim.js"
 import { PATTERNS } from "./schema.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
@@ -38,7 +39,14 @@ function due(work, now) {
     (last === undefined || (typeof last === "string" && isoDay(Date.parse(last)) < isoDay(now)))
 }
 
-async function runnableContextWork(env, status, now, requested = false) {
+// Whether no step runs this work now; `ended` is the step whose claim on it was seen to have ended.
+async function unclaimed(work, seams) {
+  const claim = claimIn(work.state.run)
+  if (claim === null) return { ...work, ended: null }
+  return await claimEnded(claim, seams) ? { ...work, ended: claim.step } : null
+}
+
+async function runnableContextWork(env, status, now, { requested = false, seams = { ...CLAIM_SEAMS, clock: () => now } } = {}) {
   const stores = Object.entries((await readConsent(env)).stores).filter(([, value]) => value.contribute === true).map(([store]) => store).sort()
   const jobs = []
   for (const store of stores) {
@@ -46,7 +54,10 @@ async function runnableContextWork(env, status, now, requested = false) {
     const checked = Date.parse(readiness?.checked_at)
     if (readiness?.ready !== true || !Number.isFinite(checked) || checked - now > 300000 || now - checked > 3 * DAY) continue
     for (const work of await listContextWork(env, { store })) if (due(work, now) &&
-      (requested || work.source.private_evidence.every(entry => entry.conversation === undefined))) jobs.push({ ...work, store })
+      (requested || work.source.private_evidence.every(entry => entry.conversation === undefined))) {
+      const free = await unclaimed(work, seams)
+      if (free !== null) jobs.push({ ...free, store })
+    }
   }
   return jobs
 }
@@ -132,7 +143,7 @@ async function unchangedRunFiles(files) {
 
 /** One launch, one phase, at most eight jobs. Labels retain priority in the caller. */
 export async function runTaskContextStep(env, options = {}) {
-  return runContextStep(env, options, null)
+  return contextStep(env, options, null)
 }
 
 /**
@@ -178,7 +189,7 @@ export async function runRequestedTaskContext(env, options = {}) {
     let ready = false
     for (let turn = 0; turn < 2; turn += 1) {
       policy.phase = null
-      output = await runContextStep(env, { ...options, deadline }, policy)
+      output = await contextStep(env, { ...options, deadline }, policy)
       phases.push({ phase: policy.phase, ...output })
       ready = policy.phase === "privacy" && output.ok && output.accepted === 1
       await persist(ready ? "context_requested" : output.result, ready)
@@ -195,7 +206,12 @@ export async function runRequestedTaskContext(env, options = {}) {
   }
 }
 
-async function runContextStep(env, options, requestPolicy) {
+async function contextStep(env, options, requestPolicy) {
+  const seams = { ...CLAIM_SEAMS, clock: Date.now, ...options }
+  return asStep(seams, (claimNow) => runContextStep(env, options, requestPolicy, { seams, claimNow }))
+}
+
+async function runContextStep(env, options, requestPolicy, { seams, claimNow }) {
   const impl = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, reserveAgentLaunch, finishAgentLaunch, clock: Date.now, ...options }
   if (isHeadlessFactorySession(env)) return idle("headless_session", false)
   if (env.DESK_FACTORY_HEADLESS_EVALUATOR !== undefined && !ON.has(env.DESK_FACTORY_HEADLESS_EVALUATOR.trim().toLowerCase())) return idle("disabled")
@@ -203,7 +219,7 @@ async function runContextStep(env, options, requestPolicy) {
   const deadline = new Date(options.deadline).getTime()
   if (!Number.isFinite(now) || !Number.isFinite(deadline)) throw Object.assign(new TypeError("runTaskContextStep: Pass a valid now and deadline"), { code: "context_run_runtaskcontextstep_pass_a_valid_now" })
   const status = await readStatus(env)
-  const waiting = (await runnableContextWork(env, status, now, requestPolicy !== null)).filter(work => requestPolicy === null ||
+  const waiting = (await runnableContextWork(env, status, now, { requested: requestPolicy !== null, seams })).filter(work => requestPolicy === null ||
     work.store.toLowerCase() === requestPolicy.store.toLowerCase() && work.job === requestPolicy.job)
   if (waiting.length === 0) return idle("no_context_waiting")
   const version = deskVersion(env)
@@ -258,17 +274,17 @@ async function runContextStep(env, options, requestPolicy) {
   let run
   let requested = false
   let sourceQualified = true
+  const claim = await claimNow()
   try {
     for (const work of selected) {
       const token = randomBytes(8).toString("hex")
       const claimed = await updateTaskContextState(env, work.store, work.job, (state) => {
-        if (state.basis !== work.basis || state.phase !== phase || !due({ ...work, state }, now)) return state
+        if (state.basis !== work.basis || state.phase !== phase || !due({ ...work, state }, now) || ![null, work.ended].includes(claimIn(state.run)?.step ?? null)) return state
         return {
-          ...state, attempts: { ...state.attempts, [phase]: state.attempts[phase] + 1 },
-          last_attempts: { ...state.last_attempts, [phase]: new Date(now).toISOString() }, run: token,
+          ...state, attempts: { ...state.attempts, [phase]: state.attempts[phase] + 1 }, run: claim,
         }
       })
-      if (claimed.run !== token) continue
+      if (claimIn(claimed.run)?.step !== claim.step) continue
       const outputName = `${token}.${phase}.json`
       const input = structuredClone(work.source)
       const outline = await evidenceOutline(env, work)
@@ -305,7 +321,7 @@ async function runContextStep(env, options, requestPolicy) {
       }
       const file = path.join(workDir, `${token}.brief.json`)
       await stageFile(runFiles, file, `${JSON.stringify(brief, null, 2)}\n`)
-      briefs.push({ ...work, token, file, output: brief.output })
+      briefs.push({ ...work, file, output: brief.output })
     }
     run = { state: "not_started", cost_usd: null }
     if (briefs.length > 0) {
@@ -333,14 +349,7 @@ async function runContextStep(env, options, requestPolicy) {
     else if (!requested) await impl.finishAgentLaunch(env, { token: reservation.token })
   }
   const quota = run.state === "quota_reached"
-  if (quota) {
-    if (requestPolicy === null) await impl.finishAgentLaunch(env, { token: reservation.token, quotaAt: impl.clock() })
-    // The usage limit ended the run, not the work: the attempt is taken back.
-    for (const work of briefs) {
-      await updateTaskContextState(env, work.store, work.job, (state) => state.run !== work.token ? state :
-        { ...state, attempts: work.state.attempts, last_attempts: work.state.last_attempts, run: work.state.run })
-    }
-  }
+  if (quota && requestPolicy === null) await impl.finishAgentLaunch(env, { token: reservation.token, quotaAt: impl.clock() })
   let accepted = 0
   let refused = 0
   if (run.state === "ran" && sourceQualified) {
@@ -353,6 +362,13 @@ async function runContextStep(env, options, requestPolicy) {
       else refused += 1
     }
   } else refused = briefs.length
+  // The outcome is in: the claim goes, and the phase has had its run for today. The usage limit ended the run, not the work: that attempt is taken back.
+  for (const work of briefs) {
+    await updateTaskContextState(env, work.store, work.job, (state) => claimIn(state.run)?.step !== claim.step ? state : {
+      ...state, run: null,
+      ...(quota ? { attempts: work.state.attempts } : { last_attempts: { ...state.last_attempts, [phase]: new Date(now).toISOString() } }),
+    })
+  }
   if (requestPolicy === null && accepted > 0) await impl.finishAgentLaunch(env, { token: reservation.token, accepted: true })
   const output = {
     ok: quota || sourceQualified && run.state === "ran" && refused === 0,

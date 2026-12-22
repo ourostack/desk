@@ -12,8 +12,9 @@
 //     `DESK_FACTORY_HEADLESS_EVALUATOR` set to anything but 1, true, on or yes each stop the loop over jobs, keep every request waiting and are
 //     recorded as `evaluator.headless.state`. The sign-in is probed once per step and the result is handed to
 //     every run.
-//   - Steps may run at the same time. A step claims a job by writing today as its last day in the status, in the one compare and swap that
-//     also reads it, so one step runs it and the others pass on; the day's counts are added to what the status says then.
+//   - Steps may run at the same time. A step claims a job by writing down which step runs it, in the one compare and swap that also reads
+//     it, so one step runs it and the others pass on. The job's day is written only with the outcome: a step that ended without one holds nothing, and
+//     the next step takes its job over at once, judged by whether that process still runs (`claimEnded`). The day's counts are added to what the status says then.
 //   - No number of runs a day is too many. A run told that the subscription's usage limit is reached stops the step as `quota_reached`, costs its
 //     job no attempt, and holds the next launches for half an hour. A runaway is held too (`launch-guard.js`): `launch_burst` stops the step, and a job that keeps being
 //     launched with no accepted result is given up. A run is written down there right before it starts, after every other check.
@@ -76,7 +77,8 @@
 //                  the health record, the session-start line and the `label_lag` alarm read.
 //
 // Per-job bookkeeping keyed by job ID is kept apart, in `status.loop.evaluate.attempts`
-// (`{ <job>: { attempts, last_day } }`, with `blocked_last_day`): it holds jobs whose request still waits and jobs
+// (`{ <job>: { attempts, last_day, run } }`, with `blocked_last_day`; `run`, `{ step, pid, start, at }`, is the step running the job now, gone
+// once its outcome is in): it holds jobs whose request still waits and jobs
 // run today whose request has cleared (so a relabel asked for later the same day waits for the next day), and is
 // pruned at every save, so it is bounded by the waiting requests plus the day's runs and never reaches a health
 // record.
@@ -99,6 +101,7 @@ import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { recordStep } from "./loop-status.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
+import { CLAIM_SEAMS, asStep, claimEnded, claimIn } from "./run-claim.js"
 
 const MAX_ATTEMPTS = 3
 // The step starts no run that could end after this long since it started, plus the facts scan its caller granted (`extendDeadline`).
@@ -111,7 +114,7 @@ const MACHINE_BLOCKED = new Set(["no_agent_cli", "no_credentials", "disabled_wou
 // Every state that counts toward `blocked_days`.
 const BLOCKED_DAY_STATES = new Set([...MACHINE_BLOCKED, "disabled", "quota_reached", "launch_burst"])
 
-const DEFAULT_SEAMS = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, requestFinishedJobs, reserveAgentLaunch, finishAgentLaunch, runTaskContextStep, clock: Date.now }
+const DEFAULT_SEAMS = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, requestFinishedJobs, reserveAgentLaunch, finishAgentLaunch, runTaskContextStep, clock: Date.now, ...CLAIM_SEAMS }
 const BRIEF_NAME = /^(claude-code|copilot-cli|codex-cli)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.brief\.json$/u
 const DAY_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u
 
@@ -151,7 +154,10 @@ function readAttempts(status, retained, day) {
     const entry = isObject(stored) ? stored[job] : stored
     if (entry === undefined) continue
     const valid = isObject(entry) && Number.isSafeInteger(entry.attempts) && entry.attempts >= 0
-    attempts[job] = valid ? { attempts: entry.attempts, last_day: DAY_TEXT.test(entry.last_day) ? entry.last_day : day } : { attempts: MAX_ATTEMPTS, last_day: day }
+    const run = claimIn(entry?.run) === null ? {} : { run: entry.run }
+    // A job claimed before it ever finished a run has no day yet.
+    const lastDay = DAY_TEXT.test(entry?.last_day) ? entry.last_day : entry?.last_day === "" && run.run !== undefined ? "" : day
+    attempts[job] = valid ? { attempts: entry.attempts, last_day: lastDay, ...run } : { attempts: MAX_ATTEMPTS, last_day: day }
   }
   // A job run today whose request has since cleared keeps its day, so a relabel asked for later the same day still waits for tomorrow.
   if (isObject(stored)) {
@@ -196,7 +202,7 @@ export async function runEvaluatorStep(env, options = {}) {
   const limitMs = Math.min(deadlineMs, impl.clock() + STEP_LIMIT_MS)
   let outcome
   try {
-    outcome = await execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit })
+    outcome = await asStep(impl, (claimNow) => execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit }))
   } catch {
     outcome = { ok: false, result: "step_error" }
   }
@@ -212,7 +218,7 @@ const byPriority = (left, right) => Number(right.unlabeled > 0) - Number(left.un
 // A caller's grant as whole milliseconds from 0 to `scanMs`; anything that is not a number grants nothing.
 const grantOf = (value, scanMs) => (typeof value === "number" && !Number.isNaN(value) ? Math.min(scanMs, Math.max(0, Math.floor(value))) : 0)
 
-async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit }) {
+async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, pluginVersion, onChild, onChildExit }) {
   const clockStart = impl.clock()
   // The backstop never stops the step: a job it cannot ask for now is asked for at the next step.
   try {
@@ -263,8 +269,9 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
   const runnable = (entry) => live.has(entry.job) && !labeledHere.has(entry.job) && supportedBriefs(entry.briefs).paths.length > 0 && (ledger.attempts[entry.job]?.attempts ?? 0) < MAX_ATTEMPTS
   const triedToday = (entry) => (ledger.attempts[entry.job]?.last_day ?? "") >= ledger.day
 
-  // Adds this step's news to the status as it is now. With `claim`, also claims that job for today: false when it has no run left today.
-  async function save(claim) {
+  // Adds this step's news to the status as it is now. With `claim`, also claims that job: false when it has no run left today or another
+  // step runs it; `ended` is the step whose claim on it was seen to have ended.
+  async function save(claim, { ended, run } = {}) {
     let free = true
     await updateStatus(env, (current) => {
       const today = readDay(current.evaluator, ledger.day)
@@ -275,8 +282,8 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
       }
       if (claim !== undefined) {
         const last = attempts[claim] ?? { attempts: 0, last_day: "" }
-        free = last.attempts < MAX_ATTEMPTS && last.last_day < today.day
-        if (free) attempts[claim] = { attempts: last.attempts + 1, last_day: today.day }
+        free = last.attempts < MAX_ATTEMPTS && last.last_day < today.day && (last.run === undefined || last.run.step === ended)
+        if (free) attempts[claim] = { attempts: last.attempts + 1, last_day: last.last_day, run }
       }
       const jobs = Math.max(0, today.jobs + unsaved.jobs + (claim !== undefined && free ? 1 : 0))
       Object.assign(ledger, { day: today.day, jobs, attempts })
@@ -370,10 +377,12 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
     }
     // The run is claimed and counted before it starts, so another step passes on and a throw or a killed worker never leaves an uncounted run.
     const priorAttempt = ledger.attempts[entry.job]
-    if (!(await save(entry.job))) {
+    const ended = priorAttempt?.run !== undefined && await claimEnded(priorAttempt.run, impl) ? priorAttempt.run.step : undefined
+    if (!(await save(entry.job, { ended, run: await claimNow() }))) {
       ledger.deferred += 1
       continue
     }
+    const claimed = { attempts: ledger.attempts[entry.job].attempts, last_day: ledger.day }
     const takeBack = (attempts = priorAttempt) => {
       unsaved.jobs -= 1
       unsaved.attempts.set(entry.job, attempts)
@@ -428,8 +437,11 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
       unsaved.accepted = 1
       await finish(true)
       ledger.acceptedHere += 1
-      unsaved.attempts.set(entry.job, { attempts: 0, last_day: ledger.day })
-    } else unsaved.rejected = 1
+      unsaved.attempts.set(entry.job, { attempts: 0, last_day: claimed.last_day })
+    } else {
+      unsaved.rejected = 1
+      unsaved.attempts.set(entry.job, claimed)
+    }
     // Every brief the runner could take was run and accepted: none of the job's sessions it can label is unlabeled any more.
     if (allAccepted) {
       unlabeled.delete(entry.job)
