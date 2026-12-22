@@ -988,7 +988,7 @@ function archivePendingAnswer(path, publication, routeAround, commit = null) {
     route_around: routeAround,
     next_action: routeAround.publication
       ? "Keep the staged archive intact. Follow route_around.steps to verify the publication. Do not repeat the move or commit."
-      : "Keep the archived folder intact and do not repeat the directory move or the commit blind. Follow route_around, which reads back before anything changes, then reconcile the same track and slug with task_archive. Do not create a replacement task or claim publication.",
+      : "Keep the archived folder intact and do not repeat the directory move or the commit blind. Follow route_around.steps. Only retry task_archive for the same track and slug if the checks allow it.",
   }
 }
 

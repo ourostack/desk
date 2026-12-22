@@ -126,9 +126,21 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * it, never a nested `root`, because the push worker's lock and delivery state are keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
-export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null }) {
+export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null }) {
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
+  if (archiveRetry) {
+    const { head, track, slug, paths: move } = archiveRetry
+    return {
+      summary: "Another commit saved the matching archived log. Keep the move staged and let task_archive recheck it.",
+      steps: [
+        { step: "Check whether the task or archive changed again. If Git fails or exits nonzero, stop and preserve the files.", argv: ["git", "-C", root, "diff", "--quiet", head, "HEAD", "--", ...move] },
+        { step: "Only after exit 0, run task_archive with the same track and slug. If it still reports archive_pending, stop and report its reason.", tool: "task_archive", arguments: { track, slug } },
+      ],
+      committed_locally_when: { argv: ["git", "-C", root, "diff", "--cached", "--quiet", "HEAD", "--", ...move], expect: "task_archive reports archived or already_archived and the staged move now matches HEAD (exit 0)" },
+      published_when,
+    }
+  }
   if (capture && card !== null) return captureId === null ? cardRoute({ root, paths, message, readback, card, capture }) : recordedCardRoute({ root, paths, message, readback, card, captureId, deskRoot })
   if (capture && tooLongForArgv(capture)) {
     captureId = recordCapture({ root, paths, message, capture })
@@ -201,7 +213,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
     status: readback === "absent" ? "failed" : "unknown",
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
-    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId }),
+    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry }),
   }
 }
 

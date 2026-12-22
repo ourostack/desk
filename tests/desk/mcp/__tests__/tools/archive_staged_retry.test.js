@@ -6,6 +6,8 @@ import path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
 import { archiveFixture, commitOutside, git, retry } from "./_archive_state_helpers.js"
+import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { assertRoute } from "./_route_around.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { removeTree } from "../_remove_tree.js"
@@ -178,6 +180,7 @@ test("the returned repair cannot overwrite an archive commit from an independent
     },
   })
   assert.equal(pending.status, "archive_pending")
+  assert.equal(pending.route_around.steps.some(step => step.tool === "task_archive"), false)
   const [check, finish] = pending.route_around.steps.map(step => step.argv)
   const results = [runArgv(check), runArgv(finish)]
   assert.equal(git(f.root, "rev-parse", "HEAD"), head, "neither step moved the other writer's commit")
@@ -185,6 +188,33 @@ test("the returned repair cannot overwrite an archive commit from an independent
   assert.equal(git(f.root, "ls-files", "-s"), index)
   for (const result of results) assert.ok([4, 5].includes(result.status), result.stdout)
   assert.equal((await retry(f)).status, "archive_pending")
+})
+
+for (const fault of ["different log", "switched branch"]) test(`a log-only commit does not advise retry after a ${fault}`, async () => {
+  const f = await archiveFixture()
+  const log = "t/_archive/mode-proof/log.md"
+  await fs.writeFile(path.join(f.source, "log.md"), "original\n")
+  git(f.root, "add", "--", "t/mode-proof/log.md")
+  git(f.root, "commit", "-qm", "original log")
+  let winner
+  const pending = await retry(f, {
+    spawnGit(command, args, options) {
+      if (!winner && branchUpdate(args)) {
+        if (fault === "different log") commitOutside(f, log)
+        else {
+          git(f.root, "commit", "-qm", "save log", "--", log)
+          git(f.root, "switch", "-qc", "elsewhere")
+        }
+        winner = git(f.root, "rev-parse", "HEAD")
+      }
+      return spawnSync(command, args, options)
+    },
+  })
+  assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
+  assert.equal(pending.status, "archive_pending")
+  assert.equal(pending.route_around.steps.some(step => step.tool === "task_archive"), false)
+  assert.match(pending.route_around.steps[0].step, /stop, change nothing/u)
+  assert.ok([4, 5].includes(runArgv(pending.route_around.steps[0].argv).status))
 })
 
 test("retry finishes the staged move after another writer commits just the archived log", async () => {
@@ -219,16 +249,24 @@ test("retry finishes the staged move after another writer commits just the archi
   assert.equal(git(f.root, "rev-parse", `${git(f.root, "write-tree")}:${archived}`), original)
   assert.equal(git(f.root, "show", ":t/brief.md"), "[task](_archive/mode-proof/task.md)")
   assert.equal(git(f.root, "show", ":_shared/ref.json"), '"t/_archive/mode-proof/task.md"')
+  assertRoute(pending.route_around)
+  const [check, recover] = pending.route_around.steps
+  assert.equal(recover.tool, "task_archive")
+  assert.deepEqual(recover.arguments, { track: "t", slug: "mode-proof" })
+  assert.match(pending.route_around.summary, /task_archive/u)
+  assert.equal(runArgv(check.argv).status, 0)
+  assert.doesNotMatch(JSON.stringify(pending.route_around.steps), /finish-commit\.js|--commit/u)
   await fs.appendFile(path.join(f.root, "t/brief.md"), "another writer's later edit\n")
   const index = git(f.root, "ls-files", "-s")
   const pushes = []
-  const recovered = await retry(f, { schedulePush: (request) => pushes.push(request) })
+  const recovered = await task_archive({ deskRoot: f.root, input: recover.arguments, schedulePush: (request) => pushes.push(request) })
   assert.equal(recovered.status, "archived", recovered.publication?.reason)
   assert.deepEqual(pushes, [{ root: f.root }])
   assert.equal(git(f.root, "rev-parse", "HEAD^"), logCommit)
   assert.equal(git(f.root, "ls-tree", "HEAD", "--", old), "")
   assert.equal(git(f.root, "rev-parse", `HEAD:${archived}`), original)
   assert.equal(git(f.root, "show", "HEAD:t/track.md"), trackAfter.trimEnd())
+  assert.equal(runArgv(pending.route_around.committed_locally_when.argv).status, 0)
   assert.deepEqual(recovered.links?.not_rewritten.map(entry => entry.file).sort(), ["_shared/ref.json", "t/brief.md"])
   assert.equal(recovered.links.not_rewritten_count, 2)
   assert.match(recovered.links.not_rewritten[0].reason, /git diff --cached/u)

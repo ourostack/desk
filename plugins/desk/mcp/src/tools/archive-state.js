@@ -216,7 +216,7 @@ function admittedRoute(git, paths, expected, message) {
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every
 // entry in `expected` goes in as admitted. No `git add` runs, so a tracked file a .gitignore pattern matches moves like any other.
 // `files` can be tens of thousands, too many for a command line, so Git is given the paths that hold them (`git.scope`) instead.
-function publishExpected(git, files, expected, message) {
+async function publishExpected(git, files, expected, message, move) {
   assertGitState(git)
   const paths = git.scope
   const none = "0".repeat([...expected.values()][0].sha.length)
@@ -247,7 +247,29 @@ function publishExpected(git, files, expected, message) {
     return undefined
   }
   const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+  if (committed.overtaken && move && !committed.landed) {
+    const retry = await matchingLogRetry(git, move)
+    if (retry) committed.archiveRetry = retry
+  }
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
+}
+
+// A log-only winner can leave the exact move staged. Use the retry's own checks before recommending it; never relax the hand finish.
+async function matchingLogRetry(git, move) {
+  try {
+    const { root, spawnGit, head } = git
+    const current = headSha(git)
+    const log = `${gitPath(git, move.archiveDir)}/log.md`
+    if (readGit(root, ["rev-list", "-1", "--parents", current], spawnGit).trim() !== `${current} ${head}` ||
+        readGit(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", head, current], spawnGit) !== `${log}\0` ||
+        operationAnswer(spawnGit, root)) return null
+    const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
+    await retry.atUse()
+    if (retry.git.head !== current || retry.git.branch !== git.branch) return null
+    return { head: current, paths: retry.git.scope, track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
+  } catch {
+    return null
+  }
 }
 async function ancestry(boundary, destination) {
   const physical = await fs.realpath(boundary)
@@ -497,7 +519,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       for (const [key, entry] of inbound) expected.set(key, { sha: cleanHash(git, entry.file, Buffer.from(entry.after)), mode: entry.mode })
       if (track) expected.set(gitPath(git, track.file),
         { sha: cleanHash(git, track.file, Buffer.from(track.after)), mode: gitMode({ kind: "file", mode: track.mode }, trackEntry, git) })
-      return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message)
+      return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message,
+        relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug })
     },
   }
 }
