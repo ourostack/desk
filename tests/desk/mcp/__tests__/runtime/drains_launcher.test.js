@@ -300,6 +300,26 @@ test("a git that cannot find git-remote-https is retried with the helper directo
   assert.equal(makeGit(() => ({ status: 0 }), {}, () => true)([], 5).status, 0)
 })
 
+test("when no Git helper directory works, the launcher reports the missing HTTPS helper", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const { repo, commit } = releaseRepo(root)
+  const first = commit("3.2.122")
+  const cache = path.join(root, "none")
+  run(root, cache, { env: { DESK_DRAINS_RELEASE_URL: repo }, git: undefined })
+  let attempts = 0
+  const git = makeGit(() => {
+    attempts++
+    return { status: 128, stderr: "git: 'remote-https' is not a git command. See 'git --help'.\nfatal: private details\n" }
+  }, { PATH: "/private/bin" }, () => true)
+  const r = run(root, cache, { git })
+  assert.equal(attempts, 3)
+  assert.equal(r.calls[0][2].env.DESK_DRAINS_RELEASE, first)
+  assert.equal(r.err.length, 1)
+  assert.equal(readFileSync(r.log, "utf8"), r.err[0])
+  assert.match(r.err[0], /fetch-failed: .*git ls-remote exited 128: .*git-remote-https.*GIT_EXEC_PATH/u)
+  assert.doesNotMatch(r.err[0], /private/u)
+})
+
 test("within a minute of the last look the current copy runs with no git call", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
@@ -411,6 +431,31 @@ test("the Git failure line names the cause without copying private paths, remote
     assert.ok(r.err[0].length < 240)
     assert.doesNotMatch(r.err[0], /private|example\.invalid/u)
   }
+})
+
+test("a failed first clone reports one safe line whether the Agency cache, a saved script or neither is available", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const absent = path.join(root, "private-cache")
+  const cache = cacheOf(root, [["private-entry", SPEC("release"), 1, true]])
+  const git = (args) => args[0] === "ls-remote"
+    ? { status: 0, stdout: "a".repeat(40) }
+    : { status: 128, stderr: "warning: private\nfatal: hardlink different from source at 'C:/private/file'\n" }
+  const none = run(root, absent, { git })
+  const cached = run(root, cache, { git })
+  const saved = run(root, absent, { git })
+  assert.deepEqual([none.status, cached.status, saved.status], [1, 0, 0])
+  assert.deepEqual(none.calls, [])
+  const script = path.join(cache, "entries", "private-entry", "mcp", "scripts", "drains.js")
+  for (const r of [cached, saved]) assert.deepEqual(r.calls[0][1], [script, "poll"])
+  for (const r of [none, cached, saved]) {
+    assert.equal(r.err.length, 1)
+    assert.match(r.err[0], /git clone exited 128: fatal: hardlink different from source/u)
+    assert.doesNotMatch(r.err[0], /private|[\\/]/u)
+  }
+  assert.match(none.err[0], /release-unresolved: .*no last good path/u)
+  assert.match(cached.err[0], /fetch-failed: .*using the Agency cache/u)
+  assert.match(saved.err[0], /release-unresolved: .*using the last good/u)
+  assert.equal(readFileSync(cached.log, "utf8"), [...none.err, ...cached.err, ...saved.err].join(""))
 })
 
 test("runners that find a new release together all run it, with no stray line and nothing left behind", async () => {
