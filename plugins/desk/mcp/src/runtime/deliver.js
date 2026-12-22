@@ -37,7 +37,7 @@ import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
-import { confirmedUnpublishedError, publicationPolicy, publicationRecovery, publishPullRequest } from "./pr-publication.js"
+import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, clearPendingIsolation, closeSaved, readPendingIsolations, recordPendingIsolation, savesFor } from "./unmerged-saves.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 
@@ -434,6 +434,17 @@ export function removeWorktree(git, paths) {
   git(["worktree", "prune"])
 }
 
+// Makes the private worktree at `head`. Git reads every other worktree's record first, and fails on one another worker is making or removing
+// at that moment, so that is tried again.
+function addWorktree(git, paths, head) {
+  mkdirSync(paths.hooks, { recursive: true })
+  for (let attempt = 1; ; attempt += 1) {
+    removeWorktree(git, paths)
+    const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, head], CHECKOUT_TIMEOUT_MS)
+    if (added.status === 0 || attempt === 5 || !/failed to read .*commondir/u.test(added.stderr)) return added
+  }
+}
+
 /** Clears the worktrees of push workers that ended before clearing their own; each is named for its process. */
 function removeEndedWorktrees({ root, env }) {
   const dir = path.dirname(deliveryPaths({ root, env }).tree)
@@ -447,16 +458,21 @@ function removeEndedWorktrees({ root, env }) {
 }
 
 /**
- * The commit date for something built from `sources`: the newest of theirs, because the current time would give every worker's copy of the
- * same commits its own id, and so its own branch and pull request.
+ * When a commit built on `onto` from `source` says it was made: the newer of their two dates, in UTC. A worker's own clock or time zone would
+ * give its copy of the same commits another id, and so another branch and pull request. Who made it stays the repository's own `user.name` and
+ * `user.email`, which every worker on a checkout shares and a remote's email rule knows. When Git cannot say, the worker's clock is used and
+ * why is added to `unread`, which `unreadDate` puts on the pull request's receipt.
  */
-function sourceDate(git, sources) {
-  const read = git(["show", "-s", "--format=%ct", ...sources])
+function sourceDate(git, onto, source, unread) {
+  const read = git(["show", "-s", "--format=%ct", onto, source])
   const dates = lines(read.stdout).map(Number)
-  if (read.status !== 0 || dates.length === 0 || !dates.every(Number.isSafeInteger)) return {}
-  const date = `@${Math.max(...dates)} +0000`
-  return { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
+  if (read.status === 0 && dates.length > 0) return `@${Math.max(...dates)} +0000`
+  unread.push(scrubGitFailureDetail({ command: "git show", ...readFailureOf(read) }))
+  return undefined
 }
+
+/** What a publication receipt says when its commit's date could not be read, so a second pull request for the same saves is explained. */
+export const unreadDate = (unread) => (unread.length === 0 ? {} : { date_unread: unread[0] })
 
 // A sparse-checkout pattern (gitignore syntax, non-cone) that matches exactly one path from the top of the tree.
 const exactPattern = (file) => `/${file.replace(/[\\*?[\]!#]/gu, "\\$&").replace(/ $/u, "\\ ")}`
@@ -497,14 +513,13 @@ export function protectedArchivePaths(git, revision, files, prefix, changedCards
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
-export function replay({ git, spawnGit, paths, onto, commits, prefix }) {
-  removeWorktree(git, paths)
-  mkdirSync(paths.hooks, { recursive: true })
-  const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, onto], CHECKOUT_TIMEOUT_MS)
+export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) {
+  const added = addWorktree(git, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)
-  const { GIT_COMMITTER_DATE } = sourceDate(git, [onto, ...commits.slice(-1)])
-  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE })
+  // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
+  const date = sourceDate(git, onto, commits.at(-1), unread)
+  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE: date })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -555,9 +570,8 @@ const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, t
 // Pushes the rebuilt commit from a full checkout of it, so a pre-push hook sees the tree that would land. Returns `fallback`, the
 // first push's result, when that checkout cannot be made. Always removes its temporary worktree before returning so it never leaks.
 function pushFromCandidate({ git, spawnGit, paths, upstream, built, onto, fallback }) {
-  removeWorktree(git, paths)
   try {
-    const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, built.head], CHECKOUT_TIMEOUT_MS)
+    const added = addWorktree(git, paths, built.head)
     if (added.status !== 0) return fallback
     const inTree = runner(spawnGit, paths.tree)
     if (inTree(["-c", `core.hooksPath=${paths.hooks}`, "read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS).status !== 0) return fallback
@@ -664,8 +678,10 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
   }
 }
 
-function commitTreeOn({ topGit, tree, parent, subject, source }) {
-  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, sourceDate(topGit, [parent, source]))
+function commitTreeOn({ topGit, tree, parent, subject, source, unread }) {
+  const date = sourceDate(topGit, parent, source, unread)
+  // Node leaves an undefined variable out, so Git then uses the time now.
+  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
   const sha = created.stdout.trim()
   return created.status === 0 && OBJECT_ID.test(sha) ? sha : null
 }
@@ -1141,7 +1157,7 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
   return { ok: true, entry: { mode: currentOnto.mode, type: "blob", sha } }
 }
 
-function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, quarantinedMap, fullChangedSet, expectedEntries, ontoTree }) {
+function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, quarantinedMap, fullChangedSet, expectedEntries, ontoTree, unread }) {
   const quarantinedPaths = [...quarantinedMap.keys()]
   const overrides = []
   if (expectedEntries === null || !OBJECT_ID.test(ontoTree)) return { state: "error", extra: "could not build isolated publication tree safely" }
@@ -1159,7 +1175,7 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, qua
     isolatedChanged.every((p) => !quarantinedMap.has(p) && fullChangedSet.has(p) && sameTreeEntry(isolatedEntries.get(p), expectedEntries.get(p)))
   if (!sound) return { state: "error", extra: "isolated tree verification failed; nothing was published" }
   const subject = `desk: publish admissible workspace changes (withholding ${quarantinedPaths.length} refused path(s))`
-  const commit = commitTreeOn({ topGit, tree: isolated.tree, parent: effectiveOnto, subject, source: candidateHead })
+  const commit = commitTreeOn({ topGit, tree: isolated.tree, parent: effectiveOnto, subject, source: candidateHead, unread })
   if (commit === null) return { state: "error", extra: "could not create isolated publication commit" }
   return { state: "ok", commit, isolatedChanged }
 }
@@ -1174,7 +1190,13 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, qua
  * through the unchanged authoritative guard, and publishes only admissible changes while keeping refused commits/bytes
  * intact locally and visibly blocked.
  */
-export function deliver({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock }) {
+export function deliver(request) {
+  const unread = []
+  const outcome = deliverCommits({ ...request, unread })
+  return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
+}
+
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread }) {
   const git = runner(spawnGit, root)
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
   const known = spawnGit === spawnSync ? readUpstreamRefs(root) : null
@@ -1194,9 +1216,8 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
   // Pull requests a rebuild replaced: closed once what replaced them is on main, with the evidence.
   const abandoned = []
   for (let attempt = 1; ; attempt += 1) {
-    const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS)
-    // Another worker's fetch moved the same ref at the same moment, so what it fetched is already here to read.
-    if (fetched.status !== 0 && !/cannot lock ref/u.test(fetched.stderr)) return failure(fetched, "fetch_failed")
+    const fetched = fetchUpstream({ git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock })
+    if (fetched.status !== 0) return failure(fetched, "fetch_failed")
     const ontoRead = git(["rev-parse", upstream.tracking])
     const onto = ontoRead.stdout.trim()
     if (ontoRead.status !== 0 || !OBJECT_ID.test(onto)) {
@@ -1278,12 +1299,12 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
 
       const seededTree = buildTreeWithOverrides({ topGit, gitDir, baseCommit: onto, overrides: seedOverrides })
       if (!seededTree.ok) return failedState("replay_failed", "Check the repository state and retry: git read-tree/write-tree failed while preparing withheld paths for replay", promotedMeta(activeQuarantine, promoted))
-      const seededBase = commitTreeOn({ topGit, tree: seededTree.tree, parent: onto, subject: "desk: seed withheld paths for replay", source: activeQuarantine.base_head })
+      const seededBase = commitTreeOn({ topGit, tree: seededTree.tree, parent: onto, subject: "desk: seed withheld paths for replay", source: activeQuarantine.base_head, unread })
       if (seededBase === null) return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while committing withheld replay base", promotedMeta(activeQuarantine, promoted))
 
       if (replayCommits.length > 0) {
         usedWorktree = true
-        built = replay({ git, spawnGit, paths, onto: seededBase, commits: replayCommits, prefix })
+        built = replay({ git, spawnGit, paths, onto: seededBase, commits: replayCommits, prefix, unread })
         if (built.error !== undefined) return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
       } else {
         built = { head: seededBase, replayed: [], skipped: [] }
@@ -1292,7 +1313,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
     } else {
       fastForward = git(["merge-base", "--is-ancestor", onto, head]).status === 0
       usedWorktree = !fastForward
-      built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix })
+      built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix, unread })
       if (built.error !== undefined) return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
       candidateCommits = built.replayed
     }
@@ -1353,7 +1374,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
         const reconciled = [...new Set([...(promoted?.delivered ?? []), ...activeQuarantine.withheld_commits, ...built.replayed])]
         return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: reconciled, skipped: built.skipped, activeQuarantine, promoted })
       }
-      const collapsed = commitTreeOn({ topGit, tree: replayedTree, parent: onto, subject: "desk: publish reconciled workspace changes", source: built.head })
+      const collapsed = commitTreeOn({ topGit, tree: replayedTree, parent: onto, subject: "desk: publish reconciled workspace changes", source: built.head, unread })
       if (collapsed === null) {
         cleanup()
         return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while building reconciled publication commit", promotedMeta(activeQuarantine, promoted))
@@ -1481,7 +1502,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
             cleanup()
             return deliveredResult({ git, topGit, root, env, upstream, head, target: effectiveOnto, delivered: repairedDelivered, skipped: built.skipped, activeQuarantine, promoted })
           }
-          const repairedCommit = commitTreeOn({ topGit, tree: builtTree, parent: effectiveOnto, subject: "desk: publish repaired workspace changes", source: built.head })
+          const repairedCommit = commitTreeOn({ topGit, tree: builtTree, parent: effectiveOnto, subject: "desk: publish repaired workspace changes", source: built.head, unread })
           if (repairedCommit === null) {
             cleanup()
             return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while building repaired publication commit", promotedMeta(activeQuarantine, promoted))
@@ -1557,6 +1578,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
           }
           const quarantinedPaths = [...quarantinedMap.keys()]
           const builtIso = buildIsolatedCommit({
+            unread,
             topGit, gitDir, effectiveOnto, candidateHead: built.head, quarantinedMap, fullChangedSet, expectedEntries, ontoTree,
           })
           if (builtIso.state !== "ok") {

@@ -10,6 +10,7 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -24,7 +25,6 @@ import {
   reconcileGithubRefs,
   rollupFriction,
   scanOpenFriction,
-  withFrictionLock,
 } from "../../../../../plugins/desk/mcp/src/desk/friction-rollup.js"
 import {
   cardKey,
@@ -738,7 +738,7 @@ test("reconcile apply never clobbers a dirty friction file and generic token clu
   assert.equal(extRollup.ready_clusters[0].count, 3)
 })
 
-test("coverage edge cases: authority config fallbacks, friction_rollup input validation, friction_add lock contention, and updateCardsBatch invariants", async () => {
+test("coverage edge cases: authority config fallbacks, friction_rollup input validation, and updateCardsBatch invariants", async () => {
   const { deskRoot, git } = await mkGitDesk("desk-edges-")
   const env = await mkMachineEnv("desk-edges-m1-")
 
@@ -761,18 +761,6 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   await assert.rejects(() => friction_rollup({ deskRoot, input: { archive_cluster: "   " } }), { code: "friction_rollup_invalid_archive_cluster" })
   await assert.rejects(() => friction_rollup({ deskRoot, input: { resolution: "" } }), { code: "friction_rollup_invalid_resolution" })
   assert.equal((await friction_rollup({ deskRoot, input: undefined, now: NOW })).status, "ok")
-
-  // 3. friction_add lock_busy when .friction.lock is held
-  const lockDir = path.join(deskRoot, "_meta", ".friction.lock")
-  await fs.mkdir(path.join(lockDir, "held-token"), { recursive: true })
-  try {
-    await assert.rejects(
-      () => friction_add({ deskRoot, input: { body: "blocked" }, lockWaitMs: 30, schedulePush: () => {} }),
-      { code: "friction_add_lock_busy" },
-    )
-  } finally {
-    await removeTree(lockDir)
-  }
 
   // 4. updateCardsBatch edge cases (systemReconcile and curator batch mode)
   assert.equal((await updateCardsBatch({ deskRoot: "relative", personPrefix: "", systemReconcile: true, entries: [], now: NOW })).result, "invalid_location")
@@ -808,6 +796,8 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   assert.deepEqual(skipRun.skipped.map((s) => s.reason), ["already_closed_unverified"])
 
   // Curator updateCardsBatch validation guards
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", systemReconcile: true, entries: [null], now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "", keys: [], patch: { state: "shipped" }, now: NOW })).result, "invalid_source")
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "x", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_your_claim")
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: Array.from({ length: 55 }, (_, i) => cardKey("andon", `a/b#${i + 1}`)), patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_patch")
@@ -909,6 +899,7 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   const failGit = (_cmd, args) => {
     const rest = args.slice(2)
     if (rest[0] === "rev-parse") return { status: 0, stdout: "true\n", stderr: "" }
+    if (rest[0] === "diff" && rest.includes("--quiet")) return { status: 1, stdout: "", stderr: "" }
     if (rest[0] === "status" || rest[0] === "diff" || rest[0] === "ls-files") return { status: 0, stdout: "", stderr: "" }
     if (rest[0] === "add") return { status: 0, stdout: "", stderr: "" }
     if (rest[0] === "commit") return { status: 1, stdout: "", stderr: "boom" }
@@ -980,9 +971,9 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   })
   assert.equal(refs.length, 3)
 
-  // 2. withFrictionLock & scanOpenFriction edge cases: invalid location, abort, symlink, dir named .md, oversized file, maxFiles truncation
-  assert.equal((await withFrictionLock({ deskRoot: "relative" }, async () => {})).result, "invalid_location")
+  // 2. scanOpenFriction edge cases: invalid location, abort, symlink, dir named .md, oversized file, maxFiles truncation
   assert.equal((await scanOpenFriction({ deskRoot: "relative" })).unreadable, true)
+  assert.equal((await scanOpenFriction({ deskRoot: os.tmpdir(), personPrefix: "../elsewhere" })).unreadable, true)
   const controller = new AbortController()
   controller.abort()
   assert.equal((await scanOpenFriction({ deskRoot: await mkTempRoot("desk-abort-"), signal: controller.signal })).unreadable, true)
@@ -1185,7 +1176,6 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
 
   // Final branch assertions for 100% coverage across friction-rollup.js and tools/improvement.js:
   // 1. safeBaseDir bad personPrefix, readRegularFileBounded symlink/not_regular on _meta/friction.md, duplicate URLs, two ## without ---
-  assert.equal((await withFrictionLock({ deskRoot: emptyDesk, personPrefix: "../bad" }, async () => {})).result, "invalid_location")
   const symDesk = await mkTempRoot("desk-meta-sym-")
   await fs.mkdir(path.join(symDesk, "_meta", "friction.md"), { recursive: true })
   assert.equal((await scanOpenFriction({ deskRoot: symDesk })).skipped.not_regular, 1)
@@ -1404,4 +1394,33 @@ test("scans and reconciles >256 KiB _meta/friction.md by default and warns witho
   assert.match(warned.warnings[0], /_meta\/friction\.md/u)
   assert.match(warned.warnings[0], /1024 bytes/u)
   assert.match(warned.summary, /Warning:.*_meta\/friction\.md/u)
+})
+
+test("a friction file another session removes while its entries are archived stays removed, with the entries in the archive", async (t) => {
+  const deskRoot = await mkTempRoot("desk-friction-gone-")
+  await friction_add({ deskRoot, input: { body: "only note" }, schedulePush: () => {} })
+  const file = path.join(deskRoot, "_meta", "friction.md")
+  const targets = (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.map(({ path: from, hash }) => ({ path: from, hash }))
+  const mkdir = fs.mkdir
+  t.mock.method(fs, "mkdir", async (...args) => {
+    await fs.unlink(file)
+    return mkdir(...args)
+  })
+  assert.equal((await archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", now: NOW, commit: false })).archived_count, 1)
+  assert.deepEqual(await fs.readdir(path.join(deskRoot, "_meta")), ["_archive"])
+})
+
+test("entries added while others are archived stay, and archiving the same entry twice at once keeps one copy of it", async () => {
+  const deskRoot = await mkTempRoot("desk-friction-together-")
+  await friction_add({ deskRoot, input: { body: "first note" }, schedulePush: () => {} })
+  await friction_add({ deskRoot, input: { body: "second note" }, schedulePush: () => {} })
+  const targets = (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.filter((entry) => entry.raw.includes("first note")).map(({ path: file, hash }) => ({ path: file, hash }))
+  assert.equal(targets.length, 1)
+  const archive = () => archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", now: NOW, commit: false })
+  await Promise.all([archive(), friction_add({ deskRoot, input: { body: "third note" }, schedulePush: () => {} }), archive()])
+  const live = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
+  assert.equal(live.includes("first note"), false)
+  for (const kept of ["second note", "third note"]) assert.equal(live.split(kept).length, 2)
+  const [name] = await fs.readdir(path.join(deskRoot, "_meta", "_archive"))
+  assert.equal((await fs.readFile(path.join(deskRoot, "_meta", "_archive", name), "utf8")).split("first note").length, 2)
 })

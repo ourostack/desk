@@ -6,7 +6,7 @@
 
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
-import { isGitRepository, hasUnstagedWork, indexLockHeld, stagePaths, commitPaths, yieldsGitLock } from "../util/git-stage.js"
+import { isGitRepository, hasUnstagedWork, headHoldsStaged, keepsUnstagedWork, indexLockHeld, stagePaths, commitPaths, yieldsGitLock } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 
@@ -23,7 +23,7 @@ export const COMMIT_CODES = Object.freeze(["committed", "no_files", "unsafe_path
  */
 export function stagingAllowed(filePath, spawnGit) {
   const dir = path.dirname(filePath)
-  return isGitRepository(dir, spawnGit) && !hasUnstagedWork(dir, [path.basename(filePath)], spawnGit)
+  return isGitRepository(dir, spawnGit) && !keepsUnstagedWork(dir, [path.basename(filePath)], spawnGit)
 }
 
 /**
@@ -35,12 +35,13 @@ export function stageAndCommitFile(filePath, message, spawnGit, deskRoot) {
   return stageAndCommitFiles(path.dirname(filePath), [path.basename(filePath)], message, spawnGit, deskRoot)
 }
 
-/** `stageAndCommitFile` for several files in one folder (`names` relative to `dir`), in one commit. `deskRoot` is the root a success schedules its push for; a route publishes exactly it. */
+/** `stageAndCommitFile` for several files in one folder (`names` relative to `dir`), in one commit. A change another call's commit took along is committed too. `deskRoot` is the root a success schedules its push for; a route publishes exactly it. */
 export function stageAndCommitFiles(dir, names, message, spawnGit, deskRoot = dir) {
   const staged = stagePaths(dir, names, spawnGit)
-  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot }) }
-  const committed = commitPaths(dir, names, message, spawnGit)
-  return committed.ok ? undefined : commitFailure({ root: dir, paths: names, message, committed, deskRoot })
+  const committed = staged.ok ? commitPaths(dir, names, message, spawnGit) : staged
+  if (committed.ok || committed.inHead || ((staged.ok || !hasUnstagedWork(dir, names, spawnGit)) && headHoldsStaged(dir, names, spawnGit))) return undefined
+  if (staged.ok) return commitFailure({ root: dir, paths: names, message, committed, deskRoot })
+  return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot }) }
 }
 
 /** The fixed commit message for a card: `improvement: <verb> <card file name>`; never any title text. `verb` is a short lowercase word. */

@@ -6,13 +6,13 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs, existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { promises as fs, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, replay, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -746,6 +746,24 @@ test("deliver stops at once when the push fails for an unreachable remote, and r
   assert.deepEqual(deliver({ root: desk, spawnGit: noWorktree }), { state: "failed", reason: "replay_failed", error: "fatal: no space left on device", delivered: [], skipped: [] })
 })
 
+test("a worktree Git refuses to add because another worker's is half made is added on the next try, and one it keeps refusing is reported", async () => {
+  const half = { status: 128, stdout: "", stderr: "Preparing worktree (detached HEAD 488de6e)\nfatal: failed to read .git/worktrees/other/commondir: No error\n" }
+  const refusing = (times) => {
+    let adds = 0
+    const spawnGit = intercept((args) => args.includes("worktree") && args.includes("add") && (adds += 1) <= times, () => half)
+    return { spawnGit, adds: () => adds }
+  }
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/other.md", "o\n", "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/b.md", "b\n", "here")
+  git(desk, ["fetch", "-q"])
+  const always = refusing(Infinity)
+  assert.equal(deliver({ root: desk, spawnGit: always.spawnGit }).reason, "replay_failed")
+  assert.equal(always.adds(), 5)
+  assert.equal(deliver({ root: desk, spawnGit: refusing(2).spawnGit }).state, "delivered")
+})
+
 test("mergeDeskText repeated concurrent status/flow/returns merges never duplicate created, flow, or returns keys (#2464)", () => {
   const union = (_base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
   const cardOf = (fields, body = "\n# Leadership update deck\n") => serializeMarkdown(fields, body)
@@ -1044,34 +1062,91 @@ test("push workers that run at once deliver each commit once, and every one of t
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
 })
 
-test("a rebuilt commit takes its date from the commits it is built from, so every worker builds the same one", async () => {
-  const { origin, desk, elsewhere } = await mkShared()
-  await commit(elsewhere, "notes/remote.md", "advance\n", "advance base")
+test("workers with another time zone and clock rebuild the same commits as the same ids", async (t) => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
   git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T12:00:00Z", progress: ["started", "here"] }), "conflicts")
+  await commit(desk, "tasks/b.md", "b\n", "applies")
+  git(desk, ["fetch", "-q"])
+  const onto = git(desk, ["rev-parse", "origin/main"]).trim()
+  const commits = undeliveredCommits({ root: desk })
+  const worker = (cwd) => (args, timeout, env = {}) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, ...env } })
+  const build = (pid) => replay({ git: worker(desk), spawnGit: spawnSync, paths: deliveryPaths({ root: desk, env: process.env, pid }), onto, commits, prefix: "", unread: [] })
+  const first = build(1)
+  assert.deepEqual(first.skipped, [])
+  const zone = process.env.TZ
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone })
+  process.env.TZ = "Asia/Tokyo"
+  await new Promise((resolve) => setTimeout(resolve, 1100))
+  assert.equal(build(2).head, first.head)
+})
+
+test("a remote that accepts only known committer emails takes a rebuilt save, whose author and committer are the person saving", async () => {
+  const shared = await mkShared()
+  const { origin, desk, elsewhere } = shared
+  const saver = "saver@example.com"
+  git(desk, ["config", "user.email", saver])
+  git(desk, ["config", "user.name", "Saver"])
+  const known = [saver, git(elsewhere, ["config", "user.email"]).trim()]
+  const hook = path.join(origin, "hooks", "pre-receive")
+  mkdirSync(path.dirname(hook), { recursive: true })
+  writeFileSync(hook, `#!/bin/sh
+while read old new ref; do
+  for email in $(git log --format=%ce "$new" --not --all); do
+    case "$email" in ${known.join("|")}) ;; *) echo "unknown committer $email" >&2; exit 1 ;; esac
+  done
+done
+`, { mode: 0o755 })
+  // The rule is live: a committer it does not know is refused.
+  await commit(elsewhere, "notes/remote.md", "advance\n", "advance base")
+  const stranger = spawnSync("git", ["-C", elsewhere, "-c", "user.email=desk@localhost", "commit", "-q", "--allow-empty", "-m", "stranger"], { encoding: "utf8" })
+  assert.equal(stranger.status, 0, stranger.stderr)
+  assert.match(spawnSync("git", ["-C", elsewhere, "push", "-q", "origin", "main"], { encoding: "utf8" }).stderr, /unknown committer desk@localhost/u)
+  git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
+  git(elsewhere, ["push", "-q", "origin", "main"])
+
+  // Replayed onto the remote's new commit.
   await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
-  const later = Number(git(desk, ["log", "-1", "--format=%ct"])) + 5000
-  const amended = spawnSync("git", ["-C", desk, "commit", "-q", "--amend", "--no-edit"], { encoding: "utf8", env: { ...process.env, GIT_COMMITTER_DATE: `@${later} +0000` } })
-  assert.equal(amended.status, 0, amended.stderr)
   assert.equal(deliver({ root: desk }).state, "delivered")
-  assert.equal(Number(bare(origin, ["log", "-1", "--format=%ct", "main"])), later)
+  assert.equal(bare(origin, ["log", "-1", "--format=%s %an %ae %cn %ce", "main"]).trim(), `desk: save Saver ${saver} Saver ${saver}`)
 })
 
-test("a rebuilt commit whose sources' dates Git cannot read is still delivered", async () => {
-  const { origin, desk, elsewhere } = await mkShared()
+test("a rebuilt commit whose sources' dates Git cannot read is still delivered, and its pull request's receipt says so", async () => {
+  const shared = await mkShared()
+  const { origin, desk, elsewhere } = shared
+  await enablePullRequests(shared)
   await commit(elsewhere, "notes/remote.md", "advance\n", "advance base")
   git(elsewhere, ["push", "-q", "origin", "main"])
   await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
-  const noDates = intercept((args) => args.includes("--format=%ct"), () => ({ status: 128, stdout: "", stderr: "read failed" }))
-  assert.equal(deliver({ root: desk, spawnGit: noDates }).state, "delivered")
-  assert.equal(subjectsOnOrigin(origin)[0], "desk: save")
+  const server = publicationServer(shared)
+  const noDates = (cmd, args, opts) => (args.some((arg) => String(arg).startsWith("--format=%ct")) ? { status: 128, stdout: "", stderr: "read failed" } : server.spawnGit(cmd, args, opts))
+  const result = deliver({ root: desk, spawnGit: noDates, publicationClock: server.clock })
+  assert.equal(result.state, "delivered", JSON.stringify(result))
+  assert.match(result.publication.date_unread, /git show.*read failed/u)
+  assert.ok(subjectsOnOrigin(origin).includes("desk: save"))
 })
 
-test("a fetch that loses the tracking branch to another worker's fetch uses what that one fetched", async () => {
+test("a fetch that loses the tracking branch to another worker's fetch uses what that one fetched, once its lock file is gone", async () => {
   const { origin, desk } = await mkShared()
   await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
-  const lost = intercept((args) => args.includes("fetch"), () => ({ status: 1, stdout: "", stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at 1 but expected 2" }))
-  assert.equal(deliver({ root: desk, spawnGit: lost }).state, "delivered")
-  assert.equal(subjectsOnOrigin(origin)[0], "desk: save")
+  const lockFile = path.join(desk, ".git", "refs", "remotes", "origin", "main.lock")
+  const refusal = (why) => intercept((args) => args.includes("fetch"), () => ({ status: 1, stdout: "", stderr: `error: cannot lock ref 'refs/remotes/origin/main': ${why}` }))
+  const held = refusal(`Unable to create '${lockFile}': File exists.`)
+
+  // A Git that crashed left its lock file: every look finds it, and the failure names it.
+  writeFileSync(lockFile, "")
+  let looks = 0
+  const crashed = deliver({ root: desk, spawnGit: held, publicationClock: { now: Date.now, sleep: () => { looks += 1 } } })
+  assert.equal(crashed.reason, "fetch_failed")
+  assert.ok(crashed.error.includes(lockFile), crashed.error)
+  assert.equal(looks, 2)
+
+  // Another worker's fetch finishes while this one looks.
+  assert.equal(deliver({ root: desk, spawnGit: held, publicationClock: { now: Date.now, sleep: () => unlinkSync(lockFile) } }).state, "delivered")
+  await commit(desk, "tasks/more.md", "saved\n", "desk: save more")
+  assert.equal(deliver({ root: desk, spawnGit: refusal("is at 1 but expected 2") }).state, "delivered")
+  assert.deepEqual(subjectsOnOrigin(origin).slice(0, 2), ["desk: save more", "desk: save"])
 })
 
 test("a delivery clears the worktrees of push workers that ended, and leaves a running one's alone", async () => {

@@ -1,71 +1,104 @@
 import { createHash, randomUUID } from "node:crypto"
-import { linkSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import path from "node:path"
 
-import { renameWithRetry } from "./rename-retry.js"
+import { renameWithRetry, retryBusy } from "./rename-retry.js"
 
-function readText(file) {
+/** What `run` returns, or `otherwise` when its file or folder is not there. */
+function ifThere(run, otherwise) {
   try {
-    return readFileSync(file, "utf8")
+    return retryBusy(run)
   } catch (error) {
-    if (error.code === "ENOENT") return null
+    if (error.code === "ENOENT") return otherwise
     throw error
   }
 }
 
-/** Moves `from` over `file`; false when another writer has already moved it. */
-function moved(from, file) {
+const readText = (file) => ifThere(() => readFileSync(file, "utf8"), null)
+
+/** Removes a folder that has nothing in it, and leaves one that does. */
+function removeEmpty(folder) {
   try {
-    renameWithRetry(from, file)
-    return true
-  } catch (error) {
-    if (error.code === "ENOENT") return false
-    throw error
+    rmdirSync(folder)
+  } catch {
+    // Another writer has filled it or removed it.
+  }
+}
+
+// Windows refuses to replace a file while anyone has it open, and several sessions reading it keep it open in turn: about eleven seconds of tries.
+const BUSY_FILE_ATTEMPTS = 60
+
+/** Moves the change waiting in `next` into place while the file still says `seen`. */
+function finish(next, file, seen, rename) {
+  for (const name of ifThere(() => readdirSync(next), [])) {
+    if (readText(file) !== seen) continue
+    try {
+      renameWithRetry(path.join(next, name), file, { rename, attempts: BUSY_FILE_ATTEMPTS })
+    } catch (error) {
+      // Another writer moved it at the same moment: ENOENT, or EINVAL on macOS.
+      if (existsSync(path.join(next, name))) throw error
+    }
   }
 }
 
 /**
- * Changes a small text file that other processes change too, keeping everybody's changes and never waiting on anyone. `change(text)` gets
- * the text as it is now (null when there is no file) and returns the new text, or null to leave it; it runs again when another writer got
- * in first, so it must only compute. Returns the text written, or null.
- *
- * The successor of each text has one name, made from that text, and `link` gives a name to one writer only. The others see it, move it
- * into place themselves if its writer has not, and change what it says, so a writer that dies leaves nothing to wait for. Only three
- * writers interleaving within the same few microseconds can still lose one change.
+ * Puts `text` in the place of `seen`; false when another writer changed the file first. The change waits in a folder of its own, under a name
+ * nobody uses twice, and renaming that folder to the one name the successor of `seen` has works for one writer only: a folder with something
+ * in it cannot be replaced. Whoever finds it there moves it into place, so a writer that dies leaves nothing to wait for, and one that comes
+ * back late finds nothing left to move.
  */
-export function updateFileSync(file, change, { link = linkSync } = {}) {
-  for (;;) {
-    const seen = readText(file)
-    const text = change(seen)
-    if (text === null) return null
-    const mine = `${file}.${randomUUID()}.tmp`
-    const next = `${file}.next-${createHash("sha256").update(seen ?? "").digest("hex").slice(0, 32)}`
+function swap(file, seen, text, mode, rename) {
+  const id = randomUUID()
+  const mine = `${file}.${id}.tmp`
+  const next = `${file}.after-${createHash("sha256").update(seen ?? "").digest("hex").slice(0, 32)}`
+  // Windows answers EPERM both for a folder that is there and for one a scanner holds open: only the second is worth another try.
+  const claim = (from, to) => {
     try {
-      writeFileSync(mine, text, { mode: 0o600 })
-      try {
-        link(mine, next)
-      } catch (error) {
-        if (error.code === "EEXIST") {
-          if (readText(file) === seen) moved(next, file)
-          continue
-        }
-        // A disk without hard links: the last whole write wins.
-        renameWithRetry(mine, file)
-        return text
-      }
-      if (readText(file) !== seen) {
-        // Either another writer moved this change into place, or it was made from an old text and is taken back.
-        try {
-          unlinkSync(next)
-          continue
-        } catch (error) {
-          if (error.code !== "ENOENT") throw error
-          return text
-        }
-      }
-      moved(next, file)
-      return text
-    } finally {
-      rmSync(mine, { force: true })
+      rename(from, to)
+    } catch (error) {
+      throw existsSync(to) ? Object.assign(error, { code: "EEXIST" }) : error
     }
+  }
+  mkdirSync(mine)
+  try {
+    writeFileSync(path.join(mine, id), text, { mode: ifThere(() => statSync(file).mode, mode) })
+    renameWithRetry(mine, next, { rename: claim })
+  } catch (error) {
+    ifThere(() => unlinkSync(path.join(mine, id)))
+    removeEmpty(mine)
+    if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error
+    finish(next, file, seen, rename)
+    removeEmpty(next)
+    return false
+  }
+  finish(next, file, seen, rename)
+  // Taking the change back works only while nobody has moved it into place.
+  const landed = ifThere(() => {
+    unlinkSync(path.join(next, id))
+    return false
+  }, true)
+  removeEmpty(next)
+  return landed
+}
+
+/**
+ * Changes a small text file that other processes change too, keeping everybody's changes and never waiting on anyone. `change(text)` gets
+ * the text as it is now (null when there is no file) and returns the new text, or null when there is nothing to do; it runs again when another
+ * writer got in first, so it must only compute. Returns the text written, or null.
+ *
+ * After writing, the file is read again and the change made again unless it is there, so `change` must leave a text that already holds it
+ * alone. `newestWins` is for a record that a later write is meant to replace: it is not made again over what came after it.
+ *
+ * A symlink stays one, unless it leads nowhere, and a file keeps its permissions; a new file gets `mode`. `rename` is for tests.
+ */
+export function updateFileSync(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
+  let landed = null
+  for (;;) {
+    const file = ifThere(() => lstatSync(target).isSymbolicLink(), false) ? ifThere(() => realpathSync(target), target) : target
+    const seen = readText(file)
+    if (landed !== null && (newestWins || seen === landed)) return landed
+    const text = change(seen)
+    if (text === null || text === seen) return landed ?? text
+    if (swap(file, seen, text, mode, rename)) landed = text
   }
 }

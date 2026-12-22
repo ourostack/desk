@@ -50,10 +50,11 @@ export function commitBranchRefusal(root, spawnGit, stateBranch) {
 
 // Another Git process (often Desk's own background loop committing an improvement card) can hold the desk's index or a ref lock
 // for a moment. Staging waits for an observed index lock before dispatch; a failed mutation is never redispatched,
-// because its hooks or filters may already have taken effect. Desk's background writers run with DESK_GIT_YIELD=1 and never wait.
+// because its hooks or filters may already have taken effect, unless Git refused it for the index lock, which it takes before them. Desk's background writers run with DESK_GIT_YIELD=1 and never wait.
 const LOCK_WAIT_MS = 3000
 const LOCK_RETRY_MS = 50
 const LOCK_HELD = /Unable to create '[^']*\.lock'|\.lock': File exists|cannot lock ref/u
+const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
 export const YIELD_ENV = "DESK_GIT_YIELD"
 
 /** True when this process is one of Desk's background writers, which give way to a person's writes. */
@@ -142,6 +143,24 @@ export function hasUnstagedWork(root, relPaths, spawnGit) {
     if (result.status !== 0 || result.stdout.trim() !== "") return true
   }
   return false
+}
+
+/**
+ * `hasUnstagedWork`, looked at again for a moment while it says yes: another Desk call may be between writing the file and committing it, and a
+ * call that gave up then would leave its own change uncommitted. Changes that stay belong to somebody else.
+ */
+export function keepsUnstagedWork(root, relPaths, spawnGit) {
+  const deadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
+  while (hasUnstagedWork(root, relPaths, spawnGit)) {
+    if (Date.now() >= deadline) return true
+    sleepSync(LOCK_RETRY_MS)
+  }
+  return false
+}
+
+/** True when HEAD holds what is staged at `relPaths`, whoever committed it. */
+export function headHoldsStaged(root, relPaths, spawnGit) {
+  return run(spawnGit, root, ["diff", "--cached", "--quiet", "--", ...relPaths]).status === 0
 }
 
 /**
@@ -330,14 +349,15 @@ function branchOf(root, spawnGit) {
  * leaves unread is `unknown`. While a merge, cherry-pick, revert or rebase is in progress it commits nothing. A pre-commit hook that changes the tree Desk
  * judged holds the commit (what the hook wrote stays written); one that writes only to the working tree does not. The real index is untouched, so other staged work stays staged,
  * and a later edit to a file in the working tree can never ride along. Returns `{ ok, stderr }`, and on a failure the read-back and capture
- * (`afterFailedCommit`); never throws on a Git failure.
+ * (`afterFailedCommit`), with `overtaken` when another commit changed these paths after `head`, the HEAD `entries` were read on: what was captured
+ * is then older than what HEAD holds, and committing it would undo that commit. Never throws on a Git failure.
  */
-export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS } = {}) {
+export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head } = {}) {
   const deadline = { at: Date.now() + budgetMs }
   const step = budgeted(spawnGit, deadline)
   const refusal = commitBranchRefusal(root, step, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
-  let before = headOf(root, step)
+  let before = head ?? headOf(root, step)
   const branch = branchOf(root, step)
   if (before === null || branch === null) return { ok: false, stderr: "Git could not read the branch and HEAD to commit on, so nothing was committed", readback: "absent" }
   // What this call means to commit is exactly `entries` at `relPaths`, and nothing at the paths the index does not hold.
@@ -356,14 +376,17 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   }
   const operation = operationAnswer(step, root)
   if (operation) return failed(operation.reason, false)
-  if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return failed("nothing to commit: HEAD already holds these paths as the index does", false)
+  if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
   let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
   for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
     if (now === null || now === before) break
+    const theirs = treeEntries(root, now, relPaths, step)
+    const overtaken = !sameEntries(theirs, before === "" ? [] : treeEntries(root, before, relPaths, step))
     before = now
-    if (sameEntries(treeEntries(root, before, relPaths, step), expected)) return failed("nothing to commit: HEAD already holds these paths as the index does", false)
+    if (sameEntries(theirs, expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
+    if (overtaken) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
   }
   if (answer.state === "finished") {
@@ -477,7 +500,7 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`.
  */
-export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, cardBase } = {}) {
+export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, cardBase, again = 0 } = {}) {
   // Index counts cannot distinguish deliberate deletions from damage. Publication builds from the target tree and
   // checks every change against relPaths; local commits also start from HEAD, not from unrelated index entries.
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
@@ -494,12 +517,21 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
-    if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) return commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+    if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
+      const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
+      return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 }) : answer
+    }
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) refuses a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
   const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
   let result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
+  // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
+  const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
+  while (!result.error && result.status !== 0 && INDEX_LOCK_HELD.test(String(result.stderr)) && Date.now() < lockDeadline) {
+    sleepSync(LOCK_RETRY_MS)
+    result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
+  }
   let retried = false
   // A commit cut off by the clock on a slow machine is read back, and when it did not land it is run once more with room to finish, rather than handed back as a failure.
   if (timedOut(result) && readBackCommit(root, relPaths, message, before, expected, spawnGit).readback === "absent" && !indexLockHeld(root, spawnGit)) {

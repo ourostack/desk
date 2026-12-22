@@ -625,7 +625,7 @@ test("failures: unreadable status, unwritable status, a failed card write, a thr
   assert.deepEqual([locked.ok, locked.result], [false, "status_write_failed"])
   assert.equal((await readStatus(ctx.env)).loop?.steps?.measure, undefined, "a status that cannot be written leaves no step record")
   await make(ctx, "andon", "ourostack/factory#1", { days: 9 })
-  const refused = await measure(ctx, { writeCardCommitted: async ({ message }) => { message({ result: "lock_busy" }); return { result: { result: "lock_busy" }, commit: "committed", left_alone: 0 } } })
+  const refused = await measure(ctx, { writeCardCommitted: async ({ message }) => { message({ result: "unreadable_folder" }); return { result: { result: "unreadable_folder" }, commit: "committed", left_alone: 0 } } })
   assert.deepEqual([refused.ok, refused.result], [false, "alarm_write_failed"])
   const thrown = await measure(ctx, { writeCardCommitted: async () => { throw new Error("x") } })
   assert.deepEqual([thrown.ok, thrown.result], [false, "alarm_write_failed"])

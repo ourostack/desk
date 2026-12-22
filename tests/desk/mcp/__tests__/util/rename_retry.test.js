@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { renameWithRetry, renameWithRetryAsync } from "../../../../../plugins/desk/mcp/src/util/rename-retry.js"
+import { renameWithRetry, renameWithRetryAsync, retryBusy } from "../../../../../plugins/desk/mcp/src/util/rename-retry.js"
 
 const refuse = (code) => Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
 
@@ -28,6 +28,26 @@ for (const code of ["EPERM", "EACCES", "EBUSY"]) {
     assert.deepEqual(slept, [25])
   })
 }
+
+test("a caller that asks for more attempts outlasts a file others keep open longer", () => {
+  const { calls, rename } = flaky("EPERM", 30)
+  renameWithRetry("a.tmp", "a", { rename, sleep: () => {}, platform: "win32", attempts: 60 })
+  assert.equal(calls.length, 31)
+})
+
+test("a removal or a read that Windows refuses for a moment is tried again, and its answer comes back", () => {
+  let refused = 2
+  const read = () => {
+    if (refused > 0) {
+      refused -= 1
+      throw refuse("EPERM")
+    }
+    return "text"
+  }
+  assert.equal(retryBusy(read, { sleep: () => {}, platform: "win32" }), "text")
+  refused = 1
+  assert.throws(() => retryBusy(read, { platform: "linux" }), { code: "EPERM" })
+})
 
 test("the retry is bounded: ten attempts, a capped wait between them, then the last error unchanged", () => {
   const { calls, rename } = flaky("EPERM", Infinity)

@@ -9,7 +9,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { lesson_add as lessonAdd } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { AGENTS_MD_CAP_BYTES, personAgentsCap, printedPart, readAgentsMd } from "../../../../../plugins/desk/mcp/src/runtime/agents-md.js"
@@ -215,19 +215,12 @@ test("lesson_add personal keeps a CRLF AGENTS.md's line ending when it takes an 
   assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), "# Desk\r\n\r\n## Lessons\r\n\r\n- **Keep.** Kept. (2026-01-02)\r\n\r\n## Next\r\n")
 })
 
-test("lesson_add personal serialises writes to one AGENTS.md, so two at once both land", async () => {
+test("lesson_add personal keeps every lesson written at the same time", async () => {
   const root = await mkTempDeskRoot()
   await Promise.all(["One", "Two", "Three", "Four"].map((topic) => lesson_add({ deskRoot: root, input: personal(topic, `${topic} rule.`) })))
   const content = await fs.readFile(path.join(root, "LESSONS.md"), "utf8")
   for (const topic of ["One", "Two", "Three", "Four"]) assert.match(content, new RegExp(`\\*\\*${topic}\\.\\*\\*`, "u"))
-  assert.equal(await exists(path.join(root, ".agents-md.lock")), false)
-})
-
-test("lesson_add personal refuses, writing nothing, while another session holds the AGENTS.md lock", async () => {
-  const root = await mkTempDeskRoot()
-  await fs.mkdir(path.join(root, ".agents-md.lock", "held"), { recursive: true })
-  await assert.rejects(() => lesson_add({ deskRoot: root, lockWaitMs: 30, input: personal("Rule", "Do it.") }), /another session is writing AGENTS\.md/u)
-  assert.equal(await exists(path.join(root, "LESSONS.md")), false)
+  assert.deepEqual((await fs.readdir(root)).filter((name) => name.startsWith("LESSONS.md.")), [])
 })
 
 test("lesson_add checks its input", async () => {
@@ -257,6 +250,25 @@ test("lesson_add personal commits exactly LESSONS.md and schedules one push", as
   assert.deepEqual(git(root, ["show", "--name-only", "--format=", "HEAD"]).split("\n").filter(Boolean), ["LESSONS.md"])
   assert.match(git(root, ["status", "--short"]), /^A  other\.md$/mu)
   assert.deepEqual(calls, [{ root }])
+})
+
+test("lessons recorded by several processes at once are all committed, and none says it is in effect before it is", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.writeFile(path.join(root, "LESSONS.md"), "# Shelved lessons\n", "utf8")
+  git(root, ["add", "LESSONS.md"])
+  git(root, ["commit", "-q", "-m", "init"])
+  const script = `import { spawnSync } from "node:child_process"
+import { lesson_add } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/tools/lesson.js", import.meta.url).href)}
+const [deskRoot, topic] = process.argv.slice(1)
+const said = await lesson_add({ deskRoot, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }), input: { scope: "personal", topic, body: "Do it." }, schedulePush() {} })
+const held = spawnSync("git", ["-C", deskRoot, "show", "HEAD:LESSONS.md"], { encoding: "utf8" }).stdout.includes(topic)
+if (said.in_effect === true && !held) throw new Error("in effect, but not committed")`
+  const topics = ["Alpha", "Bravo", "Charlie", "Delta"]
+  const codes = await Promise.all(topics.map((topic) => new Promise((resolve) => spawn(process.execPath, ["--input-type=module", "-e", script, root, topic], { stdio: ["ignore", "inherit", "inherit"] }).on("close", resolve))))
+  assert.deepEqual(codes, [0, 0, 0, 0])
+  const held = git(root, ["show", "HEAD:LESSONS.md"])
+  assert.deepEqual(topics.filter((topic) => !held.includes(topic)), [])
 })
 
 test("lesson_add personal leaves a LESSONS.md that already held unstaged edits uncommitted, and commits nothing of AGENTS.md's", async () => {

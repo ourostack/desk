@@ -290,11 +290,6 @@
           "fix": "Pass repo, the path of your local clone of the team's repository."
         },
         {
-          "code": "lesson-add-another-session-is-writing-nothing",
-          "means": "Another session is writing the same file; nothing was written.",
-          "fix": "Call again after the other session finishes."
-        },
-        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."
@@ -554,11 +549,6 @@
           "code": "invalid-evidence",
           "means": "evidence is not a list of evidence pointers.",
           "fix": "Pass evidence as a list of links or desk paths."
-        },
-        {
-          "code": "lock-busy",
-          "means": "Another writer held the card folder's lock past the wait.",
-          "fix": "Call again in a moment."
         },
         {
           "code": "admitting",
