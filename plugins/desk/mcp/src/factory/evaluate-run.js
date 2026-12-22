@@ -447,7 +447,7 @@ async function clearUnwrittenBriefs(env, job, written) {
  * Whether one session still needs labels for `job`: `"unlabeled"` (it has none), `"relabel"` or `null` (its labels are settled). Labels are
  * settled when the evidence they were made against (`labelsBasis`, recorded on acceptance) is still the session's evidence, open or ended:
  * a job that finished in a session that runs on is labeled at its finish, and again only when its facts are derived again with different
- * evidence (at most once a UTC day, by the evaluator step's rule; a share that keeps growing is relabeled daily until the session ends). Labels recorded before the basis was kept follow the old rule: an open session is labeled again, an ended one stands. Either way,
+ * evidence (a share that keeps growing is relabeled after each such change, once the jobs with no labels have run). Labels recorded before the basis was kept follow the old rule: an open session is labeled again, an ended one stands. Either way,
  * labels of an older rubric are labeled again while the session's log is on disk, but only on facts that carry stop facts
  * (`STOP_FACTS_BINDING_VERSION`). A session whose facts the store holds but whose part for the job it cannot place (`own_share` is `null`)
  * needs none: nothing labeled there could count, so it is never briefed and no empty labels file stands for it.

@@ -28,15 +28,12 @@ const runFailure = (code, thing, probably, fix) => new Error(deskFailure({
 const MAX_BATCH = 8
 const DAY = 24 * 3600 * 1000
 const ON = new Set(["1", "true", "on", "yes"])
-const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10)
 const idle = (result, ok = true) => ({ ok, result, launched: false, accepted: 0, refused: 0 })
 const sourceVersionMatches = (work, version) => work.source.evaluator.plugin_version === version
 
-function due(work, now) {
+function due(work) {
   const attempts = work.state.attempts?.[work.phase]
-  const last = work.state.last_attempts?.[work.phase]
-  return Number.isSafeInteger(attempts) && attempts < 3 &&
-    (last === undefined || (typeof last === "string" && isoDay(Date.parse(last)) < isoDay(now)))
+  return Number.isSafeInteger(attempts) && attempts < 3
 }
 
 // Whether no step runs this work now; `ended` is the step whose claim on it was seen to have ended.
@@ -46,14 +43,14 @@ async function unclaimed(work, seams) {
   return await claimEnded(claim, seams) ? { ...work, ended: claim.step } : null
 }
 
-async function runnableContextWork(env, status, now, { requested = false, seams = { ...CLAIM_SEAMS, clock: () => now } } = {}) {
+async function runnableContextWork(env, status, now, { requested = false, seams = { ...CLAIM_SEAMS, clock: Date.now } } = {}) {
   const stores = Object.entries((await readConsent(env)).stores).filter(([, value]) => value.contribute === true).map(([store]) => store).sort()
   const jobs = []
   for (const store of stores) {
     const readiness = status.context_publication?.[store]
     const checked = Date.parse(readiness?.checked_at)
     if (readiness?.ready !== true || !Number.isFinite(checked) || checked - now > 300000 || now - checked > 3 * DAY) continue
-    for (const work of await listContextWork(env, { store })) if (due(work, now) &&
+    for (const work of await listContextWork(env, { store })) if (due(work) &&
       (requested || work.source.private_evidence.every(entry => entry.conversation === undefined))) {
       const free = await unclaimed(work, seams)
       if (free !== null) jobs.push({ ...free, store })
@@ -279,7 +276,7 @@ async function runContextStep(env, options, requestPolicy, { seams, claimNow }) 
     for (const work of selected) {
       const token = randomBytes(8).toString("hex")
       const claimed = await updateTaskContextState(env, work.store, work.job, (state) => {
-        if (state.basis !== work.basis || state.phase !== phase || !due({ ...work, state }, now) || ![null, work.ended].includes(claimIn(state.run)?.step ?? null)) return state
+        if (state.basis !== work.basis || state.phase !== phase || !due({ ...work, state }) || ![null, work.ended].includes(claimIn(state.run)?.step ?? null)) return state
         return {
           ...state, attempts: { ...state.attempts, [phase]: state.attempts[phase] + 1 }, run: claim,
         }
@@ -362,14 +359,13 @@ async function runContextStep(env, options, requestPolicy, { seams, claimNow }) 
       else refused += 1
     }
   } else refused = briefs.length
-  // The outcome is in: the claim goes, and the phase has had its run for today. The usage limit ended the run, not the work: that attempt is taken back.
+  // The outcome is in: the claim goes. The usage limit ended the run, not the work: that attempt is taken back.
   for (const work of briefs) {
     await updateTaskContextState(env, work.store, work.job, (state) => claimIn(state.run)?.step !== claim.step ? state : {
-      ...state, run: null,
-      ...(quota ? { attempts: work.state.attempts } : { last_attempts: { ...state.last_attempts, [phase]: new Date(now).toISOString() } }),
+      ...state, run: null, ...(quota ? { attempts: work.state.attempts } : {}),
     })
   }
-  if (requestPolicy === null && accepted > 0) await impl.finishAgentLaunch(env, { token: reservation.token, accepted: true })
+  if (requestPolicy === null && requested && !quota) await impl.finishAgentLaunch(env, { token: reservation.token, ...(accepted > 0 ? { accepted: true } : { endedAt: impl.clock() }) })
   const output = {
     ok: quota || sourceQualified && run.state === "ran" && refused === 0,
     result: !quota && !sourceQualified ? "context_source_unqualified" : run.state === "ran" ? "context_ran" : run.state,

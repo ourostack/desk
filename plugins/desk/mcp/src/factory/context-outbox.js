@@ -424,7 +424,7 @@ async function prepareContextGroups(env, {
     await updateTaskContextState(env, store, group.job, (current) => ({
       schema: indexed.length > 0 ? INDEXED_STATE : STATE, job: group.job, basis, input: `input-${basis}.json`, phase: "candidate",
       input_seal: inputSeal, review_seal: null,
-      candidate: null, candidate_hash: null, record: null, attempts: { candidate: 0, privacy: 0 }, last_attempts: current?.last_attempts ?? {}, run: current?.run ?? null,
+      candidate: null, candidate_hash: null, record: null, attempts: { candidate: 0, privacy: 0 }, run: current?.run ?? null,
       published_sha: current?.published_sha ?? null, pr: current?.pr ?? null,
       sent_sha: current?.sent_sha ?? null, sent_basis: current?.sent_basis ?? null, sent_delete: current?.sent_delete ?? false,
       publication_seal: current?.publication_seal ?? null, refusals: 0, hold_until: null,

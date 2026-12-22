@@ -38,11 +38,16 @@ test("a hundred launches in a row that bring results are never held", () => scra
 
 test("a burst with nothing to show for it is held, and ends as it ages or as one is accepted", () => scratch(async (env) => {
   let last
-  for (let index = 0; index < BURST_LAUNCHES; index += 1) last = await reserveAgentLaunch(env, { now: NOW + index * 1000 })
+  const running = []
+  for (let index = 0; index < BURST_LAUNCHES; index += 1) running.push((last = await reserveAgentLaunch(env, { now: NOW + index * 1000 })))
+  assert.equal(await state(env, "side by side", NOW + 11 * 1000), "reserved", "launches still running are no burst, however many")
+  for (const [index, { token }] of running.entries()) await finishAgentLaunch(env, { token, endedAt: NOW + index * 1000 })
   assert.equal(await state(env, "job", NOW + MINUTE), "launch_burst")
   assert.equal((await reserveAgentLaunch(env, { now: NOW + MINUTE })).token, undefined)
   await finishAgentLaunch(env, { token: last.token, accepted: true })
-  assert.equal(await state(env, "job", NOW + MINUTE), "reserved", "a run over several jobs that was accepted takes only itself out")
+  const next = await reserveAgentLaunch(env, { job: "job", now: NOW + MINUTE })
+  assert.equal(next.state, "reserved", "a run over several jobs that was accepted takes only itself out")
+  await finishAgentLaunch(env, { token: next.token, endedAt: NOW + MINUTE })
   assert.equal(await state(env, "job", NOW + MINUTE), "launch_burst")
   assert.equal(await state(env, "job", NOW + 10 * MINUTE), "reserved")
 }))

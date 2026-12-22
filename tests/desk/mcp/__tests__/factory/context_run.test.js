@@ -18,7 +18,7 @@ import { stableStringify } from "../../../../../plugins/desk/mcp/src/factory/pip
 import { runLoopWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker.js"
 import { evaluationKickDue, kickLoop } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
-import { BURST_LAUNCHES, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
+import { BURST_LAUNCHES, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
 import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
 import { DatabaseSync } from "node:sqlite"
 
@@ -36,7 +36,10 @@ const launches = async (env) => {
   const file = join(await factoryStateRoot(env), "agent-launches.json")
   return existsSync(file) ? JSON.parse(await readFile(file, "utf8")).length : null
 }
-const burst = async (env) => { for (let index = 0; index < BURST_LAUNCHES; index += 1) await reserveAgentLaunch(env, { now: NOW }) }
+const burst = async (env) => { for (let index = 0; index < BURST_LAUNCHES; index += 1) {
+    const { token } = await reserveAgentLaunch(env, { now: NOW })
+    await finishAgentLaunch(env, { token, endedAt: NOW })
+  } }
 async function writePluginVersion(root, version) {
   const bytes = json({ name: "desk", version })
   await writeFile(join(root, "plugin.json"), bytes)
@@ -107,7 +110,7 @@ async function pendingPrivacy(f) {
   })
   assert.equal(result.result, "candidate_accepted")
   await updateTaskContextState(f.env, STORE, work.job, (state) => ({
-    ...state, attempts: { candidate: 1, privacy: 0 }, last_attempts: { candidate: new Date(NOW).toISOString() },
+    ...state, attempts: { candidate: 1, privacy: 0 }
   }))
 }
 
@@ -1048,7 +1051,7 @@ test("model-writable state cannot replenish a requested phase slot", async (t) =
     const state = JSON.parse(fsSync.readFileSync(stateFile))
     if (state.phase !== "privacy" || state.run !== null) return
     changed = true
-    fsSync.writeFileSync(stateFile, json({ ...state, phase: "candidate", attempts: { candidate: 0, privacy: 0 }, last_attempts: {} }))
+    fsSync.writeFileSync(stateFile, json({ ...state, phase: "candidate", attempts: { candidate: 0, privacy: 0 } }))
   })
   const result = await runner.runRequestedTaskContext(f.env, { ...f.options, store: STORE, job })
   assert.equal(changed, true)
@@ -1123,17 +1126,6 @@ test("requested defaults keep missing state, consent and unknown jobs explicit",
   assert.deepEqual(other.phases, [])
 })
 
-test("requested work keeps same-day phase limits", async () => {
-  const f = await fixture()
-  const job = "1".padStart(32, "0")
-  await updateTaskContextState(f.env, STORE, job, state => ({
-    ...state, last_attempts: { candidate: new Date(NOW).toISOString() },
-  }))
-  const deferred = await runner.runRequestedTaskContext(f.env, { ...f.options, store: STORE, job })
-  assert.equal(deferred.result, "no_context_waiting")
-  assert.equal(deferred.ready, false)
-})
-
 test("context readiness expires or refuses malformed observations instead of launching from an old capability", async () => {
   for (const checked_at of [undefined, "invalid", new Date(NOW + 300001).toISOString(), new Date(NOW - 3 * 86400000 - 1).toISOString()]) {
     const f = await fixture()
@@ -1148,24 +1140,15 @@ test("context readiness expires or refuses malformed observations instead of lau
   assert.equal((await runner.runTaskContextStep(withdrawn.env, withdrawn.options)).result, "no_context_waiting")
 })
 
-test("context phase attempt caps and malformed attempt-day metadata remain ineligible", async () => {
-  for (const [attempts, last] of [[3, undefined], [null, undefined], [0, 42], [0, new Date(NOW).toISOString()]]) {
+test("a context phase at its attempt limit, or with a damaged count, is not run", async () => {
+  for (const attempts of [3, null]) {
     const f = await fixture()
     const [work] = await listContextWork(f.env, { store: STORE })
-    await updateTaskContextState(f.env, STORE, work.job, (state) => ({
-      ...state, attempts: { ...state.attempts, candidate: attempts },
-      last_attempts: last === undefined ? {} : { candidate: last },
-    }))
+    await updateTaskContextState(f.env, STORE, work.job, (state) => ({ ...state, attempts: { ...state.attempts, candidate: attempts } }))
     const result = await runner.runTaskContextStep(f.env, { ...f.options, runHeadless: () => assert.fail("phase is ineligible") })
     assert.equal(result.result, "no_context_waiting")
     assert.equal(await launches(f.env), null)
   }
-  const f = await fixture()
-  const [work] = await listContextWork(f.env, { store: STORE })
-  await updateTaskContextState(f.env, STORE, work.job, (state) => ({
-    ...state, last_attempts: { candidate: "2026-10-20T00:00:00.000Z" },
-  }))
-  assert.equal(await runner.contextEvaluationDue(f.env, await readStatus(f.env), NOW), true)
 })
 
 test("context launch prerequisites refuse billing, missing native hosts and unknown sign-in before reservation", async () => {
@@ -1243,7 +1226,7 @@ for (const race of ["basis", "phase", "already_attempted"]) {
           await prepareTaskContexts(f.env, { store: STORE, entries: f.entries, pluginVersion: VERSION, clock: () => NOW })
         } else await updateTaskContextState(f.env, STORE, work.job, (state) => race === "phase"
           ? { ...state, phase: "refused" }
-          : { ...state, last_attempts: { candidate: new Date(NOW).toISOString() } })
+          : { ...state, attempts: { ...state.attempts, candidate: 3 } })
         return reserved
       },
       runHeadless: () => assert.fail("the selected generation is no longer claimable"),
@@ -1283,7 +1266,7 @@ test("a context step that crashed after claiming is taken over the same day, and
   assert.equal(raced.launched, false)
   assert.equal((await runner.runTaskContextStep(f.env, { ...f.options, alive: () => false })).result, "context_ran")
   const [work] = await listContextWork(f.env, { store: STORE })
-  assert.deepEqual([work.state.run, work.state.last_attempts], [null, { candidate: new Date(NOW).toISOString() }])
+  assert.deepEqual([work.state.run, work.state.phase], [null, "privacy"])
 })
 
 test("a context run that meets the usage limit costs no attempt, holds the next launch, and runs later the same day", async () => {
@@ -1292,7 +1275,7 @@ test("a context run that meets the usage limit costs no attempt, holds the next 
   const output = await runner.runTaskContextStep(f.env, limited)
   assert.deepEqual([output.ok, output.result, output.accepted], [true, "quota_reached", 0])
   const [work] = await listContextWork(f.env, { store: STORE })
-  assert.deepEqual([work.state.attempts, work.state.last_attempts], [{ candidate: 0, privacy: 0 }, {}])
+  assert.deepEqual(work.state.attempts, { candidate: 0, privacy: 0 })
   assert.equal((await runner.runTaskContextStep(f.env, f.options)).result, "quota_reached")
   const later = NOW + 30 * 60 * 1000
   assert.equal((await runner.runTaskContextStep(f.env, { ...f.options, now: later, deadline: later + 3600000, clock: () => later })).result, "context_ran")
@@ -1318,16 +1301,15 @@ test("a requested context run that meets the usage limit can be asked for again"
   assert.equal((await runner.runRequestedTaskContext(f.env, request)).ready, true)
 })
 
-test("a failed phase is attempted at most once a day and changed sources do not reset that day", async () => {
+test("a failed phase is tried again the same day, three times in all, and changed sources start its count again", async () => {
   assert.ok(runner)
   const f = await fixture()
   const options = { ...f.options, runHeadless: async () => ({ state: "failed", cost_usd: null }) }
-  assert.equal((await runner.runTaskContextStep(f.env, options)).launched, true)
-  assert.equal((await runner.runTaskContextStep(f.env, options)).launched, false)
+  for (const launched of [true, true, true, false]) assert.equal((await runner.runTaskContextStep(f.env, options)).launched, launched)
+  assert.equal(await launches(f.env), 3)
   f.entries[0].facts.intervals[0].end_ms += 1
   await prepareTaskContexts(f.env, { store: STORE, entries: f.entries, pluginVersion: VERSION, clock: () => NOW })
-  assert.equal((await runner.runTaskContextStep(f.env, options)).launched, false)
-  assert.equal(await launches(f.env), 1)
+  assert.equal((await runner.runTaskContextStep(f.env, options)).launched, true)
 })
 
 test("a source changing while the model runs cannot become ready context", async () => {
@@ -1390,14 +1372,17 @@ test("ordinary kicks and separate workers drain context generation and privacy w
   assert.equal(await launches(f.env), 0)
 })
 
-test("context kicks preserve failed-run cooldowns, per-phase attempt days and switches", async () => {
+test("context kicks preserve failed-run cooldowns, the attempt limit and switches", async () => {
   const f = await fixture()
   await recordStep(f.env, "evaluate", { ok: true, result: "no_jobs_waiting", now: NOW - 3600001 })
   assert.equal((await evaluationKickDue({ ...f.env, DESK_FACTORY_HEADLESS_EVALUATOR: "off" }, { now: NOW })).due, false)
   assert.equal((await evaluationKickDue({ ...f.env, ANTHROPIC_API_KEY: "synthetic" }, { now: NOW })).due, false)
   await runEvaluatorStep(f.env, { ...f.options, runHeadless: async () => ({ state: "failed", cost_usd: null }) })
   assert.equal((await evaluationKickDue(f.env, { now: NOW })).due, false)
-  assert.equal((await evaluationKickDue(f.env, { now: NOW + 3600001 })).due, false, "a phase already attempted today cannot kick")
+  assert.equal((await evaluationKickDue(f.env, { now: NOW + 3600001 })).due, true, "tried again the same day, past the gap")
+  const [work] = await listContextWork(f.env, { store: STORE })
+  await updateTaskContextState(f.env, STORE, work.job, (state) => ({ ...state, attempts: { ...state.attempts, candidate: 3 } }))
+  assert.equal((await evaluationKickDue(f.env, { now: NOW + 3600001 })).due, false, "a phase at its attempt limit cannot kick")
 })
 
 test("a failed privacy run does not immediately drain other candidates", async () => {

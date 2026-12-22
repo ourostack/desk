@@ -74,14 +74,14 @@ test("a request newer than the step's last run is due at once; an older one wait
   assert.deepEqual(await evaluationKickDue(env, { now: requestedMs + 2 * MINUTE }), { due: false, reason: "not_due" })
   // A request this machine cannot prepare or run keeps no kick firing past the gap.
   assert.deepEqual(await evaluationKickDue(env, { now: requestedMs + 61 * MINUTE }), { due: false, reason: "not_due" }, "nothing the runner can run waits")
-  await updateStatus(env, (current) => ({ ...current, evaluator: { ready_now: 1, ready_later: 0, accepted_last_step: 1 } }))
+  await updateStatus(env, (current) => ({ ...current, evaluator: { ready_now: 1, accepted_last_step: 1 } }))
   assert.deepEqual(await evaluationKickDue(env, { now: requestedMs + 2 * MINUTE }), { due: true, reason: "due" }, "the queue drains at once after a run that labeled a job")
 }))
 
 // A status with the evaluator step's record and its own counts, on `day` (an ISO day) at `ranAt`.
-const stored = ({ result, ranAt, readyNow = 0, readyLater = 0, day, jobs = 0, accepted = 1 }) => ({
+const stored = ({ result, ranAt, readyNow = 0, day, jobs = 0, accepted = 1 }) => ({
   loop: { steps: { evaluate: { last_ran_at: new Date(ranAt).toISOString(), last_result: result } } },
-  evaluator: { ready_now: readyNow, ready_later: readyLater, accepted_last_step: accepted, headless: { day, jobs } },
+  evaluator: { ready_now: readyNow, accepted_last_step: accepted, headless: { day, jobs } },
 })
 
 test("evaluateDue drains after a run that labeled a job, however many ran today, and past the gap kicks only for a job the runner can run", () => {
@@ -93,11 +93,10 @@ test("evaluateDue drains after a run that labeled a job, however many ran today,
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, jobs: 500 }), new Date(now), { kick: true }), true, "no number of runs ends the drain")
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, accepted: 0 }), new Date(now), { kick: true }), false, "a run that labeled nothing ends the drain")
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, accepted: 0 }), new Date(now)), false, "and the worker waits out the gap too")
-  assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 0, readyLater: 2, day: today }), new Date(now), { kick: true }), false, "only jobs tried today are left")
+  assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 0, day: today }), new Date(now), { kick: true }), false, "no job the runner can run is left")
   assert.equal(evaluateDue(stored({ result: "none_could_run", ranAt: soon, readyNow: 1, day: today }), new Date(now), { kick: true }), false, "inside the gap without a labeled job")
   assert.equal(evaluateDue(stored({ result: "none_could_run", ranAt: long, readyNow: 1, day: today }), new Date(now), { kick: true }), true, "past the gap with a job to run")
-  assert.equal(evaluateDue(stored({ result: "ran", ranAt: long, readyLater: 1, day: today }), new Date(now), { kick: true }), false, "tried today waits for tomorrow")
-  assert.equal(evaluateDue(stored({ result: "ran", ranAt: long, readyLater: 1, day: "2026-10-07" }), new Date(now), { kick: true }), true, "tried on an earlier day")
+  assert.equal(evaluateDue(stored({ result: "ran", ranAt: long, day: today }), new Date(now), { kick: true }), false, "past the gap with no job to run")
   // The worker itself keeps the plain gap, so its backstop still looks for finished jobs every hour.
   assert.equal(evaluateDue(stored({ result: "no_jobs_waiting", ranAt: long, day: today }), new Date(now)), true)
   assert.equal(evaluateDue(stored({ result: "no_jobs_waiting", ranAt: soon, day: today }), new Date(now)), false)

@@ -346,7 +346,7 @@ test("inside the gap, the evaluator step runs again while the queue drains, and 
   const now = Date.now()
   const log = []
   await recordStep(ctx.env, "evaluate", { ok: true, result: "ran", now: new Date(now - 60 * 1000) })
-  await updateStatus(ctx.env, (current) => ({ ...current, evaluator: { ready_now: 1, ready_later: 0, accepted_last_step: 1, headless: { day: new Date(now).toISOString().slice(0, 10), jobs: 1 } } }))
+  await updateStatus(ctx.env, (current) => ({ ...current, evaluator: { ready_now: 1, accepted_last_step: 1, headless: { day: new Date(now).toISOString().slice(0, 10), jobs: 1 } } }))
   await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: fakes(log), clock: () => now })
   assert.equal(names(log).includes("evaluate"), true)
   const drained = []
