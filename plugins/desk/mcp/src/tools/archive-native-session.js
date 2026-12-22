@@ -5,9 +5,10 @@ import { createHash, randomBytes } from "node:crypto"
 import path from "node:path"
 import { NATIVE_STAGES, NATIVE_STAGE_MAX_US, nativeStageTraceEnabled, recordNativeStageSummary } from "./native-stage-context.js"
 
-// Total capture readiness budget (45 s) split across at most two pre-capture attempts when a fresh Windows PowerShell 5.1 child stalls silently before producing its first byte (15 s + 30 s; #573, #2854, #2863).
+// The first attempt keeps its close grace inside the shared readiness budget.
 const CAPTURE_READINESS_MS = 45000
 const CAPTURE_STALL_PROBE_MS = 15000
+const CLOSE_GRACE_MS = 2000
 
 const PROGRAM = `
 $ErrorActionPreference = 'Stop'
@@ -355,7 +356,7 @@ async function openArchiveHandleAttempt({ source, destination }, {
     capturedValidated: false, admissionValidated: false, cleanupConfirmed: false, cleanupFailure: false, operationFailure: false,
     captureAttempts: attempt,
     helperSha256, programSha256, executedProgramSha256: null, childPid: null, runtime: null, layout: null, metadata: [],
-    bounds: { readinessMs: CAPTURE_READINESS_MS, ackAndCloseMs: 5000, closeGraceMs: 2000, retirementMs: 2000,
+    bounds: { readinessMs: CAPTURE_READINESS_MS, ackAndCloseMs: 5000, closeGraceMs: CLOSE_GRACE_MS, retirementMs: 2000,
       stdoutBytes: 16384, stderrBytes: 16384, events: 128 },
     samples: { baseline: null, admitted: null, held: null, current: null }, comparisons: {}, nativeComparisons: {},
     rename: null, handles: { confirmedDisposed: false }, archiveMove: state,
@@ -422,12 +423,17 @@ async function openArchiveHandleAttempt({ source, destination }, {
   }
   function awaitCapture(promise) {
     if (!stallProbeMs) return bounded(promise, readinessMs, () => captureTimeoutError(CAPTURE_READINESS_MS))
+    const silent = () => spawned && captureWriteAccepted && receipt.stdoutBytes === 0 && receipt.stderrBytes === 0 && receipt.exit === null
     let probeTimer
     return bounded(Promise.race([promise, new Promise((_, reject) => {
       probeTimer = startTimer(() => {
-        if (spawned && captureWriteAccepted && receipt.stdoutBytes === 0 && receipt.stderrBytes === 0 && receipt.exit === null) {
-          reject(captureTimeoutError(stallProbeMs))
-        }
+        if (!silent()) return
+        // Sending close now makes an in-flight captured reply an unexpected packet (#3000).
+        // Keep the waiter live through the same grace interval, without another pipe write.
+        receipt.stallProbeMs = stallProbeMs
+        probeTimer = startTimer(() => {
+          if (silent()) reject(captureTimeoutError(stallProbeMs))
+        }, CLOSE_GRACE_MS)
       }, stallProbeMs)
     })]), readinessMs, () => captureTimeoutError(CAPTURE_READINESS_MS)).finally(() => stopTimer(probeTimer))
   }
@@ -546,9 +552,10 @@ async function openArchiveHandleAttempt({ source, destination }, {
       let failure
       mode = "closing"
       waiting = undefined
-      if (!state.released && !receipt.close) { event("close_requested"); send("close\n", true) }
-      if (!receipt.close) {
-        try { await bounded(closed, state.released ? 5000 : 2000, "native close unconfirmed") }
+      const stalled = receipt.captureTimeout?.readinessMs === stallProbeMs
+      if (!stalled && !receipt.close) {
+        if (!state.released) { event("close_requested"); send("close\n", true) }
+        try { await bounded(closed, state.released ? 5000 : CLOSE_GRACE_MS, "native close unconfirmed") }
         catch (error) { failure = error }
       }
       if (!receipt.close && state.released) {
@@ -556,7 +563,7 @@ async function openArchiveHandleAttempt({ source, destination }, {
       }
       if (!receipt.close) {
         state.forced = true
-        try { child.kill() } catch { /* No name-based signal or retry. */ }
+        try { receipt.terminationRequested = child.kill() } catch { receipt.terminationRequested = false }
         try { await bounded(closed, 2000, "native retirement unconfirmed") } catch { /* Remains uncertain. */ }
       }
       detachListeners()
@@ -806,11 +813,20 @@ export async function openArchiveHandleSession({ source, destination }, dependen
       attempt: 1, readinessMs: CAPTURE_READINESS_MS, stallProbeMs: CAPTURE_STALL_PROBE_MS, sessionStartNs,
     })
   } catch (error) {
-    // Only retry when attempt 1 stalled silently before producing any output and its OS process is confirmed closed.
-    if (error.details?.phase !== "awaiting_first_output" || error.details.exited ||
-        error.archiveMove.closed !== true || error.handleReceipt.protocolIssues.length !== 0) throw error
+    if (error.details?.readinessMs !== CAPTURE_STALL_PROBE_MS) throw error
+    // A kill request alone proves neither process exit nor drainage of inherited pipes.
+    const { exit, close, stdoutBytes, protocolIssues, terminationRequested } = error.handleReceipt
+    const terminated = status => status.signal === "SIGTERM" && status.code === null
+    const blocked = protocolIssues[0] ?? (!terminationRequested ? "termination_failed" :
+      !exit || !close ? "unconfirmed_retirement" :
+      !terminated(exit) || !terminated(close) ? "unexpected_exit" :
+      stdoutBytes ? "late_output" : null)
+    if (blocked) {
+      error.message += `; retry=${blocked}`
+      throw error
+    }
     return openArchiveHandleAttempt({ source, destination }, dependencies, {
-      attempt: 2, readinessMs: CAPTURE_READINESS_MS - CAPTURE_STALL_PROBE_MS, stallProbeMs: 0, sessionStartNs,
+      attempt: 2, readinessMs: CAPTURE_READINESS_MS - CAPTURE_STALL_PROBE_MS - CLOSE_GRACE_MS, stallProbeMs: 0, sessionStartNs,
     })
   }
 }

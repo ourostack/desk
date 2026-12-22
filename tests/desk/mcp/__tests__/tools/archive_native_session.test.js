@@ -3,8 +3,10 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { openArchiveHandleSession } from "../../../../../plugins/desk/mcp/src/tools/archive-native-session.js"
 import { openArchiveMoveSession } from "../../../../../plugins/desk/mcp/src/tools/archive-move.js"
@@ -91,7 +93,7 @@ function fakeNative(options = {}) {
     })
     return child.stdin
   }
-  child.kill = () => { if (!options.holdKill) close(null, "SIGTERM") }
+  child.kill = () => { if (!options.holdKill) close(null, "SIGTERM"); return true }
   return { child, writes, stages, samples, args: () => args,
     dependencies: { platform: "win32", arch: "x64", env: { SystemRoot: "C:\\Windows" }, realpath: async value => value,
       spawn(executable, argv, settings) { args = { executable, argv, settings }; queueMicrotask(() => child.emit("spawn")); return child },
@@ -1114,11 +1116,95 @@ for (const scenario of [
   })
 }
 
+for (const split of [false, true]) test(`production transport: a valid first capture crossing the silent probe stays on the original helper (split=${split})`, async () => {
+  let probe, grace, spawns = 0
+  const f = fakeNative({ capture({ packet, emit }) {
+    probe()
+    setImmediate(() => {
+      if (!split) return emit(packet)
+      const line = JSON.stringify(packet) + "\n"
+      emit(line.slice(0, 1))
+      grace()
+      emit(line.slice(1))
+    })
+  } })
+  const write = f.child.stdin.write, end = f.child.stdin.end
+  f.child.stdin.write = (text, callback) => { callback?.(null); return write(text) }
+  f.child.stdin.end = text => setImmediate(() => end(text))
+  const session = await openArchiveHandleSession(pair, {
+    ...f.dependencies,
+    spawn(...args) { spawns++; return f.dependencies.spawn(...args) },
+    setTimeout(callback, ms) {
+      if (ms === 15000) { probe = callback; return null }
+      if (ms === 2000) { grace = callback; return null }
+      return setTimeout(callback, ms)
+    },
+  })
+  await session.admit()
+  await session.move(async () => {})
+  assert.equal(spawns, 1)
+  assert.equal(session.receipt.stallProbeMs, 15000)
+  assert.deepEqual(f.writes, [JSON.stringify(pair) + "\n", "admit\n", "move\n"])
+  assert.deepEqual(session.receipt.protocolIssues, [])
+  assert.equal(session.receipt.archiveMove.movement, "confirmed")
+  assert.equal(session.receipt.cleanupConfirmed, true)
+})
+
+for (const stalled of [false, true]) test(`Windows: the silent probe moves the folder once (stalled=${stalled})`, { skip: process.platform !== "win32" }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desk-probe-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const source = path.join(root, "source"), destination = path.join(root, "archived")
+  await fs.mkdir(source)
+  await fs.writeFile(path.join(source, "task.md"), "owned")
+  let probe, spawns = 0, retired = false
+  const session = await openArchiveHandleSession({ source, destination }, {
+    spawn(executable, argv, options) {
+      spawns++
+      if (stalled) {
+        if (spawns > 1) {
+          assert.equal(retired, true)
+          return spawn(executable, argv, options)
+        }
+        // A real Windows PowerShell process that cannot read the request before retirement.
+        const child = spawn(executable, [...argv.slice(0, -1), "[Threading.Thread]::Sleep(60000)"], options)
+        child.once("close", () => { retired = true })
+        return child
+      }
+      const child = spawn(executable, argv, options)
+      // Hold only the delivery of PowerShell's first bytes until the probe has run.
+      function hold() {
+        probe()
+        setImmediate(() => {
+          child.stdout.off("readable", hold)
+          child.stdout.resume()
+        })
+      }
+      child.stdout.on("readable", hold)
+      return child
+    },
+    setTimeout(callback, ms) {
+      if (!stalled && ms === 15000) { probe = callback; return null }
+      return setTimeout(callback, ms)
+    },
+  })
+  try {
+    await session.admit()
+    await session.move(async () => {})
+  } finally { await session.close() }
+  assert.equal(spawns, stalled ? 2 : 1)
+  assert.equal(session.receipt.captureAttempts, spawns)
+  if (!stalled) assert.equal(session.receipt.stallProbeMs, 15000)
+  assert.equal(session.receipt.cleanupConfirmed, true)
+  assert.equal(session.receipt.archiveMove.movement, "confirmed")
+  assert.deepEqual(await fs.readdir(root), ["archived"])
+  assert.equal(await fs.readFile(path.join(destination, "task.md"), "utf8"), "owned")
+})
+
 test("production transport synthetic: retries once and succeeds when attempt 1 stalls silently before output and retires cleanly", async () => {
   let spawns = 0
   const first = fakeNative({ capture() {}, finish() {} })
   first.child.pid = 101
-  first.child.stdin.write = (_text, callback) => { callback?.(null); return false }
+  first.child.stdin.write = (text, callback) => { first.writes.push(text); callback?.(null); return false }
   const second = fakeNative()
   second.child.pid = 202
   const baseWrite = second.child.stdin.write
@@ -1138,6 +1224,7 @@ test("production transport synthetic: retries once and succeeds when attempt 1 s
   const session = await openArchiveHandleSession(pair, dependencies)
   assert.equal(spawns, 2)
   assert.equal(firstClosedBeforeSecondSpawn, true)
+  assert.deepEqual(first.writes, [JSON.stringify(pair) + "\n"], "no second write to the stalled pipe")
   assert.equal(session.receipt.captureAttempts, 2)
   assert.equal(session.receipt.childPid, 202)
   assert.equal(session.receipt.bounds.readinessMs, 45000)
@@ -1149,18 +1236,23 @@ test("production transport synthetic: retries once and succeeds when attempt 1 s
 })
 
 test("production transport synthetic: never retries a silent capture stall when attempt 1 fails to retire, already exited, or hits protocol issues", async () => {
-  for (const mode of ["unretired", "exited_no_close", "close_stderr"]) {
+  for (const mode of ["unretired", "exited_no_close", "close_stderr", "close_only", "exit_only", "late_output", "kill_failed", "natural_exit", "wrong_close"]) {
     let spawns = 0
     const f = fakeNative({
       holdKill: mode === "unretired",
       capture() {},
-      finish({ child, close }) {
-        if (mode === "close_stderr") {
-          child.stderr.emit("data", Buffer.from("unexpected"))
-          close(4)
-        }
-      },
+      finish() {},
     })
+    if (mode === "close_stderr") f.child.once("exit", () => f.child.stderr.emit("data", Buffer.from("unexpected")))
+    if (mode === "late_output") f.child.once("exit", () => f.child.stdout.emit("data", Buffer.from(" ")))
+    if (mode === "close_only") f.child.kill = () => f.child.emit("close", null, "SIGTERM")
+    if (mode === "exit_only") f.child.kill = () => f.child.emit("exit", null, "SIGTERM")
+    if (mode === "kill_failed") f.child.kill = () => false
+    if (mode === "natural_exit" || mode === "wrong_close") f.child.kill = () => {
+      f.child.emit("exit", null, mode === "natural_exit" ? null : "SIGTERM")
+      f.child.emit("close", 0, null)
+      return true
+    }
     f.child.stdin.write = (_text, callback) => {
       callback?.(null)
       if (mode === "exited_no_close") f.child.emit("exit", 1, null)
@@ -1174,16 +1266,25 @@ test("production transport synthetic: never retries a silent capture stall when 
     await assert.rejects(openArchiveHandleSession(pair, f.dependencies), error => {
       assert.equal(error.details.phase, "awaiting_first_output")
       assert.equal(error.details.attempts, 1)
-      if (mode === "unretired") {
-        assert.equal(error.archiveMove.closed, false)
+      if (["unretired", "close_only", "exit_only"].includes(mode)) {
+        assert.equal(error.archiveMove.closed, mode === "close_only")
         assert.equal(error.archiveMove.retirement, "unconfirmed")
         assert.equal(error.details.readinessMs, 15000)
+        assert.match(error.message, /retry=unconfirmed_retirement/u)
       } else if (mode === "exited_no_close") {
         assert.equal(error.details.exited, true)
         assert.equal(error.details.readinessMs, 45000)
+      } else if (mode === "late_output") {
+        assert.equal(error.handleReceipt.stdoutBytes, 1)
+        assert.match(error.message, /retry=late_output/u)
+      } else if (mode === "kill_failed") {
+        assert.match(error.message, /retry=termination_failed/u)
+      } else if (mode === "natural_exit" || mode === "wrong_close") {
+        assert.match(error.message, /retry=unexpected_exit/u)
       } else {
         assert.ok(error.handleReceipt.protocolIssues.includes("stderr_nonempty"))
         assert.equal(error.details.readinessMs, 15000)
+        assert.match(error.message, /retry=stderr_nonempty/u)
       }
       return true
     })
