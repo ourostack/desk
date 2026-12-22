@@ -21,9 +21,9 @@ import { promises as fs, existsSync } from "node:fs"
 import { deskFailure } from "../runtime/desk-failure.js"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { today, slugify, pathExists } from "../util/fm.js"
+import { today, slugify } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
-import { updateFileSync } from "../util/update-file.js"
+import { readTextSync, updateFileSync } from "../util/update-file.js"
 import { hasUnstagedWork, isGitRepository, keepsUnstagedWork } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
@@ -101,10 +101,6 @@ function handoffWords(route) {
     : ` No curator or drain is confirmed. ${confirm} Only if none will: file an issue on the owner's repository, ${route.repository}, that carries this lesson AND get a drain started on it (or ask your coordinator to).`
 }
 
-async function readIfPresent(file) {
-  return (await pathExists(file)) ? fs.readFile(file, "utf8") : ""
-}
-
 // Why the reply cannot say "in effect", or null when it can.
 function notLoaded(who, prefix) {
   if (who.status !== "ok") return `session start on this desk cannot tell whose desk this is (${who.reason}), so it prints no person's AGENTS.md; set DESK_PERSON to your alias`
@@ -127,9 +123,10 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
   const sync = await fastForwardStateBranch({ env, root: deskRoot })
   const fresh = sync.result !== "skipped" || ["no_upstream", "not_a_checkout", "no_state_branch"].includes(sync.reason)
   await fs.mkdir(path.dirname(file), { recursive: true })
-  const write = async () => {
-    const current = await readIfPresent(file)
-    const currentShelf = await readIfPresent(shelfFile)
+  const write = () => {
+    // Windows can refuse the swap while another call has a file open. The synchronous swap blocks that call's asynchronous close.
+    const current = readTextSync(file) ?? ""
+    const currentShelf = readTextSync(shelfFile) ?? ""
     const line = `${lead(topic)} ${body} (${today()})`
     // An older lesson on this topic leaves AGENTS.md only from a current copy of it.
     const next = shelve({ agents: current, shelf: currentShelf, line, topic })
@@ -151,7 +148,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     const changed = changes.map(([each]) => deskRelativePath(deskRoot, each))
     return { ...outcome, git, committed: stage && commit === undefined, commit, changed, held: changed, heldNames: names, line, message }
   }
-  const written = await write()
+  const written = write()
   const changed = written.changed ?? []
   if (written.committed && changed.length > 0) schedulePush({ root: deskRoot })
   for (const each of changed) search?.noteChange(each)

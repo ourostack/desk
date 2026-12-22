@@ -14,7 +14,8 @@ function ifThere(run, otherwise) {
   }
 }
 
-const readText = (file) => ifThere(() => readFileSync(file, "utf8"), null)
+/** Reads the whole text, or null when the file is missing, with the same busy-file handling as the swap. */
+export const readTextSync = (file) => ifThere(() => readFileSync(file, "utf8"), null)
 
 /** Removes a folder that has nothing in it, and leaves one that does. */
 function removeEmpty(folder) {
@@ -31,7 +32,7 @@ const BUSY_FILE_ATTEMPTS = 60
 /** Moves the change waiting in `next` into place while the file still says `seen`. */
 function finish(next, file, seen, rename) {
   for (const name of ifThere(() => readdirSync(next), [])) {
-    if (readText(file) !== seen) continue
+    if (readTextSync(file) !== seen) continue
     try {
       renameWithRetry(path.join(next, name), file, { rename, attempts: BUSY_FILE_ATTEMPTS })
     } catch (error) {
@@ -95,7 +96,7 @@ export function updateFileSync(target, change, { mode = 0o600, newestWins = fals
   let landed = null
   for (;;) {
     const file = ifThere(() => lstatSync(target).isSymbolicLink(), false) ? ifThere(() => realpathSync(target), target) : target
-    const seen = readText(file)
+    const seen = readTextSync(file)
     if (landed !== null && (newestWins || seen === landed)) return landed
     const text = change(seen)
     if (text === null || text === seen) return landed ?? text
