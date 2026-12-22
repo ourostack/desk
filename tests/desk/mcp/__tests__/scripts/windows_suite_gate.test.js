@@ -119,6 +119,54 @@ test("an ACL refusal names a staged marker without its identity, and an unknown 
   assert.doesNotMatch(JSON.stringify({ results, summary, log }), /private-|Users|S-1-5|12345678|example\.invalid/u)
 })
 
+test("an inline TAP error keeps the ACL reason but drops the path from every report", () => {
+  const inline = `import { test } from "node:test"
+test("inline refusal", () => {
+  throw new Error("desk_factory: Windows ACL protection failed: Check the access rules, because inherited ones still apply: C:/Users/private-user/factory/status.json")
+})`
+  const { status, results, summary, log } = run({ "inline.test.js": inline })
+  assert.equal(status, 1)
+  assert.match(summary, /status\.json.*acl_inherited_rules/u)
+  assert.doesNotMatch(JSON.stringify({ results, summary, log }), /private-user|Users/u)
+})
+
+test("a timeout midway through a TAP refusal hides the unfinished block but keeps the preceding hang clue", async () => {
+  const tap = `not ok 1 - previous writer
+  ---
+  error: 'desk_factory: Windows ACL protection failed: private-reason'
+  ...
+# waiting for the writer
+not ok 2 - writer
+  ---
+  error: |-
+    Command failed: private-command
+    Error: desk_factory: Windows ACL protection failed: Check the access rules, because inherited ones still apply: C:/Users/private-user/factory/consent.json
+    private-detail`
+  const result = await runChild({
+    command: process.execPath,
+    args: ["-e", "process.stdout.write(process.env.FIXTURE_TAP); setTimeout(() => {}, 60000)"],
+    cwd: process.cwd(), env: { ...process.env, FIXTURE_TAP: tap }, timeoutMs: 1500, relativeFile: "interrupted.test.js",
+  })
+  assert.equal(result.timedOut, true)
+  assert.match(result.tail, /waiting for the writer/u)
+  assert.match(result.tail, /consent\.json.*acl_inherited_rules/u)
+  assert.doesNotMatch(JSON.stringify(result), /private-/u)
+})
+
+test("redacting a writer's refusal leaves the next failure in the same file's excerpts", () => {
+  const mixed = failingWriter("Check the access rules, because inherited ones still apply: C:/Users/private-user/factory/consent.json\n...\nnot ok 99 - private-decoy") + `
+test("unrelated failure", () => { throw new Error("index was not updated") })`
+  const { status, results, summary, log } = run({ "mixed.test.js": mixed })
+  assert.equal(status, 1)
+  assert.equal(results[0].fail, 2)
+  assert.deepEqual(results[0].failedTests, ["concurrent writer", "unrelated failure"])
+  for (const excerpt of [results[0].firstFailures, results[0].outputTail]) {
+    assert.match(excerpt, /acl_inherited_rules/u)
+    assert.match(excerpt, /index was not updated/u)
+  }
+  assert.doesNotMatch(JSON.stringify({ results, summary, log }), /private-/u)
+})
+
 test("a file that hangs past its time limit makes the job exit non-zero", () => {
   const { status, results } = run({ "a.test.js": HANGING }, ["--timeout-ms", "1500"])
   assert.equal(status, 1)

@@ -184,9 +184,9 @@ const aclReasons = [
 ]
 
 function factoryAclDiagnostic(body) {
-  const message = /^[ \t]*(?:Error: )?desk_factory: Windows ACL protection failed: ([^\r\n]*)/mu.exec(body)
+  const message = /^[ \t]*(?:error:[ \t]*['"]?)?(?:Error: )?desk_factory: Windows ACL protection failed:[ \t]*([^\r\n]*)/mu.exec(body)
   if (!message) return null
-  const refusal = message[1].trim()
+  const refusal = message[1].trim().replace(/['"]$/u, "")
   const reason = aclReasons.find(([text]) => refusal.startsWith(text))
   const target = /[\\/]factory[\\/](?:(consent\.json|status\.json|jobs-index\.json|visibility\.json)|markers[\\/][^\\/]+\.json)(\.[a-f0-9-]{36}\.tmp[\\/][a-f0-9-]{36})?$/u.exec(refusal)
   const file = target ? `${target[2] ? "staged " : ""}${target[1] ?? "marker"}` : "factory state"
@@ -199,17 +199,53 @@ function factoryAclDiagnostic(body) {
   return { error: `desk_factory: Windows ACL protection failed for ${file}: ${detail}`, stack: frames.join(" | "), factoryAcl: true }
 }
 
-// One compact record per failed test: its name, the assertion or error text and the first stack frames.
-export const failures = (output) => [...output.matchAll(/^\s*not ok \d+ - ([^\n]+?)(?: # [^\n]*)?\n([\s\S]*?)(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].map((m) => {
-  const body = m[2]
-  const diagnostic = factoryAclDiagnostic(body)
-  if (diagnostic) return { name: m[1], ...diagnostic }
+function assertionFailure(name, body) {
   const error = /^\s*error: ([\s\S]*?)^\s*code:/m.exec(body)?.[1]?.trim() ?? ""
   const frames = (/^\s*stack: \|-\n([\s\S]*?)^\s*\.\.\./m.exec(body)?.[1] ?? "").split("\n").map((l) => l.trim().replace(/file:\/\/\/[A-Z]:\/a\/desk\/desk\//g, "")).filter(Boolean)
   // The first frames show where it failed; the first frames in the test files show what the test was doing.
   const stack = [...frames.slice(0, 3), ...frames.filter((l) => l.includes("__tests__") && !l.includes("_isolated_env")).slice(0, 3)].join(" | ")
-  return { name: m[1], error: error.slice(0, 3000), stack: stack.slice(0, 700) }
-})
+  return { name, error: error.slice(0, 3000), stack: stack.slice(0, 700) }
+}
+
+// TAP indents the diagnostic delimiters two spaces below the result. Deeper lines, even another "not ok", can be child stderr.
+function* tapBlocks(output) {
+  let start = 0
+  let failureIndent = null
+  for (const match of output.matchAll(/^([ \t]*)(# Subtest|(?:not )?ok \d+|1\.\.|\.\.\.[ \t]*(?:\r?\n|$))/gmu)) {
+    const [, indent, tag] = match
+    const closing = tag.startsWith("...")
+    if (failureIndent !== null && indent.length > failureIndent + (closing ? 2 : 0)) continue
+    const end = closing ? match.index + match[0].length : match.index
+    if (end > start) yield output.slice(start, end)
+    start = end
+    failureIndent = tag.startsWith("not ok") ? indent.length : null
+  }
+  // A timeout can leave the last block unfinished.
+  if (start < output.length) yield output.slice(start)
+}
+
+function failureReport(output) {
+  const reports = []
+  const failed = new Set()
+  const first = []
+  let tail = ""
+  for (let block of tapBlocks(output)) {
+    const header = /^[ \t]*not ok \d+ - ([^\r\n]+?)(?: # [^\r\n]*)?(?:\r?\n|$)/u.exec(block)
+    if (header) failed.add(header[1])
+    const diagnostic = factoryAclDiagnostic(block)
+    if (diagnostic) {
+      reports.push({ name: header?.[1] ?? "Factory access rules", ...diagnostic })
+      block = `${header?.[0] ?? ""}  error: ${diagnostic.error}\n`
+    } else if (header) {
+      reports.push(assertionFailure(header[1], block))
+    }
+    if ((header || diagnostic) && first.length < 3) first.push(block.slice(0, 1500))
+    tail = (tail + block.slice(-4000)).slice(-4000)
+  }
+  return { reports, failedTests: [...failed], tail, firstFailures: first.join("\n----\n") || tail.slice(-1500) }
+}
+
+export const failures = (output) => failureReport(output).reports
 
 export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, settleGraceMs = Math.min(5000, Math.max(500, timeoutMs)) }) => new Promise((resolve) => {
   const started = Date.now()
@@ -232,24 +268,20 @@ export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, set
     child.stderr?.removeAllListeners("data")
     child.stdout?.destroy()
     child.stderr?.destroy()
-    const failed = [...output.matchAll(/^\s*not ok \d+ - (.+?)(?: # .*)?$/gm)].map((m) => m[1])
     const count = (key) => Number(new RegExp(`^# ${key} (\\d+)`, "m").exec(output)?.[1] ?? 0)
     const failedRun = code !== 0 || timedOut
-    const reports = failures(output)
-    // The raw excerpts would otherwise include the same private stderr a second time.
-    const refusals = reports.filter((f) => f.factoryAcl)
-    const excerpts = refusals.length ? refusals.slice(0, 3).map((f) => f.error).join("\n") : output
+    const { reports, failedTests, tail, firstFailures } = failureReport(output)
     resolve({
       file: relativeFile,
       exitCode: code,
       ...(signal ? { signal } : {}),
       timedOut, ms: Date.now() - started,
-      pass: count("pass"), fail: count("fail"), skipped: count("skipped"), failedTests: [...new Set(failed)],
+      pass: count("pass"), fail: count("fail"), skipped: count("skipped"), failedTests,
       failures: reports,
-      stuck, tail: timedOut ? excerpts.slice(-2500) : "",
+      stuck, tail: timedOut ? tail.slice(-2500) : "",
       // A file that exits non-zero with no failing assertion (a native abort) leaves its reason only in the raw output.
-      outputTail: code !== 0 && !timedOut ? excerpts.slice(-4000) : "",
-      firstFailures: !failedRun ? "" : [...excerpts.matchAll(/^\s*not ok \d+ - [\s\S]*?(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].slice(0, 3).map((m) => m[0].slice(0, 1500)).join("\n----\n") || excerpts.slice(-1500),
+      outputTail: code !== 0 && !timedOut ? tail : "",
+      firstFailures: failedRun ? firstFailures : "",
     })
   }
   child.stdout?.on("data", (chunk) => { if (!settled) output += chunk })
