@@ -636,7 +636,7 @@ for (const fault of ["missing", "changed-journal", "rearm-failure"]) {
   }
 }
 
-for (const fault of ["mkdir-after-effect", "identity-read"]) {
+for (const fault of ["mkdir-after-effect", "marker-write"]) {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "refresh-superpowers-v4-allocation-"));
   try {
     const { root, upstreamDir } = buildFixture(tempRoot);
@@ -649,9 +649,9 @@ for (const fault of ["mkdir-after-effect", "identity-read"]) {
         allocation = file;
         if (fault === "mkdir-after-effect") throw new Error("guard mkdir completed before failure");
       }
-    }, lstatSync(file, ...args) {
-      if (file === allocation && fault === "identity-read") throw new Error("guard initial identity read failed");
-      return fs.lstatSync(file, ...args);
+    }, writeFileSync(file, ...args) {
+      if (path.dirname(file) === allocation && fault === "marker-write") throw new Error("guard marker write failed");
+      return fs.writeFileSync(file, ...args);
     } };
     assert.throws(() => refresh({ root, upstream, io }), (error) => {
       assert.equal(error.recoveryStatus, "UNKNOWN");
