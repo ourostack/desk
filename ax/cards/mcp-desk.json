@@ -396,9 +396,14 @@
     {
       "id": "mcp:desk_search",
       "group": "desk-mcp-reads",
-      "when": "Finding cards, logs and documents by exact words or listing the newest ones in a date window, filtered by track or status",
+      "when": "Finding exact words or recent changes across registered desks, filtered by desk, track, status or date",
       "effect": "read",
       "errors": [
+        {
+          "code": "invalid-desks",
+          "means": "The desk selection was invalid, unknown or ambiguous.",
+          "fix": "Check desk_status and pass a list of names or \"current\"."
+        },
         {
           "code": "object-input-pass-as-a-json-object",
           "means": "filters was not an object or a JSON string holding one, so nothing was searched.",
@@ -419,9 +424,14 @@
     {
       "id": "mcp:desk_recall",
       "group": "desk-mcp-reads",
-      "when": "Asking the desk about a topic by meaning, to find earlier decisions and evidence whose wording you can't guess",
+      "when": "Recalling earlier decisions and evidence across registered desks by topic",
       "effect": "read",
       "errors": [
+        {
+          "code": "invalid-desks",
+          "means": "The desk selection was invalid, unknown or ambiguous.",
+          "fix": "Check desk_status and pass a list of names or \"current\"."
+        },
         {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",

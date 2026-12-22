@@ -7,6 +7,18 @@ const SCOPE = field.enum({
   optional: true,
 });
 
+const DESKS = field.oneOf({
+  label: "Desks",
+  description: "Search this desk and every available registered desk by default. Pass \"current\" or a list of desk names from desk_status to narrow the search.",
+  combinator: "anyOf",
+  optional: true,
+  protocolOnly: true,
+  options: [
+    field.enum({ label: "This desk", description: "Only this session's desk.", values: ["current"] }),
+    field.list({ label: "Desk names", description: "Only these desks.", of: field.string({ label: "Desk", description: "A registered name." }) }),
+  ],
+});
+
 const oneOrMany = (label: string, description: string) => field.oneOf({
   label,
   description,
@@ -23,12 +35,13 @@ export const deskSearch = defineAction({
   consent: "read",
   label: "Search the desk",
   description: "Find documents on the desk by their exact words.",
-  agent: "Use when you cannot tell which file holds something, or what changed in a time window. Exact-word search across the desk. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, it lists documents by when they were updated, newest first, inside the since/until window (`scope` then defaults to 'all').",
+  agent: "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all').",
   input: {
     query: field.string({ label: "Query", description: "The search query. Omit it to list documents by update time.", optional: true }),
     newest: field.boolean({ label: "Newest first", description: "Pass true to order by update time, newest first, instead of by match.", optional: true }),
     limit: field.integer({ label: "Limit", description: "Maximum number of results.", optional: true, min: 1 }),
     scope: SCOPE,
+    desks: DESKS,
     filters: field.group({
       label: "Filters",
       description: "Filters, as a JSON object (not a string).",
@@ -51,11 +64,12 @@ export const deskRecall = defineAction({
   consent: "read",
   label: "Recall",
   description: "Recall what the desk says about a topic.",
-  agent: "Use for loose recall, as in `do I remember anything about X`. Ranks every desk Markdown file by meaning and exact words together. `scope`: 'active', 'archived' or 'all' (default; this is the historical lookback).",
+  agent: "Use to recall what the operator said about a topic across registered desks. Cite each hit's desk and path. Matches exact words and, when available, meaning. `scope`: 'active', 'archived' or 'all' (default).",
   input: {
     topic: field.string({ label: "Topic", description: "What to recall." }),
     limit: field.integer({ label: "Limit", description: "Maximum number of results.", optional: true, min: 1 }),
     scope: SCOPE,
+    desks: DESKS,
   },
   output: {},
 });

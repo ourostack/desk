@@ -63,7 +63,8 @@ export const cliInput: Readonly<Record<string, Readonly<Record<string, string>>>
 
 // A list, group or one-of field comes in on the CLI as one JSON string; fromCli parses it.
 export const cliJson: Readonly<Record<string, readonly string[]>> = {
-  "desk-search": ["filters"],
+  "desk-search": ["desks", "filters"],
+  "desk-recall": ["desks"],
   "task-focus": ["turnEnd"],
 };
 

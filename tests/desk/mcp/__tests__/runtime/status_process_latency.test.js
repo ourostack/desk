@@ -272,6 +272,9 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   assert.equal(second.root.path, b)
   assert.equal(second.write_scope.mode, "workspace")
   assert.notEqual(second.status_detail_from, first.status_detail_from)
+  if (!busyIndex) {
+    for (const root of [a, b]) assert.equal(existsSync(indexDbPath(path.join(root, ".state"))), false, "read-only startup must leave both desks unindexed")
+  }
   if (process.env.DESK_STATUS_DIAGNOSTICS === "1") t.after(() => {
     assert.ok(trace, "the answering MCP process must return its stage timings")
     assert.deepEqual(trace.requests.map(({ requestId }) => requestId), statusTimes.slice(0, trace.requests.length).map(({ call }) => call))
@@ -279,11 +282,12 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     assert.equal(trace.dropped.unattributedStages, 0)
     const inspection = trace.stages.find(({ stage }) => stage === "root_inspection")
     if (inspection) assert.equal(statusTimes[inspection.requestId - 1]?.destination, "A")
+    if (!busyIndex) assert.equal(trace.stages.some(({ stage }) => stage === "index_pragma"), false, "a read-only child must not open a shared index")
     if (trace.dropped.stages) t.diagnostic(JSON.stringify({ dropped: trace.dropped }))
     else {
       assert.ok(inspection, "the first root inspection must identify its initiating status call")
       assert.ok(trace.stages.some(({ stage, synchronous }) => stage === "search_start" && synchronous))
-      assert.ok(trace.stages.some(({ stage, synchronous }) => stage === "index_pragma" && synchronous))
+      if (busyIndex) assert.ok(trace.stages.some(({ stage, synchronous }) => stage === "index_pragma" && synchronous))
     }
   })
   t.diagnostic(JSON.stringify({ phase, maxStatusMs: slowest.wallMs, statusCalls: statusTimes.length,

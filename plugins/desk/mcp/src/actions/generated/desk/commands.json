@@ -5,7 +5,7 @@
   "commands": [
     {
       "name": "desk-search",
-      "summary": "Use when you cannot tell which file holds something, or what changed in a time window. Exact-word search across the desk. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, it lists documents by when they were updated, newest first, inside the since/until window (`scope` then defaults to 'all').",
+      "summary": "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all').",
       "effect": "private",
       "readOnly": true,
       "flags": {
@@ -31,6 +31,10 @@
             "all"
           ]
         },
+        "desks": {
+          "type": "string",
+          "description": "Search this desk and every available registered desk by default. Pass \"current\" or a list of desk names from desk_status to narrow the search, as JSON."
+        },
         "filters": {
           "type": "string",
           "description": "Filters, as a JSON object (not a string), as JSON."
@@ -39,7 +43,7 @@
     },
     {
       "name": "desk-recall",
-      "summary": "Use for loose recall, as in `do I remember anything about X`. Ranks every desk Markdown file by meaning and exact words together. `scope`: 'active', 'archived' or 'all' (default; this is the historical lookback).",
+      "summary": "Use to recall what the operator said about a topic across registered desks. Cite each hit's desk and path. Matches exact words and, when available, meaning. `scope`: 'active', 'archived' or 'all' (default).",
       "effect": "private",
       "readOnly": true,
       "flags": {
@@ -61,6 +65,10 @@
             "archived",
             "all"
           ]
+        },
+        "desks": {
+          "type": "string",
+          "description": "Search this desk and every available registered desk by default. Pass \"current\" or a list of desk names from desk_status to narrow the search, as JSON."
         }
       }
     },
