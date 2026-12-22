@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1416 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1312, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1415 — 2026-12-22
 
 If another session commits `log.md` in the archive while a task moves, repeating `task_archive` can now finish the staged move. Each file already committed there must match the original path, content and Git mode. The recovery command also checks again when an unrelated commit lands during its work.
