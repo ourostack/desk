@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import childProcess, { execFileSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import fsSync, { copyFileSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -12,7 +12,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { bootOnce, resolveBootRoot } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { finalUnpushedCheck, logsMayBePending, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { acquireSyncLock, finalUnpushedCheck, logsMayBePending, readSyncStatus, runSyncPushCli, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { removeTree } from "../_remove_tree.js"
@@ -61,11 +61,12 @@ function fixture(t) {
   const provider = { creates: 0, pushes: [], remoteChecks: 0 }
   const spawn = childProcess.spawnSync
   t.mock.method(childProcess, "spawnSync", (command, args, opts) => {
-    if (command === "git" && args.includes("get-url")) return { status: 0, stdout: "https://github.example/sample/desk.git\n" }
+    if (command === "git" && args.includes("get-url")) return { status: 0, stdout: provider.remote ?? "https://github.example/sample/desk.git\n" }
     if (command === "git" && args.includes("ls-remote")) provider.onCheck?.(++provider.remoteChecks)
     if (command === "git" && args.includes("ls-files") && args.at(-1) === "track/existing/log.md") provider.onLogRead?.()
     if (command === "git" && args.includes("push")) {
       provider.pushes.push(args.at(-1))
+      provider.onPush?.(args.at(-1).split(":")[0])
       if (provider.refusePush) return { status: null, stdout: "", stderr: "" }
     }
     if (command !== "gh") return spawn(command, args, opts)
@@ -76,11 +77,18 @@ function fixture(t) {
       if (provider.lost) return { status: null, stdout: "", stderr: "" }
       return { status: 0, stdout: url }
     }
-    if (args[0] === "pr" && args[1] === "list") {
+    if (args[0] === "pr" && ["list", "view"].includes(args[1])) {
+      provider.onRead?.()
+      if (provider.inconclusive) return { status: 0, stdout: "[]" }
       const prs = provider.creates ? [{
-        url, number: 17, state: "OPEN", baseRefName: provider.base, headRefName: provider.head, headRefOid: git(origin, "rev-parse", provider.head),
+        url, number: 17, state: "OPEN", baseRefName: provider.base, headRefName: provider.head, headRefOid: provider.deletedHead ?? git(origin, "rev-parse", provider.head),
         isCrossRepository: false, isDraft: false, ...provider.override,
       }] : []
+      if (args[1] === "view") {
+        assert.equal(args[2], "17")
+        return { status: 0, stdout: JSON.stringify(prs[0]) }
+      }
+      if (provider.history && args.includes("all")) prs.push({ ...prs[0], state: "CLOSED", number: 16, url: url.replace("17", "16") })
       return { status: 0, stdout: JSON.stringify(prs) }
     }
     return { status: 1, stdout: "", stderr: "" }
@@ -90,7 +98,7 @@ function fixture(t) {
     t.mock.restoreAll()
     syncBuiltinESMExports()
     assert.deepEqual(snapshot(), before)
-    assert.equal(git(origin, "rev-parse", "main"), base)
+    assert.equal(git(origin, "rev-parse", "main"), provider.main ?? base)
     assert.equal(existsSync(join(lane, ".state")), false, "search must not dirty the worktree")
     assert.equal(existsSync(join(primary, ".git/hooks/pre-commit")), false, "search must not change the shared hooks")
     assert.equal(existsSync(join(lane, "other")), false)
@@ -266,6 +274,183 @@ test("boot and fresh MCP sessions use the sparse desk worktree and one PR from i
   assert.match(text, /worktree.*pull request/iu)
 })
 
+async function interruptedArchive(t) {
+  const f = fixture(t)
+  const { options: { env }, lane, origin, provider, call } = f
+  const first = await call("task_update", { ...task, status: "cancelled", log: "Only once." })
+  assert.equal(first.status, "updated", JSON.stringify(first))
+  const parent = first.desk_pr.head
+  const status = () => readSyncStatus({ root: lane, env })
+  let saved
+  provider.onPush = head => {
+    saved = status()?.checkout_recoveries?.[head]
+    provider.inconclusive = true
+  }
+  const answer = await call("task_archive", task)
+  delete provider.onPush
+  delete provider.inconclusive
+  assert.equal(answer.status, "archive_pending", JSON.stringify(answer))
+  const head = git(origin, "rev-parse", branch)
+  assert.equal(answer.route_around.publication, head)
+  assert.equal(git(lane, "rev-parse", "HEAD"), parent)
+  assert.equal(git(lane, "diff", "--cached", head), "")
+  assert.equal(git(lane, "diff"), "")
+  assert.equal(saved?.url, url, JSON.stringify(answer))
+  assert.deepEqual(status().checkout_recoveries[head], saved)
+  assert.doesNotMatch(answer.next_action, /with task_archive/u)
+  const [compare, recovery] = answer.route_around.steps
+  assert.equal(execFileSync(compare.argv[0], compare.argv.slice(1)).length, 0)
+  const recover = async (code, expected) => {
+    let output = ""
+    const stream = { write: text => { output += text } }
+    const result = await runSyncPushCli({ argv: recovery.argv.slice(2), env, io: { stdout: stream, stderr: stream }, runWorker: assert.fail })
+    assert.equal(result, code, output)
+    assert.match(output, expected)
+    assert.equal(provider.pushes.length, 2)
+    assert.equal(provider.creates, 1)
+  }
+  return { ...f, parent, head, status, recover, saved }
+}
+
+test("an open linked archive PR reconciles once and admits the next card without replay", async t => {
+  const { lane, call, provider, head, status, recover } = await interruptedArchive(t)
+  provider.history = true
+  await recover(0, /open.*nothing was pushed/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(status().worktree_pr.head, head)
+  await recover(1, /no matching/iu)
+  git(lane, "sparse-checkout", "add", "/track/next/")
+  const next = await call("task_create", { track: "track", slug: "next", title: "Next card" })
+  assert.equal(next.desk_pr?.url, url, JSON.stringify(next))
+  assert.equal(provider.pushes.length, 3)
+  assert.equal(provider.creates, 1)
+})
+
+function mergeArchive({ options, provider, origin, head }, squash) {
+  const remote = join(options.homeDir, "review")
+  git(options.homeDir, "clone", "-q", origin, remote)
+  git(remote, "config", "user.name", "Reviewer")
+  git(remote, "config", "user.email", "reviewer@example.test")
+  const commit = (file, text) => {
+    writeFileSync(join(remote, file), text)
+    git(remote, "add", file)
+    git(remote, "commit", "-qm", "Independent work")
+    git(remote, "push", "-q", "origin", "main")
+    provider.main = git(remote, "rev-parse", "HEAD")
+  }
+  commit("other/work", "before merge\n")
+  git(remote, "merge", "--quiet", squash ? "--squash" : "--no-ff", "--no-commit", head)
+  git(remote, "commit", "-qm", "Archive approved")
+  const oid = git(remote, "rev-parse", "HEAD")
+  commit("other/work", "after merge\n")
+  provider.override = { state: "MERGED", mergeCommit: { oid } }
+  provider.deletedHead = head
+  git(origin, "update-ref", "-d", `refs/heads/${branch}`, head)
+  return commit
+}
+
+for (const squash of [true, false]) test(`a merged archive settles after unrelated changes, squash: ${squash}`, async t => {
+  const f = await interruptedArchive(t)
+  const { lane, provider, recover, head, call, origin } = f
+  mergeArchive(f, squash)
+  if (squash) assert.notEqual(git(origin, "merge-base", head, "main"), head)
+  const sparse = git(lane, "sparse-checkout", "list")
+  await recover(0, /merged.*nothing was pushed.*git switch -c/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(git(lane, "sparse-checkout", "list"), sparse)
+  assert.equal(existsSync(join(lane, "track/_archive/existing/task.md")), false)
+  git(lane, "fetch", "-q", "origin")
+  git(lane, "switch", "-qc", "next-change", "origin/main")
+  git(lane, "sparse-checkout", "add", "/track/next/")
+  delete provider.override
+  delete provider.deletedHead
+  const next = await call("task_create", { track: "track", slug: "next", title: "Next card" })
+  assert.equal(next.desk_pr?.branch, "next-change", JSON.stringify(next))
+  assert.equal(provider.pushes.length, 3)
+  assert.equal(provider.creates, 2)
+  assert.equal(git(origin, "show", "main:track/_archive/existing/log.md").split("Only once.").length, 2)
+})
+
+test("linked recovery refuses wrong provenance, stale scope, changed files and active writers", async t => {
+  const { options: { env }, lane, provider, recover, saved, head, parent, status, base } = await interruptedArchive(t)
+  const index = () => git(lane, "ls-files", "--stage")
+  const before = index()
+  const replace = record => updateSyncStatus(lane, env, { checkout_recoveries: { [head]: record } })
+  replace(null)
+  await recover(1, /no matching/iu)
+  replace({ ...saved, parent: "not a commit" })
+  await recover(1, /no matching/iu)
+  replace({ ...saved, checkout: { ...saved.checkout, paths: [card] } })
+  await recover(1, /publication/iu)
+  replace(saved)
+  provider.remote = "https://github.example/wrong/desk.git"
+  await recover(1, /origin|repository/iu)
+  delete provider.remote
+  for (const override of [{ headRefOid: parent }, { baseRefName: "other" }, { headRefName: "other" },
+    { url: `${url}0`, number: 170 }, { isCrossRepository: true }, { state: "CLOSED" }, { state: "MERGED" },
+    { state: "MERGED", mergeCommit: { oid: head } }]) {
+    provider.override = override
+    await recover(1, /pull request|merge/iu)
+  }
+  delete provider.override
+  provider.onRead = () => { provider.remote = "https://github.example/changed/desk.git" }
+  await recover(1, /origin|repository/iu)
+  delete provider.onRead
+  delete provider.remote
+  const lock = await acquireSyncLock({ root: lane, env })
+  try { await recover(1, /lock/iu) } finally { lock.release() }
+  const dir = git(lane, "rev-parse", "--absolute-git-dir")
+  for (const file of ["index.lock", "MERGE_HEAD"]) {
+    const marker = join(dir, file)
+    writeFileSync(marker, `${base}\n`, { flag: "wx" })
+    try { await recover(1, /writer|operation|lock/iu) } finally { await fs.unlink(marker) }
+  }
+  const track = join(lane, "track/track.md")
+  const original = readFileSync(track)
+  git(lane, "update-index", "--assume-unchanged", "track/track.md")
+  writeFileSync(track, "hidden change\n")
+  await recover(1, /files|index/iu)
+  assert.equal(readFileSync(track, "utf8"), "hidden change\n")
+  writeFileSync(track, original)
+  git(lane, "update-index", "--no-assume-unchanged", "track/track.md")
+  assert.equal(index(), before)
+  const draft = join(lane, "track/draft")
+  provider.onRead = () => writeFileSync(draft, "other writer\n")
+  await recover(1, /files|index/iu)
+  delete provider.onRead
+  git(lane, "add", "--sparse", "track/draft")
+  const staged = index()
+  await recover(1, /files|index/iu)
+  assert.equal(index(), staged)
+  assert.equal(git(lane, "rev-parse", "HEAD"), parent)
+  assert.equal(readFileSync(draft, "utf8"), "other writer\n")
+  assert.deepEqual(status().checkout_recoveries[head], saved)
+})
+
+test("the PR merge and current default must each preserve the archive paths", async t => {
+  const f = await interruptedArchive(t)
+  const { recover, lane, provider, base, parent } = f
+  const commit = mergeArchive(f, true)
+  const merge = provider.override.mergeCommit
+  provider.override.mergeCommit = { oid: base }
+  await recover(1, /paths/iu)
+  provider.override.mergeCommit = merge
+  const archived = "track/_archive/existing/task.md"
+  const original = readFileSync(join(f.options.homeDir, "review", archived))
+  commit(archived, "changed archive\n")
+  await recover(1, /paths/iu)
+  commit(archived, original)
+  commit("track/track.md", "other row\n")
+  await recover(1, /paths/iu)
+  commit("track/track.md", readFileSync(join(lane, "track/track.md")))
+  mkdirSync(join(f.options.homeDir, "review/track/existing"))
+  commit(card, "new task\n")
+  await recover(1, /paths/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), parent)
+})
+
 test("unsafe worktrees refuse before editing and a named desk cannot redirect to the primary clone", async t => {
   const { provider, options, lane, call, origin, base } = fixture(t)
   const before = readFileSync(join(lane, card))
@@ -425,8 +610,24 @@ test("files staged while Desk checks the PR cannot enter the card capture", asyn
   assert.equal(provider.pushes.length, 0)
 })
 
+test("a linked write stops before push if Desk cannot persist the checkout record", async t => {
+  const { provider, call, lane, base, options: { env } } = fixture(t)
+  const state = syncStatusPath({ root: lane, env })
+  const write = fsSync.writeFileSync
+  t.mock.method(fsSync, "writeFileSync", (file, bytes, ...rest) => {
+    if (String(file).startsWith(`${state}.`) && String(bytes).includes("checkout_recoveries")) throw new Error("disk full")
+    return write(file, bytes, ...rest)
+  })
+  syncBuiltinESMExports()
+  const result = await call("task_update", { ...task, note: "preserve this" })
+  assert.match(result.commit?.reason ?? "", /could not save the checkout record/iu, JSON.stringify(result))
+  assert.equal(git(lane, "diff", "--cached", "--name-only"), card)
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  assert.equal(provider.pushes.length, 0)
+})
+
 test("a lost provider response leaves the staged write for inspection and cannot replay it", async t => {
-  const { provider, call, lane, origin, base } = fixture(t)
+  const { provider, call, lane, origin, base, options: { env } } = fixture(t)
   provider.lost = true
   const input = { ...task, note: "once only" }
   const result = await call("task_update", input)
@@ -438,4 +639,17 @@ test("a lost provider response leaves the staged write for inspection and cannot
   assert.equal(provider.pushes.length, 1)
   assert.equal(provider.creates, 1)
   assert.equal(git(origin, "show", `${branch}:${card}`).split("once only").length, 2)
+  const { argv } = result.commit.route_around.steps[1]
+  const head = git(origin, "rev-parse", branch)
+  provider.history = true
+  let output = ""
+  const stream = { write: text => { output += text } }
+  const recover = () => runSyncPushCli({ argv: argv.slice(2), env, io: { stdout: stream, stderr: stream }, runWorker: assert.fail })
+  assert.equal(await recover(), 1, output)
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  delete provider.history
+  assert.equal(await recover(), 0, output)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(provider.pushes.length, 1)
+  assert.equal(provider.creates, 1)
 })

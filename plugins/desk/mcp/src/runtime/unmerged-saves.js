@@ -96,12 +96,15 @@ export function rememberCheckout({ root, env, publication, checkout }) {
 
 export function recordedPublication({ root, env, head }) {
   const save = readSyncStatus({ root, env })?.checkout_recoveries?.[head]
-  return OBJECT_ID.test(head) && save?.head === head && save.branch === `desk/publish/${head}` ? save : null
+  if (!OBJECT_ID.test(head) || save?.head !== head) return null
+  if (save.kind === "linked") return save.branch === save.checkout?.branch && OBJECT_ID.test(save.parent) && OBJECT_ID.test(save.baseHead) ? save : null
+  return save.branch === `desk/publish/${head}` ? save : null
 }
 
 export function clearCheckout({ root, env, save }) {
   updateSyncStatus(root, env, (current) => {
     const { [save.head]: removed, ...remaining } = current.checkout_recoveries
+    if (save.kind === "linked") return { checkout_recoveries: remaining }
     return { checkout_recoveries: remaining, [KEY]: entries(current).filter((item) => item.url !== save.url) }
   })
 }
