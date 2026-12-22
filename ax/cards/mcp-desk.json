@@ -34,6 +34,11 @@
           "fix": "Omit the pause or pass pause_reason with the operator's exact request or verified blocker evidence."
         },
         {
+          "code": "task-pause-step-unavailable",
+          "means": "The task would wait on a step it does not have or has already finished.",
+          "fix": "Name an unfinished step on this card or supply the external blocker's ID or URL."
+        },
+        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."
@@ -75,6 +80,11 @@
           "code": "task-pause-reason-required",
           "means": "The task would pause without a fresh reason.",
           "fix": "Keep working or pass pause_reason with the operator's exact request or verified blocker evidence."
+        },
+        {
+          "code": "task-pause-step-unavailable",
+          "means": "The task would wait on an absent or finished step.",
+          "fix": "Check the current steps and name the one still blocking work, or keep working."
         },
         {
           "code": "task-update-uncommitted-pause",
@@ -245,6 +255,11 @@
           "code": "track-update-rename-cannot-be-combined-with-update",
           "means": "A rename was sent together with other changes.",
           "fix": "Send the rename alone, then send the update."
+        },
+        {
+          "code": "task-update-uncommitted-pause",
+          "means": "The rename would commit a local change to a task's pause.",
+          "fix": "Restore the committed pause or record it with task_update and pause_reason before renaming."
         },
         {
           "code": "admitting",

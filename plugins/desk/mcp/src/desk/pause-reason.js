@@ -1,4 +1,6 @@
 import { classifyPauseIntent } from "./pause-intent.cjs"
+import { readSteps, SETTLED } from "./steps.js"
+import { isDeepStrictEqual } from "node:util"
 import { objectInput } from "../util/object-input.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 
@@ -18,8 +20,27 @@ function blockerEvidence(kind, text) {
     case "url": return /^https?:\/\/[^\s/]+/iu.test(text) && URL.canParse(text) && !/\s/u.test(text)
     case "step": return /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(text)
     case "id": return /^[a-z0-9#][a-z0-9._:/#-]*$/iu.test(text) && /[0-9]/u.test(text)
-    case "error": return /\b(?:[A-Z][A-Z0-9_]{2,}|[45]\d\d)\b/u.test(text) || /\b(?:error|failed|denied|unavailable|refused|forbidden|missing|not found|timed out|timeout|cannot|could not)\b/iu.test(text)
+    case "error":
+      return /^(?:E[A-Z0-9_]{3,}|[A-Z][A-Z0-9]*_[A-Z0-9_]+|(?:HTTP\s+)?[45]\d\d)\b/u.test(text)
+        || /^(?:(?:\w*Error|Exception):\s+\S|(?:permission|access) denied\b|connection (?:refused|reset|timed out)\b|failed to \S|\S.* (?:failed|timed out):\s+\S)/iu.test(text)
     default: return false
+  }
+}
+
+export function checkPauseStep(tool, pause, body) {
+  const step = pause?.blocker?.step
+  if (!step) return
+  const row = readSteps(body).rows?.find((candidate) => candidate.id === step)
+  if (!row || SETTLED.includes(row.state)) {
+    throw Object.assign(new Error(`${tool}: Pass an unfinished step from this card in \`pause_reason.blocker.step\` or cite the external blocker’s ID or URL. The step is absent or finished. Nothing was written.`), { code: "task_pause_step_unavailable" })
+  }
+}
+
+// A note or move commits the whole card, including staged edits made outside the task tools.
+export function checkCommittedPause(data, committed) {
+  if (data.status === "paused" && committed.onGit &&
+      (committed.status !== "paused" || !isDeepStrictEqual(committed.data.pause_reason, data.pause_reason))) {
+    throw Object.assign(new Error("task_update: Check the uncommitted pause on the card. Restore the committed pause state or use task_update with `status: \"paused\"` and a fresh `pause_reason` before moving it. Nothing was written."), { code: "task_update_uncommitted_pause" })
   }
 }
 

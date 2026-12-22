@@ -1,18 +1,21 @@
 "use strict";
 
 // Task writes and the turn-end hook use the same distinction between a request and a mention of a pause.
-const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off|stop\s+working|park\s+this))\b/iu;
+const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off|stop\s+working|park\s+this|put\s+(?:this|it|the\s+task)\s+on\s+hold))\b/iu;
+const REQUEST = "(?:^|[.!?;:,\\n]\\s*|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)";
+// A bare pronoun may end the request or lead into timing. In “pause this video” it introduces a different object.
+const TASK = "(?:execution|work(?:ing)?|(?:this|the)\\s+(?:task|card|work|reminder)|(?:this|it)(?=\\s*(?:$|[.!?;:,—])|\\s+(?:for|until|again|now|please)\\b))";
 const PAUSE_PHRASE = new RegExp(
-  [
-    "(?:^|[.!?;:,\\n]\\s*|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)pause(?:\\s+(?:execution|work(?:ing)?|for\\s+now|here|this|the\\s+(?:task|card|work)|it|on\\s+(?:this|it)|everything|all\\s+(?:work|execution)|until)\\b|\\s*[.!?;:,]|\\s*$)",
+  REQUEST + "(?:" + [
+    `pause(?:\\s+(?:${TASK}|for\\s+now|here|on\\s+${TASK}|everything|all\\s+(?:work|execution)|until)\\b|\\s*[.!?;:,]|\\s*$)`,
     "\\b(?:stay|keep|leave\\s+(?:this|it|the\\s+(?:task|card|work))|remain)\\s+paused\\b",
     "\\bkeep\\s+(?:execution|work|this|it)\\s+paused\\b",
-    "\\bpausing\\s+(?:execution|work|this|for\\s+now)\\b",
-    "\\b(?:hold\\s+off|hold\\s+execution|hold\\s+everything|hold\\s+on\\s+(?:this|it)|(?:put|keep|leave)\\s+(?:this|it|the\\s+(?:task|card|work)|execution)\\s+on\\s+hold|on\\s+hold\\s+for\\s+now)\\b",
-    "\\b(?:stop\\s+(?:working|execution|for\\s+now|here)|stand\\s+down|(?:let['’]?s\\s+)?park\\s+(?:this|it|the\\s+(?:task|card|work))|freeze\\s+(?:execution|this|work))\\b",
+    `pausing\\s+(?:${TASK}|for\\s+now)\\b`,
+    `(?:hold\\s+off|hold\\s+execution|hold\\s+everything|hold\\s+on\\s+${TASK}|(?:put|keep|leave)\\s+(?:this|it|the\\s+(?:task|card|work)|execution)\\s+on\\s+hold|on\\s+hold\\s+for\\s+now)\\b`,
+    `(?:stop\\s+(?:working|execution|for\\s+now|here)|stand\\s+down|(?:park|freeze)\\s+${TASK})\\b`,
     "\\b(?:don['’]?t|do\\s+not)\\s+(?:continue|proceed|resume|execute|keep\\s+going|work\\s+on\\s+(?:this|it|the\\s+(?:task|card))|start\\s+yet|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)\\b",
     "\\bwait\\s+(?:for\\s+my\\s+(?:go[- ]?ahead|signal|word|ok(?:ay)?)|until\\s+i\\s+(?:say|tell\\s+you|resume|unblock|confirm))\\b",
-  ].join("|"),
+  ].join("|") + ")",
   "iu",
 );
 const RESUME_PHRASE = new RegExp(

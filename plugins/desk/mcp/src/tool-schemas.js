@@ -88,9 +88,9 @@ const PAUSE_REASON = {
       maxProperties: 1,
       additionalProperties: false,
       properties: {
-        error: text("The observed error message or code."),
+        error: text("The observed failure, such as an error code, HTTP failure status, or Error: followed by the actual message."),
         url: text("The HTTP or HTTPS link to the blocker."),
-        step: text("The specific step you are waiting on, in kebab-case."),
+        step: text("The unfinished step you are waiting on, by its ID in this card's Steps table."),
         id: text("The ID you are waiting on, such as BUILD-417 or #42."),
       },
     },

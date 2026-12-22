@@ -972,6 +972,7 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
   for (const prompt of [
     "Pause",
     "Pause for now.",
+    "Can you pause this task?",
     "Pause execution on this card for now — I'll let you know when to resume.",
     "Let's pause here.",
     "Hold off until we're ready to resume.",
@@ -991,6 +992,7 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Okay, resume now.",
     "Unpause and continue.",
     "Don't pause, keep going.",
+    "Don't put this on hold.",
     "Take this off hold.",
     "Go ahead and finish it.",
     "Continue working on this.",
@@ -1006,6 +1008,8 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
 
   for (const prompt of [
     "Fix the pause button in the audio player.",
+    "Can you pause this video?",
+    "Should I put this on hold?",
     "Add a pause state to the state machine.",
     "What did you put in the resume step?",
     "When should we resume?",

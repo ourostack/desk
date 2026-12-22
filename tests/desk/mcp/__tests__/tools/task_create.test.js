@@ -148,6 +148,7 @@ test("task_create refuses an unexplained pause before creating or focusing a car
   for (const pause_reason of [
     undefined, {}, { operator_words: "  " }, { operator_words: "we’ll get there eventually" },
     { operator_words: "Don't pause, keep going." }, { blocker: {} }, { blocker: { url: "not a URL" } },
+    { operator_words: "Can you pause this video?" }, { operator_words: "Don't put this on hold" },
     { blocker: { explanation: "I'll wait" } }, { blocker: { error: "we'll get there eventually" } },
     { operator_words: "Pause this.", blocker: { error: "Permission denied" } },
   ]) {
@@ -155,6 +156,15 @@ test("task_create refuses an unexplained pause before creating or focusing a car
     assert.equal(await exists(path.join(root, "ops", "publish-guide")), false)
   }
   await assert.rejects(task_create({ deskRoot: root, input: { ...input, status: "processing", pause_reason: { operator_words: "Pause." } } }), /Omit `pause_reason`/u)
+})
+
+test("task_create refuses a status report dressed up as an error or a nonexistent step", async () => {
+  const root = await mkTempDeskRoot()
+  const input = { track: "ops", slug: "publish-guide", title: "Publish the guide", status: "paused" }
+  for (const blocker of [{ error: "No error" }, { error: "Waiting on API" }, { step: "review-copy" }]) {
+    await assert.rejects(task_create({ deskRoot: root, input: { ...input, pause_reason: { blocker } } }), /pause_reason/u)
+    assert.equal(await exists(path.join(root, "ops", "publish-guide")), false)
+  }
 })
 
 test("task_create accepts optional runtime fields and passes them through", async () => {

@@ -506,6 +506,8 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { frontmatter: { status: "paused" } },
     { frontmatter: { status: "paused", pause_reason: { operator_words: "Pause this." } } },
     { status: "paused", pause_reason: { operator_words: "we'll get there eventually" } },
+    { status: "paused", pause_reason: { operator_words: "Don't put this on hold" } },
+    { status: "paused", pause_reason: { operator_words: "Can you pause this video?" } },
     { status: "paused", pause_reason: { blocker: "waiting" } },
     { status: "paused", pause_reason: { blocker: { error: " " } } },
     { status: "paused", pause_reason: { blocker: { id: "later" } } },
@@ -526,6 +528,23 @@ test("task_update refuses a pause without fresh evidence before changing the car
   assert.match(await fs.readFile(track, "utf8"), /\| publish-guide \| paused \|/u)
   await task_update({ deskRoot: root, input: { ...task, note: "Recorded a decision." } })
   assert.deepEqual((await readFront(file)).data.pause_reason, reason)
+})
+
+test("task_update checks the wait against the resulting step table, without changing the card on refusal", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "ops", slug: "review-guide" }
+  const file = path.join(root, "ops", "review-guide", "task.md")
+  await task_create({ deskRoot: root, input: { ...task, title: "Review the guide", steps: [
+    { id: "old-check", repo: "—", depends_on: [], state: "dropped", reason: "No longer needed" },
+  ] } })
+  const pause = (id, step) => task_update({ deskRoot: root, input: { ...task, status: "paused", pause_reason: { blocker: { step: id } }, step } })
+  const before = await fs.readFile(file, "utf8")
+  for (const id of ["old-check", "no-such-row"]) {
+    await assert.rejects(pause(id), /pause_reason/u)
+    assert.equal(await fs.readFile(file, "utf8"), before)
+  }
+  const result = await pause("review-copy", { id: "review-copy", repo: "—", depends_on: [], state: "blocked", reason: "Waiting on review" })
+  assert.deepEqual(result.pause_reason, { blocker: { step: "review-copy" } })
 })
 
 test("task_update preserves a pause through notes, clears it on resume and never reuses it", async () => {

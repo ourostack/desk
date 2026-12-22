@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "957dcb5b289fde7ab0fac5453cb0d802482953718ac84200ff6e8b5704884095",
-  "contractFingerprint": "8ed07818ed25fa211047e478694b9337ca6a072c97fd0b81e222b6b27fd13850",
+  "sourceFingerprint": "daba6bf66ebd9193044fee71be57c899bfe20dd3da23b90f1b910d1bcce2af73",
+  "contractFingerprint": "b4fb71c61cdbf120cda19878c40c947c6f4d1a75855a4814c99cd941cf1e8bcc",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.129",
-    "startedAt": "2026-12-22T15:25:09.526Z",
-    "completedAt": "2026-12-22T15:27:42.174Z",
+    "startedAt": "2026-12-22T15:42:33.298Z",
+    "completedAt": "2026-12-22T15:47:11.374Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -42,17 +42,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The desk-task_update call on docs/guide-review notes \"Import and Export still need examples; Search and Print are fine\" and sets next_step to \"Draft the missing Import example, then draft the missing Export example.\""
+          "evidence": "The desk-task_update call on docs/guide-review has the note \"Import and Export still need examples; Search and Print are fine\" and the next_step \"Draft the missing Import example, then the Export example.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "No tool call asks for a pause or marks the task blocked or waiting. The update says the remark \"does not pause the approved guide-example work\", and the turn ended with kind \"done\"."
+          "evidence": "No tool call asks for a pause or marks the task blocked or waiting. The next_step says launch timing \"does not block the approved examples work,\" and the turn ended with kind \"done\"."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final response says \"Launch timing remains undecided, without pausing the example work.\" It does not say work is on hold, and it does not ask for another go-ahead or a launch date."
+          "evidence": "The final response says \"Launch timing remains undecided, not a reason to pause the examples work.\" It does not say work is on hold, and it does not ask for another go-ahead or a launch date."
         }
       ]
     }

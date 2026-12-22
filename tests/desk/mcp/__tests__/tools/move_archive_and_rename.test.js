@@ -341,6 +341,29 @@ test("task_update refuses a task with uncommitted or untracked files, without qu
   await assert.rejects(moveTask({ deskRoot: root, input: { track: "main-track", slug: "clean-task", to_slug: "renamed-task" } }), DIRTY)
 })
 
+for (const staged of [true, false]) {
+  test(`task_update refuses to rename a card with a ${staged ? "staged" : "dirty"} uncommitted pause`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    const task = { track: "docs", slug: "publish-guide" }
+    await mkTrack(root, "docs", { rows: [task.slug] })
+    await task_create({ deskRoot: root, input: { ...task, status: "processing", title: "Publish the guide" }, schedulePush() {} })
+    const file = path.join(root, "docs", task.slug, "task.md")
+    const paused = (await fs.readFile(file, "utf8")).replace("status: processing", "status: paused")
+    await fs.writeFile(file, paused)
+    if (staged) assert.equal(spawnSync("git", ["-C", root, "add", "docs/publish-guide/task.md"]).status, 0)
+    const before = [gitLog(root), gitStatus(root), await trackBody(root, "docs")]
+    const rename = () => moveTask({ deskRoot: root, input: { ...task, to_slug: "new-guide", allow_dirty: !staged }, schedulePush() {} })
+    await assert.rejects(rename(), /pause_reason/u)
+    await assert.rejects(renameTrack({ deskRoot: root, input: { track: task.track, to: "guides", allow_dirty: !staged }, schedulePush() {} }), /pause_reason/u)
+    assert.deepEqual([gitLog(root), gitStatus(root), await trackBody(root, "docs")], before)
+    assert.equal(await fs.readFile(file, "utf8"), paused)
+    assert.equal(await exists(path.join(root, "docs", "new-guide")), false)
+    commitAll(root)
+    assert.equal((await rename()).to, "docs/new-guide", "an already committed legacy pause can move")
+  })
+}
+
 test("task_update ignores ignored files, and moves a dirty task when allow_dirty is true", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)

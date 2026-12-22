@@ -37,7 +37,7 @@ import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory
 import { jobId } from "../factory/binding.js"
 import { readDeskRemote, resolveJobIdentity } from "../factory/desk-repo.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES, invalidStatusMessage } from "../desk/lifecycle.js"
-import { pauseReason, shownPauseReason } from "../desk/pause-reason.js"
+import { checkCommittedPause, checkPauseStep, pauseReason, shownPauseReason } from "../desk/pause-reason.js"
 import { objectInput } from "../util/object-input.js"
 import { reportLink } from "./factory-context.js"
 import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
@@ -836,6 +836,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     body = [body.trimEnd(), section].filter(Boolean).join("\n\n")
   }
 
+  checkPauseStep("task_create", pause, body)
   const filePath = await resolveWriteTarget({
     deskRoot,
     person,
@@ -1291,12 +1292,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       fix: `call task_update with \`status: "done"\` and \`evidence\` to close it through Desk's checks, or pass ${revertHint} to restore its status before updating`,
     }))
   }
-  // A note commits the entire card, including local edits that did not go through the pause check.
   const uncommittedPause = existing.data.status === "paused" && committed.onGit && committed.status !== "paused"
-  if (merged.status === "paused" && !pause && committed.onGit &&
-      (uncommittedPause || !isDeepStrictEqual(committed.data?.pause_reason, merged.pause_reason))) {
-    throw Object.assign(new Error("task_update: Check the uncommitted pause on the card. Restore the committed pause state or pass `status: \"paused\"` with a fresh `pause_reason`. Nothing was written."), { code: "task_update_uncommitted_pause" })
-  }
+  if (!pause) checkCommittedPause(merged, committed)
   if (merged.status !== "paused" && (existing.data.status === "paused" || committed.status === "paused")) delete merged.pause_reason
   const readers = committed.data?.live_readers
   if (frontmatter?.live_readers === undefined && (committed.state === "unreadable" || (readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)))) {
@@ -1389,6 +1386,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     newBody = `${newBody}${sep}${body_append}`
   }
 
+  checkPauseStep("task_update", pause, newBody)
   // task_update commits the card even when it already held uncommitted changes: the desk's pre-commit hook lets a card in only through Desk's tools and sends the agent here, so skipping the commit would leave the card with no way in. The answer says when the commit took such changes along.
   // The one exception is a card Git holds as a conflict: staging it would mark the conflict resolved and publish its markers.
   const onGit = isGitRepository(path.dirname(filePath), spawnGit)
