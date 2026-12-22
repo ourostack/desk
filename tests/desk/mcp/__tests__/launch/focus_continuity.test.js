@@ -71,6 +71,23 @@ async function idleRestart(h) {
 const harbor = { track: "ops", slug: "harbor-lights" }
 const update = (session, task = harbor) => session.call("task_update", { ...task, status: "paused", pause_reason: { operator_words: "Pause for now." } })
 
+test("task_update wakes the idle child and appends each log entry once without a status call", async (t) => {
+  const h = await open()
+  t.after(() => h.session.close())
+  git(h.fixture.desk, "config", "user.name", "Desk Test")
+  git(h.fixture.desk, "config", "user.email", "desk-test@example.invalid")
+  assert.equal((await h.session.call("task_focus", harbor)).isError, false)
+  const file = path.join(h.fixture.desk, harbor.track, harbor.slug, "log.md")
+  for (const log of ["Ferry departed", "Ferry arrived"]) {
+    const pid = h.servers().at(-1).pid
+    await waitFor(() => !alive(pid), "the idle child to end")
+    const result = await h.session.call("task_update", { ...harbor, log })
+    assert.equal(result.payload.status, "logged", JSON.stringify(result.payload))
+    assert.notEqual(h.servers().at(-1).pid, pid)
+    assert.equal(readFileSync(file, "utf8").split(log).length - 1, 1)
+  }
+})
+
 // The product files and card bytes, by hash, so a failure names the file and not 30 MB of model weights. The search index's SQLite files and the downloaded embedding model are runtime cache that a server may touch at any time, so they alone are left out.
 const RUNTIME_CACHE = [/^\.state\/desk-(?:index-[0-9a-f]+|vectors)\.sqlite(?:-shm|-wal|-journal)?$/u, /^\.state\/embedding-model(?:\/|$)/u]
 

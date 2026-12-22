@@ -985,7 +985,7 @@ export function createDeskSession(deps) {
   }
 
   // Runs `work` once admission is settled, inside the operation queue.
-  async function admitted({ waitMs, revalidateOnly, pending, work }) {
+  async function admitted({ waitMs, revalidateOnly, pending, work, signal }) {
     // A background attempt (a .git/HEAD change, a retry on the backoff) can start after this call's own
     // attempt settled and before its turn to dispatch. Never dispatch across it: join it and gate again, a
     // bounded number of times and only while the call's wait budget lasts, instead of refusing a call that
@@ -1003,10 +1003,12 @@ export function createDeskSession(deps) {
         // revalidation as a background attempt, until one ran out of rejoins and was refused.
         fresh: gate === 0,
         revalidateOnly,
+        signal,
       })
+      if (signal?.aborted || Date.now() >= deadline) return pending()
       const result = await operation((release) => {
-        if (!disposed && admission.running && gate < GATE_REJOINS) return GATE_RETRY
-        if (disposed || admission.running) return pending()
+        if (disposed || signal?.aborted) return pending()
+        if (admission.running) return gate < GATE_REJOINS ? GATE_RETRY : pending()
         return work(release)
       })
       if (result !== GATE_RETRY) return result
@@ -1030,16 +1032,37 @@ export function createDeskSession(deps) {
       if (name === "desk_status") return await deskStatus(input, signal)
       if (name === "desk_skill") return deskSkill(input, { env })
       if (name === "desk_doctor" && !context.root) return await deskDoctor(input, signal)
-      const waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : GATE_WAIT_MS
+      const requirement = toolRequirement(name)
+      let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : GATE_WAIT_MS
+      let startupDestination
+      // On an idle restart the proxy can release a write while startup is running. Decide how to
+      // revalidate only after it settles: deciding now would queue another full admission.
+      if (requirement === "write" && !context.startupDone && admission.running) {
+        const deadline = Date.now() + waitMs
+        await admission.idle({ waitMs, signal })
+        waitMs = deadline - Date.now()
+        if (signal?.aborted) return cancelled(name)
+        if (disposed || !context.startupDone || waitMs <= 0) return pendingRefusal(name)
+        if (!requirementMet(requirement, context)) return refusal(name, requirement)
+        startupDestination = resolvedOwnershipKey
+      }
       return await admitted({
-        waitMs,
-        revalidateOnly: name === "desk_doctor" || requirementMet(toolRequirement(name), context),
-        pending: () => pendingRefusal(name),
-        work: (release) => dispatch(name, input, signal, release, requestId),
+        waitMs, signal,
+        revalidateOnly: name === "desk_doctor" || requirementMet(requirement, context),
+        pending: () => signal?.aborted ? cancelled(name) : pendingRefusal(name),
+        work: (release) => dispatch(name, input, signal, release, requestId, startupDestination),
       })
     } catch (error) {
       return toolException(name, error)
     }
+  }
+
+  function cancelled(name) {
+    return jsonResult({
+      status: "degraded", state: admission.snapshot().state, tool: name, code: "cancelled",
+      summary: `${name} was cancelled before dispatch.`,
+      fix: "Send the call again only if you still want it. No operation was dispatched.",
+    }, true)
   }
 
   function pendingRefusal(name) {
@@ -1050,7 +1073,7 @@ export function createDeskSession(deps) {
     }, REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination")
   }
 
-  async function dispatch(name, input, signal, release, requestId) {
+  async function dispatch(name, input, signal, release, requestId, startupDestination) {
     const requirement = toolRequirement(name)
     if (requirement === "doctor") return deskDoctor(input, signal, release)
     // Looking up a member's card without the person would silently search the workspace instead.
@@ -1059,6 +1082,13 @@ export function createDeskSession(deps) {
       return requirementMet(gate, context) ? runtimeCall(name, input, signal, null, requestId) : refusal(name, requirement)
     }
     if (!requirementMet(requirement, context)) return refusal(name, requirement)
+    if (startupDestination !== undefined && startupDestination !== resolvedOwnershipKey) {
+      return jsonResult({
+        status: "degraded", state: admission.snapshot().state, tool: name, code: "destination_changed",
+        summary: `The desk or its write scope changed while ${name} waited for startup.`,
+        fix: "Call desk_status and check the desk and write scope before retrying. No operation was dispatched.",
+      }, true)
+    }
     if (requirement === "write") return write(name, input, signal, requestId)
     return runtimeCall(name, input, signal, undefined, requestId)
   }
@@ -1077,6 +1107,7 @@ export function createDeskSession(deps) {
     if (!branch.ok) {
       return degradedResult(name, { ...admission.snapshot().diagnostic, state: admission.snapshot().state, ...writeBranchProblem(branch) }, REQUIREMENT_TEXT.write)
     }
+    if (signal?.aborted || disposed) return cancelled(name)
     return runtimeCall(name, input, signal, undefined, requestId)
   }
 

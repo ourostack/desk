@@ -1511,6 +1511,114 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
   assert.match(refused.fix, /still admitting/u)
 })
 
+test("a write during startup checks the destination again without waiting for a second full admission", async (t) => {
+  const loading = Promise.withResolvers()
+  const slow = Promise.withResolvers()
+  const scripted = scriptedGit({ branch: "main" })
+  let samples = 0
+  let writeChecks = 0
+  const { session, root, runtime } = await makeSession(t, {
+    resolveInputs: async () => {
+      samples += 1
+      return inputs({ root, stateBranch: "main" })
+    },
+    loadRuntime: () => loading.promise,
+    git: async (options) => {
+      if (options.args[0] === "symbolic-ref" && session.context.startupDone) {
+        if (session.context.phase) {
+          t.mock.timers.tick(3000)
+          await slow.promise
+        } else writeChecks += 1
+      }
+      return scripted(options)
+    },
+    watch: quietWatch,
+  })
+  const started = session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() })
+  const update = session.callTool({ name: "task_update", input: { log: "Ferry departed" } })
+  await flush()
+  t.mock.timers.tick(8000)
+  loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+  await started
+  const result = await update
+  slow.resolve()
+  assert.notEqual(result.isError, true, JSON.stringify(result))
+  assert.equal(samples, 2, "the write still needs a destination sample after its arrival")
+  assert.equal(writeChecks, 1, "check the branch immediately before writing")
+  assert.deepEqual(runtime.calls.map(({ input }) => input.log), ["Ferry departed"])
+})
+
+for (const reason of ["destination_changed", "authority_invalid", "cancelled", "admitting"]) {
+  test(`a write refused during startup never reaches the runtime: ${reason}`, async (t) => {
+    const loading = Promise.withResolvers()
+    const controller = new AbortController()
+    let destination
+    const runtime = fakeRuntime()
+    const { session, root } = await makeSession(t, {
+      runtime,
+      resolveInputs: async () => inputs({ root: destination ?? root }),
+      loadRuntime: () => loading.promise,
+      ...(reason === "admitting" ? { timers: { setTimeout: setImmediate, clearTimeout: clearImmediate } } : {}),
+    })
+    let denied = reason === "authority_invalid"
+    runtime.verifyAuthority = async () => {
+      if (!denied) return { mode: "workspace" }
+      denied = false
+      return { mode: "person", person: "other" }
+    }
+    const started = session.start()
+    await waitUntil(() => session.context.phase?.name === "loading_runtime")
+    const update = session.callTool({ name: "task_update", signal: controller.signal })
+    await flush()
+    if (reason === "destination_changed") destination = path.join(root, "other")
+    if (reason === "cancelled") controller.abort()
+    if (reason === "admitting" || reason === "cancelled") await update
+    loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+    await started
+    const result = await update
+    await session.admission.idle()
+    assert.equal(result.isError, true, reason)
+    assert.equal(payload(result).code, reason, JSON.stringify(result))
+    assert.deepEqual(runtime.calls, [], reason)
+  })
+}
+
+test("cancellation before a call or while its branch check runs prevents dispatch", async (t) => {
+  const controller = new AbortController()
+  const { session, runtime } = await makeSession(t, {
+    git: () => {
+      controller.abort()
+      return { ok: false, stdout: "" }
+    },
+  })
+  await session.start()
+  const update = () => session.callTool({ name: "task_update", signal: controller.signal })
+  assert.equal(payload(await update()).code, "cancelled")
+  assert.equal(payload(await update()).code, "cancelled")
+  assert.deepEqual(runtime.calls, [])
+})
+
+test("a cancellation after dispatch cannot replace or replay an uncertain write", async (t) => {
+  const controller = new AbortController()
+  const loading = Promise.withResolvers()
+  let calls = 0
+  const runtime = fakeRuntime({ callTool: async () => {
+    calls += 1
+    controller.abort()
+    return { content: [{ type: "text", text: JSON.stringify({ status: "commit_unknown" }) }] }
+  } })
+  const { session } = await makeSession(t, { loadRuntime: () => loading.promise })
+  const started = session.start()
+  const update = session.callTool({ name: "task_update", signal: controller.signal })
+  await flush()
+  loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+  await started
+  assert.equal(payload(await update).status, "commit_unknown")
+  assert.equal(calls, 1)
+})
+
 test("a background attempt that starts after a call's gate is joined, not reported as admitting", async (t) => {
   let holdInputs = null
   const runtime = fakeRuntime()
@@ -1612,6 +1720,36 @@ test("a call whose wait budget is spent refuses as admitting instead of rejoinin
   assert.equal(gates, 1, "no rejoin once the budget is spent")
   assert.deepEqual(runtime.calls, [])
   await session.admission.idle()
+})
+
+test("a cancellation or an expired startup budget beats a late background attempt at dispatch", async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  for (const cancel of [true, false]) {
+    const loading = Promise.withResolvers()
+    const controller = new AbortController()
+    const { session, runtime } = await makeSession(t, { loadRuntime: () => loading.promise })
+    const refresh = session.admission.refresh
+    session.admission.refresh = async (options) => {
+      const snapshot = await refresh(options)
+      // The call has finished its own check but hasn't reached the front of the queue.
+      queueMicrotask(() => queueMicrotask(() => {
+        if (cancel) controller.abort()
+        else now += 2000
+        void refresh({ force: true, waitMs: 0 })
+      }))
+      return snapshot
+    }
+    const started = session.start()
+    const update = session.callTool({ name: "task_update", signal: controller.signal })
+    await flush()
+    now += 8500
+    loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+    await started
+    assert.equal(payload(await update).code, cancel ? "cancelled" : "admitting")
+    await session.admission.idle()
+    assert.deepEqual(runtime.calls, [])
+  }
 })
 
 test("a tool that throws answers a structured degraded result", async (t) => {
