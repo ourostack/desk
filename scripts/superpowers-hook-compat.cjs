@@ -96,15 +96,16 @@ function matches(current, expected) {
     && current.mode === expected.mode && current.content.equals(expected.content);
 }
 
-function directoryIdentity(file, io = fs) {
-  const stat = io.lstatSync(file);
-  if (!stat.isDirectory()) throw new Error(`Superpowers compatibility: not an owned directory: ${file}`);
-  return { ino: stat.ino, dev: stat.dev, mode: stat.mode & 0o777, birthtimeMs: stat.birthtimeMs };
+// A directory is ours while it holds the marker we wrote. Stat fields cannot tell: a directory deleted and
+// recreated by someone else can come back with the same path, creation time and inode (#2961).
+function claimDirectory(file, io = fs) {
+  const marker = path.join(file, `.superpowers-hook-owner-${crypto.randomUUID()}`);
+  io.writeFileSync(marker, "", { flag: "wx" });
+  return marker;
 }
 
-function sameDirectory(file, identity, io = fs) {
-  const current = directoryIdentity(file, io);
-  return Object.keys(identity).every((key) => current[key] === identity[key]);
+function sameDirectory(file, marker, io = fs) {
+  return path.dirname(marker) === file && io.existsSync(marker);
 }
 
 function journalIdentity(stat) {
@@ -185,11 +186,15 @@ function assertNoPendingRecovery(root, io = fs, heldGuard, ownedTransaction) {
 
 function allocateDirectory({ parent, prefix, io = fs, state }) {
   state.path = path.join(parent, `${prefix}${crypto.randomUUID()}`);
+  createDirectory(state, io);
+  return state.path;
+}
+
+function createDirectory(state, io) {
   state.status = "creation-attempted";
   io.mkdirSync(state.path);
-  state.identity = directoryIdentity(state.path, io);
+  state.identity = claimDirectory(state.path, io);
   state.status = "creation-observed";
-  return state.path;
 }
 
 // Before-images, staged candidates and a journal survive any unresolved rollback.
@@ -307,13 +312,9 @@ function publish({ root, artifacts, before, io = fs, heldGuard }) {
         directory = path.dirname(directory);
       }
       for (const next of missing.reverse()) {
-        const record = { path: next, status: "creation-attempted", identity: null };
+        const record = { path: next, identity: null };
         directories.push(record);
-        io.mkdirSync(next);
-        const stat = io.lstatSync(next);
-        if (!stat.isDirectory()) throw new Error(`Superpowers compatibility: created directory changed type: ${next}`);
-        record.identity = { ino: stat.ino, dev: stat.dev, mode: stat.mode & 0o777, birthtimeMs: stat.birthtimeMs };
-        record.status = "creation-observed";
+        createDirectory(record, io);
       }
       admitRecovery();
       assertNoPendingRecovery(root, io, heldGuard, { path: recoveryPath, identity: recoveryIdentity });
@@ -410,12 +411,7 @@ function publish({ root, artifacts, before, io = fs, heldGuard }) {
       try {
         if (!rootAdmitted) throw new Error("recovery root unqualified; directory cleanup withheld");
         if (directory.identity === null) throw new Error("directory creation outcome was not observed");
-        const current = io.lstatSync(directory.path);
-        const identity = directory.identity;
-        if (!current.isDirectory() || current.ino !== identity.ino || current.dev !== identity.dev
-          || (current.mode & 0o777) !== identity.mode || current.birthtimeMs !== identity.birthtimeMs) {
-          throw new Error("current directory is not the attributable created directory");
-        }
+        io.unlinkSync(directory.identity);
         io.rmdirSync(directory.path);
         directory.status = "removal-observed";
       } catch (error) {
@@ -457,6 +453,7 @@ function publish({ root, artifacts, before, io = fs, heldGuard }) {
     if (!sameDirectory(recoveryPath, recoveryIdentity, io)) {
       throw Object.assign(new Error("recovery directory identity changed"), { code: "RECOVERY_IDENTITY_CHANGED" });
     }
+    for (const { identity } of directories) io.rmSync(identity, { force: true });
     io.rmSync(recoveryPath, { recursive: true });
   } catch (cause) {
     const error = new Error(`Superpowers compatibility committed, but recovery cleanup failed: ${recoveryPath}`, { cause });
@@ -529,5 +526,5 @@ if (require.main === module) {
   }
 }
 
-module.exports = { OUTPUT_PATHS, transform, prepare, generate, verify, snapshot, publish, assertNoPendingRecovery, directoryIdentity, sameDirectory, allocateDirectory,
+module.exports = { OUTPUT_PATHS, transform, prepare, generate, verify, snapshot, publish, assertNoPendingRecovery, claimDirectory, sameDirectory, allocateDirectory,
   readOwnedJournal, writeOwnedJournal };

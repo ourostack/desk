@@ -47,8 +47,8 @@ test("snapshot rejects escaped paths, non-directory ancestors, inaccessible path
     if (file === path.join(root, "regular")) fs.appendFileSync(file, "changed")
     return bytes
   } }) }), /concurrent read/)
-  assert.throws(() => compat.directoryIdentity(path.join(root, "regular")), /not an owned directory/)
-  assert.equal(compat.sameDirectory(root, compat.directoryIdentity(root)), true)
+  assert.throws(() => compat.claimDirectory(path.join(root, "regular")))
+  assert.equal(compat.sameDirectory(root, compat.claimDirectory(root)), true)
   const state = {}
   const created = compat.allocateDirectory({ parent: root, prefix: "default-io-", state })
   assert.equal(created, state.path)
@@ -130,10 +130,10 @@ for (const mode of ["missing", "inaccessible"]) {
 
 for (const changed of [false, true]) {
   test(`newly created output rollback ${changed ? "preserves a late writer" : "restores absence"}`, (t) => {
-    const root = fixture(t), target = path.join(root, "output")
+    const root = fixture(t), target = path.join(root, "parent/output")
     let failed = false, admittedReads = 0
     assert.throws(() => compat.publish({ root, artifacts: [
-      { path: "output", content: Buffer.from("new") }, { path: "later", content: Buffer.from("later") },
+      { path: "parent/output", content: Buffer.from("new") }, { path: "later", content: Buffer.from("later") },
     ], io: ioWith({
       renameSync(from, to) {
         if (to === path.join(root, "later")) { failed = true; throw new Error("later failed") }
@@ -148,7 +148,7 @@ for (const changed of [false, true]) {
       return true
     })
     if (changed) assert.equal(fs.readFileSync(target, "utf8"), "foreign during rollback")
-    else assert.equal(fs.existsSync(target), false)
+    else assert.equal(fs.existsSync(path.dirname(target)), false)
   })
 }
 
@@ -288,7 +288,6 @@ test("directory creation changed to a file is UNKNOWN without path-only removal"
       else fs.mkdirSync(file, ...args)
     } }) }), (error) => {
     assert.equal(error.recoveryStatus, "UNKNOWN")
-    assert.match(error.message, /changed type/)
     return true
   })
   assert.equal(fs.readFileSync(parent, "utf8"), "foreign non-directory")
@@ -358,7 +357,8 @@ test("captured read-only inputs are revalidated before any publication", (t) => 
 test("complete final map includes unchanged captured input identity", (t) => {
   const root = fixture(t)
   fs.writeFileSync(path.join(root, "unchanged"), "original")
-  const before = compat.snapshot({ root, paths: ["unchanged", "new"] })
-  compat.publish({ root, before, artifacts: [{ path: "new", content: Buffer.from("new") }] })
+  const before = compat.snapshot({ root, paths: ["unchanged", "parent/new"] })
+  compat.publish({ root, before, artifacts: [{ path: "parent/new", content: Buffer.from("new") }] })
+  assert.deepEqual(fs.readdirSync(path.join(root, "parent")), ["new"])
   assert.equal(fs.readFileSync(path.join(root, "unchanged"), "utf8"), "original")
 })

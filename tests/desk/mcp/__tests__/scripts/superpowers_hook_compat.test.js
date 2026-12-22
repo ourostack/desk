@@ -345,13 +345,15 @@ for (const drift of ["earlier-output", "unchanged-input"]) {
 test("foreign empty directory replacement is not removed during rollback", (t) => {
   const { root } = fixture(t)
   const directory = path.join(root, "new-owned-dir")
-  let foreignIdentity
-  const io = { ...fs, renameSync(from, to) {
+  let original
+  // Windows can give a recreated directory the original's creation time and inode (#2961); here it always does.
+  const io = { ...fs, lstatSync(file, ...args) {
+    const stat = fs.lstatSync(file, ...args)
+    return file === directory ? original ??= stat : stat
+  }, renameSync(from, to) {
     if (to === path.join(root, "later")) {
-      unlinkSync(path.join(directory, "file"))
-      fs.rmdirSync(directory)
+      removeTreeSync(directory)
       mkdirSync(directory)
-      foreignIdentity = lstatSync(directory)
       throw new Error("later publish failure after foreign directory replacement")
     }
     return fs.renameSync(from, to)
@@ -360,8 +362,7 @@ test("foreign empty directory replacement is not removed during rollback", (t) =
     { path: "new-owned-dir/file", content: Buffer.from("owned\n") }, { path: "later", content: Buffer.from("later\n") },
   ] }), (error) => {
     assert.equal(error.recoveryStatus, "UNKNOWN")
-    assert.equal(lstatSync(directory).ino, foreignIdentity.ino)
-    assert.equal(lstatSync(directory).birthtimeMs, foreignIdentity.birthtimeMs)
+    assert.deepEqual(fs.readdirSync(directory), [])
     t.after(async () => { await removeTree(error.recoveryPath) })
     return true
   })
@@ -444,7 +445,7 @@ for (const fault of ["missing", "changed-journal"]) {
     mkdirSync(guardPath)
     const content = Buffer.from("captured guard\n")
     writeFileSync(path.join(guardPath, "journal.json"), content)
-    const guard = { path: guardPath, identity: compat.directoryIdentity(guardPath), content,
+    const guard = { path: guardPath, identity: compat.claimDirectory(guardPath), content,
       journalIdentity: compat.readOwnedJournal(path.join(guardPath, "journal.json")).identity }
     if (fault === "missing") removeTreeSync(guardPath)
     else writeFileSync(path.join(guardPath, "journal.json"), "foreign guard journal\n")
@@ -454,7 +455,7 @@ for (const fault of ["missing", "changed-journal"]) {
   })
 }
 
-for (const fault of ["mkdir-after-effect", "identity-read"]) {
+for (const fault of ["mkdir-after-effect", "marker-write"]) {
   test(`initial recovery allocation ${fault} reports known-path UNKNOWN with before-images`, (t) => {
     const { root } = incomingGeneration(t)
     let allocated
@@ -464,9 +465,9 @@ for (const fault of ["mkdir-after-effect", "identity-read"]) {
         allocated = file
         if (fault === "mkdir-after-effect") throw new Error("allocation completed then failed")
       }
-    }, lstatSync(file, ...args) {
-      if (fault === "identity-read" && file === allocated) throw new Error("allocation identity read failed")
-      return fs.lstatSync(file, ...args)
+    }, writeFileSync(file, ...args) {
+      if (fault === "marker-write" && path.dirname(file) === allocated) throw new Error("allocation marker write failed")
+      return fs.writeFileSync(file, ...args)
     } }
     assert.throws(() => compat.generate({ root, io }), (error) => {
       assert.equal(error.recoveryStatus, "UNKNOWN")
@@ -505,7 +506,7 @@ for (const fault of ["destination", "guard"]) {
     mkdirSync(guardPath)
     const content = Buffer.from("guard\n")
     writeFileSync(path.join(guardPath, "journal.json"), content)
-    const guard = { path: guardPath, identity: compat.directoryIdentity(guardPath), content,
+    const guard = { path: guardPath, identity: compat.claimDirectory(guardPath), content,
       journalIdentity: compat.readOwnedJournal(path.join(guardPath, "journal.json")).identity }
     const target = path.join(root, "new-parent/file")
     const io = { ...fs, mkdirSync(file, ...args) {

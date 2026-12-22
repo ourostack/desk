@@ -266,6 +266,7 @@ function refresh({ root, upstream, io = fs }) {
         throw new Error("consumer guard journal changed");
       }
       io.unlinkSync(guardJournal);
+      io.unlinkSync(guard.identity);
       io.rmdirSync(guard.path);
     } catch (cleanupError) {
       const error = failure ?? new Error(`Superpowers refresh completed, but candidate cleanup is unresolved: ${candidateRoot}`, { cause: cleanupError });
