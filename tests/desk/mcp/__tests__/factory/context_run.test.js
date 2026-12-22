@@ -16,10 +16,9 @@ import { contextFacts, contextRecord, replaceContextInput } from "./_context_fix
 import { contextPayloadHash, contextSource } from "../../../../../plugins/desk/mcp/src/factory/context-schema.js"
 import { stableStringify } from "../../../../../plugins/desk/mcp/src/factory/pipeline/normalize.js"
 import { runLoopWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker.js"
-import { evaluationKickDue, kickLoop, LOOP_LOCK_NAME } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
+import { evaluationKickDue, kickLoop } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
 import { reserveAgentLaunch, witnessedEvaluationQuota } from "../../../../../plugins/desk/mcp/src/factory/headless-ledger.js"
-import { EVALUATOR_LOCK_NAME } from "../../../../../plugins/desk/mcp/src/factory/process-lock.js"
 import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
 import { DatabaseSync } from "node:sqlite"
 
@@ -955,7 +954,6 @@ test("requested work keeps source, billing, disabled and headless refusals", asy
     })
     assert.equal(result.ok, false)
     assert.equal(result.launched, false)
-    assert.equal(existsSync(join(await factoryStateRoot(f.env), "locks", EVALUATOR_LOCK_NAME)), false)
     const [work] = await listContextWork(f.env, { store: STORE })
     assert.deepEqual(work.state.attempts, { candidate: 0, privacy: 0 })
   }
@@ -1014,31 +1012,26 @@ test("requested work keeps invalid usage cost unknown rather than measured zero"
   assert.equal((await readStatus(f.env)).requested_context.cost_usd, null)
 })
 
-test("requested work holds the normal evaluator lock across both phases and tracks only its children", async () => {
+test("work another run has started is not started again, by a request or by the evaluator", async () => {
   const f = await fixture()
-  const job = "1".padStart(32, "0")
-  const lockFile = join(await factoryStateRoot(f.env), "locks", EVALUATOR_LOCK_NAME)
+  const scope = { store: STORE, job: "1".padStart(32, "0") }
+  let meanwhile = 0
   const result = await runner.runRequestedTaskContext(f.env, {
-    ...f.options, store: STORE, job,
+    ...f.options, ...scope,
     runHeadless: async (options) => {
-      const competing = await runEvaluatorStep(f.env, {
-        pluginVersion: VERSION, now: NOW, deadline: f.options.deadline,
-        requestFinishedJobs: () => assert.fail("background work must not enter the requested pair"),
-      })
-      assert.equal(competing.result, "busy")
-      const duplicate = await runner.runRequestedTaskContext(f.env, { ...f.options, store: STORE, job })
-      assert.equal(duplicate.result, "busy")
-      await options.onChild(12345)
-      assert.deepEqual(JSON.parse(await readFile(lockFile)).children, [12345])
-      await options.onChildExit(12345)
-      assert.deepEqual(JSON.parse(await readFile(lockFile)).children, [])
+      const twice = { ...f.options, runHeadless: () => assert.fail("this phase is already running") }
+      if (options.purpose === "task_context") {
+        assert.equal((await runner.runRequestedTaskContext(f.env, { ...twice, ...scope })).launched, false)
+        assert.equal((await runner.runTaskContextStep(f.env, twice)).launched, false)
+        meanwhile += 1
+      }
       return f.options.runHeadless(options)
     },
   })
+  assert.equal(meanwhile, 1)
   assert.equal(result.ready, true)
-  assert.equal(existsSync(lockFile), false)
+  assert.deepEqual(f.phases, ["task_context", "context_privacy"])
 })
-
 // Runs `after(to)` once a rename has put a file in place, before anything else in the process goes on.
 function afterRename(t, after) {
   const rename = fsSync.renameSync
@@ -1088,13 +1081,12 @@ test("model-writable state cannot replenish a requested phase slot", async (t) =
   assert.deepEqual(result.budget, { allocated: 2, consumed: 1, remaining: 1 })
 })
 
-test("requested exceptions release only the owned evaluator lock", async () => {
+test("a requested run that throws is recorded as an error", async () => {
   const f = await fixture()
   const job = "1".padStart(32, "0")
   await assert.rejects(runner.runRequestedTaskContext(f.env, {
     ...f.options, store: STORE, job, runHeadless: async () => { throw new Error("synthetic execution error") },
   }), /synthetic execution error/u)
-  assert.equal(existsSync(join(await factoryStateRoot(f.env), "locks", EVALUATOR_LOCK_NAME)), false)
   const status = await readStatus(f.env)
   assert.equal(status.requested_context.result, "error")
   assert.equal(status.requested_context.budget.consumed, 1)
@@ -1200,60 +1192,6 @@ test("requested work refuses a retained future ledger after the status witness d
   assert.equal(result.result, "clock_regressed")
   assert.equal(await readFile(ledgerFile, "utf8"), before)
   assert.deepEqual(f.phases, [])
-})
-
-test("requested child bookkeeping drains before releasing the evaluator lock", async (t) => {
-  const f = await fixture()
-  const lockFile = join(await factoryStateRoot(f.env), "locks", EVALUATOR_LOCK_NAME)
-  const statusFile = join(await factoryStateRoot(f.env), "status.json")
-  const originalWrite = fsNative.writeFile.bind(fsNative)
-  const originalRemove = fsNative.rm.bind(fsNative)
-  let releaseWrite, enteredWrite, sawRelease, reachedReady
-  const blocked = new Promise(resolve => { releaseWrite = resolve })
-  const entered = new Promise(resolve => { enteredWrite = resolve })
-  const releaseAttempt = new Promise(resolve => { sawRelease = resolve })
-  const ready = new Promise(resolve => { reachedReady = resolve })
-  let held = false, writeFinished = false, releasedEarly = false, childUpdate
-  t.mock.method(fsNative, "writeFile", async (file, ...args) => {
-    if (String(file).startsWith(`${lockFile}.`) && String(file).endsWith(".tmp") && !held) {
-      held = true
-      enteredWrite()
-      await blocked
-      const result = await originalWrite(file, ...args)
-      writeFinished = true
-      return result
-    }
-    return originalWrite(file, ...args)
-  })
-  t.mock.method(fsNative, "rm", async (file, ...args) => {
-    if (String(file) === lockFile) {
-      releasedEarly ||= !writeFinished
-      sawRelease()
-    }
-    return originalRemove(file, ...args)
-  })
-  afterRename(t, (to) => {
-    if (to === statusFile && JSON.parse(fsSync.readFileSync(statusFile)).requested_context?.ready === true) reachedReady()
-  })
-  const request = runner.runRequestedTaskContext(f.env, {
-    ...f.options, store: STORE, job: "1".padStart(32, "0"),
-    runHeadless: async (options) => {
-      if (options.purpose === "task_context") {
-        childUpdate = options.onChild(12345)
-        await entered
-      }
-      return f.options.runHeadless(options)
-    },
-  })
-  await entered
-  await ready
-  await Promise.race([releaseAttempt, new Promise(resolve => setTimeout(resolve, 100))])
-  releaseWrite()
-  const result = await request
-  await childUpdate
-  assert.equal(result.ready, true)
-  assert.equal(releasedEarly, false, "an old child rewrite must not survive lock release")
-  assert.equal(existsSync(lockFile), false)
 })
 
 test("the shared exhausted launch ledger cannot be bypassed by task context", async () => {
@@ -1533,12 +1471,12 @@ for (const damage of ["input", "state"]) {
     assert.equal(result.context_held, "context_error")
     assert.equal((await readStatus(f.env)).context_probe.result, "context_error")
     await assert.rejects(listContextWork(f.env, { store: STORE }), /context_(?:input_missing|state_invalid)/u)
-    const locks = join(await factoryStateRoot(f.env), "locks")
-    await mkdir(locks, { recursive: true })
-    await writeFile(join(locks, LOOP_LOCK_NAME), "{}\n")
-    const locked = await kickLoop(f.env, { now: NOW, scope, spawn: () => assert.fail("the live worker lock remains authoritative") })
-    assert.equal(locked.kicked, false)
-    assert.equal(locked.reason, "worker_running")
+    const workers = join(await factoryStateRoot(f.env), "workers")
+    await mkdir(workers)
+    await writeFile(join(workers, String(process.pid)), "")
+    const second = await kickLoop(f.env, { now: NOW, scope, spawn: () => assert.fail("a worker is running") })
+    assert.equal(second.kicked, false)
+    assert.equal(second.reason, "worker_running")
   })
 }
 

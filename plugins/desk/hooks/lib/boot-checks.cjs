@@ -104,7 +104,8 @@ async function location(root) {
 async function readReport(file) {
   const { decodeTidyReport, TIDY_REPORT_MAX_BYTES } = await import("../../mcp/src/runtime/workspace-evidence.js");
   const info = await fs.lstat(file);
-  if (!info.isFile() || info.nlink !== 1 || info.size > TIDY_REPORT_MAX_BYTES) throw Object.assign(new Error("Run the workspace tidy again: unsafe workspace-tidy report"), { code: "boot_checks.cjs_run_the_workspace_tidy_again_3" });
+  // A file being replaced can show no links at all; only a second one makes it somebody else's too.
+  if (!info.isFile() || info.nlink > 1 || info.size > TIDY_REPORT_MAX_BYTES) throw Object.assign(new Error("Run the workspace tidy again: unsafe workspace-tidy report"), { code: "boot_checks.cjs_run_the_workspace_tidy_again_3" });
   return decodeTidyReport(await fs.readFile(file, "utf8"));
 }
 
@@ -207,13 +208,6 @@ async function checkWorkspace({ host, env = process.env, sessionFolder, launch =
         }
       } catch (error) {
         if (error.code !== "ENOENT") previous = "Previous workspace-tidy report unreadable; ";
-      }
-      try {
-        const file = reportPath(root, inventory.commonDirectory);
-        await fs.lstat(`${file}.lock`);
-        previous += `repair lock ${path.basename(file)}.lock; reconcile exact owner if stale; `;
-      } catch (error) {
-        if (error.code !== "ENOENT") previous += "repair lock unreadable; ";
       }
       try {
         const status = await readNodeStatus(reportPath(root, inventory.commonDirectory));
@@ -500,71 +494,49 @@ async function migrationLine({ host, env = process.env, sessionFolder, budgetMs,
   }
 }
 
-async function updateReport(root, operation) {
-  const { canonical, file } = await location(root);
-  const lock = `${file}.lock`;
-  const token = randomUUID();
-  let handle;
-  const { clearAbandonedLock } = await import("../../mcp/src/factory/process-lock.js");
-  await clearAbandonedLock(lock);
-  try { handle = await fs.open(lock, "wx", 0o600); } catch (error) {
-    if (error.code === "EEXIST") return { busy: true, lock };
-    throw error;
-  }
-  try {
-    const { readProcessStart } = await import("../../mcp/src/readiness/process-start.js");
-    const ownership = JSON.stringify({ token, pid: process.pid, start: await readProcessStart(process.pid) });
-    await handle.writeFile(ownership);
-    await handle.close();
-    const { tidyLine } = await import("../../mcp/src/runtime/workspace-tidy.js");
-    const { encodeTidyReport } = await import("../../mcp/src/runtime/workspace-evidence.js");
-    let previous = {};
-    try { previous = await readReport(file); } catch (error) { if (error.code !== "ENOENT") throw error; }
-    const prepare = (result) => {
-      result.line = tidyLine(result);
-      result.root = canonical;
-      result.updated = new Date().toISOString();
-      return encodeTidyReport(result);
-    };
-    const persist = async (result) => {
-      const bytes = prepare(result);
-      const temporary = `${file}.${token}.tmp`;
-      const output = await fs.open(temporary, "wx", 0o600);
-      try { await output.writeFile(bytes); await output.sync(); } finally { await output.close(); }
-      await fs.rename(temporary, file);
-      return result;
-    };
-    return await operation(previous, persist, prepare, canonical);
-  } finally {
-    await handle.close();
-    if (JSON.parse(await fs.readFile(lock, "utf8")).token === token) await fs.unlink(lock);
-  }
+/** Throws when there is a report that is unsafe or unreadable. */
+async function checkReport(file) {
+  try { await readReport(file); } catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+/**
+ * Changes the report from what it says now: `change(previous, prepare)` returns the new one, and runs again when another session's repair or
+ * acknowledgement got in first, so both stay in it. `prepare` encodes a report, and throws when it would not fit.
+ */
+async function updateReport({ canonical, file }, change) {
+  const { tidyLine } = await import("../../mcp/src/runtime/workspace-tidy.js");
+  const { decodeTidyReport, encodeTidyReport } = await import("../../mcp/src/runtime/workspace-evidence.js");
+  const { updateFileSync } = await import("../../mcp/src/util/update-file.js");
+  await checkReport(file);
+  const updated = new Date().toISOString();
+  const prepare = (result) => encodeTidyReport(Object.assign(result, { line: tidyLine(result), root: canonical, updated }));
+  let result;
+  updateFileSync(file, (text) => {
+    result = change(text === null ? {} : decodeTidyReport(text), prepare);
+    return prepare(result);
+  }, { newestWins: true });
+  return result;
 }
 
 async function runRepair(root) {
-  return updateReport(root, async (previous, persist, prepare, canonical) => {
-    const { repairWorkspace } = await import("../../mcp/src/runtime/workspace-tidy.js");
-    const { dispositionRecord, mergeTidyEvidence } = await import("../../mcp/src/runtime/workspace-evidence.js");
-    let evidence = previous;
-    const result = await repairWorkspace({ deskRoot: canonical, onDisposition: async (entry) => {
-      const next = mergeTidyEvidence(evidence, {}, entry);
-      if (entry.state === "cleanup_pending") {
-        for (const branchRemoved of [false, true]) {
-          prepare(mergeTidyEvidence(next, {}, dispositionRecord(entry.receipt, "removed", branchRemoved)));
-        }
-      }
-      await persist(next);
-      evidence = next;
-    } });
-    return persist(mergeTidyEvidence(evidence, result));
-  });
+  const { repairWorkspace } = await import("../../mcp/src/runtime/workspace-tidy.js");
+  const { dispositionRecord, mergeTidyEvidence } = await import("../../mcp/src/runtime/workspace-evidence.js");
+  const place = await location(root);
+  // Before anything is removed.
+  await checkReport(place.file);
+  const result = await repairWorkspace({ deskRoot: place.canonical, onDisposition: (entry) => updateReport(place, (previous, prepare) => {
+    const next = mergeTidyEvidence(previous, {}, entry);
+    if (entry.state === "cleanup_pending") {
+      for (const branchRemoved of [false, true]) prepare(mergeTidyEvidence(next, {}, dispositionRecord(entry.receipt, "removed", branchRemoved)));
+    }
+    return next;
+  }) });
+  return updateReport(place, (previous) => mergeTidyEvidence(previous, result));
 }
 
 async function acknowledgeRepair(root, acknowledgement) {
-  return updateReport(root, async (previous, persist) => {
-    const { acknowledgeTidyEvidence } = await import("../../mcp/src/runtime/workspace-evidence.js");
-    return persist(acknowledgeTidyEvidence(previous, acknowledgement));
-  });
+  const { acknowledgeTidyEvidence } = await import("../../mcp/src/runtime/workspace-evidence.js");
+  return updateReport(await location(root), (previous) => acknowledgeTidyEvidence(previous, acknowledgement));
 }
 
 /**
