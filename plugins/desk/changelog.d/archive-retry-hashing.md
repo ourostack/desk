@@ -1,0 +1,1 @@
+When an archive stops after moving a task folder, retrying `task_archive` checks ordinary files in memory instead of starting Git for each one. Desk still checks every tracked file against its original name, contents and mode before it commits.
