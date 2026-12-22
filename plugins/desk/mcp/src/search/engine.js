@@ -48,13 +48,21 @@ function tidyRepository(root) {
 // SQLite can wait for disk when switching a new index to WAL and when the last connection checkpoints it.
 // A short-lived connection takes those two turns off the answering thread. Never recreate a missing file on close.
 const JOURNAL_SOURCE = `
-  const { parentPort, workerData: { sqlite, file, opening } } = require("node:worker_threads")
+  const { parentPort, workerData: { sqlite, file, opening, identity } } = require("node:worker_threads")
+  const stillOurs = () => {
+    const stat = require("node:fs").statSync(file, { bigint: true, throwIfNoEntry: false })
+    return stat && [stat.dev, stat.ino].join(":") === identity
+  }
   import(sqlite).then(({ default: Database }) => {
     if (opening) require("node:fs").mkdirSync(require("node:path").dirname(file), { recursive: true })
+    else if (!stillOurs()) return
     const db = new Database(opening ? file : require("node:url").pathToFileURL(file).href + "?mode=rw")
     try {
       if (opening) db.pragma("journal_mode = WAL")
-      else db.prepare("PRAGMA schema_version").get()
+      else {
+        if (!stillOurs()) return db.close()
+        db.prepare("PRAGMA schema_version").get()
+      }
       parentPort.once("message", () => db.close())
       parentPort.postMessage("ready")
     } catch (error) {
@@ -64,11 +72,11 @@ const JOURNAL_SOURCE = `
   })
 `
 
-async function withIndexJournal(file, opening, operation) {
+async function withIndexJournal(file, opening, operation, identity) {
   let workerExited
   const release = await new Promise((resolve, reject) => {
     const worker = new Worker(JOURNAL_SOURCE, {
-      eval: true, workerData: { file, opening, sqlite: new URL("../db/sqlite.js", import.meta.url).href },
+      eval: true, workerData: { file, opening, identity, sqlite: new URL("../db/sqlite.js", import.meta.url).href },
     })
     workerExited = new Promise(done => worker.once("exit", done))
     worker.once("error", reject)
@@ -172,6 +180,7 @@ export function createSearchEngine(options) {
   let modelLoading = null
   const modelAbort = new AbortController()
   let closed = false
+  let closing = null
   let indexFailure = null
   let directFiles = false
   let recoveryGeneration = 0
@@ -188,14 +197,16 @@ export function createSearchEngine(options) {
 
   function ensureDb() {
     if (db !== null) return db
-    const open = () => openDb(deskRoot, { dbPath: inMemory ? ":memory:" : indexFile, failFast: true })
-    try {
-      db = open()
+    const open = () => {
+      db = openDb(deskRoot, { dbPath: inMemory ? ":memory:" : indexFile, failFast: true })
       openedFile = inMemory ? null : fileId()
+    }
+    try {
+      open()
     } catch (error) {
       if (/^SQLITE_(?:NOTADB|CORRUPT)$/u.test(error.code)) discardIndex()
       else if (!useMemory(error)) throw error
-      db = open()
+      open()
     }
     return db
   }
@@ -209,7 +220,10 @@ export function createSearchEngine(options) {
     return inMemory = true
   }
 
-  const fileId = () => statSync(indexFile, { bigint: true, throwIfNoEntry: false })?.ino
+  const fileId = () => {
+    const stat = statSync(indexFile, { bigint: true, throwIfNoEntry: false })
+    return stat && [stat.dev, stat.ino].join(":")
+  }
 
   // A damaged index holds nothing the desk's files do not: the next read builds it again. A file another session has already put in its place stays.
   function discardIndex() {
@@ -570,19 +584,25 @@ export function createSearchEngine(options) {
       while (refreshing || embedding || modelLoading) await Promise.allSettled([refreshing, embedding, modelLoading])
     },
     async close() {
+      if (closing) return closing
       closed = true
       modelAbort.abort()
       clearModelTimer()
       watcher?.close()
-      await this.settled()
-      if (db !== null) {
-        const retiring = db
-        db = null
-        if (inMemory) closeDb(retiring)
-        else await withIndexJournal(indexFile, false, () => closeDb(retiring))
-      }
-      model = null
-      store?.close()
+      closing = this.settled().then(async () => {
+        try {
+          if (db !== null) {
+            const retiring = db
+            db = null
+            if (inMemory) closeDb(retiring)
+            else await withIndexJournal(indexFile, false, () => closeDb(retiring), openedFile)
+          }
+        } finally {
+          model = null
+          store?.close()
+        }
+      }).finally(() => { closing = null })
+      return closing
     },
   }
 }

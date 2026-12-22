@@ -453,9 +453,12 @@ test("the answering thread neither switches the search index to WAL nor performs
   const engine = engineFor(t, deskRoot, { semantic: "unsupported" })
   await engine.reindex()
   assert.ok(existsSync(wal))
-  await engine.close()
+  const completed = await Promise.all([engine.close(), engine.close()].map(async (closing) => {
+    await closing
+    return existsSync(wal)
+  }))
   assert.deepEqual(observed, { mode: "wal", journalAfterForegroundClose: true })
-  assert.equal(existsSync(wal), false, "engine shutdown must wait for the final connection")
+  assert.deepEqual(completed, [false, false], "both shutdowns must wait for the final connection")
   const reopened = new Database(file, { readonly: true })
   try {
     assert.equal(reopened.prepare("SELECT path FROM docs").pluck().get(), "food/task-b/task.md")
@@ -463,6 +466,51 @@ test("the answering thread neither switches the search index to WAL nor performs
     reopened.close()
   }
 })
+
+test("concurrent shutdowns both see the failure after the journal worker exits", async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  const file = indexDbPath(path.join(deskRoot, ".state"))
+  const engine = createSearchEngine({ deskRoot, semantic: "unsupported" })
+  await engine.reindex()
+  const failure = new Error("foreground close failed")
+  const close = Database.prototype.close
+  t.mock.method(Database.prototype, "close", function () {
+    close.call(this)
+    if (this.name === file) throw failure
+  })
+  const outcomes = await Promise.allSettled([engine.close(), engine.close()])
+  assert.deepEqual(outcomes.map(result => result.reason), [failure, failure])
+  assert.equal(existsSync(`${file}-wal`), false)
+})
+
+for (const retire of ["closing", "discarding"]) {
+test(`${retire} a recovered index leaves a replacement database and its journal alone`, async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  const file = indexDbPath(path.join(deskRoot, ".state"))
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, "corrupt".repeat(100))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported" })
+  const prepare = Database.prototype.prepare
+  let handle
+  t.mock.method(Database.prototype, "prepare", function (sql) {
+    if (this === handle && !this.open) throw Object.assign(new Error("retired index damaged"), { code: "SQLITE_CORRUPT" })
+    if (this.name === file) handle = this
+    return prepare.call(this, sql)
+  })
+  await engine.reindex()
+  handle.close()
+  await fs.rename(file, `${file}.retired`)
+  const replacement = new Database(file)
+  replacement.pragma("journal_mode = WAL")
+  replacement.close()
+  // Even reading the replacement's schema opens this WAL and removes it at last close.
+  await fs.writeFile(`${file}-wal`, "")
+  if (retire === "discarding") assert.equal(engine.searchStatus().index_error, "SQLITE_CORRUPT")
+  await engine.close()
+  assert.ok(existsSync(file))
+  assert.ok(existsSync(`${file}-wal`), "the retiring engine touched the replacement's WAL")
+})
+}
 
 test("closing a search whose cache disappeared does not recreate the index", async (t) => {
   const deskRoot = await desk({ "food/task-b/task.md": SOUP })
@@ -530,6 +578,7 @@ test("a damaged index file is built again from the desk's files, before a sessio
   })
   assert.deepEqual(await soup(), ["food/task-b/task.md"], "answered from the files")
   assert.equal(engine.searchStatus().index_error, "SQLITE_CORRUPT")
+  assert.equal(existsSync(indexDbPath(stateDir)), false, "the engine still recognizes its own reopened index")
   assert.deepEqual(await soup(), ["food/task-b/task.md"], "answered from the index built again")
   assert.equal(engine.searchStatus().state, "exact_words_only")
 })
