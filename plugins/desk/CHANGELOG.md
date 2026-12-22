@@ -1,5 +1,43 @@
 # desk plugin — changelog
 
+## 3.2.1399 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1302, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1303, moved by Ouro Current.
+
+If Git refuses a commit because the push worker’s private index is busy, Desk tries that commit once more if the lock has cleared. When a cherry-pick fails with a fatal error, Desk keeps the batch local and reports the Git error instead of calling it a merge conflict.
+
+Agents store the secrets they hold in the shared vault without asking. Asking first leaves one machine holding the only copy while the person is away. `using-desk` now says to store every secret in the shared vault, unasked, and [`session-resumption`](skills/session-resumption/SKILL.md) says where, and how to do it without the secret being shown or logged. A new eval case holds agents to it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1398 — 2026-12-22
+
+If Git times out twice while listing local commits after a fetch, Desk now waits, fetches again and checks what still needs to be pushed. It keeps the pending count unknown until Git answers and never replays a partial list.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1397 — 2026-12-22
+
+On Windows, adding notes to one track's friction file at the same moment, or archiving friction entries at the same moment, no longer stops with `EPERM`. Each read of a friction file now closes before another call can replace the file, as reads of lessons and improvement cards already do.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1396 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1301, moved by Ouro Current.
+
+Two improvement card claims made at the same moment on Windows no longer fail with `EPERM`. One claim could still be reading a card while another tried to replace it, and Windows refuses the rename while a reader has the file open. Each card read now closes before another claim starts its swap. The size and no-follow checks, the atomic swap and the retry policy are unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1395 — 2026-12-22
+
+`task_archive` now finishes on a desk other sessions are committing to. It used to stop with "HEAD changed after preflight" whenever any commit landed while it worked, so a big task folder on a busy desk might never archive, or could be left moved but not committed. It now carries on past a commit that left the archived task, its track card and the links it rewrites alone. It still refuses when a commit changed one of those or the desk switched branches.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1394 — 2026-12-22
 
 On Windows, saving several personal lessons at once could fail because one call still had `LESSONS.md` open when another tried to replace it. Desk now closes each read before another call can write.

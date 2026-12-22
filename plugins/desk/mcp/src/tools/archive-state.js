@@ -6,6 +6,7 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
+import { operationAnswer } from "../util/cas-commit.js"
 import { indexEntries, commitIndexPaths } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
@@ -45,6 +46,7 @@ function gitBoolean(root, name, spawnGit) {
     throw Object.assign(new Error(`task_archive: Check that Git works in this desk, then run it again: Git ${name} could not be qualified`), { code: "task_archive_git_could_not_be_qualified" })
   return answer.stdout.trim() === "true"
 }
+const branchName = (root, spawnGit) => String(runGit(root, ["symbolic-ref", "--short", "-q", "HEAD"], spawnGit).stdout ?? "").trim()
 // `deskRoot` is the root a successful archive schedules its push for; every route publishes exactly it (R6).
 async function gitContext(root, spawnGit, deskRoot = root) {
   const physicalRoot = await fs.realpath(root)
@@ -57,7 +59,7 @@ async function gitContext(root, spawnGit, deskRoot = root) {
   const top = readGit(physicalRoot, ["rev-parse", "--show-toplevel"], spawnGit).trim()
   const head = runGit(top, ["rev-parse", "--verify", "-q", "HEAD"], spawnGit)
   if (head.status !== 0 && head.status !== 1) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: HEAD could not be qualified; nothing was moved"), { code: "task_archive_head_could_not_be_qualified" })
-  return { root: top, deskRoot, logicalRoot: path.resolve(root), physicalRoot, head: head.status === 0 ? head.stdout.trim() : null,
+  return { root: top, deskRoot, logicalRoot: path.resolve(root), physicalRoot, head: head.status === 0 ? head.stdout.trim() : null, branch: branchName(top, spawnGit), scope: [],
     fileMode: gitBoolean(top, "core.filemode", spawnGit), symlinks: gitBoolean(top, "core.symlinks", spawnGit), spawnGit }
 }
 function headEntries(git, folder) {
@@ -121,8 +123,19 @@ function blobHash(git, file, bytes, mode) {
     ? readGit(git.root, ["hash-object", "-w", "--stdin"], git.spawnGit, bytes).trim()
     : cleanHash(git, file, bytes)
 }
+// Other sessions commit to the same desk all the time. A commit on this branch that leaves the archive's own paths (`git.scope`)
+// alone is followed. One that changed them is refused, as are a switched branch and a commit made by an unfinished rebase or cherry-pick.
+function followHead(git) {
+  const now = headSha(git)
+  const switched = branchName(git.root, git.spawnGit) !== git.branch
+  if (now === git.head && !switched) return
+  if (switched || !now || !git.head || !git.branch || operationAnswer(git.spawnGit, git.root) ||
+      readGit(git.root, ["diff-tree", "-r", "--name-only", git.head, now, "--", ...git.scope], git.spawnGit).trim())
+    throw Object.assign(new Error("task_archive: Run it again: HEAD changed after preflight"), { code: "task_archive_head_changed_after_preflight" })
+  git.head = now
+}
 function assertGitState(git) {
-  if (headSha(git) !== git.head) throw Object.assign(new Error("task_archive: Run it again: HEAD changed after preflight"), { code: "task_archive_head_changed_after_preflight" })
+  followHead(git)
   if (gitBoolean(git.root, "core.filemode", git.spawnGit) !== git.fileMode ||
       gitBoolean(git.root, "core.symlinks", git.spawnGit) !== git.symlinks)
     throw Object.assign(new Error("task_archive: Run it again: Git mode/type policy changed after preflight"), { code: "task_archive_git_mode_type_policy_changed" })
@@ -170,7 +183,7 @@ function publishExpected(git, paths, expected, message) {
   const target = defaultBranchForPublication(git.root, git.spawnGit)
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
-    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit, keepLocal: true, requireUnchanged: true })
+    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit, keepLocal: true, requireUnchanged: true, cardBase: String(git.head) })
     if (!published.ok) return commitFailure({ root: git.root, paths, message, committed: published, deskRoot: git.deskRoot })
     git.published = {
       commit: published.commit,
@@ -178,7 +191,7 @@ function publishExpected(git, paths, expected, message) {
     }
     return undefined
   }
-  const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit)
+  const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head })
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }
 async function ancestry(boundary, destination) {
@@ -227,6 +240,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     const source = gitPath(git, srcDir)
     const destination = gitPath(git, archiveDir)
     const card = gitPath(git, srcFile)
+    git.scope.push(source, destination)
     const entries = indexEntries(git.root, [source], spawnGit)
     if (entries === null || entries.some((entry) => entry.stage !== "0" || entry.mode === "160000"))
       throw Object.assign(new Error("task_archive: Remove the unsupported entry from the task folder, then run it again: source index conflicts/submodules cannot be admitted; nothing was moved"), { code: "task_archive_source_index_conflicts_submodules_cannot" })
@@ -312,6 +326,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     ].some((args) => readGit(git.root, args, spawnGit).trim()))
       throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: the track row/link has outside edits; nothing was moved"), { code: "task_archive_the_track_row_link_has" })
     if (track) {
+      git.scope.push(gitPath(git, track.file))
       const held = indexEntries(git.root, [gitPath(git, track.file)], spawnGit)
       if (held === null || held.length !== 1 || held[0].stage !== "0" || !["100644", "100755"].includes(held[0].mode))
         throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: the track's regular Git file state could not be qualified"), { code: "task_archive_the_track_s_regular_git" })
@@ -374,6 +389,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     async relinkInbound(file, before, after) {
       let key = null, mode = null
       if (git) {
+        followHead(git)
         key = gitPath(git, file)
         const held = indexEntries(git.root, [key], spawnGit)
         if (held === null || held.length !== 1 || held[0].stage !== "0" || !["100644", "100755"].includes(held[0].mode))
@@ -385,8 +401,11 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       }
       /* istanbul ignore next -- the file changed between the plan's read and this write; a test cannot time that gap, and the reason is reported. */
       if (!(await fs.readFile(file)).equals(Buffer.from(before))) return "it changed after the archive read it"
+      if (git) {
+        git.scope.push(key)
+        inbound.set(key, { file, after, mode })
+      }
       await fs.writeFile(file, after)
-      if (git) inbound.set(key, { file, after, mode })
       return null
     },
     async publish(message) {
@@ -399,7 +418,6 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       if (!git) return undefined
       assertDestinationIndex()
       assertSourceIndex()
-      if (headSha(git) !== git.head) throw Object.assign(new Error("task_archive: Run it again: HEAD changed before publication"), { code: "task_archive_head_changed_before_publication" })
       const expected = new Map()
       const source = gitPath(git, srcDir)
       const destination = gitPath(git, archiveDir)
@@ -429,6 +447,7 @@ export async function prepareArchivedCardPublication({ effectiveRoot, deskRoot =
   let key
   if (git) {
     key = gitPath(git, physical)
+    git.scope.push(key)
     const held = indexEntries(git.root, [key], spawnGit)
     if (held === null || held.length !== 1 || held[0].stage !== "0" || !["100644", "100755"].includes(held[0].mode))
       throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: archived card Git state could not be qualified"), { code: "task_archive_archived_card_git_state_could" })

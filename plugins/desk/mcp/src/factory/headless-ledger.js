@@ -16,12 +16,16 @@
 //     written and read back through the protected status file.
 //
 // Every change (a reservation, an outcome, a continuation token issued or consumed, a migration or a recovery) is one
-// transaction under the ledger lock: the high-water mark is written as `pending` with the target's maxima and hash and
-// read back, then the guard and then the ledger are renamed into place, fsynced and read back, then the mark becomes
-// `acknowledged`. Before a launch is allowed, all three are read again and must agree. A crash leaves a state the next
-// call recognizes from the table below; no branch refunds a launch or reissues a consumed token.
+// transaction, and no process waits for another. The high-water mark is written as `pending` with the target's maxima
+// and hash, and the target itself beside it (`loop.agent_launch_target`); the write is refused when the mark is no longer
+// the one the transaction read, and the transaction then starts again from what is there. Then the guard and the ledger
+// are replaced, and the mark becomes `acknowledged`. Whoever finds a pending mark finishes that change from its target
+// first, whether its writer is still working or has died: the files only ever move to a later revision, so finishing it
+// twice changes nothing. No branch refunds a launch or reissues a consumed token.
 //
-//   pending mark, pair at the last acknowledged revision (guard maybe ahead)   seal the witnessed day as spent (30)
+//   pending mark with its target                                                finish it, then go on
+//   pending mark an older Desk left without a target,
+//   pair at the last acknowledged revision (guard maybe ahead)                 seal the witnessed day as spent (30)
 //                                                                                or, on a strictly later UTC day, start
 //                                                                                that day with old tokens cancelled
 //   pending mark, guard and ledger both at the target                           mark acknowledged, then go on
@@ -42,20 +46,20 @@
 // A missing or damaged legacy record starts today as spent (30) unless `status.json` itself does not exist yet and was
 // never set aside, the one case where nothing on this machine can have launched.
 //
-// `src/factory/**` imports only `node:` built-ins and other `src/factory/` files.
+// `src/factory/**` imports only `node:` built-ins, `src/util/` and other `src/factory/` files.
 
 import { createHash, randomBytes } from "node:crypto"
-import { promises as fsp } from "node:fs"
+import { promises as fsp, renameSync } from "node:fs"
 import * as path from "node:path"
 
 import { MAX_HEADLESS_JOBS_PER_DAY } from "./headless.js"
 import { listStatusAside, statusResetDay } from "./loop-worker-state.js"
 import { lstatIfPresent, protectLeafFile } from "./os-protect.js"
-import { factoryStateRoot, readStatus, updateStatus, withNamedLock } from "./outbox.js"
+import { readTextSync, updateFileSync } from "../util/update-file.js"
+import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
 
 export const LEDGER_FILE = "agent-launch-ledger.json"
 export const GUARD_FILE = "agent-launch-guard.json"
-const LEDGER_LOCK = "agent-launch-ledger"
 const LEDGER_SCHEMA = "desk.factory.agent-launch-ledger/1"
 const GUARD_SCHEMA = "desk.factory.agent-launch-guard/1"
 const WITNESS_SCHEMA = "desk.factory.agent-launch-highwater/1"
@@ -69,13 +73,8 @@ const CLOCK_SKEW_MS = 5 * 60 * 1000
 export const FAULT_POINTS = Object.freeze([
   "before_witness_pending",
   "after_witness_pending",
-  "guard_temp_written",
-  "guard_renamed",
-  "guard_synced",
-  "ledger_temp_written",
-  "ledger_renamed",
-  "ledger_synced",
-  "before_witness_acknowledged",
+  "guard_written",
+  "ledger_written",
   "after_witness_acknowledged",
 ])
 
@@ -86,8 +85,6 @@ const DAY_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u
 const EPOCH = /^[0-9a-f]{32}$/u
 const SHA = /^[0-9a-f]{64}$/u
 const GENERATION = /^[A-Za-z0-9._:-]{1,128}$/u
-const RENAME_BUSY_MS = 2000
-const RENAME_RETRY_MS = 25
 const LEDGER_KEYS = ["schema", "epoch", "revision", "day", "last_clock_ms", "spent", "evaluate", "triage", "windows", "last_triage_at", "issued_serial", "consumed_through", "continuations"]
 const GUARD_KEYS = ["schema", "epoch", "revision", "day", "last_clock_ms", "spent", "windows", "last_triage_at", "issued_serial", "consumed_through", "ledger_sha256"]
 const WITNESS_KEYS = ["schema", "epoch", "max_revision", "max_acknowledged_revision", "max_day", "spent_at_max_day", "max_clock_ms", "windows", "last_triage_at", "max_issued_serial", "consumed_through", "target_sha256", "phase"]
@@ -251,7 +248,7 @@ function retryAt(ledger, nowMs, state) {
 
 /**
  * `witnessedEvaluationQuota(status, now) -> state`: what the high-water mark in `status` (`status.loop.agent_launch_highwater`) says about one
- * more evaluation at `now`, without the ledger lock: `ok`, `unwitnessed` (no mark yet: the reservation migrates or refuses), `witness_invalid`,
+ * more evaluation at `now`, without touching the ledger: `ok`, `unwitnessed` (no mark yet: the reservation migrates or refuses), `witness_invalid`,
  * `clock_regressed` (a mark dated after `now`), `quota_exhausted` or `window_protected`. Only a reservation is authoritative.
  */
 export function witnessedEvaluationQuota(status, now) {
@@ -302,19 +299,6 @@ function validBasis(value) {
 // Files.
 // ---------------------------------------------------------------------------
 
-async function renameRetry(io, from, to) {
-  const deadline = Date.now() + RENAME_BUSY_MS
-  while (true) {
-    try {
-      return await io.rename(from, to)
-    } catch (error) {
-      // Windows refuses a rename over a file another process has open for a moment; anything else, or a wait that runs out, fails.
-      if (io.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error.code) || Date.now() >= deadline) throw error
-      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS))
-    }
-  }
-}
-
 // Flushes the folder entry of a rename. Windows cannot open a folder for flushing; its rename is already durable through NTFS's journal.
 async function syncFolder(io, dir) {
   if (io.platform === "win32") return
@@ -326,28 +310,14 @@ async function syncFolder(io, dir) {
   }
 }
 
-async function writeAtomic(io, root, name, bytes, label) {
+// Puts one of the two files at `target`'s revision, unless it is there or past it already: another process may have finished this change, and more.
+async function putRecord(io, root, name, valid, target, bytes) {
   const file = path.join(root, name)
-  const tmp = path.join(root, `.tmp-${name}-${process.pid}-${randomBytes(4).toString("hex")}`)
-  const handle = await fsp.open(tmp, "wx", 0o600)
-  try {
-    await handle.writeFile(bytes)
-    await handle.sync()
-  } finally {
-    await handle.close()
-  }
-  await io.fault(`${label}_temp_written`)
-  try {
-    await renameRetry(io, tmp, file)
-  } catch (error) {
-    await fsp.rm(tmp, { force: true })
-    throw error
-  }
-  await io.fault(`${label}_renamed`)
-  await syncFolder(io, root)
-  await io.fault(`${label}_synced`)
+  updateFileSync(file, (text) => {
+    const held = JSON.parse(text)
+    return valid(held) && held.epoch === target.epoch && held.revision >= target.revision ? null : bytes
+  }, { rename: io.rename })
   await protectLeafFile(file, io.platform, NAMING)
-  if ((await fsp.readFile(file, "utf8")) !== bytes) throw new Error(`${label}_readback_mismatch`)
 }
 
 // One of the two files: `missing`, `invalid` (unreadable, not the shape, a symlink or hard link) or `ok` with its value, bytes and hash.
@@ -356,7 +326,7 @@ async function readRecord(io, root, name, valid) {
   try {
     if ((await lstatIfPresent(file, NAMING)) === null) return { state: "missing" }
     await protectLeafFile(file, io.platform, NAMING)
-    const bytes = await fsp.readFile(file, "utf8")
+    const bytes = readTextSync(file)
     const value = JSON.parse(bytes)
     return valid(value) ? { state: "ok", value, sha: sha256(bytes) } : { state: "invalid" }
   } catch {
@@ -369,22 +339,34 @@ async function readRecord(io, root, name, valid) {
 // ---------------------------------------------------------------------------
 
 async function readAll(io, env, root) {
-  const status = await io.readStatus(env)
-  const loop = isObject(status.loop) ? status.loop : {}
-  const raw = loop.agent_launch_highwater
-  return {
-    status,
-    witness: raw === undefined ? { state: "missing" } : validWitness(raw) ? { state: "ok", value: raw } : { state: "invalid", raw },
-    ledger: await readRecord(io, root, LEDGER_FILE, validLedger),
-    guard: await readRecord(io, root, GUARD_FILE, validGuard),
+  for (;;) {
+    const status = await io.readStatus(env)
+    const loop = loopOf(status)
+    const raw = loop.agent_launch_highwater
+    const read = {
+      status,
+      witness: raw === undefined ? { state: "missing" } : validWitness(raw) ? { state: "ok", value: raw, target: targetOf(loop, raw) } : { state: "invalid", raw },
+      ledger: await readRecord(io, root, LEDGER_FILE, validLedger),
+      guard: await readRecord(io, root, GUARD_FILE, validGuard),
+    }
+    // Three files read one after another belong together only when no transaction moved the mark meanwhile.
+    if (same(loopOf(await io.readStatus(env)).agent_launch_highwater ?? null, raw ?? null)) return read
   }
+}
+
+const loopOf = (status) => (isObject(status.loop) ? status.loop : {})
+
+// The change a pending mark announces, when it is stored beside the mark and is the one the mark names; else null.
+function targetOf({ agent_launch_target: target }, mark) {
+  return mark.phase === "pending" && validLedger(target) && sha256(encode(target)) === mark.target_sha256 ? target : null
 }
 
 const block = (state) => ({ kind: "block", state })
 
 /**
  * Classifies what the three witnesses allow at `nowMs`: `migrate` (none exists), `ok` (they agree), `acknowledge` (a transaction reached its
- * ledger and only the mark's acknowledgement is missing), `recover` (a transaction stopped before its ledger) or `block` with a state code.
+ * ledger and only the mark's acknowledgement is missing), `finish` (a transaction that stopped, or is still going, before its ledger),
+ * `recover` (the same from an older Desk, which stored no target) or `block` with a state code.
  */
 function assess({ witness, ledger, guard }, nowMs) {
   // A missing or damaged mark beside a ledger or guard was handled by `resealFromPair` before this.
@@ -408,7 +390,8 @@ function assess({ witness, ledger, guard }, nowMs) {
   // or ahead within what the mark witnessed.
   const priorLedger = L === undefined ? mark.max_acknowledged_revision === 0 : L.revision === mark.max_acknowledged_revision
   const guardSound = G === undefined || pairMatches || (G.revision > (L?.revision ?? 0) && guardWithin(G, mark))
-  return priorLedger && guardSound ? { kind: "recover", ledger: L ?? null } : block("inconsistent")
+  if (!priorLedger || !guardSound) return block("inconsistent")
+  return witness.target === null ? { kind: "recover", ledger: L ?? null } : { kind: "finish", target: witness.target }
 }
 
 // The state a recovery writes: the mark's maxima, with the witnessed day sealed as spent, or on a strictly later UTC day a fresh day with
@@ -446,7 +429,7 @@ function legacySpent(legacyEvaluator, today) {
 // three witnesses are written again from it, with the day of the reset sealed as spent (30) and every older token burned. When the reset
 // happened on an earlier UTC day than today (the set-aside file's day), that day is already over and today starts normally; a mark that is
 // simply gone, with no set-aside file of its own, seals today. Nothing is refunded: the reset costs the rest of its day. Answers null
-// when this is not that case, `{ state }` when the day is sealed or the pair cannot be trusted, or `{ ledger }` to go on.
+// when this is not that case, `{ state }` when the day is sealed or the pair cannot be trusted, or AGAIN once the mark is written.
 async function resealFromPair(io, env, root, { witness, ledger, guard }, nowMs) {
   if (witness.state === "ok" || (ledger.state === "missing" && guard.state === "missing")) return null
   if (ledger.state !== "ok" || guard.state !== "ok") return { state: ledger.state === "missing" || guard.state === "missing" ? witness.state === "missing" ? "witness_missing" : "witness_invalid" : "ledger_unreadable" }
@@ -475,45 +458,61 @@ async function resealFromPair(io, env, root, { witness, ledger, guard }, nowMs) 
     consumed_through: issued,
     continuations: [],
   })
-  const mark = await commit(io, env, root, target, witness.state === "missing" ? null : witness.raw, target.revision - 1)
-  return sealedDay === today ? { state: "witness_reset_sealed" } : { ledger: target, mark }
+  await commit(io, env, root, target, witness.state === "missing" ? null : witness.raw, target.revision - 1)
+  return sealedDay === today ? { state: "witness_reset_sealed" } : AGAIN
 }
 
 // ---------------------------------------------------------------------------
 // The transaction.
 // ---------------------------------------------------------------------------
 
-async function writeWitness(io, env, expected, next) {
+// Another process moved the mark first: the transaction starts again from what is there now.
+const CHANGED = Symbol("changed")
+// What `settle` answers once it has brought the witnesses a step closer to agreeing: read them again.
+const AGAIN = { again: true }
+
+// Writes the mark `next` where `accepts(mark)` allows it. `target` is stored beside a pending mark and removed with it.
+async function writeWitness(io, env, accepts, next, target) {
   await io.updateStatus(env, (current) => {
-    const loop = isObject(current.loop) ? current.loop : {}
-    if (!same(loop.agent_launch_highwater ?? null, expected)) throw new Error("witness_changed")
-    return { ...current, loop: { ...loop, agent_launch_highwater: next } }
+    const { agent_launch_highwater: mark = null, agent_launch_target: _finished, ...loop } = loopOf(current)
+    if (!accepts(mark)) throw CHANGED
+    return { ...current, loop: { ...loop, agent_launch_highwater: next, ...(target === undefined ? {} : { agent_launch_target: target }) } }
   })
-  const readBack = await io.readStatus(env)
-  if (!same(isObject(readBack.loop) ? readBack.loop.agent_launch_highwater ?? null : null, next)) throw new Error("witness_readback_mismatch")
 }
 
-// Writes `target` through all three witnesses and answers the acknowledged mark it wrote. `previous` is the mark the caller settled on
-// (null before the first): the status write compares against it, so a writer that got in after a broken lock fails this one rather than
-// being overwritten. Throws on any failure: the caller launches nothing, and the next call reads whatever the disk holds.
+// Writes `target` through all three witnesses. `previous` is the mark the caller settled on (null before the first). Throws `CHANGED` when
+// another process got in first, and anything else on a failure: the caller launches nothing, and the next call reads whatever the disk holds.
 async function commit(io, env, root, target, previous, acknowledged = previous?.max_acknowledged_revision ?? 0) {
-  const bytes = encode(target)
-  const ledgerSha = sha256(bytes)
-  const pending = witnessFor(target, ledgerSha, acknowledged, "pending")
+  const pending = witnessFor(target, sha256(encode(target)), acknowledged, "pending")
   await io.fault("before_witness_pending")
-  await writeWitness(io, env, previous, pending)
+  await writeWitness(io, env, (mark) => same(mark, previous), pending, target)
   await io.fault("after_witness_pending")
-  await writeAtomic(io, root, GUARD_FILE, encode(guardFor(target, ledgerSha)), "guard")
-  await writeAtomic(io, root, LEDGER_FILE, bytes, "ledger")
-  await io.fault("before_witness_acknowledged")
-  const acknowledgedMark = { ...pending, max_acknowledged_revision: target.revision, phase: "acknowledged" }
-  await writeWitness(io, env, pending, acknowledgedMark)
-  await io.fault("after_witness_acknowledged")
-  return acknowledgedMark
+  await finish(io, env, root, target, pending)
 }
 
-// Brings the three witnesses to an agreed state under the lock: migrates, acknowledges or recovers as `assess` says. Answers
-// `{ ledger, mark }` (the agreed ledger and the mark settled on) or `{ state }` when nothing may launch.
+// The rest of the transaction whose pending mark is written. Any process may run it, and running it again changes nothing.
+async function finish(io, env, root, target, pending) {
+  const bytes = encode(target)
+  await putRecord(io, root, GUARD_FILE, validGuard, target, encode(guardFor(target, sha256(bytes))))
+  await io.fault("guard_written")
+  await putRecord(io, root, LEDGER_FILE, validLedger, target, bytes)
+  await syncFolder(io, root)
+  await io.fault("ledger_written")
+  await acknowledge(io, env, pending)
+  await io.fault("after_witness_acknowledged")
+}
+
+async function acknowledge(io, env, pending) {
+  try {
+    await writeWitness(io, env, (mark) => same(mark, pending), { ...pending, max_acknowledged_revision: pending.max_revision, phase: "acknowledged" })
+  } catch (error) {
+    // Another process finished this change; its launch stays counted, whatever has been written since.
+    if (error !== CHANGED) throw error
+  }
+}
+
+// Brings the three witnesses a step closer to an agreed state: migrates, finishes, acknowledges or recovers as `assess` says. Answers
+// `{ ledger, mark }` once they agree, AGAIN after a step, or `{ state }` when nothing may launch.
 async function settle(io, env, root, { nowMs, legacyEvaluator }) {
   // Read first: the status reader itself sets a damaged file aside, and that is the reset this checks for.
   const read = await readAll(io, env, root)
@@ -525,13 +524,16 @@ async function settle(io, env, root, { nowMs, legacyEvaluator }) {
   const mark = read.witness.value
   if (verdict.kind === "ok") return { ledger: verdict.ledger, mark }
   if (verdict.kind === "acknowledge") {
-    const acknowledged = { ...mark, max_acknowledged_revision: mark.max_revision, phase: "acknowledged" }
-    await writeWitness(io, env, mark, acknowledged)
-    return { ledger: verdict.ledger, mark: acknowledged }
+    await acknowledge(io, env, mark)
+    return AGAIN
+  }
+  if (verdict.kind === "finish") {
+    await finish(io, env, root, verdict.target, mark)
+    return AGAIN
   }
   if (verdict.kind === "recover") {
-    const target = recoveredLedger(mark, verdict.ledger, nowMs)
-    return { ledger: target, mark: await commit(io, env, root, target, mark) }
+    await commit(io, env, root, recoveredLedger(mark, verdict.ledger, nowMs), mark)
+    return AGAIN
   }
   const today = dayOf(nowMs)
   const legacy = legacySpent(legacyEvaluator, today)
@@ -553,66 +555,63 @@ async function settle(io, env, root, { nowMs, legacyEvaluator }) {
     consumed_through: 0,
     continuations: [],
   })
-  return { ledger: target, mark: await commit(io, env, root, target, null) }
+  await commit(io, env, root, target, null)
+  return AGAIN
 }
 
-// Runs `body(ledger, nowMs)` with the witnesses settled, under the ledger lock. `body` answers `{ result, target? }`: a `target` is
-// committed as the next revision and everything is read back before `result` is answered. Any failure answers `write_failed`.
+// Runs `body(ledger, nowMs)` on settled witnesses. `body` answers `{ result, target? }`: a `target` is committed as the next revision and
+// everything is read back before `result` is answered. When another process changes the witnesses first, all of it runs again on what that
+// one left, so `body` must only compute. Any failure answers `write_failed`.
 async function transact(io, env, { nowMs, legacyEvaluator }, body) {
   const root = await factoryStateRoot(env)
-  return withNamedLock(env, LEDGER_LOCK, async () => {
-    let settled
+  for (;;) {
     try {
-      settled = await settle(io, env, root, { nowMs, legacyEvaluator })
-    } catch {
-      return { state: "write_failed" }
-    }
-    if (settled.state !== undefined) return { state: settled.state }
-    // A clock a little behind the witnessed one (within `CLOCK_SKEW_MS`) is read as the witnessed one: the ledger's clock never moves back.
-    const decided = body(settled.ledger, Math.max(nowMs, settled.ledger.last_clock_ms))
-    if (decided.target === undefined) return decided.result
-    const target = ledgerRecord({ ...decided.target, revision: settled.ledger.revision + 1 })
-    try {
+      const settled = await settle(io, env, root, { nowMs, legacyEvaluator })
+      if (settled === AGAIN) continue
+      if (settled.state !== undefined) return { state: settled.state }
+      // A clock a little behind the witnessed one (within `CLOCK_SKEW_MS`) is read as the witnessed one: the ledger's clock never moves back.
+      const decided = body(settled.ledger, Math.max(nowMs, settled.ledger.last_clock_ms))
+      if (decided.target === undefined) return decided.result
+      const target = ledgerRecord({ ...decided.target, revision: settled.ledger.revision + 1 })
       await commit(io, env, root, target, settled.mark)
-      // Read all three again right before the caller acts: they must agree on exactly this revision.
+      // Read all three again right before the caller acts: they must agree on this revision, or on one another process built on it.
       const again = assess(await readAll(io, env, root), nowMs)
-      if (again.kind !== "ok" || !same(again.ledger, target) || (statusResetDay(root) ?? "") >= dayOf(nowMs)) return { state: "readback_mismatch" }
-    } catch {
-      return { state: "write_failed" }
+      if (again.kind === "block" || again.ledger?.revision < target.revision || (statusResetDay(root) ?? "") >= dayOf(nowMs)) return { state: "readback_mismatch" }
+      return decided.result
+    } catch (error) {
+      if (error !== CHANGED) return { state: "write_failed" }
     }
-    return decided.result
-  })
+  }
 }
 
 // ---------------------------------------------------------------------------
 // The interfaces.
 // ---------------------------------------------------------------------------
 
-const DEFAULT_IO = { readStatus, updateStatus, rename: (from, to) => fsp.rename(from, to), fault: async () => {}, platform: process.platform }
+const DEFAULT_IO = { readStatus, updateStatus, rename: renameSync, fault: async () => {}, platform: process.platform }
 
 /** Validate existing clock/witness evidence without reserving, repairing or rewriting the unattended allowance. */
 export async function checkRequestedLaunchState(env, { now = Date.now() } = {}) {
   const nowMs = toMs(now, "now")
   const root = await factoryStateRoot(env, { create: false })
   if (root === null) return { state: "no_factory_state" }
-  return withNamedLock(env, LEDGER_LOCK, async () => {
-    const read = await readAll(DEFAULT_IO, env, root)
-    if ((statusResetDay(root) ?? "") >= dayOf(nowMs)) return { state: "status_reset" }
-    if (read.witness.state === "missing") {
-      if (read.ledger.state !== "missing" || read.guard.state !== "missing") {
-        const floor = nowMs + CLOCK_SKEW_MS
-        if ([read.ledger, read.guard].some(record => record.state === "ok" &&
-            (record.value.last_clock_ms > floor || record.value.day > dayOf(floor)))) return { state: "clock_regressed" }
-        return { state: read.ledger.state === "invalid" || read.guard.state === "invalid" ? "ledger_unreadable" : "witness_missing" }
-      }
-      const legacy = legacySpent(read.status.evaluator, dayOf(nowMs))
-      if (legacy.state === "future") return { state: "legacy_future_dated" }
-      if (legacy.state === "damaged") return { state: "legacy_unreadable" }
-      return { state: "ok" }
+  const read = await readAll(DEFAULT_IO, env, root)
+  if ((statusResetDay(root) ?? "") >= dayOf(nowMs)) return { state: "status_reset" }
+  if (read.witness.state === "missing") {
+    if (read.ledger.state !== "missing" || read.guard.state !== "missing") {
+      const floor = nowMs + CLOCK_SKEW_MS
+      if ([read.ledger, read.guard].some(record => record.state === "ok" &&
+          (record.value.last_clock_ms > floor || record.value.day > dayOf(floor)))) return { state: "clock_regressed" }
+      return { state: read.ledger.state === "invalid" || read.guard.state === "invalid" ? "ledger_unreadable" : "witness_missing" }
     }
-    const verdict = assess(read, nowMs)
-    return { state: verdict.kind === "ok" ? "ok" : verdict.kind === "block" ? verdict.state : "ledger_unsettled" }
-  })
+    const legacy = legacySpent(read.status.evaluator, dayOf(nowMs))
+    if (legacy.state === "future") return { state: "legacy_future_dated" }
+    if (legacy.state === "damaged") return { state: "legacy_unreadable" }
+    return { state: "ok" }
+  }
+  const verdict = assess(read, nowMs)
+  // A change another process is making right now is not a fault: whoever reads next finishes it.
+  return { state: ["ok", "finish"].includes(verdict.kind) ? "ok" : verdict.kind === "block" ? verdict.state : "ledger_unsettled" }
 }
 
 /**
@@ -656,7 +655,7 @@ export function createHeadlessLedger(seams = {}) {
 
   /**
    * `peekAgentLaunch(env, { kind, launches, now }) -> { state, retry_at? }`: what a reservation would answer now, from the ledger file
-   * alone: no lock, no write, no settling. `state` is `ok`, a quota refusal with `retry_at` (as a triage reservation gives it), or
+   * alone: no write, no settling. `state` is `ok`, a quota refusal with `retry_at` (as a triage reservation gives it), or
    * `unknown` when the ledger is missing or unreadable, which leaves the decision to the reservation. Advisory only: a reservation is
    * the one authority that spends or refuses.
    */
@@ -720,7 +719,7 @@ export function createHeadlessLedger(seams = {}) {
    * allows. It refuses another epoch (`wrong_epoch`), a serial never issued or no longer pending (`unknown_token`), a serial at or below the
    * consumed mark (`already_consumed`) and a changed evaluation basis in `status` (`eligibility_changed`, which cancels the token). It
    * answers `consumed` only after the consumed mark is written to all three witnesses. It allows nothing beyond skipping the gap that the
-   * triage slot imposed: the shared quota, attempt limits, the lock and every other gate still apply.
+   * triage slot imposed: the shared quota, attempt limits and every other gate still apply.
    */
   async function consumeEvaluationContinuation(env, { token, now, status } = {}) {
     if (!isObject(token) || !Number.isSafeInteger(token.serial) || typeof token.epoch !== "string") throw Object.assign(new TypeError("Pass token as a continuation token"), { code: "headless_ledger_pass_token_as_a_continuation" })

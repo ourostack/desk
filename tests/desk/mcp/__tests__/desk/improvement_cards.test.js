@@ -3,7 +3,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn } from "node:child_process"
-import { promises as fs } from "node:fs"
+import nativeFs, { promises as fs } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
 import { createHash } from "node:crypto"
@@ -569,6 +570,36 @@ test("claims made at the same moment each see what the others did: one takes the
   for (let i = 0; i < 3; i += 1) await open(wide, { key: cardKey("reconcile_class", reason(i)), evidence: [], now: at(1) })
   const taken = await Promise.all([claim(wide), claim(wide), claim(wide)])
   assert.equal(new Set(taken.map((r) => r.card.key)).size, 3)
+})
+
+test("simultaneous claims take distinct cards when Windows refuses to replace a card open for reading", async (t) => {
+  const where = await desk()
+  const { file } = await open(where)
+  const second = cardKey("reconcile_class", reason(1))
+  await open(where, { key: second, now: at(1, 13) })
+  const { readFile } = fs
+  const { renameSync } = nativeFs
+  const release = Promise.withResolvers()
+  let reading = false
+  // Hold one scan's reader through the other claim's synchronous swap.
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    if (target !== file || reading) return readFile(target, ...args)
+    reading = true
+    await release.promise
+    reading = false
+    return readFile(target, ...args)
+  })
+  t.mock.method(nativeFs, "renameSync", (from, to) => {
+    if (to === file && reading) throw Object.assign(new Error("card is open"), { code: "EPERM" })
+    return renameSync(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const claims = [claim(where), claim(where)].map((pending) => pending.finally(release.resolve))
+  const results = await Promise.allSettled(claims)
+  for (const result of results) if (result.status === "rejected") throw result.reason
+  assert.deepEqual(results.map(({ value }) => value.card.key).sort(), [ANDON, second])
+  assert.deepEqual((await read(where)).map((card) => card.claim_log.length), [1, 1])
 })
 
 test("processes that change different fields of one card at once keep every change", async () => {

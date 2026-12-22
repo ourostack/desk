@@ -4,6 +4,10 @@ import path from "node:path"
 
 import { renameWithRetry, retryBusy } from "./rename-retry.js"
 
+// The folders a change waits in: `<file>.<uuid>.tmp` and `<file>.after-<hash>`. `desk-ignores.js` keeps both out of a desk's Git.
+const LEFTOVER = /\.(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp|after-[0-9a-f]{32})$/u
+const LEFTOVER_AGE_MS = 10 * 60 * 1000
+
 /** What `run` returns, or `otherwise` when its file or folder is not there. */
 function ifThere(run, otherwise) {
   try {
@@ -23,6 +27,21 @@ function removeEmpty(folder) {
     rmdirSync(folder)
   } catch {
     // Another writer has filled it or removed it.
+  }
+}
+
+/** Deletes what writers killed more than ten minutes ago left in `folder`. Entry names are never reused, so a live writer's change is never hit. */
+function clearLeftovers(folder) {
+  const old = (file) => Date.now() - lstatSync(file).mtimeMs > LEFTOVER_AGE_MS
+  try {
+    for (const name of readdirSync(folder)) {
+      const waiting = path.join(folder, name)
+      if (!LEFTOVER.test(name) || !old(waiting)) continue
+      for (const entry of readdirSync(waiting)) if (old(path.join(waiting, entry))) unlinkSync(path.join(waiting, entry))
+      removeEmpty(waiting)
+    }
+  } catch {
+    // Another writer cleared it first, or it cannot be read: a later write tries again.
   }
 }
 
@@ -62,7 +81,7 @@ function swap(file, seen, text, mode, rename) {
   }
   mkdirSync(mine)
   try {
-    writeFileSync(path.join(mine, id), text, { mode: ifThere(() => statSync(file).mode, mode) })
+    writeFileSync(path.join(mine, id), text, { flush: true, mode: ifThere(() => statSync(file).mode, mode) })
     renameWithRetry(mine, next, { rename: claim })
   } catch (error) {
     ifThere(() => unlinkSync(path.join(mine, id)))
@@ -93,6 +112,7 @@ function swap(file, seen, text, mode, rename) {
  * A symlink stays one, unless it leads nowhere, and a file keeps its permissions; a new file gets `mode`. `rename` is for tests.
  */
 export function updateFileSync(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
+  clearLeftovers(path.dirname(target))
   let landed = null
   for (;;) {
     const file = ifThere(() => lstatSync(target).isSymbolicLink(), false) ? ifThere(() => realpathSync(target), target) : target

@@ -42,12 +42,18 @@ const KINDS = new Set(["directory", "file"])
 const TRANSIENT_READBACK = new Set(["acl_inherited_rules", "acl_rule_count"])
 const SID_PATTERN = /^S-1-[\d-]+$/u
 
+// Loads the commands both programs use by name. Without this, PowerShell looks for the first one by reading every module on the machine,
+// which took 12 to 33 s on a hosted runner whenever its record of them was not at hand, and under one second this way.
+const LOAD_COMMANDS = `$PSModuleAutoLoadingPreference = 'None'
+Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Security, Microsoft.PowerShell.Utility`
+
 // The whole program, fixed at build time. Paths never appear in it — they
 // arrive as JSON on stdin — so there is nothing for a path to inject into.
 // It constrains the DACL, writes it, then re-reads it and proves the result,
 // failing loudly rather than reporting an unverified success.
 const ACL_PROGRAM = `
 $ErrorActionPreference = 'Stop'
+${LOAD_COMMANDS}
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
@@ -163,6 +169,7 @@ const ENCODED_PROGRAM = Buffer.from(ACL_PROGRAM, "utf16le").toString("base64")
 const PRIVATE_PROGRAM = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+${LOAD_COMMANDS}
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8

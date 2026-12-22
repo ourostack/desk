@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { promises as fs } from "node:fs"
+import fsNative, { promises as fs } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
 import { flush } from "../../../../../plugins/desk/mcp/src/factory/flush.js"
@@ -317,14 +317,14 @@ for (const code of ["context_preparation_deferred", "boot_check_budget", "git_de
 
 test("a failed context diagnostic write cannot turn numerical delivery into a context failure", (t) => scratch(async (base) => {
   const w = await world(base)
-  const rename = fs.rename
+  const rename = fsNative.renameSync
   let diagnostic = false, failed = false
-  t.mock.method(fs, "rename", async (from, to, ...args) => {
+  t.mock.method(fsNative, "renameSync", (from, to) => {
     if (diagnostic && !failed && path.basename(String(to)) === "status.json") {
       failed = true
       throw Object.assign(new Error("synthetic_diagnostic_write"), { code: "EIO" })
     }
-    return rename(from, to, ...args)
+    return rename(from, to)
   })
   syncBuiltinESMExports()
   try {
@@ -464,15 +464,16 @@ test("a refused receipt race holds context replay keys while numerical delivery 
   await updateStatus(w.env, (status) => ({ ...status, derivations: { ...status.derivations, [written.name]: {
     store: STORE, checked_route: STORE, desk_root: w.desk, desk_repo: "synthetic/context-desk",
   } } }))
-  const open = fs.open.bind(fs)
+  const rename = fsNative.renameSync
   let raced = false
-  t.mock.method(fs, "open", async (target, ...args) => {
-    if (String(target) === `${file}.lock` && !raced) {
+  t.mock.method(fsNative, "renameSync", (from, to) => {
+    if (String(to).startsWith(`${file}.after-`) && !raced) {
       raced = true
-      await fs.writeFile(file, json(winner))
+      fsNative.writeFileSync(file, json(winner))
     }
-    return open(target, ...args)
+    return rename(from, to)
   })
+  syncBuiltinESMExports()
   try {
     assert.equal((await w.run()).result, "intake_stale_retried", "numerical delivery stays admitted")
   } finally {

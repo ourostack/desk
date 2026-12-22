@@ -128,30 +128,19 @@ async function runHook({ host, payload, env = process.env, pluginRoot = ownRoot,
     // no end keeps the end already recorded. Later activity in a resumed session still reopens it when derived (session-lifetime).
     // Only a missing record has no end: a record that exists but cannot be read or checked (a failed Windows permission step, a file
     // that changed under the read) may hold one, so that capture leaves it as it is.
-    const lockName = `marker-${marker.host}-${id}`;
-    const stateRoot = await outbox.factoryStateRoot(env);
-    const file = path.join(stateRoot, "markers", `${marker.host}-${id}.json`);
     // A proof run marks its own session (`DESK_FACTORY_PROOF`). The mark is kept on the record, so a later write without the variable keeps it too.
-    let proof = proofRun(env);
-    if (proof) marker.proof = true;
+    let proof;
     let kept = false;
-    await outbox.withNamedLock(env, lockName, async () => {
-      let recorded = null;
-      let readError = null;
-      try {
-        recorded = await outbox.readMarker(env, file);
-      } catch (error) {
-        readError = error;
-      }
-      if (recorded?.proof === true) proof = true;
-      if (proof) marker.proof = true;
-      if (!ended) {
-        // Only the proof mark overrides a record that exists: an unreadable one may hold an end already recorded, so it stays as it is.
-        kept = !proof && (readError === null ? recorded === null : readError?.code !== "ENOENT");
-        if (kept) return;
-        if (recorded?.ended_at) Object.assign(marker, { end_reason: recorded.end_reason, ended_at: recorded.ended_at });
-      }
-      await outbox.writeMarker(env, marker);
+    await outbox.updateMarker(env, `${marker.host}-${id}.json`, (recorded) => {
+      proof = proofRun(env) || recorded?.proof === true;
+      // Only the proof mark overrides a record that exists: an unreadable one may hold an end already recorded, so it stays as it is.
+      kept = !ended && !proof && recorded === undefined;
+      if (kept) return null;
+      return {
+        ...marker,
+        ...(proof ? { proof: true } : {}),
+        ...(!ended && recorded?.ended_at ? { end_reason: recorded.end_reason, ended_at: recorded.ended_at } : {}),
+      };
     }, { deskRoot });
     // A proof session is never derived, flushed or counted, so nothing else starts for it.
     if (proof) return "proof";

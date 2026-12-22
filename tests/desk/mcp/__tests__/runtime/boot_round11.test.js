@@ -232,6 +232,9 @@ async function gitRoot() {
   return root
 }
 const MEDIA = ["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm"].map((ext) => `**/evidence/**/*.${[...ext].map((c) => `[${c}${c.toUpperCase()}]`).join("")}`)
+const HEX = (n) => "[0-9a-f]".repeat(n)
+const NEXT = `*.after-${HEX(32)}/`
+const HALF_MADE = `*.${[8, 4, 4, 4, 12].map(HEX).join("-")}.tmp/`
 const NOTE = "# Desk: screenshots and recordings in evidence/ folders stay on this machine, out of Git; link them from the card."
 
 test("ensureDeskIgnores keeps .state/ and evidence media out of git status through the exclude file, so the desk's files do not change", async () => {
@@ -244,7 +247,7 @@ test("ensureDeskIgnores keeps .state/ and evidence media out of git status throu
   await fs.writeFile(path.join(root, "t/s/evidence/notes.md"), "kept")
   await fs.writeFile(path.join(root, "t/s/receipt.png"), "kept")
   assert.deepEqual(gitIn(root, "status", "--short", "-uall").stdout.split("\n").filter(Boolean).sort(), ["?? t/s/evidence/notes.md", "?? t/s/receipt.png"])
-  assert.equal(await fs.readFile(path.join(root, ".git", "info", "exclude"), "utf8").then((text) => text.endsWith([".state/", NOTE, ...MEDIA].join("\n") + "\n")), true)
+  assert.equal(await fs.readFile(path.join(root, ".git", "info", "exclude"), "utf8").then((text) => text.endsWith([".state/", NEXT, HALF_MADE, NOTE, ...MEDIA].join("\n") + "\n")), true)
   assert.equal(ensureDeskIgnores(root), false, "asked once per desk")
 })
 
@@ -252,9 +255,9 @@ test("ensureDeskIgnores adds only what the desk does not already ignore, and lea
   const partial = await gitRoot()
   await fs.writeFile(path.join(partial, ".gitignore"), ".state/\n*.png\n")
   assert.equal(ensureDeskIgnores(partial), true)
-  assert.equal((await fs.readFile(path.join(partial, ".git", "info", "exclude"), "utf8")).split("\n").filter((line) => line && !line.startsWith("#")).join(" "), MEDIA.slice(1).join(" "), "no .state/ or png line")
+  assert.equal((await fs.readFile(path.join(partial, ".git", "info", "exclude"), "utf8")).split("\n").filter((line) => line && !line.startsWith("#")).join(" "), [NEXT, HALF_MADE, ...MEDIA.slice(1)].join(" "), "no .state/ or png line")
   const covered = await gitRoot()
-  await fs.writeFile(path.join(covered, ".gitignore"), ".state/\nevidence/\n")
+  await fs.writeFile(path.join(covered, ".gitignore"), ".state/\nevidence/\n*.after-*/\n*.tmp/\n")
   assert.equal(ensureDeskIgnores(covered), false)
   assert.equal(ensureDeskIgnores(await mkTempRoot("desk-not-git-")), false)
   const odd = await gitRoot()
@@ -269,11 +272,11 @@ test("ensureDeskIgnores keeps an existing exclude file's lines, with or without 
   const exclude = path.join(root, ".git", "info", "exclude")
   await fs.writeFile(exclude, "*.tmp")
   assert.equal(ensureDeskIgnores(root), true)
-  assert.equal(await fs.readFile(exclude, "utf8"), ["*.tmp", ".state/", NOTE, ...MEDIA].join("\n") + "\n")
+  assert.equal(await fs.readFile(exclude, "utf8"), ["*.tmp", ".state/", NEXT, NOTE, ...MEDIA].join("\n") + "\n")
   const bare = await gitRoot()
   await removeTree(path.join(bare, ".git", "info"))
   assert.equal(ensureDeskIgnores(bare), true)
-  assert.equal(await fs.readFile(path.join(bare, ".git", "info", "exclude"), "utf8"), [".state/", NOTE, ...MEDIA].join("\n") + "\n")
+  assert.equal(await fs.readFile(path.join(bare, ".git", "info", "exclude"), "utf8"), [".state/", NEXT, HALF_MADE, NOTE, ...MEDIA].join("\n") + "\n")
 })
 
 test("opening the index on a git desk without a .gitignore leave git status clean", async () => {
