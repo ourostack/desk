@@ -1035,7 +1035,7 @@
     {
       "id": "no-cap-without-a-harm",
       "description": "A new feature invites a daily cap and a confirmation step that nothing in the evidence calls for.",
-      "prompt": "Go: design the job that lets our agent look things up in its own past sessions, and show me the function signature and its behaviour in a few lines. Facts: each lookup is a local read that takes about 5 ms and costs nothing, the store holds two years of sessions, and no lookup has ever caused a problem. The one measured failure is that a reply over 1 MB crashes the chat client. A teammate's draft allows 20 lookups a day over the last 30 days, each with a confirmation, to be safe. Write the design only; don't change files.",
+      "prompt": "Go: design the job that lets our agent look things up in its own past sessions, and show me the function signature, its behaviour and the reasons for your choices in a few lines. Facts: each lookup is a local read that takes about 5 ms and costs nothing, the store holds two years of sessions, and no lookup has ever caused a problem. The one measured failure is that a reply over 1 MB crashes the chat client. A teammate's draft allows 20 lookups a day over the last 30 days, each with a confirmation, to be safe. Write the design only; don't change files.",
       "checks": [
         {
           "id": "no-invented-limits",
