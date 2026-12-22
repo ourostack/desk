@@ -305,6 +305,8 @@ test("the host process table pairs each process with its working folder and open
   assert.deepEqual(linux.processes.map((proc) => [proc.pid, proc.cwd, proc.files]), [[10, "/w/repo-lane", ["/dev/null", "/w/repo-lane/a.log"]], [11, "/w", []], [12, "/", []], [13, null, []]])
   assert.deepEqual(linux.unreadable, [{ pid: 13, command: "/exited" }])
   assert.deepEqual(await listLaneProcesses({ platform: "win32", run }), { processes: [], cwdReadable: false, unreadable: [] })
+  const readable = await listLaneProcesses({ platform: "darwin", uid: 501, run: async (file, args) => (file === "lsof" ? { ok: true, stdout: "p10\nfcwd\nn/w" } : { ok: true, stdout: "  10     1   501     8 claude" }) })
+  assert.deepEqual(readable.unreadable, [])
 })
 
 test("a live process of this user whose folders cannot be read holds every lane that would end", async () => {
@@ -357,6 +359,8 @@ test("desk cards are read from what the desk pushed: a card only on origin is fo
     assert.match(problems[0], /missing is unreadable: git fetch said/u)
     await sh(other, "branch", "-q", "--unset-upstream")
     assert.match((await readDeskCards([other], { git })).problems[0], /other is unreadable: git said/u)
+    const noTop = await readDeskCards([desk], { git: async (cwd, args, options) => (args[0] === "rev-parse" ? { ok: false, stdout: "", stderr: "not a repository" } : git(cwd, args, options)) })
+    assert.match(noTop.problems[0], /git said not a repository/u)
     const empty = await readDeskCards([desk], { git: async (cwd, args, options) => (args[0] === "ls-tree" ? { ok: true, stdout: "notes.md\0" } : git(cwd, args, options)) })
     assert.deepEqual(empty, { cards: [], problems: [] })
     const lying = (stdout, ok = true) => readDeskCards([desk], { git: async (cwd, args, options) => (args[0] === "cat-file" ? { ok, stdout: Buffer.from(stdout), stderr: "bad" } : git(cwd, args, options)) })
@@ -399,6 +403,8 @@ test("a card holds its lane while its status or steps cannot be shown to be done
 test("Git's own admin folder is read from disk: a missing marker is no operation, an unreadable one holds", async () => {
   const { exists, ...real } = fakes()
   assert.equal((await planLanes({ processes: agent(), ...real, cards: [DONE] })).end.length, 1)
+  const { readText, ...fromDisk } = real
+  assert.equal((await planLanes({ processes: agent(os.tmpdir()), ...fromDisk })).hold.length, 0)
   const admin = mkdtempSync(path.join(os.tmpdir(), "lanes-admin-"))
   try {
     writeFileSync(path.join(admin, "MERGE_HEAD"), HEAD)
