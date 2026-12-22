@@ -505,6 +505,8 @@ async function updateReport(root, operation) {
   const lock = `${file}.lock`;
   const token = randomUUID();
   let handle;
+  const { clearAbandonedLock } = await import("../../mcp/src/factory/process-lock.js");
+  await clearAbandonedLock(lock);
   try { handle = await fs.open(lock, "wx", 0o600); } catch (error) {
     if (error.code === "EEXIST") return { busy: true, lock };
     throw error;

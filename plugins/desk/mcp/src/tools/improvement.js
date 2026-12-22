@@ -28,7 +28,6 @@ export { AUTHORITY }
 
 /** What each refusal of `improvement_next` means, in one fixed sentence. */
 export const NEXT_REFUSALS = Object.freeze({
-  claim_held: "This machine already holds a live claim; finish or release that card first.",
   none_open: "No improvement card is open.",
   too_many_cards: "The card folder holds more files than can be read safely; close or archive finished cards.",
   machine_key_unavailable: "This machine has no factory state, so it cannot take improvement cards.",
@@ -107,10 +106,10 @@ export async function improvement_next({ deskRoot, input, person = null, search,
   }
   const clusterId = typeof values.cluster_id === "string" && values.cluster_id.trim() !== "" ? values.cluster_id.trim() : null
 
-  // Compute cluster membership locally so (a) `cluster_id` claims only within that cluster and refuses if ANY card in
-  // the cluster holds a live claim, and (b) ordinary claims avoid colliding with another machine's active cluster drain.
+  // Compute cluster membership locally so (a) `cluster_id` claims only within that cluster, and
+  // (b) ordinary claims take cards of a cluster someone is already draining last.
   let candidateKeys
-  let excludeKeys
+  let laterKeys
   let matchedCluster = null
   const scanned = await scanOpenFriction({ deskRoot, personPrefix: prefix })
   if (!scanned.unreadable && scanned.open_cards.length > 0) {
@@ -123,14 +122,7 @@ export async function improvement_next({ deskRoot, input, person = null, search,
       }
       candidateKeys = matchedCluster.card_keys
     } else {
-      // Exclude unclaimed sibling cards belonging to a cluster that already has a live claim.
-      const contested = new Set()
-      for (const c of clustered.clusters) {
-        if (c.has_live_claim && c.card_keys.length > 1) {
-          for (const key of c.card_keys) contested.add(key)
-        }
-      }
-      if (contested.size > 0) excludeKeys = [...contested]
+      laterKeys = clustered.clusters.filter((c) => c.claimed).flatMap((c) => c.card_keys)
     }
   } else if (clusterId !== null) {
     return { status: "none_open", meaning: NEXT_REFUSALS.none_open, cluster_id: clusterId }
@@ -142,12 +134,11 @@ export async function improvement_next({ deskRoot, input, person = null, search,
     message: messageFor("claim"),
     spawnGit,
     schedulePush,
-    write: () => claimNext({ env, deskRoot, personPrefix: prefix, now, session: values.session, candidateKeys, excludeKeys }),
+    write: () => claimNext({ env, deskRoot, personPrefix: prefix, now, session: values.session, candidateKeys, laterKeys }),
   })
   if (result.result !== "claimed") {
     const answer = { status: result.result }
     if (NEXT_REFUSALS[result.result]) answer.meaning = NEXT_REFUSALS[result.result]
-    if (result.result === "claim_held") answer.key = result.key
     if (clusterId !== null) answer.cluster_id = clusterId
     return withCommit(answer, commit, result.set_aside, leftAlone, routeAround)
   }
@@ -155,6 +146,9 @@ export async function improvement_next({ deskRoot, input, person = null, search,
   const { key, source, title, evidence, state, plugin, signal, countermeasure, kaizen_url: kaizenUrl, recurrences, reopened, checks_run: checksRun } = result.card
   const card = { key, source, title, evidence, state, plugin, signal, countermeasure, kaizen_url: kaizenUrl, recurrences, reopened, checks_run: checksRun }
   const answer = { status: "claimed", card, claim_id: result.claim_id, authority: AUTHORITY }
+  if (result.taken_before !== null) {
+    answer.taken_before = { ...result.taken_before, meaning: "No untaken card is left; this one was taken earlier and is unfinished. Look for its taker's pull request or live session. If they are still on it, or it is yours, leave it and stop calling improvement_next; otherwise finish it." }
+  }
   if (matchedCluster !== null) {
     answer.cluster = {
       cluster_id: matchedCluster.cluster_id,

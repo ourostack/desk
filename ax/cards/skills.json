@@ -181,7 +181,6 @@
       "when": "Running clustered friction rollups and drains: reconciling closed issues, claiming root-cause clusters, and shipping fixes",
       "effect": "read",
       "errors": [
-        { "code": "claim-held", "means": "improvement_next refuses with claim_held: this machine or another drain already holds a live claim on the cluster.", "fix": "Leave the card files alone; finish or release the live claim, or pick another cluster." },
         { "code": "none-open", "means": "improvement_next refuses with none_open: no card is available in that cluster or desk.", "fix": "Take no card; there is nothing to work." },
         { "code": "headless-session", "means": "improvement_next refuses in a headless evaluator or non-opted-in unattended session.", "fix": "Run from an interactive session or an authorized autonomous maintenance session on an opted-in desk." },
         { "code": "scope-not-authorized", "means": "Tooling maintenance is outside this task's scope, or a helper merely failed during other work.", "fix": "Leave the card and any existing repair owner alone and carry on with the ordinary task." },

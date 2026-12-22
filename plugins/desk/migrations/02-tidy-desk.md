@@ -14,8 +14,8 @@ agent_work: true
 # repository. On a crew desk where no person resolves it fires too, so the tidy can say so in one line.
 # The driver sets DESK_PLUGIN_ROOT to the Desk plugin root that holds this file, and DESK_TOOLS_ROOT and
 # DESK_TOOLS_PERSON to the root.path and write_scope.person desk_status reports, so the tidy works on the tools' desk.
-# It does not fire while another session holds the tidy's claim, or while a hold's reason still stands (the tidy
-# stopped and nothing that stopped it has changed); then it prints `held: <reason>`, which the startup hooks relay.
+# While something is in the way now, or a person said not now, it does not fire and prints `held: <reason>`, which the
+# startup hooks relay.
 command -v node >/dev/null 2>&1 || exit 1
 [ -f "${DESK_PLUGIN_ROOT:-}/mcp/scripts/tidy-status.js" ] || exit 1
 node "$DESK_PLUGIN_ROOT/mcp/scripts/tidy-status.js" --detect ${DESK_TOOLS_ROOT:+--root "$DESK_TOOLS_ROOT"} ${DESK_TOOLS_PERSON:+--person "$DESK_TOOLS_PERSON"}
@@ -33,9 +33,8 @@ exit 0
 ## Migrate
 
 ```bash
-# The tidy is agent work, so this block changes no desk content. It takes the tidy's claim, so no other session
-# tidies this desk meanwhile, and prints this desk's findings and the steps the agent now performs in this session
-# with the Desk tools, in order. When the tidy cannot run this session, it prints the one line to say instead, and no
+# The tidy is agent work, so this block changes no desk content. It prints this desk's findings and the steps the
+# agent now performs in this session with the Desk tools, in order. When the tidy cannot run this session, it prints the one line to say instead, and no
 # steps.
 set -u
 script="$DESK_PLUGIN_ROOT/mcp/scripts/tidy-status.js"
@@ -44,8 +43,7 @@ if ! report=$(node "$script" --report ${DESK_TOOLS_ROOT:+--root "$DESK_TOOLS_ROO
   exit 0
 fi
 printf '%s\n' "$report"
-claim=$(printf '%s\n' "$report" | sed -n 's/^Tidy claim: \([^ ]*\) .*/\1/p')
-flags="${DESK_TOOLS_ROOT:+ --root '$DESK_TOOLS_ROOT'}${DESK_TOOLS_PERSON:+ --person '$DESK_TOOLS_PERSON'} --claim '$claim'"
+flags="${DESK_TOOLS_ROOT:+ --root '$DESK_TOOLS_ROOT'}${DESK_TOOLS_PERSON:+ --person '$DESK_TOOLS_PERSON'}"
 record="node '$script' --write-record$flags"
 defer="node '$script' --defer '<one-line reason>'$flags"
 # Print directly: a heredoc can block during redirection before its reader starts. The quoted argument expands
@@ -53,15 +51,17 @@ defer="node '$script' --defer '<one-line reason>'$flags"
 # $q, never from a backslash before a quote or a quote inside single quotes: Windows passes this block to bash on a command line, where both are garbled.
 q=$(printf '\042')
 printf '%s' "
-Tidy this desk now, as ordinary work in this session. Do not ask first and do not wait for an answer: tidy, announce it in one line, and carry on. This session holds the tidy's claim (above), so no other session tidies this desk meanwhile.
+Tidy this desk now, as ordinary work in this session. Do not ask first and do not wait for an answer: tidy, announce it in one line, and carry on.
 
 Rules for every step:
 - Work only inside this session's own desk, named above. A peer's crew desk is theirs: never change it.
 - If the human has told you not to write in this session, skip the tidy entirely and leave everything as it is.
+- If the uncommitted changes listed above are renames that already fix findings, another session is tidying this desk now: stop, change nothing and say so in one line.
 - Leave alone every task and track that holds uncommitted changes listed above: another session may be working there. Name them as left alone in the announcement.
 - Stage as you go, and stage only what the tidy itself changed, so your own earlier steps never look like another session's work. On a Git desk task_update, track_update and track_create stage what they write. Right after any other change the tidy makes, such as a file you fix by hand, git add exactly that path; never git add a folder, a pattern or -A. A task card is never staged by hand: task_create, task_update and the other card tools commit the card themselves. task_update and track_update let staged changes through as this tidy's own work and refuse unstaged changes or untracked files, which belong to another session; never pass allow_dirty to get past that. Before moving a task or track, check git diff --cached --name-only -- <its path>: if it lists anything the tidy did not stage, leave that task or track alone.
-- If the tidy cannot finish in this session for any reason (for example the checks in step 7 fail, or a guard refuses a git command), stop, leave what you staged as it is, and run: $defer
-  with the reason in place of <one-line reason>. That releases the claim and keeps session start from asking again until this desk's latest commit or its uncommitted changes differ. Then say the reason in one line.
+- If the tidy cannot finish in this session (for example the checks in step 7 fail, or a guard refuses a git command), stop, leave what you staged as it is and say the reason in one line. The next session goes on from what it finds.
+- Only if the human says not now, run: $defer
+  with their reason in place of <one-line reason>. Session start then stays quiet until this desk's latest commit or its uncommitted changes differ.
 - Move and rename only through Git: task_update and track_update stage a git mv, and git mv moves a loose file. An untracked loose file that is not ignored gets git add first, then git mv. Leave ignored files where they are. Never delete content.
 - Never change a task's status. Stale tasks are reported only; their status belongs to the work.
 - Build every new name from the outcome, 1 to 6 lowercase kebab-case words. Never copy text from an old name, and never write an old name that failed the credential or prompt check (shown as <redacted segment>, name_credential_like or name_prompt_like) anywhere: not in a card, a commit message or the announcement. Describe such a move by its new name only.
@@ -74,7 +74,7 @@ Steps, in order:
 4. Loose files. git mv each loose file or folder (loose_file) into the task it belongs to, or into the track's _planning/ when it concerns the whole track, or into _meta/ when it concerns the whole desk. Never create a task just to hold files. A loose folder that is clearly a task gets a card with task_create instead of a move. A loose entry whose name fails the name rules gets an outcome name when it moves.
 5. Person-named and catch-all tracks (track_person_name, track_catch_all). Move each task, live or archived, into a track whose scope line clearly fits, or into a new track made with track_create (an outcome name and a scope line), using task_update (to_track). Then git mv the emptied track into the desk's _archive/.
 6. Empty tracks (track_empty). git mv each into the desk's _archive/.
-7. Check, record and commit. Fix the files that task_update and track_update reported under mentions when they matter, and git add each one. Run desk_doctor to confirm the Organization section. The tidy paths are the old and the new path of every move and rename and the files you fixed. Everything the tidy changed is staged, so check that git diff --name-only -- <tidy paths> and git ls-files --others --exclude-standard -- <tidy paths> print nothing, and that git diff --cached --name-status -- <tidy paths> lists only the tidy's changes. If one of those paths holds changes that are not the tidy's, leave the tidy uncommitted, run the defer command above, and stop with one line saying so. Otherwise write _meta/organization.json in this session's own desk with: $record
+7. Check, record and commit. Fix the files that task_update and track_update reported under mentions when they matter, and git add each one. Run desk_doctor to confirm the Organization section. The tidy paths are the old and the new path of every move and rename and the files you fixed. Everything the tidy changed is staged, so check that git diff --name-only -- <tidy paths> and git ls-files --others --exclude-standard -- <tidy paths> print nothing, and that git diff --cached --name-status -- <tidy paths> lists only the tidy's changes. If one of those paths holds changes that are not the tidy's, leave the tidy uncommitted and stop with one line saying so. Otherwise write _meta/organization.json in this session's own desk with: $record
    Then commit with desk_save (tidy: true, message, and paths: <tidy paths> plus the record) and nothing else. Pass file paths, never a folder or a pattern, and both the old and the new path of every move. It stages the record and any file you fixed, takes the moved task cards as the staged moves they are, refuses a card that was edited, and commits only those paths as they are staged, so any other staged work stays staged exactly as it was and is never committed with the tidy; it never unstages anyone else's work. Do not run git commit for the tidy: the desk's pre-commit hook refuses a hand commit that edits a task card. The message lists every move and rename by its new name; desk_save ends it with the trailer \`Desk-Tidy: true\`, so Desk's reports count the commit as housekeeping, not as work on those tasks. Then push.
 
 Then send the Announce line below with this tidy's own counts, anything left alone, and the commit link.

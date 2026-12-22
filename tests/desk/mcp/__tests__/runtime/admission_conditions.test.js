@@ -16,7 +16,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 // The cases below test admission conditions, not unpacking Desk's runtime, so they share one runtime cache that is built once
 // before them, the way a person's sessions share ~/.cache. With a new cache per case, every case first unpacked the runtime pack
 // and copied the source mirror; on a Windows runner that alone sometimes passed the 20 s a case waits for its state, so the case
-// failed still "admitting" in phase "building". The three cases at the end that test a cold restore and the publication lock
+// failed still "admitting" in phase "building". The cases at the end that test a cold restore
 // keep a cache of their own.
 let sharedRuntimeCache
 before(async () => {
@@ -327,18 +327,3 @@ test("the transition to ready never delays tools/list, ping or desk_status: the 
   t.diagnostic(`slowest answers across the transition to ready: ${JSON.stringify(slowest)} ms over ${timings.length} requests`)
 })
 
-test("a runtime publication lock held by another process never delays tools/list, ping or desk_status, and admission completes once it is released", async (t) => {
-  const fixture = await makeGitDesk()
-  const configPath = writeActivation(fixture)
-  const lockDir = `${fixture.runtimeCache}.publish-lock`
-  mkdirSync(lockDir, { recursive: true })
-  writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ schema_version: 1, pid: process.pid, token: "held-by-test" }))
-  t.after(() => removeTreeSync(lockDir))
-  const session = await startDesk(fixture, { args: ["--activation-config", configPath] })
-  t.after(() => session.close())
-  const { timings } = await assertAnswersFast(session, t)
-  t.diagnostic(`slowest answer while the lock was held: ${Math.max(...timings.map(([, ms]) => ms))} ms over ${timings.length} requests`)
-  assert.equal((await session.call("desk_status", { detail: true })).payload.state, "admitting")
-  removeTreeSync(lockDir)
-  assert.equal((await session.statusUntil((payload) => payload.state === "ready", { deadlineMs: 40000 })).state, "ready")
-})

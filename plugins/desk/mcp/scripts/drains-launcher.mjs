@@ -1,8 +1,8 @@
 // Runs the released Desk's `drains.js` with the arguments given. `drains.js` installs a copy of this file at
 // `<state>/ouroboros-skills/desk/drains/run.mjs`, the one stable path a wake runner needs, so nothing depends on a Desk checkout or
 // on Agency. Each start asks GitHub for the head of ourostack/desk's `release` branch (one cheap `git ls-remote`) and, when it moved,
-// fetches it into this file's own shallow, sparse Git cache in `desk-release/` next to it. Runners use immutable plugin copies in
-// `releases/<commit>/`, never the checkout another runner may be updating. If GitHub cannot be reached the last published copy runs;
+// clones it into a folder of its own and moves that into place whole as `releases/<commit>/`. A copy never changes once it is there, so
+// runners that start together each find or make the same one and none waits for another. If GitHub cannot be reached the last published copy runs;
 // with no copy yet, the newest `plugins/desk@release` entry in
 // Agency's plugin cache (`~/.local/agency/plugins/cache/cache_index.json`) or the last path that worked runs. One line is logged
 // to stderr and to resolve.log whenever the fetch or the cache resolution fails, as `<time> <code>: <sentence>` with the code
@@ -10,7 +10,7 @@
 // This file must stay standalone: the installed copy has no neighbours to import.
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -70,37 +70,8 @@ function gitOut(git, args, timeout) {
   return String(result.stdout).trim()
 }
 
-/** The commit the own clone is at, or null when there is none or it is broken. */
-function headOf(own, git) {
-  try {
-    return existsSync(path.join(own, ".git")) ? gitOut(git, ["-C", own, "rev-parse", "HEAD"], PROBE_MS) : null
-  } catch {
-    return null
-  }
-}
-
-/** Brings the own clone to the head of the release branch and returns that commit. Nothing is fetched when it is already there. */
-function fetchRelease({ own, url, git }) {
-  const remote = gitOut(git, ["ls-remote", url, "refs/heads/release"], PROBE_MS).split(/\s/u)[0]
-  if (!/^[0-9a-f]{40}$/u.test(remote)) throw new Error("the release branch was not found")
-  const have = headOf(own, git)
-  if (have === remote) return remote
-  if (have) {
-    gitOut(git, ["-C", own, "fetch", "--depth", "1", "origin", "release"], FETCH_MS)
-    gitOut(git, ["-C", own, "checkout", "--quiet", "--force", "FETCH_HEAD"], FETCH_MS)
-  } else {
-    rmSync(own, { recursive: true, force: true })
-    mkdirSync(path.dirname(own), { recursive: true })
-    gitOut(git, ["clone", "--quiet", "--depth", "1", "--branch", "release", "--sparse", "--no-tags", url, own], FETCH_MS)
-    gitOut(git, ["-C", own, "sparse-checkout", "set", "plugins/desk"], FETCH_MS)
-  }
-  const checkedOut = gitOut(git, ["-C", own, "rev-parse", "HEAD"], PROBE_MS)
-  if (!COMMIT.test(checkedOut)) throw new Error("the fetched release has no valid commit")
-  return checkedOut
-}
-
 const FRESH_MS = 60_000
-const LOCK_OWNER = /^owner-([1-9][0-9]*)-[0-9a-f-]{36}$/u
+const STAGING = /\.([1-9][0-9]*)\.tmp$/u
 
 function alive(pid) {
   try {
@@ -128,15 +99,29 @@ function currentCopy(dir) {
   }
 }
 
-/** Called under the fetch lock. Readers never run from the Git checkout, including during checkout's unlink/write gap. */
-function publishCopy(dir, own, release) {
-  const copy = snapshot(dir, release)
+/** Finds or makes the copy of the release branch's head, and points `last-fetch` at it. */
+function publishRelease({ dir, url, git }) {
+  const remote = gitOut(git, ["ls-remote", url, "refs/heads/release"], PROBE_MS).split(/\s/u)[0]
+  if (!COMMIT.test(remote)) throw new Error("the release branch was not found")
+  let copy = snapshot(dir, remote)
   if (!existsSync(copy.root)) {
     const staging = `${copy.root}.${process.pid}.tmp`
     try {
-      mkdirSync(path.dirname(copy.root), { recursive: true })
-      cpSync(path.join(own, "plugins", "desk"), path.join(staging, "plugins", "desk"), { recursive: true })
-      renameSync(staging, copy.root)
+      rmSync(staging, { recursive: true, force: true })
+      mkdirSync(path.dirname(staging), { recursive: true })
+      gitOut(git, ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--branch", "release", "--sparse", "--no-tags", url, staging], FETCH_MS)
+      gitOut(git, ["-C", staging, "sparse-checkout", "set", "plugins/desk"], FETCH_MS)
+      // The branch may have moved since it was asked about, so the copy is named by what was cloned.
+      const cloned = gitOut(git, ["-C", staging, "rev-parse", "HEAD"], PROBE_MS)
+      if (!COMMIT.test(cloned)) throw new Error("the fetched release has no valid commit")
+      copy = snapshot(dir, cloned)
+      rmSync(path.join(staging, ".git"), { recursive: true, force: true })
+      try {
+        renameSync(staging, copy.root)
+      } catch (error) {
+        // Another runner moved the same release in first.
+        if (!existsSync(copy.root)) throw error
+      }
     } finally {
       rmSync(staging, { recursive: true, force: true })
     }
@@ -144,7 +129,7 @@ function publishCopy(dir, own, release) {
   const stamp = path.join(dir, "last-fetch")
   const pending = `${stamp}.${process.pid}.tmp`
   try {
-    writeFileSync(pending, release)
+    writeFileSync(pending, copy.release)
     renameSync(pending, stamp)
   } finally {
     rmSync(pending, { force: true })
@@ -152,7 +137,7 @@ function publishCopy(dir, own, release) {
   return copy
 }
 
-/** Publish current before checking leases: any reader that saw an older pointer registered itself before this scan. */
+/** Removes copies nothing runs from. `last-fetch` already names `current`, so a runner still using another copy showed itself in `runners/` before this looks. */
 function pruneCopies(dir, current, runner) {
   let busy = false
   for (const name of readdirSync(path.join(dir, "runners"))) {
@@ -167,128 +152,47 @@ function pruneCopies(dir, current, runner) {
   }
   if (busy) return
   for (const name of readdirSync(path.join(dir, "releases"))) {
-    if (COMMIT.test(name) && name !== current) rmSync(path.join(dir, "releases", name), { recursive: true, force: true })
+    const cloning = STAGING.exec(name)
+    if (cloning ? !alive(Number(cloning[1])) : COMMIT.test(name) && name !== current) rmSync(path.join(dir, "releases", name), { recursive: true, force: true })
   }
+  // What an earlier Desk kept here: its shared clone and the lock around it.
+  for (const name of ["desk-release", "fetch.lock"]) rmSync(path.join(dir, name), { recursive: true, force: true })
 }
 
-function lockPid(lock) {
+/** The current copy when it was looked up in the last minute, else the release branch's head, else the current copy with the reason. */
+function latestCopy({ dir, url, git, now, runner }) {
+  const current = currentCopy(dir)
+  if (current) {
+    // Windows can stamp a file a moment ahead of the clock.
+    if (Math.abs(now() - statSync(path.join(dir, "last-fetch")).mtimeMs) < FRESH_MS) return current
+  }
   try {
-    return Number(readFileSync(path.join(lock, "pid"), "utf8"))
+    const copy = publishRelease({ dir, url, git })
+    pruneCopies(dir, copy.release, runner)
+    return copy
   } catch (error) {
-    if (error.code === "ENOENT") return NaN
+    if (current) return { ...current, fetchError: error.message }
     throw error
   }
 }
 
-function clearLockOwner(lock, marker, pid) {
-  if (marker) rmSync(path.join(lock, marker), { force: true })
-  if (lockPid(lock) === pid) rmSync(path.join(lock, "pid"), { force: true })
-  try {
-    // Never rename or recursively remove this shared name: an earlier stale observation may now refer to a new owner.
-    rmdirSync(lock)
-  } catch (error) {
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error
-  }
-}
-
-/** Reclaim only uniquely named dead owners. A replacement's marker prevents removal of its directory. */
-function takeLock(lock, now) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let created = false
-    try {
-      mkdirSync(path.dirname(lock), { recursive: true })
-      mkdirSync(lock)
-      created = true
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error
-    }
-    if (created) {
-      const marker = `owner-${process.pid}-${randomUUID()}`
-      try {
-        writeFileSync(path.join(lock, marker), "")
-        // A reaper may have removed the still-empty directory between mkdir and this write.
-        if (readdirSync(lock).some((name) => name !== marker)) {
-          rmSync(path.join(lock, marker), { force: true })
-          return null
-        }
-        writeFileSync(path.join(lock, "pid"), String(process.pid))
-        return () => clearLockOwner(lock, marker, process.pid)
-      } catch (error) {
-        rmSync(path.join(lock, marker), { force: true })
-        if (error.code === "ENOENT") return null
-        throw error
-      }
-    }
-    try {
-      const names = readdirSync(lock)
-      const owner = lockPid(lock)
-      const age = Math.abs(now() - statSync(lock).mtimeMs)
-      const markers = names.filter((name) => LOCK_OWNER.test(name))
-      if (names.some((name) => name !== "pid" && !LOCK_OWNER.test(name))) return null
-      if (markers.some((name) => alive(Number(LOCK_OWNER.exec(name)[1])))) return null
-      if (Number.isInteger(owner) && owner > 0 ? alive(owner) : !markers.length && age < 5000) return null
-      for (const marker of markers) rmSync(path.join(lock, marker), { force: true })
-      clearLockOwner(lock, null, owner)
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error
-    }
-  }
-  return null
-}
-
-/** Single-flight fetch: a recent publication or a busy fetch uses the last complete snapshot without reading the Git checkout. */
-function fetchOnce({ dir, own, url, git, now, runner }) {
-  const stamp = path.join(dir, "last-fetch")
-  const fresh = () => {
-    try {
-      const age = now() - statSync(stamp).mtimeMs
-      return age >= 0 && age < FRESH_MS && currentCopy(dir) !== null
-    } catch {
-      return false
-    }
-  }
-  if (fresh()) return currentCopy(dir)
-  const release = takeLock(path.join(dir, "fetch.lock"), now)
-  if (!release) return currentCopy(dir)
-  try {
-    if (fresh()) return currentCopy(dir)
-    let remote
-    let fetchError
-    try {
-      remote = fetchRelease({ own, url, git })
-    } catch (error) {
-      const current = currentCopy(dir)
-      if (current) return { ...current, fetchError: error.message }
-      remote = headOf(own, git)
-      if (!remote) throw error
-      fetchError = error.message
-    }
-    const copy = publishCopy(dir, own, remote)
-    pruneCopies(dir, remote, runner)
-    return { ...copy, fetchError }
-  } finally {
-    release()
-  }
-}
-
-/** Resolves the script, pins its snapshot until the child exits, and passes its commit as DESK_DRAINS_RELEASE. */
+/** Resolves the script, shows this runner until the child exits so its copy is kept, and passes its commit as DESK_DRAINS_RELEASE. */
 export function launch({ argv, env = process.env, home = homedir(), spawn = spawnSync, git = runGit, stderr = process.stderr, execPath = process.execPath, now = () => new Date() }) {
   const dir = stateDir(env, home)
   const runner = `${process.pid}-${randomUUID()}`
-  const leases = path.join(dir, "runners")
-  mkdirSync(leases, { recursive: true })
-  writeFileSync(path.join(leases, runner), "")
+  const shown = path.join(dir, "runners", runner)
+  mkdirSync(path.dirname(shown), { recursive: true })
+  writeFileSync(shown, "")
   try {
-    return launchWithLease({ argv, env, home, spawn, git, stderr, execPath, now, dir, runner })
+    return runRelease({ argv, env, home, spawn, git, stderr, execPath, now, dir, runner })
   } finally {
-    rmSync(path.join(leases, runner), { force: true })
+    rmSync(shown, { force: true })
   }
 }
 
-function launchWithLease({ argv, env, home, spawn, git, stderr, execPath, now, dir, runner }) {
+function runRelease({ argv, env, home, spawn, git, stderr, execPath, now, dir, runner }) {
   const cache = env.AGENCY_PLUGIN_CACHE ?? path.join(home, ".local", "agency", "plugins", "cache")
   const lastGood = path.join(dir, "last-good-script")
-  const own = path.join(dir, "desk-release")
   const complain = (code, text) => {
     const line = `${now().toISOString()} ${code}: ${text}`
     stderr.write(`${line}\n`)
@@ -298,11 +202,10 @@ function launchWithLease({ argv, env, home, spawn, git, stderr, execPath, now, d
   let copy = null
   let fetchError = null
   try {
-    copy = fetchOnce({ dir, own, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git, now, runner })
+    copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git, now, runner })
     fetchError = copy?.fetchError
   } catch (error) {
     fetchError = error.message
-    copy = currentCopy(dir)
   }
   let release = copy?.release
   let script

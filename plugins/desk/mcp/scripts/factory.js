@@ -610,7 +610,7 @@ const text = (result) => JSON.stringify(result)
 const exitFor = (ok) => (ok ? "ok" : "error")
 // A result that did nothing because the machine has not opted in, or because another process holds the lock, is a refusal: exit 1 so a caller
 // that checks the status can tell it from work done. A finalize result is refused when any of its jobs was.
-const REFUSED_RESULTS = new Set(["not_opted_in", "locked", "busy"])
+const REFUSED_RESULTS = new Set(["not_opted_in", "busy"])
 const refusedOne = (result) => Object(result).ok === false || REFUSED_RESULTS.has(Object(result).result)
 export const outcome = (result) => exitFor(!(refusedOne(result) || Object.values(Object(Object(result).jobs)).some(refusedOne)))
 const noFailures = (result) => exitFor(!(Object(result).failed > 0))

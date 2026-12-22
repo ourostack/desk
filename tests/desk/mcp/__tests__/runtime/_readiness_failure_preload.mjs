@@ -11,7 +11,7 @@ import { isMainThread, workerData } from "node:worker_threads"
 const marker = "[readiness-failure] "
 const sourceRoot = new URL("../../../../../plugins/desk/mcp/src/", import.meta.url).href
 const methods = new Set(["client", "server", "journal", "mirror", "worker", "recordChange", "markUncertain", "status", "handshake", "beginConvergence", "tools/call", "tools/list"])
-const phaseNames = new Set(["inspecting_runtime_pack", "restoring_runtime_dependencies", "mirroring_source", "waiting_for_publication_lock", "building"])
+const phaseNames = new Set(["inspecting_runtime_pack", "restoring_runtime_dependencies", "mirroring_source", "building"])
 const spans = ["protect", "build", "copy", "stage", "dest", "rename"]
 const events = new Set(["cov", "unknown", "limited", "phase", "start", "send", "recv", "done", "reply", "timeout", ...spans.flatMap(name => [name + ".begin", name + ".end", name + ".ok", name + ".throw"])])
 const roles = new Set(["m", "w", "c", "l", "t"])
@@ -67,10 +67,7 @@ export const isMirror = value => typeof value === "string" && value.replaceAll("
 export function normalizePhase(value) {
   if (typeof value !== "string") return null
   if (phaseNames.has(value)) return value
-  for (const name of ["waiting_for_publication_lock", "building"]) {
-    if (value.startsWith(name + ":")) return name
-  }
-  return null
+  return value.startsWith("building:") ? "building" : null
 }
 
 export function forwardPhase(onPhase, phase) {

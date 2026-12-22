@@ -38,6 +38,7 @@ import { isHeadlessFactorySession } from "./headless-flag.js"
 import { MAX_HEADLESS_JOBS_PER_DAY } from "./headless.js"
 import { evaluationQuotaOpen } from "./headless-ledger.js"
 import { dueStep } from "./loop-status.js"
+import { processAlive } from "./process-lock.js"
 import { factoryStateRoot, listEvaluationRequests, readStatus, updateStatus } from "./outbox.js"
 import { contextEvaluationDue } from "./context-run.js"
 
@@ -135,8 +136,11 @@ async function workerRunning(root, now) {
     if (!(await fsp.lstat(locks)).isDirectory()) {
       throw Object.assign(new Error("Make the factory loop locks path a directory: it is not one"), { code: "evaluate_kick_make_the_factory_loop_locks" })
     }
-    const stat = await fsp.lstat(path.join(locks, LOOP_LOCK_NAME))
-    return now - stat.mtimeMs < KICK_LOCK_AGE_MS
+    const file = path.join(locks, LOOP_LOCK_NAME)
+    if (now - (await fsp.lstat(file)).mtimeMs >= KICK_LOCK_AGE_MS) return false
+    let pid = null
+    try { pid = JSON.parse(await fsp.readFile(file, "utf8")).pid } catch { /* not named yet */ }
+    return !Number.isSafeInteger(pid) || pid <= 0 || processAlive(pid)
   } catch (error) {
     if (error.code === "ENOENT") return false
     throw error

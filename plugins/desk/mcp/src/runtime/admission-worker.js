@@ -4,8 +4,7 @@
 //
 // The worker imports only dependency-free modules and never loads a native addon: a worker that ended with better-sqlite3 or sqlite-vec loaded on it crashed the whole server (SIGSEGV in the worker's teardown on macOS, 0xC0000005 on Windows). It never imports index.js, which would start Desk inside the worker.
 
-import { existsSync, readFileSync } from "node:fs"
-import * as path from "node:path"
+import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { parentPort, Worker, workerData } from "node:worker_threads"
 import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
@@ -19,9 +18,6 @@ import {
   resolveStartupSourceIdentity,
   resolveStartupStateBranch,
 } from "./startup-resolve.js"
-
-// The lock path, then optionally the exact detail bootstrap.js appends. Anchoring the tail to its known forms keeps a path that itself holds " (" whole, as in "Program Files (x86)".
-const LOCK_TIMEOUT = /^atomic publication lock timed out: (.+?)(?: \((?:held by pid \d+, (?:which is still running, so its build is taking longer than the wait|which has exited)|no readable owner record); waited \d+ ms\))?$/u
 
 /** The root and activation inputs of one admission attempt. Failures are returned, not thrown: `rootError` stops admission, `activationError` stops it after the root. */
 export function resolveAdmissionInputs({ args, env, cwd, homeDir, injectedReadinessPolicy }) {
@@ -73,22 +69,9 @@ export function prepareRuntimeInputs({
   try {
     prepared = prepare({ mcpRoot, env, runtimeCacheDir, sourceIdentity, onPhase })
   } catch (error) {
-    return { inspection, restoreError: { ...serializeError(error), ...publicationLock(error) } }
+    return { inspection, restoreError: serializeError(error) }
   }
   return { inspection, prepared }
-}
-
-// A restore that timed out on another process's publication lock: name the lock and, when its owner record says, the process holding it.
-function publicationLock(error) {
-  const match = LOCK_TIMEOUT.exec(error?.message ?? "")
-  if (!match) return {}
-  let pid = null
-  try {
-    pid = JSON.parse(readFileSync(path.join(match[1], "owner.json"), "utf8")).pid ?? null
-  } catch {
-    // The owner record is gone or unreadable: the lock is still named.
-  }
-  return { lock: { dir: match[1], pid } }
 }
 
 const JOBS = { resolve: resolveAdmissionInputs, runtime: prepareRuntimeInputs }

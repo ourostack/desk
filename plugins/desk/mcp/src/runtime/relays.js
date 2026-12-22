@@ -6,11 +6,11 @@
 // head that is behind its base. Like `drains.js poll`, no model turn is spent: each poll reads GitHub
 // with conditional requests (an unchanged answer is a free 304) and acts. See docs/relays.md.
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome, quotaHold, readDrainConfig, readDrainStates } from "./drains.js"
-import { assertNotRealStateUnderTest } from "./test-state-guard.js"
+import { movedSince, readStates, savePolled, writeStates } from "./poll-state.js"
 
 const DEFAULT_EVERY_SECONDS = 30
 const MIN_EVERY_SECONDS = 10
@@ -53,7 +53,7 @@ const PLACEHOLDER = /\{\{\s*run\.(\w+)\s*\}\}/gu
 
 export function relayPaths(options) {
   const home = drainsHome(options)
-  return { config: path.join(home, "relays.json"), state: path.join(home, "relays-state.json"), lock: path.join(home, "relays.lock") }
+  return { config: path.join(home, "relays.json"), state: path.join(home, "relays-state.json") }
 }
 
 function problem(code, thing, probably, look, fix) {
@@ -175,22 +175,7 @@ export function readRelayConfig(file) {
 
 // ── State ──
 
-export function readRelayStates(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"))
-    return isObject(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeRelayStates(file, states) {
-  assertNotRealStateUnderTest(path.dirname(file))
-  mkdirSync(path.dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(states, null, 2)}\n`)
-  renameSync(temporary, file)
-}
+export const readRelayStates = readStates
 
 function note(state, now, event) {
   state.history = [...state.history, { at: new Date(now).toISOString(), ...event }].slice(-HISTORY)
@@ -310,6 +295,10 @@ async function runDispatch(relay, state, ctx) {
   }
   if (state.retryAt && ctx.now < Date.parse(state.retryAt)) {
     state.waitingOn = `a fire GitHub refused, to be tried again after ${state.retryAt}`
+    return
+  }
+  if (ctx.moved()) {
+    state.waitingOn = `another poll that is handling head ${short(sha)}`
     return
   }
   let target
@@ -871,10 +860,14 @@ function recordSpend(state, meter, now) {
 export async function pollRelays({ paths, drainFiles, connect, now, signedIn = () => [] }) {
   const relays = readRelayConfig(paths.config)
   const stored = readRelayStates(paths.state)
-  const states = Object.fromEntries(relays.map((relay) => [relay.name, stored[relay.name]?.type === relay.type ? stored[relay.name] : { type: relay.type, cache: {}, history: [], ...(relay.type === "merge-when-green" ? { prs: {} } : {}) }]))
+  const states = Object.fromEntries(relays.map((relay) => [relay.name, stored[relay.name]?.type === relay.type ? structuredClone(stored[relay.name]) : { type: relay.type, cache: {}, history: [], ...(relay.type === "merge-when-green" ? { prs: {} } : {}) }]))
   const drains = safely(() => readDrainConfig(drainFiles.config), [])
   const drainStates = safely(() => readDrainStates(drainFiles.state), {})
-  const save = () => writeRelayStates(paths.state, states)
+  // A fire or a merge happened, so its relay's entry is written over whatever another poll left there.
+  const save = (name) => {
+    writeStates(paths.state, { ...readRelayStates(paths.state), [name]: states[name] })
+    stored[name] = structuredClone(states[name])
+  }
   const connections = new Map()
   const connectOnce = (account) => {
     if (!connections.has(account ?? "")) connections.set(account ?? "", connect(account, account ? { login: account } : {}))
@@ -977,7 +970,7 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     try {
       api = await connectOnce(account)
       if (readAccount) readApi = await connectOnce(readAccount)
-      const ctx = { api: metered(api, meter), ...(readApi ? { readApi: metered(readApi, meter) } : {}), now, save, touched: new Set() }
+      const ctx = { api: metered(api, meter), ...(readApi ? { readApi: metered(readApi, meter) } : {}), now, save: () => save(relay.name), moved: () => movedSince(paths.state, stored, relay.name), touched: new Set() }
       await RUNNERS[relay.type](relay, state, ctx)
       forget(state, ctx.touched)
       state.lastOkAt = new Date(now).toISOString()
@@ -994,7 +987,7 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     recordSpend(state, meter, now)
     state.lastPollAt = new Date(now).toISOString()
   }))
-  save()
+  savePolled(paths.state, stored, states)
   const apis = await Promise.all([...connections.values()].map((connection) => connection.catch(() => null)))
   const calls = apis.reduce((sum, api) => sum + (api ? api.calls().total : 0), 0)
   const spent = relays.reduce((sum, relay) => sum + (states[relay.name].lastPoll?.at === new Date(now).toISOString() ? states[relay.name].lastPoll.counted : 0), 0)

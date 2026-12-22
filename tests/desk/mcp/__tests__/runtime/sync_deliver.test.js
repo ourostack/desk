@@ -6,12 +6,13 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs, existsSync, writeFileSync } from "node:fs"
+import { promises as fs, existsSync, mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { blockedWords, catchUpBehind, deliver, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -1023,7 +1024,68 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit: offline, fileProblem: () => assert.fail("not filed") }), { result: "blocked", reason: "unreachable", unpushed: null })
 })
 
-test("a commit made just after the worker's last check, while its own worker found the lock held, is still pushed", async () => {
+test("push workers that run at once deliver each commit once, and every one of them ends well", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T12:00:00Z", progress: ["started", "here"] }), "first")
+  await commit(desk, "tasks/b.md", "b\n", "second")
+  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/sync-push.js", import.meta.url))
+  const ends = await Promise.all([1, 2, 3].map(() => new Promise((resolve) => {
+    const child = spawn(process.execPath, [script, "--root", desk, "--debounce-ms", "0"], { stdio: ["ignore", "ignore", "pipe"] })
+    let said = ""
+    child.stderr.on("data", (chunk) => { said += chunk })
+    child.on("close", (code) => resolve({ code, said }))
+  })))
+  assert.deepEqual(ends.map((end) => end.code), [0, 0, 0], JSON.stringify(ends))
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "first", "elsewhere", "seed notes", "seed card"])
+  assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+})
+
+test("a rebuilt commit takes its date from the commits it is built from, so every worker builds the same one", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/remote.md", "advance\n", "advance base")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
+  const later = Number(git(desk, ["log", "-1", "--format=%ct"])) + 5000
+  const amended = spawnSync("git", ["-C", desk, "commit", "-q", "--amend", "--no-edit"], { encoding: "utf8", env: { ...process.env, GIT_COMMITTER_DATE: `@${later} +0000` } })
+  assert.equal(amended.status, 0, amended.stderr)
+  assert.equal(deliver({ root: desk }).state, "delivered")
+  assert.equal(Number(bare(origin, ["log", "-1", "--format=%ct", "main"])), later)
+})
+
+test("a rebuilt commit whose sources' dates Git cannot read is still delivered", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/remote.md", "advance\n", "advance base")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
+  const noDates = intercept((args) => args.includes("--format=%ct"), () => ({ status: 128, stdout: "", stderr: "read failed" }))
+  assert.equal(deliver({ root: desk, spawnGit: noDates }).state, "delivered")
+  assert.equal(subjectsOnOrigin(origin)[0], "desk: save")
+})
+
+test("a fetch that loses the tracking branch to another worker's fetch uses what that one fetched", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
+  const lost = intercept((args) => args.includes("fetch"), () => ({ status: 1, stdout: "", stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at 1 but expected 2" }))
+  assert.equal(deliver({ root: desk, spawnGit: lost }).state, "delivered")
+  assert.equal(subjectsOnOrigin(origin)[0], "desk: save")
+})
+
+test("a delivery clears the worktrees of push workers that ended, and leaves a running one's alone", async () => {
+  const { desk } = await mkShared()
+  const env = process.env
+  const ended = spawnSync(process.execPath, ["-e", ""]).pid
+  const left = deliveryPaths({ root: desk, env, pid: ended })
+  const running = deliveryPaths({ root: desk, env, pid: process.ppid })
+  for (const dir of [left.tree, left.scratch, running.tree]) mkdirSync(dir, { recursive: true })
+  assert.equal(deliver({ root: desk, env }).state, "nothing")
+  assert.deepEqual([left.tree, left.scratch, running.tree].map((dir) => existsSync(dir)), [false, false, true])
+})
+
+test("a commit made just after the worker's last check, is still pushed", async () => {
   const { origin, desk } = await mkShared()
   await commit(desk, "tasks/a.md", "a\n", "a")
   let injected = false

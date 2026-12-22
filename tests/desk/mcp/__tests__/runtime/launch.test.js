@@ -6,9 +6,10 @@ import fs, { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
-import { removeTree } from "../_remove_tree.js"
+import { removeTree, removeTreeSync } from "../_remove_tree.js"
+import { drainsHome } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { claimCard, leaseRef, leaseStatus } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
+import { showSession } from "./_org_launch_helpers.js"
 import { defaultLaunchMission, overlayVerifyFiles, parseObserverReport, runLaunch, validateLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -291,7 +292,6 @@ test("happy path on copilot mock executes real worker + blind observer, updates 
   assert.equal(r1.host, "copilot")
   assert.equal(r1.workerSpawned, true)
   assert.equal(r1.observerSpawned, true)
-  assert.equal(r1.leasesMutated, 1)
   assert.equal(r1.roles.worker.name, "desk:worker")
   assert.equal(r1.roles.observer.name, "desk:observer")
   assert.equal(r1.roles.independent, true)
@@ -349,7 +349,6 @@ test("happy path on copilot mock executes real worker + blind observer, updates 
   assert.equal(r2.action, "resumed_verified")
   assert.equal(r2.workerSpawned, false)
   assert.equal(r2.observerSpawned, false)
-  assert.equal(r2.leasesMutated, 0)
   assert.equal(r2.progress.count, 1)
 
   // Cold rerun #2 (pilot finding): completely independent cold second reader on another host passing ONLY --desk and --repo (zero hints!).
@@ -365,7 +364,6 @@ test("happy path on copilot mock executes real worker + blind observer, updates 
   assert.equal(r3.action, "resumed_verified")
   assert.equal(r3.workerSpawned, false)
   assert.equal(r3.observerSpawned, false)
-  assert.equal(r3.leasesMutated, 0)
   assert.equal(r3.target.headCommit, r1.target.headCommit)
   assert.equal(readFileSync(logFile, "utf8").trim().split("\n").length, 2)
 
@@ -376,7 +374,7 @@ test("happy path on copilot mock executes real worker + blind observer, updates 
   assert.equal(rTemp.workspace.workspace, null)
 })
 
-test("concurrent unmodified cold starts before any result exists elect strictly one worker via Git CAS and hold the second with zero duplicate work", async () => {
+test("two hosts that launch the same job together publish it once, and the other one stands down", async () => {
   const workspace = scratch("launch-concurrent-")
   const logFile = path.join(scratch("launch-conc-log-"), "invocations.jsonl")
   // Pre-seed ordinary shared repos by doing an empty-workspace dry init via a quick failed host check? No — seed cleanly with git!
@@ -432,23 +430,15 @@ test("concurrent unmodified cold starts before any result exists elect strictly 
     runLaunch({ desk: deskBare, repo: repoBare, host: "copilot", now: NOW, env, hostId: "host-b" }),
   ])
 
-  const winners = [a, b].filter((r) => r.ok)
-  const losers = [a, b].filter((r) => !r.ok)
-  assert.equal(winners.length, 1)
-  assert.equal(losers.length, 1)
-  assert.equal(winners[0].action, "executed_verified")
-  assert.equal(winners[0].workerSpawned, true)
-  assert.equal(losers[0].action, "held_unknown_writer")
-  assert.equal(losers[0].workerSpawned, false)
-  assert.equal(losers[0].observerSpawned, false)
-  assert.equal(losers[0].leasesMutated, 0)
-
-  const calls = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l))
-  assert.equal(calls.filter((c) => c.agent === "desk:worker").length, 1)
-  assert.equal(calls.filter((c) => c.agent === "desk:observer").length, 1)
+  assert.deepEqual([a, b].map((r) => r.action).filter((action) => action === "executed_verified").length, 1)
+  const other = [a, b].find((r) => r.action !== "executed_verified")
+  assert.ok(["left_to_owner", "stood_down"].includes(other.action), other.action)
+  assert.notEqual(other.target.published, true)
+  assert.equal(runGit(repoBare, ["rev-list", "--count", "main"], { bare: true }), "2")
+  assert.equal(runGit(deskBare, ["for-each-ref", "refs/seats/"], { bare: true }), "")
 })
 
-test("wrong-output and declared-success controls fail closed, leave target repo untouched, mark task blocked, and hold reruns as stopped writer", async () => {
+test("wrong-output and declared-success controls fail closed, leave target repo untouched, mark task blocked, and hold reruns on the blocked card", async () => {
   const workspace = scratch("launch-wrong-")
   const wrongLog = path.join(scratch("launch-wrong-log-"), "calls.jsonl")
   // Key 1 (deterministic check) rejects immediately without wasting an observer spawn!
@@ -482,13 +472,12 @@ test("wrong-output and declared-success controls fail closed, leave target repo 
   assert.match(taskMd, /status:\s*blocked/u)
   assert.equal(taskMd.includes("evidence:"), false)
 
-  // Cold rerun after rejected/stopped writer MUST stay held (zero duplicate workers, zero lease mutations!).
+  // The card says blocked, so a rerun starts nothing.
   const r2 = await runLaunch({ workspace, host: "copilot", now: NOW + 10_000, env, hostId: "host-b" })
   assert.equal(r2.ok, false)
-  assert.equal(r2.action, "held_stopped_writer")
+  assert.equal(r2.action, "held_unauditable_effect")
   assert.equal(r2.workerSpawned, false)
   assert.equal(r2.observerSpawned, false)
-  assert.equal(r2.leasesMutated, 0)
   assert.equal(r2.progress.count, 0)
 })
 
@@ -522,7 +511,7 @@ test("two-key jidoka catches every worker failure mode and every observer failur
   const attackWs = scratch("launch-attack-")
   const attackSeed = makeMockCli({ host: "copilot", workerBehavior: "no_commit" })
   await runLaunch({ workspace: attackWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: attackSeed }) })
-  // Fresh workspace seeded with git so no prior lease exists, then worker pushes a rogue ref to repo.git.
+  // Fresh workspace seeded with git then worker pushes a rogue ref to repo.git.
   const ws2 = scratch("launch-attack2-")
   const rogueTarget = path.join(ws2, "repo.git")
   const attackCli = makeMockCli({ host: "copilot", workerBehavior: "mutate_shared", sharedRepoForAttack: rogueTarget })
@@ -613,7 +602,6 @@ test("offsite ordinary completion without observer log triggers read-only blind 
   assert.equal(resumedObs.action, "resumed_verified")
   assert.equal(resumedObs.workerSpawned, false)
   assert.equal(resumedObs.observerSpawned, true)
-  assert.equal(resumedObs.leasesMutated, 0)
   assert.equal(resumedObs.verification.persistedObserverRecord, true)
 
   // Pull persisted desk.git commit before writing conflicting observer log.
@@ -640,7 +628,6 @@ test("offsite ordinary completion without observer log triggers read-only blind 
   assert.equal(conflictLog.holdReason, "declared_done_observer_rejected_in_log")
   assert.equal(conflictLog.workerSpawned, false)
   assert.equal(conflictLog.observerSpawned, false)
-  assert.equal(conflictLog.leasesMutated, 0)
 
   // Tamper target repo HEAD while task.md still claims done -> declared_done_commit_mismatch!
   runGit(editDir, ["clone", "-q", path.join(ws, "repo.git"), "repo"])
@@ -733,7 +720,7 @@ test("offsite ordinary completion without observer log triggers read-only blind 
   assert.equal(missingCard.holdReason, "card_missing")
 })
 
-test("pre-existing active, stopped, unknown leases and publication fencing/conflict paths all fail closed", async () => {
+test("a job another live session is on is left alone, and unusable repositories are refused", async () => {
   const ws = scratch("launch-leases-held-")
   const copCli = makeMockCli({ host: "copilot" })
   const env = cleanEnv({ DESK_COPILOT_CLI: copCli })
@@ -749,17 +736,20 @@ test("pre-existing active, stopped, unknown leases and publication fencing/confl
   runGit(path.join(tmp, "repo"), ["commit", "-q", "-m", "Break"])
   runGit(path.join(tmp, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
-  // Inject an external claim on refs/leases/<sha256> from an offsite host.
-  runGit(tmp, ["clone", "-q", path.join(ws, "desk.git"), "desk"])
-  const deskClone = path.join(tmp, "desk")
-  await claimCard({ authority: deskClone, host: "remote-host", card: mBase.card, owner: "remote-sess", now: NOW, env, push: () => ({ state: "none" }) })
-  const unknownHeld = await runLaunch({ workspace: ws, host: "copilot", now: NOW, env, hostId: "local-host" })
-  assert.equal(unknownHeld.ok, false)
-  assert.equal(unknownHeld.action, "held_unknown_writer")
-  assert.equal(unknownHeld.workerSpawned, false)
-  assert.equal(unknownHeld.leasesMutated, 0)
+  showSession(path.join(ws, "desk.git"), mBase.card)
+  const elsewhere = await runLaunch({ workspace: ws, host: "copilot", now: NOW, env, hostId: "local-host" })
+  assert.equal(elsewhere.action, "left_to_owner")
+  assert.equal(elsewhere.holdReason, "running_on:other-host")
+  assert.equal(elsewhere.workerSpawned, false)
 
-  // Clean non-bare clones with local bare origin (and file:// origin) are accepted; dirty/unpushed/remote clones are rejected.
+  // The same session, showing nothing new for longer than the window, is not on it any more.
+  const seenFile = path.join(drainsHome({ env }), "seats-seen.json")
+  const sightings = JSON.parse(readFileSync(seenFile, "utf8"))
+  writeFileSync(seenFile, JSON.stringify(Object.fromEntries(Object.entries(sightings).map(([ref, seen]) => [ref, { ...seen, at: seen.at - 11 * 60_000 }]))))
+  const restarted = await runLaunch({ workspace: ws, host: "copilot", now: NOW, env, hostId: "local-host" })
+  assert.equal(restarted.action, "executed_verified")
+
+  // Clean non-bare clones with local bare origin (and file:// origin) are accepted; dirty/unpushed clones are rejected.
   const bareWs = scratch("launch-nonbare-")
   const nonBareRes = await runLaunch({ workspace: bareWs, host: "copilot", now: NOW, env })
   assert.equal(nonBareRes.ok, true)
@@ -792,20 +782,88 @@ test("pre-existing active, stopped, unknown leases and publication fencing/confl
 
   runGit(path.join(cloneWrap, "desk-clone"), ["remote", "remove", "origin"])
   await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "desk-clone"), repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
-  runGit(path.join(cloneWrap, "desk-clone"), ["remote", "add", "origin", "https://github.com/example/nope.git"])
-  await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "desk-clone"), repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
-  runGit(path.join(cloneWrap, "desk-clone"), ["remote", "set-url", "origin", path.join(cloneWrap, "repo-clone")])
-  await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "desk-clone"), repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
+  const pushedClone = path.join(cloneWrap, "pushed-clone")
+  runGit(cloneWrap, ["clone", "-q", path.join(bareWs, "desk.git"), "pushed-clone"])
+  runGit(pushedClone, ["remote", "set-url", "origin", path.join(cloneWrap, "repo-clone")])
+  await assert.rejects(() => runLaunch({ desk: pushedClone, repo: path.join(bareWs, "repo.git"), env }), /is not a local bare Git repository/u)
+  // A Git URL, given directly or as a clone's origin, goes to git as it is.
+  const url = "https://127.0.0.1:1/desk.git"
+  runGit(pushedClone, ["remote", "set-url", "origin", url])
+  for (const desk of [url, pushedClone]) {
+    await assert.rejects(() => runLaunch({ desk, repo: path.join(bareWs, "repo.git"), env }), (error) => hasCode("launch-git-failed")(error) && error.message.includes("127.0.0.1"))
+  }
   await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "does-not-exist"), repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
   const notGit = scratch("launch-not-git-")
   await assert.rejects(() => runLaunch({ desk: notGit, repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
+})
+
+test("a job whose owner or activity cannot be read is held, and says which", async () => {
+  const env = cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot" }) })
+  const failing = (matches) => (cmd, args, opts) => (matches(cmd, args) ? { status: 1, stdout: "", stderr: "unreachable" } : spawnSync(cmd, args, opts))
+  const mission = { ...defaultLaunchMission(), work: "https://github.com/o/r/issues/12" }
+  for (const [spawnSyncImpl, reason, status] of [
+    [failing((cmd) => cmd === "gh"), /^owner_unreadable:unreachable/u, /gh could not read https:\/\/github\.com\/o\/r\/issues\/12/u],
+    [(cmd, args, opts) => (cmd === "gh" ? { status: 0, stdout: "" } : failing((_, a) => a.some((arg) => arg.startsWith("+refs/seats/")))(cmd, args, opts)), /^activity_unreadable:/u, /git could not fetch or push the Desk/u],
+  ]) {
+    const held = await runLaunch({ mission, host: "copilot", now: NOW, env, spawnSyncImpl })
+    assert.equal(held.action, "held_owner_unreadable")
+    assert.equal(held.workerSpawned, false)
+    assert.match(held.holdReason, reason)
+    assert.match(held.status[0], status)
+  }
+})
+
+test("two launches that seed one workspace together both use the repositories that got there first", async () => {
+  const env = cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot" }) })
+  const first = scratch("launch-seed-first-")
+  assert.equal((await runLaunch({ workspace: first, host: "copilot", now: NOW, env })).action, "executed_verified")
+  const whileSeeding = (act) => (cmd, args, opts) => {
+    const run = spawnSync(cmd, args, opts)
+    if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "desk" && path.basename(path.dirname(args[1])).startsWith(".seed-")) act(path.dirname(args[1]))
+    return run
+  }
+  const workspace = scratch("launch-seed-second-")
+  const second = await runLaunch({ workspace, host: "copilot", now: NOW, env, spawnSyncImpl: whileSeeding(() => {
+    for (const name of ["desk.git", "repo.git"]) cpSync(path.join(first, name), path.join(workspace, name), { recursive: true })
+  }) })
+  assert.equal(second.action, "resumed_verified")
+  assert.deepEqual(readdirSync(workspace).sort(), ["desk.git", "repo.git"])
+  await assert.rejects(() => runLaunch({ workspace: scratch("launch-seed-lost-"), host: "copilot", now: NOW, env, spawnSyncImpl: whileSeeding((dir) => removeTreeSync(path.join(dir, "desk.git"))) }), { code: "ENOENT" })
+})
+
+test("a branch that moved or vanished while the worker ran is never overwritten", async () => {
+  const env = cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot" }) })
+  let theirs = null
+  const moved = await runLaunch({ host: "copilot", now: NOW, env, spawnSyncImpl: (cmd, args, opts) => {
+    if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      const repo = runGit(args[1], ["remote", "get-url", "origin"])
+      theirs = runGit(repo, ["-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit-tree", "main^{tree}", "-p", "main", "-m", "theirs"], { bare: true })
+      runGit(repo, ["update-ref", "refs/heads/main", theirs], { bare: true })
+      const run = spawnSync(cmd, args, opts)
+      assert.equal(runGit(repo, ["rev-parse", "main"], { bare: true }), theirs)
+      return run
+    }
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.ok(theirs)
+  assert.equal(moved.action, "stood_down")
+  assert.equal(moved.holdReason, "branch_moved")
+  assert.equal(moved.target.published, false)
+
+  let looks = 0
+  const vanished = await runLaunch({ host: "copilot", now: NOW, env, spawnSyncImpl: (cmd, args, opts) => {
+    if (cmd === "git" && args.at(-2) === "ls-remote" && (looks += 1) === 2) runGit(args.at(-1), ["update-ref", "-d", "refs/heads/main"], { bare: true })
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(vanished.ok, false)
+  assert.match(vanished.holdReason, /unauthorized_shared_repo_mutation/u)
 })
 
 test("publication fencing, target push rejection, concurrent desk card modification, and spawn error paths fail closed", async () => {
   const copCli = makeMockCli({ host: "copilot" })
   const env = cleanEnv({ DESK_COPILOT_CLI: copCli })
 
-  // 1. Lease fenced right before publication (simulated by overwriting refs/leases/* during observer run).
+  // 1. An earlier session shows up while the worker runs: this one stands down before publishing.
   const wsFence = scratch("launch-fence-pub-")
   const mBase = defaultLaunchMission()
   await runLaunch({ workspace: wsFence, mission: { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }, host: "copilot", now: NOW, env })
@@ -824,17 +882,17 @@ test("publication fencing, target push rejection, concurrent desk card modificat
     now: NOW,
     env,
     spawnSyncImpl: (cmd, args, opts) => {
-      // Intercept verifyLease's ls-remote call after observer runs? Simpler: after observer runs, delete the lease ref!
       const res = spawnSync(cmd, args, opts)
       if (cmd === "git" && args.includes("diff") && args.includes("--name-status")) {
-        spawnSync("git", ["--git-dir", path.join(wsFence, "desk.git"), "update-ref", "-d", leaseRef(mBase.card)], { encoding: "utf8", windowsHide: true })
+        showSession(path.join(wsFence, "desk.git"), mBase.card)
       }
       return res
     },
   })
   assert.equal(fenceRes.ok, false)
-  assert.equal(fenceRes.action, "held_lease_fenced")
-  assert.match(fenceRes.holdReason, /lease_invalid_before_publish:no_lease/u)
+  assert.equal(fenceRes.action, "stood_down")
+  assert.equal(fenceRes.holdReason, "running_on:other-host")
+  assert.equal(fenceRes.target.published, false)
 
   // 2. Target push rejected because remote main moved right before target push.
   let pushCalls = 0
@@ -852,7 +910,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   })
   assert.equal(pushCalls, 1)
   assert.equal(targetPushFail.ok, false)
-  assert.equal(targetPushFail.holdReason, "target_push_rejected")
+  assert.equal(targetPushFail.holdReason, "target_push_rejected:! [rejected] stale info")
 
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0
@@ -1051,7 +1109,7 @@ test("validation, workspace safety guards, role presets, observer report parser,
   assert.equal(badFlags.code, 2)
 })
 
-test("coverage of active lease hold, win32 host resolution, output truncation, init lock contention, mission file loading, and edge git/card paths", async () => {
+test("coverage of win32 host resolution, output truncation, mission file loading, and edge git/card paths", async () => {
   const copCli = makeMockCli({ host: "copilot" })
   const env = cleanEnv({ DESK_COPILOT_CLI: copCli, NON_STRING: undefined })
 
@@ -1090,26 +1148,6 @@ test("coverage of active lease hold, win32 host resolution, output truncation, i
     () => runLaunch({ host: "copilot", env: cleanEnv({ PATH: dirOnlyBin }), spawnSyncImpl: realGitSpawn }),
     hasCode("launch-host-unavailable"),
   )
-
-  // 2. Active held lease (`state === "held"`) via active session history in leaseCopilotHome.
-  const activeWs = scratch("launch-active-held-")
-  await runLaunch({ workspace: activeWs, mission: { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }, host: "copilot", now: NOW, env })
-  const actTmp = scratch("launch-active-tmp-")
-  runGit(actTmp, ["clone", "-q", path.join(activeWs, "repo.git"), "repo"])
-  runGit(path.join(actTmp, "repo"), ["config", "user.name", "S"])
-  runGit(path.join(actTmp, "repo"), ["config", "user.email", "s@example.invalid"])
-  writeFileSync(path.join(actTmp, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(actTmp, "repo"), ["add", "-A"])
-  runGit(path.join(actTmp, "repo"), ["commit", "-q", "-m", "Break"])
-  runGit(path.join(actTmp, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
-  runGit(actTmp, ["clone", "-q", path.join(activeWs, "desk.git"), "desk"])
-  const leaseHome = scratch("launch-active-cophome-")
-  mkdirSync(path.join(leaseHome, "session-state", "active-sess"), { recursive: true })
-  writeFileSync(path.join(leaseHome, "session-state", "active-sess", "events.jsonl"), `${JSON.stringify({ type: "session.start", timestamp: new Date(NOW).toISOString() })}\n`)
-  await claimCard({ authority: path.join(actTmp, "desk"), host: "host-live", card: mBase.card, owner: "active-sess", now: NOW, env: { ...env, COPILOT_HOME: leaseHome }, push: () => ({ state: "none" }) })
-  const heldActive = await runLaunch({ workspace: activeWs, host: "copilot", now: NOW + 1000, env, hostId: "host-live", leaseCopilotHome: leaseHome })
-  assert.equal(heldActive.ok, false)
-  assert.equal(heldActive.action, "held_active_lease")
 
   // 3. Single-commit offsite completion (HEAD~1 absent -> baselineCommit null), missing log.md, done card missing evidence / recorded_at, and default branch fallback.
   const singleWs = scratch("launch-single-")
@@ -1292,17 +1330,12 @@ if (agent === "desk:worker") {
   })
   assert.equal(noCodeAsync.holdReason, "worker_exit_error_CHILD_ERROR")
 
-  // 6. Init lock contention retry & timeout, plus git command failure and blob export failure.
-  const lockWs = scratch("launch-lock-ws-")
-  const lockPath = path.join(lockWs, ".init.lock")
-  writeFileSync(lockPath, "99999\n")
-  await assert.rejects(() => runLaunch({ workspace: lockWs, initLockTimeoutMs: 60, env }), hasCode("launch-workspace-unsafe"))
-  // Lock clears while waiting -> succeeds!
-  setTimeout(() => { try { spawnSync(process.execPath, ["-e", "require('fs').rmSync(process.argv[1], { force: true })", lockPath]) } catch {} }, 40)
-  const lockCleared = await runLaunch({ workspace: lockWs, initLockTimeoutMs: 5000, host: "copilot", now: NOW, env })
-  assert.equal(lockCleared.ok, true)
+  // 6. Seed folders an earlier crash left behind do not stop a workspace from being made.
+  const lockWs = scratch("launch-seed-ws-")
+  mkdirSync(path.join(lockWs, ".seed-crashed"))
+  assert.equal((await runLaunch({ workspace: lockWs, host: "copilot", now: NOW, env })).ok, true)
 
-  // Non-EEXIST lock error propagates; runGit failure & blob export failure throw launch-git-failed; verify error reports error.message.
+  // runGit failure & blob export failure throw launch-git-failed; verify error reports error.message.
   await assert.rejects(() => runLaunch({
     host: "copilot",
     env,
@@ -1409,7 +1442,6 @@ if (agent === "desk:worker") {
   assert.equal(submodRes.holdReason, "submodule_not_allowed:vendor/sub")
   assert.equal(submodRes.workerSpawned, false)
   assert.equal(submodRes.observerSpawned, false)
-  assert.equal(submodRes.leasesMutated, 0)
 
   const preSymRes = await runLaunch({
     host: "copilot",
@@ -1428,7 +1460,6 @@ if (agent === "desk:worker") {
   assert.equal(preSymRes.holdReason, "symlink_not_allowed:evil-link")
   assert.equal(preSymRes.workerSpawned, false)
   assert.equal(preSymRes.observerSpawned, false)
-  assert.equal(preSymRes.leasesMutated, 0)
 
   // Unsafe tree path in ls-tree (backslash or dot-segment) holds fail-closed.
   const badTreePathRes = await runLaunch({
@@ -1602,7 +1633,6 @@ test("verify.files refuses overlap or host-filesystem aliasing with expected del
   assert.equal(preflightOverlap.holdReason, "verify_fixture_overlaps_repo_file:readme.md")
   assert.equal(preflightOverlap.workerSpawned, false)
   assert.equal(preflightOverlap.observerSpawned, false)
-  assert.equal(preflightOverlap.leasesMutated, 0)
   assert.equal(preflightOverlap.progress.count, 0)
 
   // 4. Direct overlayVerifyFiles unit proofs: expected/changed/repo overlap, parent symlink, target symlink, non-dir parent conflict, inode/hardlink alias, existing host file alias, and clean write.
@@ -1785,7 +1815,6 @@ test("reproduces cold-consumer blockers: dependency-free cold resume, non-ASCII 
   assert.equal(bareResumeJson.action, "resumed_verified")
   assert.equal(bareResumeJson.workerSpawned, false)
   assert.equal(bareResumeJson.observerSpawned, false)
-  assert.equal(bareResumeJson.leasesMutated, 0)
 
   const wrongCli = makeMockCli({ host: "copilot", workerBehavior: "wrong_output", observerBehavior: "always_verify" })
   const bareWrong = runBare(["launch", "--host", "copilot"], { DESK_COPILOT_CLI: wrongCli })
@@ -1929,7 +1958,6 @@ if (agent === "desk:worker") {
   assert.equal(vacRes.action, "held_unauditable_effect")
   assert.equal(vacRes.holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
   assert.equal(vacRes.workerSpawned, false)
-  assert.equal(vacRes.leasesMutated, 0)
 
   // 4. Existing --workspace child repos validated against the same boundaries as --desk/--repo (symlinks, non-bare, non-local remote, extra files, protected defaults even when env overrides set).
   const badWsRoot = scratch("launch-bad-ws-children-")
@@ -1941,19 +1969,12 @@ if (agent === "desk:worker") {
   symlinkSync(fakeRealDesk, path.join(symWs, "desk.git"), process.platform === "win32" ? "junction" : undefined)
   await assert.rejects(() => runLaunch({ workspace: symWs, env: cleanEnv({ DESK: fakeRealDesk }) }), hasCode("launch-workspace-unsafe"))
 
-  // Bare repo inside --workspace with a non-local remote, protected local remote, or non-bare child is refused; safe local file:// remote is allowed!
-  const remoteWs = path.join(badWsRoot, "remote-ws")
-  mkdirSync(remoteWs, { recursive: true })
-  runGit(remoteWs, ["init", "-q", "--bare", "-b", "main", "desk.git"])
-  runGit(remoteWs, ["init", "-q", "--bare", "-b", "main", "repo.git"])
-  runGit(path.join(remoteWs, "repo.git"), ["remote", "add", "origin", "https://github.com/example/forbidden.git"], { bare: true })
-  await assert.rejects(() => runLaunch({ workspace: remoteWs, env: cleanEnv() }), hasCode("launch-workspace-unsafe"))
-  runGit(path.join(remoteWs, "repo.git"), ["remote", "set-url", "origin", `file://${fakeRealDesk.replace(/\\/gu, "/")}`], { bare: true })
-  await assert.rejects(() => runLaunch({ workspace: remoteWs, env: cleanEnv({ DESK: fakeRealDesk }) }), hasCode("launch-workspace-unsafe"))
-  const safeRemoteDir = path.join(badWsRoot, "safe-mirror")
-  mkdirSync(safeRemoteDir, { recursive: true })
-  runGit(path.join(remoteWs, "repo.git"), ["remote", "set-url", "origin", safeRemoteDir], { bare: true })
-  await assert.rejects(() => runLaunch({ workspace: remoteWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) }), hasCode("launch-git-failed"))
+  // Repositories that hold no commits yet cannot be launched from.
+  const emptyWs = path.join(badWsRoot, "empty-ws")
+  mkdirSync(emptyWs, { recursive: true })
+  runGit(emptyWs, ["init", "-q", "--bare", "-b", "main", "desk.git"])
+  runGit(emptyWs, ["init", "-q", "--bare", "-b", "main", "repo.git"])
+  await assert.rejects(() => runLaunch({ workspace: emptyWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) }), hasCode("launch-git-failed"))
 
   const nonBareWs = path.join(badWsRoot, "nonbare-ws")
   mkdirSync(path.join(nonBareWs, "desk.git"), { recursive: true })
@@ -2006,7 +2027,7 @@ if (agent === "desk:worker") {
       if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
         return { status: 0, stdout: "---\n: [broken\n---\n", stderr: "" }
       }
-      if (cmd === "git" && args.includes("rev-parse") && args.includes("refs/heads/main") && args[0] === "--git-dir" && String(args[1]).endsWith("repo.git")) {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && String(args.at(-2)).endsWith("repo.git")) {
         return { status: 1, stdout: "", stderr: "" }
       }
       return spawnSync(cmd, args, opts)
@@ -2026,10 +2047,10 @@ if (agent === "desk:worker") {
     now: NOW,
     env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
     spawnSyncImpl: (cmd, args, opts) => {
-      if (cmd === "git" && (args.includes("show") || args.includes("rev-parse")) && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md")) && args[0] === "--git-dir") {
+      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).startsWith("refs/remotes/origin/main:"))) {
         return { status: 1, stdout: "", stderr: "missing" }
       }
-      if (cmd === "git" && args.includes("rev-parse") && args.includes("refs/heads/main") && args[0] === "--git-dir" && String(args[1]).endsWith("desk.git")) {
+      if (cmd === "git" && args.at(-1) === "refs/remotes/origin/main") {
         return { status: 1, stdout: "", stderr: "" }
       }
       return spawnSync(cmd, args, opts)
@@ -2138,7 +2159,6 @@ test("strict launch record validation rejects merge conflicts and trailing flow 
     assert.equal(res.holdReason, "card_unreadable")
     assert.equal(res.workerSpawned, false)
     assert.equal(res.observerSpawned, false)
-    assert.equal(res.leasesMutated, 0)
     assert.equal(res.progress.count, 0)
   }
 
@@ -2249,7 +2269,7 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(unreadablePreAudit.holdReason, "offsite_authority_changed:card_status_unreadable")
 
   // Simulate post-push audit finding target changed after push succeeded.
-  let showRefCount = 0
+  let targetLooks = 0
   const postTargetDrift = await runLaunch({
     workspace: ws,
     host: "copilot",
@@ -2257,9 +2277,10 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
     env,
     spawnSyncImpl: (cmd, args, opts) => {
       const r = spawnSync(cmd, args, opts)
-      if (cmd === "git" && args.includes("show-ref") && String(args[1] ?? "").endsWith("repo.git")) {
-        showRefCount += 1
-        if (showRefCount === 3) return { ...r, stdout: `${r.stdout}\n${"f".repeat(40)} refs/heads/drift\n` }
+      // The audit before the record is published is the first look at the target branch, and the one after it the second.
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        targetLooks += 1
+        if (targetLooks === 2) return { ...r, stdout: `${"f".repeat(40)}\trefs/heads/main\n` }
       }
       return r
     },

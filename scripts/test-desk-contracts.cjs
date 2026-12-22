@@ -1575,8 +1575,6 @@ contract("the improvement-loop bounds in the doc are the constants in the code",
   const section = text("plugins/desk/docs/factory-local-capture.md").split(/^## The improvement loop$/mu)[1].split(/^## /mu)[0];
   const facts = [
     [constant("factory/headless.js", "MAX_HEADLESS_JOBS_PER_DAY"), /(\d+) evaluator runs a day/u],
-    [constant("desk/improvement-cards.js", "MAX_LIVE_CLAIMS"), /(\d+) live claim per machine/u],
-    [constant("desk/improvement-cards.js", "CLAIM_TTL_HOURS"), /claim lasts (\d+) hours/u],
     [constant("factory/improvement-verify.js", "THIN_CHECKS_BEFORE_ESCALATION"), /after (\d+) checks/u],
     [constant("factory/improvement-verify.js", "DESK_PROBLEM_QUIET_DAYS"), /(\d+) days quiet/u],
     [constant("factory/improvement-verify.js", "MAX_READING_AGE_HOURS"), /(\d+)-hour freshness/u],

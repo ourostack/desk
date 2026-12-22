@@ -768,7 +768,9 @@ async function deskTools(ctx, world, session, shared, options) {
     }, { timeoutMs: 60000, intervalMs: 500, label: "Desk pushes its commits to the remote" })
     metric(ctx, "push_reaches_remote_ms", result.ms, "ms")
     const clone = path.join(world.root, "readback")
-    git(world.root, ["clone", "-q", world.remote, clone], env)
+    // Through Git's transport, as every real reader does: a plain local clone hard-links the remote's files and stops if a second push worker is
+    // storing the same objects there at that moment.
+    git(world.root, ["clone", "-q", "--no-local", world.remote, clone], env)
     assert(fs.existsSync(path.join(clone, "search-quality", "rank-recent-cards-higher", "planning.md")), "the remote clone lacks the saved planning doc")
     assert(fs.existsSync(path.join(clone, "garden-schedule", "track.md")), "the remote clone lacks the renamed track")
   })

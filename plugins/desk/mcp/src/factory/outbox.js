@@ -77,8 +77,7 @@
 // stale (older than one hour) temp files swept on the next write to that
 // folder; every read-modify-write of a shared JSON file (`consent.json`,
 // `jobs-index.json`, `delivered/*.json`, `visibility.json`, `status.json`)
-// is serialized by a stale-recoverable lock file, the same shape as the
-// planned `flush.lock`; a JSON state file that fails to parse, or parses to
+// is serialized by a stale-recoverable lock file; a JSON state file that fails to parse, or parses to
 // the wrong shape, is moved aside and read as empty, and a corrupt
 // local-facts file is quarantined with reason `invalid`, rather than either
 // throwing and blocking every other file. A read re-checks the same
@@ -109,6 +108,7 @@ import { DESK_VERSION, LABELS_SCHEMA, LABEL_CHECK_CODES, compareVersions, valida
 import { ENUMS, LIMITS, LOCAL_SCHEMA, PATTERNS, isPlainObject, validateLocalFacts } from "./schema.js"
 import { RETRACTED_COPIES, markerRoute, recordedHeld } from "./session-route.js"
 import { MAX_MARKER_BYTES, readSmallText, validMarker } from "./marker.js"
+import { clearAbandonedLock } from "./process-lock.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { deskVersion } from "../package-metadata.js"
 
@@ -473,9 +473,7 @@ async function listRegularFiles(dir, pattern) {
 
 /**
  * Serializes a read-modify-write of `file` with an `O_EXCL` lock file next
- * to it (`<file>.lock`, holding `{pid, started_at}`), the same shape as the
- * planned `flush.lock`: a lock older than 10 minutes is treated as
- * abandoned and removed before retrying, never waited on. The lock file
+ * to it (`<file>.lock`, holding `{pid, started_at}`): a lock whose recorded process is gone is removed at once, never waited on. The lock file
  * itself is not Windows-ACL-protected — it lives inside an already-protected
  * directory (every directory this module owns grants only the current user,
  * with inheritance, so a fresh file created inside one is never exposed by
@@ -490,10 +488,6 @@ async function withLock(root, file, platform, body) {
     try {
       const handle = await fsp.open(lockFile, "wx", OWNER_FILE_MODE)
       try {
-        // Content is written for a human or a later debugging session to
-        // read; staleness itself never depends on it (see below), so a
-        // waiter can never observe it as half-written and misjudge a live
-        // lock as abandoned.
         await handle.writeFile(JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }))
       } finally {
         await handle.close()
@@ -508,22 +502,7 @@ async function withLock(root, file, platform, body) {
       }
       if (error.code !== "EEXIST") throw error
       refusedSince = null
-      // Staleness is judged from the lock file's own creation time
-      // (filesystem metadata, set atomically by `open`), never by parsing
-      // its content: content is written in a second step after the file
-      // already exists, so a waiter that read it for staleness instead
-      // could catch it empty or partial, misread a live lock as abandoned,
-      // delete it out from under its legitimate holder, and acquire its
-      // own — two holders at once, and a lost update.
-      let stale
-      try {
-        stale = Date.now() - (await fsp.stat(lockFile)).mtimeMs > LOCK_STALE_MS
-      } catch (statError) {
-        if (statError.code === "ENOENT") continue // already gone; retry the open right away
-        throw statError
-      }
-      // A stale lock that cannot be removed (Windows refuses while something holds it open) falls through to the wait below, never to a tight retry.
-      if (stale && (await fsp.unlink(lockFile).then(() => true, () => false))) continue
+      if (await clearAbandonedLock(lockFile, { maxAgeMs: LOCK_STALE_MS })) continue
       await sleep(LOCK_RETRY_DELAY_MS)
     }
   }

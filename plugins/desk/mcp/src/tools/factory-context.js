@@ -113,7 +113,7 @@ function loopLines(loop, now) {
   const quiet = written !== null && now - Date.parse(written) > QUIET_AFTER_HOURS * 3600 * 1000 ? " (older than 72 hours: this machine is quiet)" : ""
   const by = version === null ? "" : ` by Desk ${version}`
   if (written !== null) lines.push(`  record written ${written}${by}${quiet}`)
-  lines.push(`  improvement cards: ${countText(improvement.open)} open, ${countText(improvement.claimed)} claimed, ${countText(improvement.claim_expired)} claim expired, ${countText(improvement.shipped)} shipped, ${countText(improvement.verifying)} verifying`)
+  lines.push(`  improvement cards: ${countText(improvement.open)} open, ${countText(improvement.claimed)} claimed, ${countText(improvement.shipped)} shipped, ${countText(improvement.verifying)} verifying`)
   lines.push(`  oldest open ${ageText(improvement.oldest_open_age_days)}; oldest in verification ${ageText(improvement.oldest_in_verification_age_days)}`)
   lines.push(`  alarms: andon ${countText(alarms.andon_open)}, store build failing ${countText(alarms.store_build_failing)}, desk problems ${countText(alarms.desk_problems_open)}, loop alarm cards ${countText(alarms.loop_alarms_open)}`)
   lines.push(`  headless evaluator ${state}, ${countText(evaluator.waiting)} waiting, ${countText(evaluator.gave_up)} gave up`)

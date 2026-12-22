@@ -163,15 +163,12 @@ test("finalize keeps the request while a session is unreadable or still busy", (
   assert.equal((await finalize(ctx.env, { job: JOB, now: clockAt(REQUESTED), derive: async () => ({ result: "log_missing" }), flush: nothing })).result, "cleared")
 }))
 
-test("finalize waits out a locked flush, and keeps the request when the lock outlives its deadline", () => scratch(async (ctx) => {
+test("finalize keeps the request when a flush runs out of time", () => scratch(async (ctx) => {
   const { finalize } = await load()
   await setConsent(ctx.env, { store: STORE, contribute: true, account: "contributor" })
   await jobFile(ctx, 1)
   await requested(ctx)
-  const answers = [{ result: "locked", pending: null }, { result: "nothing_pending", pending: [] }]
-  assert.equal((await finalize(ctx.env, { job: JOB, derive: async () => ({ result: "skipped" }), flush: async () => answers.shift() })).result, "cleared")
-  await requested(ctx)
-  const result = await finalize(ctx.env, { job: JOB, deadlineMs: 50, derive: async () => ({ result: "skipped" }), flush: async () => ({ result: "locked", pending: null }) })
+  const result = await finalize(ctx.env, { job: JOB, deadlineMs: 0, derive: async () => ({ result: "skipped" }), flush: async () => assert.fail("no time left to flush") })
   assert.deepEqual(result, { result: "retained", flushes: { [STORE]: "deadline" } })
   assert.equal(await pendingRequest(ctx.env), true)
 }))

@@ -1,4 +1,4 @@
-// The background push worker and its lock (M4-6 "agents never fight the
+// The background push worker (M4-6 "agents never fight the
 // desk" Part 3, spec.md §2 "Background push, one retry", controller ruling
 // 1). A write tool's own `commitPaths` call is synchronous; pushing the
 // result to the remote is not — `schedulePush` hands that off to a fully
@@ -7,22 +7,10 @@
 // "the push worker outliving its parent", pinned by this module's own
 // tests).
 //
-// The lock. One file per desk at
-// `$XDG_STATE_HOME/ouroboros-skills/desk/sync/<root key>.lock`
-// (`resolveDeskStateDir`/`lastStartRootKey`, reused from `runtime/last-
-// start.js` — outside the desk, so it can never itself be committed), JSON
-// `{ token, pid, start }`, the same shape `boot-checks.cjs`'s own report
-// lock writes. Staleness: a PID that no longer exists is dead outright; a PID that
-// exists but whose recorded start time (`readiness/process-start.js`)
-// disagrees with its current one names a different process that reused the
-// PID, so the recorded owner is dead too; anything else — no start
-// recorded, or a start that cannot be read right now — stays alive, so a
-// worker never steals a lock it cannot actually disprove is live. A worker
-// that finds a live lock exits quietly: the holder will push everything
-// that exists by the time it runs `git push`, so nothing this call
-// committed is lost.
+// Every save starts a worker, and any number may run at once: each looks at what the remote is missing, and the same commits on the
+// same base always build the same commit, branch and pull request, so a second worker finds the work done.
 //
-// The push, once the lock is held: sleep `debounceMs` (letting a burst of
+// The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
 // into), commit the task log entries waiting for a commit once they are
 // quiet (`runtime/append-lane.js`), then deliver (`runtime/deliver.js`) in a loop until nothing local is
@@ -38,11 +26,11 @@
 // (`mcp/scripts/file-desk-problem.js`, mechanism `desk-sync`) for a Desk
 // defect -- never `--force`, and filing is queued, never awaited inline. The
 // loop's own re-check of what is undelivered, each time through, is what
-// makes the holder re-check for new commits before it ever releases the
-// lock, so a commit that lands while it is pushing is never left behind.
+// makes the worker look for new commits before it ends, so a commit that
+// lands while it is pushing is never left behind.
 //
 // Every Git call here is bounded by a ~10s timeout and runs with
-// `GIT_TERMINAL_PROMPT=0`, so a hung hook, a held lock or a credential
+// `GIT_TERMINAL_PROMPT=0`, so a hung hook, a held Git lock or a credential
 // prompt can never block the worker indefinitely — mirrors `util/git-
 // stage.js`'s own `GIT_TIMEOUT_MS`. `spawnGit` is an injectable seam over
 // `node:child_process`'s `spawnSync`, for tests only; real callers never
@@ -50,18 +38,18 @@
 
 import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
-import { readOwnProcessStart, readProcessStart, readProcessStartSync } from "../readiness/process-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { clearCheckout, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
+import { updateFileSync } from "../util/update-file.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
 import { deskFailure } from "./desk-failure.js"
@@ -92,13 +80,8 @@ function run(spawnGit, root, args) {
 }
 
 // ---------------------------------------------------------------------------
-// The lock.
+// Where the worker keeps its records.
 // ---------------------------------------------------------------------------
-
-/** Where this root's sync lock lives — outside the desk, so it is never itself a path a commit could touch. */
-export function resolveSyncLockPath({ root, env }) {
-  return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.lock`)
-}
 
 /** Where Desk's last successful fetch time for this root is recorded: its own file, so that write never rewrites the pull record. */
 function fetchOkPath({ root, env }) {
@@ -134,121 +117,12 @@ export function clearLogsPending({ root, env }) {
   try { unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
-function tryCreateExclusive(file, bytes) {
-  try {
-    writeFileSync(file, bytes, { flag: "wx", mode: 0o600 })
-    return true
-  } catch {
-    return false
-  }
-}
-
 function readJsonIfPresent(file) {
   try {
     return JSON.parse(readFileSync(file, "utf8"))
   } catch {
     return null
   }
-}
-
-// A lock record names its owner by `pid` and, when Desk could read it, `start`: together they name one process.
-function hasStart(record) {
-  return typeof record.start === "string" && record.start !== ""
-}
-
-// Whether a PID is running; `kill(pid, 0)` only checks, it sends nothing.
-function pidRunning(pid, kill) {
-  try {
-    kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-// Reading our own start time again spawns a fresh PowerShell Get-CimInstance on Windows, so reuse the cached read when the default reader targets this process.
-function readLockProcessStart(pid, processStart) {
-  return pid === process.pid && processStart === readProcessStart ? readOwnProcessStart() : processStart(pid)
-}
-
-/**
- * Whether the owner a lock record names is still running: mirrors `owner-
- * record.js`'s `inspectOwner` staleness rule exactly (a dead PID is the only
- * thing that disproves liveness; anything unverifiable stays "alive" so a
- * worker never steals a lock it cannot actually show is dead).
- */
-async function isLockLive(record, processStart, kill) {
-  if (!pidRunning(record.pid, kill)) return false
-  if (!hasStart(record)) return true
-  const current = await readLockProcessStart(record.pid, processStart)
-  return current === null || current === record.start
-}
-
-// `isLockLive`'s rule for the status lock, taken from synchronous code. A lock naming this process is never held by a
-// concurrent writer (status writes are synchronous), so it is stale: a release that failed left it behind.
-function statusLockLive(record, processStart) {
-  if (record.pid === process.pid) return false
-  if (!pidRunning(record.pid, process.kill)) return false
-  if (!hasStart(record)) return true
-  const current = processStart(record.pid)
-  return current === null || current === record.start
-}
-
-function releaseSyncLock(lockPath, token) {
-  try {
-    if (JSON.parse(readFileSync(lockPath, "utf8")).token === token) unlinkSync(lockPath)
-  } catch {
-    // Already gone, or now held by someone else's lock: either way, nothing more to do.
-  }
-}
-
-/**
- * Acquires the sync lock for `root`, or resolves `null` when a live worker
- * already holds it (the contention rule: exit quietly, the holder will push
- * whatever exists by the time it runs). A lock whose owner is no longer
- * running is taken over — by a fresh exclusive create when it has already
- * been released, or a compare-and-write when it is still there and provably
- * stale. Never throws — including when the state guard refuses a real,
- * non-temp state home under what looks like a node:test run, which resolves
- * `{ refused: true }` instead (a session launched under any `node --test`
- * inherits `NODE_TEST_CONTEXT`, so this must degrade, not crash the detached
- * worker — Review Focus, `sync_worker.test.js`).
- */
-export async function acquireSyncLock({
-  root, env, pid = process.pid, processStart = readProcessStart, readLock = readJsonIfPresent, kill = process.kill,
-}) {
-  const lockPath = resolveSyncLockPath({ root, env })
-  try {
-    assertNotRealStateUnderTest(path.dirname(lockPath), { env })
-  } catch (error) {
-    // istanbul ignore next -- assertNotRealStateUnderTest's own contract is "throws an Error with
-    // .code = DESK_TEST_REAL_STATE; never throws otherwise", so this rethrow has no other error to see.
-    if (error.code !== DESK_TEST_REAL_STATE) throw error
-    return { refused: true }
-  }
-  mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 })
-  const token = randomUUID()
-  const start = await readLockProcessStart(pid, processStart)
-  const bytes = `${JSON.stringify({ token, pid, start })}\n`
-
-  if (tryCreateExclusive(lockPath, bytes)) return { token, release: () => releaseSyncLock(lockPath, token) }
-
-  const existing = readLock(lockPath)
-  if (existing !== null && (await isLockLive(existing, processStart, kill))) return null
-
-  // Stale (or now unreadable): take over, but only if the file has not
-  // changed since the moment we judged it stale — a narrow, best-effort
-  // compare-and-write, the same spirit as every other lock in this codebase.
-  // `readLock` reads the real lock file by default; tests inject a stub to
-  // simulate exactly this race deterministically.
-  const before = existing === null ? null : JSON.stringify(existing)
-  const now = readLock(lockPath)
-  if (before !== null && (now === null || JSON.stringify(now) !== before)) return null
-
-  const temporary = `${lockPath}.${token}.tmp`
-  writeFileSync(temporary, bytes, { mode: 0o600 })
-  renameSync(temporary, lockPath)
-  return { token, release: () => releaseSyncLock(lockPath, token) }
 }
 
 // ---------------------------------------------------------------------------
@@ -340,104 +214,12 @@ function canPush(root, spawnGit) {
 // caller (`runPushWorker`, `finalUnpushedCheck`) that has already computed its own answer from Git still returns
 // that answer; only the recording is best-effort.
 //
-// The read-merge-write runs under a short-lived lock file beside the status file (`<file>.lock`, made with an exclusive
-// create, which is atomic on every platform Desk runs on), so two writers (a push worker and a boot sync) cannot each
-// read the same old record and have the later rename drop the earlier one's fields. The lock file holds `{ token, pid,
-// start }`, the same owner record the sync lock uses: a lock whose owner has ended is taken over at once, and an
-// unreadable one only once it is older than `STATUS_LOCK_STALE_MS`. Taking it over and releasing it both check the
-// token first, so a writer never removes another writer's lock. The file is replaced atomically (a temp file, then a
-// rename), so a reader never sees a half-written record. The lock never blocks for long: a writer waits at most
-// `waitMs`, then writes anyway, because a missed status update is a smaller harm than a hung boot or tool call.
-// `fetchOkPath`'s fetch time keeps its own file.
-const STATUS_LOCK_STALE_MS = 5000
-const STATUS_LOCK_WAIT_MS = 1500
+// Several processes change this record (a push worker, a boot sync, tool calls), so it is changed through `updateFileSync`, which drops
+// nobody's fields and never waits. `fetchOkPath`'s fetch time keeps its own file.
 // A status record larger than this, or one that is not a regular file holding a JSON object, is set aside, not parsed.
 const STATUS_MAX_BYTES = 1024 * 1024
 // How many set-aside invalid records are kept; the oldest go first.
 const INVALID_STATUS_KEPT = 3
-
-let ownStatusStart
-
-function ownStatusStartOnce() {
-  if (ownStatusStart === undefined) ownStatusStart = readProcessStartSync(process.pid)
-  return ownStatusStart
-}
-
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
-
-function readTextIfPresent(file) {
-  try {
-    return readFileSync(file, "utf8")
-  } catch {
-    return null
-  }
-}
-
-/** The owner record a lock file holds, or `null` when the text is missing, unreadable or not `{ pid, ... }`. */
-function parseLockRecord(text) {
-  try {
-    const record = JSON.parse(text)
-    return record !== null && typeof record === "object" && Number.isSafeInteger(record.pid) ? record : null
-  } catch {
-    return null
-  }
-}
-
-function olderThan(file, ms) {
-  try {
-    return Date.now() - statSync(file).mtimeMs > ms
-  } catch {
-    // istanbul ignore next -- the lock can be released between the read that judged it and this stat; the next pass sees that
-    return false
-  }
-}
-
-// Replaces the stale lock `seen` with ours only if the file still holds `seen`. The check and the rename are two
-// steps, so a writer that takes the lock between them can be overwritten: the same narrow window as `acquireSyncLock`.
-function replaceStatusLock(lockFile, seen, bytes, token) {
-  // istanbul ignore if -- the lock changed since the read that judged it: the next pass judges what it holds now
-  if (readTextIfPresent(lockFile) !== seen) return false
-  const temporary = `${lockFile}.${token}.tmp`
-  writeFileSync(temporary, bytes, { mode: 0o600 })
-  renameWithRetry(temporary, lockFile)
-  return true
-}
-
-/** Takes `lockFile` or returns `null` once `waitMs` has passed without getting it. */
-function acquireStatusLock(lockFile, waitMs, processStart) {
-  const deadline = Date.now() + waitMs
-  const token = randomUUID()
-  const bytes = `${JSON.stringify({ token, pid: process.pid, start: ownStatusStartOnce() })}\n`
-  // A record judged live is not judged again until its text changes, so a long wait does not re-read the owner's start time on every pass.
-  let judgedLive = null
-  for (;;) {
-    if (tryCreateExclusive(lockFile, bytes)) return { file: lockFile, token }
-    const seen = readTextIfPresent(lockFile)
-    if (seen !== null && seen !== judgedLive) {
-      const record = parseLockRecord(seen)
-      if (record === null ? olderThan(lockFile, STATUS_LOCK_STALE_MS) : !statusLockLive(record, processStart)) {
-        // istanbul ignore else -- a lost race with another takeover: the next pass judges the lock as it is now
-        if (replaceStatusLock(lockFile, seen, bytes, token)) return { file: lockFile, token }
-      } else if (record !== null) {
-        judgedLive = seen
-      }
-    }
-    if (Date.now() >= deadline) return null
-    sleepSync(5)
-  }
-}
-
-// Removes the lock only while it still holds our token. The read and the unlink are two steps, as in replaceStatusLock.
-function releaseStatusLock({ file, token }) {
-  if (parseLockRecord(readTextIfPresent(file))?.token !== token) return
-  try {
-    unlinkSync(file)
-  } catch {
-    // Windows can refuse the unlink while another process has the file open. The lock then names this process, which the next write takes over.
-  }
-}
 
 /** Keeps `INVALID_STATUS_KEPT` set-aside records beside `file`: `protect` (the one just made, whatever its name sorts as) and the newest others. Best effort. */
 function pruneInvalidStatusFiles(file, protect = null) {
@@ -482,30 +264,29 @@ function setAsideInvalidStatus(file) {
   pruneInvalidStatusFiles(file)
 }
 
-/**
- * The record `file` holds now, or `{}` when there is none. A file that is not a regular file holding a JSON object
- * of at most `STATUS_MAX_BYTES` is set aside and treated as absent, so it can never block a later write.
- */
-function readStatusForWrite(file) {
+/** The JSON object in `text`, or null. */
+function jsonObject(text) {
+  try {
+    const value = JSON.parse(text)
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** Sets aside anything at `file` that is not a regular file holding a JSON object of at most `STATUS_MAX_BYTES`, so it can never block a later write. */
+function clearInvalidStatus(file) {
   let stats
   try {
     stats = lstatSync(file)
   } catch {
-    return {}
+    return
   }
-  if (stats.isFile() && stats.size <= STATUS_MAX_BYTES) {
-    const parsed = readJsonIfPresent(file)
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed
-  }
-  setAsideInvalidStatus(file)
-  return {}
+  if (!stats.isFile() || stats.size > STATUS_MAX_BYTES || jsonObject(readFileSync(file, "utf8")) === null) setAsideInvalidStatus(file)
 }
 
-/**
- * Reads, merges and atomically replaces the JSON file at `file`, under the lock described above. `patch` is an object,
- * or a function of the record as it is at the moment of the write (the merge happens against that read, under the lock).
- */
-export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root, env }), { waitMs = STATUS_LOCK_WAIT_MS, processStart = readProcessStartSync } = {}) {
+/** Merges `patch` into the JSON file at `file`: an object, or a function of the record as it is at the moment of the write, called again if another writer got in first. */
+export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root, env })) {
   try {
     assertNotRealStateUnderTest(path.dirname(file), { env })
   } catch (error) {
@@ -515,18 +296,14 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
     return null
   }
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  // Without the lock, a write can still lose a concurrent update to any field; `delivered` is written only by the delivery loop, which holds the sync lock, so two delivery writes never overlap.
-  const lock = acquireStatusLock(`${file}.lock`, waitMs, processStart)
-  try {
-    const current = readStatusForWrite(file)
-    const next = { ...current, ...(typeof patch === "function" ? patch(current) : patch) }
-    const temporary = `${file}.${randomUUID()}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })
-    renameWithRetry(temporary, file)
-    return next
-  } finally {
-    if (lock !== null) releaseStatusLock(lock)
-  }
+  clearInvalidStatus(file)
+  let next
+  updateFileSync(file, (text) => {
+    const current = jsonObject(text) ?? {}
+    next = { ...current, ...(typeof patch === "function" ? patch(current) : patch) }
+    return `${JSON.stringify(next)}\n`
+  })
+  return next
 }
 
 /** Where this root's publication size warnings are kept: diagnostic evidence beside the status record, not a second saves list. */
@@ -571,8 +348,7 @@ export function readCheckedObject(file) {
 
 const warningEntryValid = (entry) => entry !== null && typeof entry === "object" && ["id", "url", "at", "reason"].every((key) => typeof entry[key] === "string")
 
-function warningRecord(file) {
-  const read = readCheckedObject(file)
+function warningRecord(file, read = readCheckedObject(file)) {
   if (read.state !== "present") return read
   const { entries, overflow, lost, token, root } = read.value
   if (!Array.isArray(entries) || !entries.every(warningEntryValid) || !Number.isInteger(overflow) || overflow < 0 || typeof token !== "string" || (lost !== undefined && typeof lost !== "boolean")) return { state: "unreadable" }
@@ -588,11 +364,11 @@ function warningRecord(file) {
 export const readSyncWarnings = ({ root, env }) => warningRecord(syncWarningsPath({ root, env }))
 
 /**
- * Changes the warning record under its lock. `change` gets the record as it is now (`{ entries, overflow, lost, token }`, or an empty one) and
- * returns the new one, or null to leave it. A record that exists but cannot be read is set aside, never replaced as if empty: the new one
- * says `lost`. Returns the record written, or null when nothing was written (the test guard, no change, or a lock that could not be taken).
+ * Changes the warning record. `change` gets the record as it is now (`{ entries, overflow, lost, token }`, or an empty one) and
+ * returns the new one, or null to leave it; it runs again when another writer got in first. A record that exists but cannot be read is set aside, never replaced as if empty: the new one
+ * says `lost`. Returns the record written, or null when nothing was written (the test guard or no change).
  */
-export function updateSyncWarnings({ root, env }, change, { waitMs = STATUS_LOCK_WAIT_MS, processStart = readProcessStartSync } = {}) {
+export function updateSyncWarnings({ root, env }, change) {
   const file = syncWarningsPath({ root, env })
   try {
     assertNotRealStateUnderTest(path.dirname(file), { env })
@@ -602,38 +378,27 @@ export function updateSyncWarnings({ root, env }, change, { waitMs = STATUS_LOCK
     return null
   }
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const lock = acquireStatusLock(`${file}.lock`, waitMs, processStart)
-  if (lock === null) throw new Error(deskFailure({
-    code: "sync_warning_record_locked",
-    thing: "the record of unmerged-save size warnings is locked by another process",
-    probably: "another Desk process is updating it right now",
-    look: "run the same call again in a moment; the size stays unverified until a measurement is saved",
-    keepWorking: "local commits and saves are preserved; nothing was changed",
-    fix: "run the same call again in a moment",
-  }))
-  try {
-    const read = warningRecord(file)
+  let next = null
+  let kept = false
+  updateFileSync(file, (text) => {
+    const value = jsonObject(text)
+    const read = text === null ? warningRecord(file) : warningRecord(file, value === null ? { state: "unreadable" } : { state: "present", value })
     let current = { entries: [], overflow: 0, lost: false, token: randomUUID() }
     if (read.state === "present") current = read
     else if (read.state === "unreadable") current = { ...current, lost: true }
-    let next = change(current)
+    next = change(current)
     // A record just set aside is never left as absence, even when the change itself had nothing to do.
     if (next === null && read.state === "unreadable") next = { ...current, token: randomUUID() }
     if (next === null) return null
-    const temporary = `${file}.${randomUUID()}.tmp`
-    try {
-      writeFileSync(temporary, `${JSON.stringify({ ...next, root })}\n`, { mode: 0o600 })
-      // The unreadable record stays in place (so readers still see it) until the replacement is installed; a copy keeps its bytes.
-      if (read.state === "unreadable") keepInvalidCopy(file)
-      renameWithRetry(temporary, file)
-    } catch (error) {
-      rmSync(temporary, { force: true })
-      throw error
+    const record = `${JSON.stringify({ ...next, root })}\n`
+    // The unreadable record stays in place (so readers still see it) until the replacement is installed; a copy keeps its bytes.
+    if (read.state === "unreadable" && !kept) {
+      keepInvalidCopy(file)
+      kept = true
     }
-    return next
-  } finally {
-    releaseStatusLock(lock)
-  }
+    return record
+  })
+  return next
 }
 
 /** The warning record of every desk on this machine, by root key: `{ key, record }` for each, where `record` is as `readSyncWarnings` returns. */
@@ -1111,16 +876,15 @@ function handOffToNewerRelease({ root, env, findNewerScript, spawnImpl = spawn }
 }
 
 /**
- * Runs the whole worker cycle for `root`: acquire the lock (exit quietly on
- * contention), debounce, commit the task logs waiting for a commit once they
+ * Runs the whole worker cycle for `root`: debounce, commit the task logs waiting for a commit once they
  * are quiet (`runtime/append-lane.js`), skip the push when there is no remote
  * or no upstream (never an error — controller ruling 2), otherwise deliver in a loop
- * that keeps re-checking what is undelivered until nothing is, so the lock
- * holder never releases while a commit is left unpushed.
- * Never throws — including when the lock is refused under a node:test run
+ * that keeps re-checking what is undelivered until nothing is, so a worker
+ * never ends while a commit is left unpushed.
+ * Never throws — including when the state folder is refused under a node:test run
  * (`result: "test_isolation_refused"`, logged to `stderr` rather than left
  * silent), which `runSyncPushCli`/`sync-push.js` still resolve to exit code
- * 0 for, the same as `"busy"` or `"skipped"`. `clock`, `spawnGit`,
+ * 0 for, the same as `"skipped"`. `clock`, `spawnGit`,
  * `fileProblem`, `stderr`, `quietMs` and `maxWaitMs` are test seams.
  */
 export async function runPushWorker(options) {
@@ -1135,7 +899,7 @@ export async function runPushWorker(options) {
     if (!pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
     const effectiveDelays = pending && options.retryDelaysMs === undefined ? PENDING_RETRY_DELAYS_MS : delays
     await sleep(effectiveDelays[Math.min(attempt, effectiveDelays.length - 1)] ?? 60_000)
-    // Hand off after pushRounds released sync.lock and the retry delay elapsed, so an older worker never stays pinned across a Desk release.
+    // Hand off after pushRounds and the retry delay, so an older worker never stays pinned across a Desk release.
     const handedOff = handOffToNewerRelease({
       root: options.root,
       env,
@@ -1151,9 +915,8 @@ async function pushRounds(options) {
   for (let round = 0; ; round += 1) {
     // Only the first round waits out the debounce.
     const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 })
-    // A commit or a log entry made after the holder's last check finds the lock still held and its own worker exits, so the
-    // holder looks once more after releasing the lock and goes round again for anything left. Logs Git would not commit, a
-    // round that never held the lock, and a long run of entries leave the rest to the next worker (every entry starts one) or the holder.
+    // Looks once more for a commit or a log entry made after its last check. Logs Git would not commit and a long run of entries are left
+    // to the next worker (every entry starts one).
     if (["committed", "empty"].includes(logs) && round < MAX_ROUNDS && waitingLogs(options.root, spawnGit).length > 0) continue
     if (result.result === "blocked" && round < MAX_ROUNDS && typeof observedHead === "string" && observedHead !== "") {
       const headAfter = run(spawnGit, options.root, ["rev-parse", "HEAD"]).stdout.trim()
@@ -1169,8 +932,12 @@ async function pushRound({
   root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, spawnGit = spawnSync, clock = REAL_CLOCK, fileProblem = queueDeskProblemFiling,
   stderr = process.stderr, quietMs, maxWaitMs, publicationClock,
 }) {
-  const lock = await acquireSyncLock({ root, env })
-  if (lock?.refused) {
+  try {
+    assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
+  } catch (error) {
+    // istanbul ignore next -- assertNotRealStateUnderTest's own contract is "throws an Error with
+    // .code = DESK_TEST_REAL_STATE; never throws otherwise", so this rethrow has no other error to see.
+    if (error.code !== DESK_TEST_REAL_STATE) throw error
     // Not silent, even though the CLI's own stdio is ignored (`defaultSpawnWorker`): the reason still lands
     // wherever this process's stderr goes, for anyone inspecting it directly (a test, a manual `node sync-push.js`
     // run). A session launched under any `node --test` inherits NODE_TEST_CONTEXT, so this is the ordinary
@@ -1179,23 +946,18 @@ async function pushRound({
     stderr.write(`Desk sync worker: refused the real state folder under what looks like a node:test run (${DESK_TEST_REAL_STATE}); not pushing this cycle.\n`)
     return { result: { result: "test_isolation_refused" } }
   }
-  if (lock === null) return { result: { result: "busy" } }
   let observedHead = ""
-  try {
-    // A legacy marker identifies a checkout, not the bytes of a log. It cannot authorize publishing a held PR write.
-    if (isLinkedCheckout(root)) return { result: { result: "skipped" } }
-    const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
-    await clock.sleep(debounceMs)
-    // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
-    await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
-    const logs = commitWaitingLogs(root, spawnGit)
-    if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
-    if (!pushable) return { result: { result: "skipped" }, logs }
-    const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved: (head) => { observedHead = head } })
-    return { result, logs, observedHead }
-  } finally {
-    lock.release()
-  }
+  // A legacy marker identifies a checkout, not the bytes of a log. It cannot authorize publishing a held PR write.
+  if (isLinkedCheckout(root)) return { result: { result: "skipped" } }
+  const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
+  await clock.sleep(debounceMs)
+  // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
+  await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
+  const logs = commitWaitingLogs(root, spawnGit)
+  if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
+  if (!pushable) return { result: { result: "skipped" }, logs }
+  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved: (head) => { observedHead = head } })
+  return { result, logs, observedHead }
 }
 
 // ---------------------------------------------------------------------------
@@ -1226,7 +988,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
  * Schedules a push for `root` after a successful commit (controller ruling
  * 2): fire-and-forget, never awaited by the caller, and never throws — the
  * MCP tool call this runs inside must never wait on the push. The actual
- * debounce, lock and retry logic all run in the detached worker this spawns
+ * debounce and retry logic all run in the detached worker this spawns
  * (`defaultSpawnWorker` → `mcp/scripts/sync-push.js` → `runPushWorker`
  * above), never in this process, so a push already scheduled survives this
  * call's own process exiting before the debounce window elapses (Review
@@ -1291,20 +1053,6 @@ function describeSkipped(root, outcome) {
   return "no push target is configured for this checkout"
 }
 
-function describeBusy(root, env) {
-  const lock = readJsonIfPresent(resolveSyncLockPath({ root, env }))
-  const holder = Number.isSafeInteger(lock?.pid) ? ` (pid ${lock.pid})` : ""
-  const status = readSyncStatus({ root, env })
-  if (status?.blocked === true) {
-    const blocking = blockingEntriesFor(status)
-    const count = typeof status.unpushed === "number" ? `, ${status.unpushed} unpushed` : ""
-    const what = blocking.length > 0 ? `, blocking: ${formatBlockingSummary(blocking)}` : ""
-    const mode = status.partial_delivery === true ? "partially delivered and blocked" : "blocked"
-    return `sync-push.js: busy: another push worker${holder} already holds the sync lock for ${root}; nothing was pushed in this run. Last recorded state: ${mode} (${status.reason ?? "unknown"}${count}${what}). Wait for it to finish, then call desk_status or rerun sync-push.js.`
-  }
-  return `sync-push.js: busy: another push worker${holder} already holds the sync lock for ${root}; nothing was pushed in this run. Wait for it to finish, then call desk_status or rerun sync-push.js.`
-}
-
 function sloWarning(publication) {
   if (publication?.slo_exceeded !== true || typeof publication.duration_ms !== "number") return ""
   const seconds = Math.round(publication.duration_ms / 1000)
@@ -1334,13 +1082,13 @@ function stripEmbeddedRecovery(rawDetail) {
  * unit-tested directly rather than through a subprocess — the script itself
  * is one line, the same shape as `file-desk-problem.js`'s own
  * `runFileDeskProblemCli`. Blocked publication throws so the CLI exits
- * nonzero; ok, busy, skipped and test-isolation runs print one truthful line
+ * nonzero; ok, skipped and test-isolation runs print one truthful line
  * saying what happened and exit 0. `runWorker` is a test seam.
  */
 export async function runSyncPushCli({ argv = process.argv.slice(2), env = process.env, runWorker = runPushWorker, io = process, spawnGit = spawnSync } = {}) {
   const cli = defineCli({
     name: "sync-push.js",
-    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, busy, skipped, handed off, or blocked)."],
+    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, skipped, handed off, or blocked)."],
     command: defineCommand({
       name: "sync-push.js",
       summary: "Push the desk's unpushed commits and report the outcome.",
@@ -1365,26 +1113,19 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           })))
           if (top.status !== 0 || save?.checkout?.top !== top.stdout.trim())
             throw held("Check the original checkout and publication ID: Desk has no matching pending publication here.")
-          // The lock key hashes the native path. Git spells Windows paths with forward slashes.
-          const lock = await acquireSyncLock({ root: path.resolve(save.checkout.top), env })
-          if (!lock || lock.refused) throw held("Wait for sync to finish, then retry recovery: Desk could not lock this checkout.")
-          try {
-            if (save.kind === "linked") {
-              let text
-              try { text = recoverWorktreePublication({ root, env, save, spawnGit }) } catch (error) { throw held(error.message) }
-              return { result: "reconciled", text }
-            }
-            const reason = recoverCardPublication({ save, spawnGit })
-            if (reason) throw held(reason)
-            clearCheckout({ root, env, save })
-            return { result: "reconciled", text: `sync-push.js: reconciled the feature checkout with published commit ${save.head}. Nothing was pushed. Continue with the next update.` }
-          } finally {
-            lock.release()
+          if (save.kind === "linked") {
+            let text
+            try { text = recoverWorktreePublication({ root, env, save, spawnGit }) } catch (error) { throw held(error.message) }
+            return { result: "reconciled", text }
           }
+          const reason = recoverCardPublication({ save, spawnGit })
+          if (reason) throw held(reason)
+          clearCheckout({ root, env, save })
+          return { result: "reconciled", text: `sync-push.js: reconciled the feature checkout with published commit ${save.head}. Nothing was pushed. Continue with the next update.` }
         }
         const before = readSyncStatus({ root, env })
         const outcome = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS })
-        if (outcome?.result !== undefined && !["ok", "busy", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
+        if (outcome?.result !== undefined && !["ok", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
           throw new Error(redactCredentialLikeText(deskFailure({
             code: "sync_push_unexpected_result",
             thing: "sync-push.js: the sync worker ended in a state it does not know",
@@ -1418,7 +1159,6 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
           })))
         }
-        if (outcome?.result === "busy") return { result: "busy", text: redactCredentialLikeText(describeBusy(root, env)) }
         if (outcome?.result === "skipped") return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${describeSkipped(root, outcome)}; nothing was pushed.`) }
         if (outcome?.result === "test_isolation_refused") return { result: "test_isolation_refused", text: `sync-push.js: skipped: test isolation guard refused the real state folder (${DESK_TEST_REAL_STATE}); nothing was pushed.` }
         if (outcome?.result === "handed_off") {

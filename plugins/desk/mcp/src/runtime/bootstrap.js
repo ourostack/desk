@@ -28,8 +28,6 @@ const cacheMarkerFile = ".desk-runtime-cache.json"
 const sourceMirrorDir = "source-mirror"
 const sourceMirrorAdmissionFile = ".desk-source-mirror.json"
 const embeddedArchiveShaMarker = "<archive-sha256-recorded-in-sidecar>"
-const publicationLockPollMs = 25
-const publicationLockTimeoutMs = 30_000
 
 function runtimeEvidence({
   target,
@@ -436,123 +434,52 @@ function directoryIsValid(validateDestination, candidate) {
   }
 }
 
-// `build`, when given, fills `stagingDir` and runs only after this process owns the publication lock and the destination is still not valid. Without it, `stagingDir` must already be complete, and every concurrent publisher has paid for building its own copy before it learns that one of them wins.
+// `build`, when given, fills `stagingDir`, and runs only while the destination is not valid. Servers that start together may each build a copy: the
+// destination is named by its content, so whichever rename lands first is everyone's copy and the others drop theirs.
 export function publishDirectoryAtomically({
   stagingDir,
   destinationDir,
   validateDestination,
   build = null,
   onPhase = () => {},
-  lockTimeoutMs = publicationLockTimeoutMs,
-  createLockDirectory = mkdirSync,
-  now = Date.now,
-  processAlive = processIsAlive,
   rename = renameSync,
-  sleep = sleepSynchronously,
-  writeLockOwner = writeFileSync,
-  platform = process.platform,
-  removeDirectory = rmSync,
 }) {
-  const lockIo = { platform, remove: removeDirectory, sleep, writeLockOwner }
-  if (build === null) assertStagingComplete({ stagingDir, validateDestination })
-
-  const name = path.basename(destinationDir)
-  onPhase(`waiting_for_publication_lock:${name}`)
-  mkdirSync(path.dirname(destinationDir), { recursive: true })
-  let publicationLock
-  try {
-    publicationLock = acquirePublicationLock({
-      destinationDir,
-      lockTimeoutMs,
-      createLockDirectory,
-      now,
-      processAlive,
-      sleep,
-      validateDestination,
-      writeLockOwner,
-      lockIo,
-    })
-  } catch (error) {
-    rmSync(stagingDir, { recursive: true, force: true })
-    throw error
-  }
-  if (!publicationLock.owned) {
-    rmSync(stagingDir, { recursive: true, force: true })
-    return {
-      destinationDir,
-      published: false,
-      reused: true,
-    }
-  }
+  const valid = () => directoryIsValid(validateDestination, destinationDir)
   const backupDir = siblingWorkPath(destinationDir, "backup")
   let hadDestination = false
-  let publicationError
+  if (build === null) assertStagingComplete({ stagingDir, validateDestination })
   try {
-    if (directoryIsValid(validateDestination, destinationDir)) {
-      rmSync(stagingDir, { recursive: true, force: true })
-      return {
-        destinationDir,
-        published: false,
-        reused: true,
-      }
-    }
+    if (valid()) return { destinationDir, published: false, reused: true }
+    mkdirSync(path.dirname(destinationDir), { recursive: true })
     if (build !== null) {
-      onPhase(`building:${name}`)
+      onPhase(`building:${path.basename(destinationDir)}`)
       build()
       assertStagingComplete({ stagingDir, validateDestination })
-    }
-    if (existsSync(destinationDir)) {
-      rename(destinationDir, backupDir)
-      hadDestination = true
+      if (valid()) return { destinationDir, published: false, reused: true }
     }
     try {
+      if (existsSync(destinationDir)) {
+        rename(destinationDir, backupDir)
+        hadDestination = true
+      }
       rename(stagingDir, destinationDir)
     } catch (error) {
-      if (
-        (error?.code === "EEXIST" || error?.code === "ENOTEMPTY")
-        && directoryIsValid(validateDestination, destinationDir)
-      ) {
-        rmSync(stagingDir, { recursive: true, force: true })
-        rmSync(backupDir, { recursive: true, force: true })
-        return {
-          destinationDir,
-          published: false,
-          reused: true,
-        }
-      }
-      if (hadDestination) {
-        rmSync(destinationDir, { recursive: true, force: true })
-        rename(backupDir, destinationDir)
-        hadDestination = false
-      }
+      // Another server published first; which code says so differs by platform, so the destination itself decides.
+      if (valid()) return { destinationDir, published: false, reused: true }
       throw error
     }
-
-    if (!directoryIsValid(validateDestination, destinationDir)) {
+    if (!valid()) {
       rmSync(destinationDir, { recursive: true, force: true })
-      if (hadDestination) {
-        rename(backupDir, destinationDir)
-        hadDestination = false
-      }
       throw Object.assign(new Error(`Run the bootstrap again: atomic publication produced an incomplete directory: ${destinationDir}`), { code: "bootstrap_run_the_bootstrap_again_atomic_3" })
     }
-    rmSync(backupDir, { recursive: true, force: true })
-    return {
-      destinationDir,
-      published: true,
-      reused: false,
-    }
+    return { destinationDir, published: true, reused: false }
   } catch (error) {
-    rmSync(stagingDir, { recursive: true, force: true })
-    if (hadDestination && existsSync(backupDir) && !existsSync(destinationDir)) {
-      renameSync(backupDir, destinationDir)
-    }
-    rmSync(backupDir, { recursive: true, force: true })
-    publicationError = error
+    if (hadDestination && !existsSync(destinationDir)) renameSync(backupDir, destinationDir)
+    throw error
   } finally {
-    releasePublicationLock(publicationLock, lockIo)
+    rmSync(stagingDir, { recursive: true, force: true })
+    rmSync(backupDir, { recursive: true, force: true })
   }
-  throw publicationError
 }
 
 function assertStagingComplete({ stagingDir, validateDestination }) {
@@ -563,225 +490,6 @@ function assertStagingComplete({ stagingDir, validateDestination }) {
     rmSync(stagingDir, { recursive: true, force: true })
     throw Object.assign(new Error(`Run the bootstrap again: atomic publication staging directory is incomplete: ${stagingDir}`), { code: "bootstrap_run_the_bootstrap_again_atomic" })
   }
-}
-
-function acquirePublicationLock({
-  destinationDir,
-  lockTimeoutMs,
-  createLockDirectory,
-  now,
-  processAlive,
-  sleep,
-  validateDestination,
-  writeLockOwner,
-  lockIo,
-}) {
-  const lockDir = `${destinationDir}.publish-lock`
-  const startedAt = now()
-  let retriedPastDeadline = false
-  while (true) {
-    if (directoryIsValid(validateDestination, destinationDir)) {
-      return { lockDir, owned: false }
-    }
-    let acquired = false
-    try {
-      createLockDirectory(lockDir)
-      acquired = true
-    } catch (error) {
-      if (!isContendedLockError(error, lockIo.platform)) {
-        throw error
-      }
-    }
-    if (acquired) {
-      const token = randomUUID()
-      try {
-        writeLockOwner(
-          path.join(lockDir, "owner.json"),
-          JSON.stringify({
-            schema_version: 1,
-            pid: process.pid,
-            token,
-          }),
-          "utf8",
-        )
-      } catch (error) {
-        rmSync(lockDir, { recursive: true, force: true })
-        throw error
-      }
-      return { lockDir, owned: true, token }
-    }
-    const reclaimed = reclaimAbandonedPublicationLock({
-      lockDir,
-      lockTimeoutMs,
-      createLockDirectory,
-      now,
-      processAlive,
-      lockIo,
-    })
-    // The deadline applies to every pass, a reclaim included: a lock folder that cannot be created (a persistent EPERM or EACCES on Windows) must end in the timeout, not in a loop that reclaims nothing and tries again at once.
-    const elapsedMs = now() - startedAt
-    const pastDeadline = elapsedMs >= lockTimeoutMs
-    // A reclaim that finishes at the deadline still gets one more attempt at the lock; a second pass past the deadline times out.
-    if (pastDeadline && !(reclaimed && !retriedPastDeadline)) {
-      throw new Error(publicationLockTimeoutMessage({ lockDir, elapsedMs, processAlive }))
-    }
-    if (reclaimed) retriedPastDeadline = pastDeadline
-    // Every pass that did not take the lock waits a poll, a reclaim that removed nothing included, so a lock folder that cannot be created never spins the CPU until the deadline.
-    sleep(Math.max(0, Math.min(publicationLockPollMs, lockTimeoutMs - elapsedMs)))
-  }
-}
-
-// The first part is the stable text the admission worker parses to name the lock; what follows says who holds it and for how long this caller waited. A holder that is still running means the build under the lock is slower than the wait, not that the lock was abandoned.
-function publicationLockTimeoutMessage({ lockDir, elapsedMs, processAlive }) {
-  let pid = null
-  try {
-    pid = readJson(path.join(lockDir, "owner.json")).pid
-  } catch {
-    // No readable owner record: the lock is named without a holder.
-  }
-  const waited = `waited ${elapsedMs} ms`
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return `Run the bootstrap again: atomic publication lock timed out: ${lockDir} (no readable owner record; ${waited})`
-  }
-  return processAlive(pid)
-    ? `Run the bootstrap again: atomic publication lock timed out: ${lockDir} (held by pid ${pid}, which is still running, so its build is taking longer than the wait; ${waited})`
-    : `Run the bootstrap again: atomic publication lock timed out: ${lockDir} (held by pid ${pid}, which has exited; ${waited})`
-}
-
-// A lock folder another process holds, is creating, or is deleting. EEXIST and ENOTEMPTY say so everywhere. On Windows, mkdir and rmdir answer EPERM, EACCES or EBUSY while the folder is delete-pending or another process has a handle open in it; none of them means this caller is denied the lock, so it waits and tries again within its bounded wait.
-function isContendedLockError(error, platform) {
-  const code = error?.code
-  if (code === "EEXIST" || code === "ENOTEMPTY") return true
-  return platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY")
-}
-
-// Remove a lock folder once. Returns false when it is contended (see above); any other failure is thrown. Callers that can wait retry on their own bounded schedule.
-function removeLockDirectory(dir, { platform, remove }) {
-  try {
-    remove(dir, { recursive: true, force: true })
-    return true
-  } catch (error) {
-    if (isContendedLockError(error, platform)) return false
-    throw error
-  }
-}
-
-// A reclaim folder older than the lock timeout belongs to a reclaimer that died; left alone it would block every later dead-owner recovery.
-function removeStaleReclaimLock({ reclaimLockDir, lockTimeoutMs, now, lockIo }) {
-  let ageMs
-  try {
-    ageMs = now() - statSync(reclaimLockDir).mtimeMs
-  } catch {
-    // It vanished between the failed mkdir and this look: the next poll finds it gone.
-    return
-  }
-  if (ageMs >= lockTimeoutMs) removeLockDirectory(reclaimLockDir, lockIo)
-}
-
-function reclaimAbandonedPublicationLock({
-  lockDir,
-  lockTimeoutMs,
-  createLockDirectory,
-  now,
-  processAlive,
-  lockIo,
-}) {
-  // The owner comes first: while it is alive nothing here creates or deletes a folder, so waiters polling together cause no churn on the reclaim folder.
-  if (!publicationLockIsAbandoned({ lockDir, lockTimeoutMs, now, processAlive })) {
-    return false
-  }
-  const reclaimLockDir = `${lockDir}.reclaim-lock`
-  try {
-    createLockDirectory(reclaimLockDir)
-  } catch (error) {
-    if (isContendedLockError(error, lockIo.platform)) {
-      removeStaleReclaimLock({ reclaimLockDir, lockTimeoutMs, now, lockIo })
-      return false
-    }
-    throw error
-  }
-  try {
-    // Look again inside the reclaim folder: the owner may have changed since the first look.
-    if (!publicationLockIsAbandoned({
-      lockDir,
-      lockTimeoutMs,
-      now,
-      processAlive,
-    })) {
-      return false
-    }
-    return removeLockDirectory(lockDir, lockIo)
-  } finally {
-    removeLockDirectory(reclaimLockDir, lockIo)
-  }
-}
-
-function publicationLockIsAbandoned({
-  lockDir,
-  lockTimeoutMs,
-  now,
-  processAlive,
-}) {
-  let owner
-  try {
-    owner = readJson(path.join(lockDir, "owner.json"))
-  } catch {
-    try {
-      return now() - statSync(lockDir).mtimeMs >= lockTimeoutMs
-    /* The lock can disappear after the colliding mkdir and before its metadata is read. */
-    /* node:coverage ignore next 3 */
-    } catch {
-      return true
-    }
-  }
-  return !Number.isInteger(owner?.pid)
-    || owner.pid <= 0
-    || !processAlive(owner.pid)
-}
-
-const releaseAttempts = 10
-
-// Bounded and best-effort: the publication already happened (or failed for its own reason), and a lock that cannot be released must neither replace that outcome nor stay held by this long-lived process. After the attempts, the owner record is rewritten to name no process, which every waiter treats as abandoned and reclaims.
-function releasePublicationLock({ lockDir, token }, lockIo) {
-  let owner
-  try {
-    owner = readJson(path.join(lockDir, "owner.json"))
-  /* A lock removed by a dead-owner recovery no longer belongs to this publisher. */
-  /* node:coverage ignore next 3 */
-  } catch {
-    return
-  }
-  if (owner.token !== token) return
-  for (let attempt = 1; attempt <= releaseAttempts; attempt += 1) {
-    try {
-      if (removeLockDirectory(lockDir, lockIo)) return
-    } catch {
-      break
-    }
-    if (attempt < releaseAttempts) lockIo.sleep(publicationLockPollMs)
-  }
-  try {
-    lockIo.writeLockOwner(
-      path.join(lockDir, "owner.json"),
-      JSON.stringify({ schema_version: 1, pid: 0, token: "released-but-not-removed" }),
-      "utf8",
-    )
-  } catch {
-    // Nothing more can be done from here; waiters reclaim the lock once its owner process is gone.
-  }
-}
-
-export function processIsAlive(pid, kill = process.kill) {
-  try {
-    kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code !== "ESRCH"
-  }
-}
-
-function sleepSynchronously(durationMs) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, durationMs)
 }
 
 function isRuntimeTarget(candidate) {

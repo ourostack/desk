@@ -6,7 +6,6 @@ import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { claimCard, leasePaths, leaseStatus } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
 import { endingsDir, progressOf } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { ensureIdentity, loadIdentity, signHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
 import { findings, keepersCheck, publish, readKeeperConfig } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
@@ -29,36 +28,8 @@ const setup = () => {
   return { state, home, env, run }
 }
 
-test("leases take and status work through the CLI; a claim needs a card and an owner", async () => {
-  const { run } = setup()
-  const taken = await run(["leases", "take", "--card", "t/c", "--owner", "s1"])
-  assert.equal(taken.code, 0)
-  assert.match(taken.text, /claimed by s1/)
-  assert.match((await run(["leases", "status"])).text, /t\/c: unknown/)
-  for (const argv of [["leases", "take", "--owner", "s"], ["leases", "take", "--card", "c"], ["progress"]]) assert.notEqual((await run(argv)).code, 0)
-  const bad = await run(["leases", "take", "--card", "t/c", "--owner", " "])
-  assert.notEqual(bad.code, 0)
-  assert.match(bad.text, /needs both a card and the session/)
-})
-
-test("a corrupted claims.json stops the lease commands instead of reading as no claims", async () => {
-  const { home, run } = setup()
-  writeFileSync(path.join(home, "claims.json"), "{not json")
-  for (const argv of [["leases", "status"], ["leases", "take", "--card", "a", "--owner", "b"]]) {
-    const r = await run(argv)
-    assert.notEqual(r.code, 0)
-    assert.match(r.text, /claims\.json cannot be read/)
-  }
-})
-
-test("a failure that is not a corrupted claims.json is not hidden behind that message", { skip: process.platform === "win32" }, async () => {
-  const { home, run } = setup()
-  chmodSync(home, 0o555)
-  try {
-    const r = await run(["leases", "take", "--card", "a", "--owner", "b"]).catch((e) => ({ code: 1, text: String(e) }))
-    assert.notEqual(r.code, 0)
-    assert.doesNotMatch(r.text, /claims\.json cannot be read/)
-  } finally { chmodSync(home, 0o755) }
+test("progress needs a card", async () => {
+  assert.notEqual((await setup().run(["progress"])).code, 0)
 })
 
 test("keepers check runs from keepers.json and refuses a config it cannot read", async () => {
@@ -82,7 +53,7 @@ test("keepers check reads config.desks: it flags unfinished work, says an unread
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: null, peers: [], desks: [desk, path.join(desk, "missing")] }))
   const ok = await run(["keepers", "check"])
   assert.equal(ok.code, 0)
-  assert.match(ok.text, /unattended_work .*work\/x: .*no verified active claim/u)
+  assert.match(ok.text, /unattended_work .*work\/x: .*not proof nobody is working on it/u)
   assert.match(ok.text, /input_unavailable/u)
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ peers: [] }))
   assert.match((await run(["keepers", "check"])).text, /inputs_unconfigured/u)
@@ -240,27 +211,6 @@ test("keepers poll and ack deliver bounded wakes through the CLI with retry on e
   assert.ok(state)
 })
 
-test("a lease reads GitHub push events, and a failed lookup counts as unknown rather than no push", { skip: process.platform === "win32" }, async () => {
-  const { home, env } = setup()
-  const cop = scratch("cop-km-")
-  env.COPILOT_HOME = cop
-  mkdirSync(path.join(cop, "session-state", "s1"), { recursive: true })
-  writeFileSync(path.join(cop, "session-state", "s1", "events.jsonl"), `${JSON.stringify({ type: "user.message", timestamp: "2026-11-26T08:00:00.000Z" })}\n`)
-  const paths = leasePaths({ env })
-  const NOW = Date.parse("2026-11-26T12:00:00Z")
-  const t = (iso) => Date.parse(iso)
-  await claimCard({ paths, card: "t/c", owner: "s1", repo: "o/r", branch: "b", now: t("2026-11-26T08:00:00Z"), env, push: () => null })
-  const state = async (script) => withGh(script, async () => (await leaseStatus({ paths, now: NOW, env: { ...env, PATH: process.env.PATH } })).leases[0])
-  const recentPush = JSON.stringify([{ type: "PushEvent", payload: { ref: "refs/heads/b" }, created_at: "2026-11-26T11:59:00Z" }])
-  assert.equal((await state(`printf '%s' '${recentPush}'`)).state, "held")
-  assert.equal((await state("exit 1")).state, "unknown")
-  assert.ok(home)
-  // an unusable repo or branch skips the lookup
-  await claimCard({ paths, card: "t/d", owner: "s1", repo: "bad repo", branch: "", now: NOW - 60_000, env, push: () => null })
-  const all = await withGh("exit 1", async () => (await leaseStatus({ paths, now: NOW, env: { ...env, PATH: process.env.PATH } })).leases)
-  assert.equal(all.length, 2)
-})
-
 test("a peer with an ssh alias is read over ssh, and an unusable alias or failed read is unverifiable", { skip: process.platform === "win32" }, async () => {
   const dir = scratch("fakessh-")
   const now = Date.parse("2026-11-26T12:00:00Z")
@@ -272,7 +222,7 @@ test("a peer with an ssh alias is read over ssh, and an unusable alias or failed
   const before = process.env.PATH
   process.env.PATH = `${dir}${path.delimiter}${before}`
   try {
-    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [{ publicKey: identity.publicKey, ...peer }] }, heartbeatDir: dir, endings: [], leases: [], now })
+    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [{ publicKey: identity.publicKey, ...peer }] }, heartbeatDir: dir, endings: [], now })
     assert.equal((await run({ host: "mini", ssh: "aris-mac-mini" })).findings.length, 0)
     assert.equal((await run({ host: "mini", ssh: "bad alias" })).findings.length, 1)
     writeFileSync(path.join(dir, "ssh"), "#!/bin/sh\nexit 255\n")
@@ -298,7 +248,7 @@ test("the heartbeat publishes to a shared remote and says so when it cannot", as
   const dir = scratch("hb-")
   const noRemote = path.join(root, "bare-clone")
   spawnSync("git", ["init", "-q", noRemote], { windowsHide: true })
-  const r = await keepersCheck({ config: { host: "laptop", repo: noRemote, peers: [] }, heartbeatDir: dir, endings: [], leases: [], now })
+  const r = await keepersCheck({ config: { host: "laptop", repo: noRemote, peers: [] }, heartbeatDir: dir, endings: [], now })
   assert.match(r.status[0], /locally only/)
 })
 
@@ -319,36 +269,13 @@ test("odd configs, endings and acceptance records are each judged, never trusted
   assert.equal(r.unverified.length, 6)
 })
 
-test("a lease judges an owner by its own history, and a missing gh binary does not falsely lapse an old claim", { skip: process.platform === "win32" }, async () => {
-  const { env } = setup()
-  const home = scratch("cop-")
-  env.COPILOT_HOME = home
-  const paths = leasePaths({ env })
-  mkdirSync(path.dirname(paths.claims), { recursive: true })
-  mkdirSync(path.join(home, "session-state", "s1"), { recursive: true })
-  writeFileSync(path.join(home, "session-state", "s1", "events.jsonl"), `${JSON.stringify({ type: "user.message", timestamp: "2026-11-26T11:59:00.000Z" })}\n`)
-  const NOW = Date.parse("2026-11-26T12:00:00Z")
-  assert.equal((await claimCard({ paths, card: "t/c", owner: "s1", now: NOW - 60_000, env, push: () => null })).taken, true)
-  const again = await claimCard({ paths, card: "t/c", owner: "s2", now: NOW, env, push: () => null })
-  assert.equal(again.taken, false)
-  assert.match(again.status[0], /held by s1/)
-  assert.equal((await leaseStatus({ paths, now: NOW, env, push: () => null })).leases[0].state, "held")
-  writeFileSync(paths.claims, JSON.stringify({ claims: 5 }))
-  assert.deepEqual((await leaseStatus({ paths, now: NOW, env })).leases, [])
-  writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/c", owner: "s1", repo: "o/r", branch: "b", claimedAt: "2026-11-26T11:59:00Z" }] }))
-  const noGhEnv = { ...env, PATH: scratch("nogh-") }
-  assert.equal((await leaseStatus({ paths, now: NOW, env: noGhEnv })).leases[0].state, "held")
-  writeFileSync(paths.claims, JSON.stringify({ claims: [{ card: "t/c", owner: "s1", repo: "o/r", branch: "b", claimedAt: "2026-11-26T08:00:00Z" }] }))
-  assert.equal((await leaseStatus({ paths, now: NOW, env: noGhEnv })).leases[0].state, "unknown")
-})
-
 test("a peer ssh alias is needed to read over ssh, and a ssh read of a bad name is refused", async () => {
   const now = Date.parse("2026-11-26T12:00:00Z")
-  const r = await keepersCheck({ config: { host: null, repo: null, peers: [{ host: "x y", ssh: "alias" }, { host: "m" }] }, heartbeatDir: tmpdir(), endings: [], leases: [], now, read: undefined })
+  const r = await keepersCheck({ config: { host: null, repo: null, peers: [{ host: "x y", ssh: "alias" }, { host: "m" }] }, heartbeatDir: tmpdir(), endings: [], now, read: undefined })
   assert.equal(r.findings.length, 2)
 })
 
 test("a finding with a card names it in the status line", async () => {
-  const r = await keepersCheck({ config: { host: null, repo: null, peers: [] }, heartbeatDir: tmpdir(), endings: [], leases: [{ card: "t/c", state: "lapsed", why: "w" }], now: Date.now() })
-  assert.match(r.status.join("\n"), /lease_lapsed t\/c: lapsed: w/)
+  const r = await keepersCheck({ config: { host: null, repo: null, peers: [] }, heartbeatDir: tmpdir(), endings: [{ card: "t/c", at: new Date().toISOString(), ending: { kind: "unverified", why: "w" } }], now: Date.now() })
+  assert.match(r.status.join("\n"), /unverified_end t\/c: /)
 })

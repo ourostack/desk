@@ -62,7 +62,7 @@ const token = (account) => `token-${account ?? "ari-work"}`
 
 async function world({ hooks = [SMOKE], server = SERVER, receiver = fakeReceiver() } = {}) {
   const dir = await mkTempRoot("desk-hooks-")
-  const paths = { config: path.join(dir, "hooks.json"), state: path.join(dir, "hooks-state.json"), lock: path.join(dir, "hooks.lock"), payloads: path.join(dir, "hooks", "payloads") }
+  const paths = { config: path.join(dir, "hooks.json"), state: path.join(dir, "hooks-state.json"), payloads: path.join(dir, "hooks", "payloads") }
   writeFileSync(paths.config, JSON.stringify({ server, hooks }))
   const context = { paths, fetchImpl: receiver.fetchImpl, token, env: {} }
   const poll = (at = NOW) => pollHooks({ ...context, now: at, ackCommand: ACK })
@@ -70,12 +70,11 @@ async function world({ hooks = [SMOKE], server = SERVER, receiver = fakeReceiver
   return { dir, paths, receiver, context, poll, ack }
 }
 
-test("hookPaths keeps hooks.json, its state, lock and payloads in Desk's drains folder", () => {
+test("hookPaths keeps hooks.json, its state and payloads in Desk's drains folder", () => {
   const paths = hookPaths({ env: { XDG_STATE_HOME: "/state" }, homeDir: "/home/me" })
   assert.equal(paths.config, path.join("/state", "ouroboros-skills", "desk", "drains", "hooks.json"))
   assert.equal(paths.payloads, path.join("/state", "ouroboros-skills", "desk", "drains", "hooks", "payloads"))
   assert.equal(path.basename(paths.state), "hooks-state.json")
-  assert.equal(path.basename(paths.lock), "hooks.lock")
 })
 
 test("poll saves each body as a private file and prints one wake with no replaces", async () => {

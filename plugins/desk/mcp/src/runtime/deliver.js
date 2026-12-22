@@ -22,7 +22,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
@@ -32,6 +32,7 @@ import { replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
 import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
 
+import { processIsAlive } from "../readiness/leftovers.js"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { scrubGitFailureDetail } from "./argv-safe-reason.js"
@@ -420,9 +421,10 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
 // Replaying in a private worktree, and pushing.
 // ---------------------------------------------------------------------------
 
-export function deliveryPaths({ root, env }) {
+export function deliveryPaths({ root, env, pid = process.pid }) {
   const dir = path.join(resolveDeskStateDir({ env }), "sync")
-  const key = lastStartRootKey(root)
+  // Per process: a second push worker replaying the same desk must not remove the first one's worktree.
+  const key = `${lastStartRootKey(root)}.${pid}`
   return { tree: path.join(dir, `${key}.deliver`), scratch: path.join(dir, `${key}.merge`), hooks: path.join(dir, "no-hooks") }
 }
 
@@ -430,6 +432,30 @@ export function removeWorktree(git, paths) {
   git(["worktree", "remove", "--force", paths.tree])
   for (const dir of [paths.tree, paths.scratch]) rmSync(dir, { recursive: true, force: true })
   git(["worktree", "prune"])
+}
+
+/** Clears the worktrees of push workers that ended before clearing their own; each is named for its process. */
+function removeEndedWorktrees({ root, env }) {
+  const dir = path.dirname(deliveryPaths({ root, env }).tree)
+  const prefix = `${lastStartRootKey(root)}.`
+  try {
+    for (const name of readdirSync(dir)) {
+      const pid = name.startsWith(prefix) ? /^(\d+)\.(?:deliver|merge)$/u.exec(name.slice(prefix.length))?.[1] : undefined
+      if (pid !== undefined && !processIsAlive(Number(pid))) rmSync(path.join(dir, name), { recursive: true, force: true })
+    }
+  } catch { /* No folder yet, or a file still held: the next delivery looks again. */ }
+}
+
+/**
+ * The commit date for something built from `sources`: the newest of theirs, because the current time would give every worker's copy of the
+ * same commits its own id, and so its own branch and pull request.
+ */
+function sourceDate(git, sources) {
+  const read = git(["show", "-s", "--format=%ct", ...sources])
+  const dates = lines(read.stdout).map(Number)
+  if (read.status !== 0 || dates.length === 0 || !dates.every(Number.isSafeInteger)) return {}
+  const date = `@${Math.max(...dates)} +0000`
+  return { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
 }
 
 // A sparse-checkout pattern (gitignore syntax, non-cone) that matches exactly one path from the top of the tree.
@@ -477,7 +503,8 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix }) {
   const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, onto], CHECKOUT_TIMEOUT_MS)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)
-  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout)
+  const { GIT_COMMITTER_DATE } = sourceDate(git, [onto, ...commits.slice(-1)])
+  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -637,8 +664,8 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
   }
 }
 
-function commitTreeOn({ topGit, tree, parent, subject }) {
-  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject])
+function commitTreeOn({ topGit, tree, parent, subject, source }) {
+  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, sourceDate(topGit, [parent, source]))
   const sha = created.stdout.trim()
   return created.status === 0 && OBJECT_ID.test(sha) ? sha : null
 }
@@ -1132,7 +1159,7 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, qua
     isolatedChanged.every((p) => !quarantinedMap.has(p) && fullChangedSet.has(p) && sameTreeEntry(isolatedEntries.get(p), expectedEntries.get(p)))
   if (!sound) return { state: "error", extra: "isolated tree verification failed; nothing was published" }
   const subject = `desk: publish admissible workspace changes (withholding ${quarantinedPaths.length} refused path(s))`
-  const commit = commitTreeOn({ topGit, tree: isolated.tree, parent: effectiveOnto, subject })
+  const commit = commitTreeOn({ topGit, tree: isolated.tree, parent: effectiveOnto, subject, source: candidateHead })
   if (commit === null) return { state: "error", extra: "could not create isolated publication commit" }
   return { state: "ok", commit, isolatedChanged }
 }
@@ -1153,6 +1180,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
   const known = spawnGit === spawnSync ? readUpstreamRefs(root) : null
   const upstream = known ?? upstreamOf(git)
   if (upstream === null) return { state: "failed", reason: "no_upstream", error: "", delivered: [], skipped: [] }
+  removeEndedWorktrees({ root, env })
   const paths = deliveryPaths({ root, env })
   const prefix = git(["rev-parse", "--show-prefix"]).stdout.trim()
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -1167,7 +1195,8 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
   const abandoned = []
   for (let attempt = 1; ; attempt += 1) {
     const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS)
-    if (fetched.status !== 0) return failure(fetched, "fetch_failed")
+    // Another worker's fetch moved the same ref at the same moment, so what it fetched is already here to read.
+    if (fetched.status !== 0 && !/cannot lock ref/u.test(fetched.stderr)) return failure(fetched, "fetch_failed")
     const ontoRead = git(["rev-parse", upstream.tracking])
     const onto = ontoRead.stdout.trim()
     if (ontoRead.status !== 0 || !OBJECT_ID.test(onto)) {
@@ -1249,7 +1278,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
 
       const seededTree = buildTreeWithOverrides({ topGit, gitDir, baseCommit: onto, overrides: seedOverrides })
       if (!seededTree.ok) return failedState("replay_failed", "Check the repository state and retry: git read-tree/write-tree failed while preparing withheld paths for replay", promotedMeta(activeQuarantine, promoted))
-      const seededBase = commitTreeOn({ topGit, tree: seededTree.tree, parent: onto, subject: "desk: seed withheld paths for replay" })
+      const seededBase = commitTreeOn({ topGit, tree: seededTree.tree, parent: onto, subject: "desk: seed withheld paths for replay", source: activeQuarantine.base_head })
       if (seededBase === null) return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while committing withheld replay base", promotedMeta(activeQuarantine, promoted))
 
       if (replayCommits.length > 0) {
@@ -1324,7 +1353,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
         const reconciled = [...new Set([...(promoted?.delivered ?? []), ...activeQuarantine.withheld_commits, ...built.replayed])]
         return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: reconciled, skipped: built.skipped, activeQuarantine, promoted })
       }
-      const collapsed = commitTreeOn({ topGit, tree: replayedTree, parent: onto, subject: "desk: publish reconciled workspace changes" })
+      const collapsed = commitTreeOn({ topGit, tree: replayedTree, parent: onto, subject: "desk: publish reconciled workspace changes", source: built.head })
       if (collapsed === null) {
         cleanup()
         return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while building reconciled publication commit", promotedMeta(activeQuarantine, promoted))
@@ -1452,7 +1481,7 @@ export function deliver({ root, env = process.env, spawnGit = spawnSync, deliver
             cleanup()
             return deliveredResult({ git, topGit, root, env, upstream, head, target: effectiveOnto, delivered: repairedDelivered, skipped: built.skipped, activeQuarantine, promoted })
           }
-          const repairedCommit = commitTreeOn({ topGit, tree: builtTree, parent: effectiveOnto, subject: "desk: publish repaired workspace changes" })
+          const repairedCommit = commitTreeOn({ topGit, tree: builtTree, parent: effectiveOnto, subject: "desk: publish repaired workspace changes", source: built.head })
           if (repairedCommit === null) {
             cleanup()
             return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while building repaired publication commit", promotedMeta(activeQuarantine, promoted))

@@ -136,7 +136,7 @@ test("a tools test file run on its own with node --test never writes the machine
 test("sync-push.js, run directly with an inherited NODE_TEST_CONTEXT and a real (non-temp) HOME, degrades and exits 0 instead of crashing", async () => {
   // Fix round for PR #101 (review: CHANGES NEEDED). The reviewer's own reproduction: `env NODE_TEST_CONTEXT=1 node
   // plugins/desk/mcp/scripts/sync-push.js --root /tmp/x --debounce-ms 0` crashed with an uncaught throw from
-  // acquireSyncLock, propagated through runPushWorker and the script's own top-level await. NODE_TEST_CONTEXT is
+  // its state folder check, propagated through runPushWorker and the script's own top-level await. NODE_TEST_CONTEXT is
   // inherited by every child process of a `node --test` run, so a real session's detached push worker, launched
   // from inside any agent session that happens to be running under `node --test` (a coding-harness self-test, for
   // instance), would silently stop pushing with a crash nobody sees (`stdio: "ignore"` on the real spawn). This
@@ -154,7 +154,7 @@ test("sync-push.js, run directly with an inherited NODE_TEST_CONTEXT and a real 
       { cwd: mcpRoot, env, encoding: "utf8", timeout: 120000 },
     )
     assert.equal(run.status, 0, `expected a clean exit, got:\n${run.stdout}\n${run.stderr}`)
-    assert.doesNotMatch(run.stderr, /Uncaught|throw new Error|at acquireSyncLock|at runPushWorker/u, "must degrade, not crash with a stack trace")
+    assert.doesNotMatch(run.stderr, /Uncaught|throw new Error|at runPushWorker/u, "must degrade, not crash with a stack trace")
     assert.match(run.stderr, /test_isolation_refused|DESK_TEST_REAL_STATE/u, "the refusal must be visible, not silent")
     assert.equal(existsSync(path.join(fakeReal, ".local")), false, "the guard must refuse before creating anything under the fake real home")
   } finally {

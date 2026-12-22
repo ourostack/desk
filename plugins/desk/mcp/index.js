@@ -532,27 +532,12 @@ function inspectionFailedOutcome({ mcpRoot, runtimeCacheDir, env }) {
 
 function restoreFailedOutcome({ inspection, job, mcpRoot, runtimeCacheDir, env }) {
   const error = job.restoreError
-  if (error?.lock) return lockedOutcome(error.lock)
   return runtimeOutcome(runtimeDiagnostic({
     inspection: inspection ?? startupFailureInspection({ mcpRoot, reason: "runtime_restore_failed" }),
     reason: "runtime_restore_failed",
     runtimeCacheDir,
     env,
   }), error)
-}
-
-// Another process held the runtime publication lock for the whole wait: not an integrity problem, and it usually clears on its own.
-function lockedOutcome(lock) {
-  const holder = lock.pid === null ? "a process whose owner record is unreadable" : `pid ${lock.pid}`
-  return {
-    outcome: {
-      state: "degraded",
-      code: "runtime_restore_locked",
-      summary: `Another process (${holder}) held Desk's runtime publication lock ${lock.dir} for the whole 30 s wait while restoring the same runtime. Desk retries in the background.`,
-      fix: `Wait for ${holder} to finish restoring (usually seconds), then call desk_status. If that process is not a Desk process or is stuck, stop it; once it no longer exists, Desk removes the lock itself on its next retry.`,
-      diagnostic: { mode: "degraded", lock },
-    },
-  }
 }
 
 function runtimeOutcome(diagnostic, error) {

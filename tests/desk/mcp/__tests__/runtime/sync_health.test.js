@@ -3,11 +3,10 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir as osTmpdir } from "node:os"
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
-import { once } from "node:events"
 import { mkTempRoot } from "../_temp_roots.js"
 import { healthWord, pullStillFailing, syncDegradation } from "../../../../../plugins/desk/mcp/src/runtime/health.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
@@ -15,7 +14,6 @@ import { fastForwardStateBranch } from "../../../../../plugins/desk/mcp/src/runt
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readFetchOkAt, readSyncStatus, recordFetchOk, syncStatusPath, recordPullOutcome, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
-import { readProcessStartSync } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 
 // These tests are about the pull; the detached delivery a pull may start is covered in sync_deliver.test.js.
 const noDelivery = () => {}
@@ -271,43 +269,7 @@ test("a pull writer and a push writer racing across processes keep each other's 
   assert.equal(typeof recorded.last_success_at, "undefined", "a failed pull records no success time")
 })
 
-test("a held lock delays a status write by its budget only, then the write still lands", () => {
-  const root = "/nonexistent/status-lock-root"
-  const file = path.join(mkdtempSync(path.join(osTmpdir(), "desk-status-lock-")), "x.status.json")
-  updateSyncStatus(root, env, { a: 1 }, file)
-  // Hold the lock as another writer would; a second writer must wait out its budget, then still write.
-  writeFileSync(`${file}.lock`, "")
-  const started = Date.now()
-  updateSyncStatus(root, env, { b: 2 }, file, { waitMs: 60 })
-  assert.equal(Date.now() - started < 3000, true, "a held lock delays a writer by its budget only")
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { a: 1, b: 2 })
-  assert.equal(existsSync(`${file}.lock`), true, "a writer that never held the lock leaves the holder's lock alone")
-})
-
-test("a lock whose holder died is taken over and removed", () => {
-  const root = "/nonexistent/status-lock-root"
-  const file = path.join(mkdtempSync(path.join(osTmpdir(), "desk-status-stale-")), "x.status.json")
-  writeFileSync(`${file}.lock`, "")
-  const old = new Date(Date.now() - 60_000)
-  utimesSync(`${file}.lock`, old, old)
-  updateSyncStatus(root, env, { c: 3 }, file, { waitMs: 5000 })
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { c: 3 })
-  assert.equal(existsSync(`${file}.lock`), false, "the lock is released")
-})
-
-test("a stale lock that cannot be removed does not hang the writer", () => {
-  const root = "/nonexistent/status-lock-root"
-  const dir = mkdtempSync(path.join(osTmpdir(), "desk-status-stuck-"))
-  const file = path.join(dir, "x.status.json")
-  // A directory in the lock's place: it exists, is old, and unlink refuses it.
-  mkdirSync(`${file}.lock`)
-  const old = new Date(Date.now() - 60_000)
-  utimesSync(`${file}.lock`, old, old)
-  updateSyncStatus(root, env, { d: 4 }, file, { waitMs: 30 })
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { d: 4 })
-})
-
-// ---- The status lock's owner rule, the merge a function patch sees, and invalid records. ----
+// ---- The merge a function patch sees, and invalid records. ----
 
 const STATUS_ROOT = "/nonexistent/status-lock-root"
 
@@ -323,106 +285,6 @@ test("a function patch merges into the record as it is at the write, keeping a f
   const written = updateSyncStatus(STATUS_ROOT, env, (current) => ({ mine: current.other + 1 }), file)
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { a: 1, other: 2, mine: 3 })
   assert.deepEqual(written, { a: 1, other: 2, mine: 3 })
-})
-
-test("a status lock held by a live owner is not taken over, however old it looks", async (t) => {
-  const file = statusFile("desk-status-live-")
-  const lock = `${file}.lock`
-  const owner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" })
-  t.after(() => owner.kill())
-  await once(owner, "spawn")
-  const held = `${JSON.stringify({ token: "held", pid: owner.pid, start: readProcessStartSync(owner.pid) })}\n`
-  writeFileSync(lock, held)
-  const old = new Date(Date.now() - 60_000)
-  utimesSync(lock, old, old)
-  updateSyncStatus(STATUS_ROOT, env, { b: 2 }, file, { waitMs: 60 })
-  assert.equal(readFileSync(lock, "utf8"), held, "the live owner's lock is left as it was")
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { b: 2 })
-})
-
-test("a live owner whose start time the operating system cannot read is held by its PID alone", async (t) => {
-  const file = statusFile("desk-status-unreadable-start-")
-  const lock = `${file}.lock`
-  const owner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" })
-  t.after(() => owner.kill())
-  await once(owner, "spawn")
-  const held = `${JSON.stringify({ token: "held", pid: owner.pid, start: "not-what-the-os-reports" })}\n`
-  writeFileSync(lock, held)
-  updateSyncStatus(STATUS_ROOT, env, { e: 5 }, file, { waitMs: 60, processStart: () => null })
-  assert.equal(readFileSync(lock, "utf8"), held, "no readable start time means the PID decides, so the lock stays")
-})
-
-test("a live owner whose lock records no start time is held by its PID alone", async (t) => {
-  const file = statusFile("desk-status-no-start-")
-  const lock = `${file}.lock`
-  const owner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" })
-  t.after(() => owner.kill())
-  await once(owner, "spawn")
-  const held = `${JSON.stringify({ token: "held", pid: owner.pid, start: null })}\n`
-  writeFileSync(lock, held)
-  updateSyncStatus(STATUS_ROOT, env, { i: 9 }, file, { waitMs: 60 })
-  assert.equal(readFileSync(lock, "utf8"), held, "a record without a start time is judged by its live PID")
-})
-
-test("a status lock whose owner PID has exited is taken over at once, though the lock is fresh", () => {
-  const file = statusFile("desk-status-dead-")
-  const lock = `${file}.lock`
-  const exited = spawnSync(process.execPath, ["-e", ""]).pid
-  writeFileSync(lock, `${JSON.stringify({ token: "gone", pid: exited, start: "linux:boot:1" })}\n`)
-  const started = Date.now()
-  updateSyncStatus(STATUS_ROOT, env, { c: 3 }, file, { waitMs: 5000 })
-  assert.ok(Date.now() - started < 2000, "a dead owner is not waited for")
-  assert.equal(existsSync(lock), false, "the lock is released")
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { c: 3 })
-})
-
-test("a status lock that names this process is stale, since this process never holds two at once", () => {
-  const file = statusFile("desk-status-own-")
-  const lock = `${file}.lock`
-  writeFileSync(lock, `${JSON.stringify({ token: "left", pid: process.pid, start: readProcessStartSync(process.pid) })}\n`)
-  const started = Date.now()
-  updateSyncStatus(STATUS_ROOT, env, { f: 6 }, file, { waitMs: 5000 })
-  assert.ok(Date.now() - started < 2000, "this process's own leftover lock is not waited for")
-  assert.equal(existsSync(lock), false)
-})
-
-test("a status lock whose PID now belongs to another process, by its start time, is taken over", { skip: readProcessStartSync(process.pid) === null && "this platform has no start time" }, async (t) => {
-  const file = statusFile("desk-status-reused-")
-  const lock = `${file}.lock`
-  const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" })
-  t.after(() => other.kill())
-  await once(other, "spawn")
-  writeFileSync(lock, `${JSON.stringify({ token: "reused", pid: other.pid, start: "some-earlier-process" })}\n`)
-  const started = Date.now()
-  updateSyncStatus(STATUS_ROOT, env, { d: 4 }, file, { waitMs: 5000 })
-  assert.ok(Date.now() - started < 2000, "a reused PID does not hold the lock")
-  assert.equal(existsSync(lock), false)
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { d: 4 })
-})
-
-test("a lock file that is not an owner record is judged by its age alone", () => {
-  for (const text of ["", "5", "null", "[]", '{"pid":"x"}']) {
-    const file = statusFile("desk-status-not-owner-")
-    const lock = `${file}.lock`
-    writeFileSync(lock, text)
-    updateSyncStatus(STATUS_ROOT, env, { g: 7 }, file, { waitMs: 30 })
-    assert.equal(readFileSync(lock, "utf8"), text, `a fresh ${JSON.stringify(text)} lock is waited for, not taken`)
-    const old = new Date(Date.now() - 60_000)
-    utimesSync(lock, old, old)
-    updateSyncStatus(STATUS_ROOT, env, { h: 8 }, file, { waitMs: 5000 })
-    assert.equal(existsSync(lock), false, `an old ${JSON.stringify(text)} lock is taken over and released`)
-  }
-})
-
-test("releasing a status lock leaves in place a lock another writer took while this write held it", () => {
-  const file = statusFile("desk-status-release-")
-  const lock = `${file}.lock`
-  const theirs = `${JSON.stringify({ token: "theirs", pid: process.pid, start: null })}\n`
-  updateSyncStatus(STATUS_ROOT, env, () => {
-    writeFileSync(lock, theirs)
-    return { e: 5 }
-  }, file)
-  assert.equal(readFileSync(lock, "utf8"), theirs, "a token that is not ours is never unlinked")
 })
 
 test("an invalid status record is set aside and a fresh one written, keeping the three newest set-aside copies", () => {

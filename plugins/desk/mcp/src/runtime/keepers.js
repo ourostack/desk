@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { drainsHome } from "./drains.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
-import { assertNotRealStateUnderTest } from "./test-state-guard.js"
+import { readStates, writeStates } from "./poll-state.js"
 
 const PEER_QUIET_MS = 30 * 60_000
 const RENEWED_WAITS = 3
@@ -144,8 +144,8 @@ function lastPerCard(endings, { now, lookup, conditionLookup = ghConditionRecove
   return cards
 }
 
-/** What needs a job, from the ledger and the leases alone. A session's "busy" flag is not an input, so it can't hide anything. */
-export function findings({ endings = [], leases = [], inputs = null, now, lookup, conditionLookup = ghConditionRecovery }) {
+/** What needs a job, from the ledger and the cards alone. A session's "busy" flag is not an input, so it can't hide anything. */
+export function findings({ endings = [], inputs = null, now, lookup, conditionLookup = ghConditionRecovery }) {
   const out = []
   for (const [card, e] of lastPerCard(endings, { now, lookup, conditionLookup })) {
     const expiredGroups = new Set()
@@ -176,11 +176,10 @@ export function findings({ endings = [], leases = [], inputs = null, now, lookup
     else if (kind === "unverified") out.push({ kind: "unverified_end", card, why: e.ending.why ?? "its last ending could not be verified" })
     else if (kind === "done" && e.doneProblem) out.push({ kind: "unverified_end", card, why: `its claimed fix was not verified: ${e.doneProblem}; check the card with drains progress` })
   }
-  for (const l of leases) if (l.state !== "held") out.push({ kind: l.state === "ownerless" ? "no_owner" : l.state === "lapsed" ? "lease_lapsed" : "lease_unverified", card: l.card, why: `${l.state}: ${l.why}` })
-  return inputs === null ? out : [...out, ...inputFindings({ endings, leases, inputs })]
+  return inputs === null ? out : [...out, ...inputFindings({ endings, inputs })]
 }
 
-const NO_CLAIM = "this is not proof nobody is working on it and not permission to take it over"
+const CHECK_FIRST = "this is not proof nobody is working on it, so look for its owner and a live session before starting it"
 
 /** Which scanned card a record's `card` names: either spelling joins only when exactly one scanned card matches and every configured source was fully read, because an unread root or Crew alias could hold another desk or card of that name. */
 function resolveCard(id, { cards, sources }) {
@@ -193,25 +192,24 @@ function resolveCard(id, { cards, sources }) {
   return sources.some((s) => s.state !== "ok") ? { uncertain: hits[0] } : { hit: hits[0] }
 }
 
-/** What the current cards say needs a job, joined to the ledger and the leases without ever crediting a record to a card it may not belong to. */
-function inputFindings({ endings, leases, inputs }) {
+/** What the current cards say needs a job, joined to the ledger without ever crediting a record to a card it may not belong to. */
+function inputFindings({ endings, inputs }) {
   if (inputs.inputs === "unconfigured") return [{ id: "inputs_unconfigured", kind: "inputs_unconfigured", card: null, why: "no Desk root is configured (desks in keepers.json), so no card was read; nothing is concluded about unfinished work, with or without a ready list" }]
   const out = []
   for (const s of inputs.sources) if (s.state !== "ok") out.push({ id: `input_${s.state}|${s.root}`, kind: `input_${s.state}`, card: null, why: `${s.root} ${s.state === "partial" ? "was only partly read" : "could not be read"}${s.reason ? ` (${s.reason})` : ""}, so nothing is concluded from it about unfinished work or an empty ready list` })
   // A card is identified by the root it was read from: two roots (or aliases) can share a desk name.
   const key = (c) => `${c.root}|${c.card}`
-  const held = new Set()
   const note = new Map()
   const noReady = new Set()
   const resolve = (id) => resolveCard(id, inputs)
-  const report = (id, source) => {
+  const report = (id) => {
     const r = resolve(id)
-    if (r.miss) return out.push({ id: `unknown_card||${id}|${source}`, kind: "unknown_card", card: String(id), why: `its ${source} names ${id}, which no desk root that was read has, so it is not credited to any card` })
-    if (r.uncertain) return note.set(key(r.uncertain), `ownership unverified: a ${source} for ${id} is not credited because another configured desk root was not fully read, so ${id} is not proven unique`)
+    if (r.miss) return out.push({ id: `unknown_card||${id}|ending`, kind: "unknown_card", card: String(id), why: `its ending names ${id}, which no desk root that was read has, so it is not credited to any card` })
+    if (r.uncertain) return note.set(key(r.uncertain), `an ending for ${id} is not credited because another configured desk root was not fully read, so ${id} is not proven unique`)
     if (!r.ambiguous) return
     const desks = r.ambiguous.map((c) => c.desk).sort().join(", ")
-    out.push({ id: `ambiguous_scope||${id}|${source}`, kind: "ambiguous_scope", card: String(id), candidates: r.ambiguous.map((c) => c.desk).sort(), why: `its ${source} names ${id} and ${desks} all have a card by that name; it is credited to none, and ownership is unverified` })
-    for (const c of r.ambiguous) note.set(key(c), `ownership unverified: a ${source} for ${id} could belong to any of ${desks}`)
+    out.push({ id: `ambiguous_scope||${id}|ending`, kind: "ambiguous_scope", card: String(id), candidates: r.ambiguous.map((c) => c.desk).sort(), why: `its ending names ${id} and ${desks} all have a card by that name, so it is credited to none` })
+    for (const c of r.ambiguous) note.set(key(c), `an ending for ${id} could belong to any of ${desks}`)
   }
   // The newest ending of each card decides, after every spelling of its id has been joined to the one card it names.
   const latest = new Map()
@@ -222,13 +220,7 @@ function inputFindings({ endings, leases, inputs }) {
     else if (r.uncertain) latest.delete(key(r.uncertain))
   }
   for (const [k, kind] of latest) if (kind === "no_ready_work") noReady.add(k)
-  for (const [id, e] of lastPerCard(endings, { now: 0 })) if (e.ending.kind !== "done") report(id, "ending")
-  for (const l of leases) {
-    const r = resolve(l.card)
-    if (!r.hit) { report(l.card, "lease"); continue }
-    if (l.state === "held") held.add(key(r.hit))
-    else note.set(key(r.hit), l.state === "lapsed" || l.state === "ownerless" ? `its claim is ${l.state}` : `ownership unverified: its claim's state (${l.state}) cannot be established`)
-  }
+  for (const [id, e] of lastPerCard(endings, { now: 0 })) if (e.ending.kind !== "done") report(id)
   for (const c of inputs.cards) {
     if (c.rest !== null || c.work === "none") continue
     const base = { desk: c.desk, card: c.card }
@@ -236,13 +228,12 @@ function inputFindings({ endings, leases, inputs }) {
       out.push({ ...base, id: `card_unverified|${c.desk}|${key(c)}`, kind: "card_unverified", why: `it could not be judged: ${c.partial ?? "unreadable"}; it is not counted as empty or as safe` })
       continue
     }
-    if (held.has(key(c))) continue
     const many = (ids) => (ids.length === 1 ? "" : "s")
     const detail = c.work === "ready_steps" ? `ready step${many(c.ready)} ${c.ready.join(", ")}` : c.work === "in_progress_steps" ? `in progress step${many(c.in_progress)} ${c.in_progress.join(", ")}, started and not finished` : "a Next step is recorded and there is no steps table"
-    const claim = `no verified active claim covers it${note.has(key(c)) ? ` (${note.get(key(c))})` : ""}; ${NO_CLAIM}`
+    const check = `${CHECK_FIRST}${note.has(key(c)) ? ` (${note.get(key(c))})` : ""}`
     out.push(noReady.has(key(c))
-      ? { ...base, id: `ready_work_open|${c.desk}|${key(c)}`, kind: "ready_work_open", timing_unverified: true, why: `work is available now; whether it was available at the ending is unverified (${detail}); an earlier "no ready work" ending does not settle it, and ${claim}` }
-      : { ...base, id: `unattended_work|${c.desk}|${key(c)}`, kind: "unattended_work", why: `unfinished work is available now (${detail}) and ${claim}` })
+      ? { ...base, id: `ready_work_open|${c.desk}|${key(c)}`, kind: "ready_work_open", timing_unverified: true, why: `work is available now; whether it was available at the ending is unverified (${detail}); an earlier "no ready work" ending does not settle it; ${check}` }
+      : { ...base, id: `unattended_work|${c.desk}|${key(c)}`, kind: "unattended_work", why: `unfinished work is available now (${detail}); ${check}` })
   }
   return out
 }
@@ -334,7 +325,7 @@ function ambiguous(host, peers, ownKey = null) {
 
 export function keeperPaths(options) {
   const home = drainsHome(options)
-  return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json"), lock: path.join(home, "keepers.lock") }
+  return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json") }
 }
 
 /** `keepers.json`: `{ "host": "<this host's name>", "repo": "<clone whose origin both hosts push to>", "context": "<optional deployment name every keeper here shares>", "session": "<optional owner session id that receives wakes from keepers poll>", "peers": [{ "host": "<name>", "publicKey": "<that host's keepers identity>" }], "desks": ["<absolute path of a Desk root to read for unfinished work>"] }`; a peer with an `ssh` alias is read over ssh instead. */
@@ -346,8 +337,7 @@ export function readKeeperConfig(file) {
     ambiguous(host, peers)
     if (raw.desks !== undefined && (!Array.isArray(raw.desks) || raw.desks.some((d) => typeof d !== "string" || !path.isAbsolute(d)))) throw { keepersConfigInvalid: "desks must be a list of absolute Desk root paths" }
     if (raw.session !== undefined && (typeof raw.session !== "string" || raw.session.trim() === "")) throw { keepersConfigInvalid: "session must be a non-empty session id" }
-    if (raw.recoveryPublicKeys !== undefined && (!Array.isArray(raw.recoveryPublicKeys) || raw.recoveryPublicKeys.some((k) => typeof k !== "string" || k.trim() === ""))) throw { keepersConfigInvalid: "recoveryPublicKeys must be a list of non-empty public key paths or PEM strings" }
-    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(raw.recoveryPublicKeys === undefined ? {} : { recoveryPublicKeys: raw.recoveryPublicKeys }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
+    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
   } catch (error) {
     if (error?.code === "ENOENT") return { host: null, repo: null, peers: [] }
     throw { keepersConfigInvalid: error.keepersConfigInvalid ?? error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
@@ -357,32 +347,15 @@ export function readKeeperConfig(file) {
 const findingLine = (f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`
 
 /** One keeper run: show this host's heartbeat, then list what needs a job. Idempotent, so a rerun reports the same findings until someone acts. */
-export async function keepersCheck({ config, heartbeatDir, endings, leases, inputs = null, now, read: readSsh, identity = null, lookup, conditionLookup }) {
+export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, read: readSsh, identity = null, lookup, conditionLookup }) {
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
   const shared = host !== null && config.repo ? publish({ repo: config.repo, host, now, identity, context: config.context }) : null
   const read = readSsh ?? ((peer, name) => (peer.ssh ? sshRead(peer, name) : gitRead(config.repo, name)))
   const own = host !== null && (!identity || shared === false) ? [{ kind: "own_heartbeat_unpublished", card: null, peer: host, why: identity ? `this keeper's signed heartbeat did not reach the shared repo, so its peer cannot see ${host}` : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity` }] : []
-  const all = [...findings({ endings, leases, inputs, now, lookup, conditionLookup }), ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
+  const all = [...findings({ endings, inputs, now, lookup, conditionLookup }), ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context })]
   return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
-}
-
-function readKeeperState(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"))
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeKeeperState(file, state) {
-  assertNotRealStateUnderTest(path.dirname(file))
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`)
-  renameSync(tmp, file)
 }
 
 const findingKey = (f) => f.id ?? [f.kind, f.desk ?? "", f.card ?? "", f.peer ?? "", f.on ?? "", f.condition?.id ?? ""].join("|")
@@ -404,9 +377,9 @@ function wakeMessage({ host, findings: list }) {
  * when actionable findings are present and not yet acknowledged. Failed or unacknowledged wakes keep their wake id and
  * are retried on subsequent polls until `ackKeepers` records delivery.
  */
-export async function pollKeepers({ paths, config, heartbeatDir, endings, leases, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup }) {
-  const checked = await keepersCheck({ config, heartbeatDir, endings, leases, inputs, now, read, identity, lookup, conditionLookup })
-  const state = readKeeperState(paths.state)
+export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup }) {
+  const checked = await keepersCheck({ config, heartbeatDir, endings, inputs, now, read, identity, lookup, conditionLookup })
+  const state = readStates(paths.state)
   const wakes = []
   const status = [...checked.status]
   if (checked.findings.length === 0) {
@@ -435,14 +408,14 @@ export async function pollKeepers({ paths, config, heartbeatDir, endings, leases
       })
     }
   }
-  writeKeeperState(paths.state, state)
+  writeStates(paths.state, state)
   const errors = state.lastError ? [{ error: state.lastError }] : []
   return { at: new Date(now).toISOString(), host: checked.host, findings: checked.findings, wakes, errors, status }
 }
 
 /** Record how a keeper wake went. Delivery suppresses unchanged findings until they clear or change; failure keeps the wake offered for retry. */
 export function ackKeepers({ paths, wake, error, now }) {
-  const state = readKeeperState(paths.state)
+  const state = readStates(paths.state)
   if (state.offered?.id !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
   if (error) {
     state.lastError = `the keeper wake was not delivered: ${error}`
@@ -451,6 +424,6 @@ export function ackKeepers({ paths, wake, error, now }) {
     delete state.offered
     delete state.lastError
   }
-  writeKeeperState(paths.state, state)
+  writeStates(paths.state, state)
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the wake stays offered" : "recorded the delivery; unchanged findings will not wake again" }
 }

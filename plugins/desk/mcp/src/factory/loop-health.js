@@ -19,7 +19,7 @@ import { createRequire } from "node:module"
 import { validWorker } from "./loop-worker-state.js"
 import * as path from "node:path"
 
-import { MAX_CARD_FILES, SOURCES, cardKey, isClaimLive, openImprovement, readCards as readCardsDefault } from "../desk/improvement-cards.js"
+import { MAX_CARD_FILES, SOURCES, cardKey, openImprovement, readCards as readCardsDefault } from "../desk/improvement-cards.js"
 import { cardCommitMessage, writeCardCommitted as writeCardCommittedDefault } from "../tools/_card-commit.js"
 import { deskVersion } from "../package-metadata.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
@@ -114,7 +114,6 @@ function cardSection(read, nowMs) {
   const inState = (...states) => cards.filter((card) => states.includes(card.state))
   // Loop alarm cards are the loop's own and are counted in `loop_alarms_open`, so the four card counts leave them out, as the ages do.
   const own = (state) => inState(state).filter((card) => card.source !== "loop_alarm")
-  const live = (card) => isClaimLive(card, nowMs)
   const since = nowMs - WINDOW_DAYS * DAY_MS
   const closedWithin = (state) => cards.filter((card) => card.state === state && Date.parse(card.closed_at) >= since).length
   const oldest = (list, none) => {
@@ -127,8 +126,9 @@ function cardSection(read, nowMs) {
     cards,
     improvement: {
       open: count(own("open").length),
-      claimed: count(own("claimed").filter(live).length),
-      claim_expired: count(inState("claimed").filter((card) => !live(card)).length),
+      claimed: count(own("claimed").length),
+      // Claims no longer expire; the published shape keeps the field.
+      claim_expired: count(0),
       shipped: count(own("shipped").length),
       verifying: count(own("verifying").length),
       oldest_open_age_days: oldest(inState("open", "claimed"), "none_open"),

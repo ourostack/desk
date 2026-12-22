@@ -570,14 +570,9 @@
     {
       "id": "mcp:improvement_next",
       "group": "desk-mcp-improvement",
-      "when": "Taking on improvement work: claiming the longest-waiting open card for a limited time with its claim id",
+      "when": "Taking on improvement work: starting on the longest-waiting open card nobody is working on, with the claim id that names this work",
       "effect": "write",
       "errors": [
-        {
-          "code": "claim-held",
-          "means": "This machine already holds a live claim, named by key.",
-          "fix": "Ship, release or close that card with improvement_update first."
-        },
         {
           "code": "none-open",
           "means": "No improvement card is open.",
@@ -615,11 +610,6 @@
           "code": "invalid-patch",
           "means": "The fields do not form a valid ship, release, close or batch update.",
           "fix": "Send countermeasure to ship, state open to release a single card, or state closed_unverified with close_reason."
-        },
-        {
-          "code": "claim-held-by-other",
-          "means": "A sibling card in card_keys currently holds another live claim, so the batch was refused before writing.",
-          "fix": "Wait for that claim to finish or drop that key from card_keys, then call again."
         },
         {
           "code": "not-found",

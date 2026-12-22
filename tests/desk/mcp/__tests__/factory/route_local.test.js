@@ -122,7 +122,7 @@ test("reproduction r5: a flush that ended before the account check never reads a
   await runRouteLocalStep(ctx.env, { deskRoot: ctx.deskRoot, personPrefix: "", now: at(1), writeCardCommitted: commit, labelsCheck: quiet })
   assert.equal((await conditionAt()).present, true)
   // What the flush now writes after nothing_pending and offline: the result, with the fault carried (`carriedAccountFault`).
-  for (const [hours, result] of [[8, "nothing_pending"], [15, "offline"], [22, "locked"], [29, "deadline"], [36, "rate_limited"], [43, "unexpected"]]) {
+  for (const [hours, result] of [[8, "nothing_pending"], [15, "offline"], [22, "gh_too_old"], [29, "deadline"], [36, "rate_limited"], [43, "unexpected"]]) {
     await setStatus(ctx, { last_flush: { "o/s": { at: at(hours).toISOString(), result, account_fault: "auth_failed" } } })
     await runRouteLocalStep(ctx.env, { deskRoot: ctx.deskRoot, personPrefix: "", now: at(hours), writeCardCommitted: commit, labelsCheck: quiet })
     assert.equal((await conditionAt()).present, true, result)

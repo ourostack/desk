@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -488,7 +487,7 @@ function runInstrumentedTests({
 }) {
   const offline = resolveOfflineEvaluationScope({ repoRoot, requiredFiles })
   const configPath = writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory, rawDirectory, silent: Boolean(testFiles), fsOps })
-  const loader = pathToFileURL(require.resolve("@istanbuljs/esm-loader-hook")).href
+  const loader = new URL("./loader.js", import.meta.url).href
   // Migration Detect children stay uninstrumented (see detect-child.js); the registration inlines the one shared predicate.
   const registration = `import { register } from "node:module"; const isMigrationDetectChild = ${DETECT_CHILD_SOURCE}; if (!isMigrationDetectChild(process.argv, process.env)) register(${JSON.stringify(loader)});`
   // The repository's own offline registration helper is a superset of this registration: it installs the same maintained hook and additionally gives the source-pinned TypeScript leaves a module format that hook will instrument.
@@ -573,7 +572,8 @@ function defaultPaths() {
 function defaultFsOps() {
   return {
     makeTempDir: () => mkdtempSync(path.join(tmpdir(), "desk-mcp-coverage-")),
-    removeDir: (dir) => rmSync(dir, { recursive: true, force: true }),
+    // Retried, because a detached process that outlives its test can still be writing here.
+    removeDir: (dir) => removeWithRetry(dir, { recursive: true, force: true }),
     readText: (file) => readFileSync(file, "utf8"),
     writeText: (file, text) => writeFileSync(file, text, "utf8"),
     // A separate hook from `removeDir` (no retry/force options there) so a test can make exactly this removal --

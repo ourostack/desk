@@ -23,8 +23,8 @@
 // `_meta/.improvement.lock/` and `_meta/.improvement-<pid>-<hex>.tmp`.
 //
 // The file is YAML front matter in which every value is JSON (valid YAML) plus a fixed body.
-// Every write takes a lock file created with `wx` beside the card folder (a lock older than two
-// minutes is taken over) and writes a temp file that is renamed over the card.
+// Every write takes a lock file created with `wx` beside the card folder (a lock whose process
+// is gone is taken over) and writes a temp file that is renamed over the card.
 
 import { promises as fs, constants as fsConstants } from "node:fs"
 import * as path from "node:path"
@@ -33,6 +33,7 @@ import { PUBLIC_PLUGINS, isGeneric } from "../factory/kaizen-file.js"
 import { SLUG_SOURCE } from "../factory/repo-name.js"
 import { PATTERNS } from "../factory/schema.js"
 import { readMachineSecret } from "../factory/outbox.js"
+import { processAlive } from "../factory/process-lock.js"
 import { RECONCILE_REASONS } from "../factory/reconcile-reasons.js"
 import { MEASURE_IDS } from "../factory/pipeline/rollups.js"
 
@@ -46,8 +47,6 @@ export const MOVES = Object.freeze({
   closed_confirmed: Object.freeze(["open"]),
   closed_unverified: Object.freeze(["open"]),
 })
-export const CLAIM_TTL_HOURS = 4
-export const MAX_LIVE_CLAIMS = 1
 // The loop steps whose `step_stale:<step>` alarm this version may write; `triage` came with the loop's triage step (no field, lifecycle or claim change), so an earlier Desk reads its card and never writes it.
 const STEP_NAMES = ["evaluate", "route", "mirror", "reconcile", "verify", "measure", "deliver", "triage"]
 export const LOOP_ALARMS = Object.freeze(["improvement_age", "improvement_stuck", "unsigned_age", "headless_blocked", "labels_quarantined", "label_lag", "facts_quarantine_not_settling", "held_sessions", "cards_invalid", "capture_loop_slot", "triage_engine_unpinned", ...STEP_NAMES.map((step) => `step_stale:${step}`)])
@@ -80,7 +79,6 @@ const MEASURE_SHAPE = /^[a-z][a-z0-9_.]{0,63}$/u
 const LOCK_STALE_MS = 2 * 60 * 1000
 const LOCK_WAIT_MS = 5000
 const LOCK_POLL_MS = 10
-const HOUR_MS = 60 * 60 * 1000
 
 const FIELDS = [
   "schema", "key", "source", "title", "evidence", "opened_at", "last_opened_at", "state", "claim", "claim_log", "countermeasure", "plugin", "signal",
@@ -220,11 +218,6 @@ function toDate(now) {
   const date = now === undefined ? new Date() : new Date(now)
   if (Number.isNaN(date.getTime())) throw Object.assign(new TypeError("Pass `now` as a Date or a millisecond number"), { code: "improvement_cards_pass_now_as_a_date" })
   return date
-}
-
-/** `isClaimLive(card, now) -> boolean`: the card carries a claim whose expiry is still ahead of `now` (a Date or milliseconds). */
-export function isClaimLive(card, now) {
-  return card.claim !== null && card.claim.expires_at !== null && Date.parse(card.claim.expires_at) > new Date(now).getTime()
 }
 
 // ---------------------------------------------------------------------------
@@ -449,7 +442,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // `false` when it is not free within `wait` ms. Every step touches only the caller's own token path or the lock directory
 // when empty, so no interleaving can remove a lock another caller holds: a caller owns the lock only if it made its token
 // directory, and the creator retries when its lock directory was removed between the two `mkdir` calls. A lock whose token
-// directory is older than two minutes is taken over by removing exactly that token directory (a second taker, or a
+// directory names a process that is gone, or is older than two minutes, is taken over by removing exactly that token directory (a second taker, or a
 // holder releasing at the same time, finds it gone and starts again).
 // Windows refuses to create a folder whose deletion is still pending (EPERM, sometimes EACCES), and a lock another caller has just released is such a folder for a moment, so it is contention for about this long, not a fault.
 const LOCK_PENDING_DELETE_MS = 5000
@@ -473,7 +466,8 @@ async function acquire(lock, token, wait, hooks) {
     const children = await fs.readdir(lock).catch(() => null)
     await hooks.afterList?.(lock)
     const stat = children === null ? null : await fs.stat(children.length === 0 ? lock : path.join(lock, children[0])).catch(() => null)
-    if (stat !== null && Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+    const holder = Number(/^(\d+)-/u.exec(children?.[0] ?? "")?.[1])
+    if (stat !== null && (Date.now() - stat.mtimeMs > (children.length === 0 ? LOCK_PENDING_DELETE_MS : LOCK_STALE_MS) || (holder > 0 && !processAlive(holder)))) {
       await hooks.afterStale?.(lock)
       for (const child of children) await fs.rm(path.join(lock, child), { recursive: true, force: true })
       await fs.rmdir(lock).catch(() => {})
@@ -515,7 +509,7 @@ async function withLock({ deskRoot, personPrefix, lockWaitMs = LOCK_WAIT_MS, loc
  * its token directory are empty, so Git never sees them. The card store and `lesson_add`'s AGENTS.md writes use it.
  */
 export async function holdLock(lock, { lockWaitMs = LOCK_WAIT_MS, lockHooks = {} }, work) {
-  const token = randomBytes(8).toString("hex")
+  const token = `${process.pid}-${randomBytes(8).toString("hex")}`
   if (!(await acquire(lock, token, lockWaitMs, lockHooks))) return { result: "lock_busy" }
   try {
     return await work()
@@ -607,46 +601,40 @@ export async function machineKey(env) {
 
 /**
  * `claimNext({ env, deskRoot, personPrefix, now, session?, lockWaitMs? })
- * -> { result: "claimed", card, claim_id, file } | { result: "claim_held", key } | { result: "none_open" | "too_many_cards" }
+ * -> { result: "claimed", card, claim_id, file, taken_before } | { result: "none_open" | "too_many_cards" }
  * | { result: "invalid_location" | "machine_key_unavailable" | "invalid_session" | "unreadable_folder" | "lock_busy" }`.
  * The machine key is derived here from `env` by `machineKey(env)` (no caller supplies one); when the factory state cannot give it
  * the answer is `machine_key_unavailable`. Takes the
- * open card with the oldest `last_opened_at` (a claimed card whose claim expired counts as open; a card with another machine's
- * live claim is not offered). One live claim per machine (`MAX_LIVE_CLAIMS`) and a `CLAIM_TTL_HOURS` expiry; there is no daily cap. It reads up to `MAX_CARD_FILES` card files
+ * open card with the oldest `last_opened_at`, then open cards named in `laterKeys`. A claim is a note of who took the card and when: it blocks nobody and never
+ * expires, so when nothing is open the card claimed longest ago is offered, with that note as `taken_before`. It reads up to `MAX_CARD_FILES` card files
  * and answers `too_many_cards`, never `none_open` or a claim, when the folder holds more.
  */
-export async function claimNext({ env, deskRoot, personPrefix, now, session, candidateKeys, excludeKeys, lockWaitMs, lockHooks }) {
+export async function claimNext({ env, deskRoot, personPrefix, now, session, candidateKeys, laterKeys = [], lockWaitMs, lockHooks }) {
   const date = toDate(now)
   const machine = await machineKey(env)
   if (machine === null) return { result: "machine_key_unavailable" }
   if (session !== undefined && session !== null && !PATTERNS.sessionId.test(String(session))) return { result: "invalid_session" }
   const allowedSet = Array.isArray(candidateKeys) ? new Set(candidateKeys) : null
-  const excludedSet = excludeKeys ? new Set(excludeKeys) : null
   return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta, cards, truncated }) => {
     if (truncated) return { result: "too_many_cards" }
-    const live = cards.filter((card) => isClaimLive(card, date) && card.claim.machine === machine)
-    if (live.length >= MAX_LIVE_CLAIMS) return { result: "claim_held", key: live[0].key }
-    // When targeting a specific cluster, refuse if ANY card in that cluster already holds a live claim (even on another machine).
-    if (allowedSet !== null) {
-      const clusterLive = cards.find((card) => allowedSet.has(card.key) && isClaimLive(card, date))
-      if (clusterLive !== undefined) return { result: "claim_held", key: clusterLive.key }
-    }
-    const open = cards.filter((card) => card.state === "open" || (card.state === "claimed" && !isClaimLive(card, date)))
-    let candidates = allowedSet !== null ? open.filter((card) => allowedSet.has(card.key)) : open
-    if (allowedSet === null && excludedSet !== null && excludedSet.size > 0) {
-      candidates = candidates.filter((card) => !excludedSet.has(card.key))
-    }
-    candidates.sort((a, b) => a.last_opened_at.localeCompare(b.last_opened_at) || a.key.localeCompare(b.key))
+    const rank = (card) => (card.state === "claimed" ? 2 : laterKeys.includes(card.key) ? 1 : 0)
+    const since = (card) => (card.state === "claimed" ? card.claim.claimed_at : card.last_opened_at)
+    const candidates = cards
+      .filter((card) => (card.state === "open" || card.state === "claimed") && (allowedSet === null || allowedSet.has(card.key)))
+      .sort((a, b) => rank(a) - rank(b) || since(a).localeCompare(since(b)) || a.key.localeCompare(b.key))
     if (candidates.length === 0) return { result: "none_open" }
-    const claim = {
-      claim_id: randomUUID(), claimed_at: date.toISOString(), expires_at: new Date(date.getTime() + CLAIM_TTL_HOURS * HOUR_MS).toISOString(), machine, session: session ?? null,
-    }
+    // Only older Desk versions read `expires_at`: they need a time on a claimed card, and one already past blocks nobody there either.
+    const claimedAt = date.toISOString()
+    const { state, claim: earlier } = candidates[0]
+    // A card taken again keeps its claim id, so whoever finishes first can record the work.
+    const claim = { claim_id: state === "claimed" ? earlier.claim_id : randomUUID(), claimed_at: claimedAt, expires_at: claimedAt, machine, session: session ?? null }
+    const takenBefore = state === "claimed" ? { claimed_at: earlier.claimed_at, machine: earlier.machine, session: earlier.session } : null
     const card = { ...candidates[0], state: "claimed", claim, claim_log: [...candidates[0].claim_log, { at: claim.claimed_at, machine }].slice(-MAX_CLAIM_LOG) }
-    return { result: "claimed", card, claim_id: claim.claim_id, file: await writeCard(card, folder, meta) }
+    return { result: "claimed", card, claim_id: claim.claim_id, taken_before: takenBefore, file: await writeCard(card, folder, meta) }
   })
 }
 
-// What `updateCard` may do. `claimed` is made only by `claimNext` (it enforces the caps) and a closed
+// What `updateCard` may do. `claimed` is made only by `claimNext` (it records who took the card) and a closed
 // card reopens only through `openImprovement` (it counts the recurrence).
 const updateMoves = (from) => MOVES[from].filter((to) => to !== "claimed" && !from.startsWith("closed_"))
 
@@ -668,9 +656,8 @@ function checkPatch(patch, old) {
  * -> { result: "updated", file, card } | { result: <refusal code>, ... }`.
  * `patch` (not empty) may set `state`, `evidence` (replaces; de-duplicated; at most 10), `countermeasure`, `kaizen_url`, `plugin`,
  * `signal`, `shipped_version`, `checks_run` (only to the old value + 1, and only on a `shipped` or `verifying` card), `last_check_at`, `last_check_result` (from `CHECK_RESULTS`)
- * and `close_reason` (from `CLOSE_REASONS`, only on a closed card). `reopened` and `recurrences` cannot be patched. A card with no live
- * claim accepts system patches without a `claim_id`; a claimed card needs its own `claim_id` while the claim is live and refuses a wrong
- * one always. A move out of `claimed` ends the claim (`expires_at` null); a move to a closed state stamps `closed_at`; a move from
+ * and `close_reason` (from `CLOSE_REASONS`, only on a closed card). `reopened` and `recurrences` cannot be patched. System
+ * patches need no `claim_id`; a wrong one is refused always. A move out of `claimed` ends the claim (`expires_at` null); a move to a closed state stamps `closed_at`; a move from
  * `shipped` or `verifying` to `open` adds 1 to `reopened` and clears `countermeasure`, `shipped_version`, `checks_run`, `last_check_at`
  * and `last_check_result`. Refusals: `invalid_location`, `invalid_source`, `unreadable_folder`, `lock_busy`, `not_found`, `too_many_cards`
  * (the card's own file is bad and the folder is too large to have been repaired), `not_your_claim`, `immutable_field` (+ `field`),
@@ -687,7 +674,6 @@ export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimI
     if (found.card === undefined || found.card.key !== key) return { result: "too_many_cards" }
     const old = found.card
     if (claimId !== undefined && (old.state !== "claimed" || claimId !== old.claim.claim_id)) return { result: "not_your_claim" }
-    if (old.state === "claimed" && claimId === undefined && isClaimLive(old, date)) return { result: "not_your_claim" }
     const refused = checkPatch(patch, old)
     if (refused !== null) return refused
     const card = { ...old, ...patch }
@@ -756,10 +742,6 @@ export async function updateCardsBatch({
           skipped.push({ key: item.key, reason: `already_${old.state}` })
           continue
         }
-        if (old.state === "claimed" && isClaimLive(old, date)) {
-          skipped.push({ key: item.key, reason: "live_claim" })
-          continue
-        }
         const refused = checkPatch(item.patch, old)
         if (refused !== null) return refused
         if (item.patch.state !== "shipped" && item.patch.state !== "closed_unverified") return { result: "invalid_patch", field: "state" }
@@ -803,9 +785,6 @@ export async function updateCardsBatch({
       const found = await readValidCard(key)
       if (found.error) return found.error
       const old = found.card
-      if (old.state === "claimed" && isClaimLive(old, date) && old.claim.claim_id !== claimId) {
-        return { result: "claim_held_by_other", key }
-      }
       if (old.state !== "open" && old.state !== "claimed") {
         skipped.push({ key, reason: `already_${old.state}` })
         continue

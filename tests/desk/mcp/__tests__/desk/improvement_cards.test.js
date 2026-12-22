@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkTempRoot } from "../_temp_roots.js"
 import { LEGACY_REVISION, legacyCards } from "../_legacy_reader.js"
@@ -12,8 +13,6 @@ import {
   SOURCES,
   STATES,
   MOVES,
-  CLAIM_TTL_HOURS,
-  MAX_LIVE_CLAIMS,
   MAX_CARD_FILES,
   SET_ASIDE_FOLDER,
   LOOP_ALARMS,
@@ -26,7 +25,6 @@ import {
   cardKey,
   cardFile,
   cardTitle,
-  isClaimLive,
   openImprovement,
   readCards,
   claimNext,
@@ -80,8 +78,6 @@ async function plant(where, templateKey, key) {
 }
 
 test("constants and vocabularies are single named, frozen values", () => {
-  assert.equal(CLAIM_TTL_HOURS, 4)
-  assert.equal(MAX_LIVE_CLAIMS, 1)
   assert.equal(MAX_CARD_FILES, 2000)
   assert.equal(SET_ASIDE_FOLDER, "invalid")
   assert.deepEqual([...SOURCES], ["andon", "friction_candidate", "reconcile_class", "desk_problem", "store_build", "evaluator", "loop_alarm", "flush_health"])
@@ -477,14 +473,11 @@ test("claimNext takes the open card with the oldest last_opened_at and sets a cl
   assert.equal(got.card.key, `reconcile_class:${reason(1)}`)
   assert.match(got.claim_id, /^[0-9a-f-]{36}$/)
   assert.equal(got.card.state, "claimed")
-  assert.deepEqual(got.card.claim, { claim_id: got.claim_id, claimed_at: iso(now), expires_at: iso(new Date(now.getTime() + 4 * 3600 * 1000)), machine: await machineKey(where.env), session })
+  assert.deepEqual(got.card.claim, { claim_id: got.claim_id, claimed_at: iso(now), expires_at: iso(now), machine: await machineKey(where.env), session })
   assert.deepEqual(got.card.claim_log, [{ at: iso(now), machine: await machineKey(where.env) }])
   assert.equal(got.file, fileOf(where, got.card.key))
   const stored = (await read(where)).find((card) => card.key === got.card.key)
   assert.deepEqual(stored, got.card)
-  assert.equal(isClaimLive(stored, at(10, 15)), true)
-  assert.equal(isClaimLive(stored, at(10, 16)), false)
-  assert.equal(isClaimLive({ claim: null }, at(10)), false)
   // once the first claim is released the card goes behind the others, so the next oldest is served
   await updateCard({ ...where, key: got.card.key, claim_id: got.claim_id, now, patch: { state: "open" } })
   const next = await claim(where, { now: at(11) })
@@ -498,19 +491,19 @@ test("equal ages are taken in key order", async () => {
   assert.equal((await claim(where)).card.key, `reconcile_class:${reason(3)}`)
 })
 
-test("claimNext also takes a claimed card whose claim expired, and logs the new claim", async () => {
+test("claimNext offers a claimed card when nothing is open, says who took it, and lets either of them record the work", async () => {
   const where = await desk()
   await open(where, { now: at(1) })
   const first = await claim(where, { now: at(2, 8) })
-  const held = await claim(where, { now: at(2, 9) })
-  assert.deepEqual(held, { result: "claim_held", key: ANDON })
-  const again = await claim(where, { now: at(2, 13) })
+  assert.equal(first.taken_before, null)
+  const again = await claim(where, { now: at(2, 9) })
   assert.equal(again.result, "claimed")
-  assert.notEqual(again.claim_id, first.claim_id)
+  assert.equal(again.claim_id, first.claim_id)
+  assert.deepEqual(again.taken_before, { claimed_at: iso(at(2, 8)), machine: await machineKey(where.env), session: null })
   assert.equal(again.card.claim.session, null)
-  assert.deepEqual(again.card.claim_log, [{ at: iso(at(2, 8)), machine: await machineKey(where.env) }, { at: iso(at(2, 13)), machine: await machineKey(where.env) }])
+  assert.deepEqual(again.card.claim_log, [{ at: iso(at(2, 8)), machine: await machineKey(where.env) }, { at: iso(at(2, 9)), machine: await machineKey(where.env) }])
   const old = await updateCard({ ...where, key: ANDON, claim_id: first.claim_id, now: at(2, 14), patch: { countermeasure: PR_URL } })
-  assert.equal(old.result, "not_your_claim")
+  assert.equal(old.result, "updated")
 })
 
 test("claimNext keeps only the last ten claim times", async () => {
@@ -522,20 +515,15 @@ test("claimNext keeps only the last ten claim times", async () => {
   assert.equal(card.claim_log.at(-1).at, iso(at(13, 8)))
 })
 
-test("claimNext says claim_held for a live claim, no cap on claims in a day and none_open when nothing is open", async () => {
+test("one machine takes several cards at once, open ones first, later ones after them and the claim made longest ago last", async () => {
   const where = await desk()
   assert.deepEqual(await claim(where), { result: "none_open" })
-  for (let i = 0; i < 3; i += 1) await open(where, { key: cardKey("reconcile_class", reason(i)), evidence: [], now: at(1) })
-  const one = await claim(where, { now: at(2, 8) })
-  assert.deepEqual(await claim(where, { now: at(2, 9) }), { result: "claim_held", key: one.card.key })
-  await updateCard({ ...where, key: one.card.key, claim_id: one.claim_id, now: at(2, 9), patch: { state: "open" } })
-  const two = await claim(where, { now: at(2, 10) })
-  assert.equal(two.result, "claimed")
-  await updateCard({ ...where, key: two.card.key, claim_id: two.claim_id, now: at(2, 10), patch: { state: "open" } })
-  const three = await claim(where, { now: at(2, 23) })
-  assert.equal(three.result, "claimed")
-  await updateCard({ ...where, key: three.card.key, claim_id: three.claim_id, now: at(2, 23), patch: { state: "open" } })
-  assert.equal((await claim(where, { now: at(3, 0) })).result, "claimed")
+  for (let i = 0; i < 3; i += 1) await open(where, { key: cardKey("reconcile_class", reason(i)), evidence: [], now: at(1, i) })
+  const laterKeys = [cardKey("reconcile_class", reason(0))]
+  const got = []
+  for (let hour = 8; hour < 12; hour += 1) got.push(await claim(where, { now: at(2, hour), laterKeys }))
+  assert.deepEqual(got.map((g) => g.card.key), [1, 2, 0, 1].map((i) => cardKey("reconcile_class", reason(i))))
+  assert.deepEqual(got.map((g) => g.taken_before?.claimed_at ?? null), [null, null, null, iso(at(2, 8))])
 })
 
 test("a card released through updateCard goes behind the other open cards, so the next claim serves another one", async () => {
@@ -555,39 +543,29 @@ test("a card released through updateCard goes behind the other open cards, so th
   assert.equal((await claim(where, { now: at(2, 20) })).card.key, first.card.key)
 })
 
-test("the live claim and the day cap are per machine, and a card with another machine's live claim is not offered", async () => {
+test("two machines take different cards, and another machine's claim is named rather than hidden", async () => {
   const where = await desk()
   for (let i = 0; i < 2; i += 1) await open(where, { key: cardKey("reconcile_class", reason(i)), evidence: [], now: at(1) })
   const a = await claim(where, { now: at(2, 8) })
   const two = { ...where, env: await machineEnv() }
   const b = await claim(two, { now: at(2, 9) })
-  assert.equal(b.result, "claimed")
   assert.notEqual(b.card.key, a.card.key)
   assert.equal(b.card.claim.machine, await machineKey(two.env))
   assert.match(b.card.claim.machine, /^[0-9a-f]{32}$/)
   assert.notEqual(b.card.claim.machine, a.card.claim.machine)
-  assert.deepEqual(await claim(two, { now: at(2, 10) }), { result: "claim_held", key: b.card.key })
-  assert.deepEqual(await claim(where, { now: at(2, 10) }), { result: "claim_held", key: a.card.key })
-  await updateCard({ ...where, key: a.card.key, claim_id: a.claim_id, now: at(2, 10), patch: { state: "open" } })
-  await updateCard({ ...where, key: b.card.key, claim_id: b.claim_id, now: at(2, 10), patch: { state: "open" } })
-  // machine A has used one claim today, machine B one: each may claim once more
-  assert.equal((await claim(where, { now: at(2, 11) })).result, "claimed")
-  assert.equal((await claim(two, { now: at(2, 11) })).result, "claimed")
-  // with only the other machine's live claim left to take, nothing is offered
-  const solo = await desk()
-  await open(solo, { now: at(1) })
-  await claim(solo, { now: at(2, 8) })
-  assert.deepEqual(await claim({ ...solo, env: await machineEnv() }, { now: at(2, 9) }), { result: "none_open" })
+  const again = await claim(two, { now: at(2, 10) })
+  assert.equal(again.card.key, a.card.key)
+  assert.equal(again.taken_before.machine, a.card.claim.machine)
 })
 
-test("two simultaneous claimNext calls on one open card give exactly one claimed", async () => {
+test("simultaneous claimNext calls take turns, and only the first sees an untaken card", async () => {
   const where = await desk()
   await open(where)
-  // A caller that cannot get the lock within the default 5 s answers `lock_busy`, which is the lock working, not a second claim. The Windows run failed once with a result that was not `claimed` or `claim_held`; the log did not show which result it was, so the cause (a slow holder, so `lock_busy`, is the likely one) is not shown. The wait is long here so the test sees the claim answers, and the message names every result.
+  // The wait is long so a slow machine still answers with claims instead of `lock_busy`.
   const results = await Promise.all([claim(where, { lockWaitMs: 120000 }), claim(where, { lockWaitMs: 120000 }), claim(where, { lockWaitMs: 120000 })])
-  assert.equal(results.filter((r) => r.result === "claimed").length, 1, JSON.stringify(results.map((r) => r.result)))
-  assert.equal(results.filter((r) => r.result === "claim_held").length, 2)
-  assert.equal((await read(where))[0].claim_log.length, 1)
+  assert.ok(results.every((r) => r.result === "claimed"), JSON.stringify(results.map((r) => r.result)))
+  assert.equal(results.filter((r) => r.taken_before === null).length, 1)
+  assert.equal((await read(where))[0].claim_log.length, 3)
 })
 
 test("on Windows, a lock folder whose deletion is still pending is waited for, and a refusal that lasts is surfaced", async (t) => {
@@ -644,7 +622,7 @@ test("claimNext refuses a bad machine, a bad session and a bad location", async 
   assert.deepEqual(await claim(where), { result: "none_open" })
 })
 
-test("a claim whose card sits past the 200th file still holds, and the oldest card past it is still offered", async () => {
+test("the oldest open card is offered though it sits past the 200th file", async () => {
   const where = await desk()
   await open(where, { now: at(3) })
   await open(where, { key: "store_build:ourostack/factory#1", now: at(1) })
@@ -654,7 +632,6 @@ test("a claim whose card sits past the 200th file still holds, and the oldest ca
   assert.equal(held.card.key, "store_build:ourostack/factory#1")
   for (let i = 2; i < 207; i += 1) await plant(where, ANDON, `andon:ourostack/factory#${i}`)
   assert.equal((await readCards(where)).truncated, true)
-  assert.deepEqual(await claim(where, { now: at(2, 9) }), { result: "claim_held", key: "store_build:ourostack/factory#1" })
   // release it: the oldest open card is the store_build one, which sorts after the 200th name
   await updateCard({ ...where, key: "store_build:ourostack/factory#1", claim_id: held.claim_id, now: at(2, 9), patch: { state: "open" } })
   const next = await claim({ ...where, env: await machineEnv() }, { now: at(2, 10) })
@@ -737,6 +714,27 @@ async function makeLock(lock, token, stale) {
   if (stale) await fs.utimes(path.join(lock, token), OLD, OLD)
 }
 
+test("a lock whose process is gone is taken over at once, and one whose process runs is not", async () => {
+  const where = await desk()
+  await open(where)
+  const lock = lockOf(where)
+  await makeLock(lock, `${spawnSync(process.execPath, ["-e", ""]).pid}-abc`, false)
+  assert.equal((await claim(where, { lockWaitMs: 1000 })).result, "claimed")
+  await makeLock(lock, `${process.pid}-abc`, false)
+  assert.deepEqual(await claim(where, { lockWaitMs: 30 }), { result: "lock_busy" })
+  await removeTree(lock)
+})
+
+test("a claim this version writes blocks nobody on an older Desk either", async () => {
+  const where = await desk()
+  await open(where)
+  const mine = await claim(where)
+  const legacy = await legacyCards()
+  const [seen] = (await legacy.module.readCards(where)).cards
+  assert.equal(seen.claim.claim_id, mine.claim_id)
+  assert.equal((await legacy.module.claimNext({ ...where, now: at(2) })).result, "claimed")
+})
+
 test("a stale lock older than two minutes is taken over, a fresh one makes the call wait and then give up as lock_busy", async () => {
   const where = await desk()
   await open(where)
@@ -785,7 +783,7 @@ test("the takeover interleaving cannot remove a lock that replaced the stale one
   let listed = 0
   const released = await claim(where, { lockHooks: { afterList: async () => { listed += 1; await removeTree(lock) } } })
   assert.equal(listed, 1)
-  assert.equal(released.result, "claim_held", "the lock was taken; the earlier claim is still live")
+  assert.equal(released.result, "claimed")
   // a creator whose lock directory is removed before it can make its token directory starts again
   let fired = false
   const retried = await claim(where, {
@@ -804,7 +802,7 @@ test("a holder whose lock was taken over does not remove the new holder's lock",
   assert.equal(result.result, "claimed")
   assert.deepEqual(await fs.readdir(lock), ["someone-else"])
   await removeTree(lock)
-  assert.equal((await claim(where, { now: at(2, 13) })).result, "claim_held")
+  assert.equal((await claim(where, { now: at(2, 13) })).result, "claimed")
   await assert.rejects(() => fs.stat(lock))
 })
 
@@ -892,7 +890,6 @@ test("system patches on a card nobody has claimed are accepted, a wrong claim_id
   const live = await claim(other)
   const upd = (extra) => updateCard({ ...other, key: ANDON, now: at(2), patch: { countermeasure: PR_URL }, ...extra })
   assert.deepEqual(await upd({ claim_id: "99999999-9999-4999-8999-999999999999" }), { result: "not_your_claim" })
-  assert.deepEqual(await upd({}), { result: "not_your_claim" })
   assert.equal((await upd({ claim_id: live.claim_id })).result, "updated")
   const late = { now: at(2, 20), patch: { last_check_result: "waiting" } }
   assert.equal((await upd({ ...late })).result, "updated")
@@ -1102,7 +1099,7 @@ test("a claim_id never reaches a card that is no longer claimed by that claim", 
   assert.equal((await updateCard({ ...where, key: ANDON, now: at(2), patch: { state: "closed_unverified", close_reason: "wont_fix" } })).result, "updated")
 })
 
-test("an open card closes unverified as source_recovered by a system patch, and a claimed one needs its own claim id", async () => {
+test("an open card closes unverified as source_recovered by a system patch, and a wrong claim id is refused on a claimed one", async () => {
   assert.ok(CLOSE_REASONS.includes("source_recovered"))
   const where = await desk()
   await open(where)
@@ -1113,7 +1110,7 @@ test("an open card closes unverified as source_recovered by a system patch, and 
   assert.equal(closed.card.closed_at, iso(at(3)))
   await open(where, { now: at(4) })
   const held = await claim(where, { now: at(5) })
-  assert.deepEqual(await updateCard({ ...where, key: ANDON, now: at(5, 13), patch: { state: "closed_unverified", close_reason: "source_recovered" } }), { result: "not_your_claim" })
+  assert.deepEqual(await updateCard({ ...where, key: ANDON, claim_id: "99999999-9999-4999-8999-999999999999", now: at(5, 13), patch: { state: "closed_unverified", close_reason: "source_recovered" } }), { result: "not_your_claim" })
   const done = await updateCard({ ...where, key: ANDON, claim_id: held.claim_id, now: at(5, 13), patch: { state: "closed_unverified", close_reason: "source_recovered" } })
   assert.equal(done.result, "updated")
   assert.equal(done.card.claim.expires_at, null)
@@ -1182,8 +1179,8 @@ test("triage_alarm_strict_new_write_and_legacy_read", async () => {
   assert.deepEqual(legacy.module.LOOP_ALARMS.filter((name) => !LOOP_ALARMS.includes(name)), [])
   assert.deepEqual(CLOSE_REASONS.filter((name) => !legacy.module.CLOSE_REASONS.includes(name)), ["reconciled"], "the one close-reason addition")
   assert.deepEqual(legacy.module.CLOSE_REASONS.filter((name) => !CLOSE_REASONS.includes(name)), [])
-  for (const name of ["SOURCES", "STATES", "MOVES", "CLAIM_TTL_HOURS", "MAX_LIVE_CLAIMS", "MAX_CARD_FILES", "CHECK_RESULTS"]) {
-    assert.deepEqual({ SOURCES, STATES, MOVES, CLAIM_TTL_HOURS, MAX_LIVE_CLAIMS, MAX_CARD_FILES, CHECK_RESULTS }[name], legacy.module[name], `${name} is unchanged`)
+  for (const name of ["SOURCES", "STATES", "MOVES", "MAX_CARD_FILES", "CHECK_RESULTS"]) {
+    assert.deepEqual({ SOURCES, STATES, MOVES, MAX_CARD_FILES, CHECK_RESULTS }[name], legacy.module[name], `${name} is unchanged`)
   }
   const older = await desk()
   assert.equal((await legacy.module.openImprovement({ ...older, key: KEY, source: "loop_alarm", evidence: [], plugin: "desk", signal: null, now: at(1) })).result, "invalid_source")

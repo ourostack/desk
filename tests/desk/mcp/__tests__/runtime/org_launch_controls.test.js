@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
-import { cloneSeeded, makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos } from "./_org_launch_helpers.js"
+import { cloneSeeded, makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos, showSession } from "./_org_launch_helpers.js"
 
 test("wrong-output control, cross-role regression guard, and worker/observer/publication failure modes fail closed", async () => {
   // 1. Wrong output on parser-builder skips observer & blocks downstream report-publisher while leaving repo.git untouched.
@@ -97,41 +97,24 @@ test("wrong-output control, cross-role regression guard, and worker/observer/pub
     assert.match(r.orgChart.find((seat) => seat.role === "parser-builder").holdReason, match)
   }
 
-  // 4. Mid-run publication fencing: lease stolen before publish, target moved before publish, desk card modified before publish, and desk blocked-publish conflict.
-  const mutateDeskCard = (deskBare, relCard, msg) => {
-    const c = scratch("desk-interferer-")
-    runGit(c, ["clone", "-q", "-b", "main", deskBare, "d"])
-    const d = path.join(c, "d")
-    runGit(d, ["config", "user.name", "Interferer"])
-    runGit(d, ["config", "user.email", "i@example.invalid"])
-    const f = path.join(d, ...relCard.split("/"), "task.md")
-    writeFileSync(f, `${readFileSync(f, "utf8")}\n<!-- modified -->\n`, "utf8")
-    runGit(d, ["add", "-A"])
-    runGit(d, ["commit", "-q", "-m", msg])
-    runGit(d, ["push", "-q", "origin", "main"])
-  }
-  const deleteLeaseRef = (deskBare, card) => {
-    const refs = runGit(deskBare, ["for-each-ref", "--format=%(refname)", "refs/leases/"], { bare: true }).split(/\r?\n/u).filter(Boolean)
-    for (const ref of refs) runGit(deskBare, ["update-ref", "-d", ref], { bare: true })
-  }
-
-  // Lease deleted while worker runs -> lease_invalid_before_publish:no_lease.
-  const sLease = seedPreexistingLeaderRepos(spec)
-  const rLease = await runLaunch({
+  // 4. Mid-run publication fencing: another session appears before publish, target moved before publish, desk card modified before publish, and desk blocked-publish conflict.
+  // An earlier session appears while the worker runs: this one stands down before publishing.
+  const sElder = seedPreexistingLeaderRepos(spec)
+  const elderScript = path.join(scratch("elder-"), "show.mjs")
+  writeFileSync(elderScript, `import { showSession } from ${JSON.stringify(new URL("./_org_launch_helpers.js", import.meta.url).href)}\nshowSession(${JSON.stringify(sElder.deskBare)}, "catalog/parser-builder")\n`)
+  const rElder = await runLaunch({
     mission: spec,
-    desk: sLease.deskBare,
-    repo: sLease.repoBare,
+    desk: sElder.deskBare,
+    repo: sElder.repoBare,
     host: "copilot",
     now: NOW,
-    env: makeIsolatedEnv(makeOrgMockCli({
-      onCallScript: `if (agent === "desk:worker") { const refs = spawnSync("git", ["--git-dir", ${JSON.stringify(sLease.deskBare)}, "for-each-ref", "--format=%(refname)", "refs/leases/"], { encoding: "utf8" }).stdout.trim().split(/\\r?\\n/u).filter(Boolean); for (const r of refs) spawnSync("git", ["--git-dir", ${JSON.stringify(sLease.deskBare)}, "update-ref", "-d", r]); }`,
-    })),
+    env: makeIsolatedEnv(makeOrgMockCli({ onCallScript: `if (agent === "desk:worker") spawnSync(process.execPath, [${JSON.stringify(elderScript)}]);` })),
     pluginRoot,
   })
-  assert.equal(rLease.ok, false)
-  assert.match(rLease.orgChart.find((s) => s.role === "parser-builder").holdReason, /^lease_invalid_before_publish:no_lease$/u)
+  assert.equal(rElder.action, "stood_down")
+  assert.equal(rElder.orgChart.find((s) => s.role === "parser-builder").holdReason, "stood_down:running_on:other-host")
 
-  // Target branch moved during observer -> target_push_rejected.
+  // Another commit lands during verification: this one is rebased onto it, verified again and published.
   const sTarget = seedPreexistingLeaderRepos(spec)
   const rTarget = await runLaunch({
     mission: spec,
@@ -140,15 +123,17 @@ test("wrong-output control, cross-role regression guard, and worker/observer/pub
     host: "copilot",
     now: NOW,
     env: makeIsolatedEnv(makeOrgMockCli({
-      onCallScript: `if (agent === "desk:observer") { const tmp = ${JSON.stringify(scratch("target-mover-"))}; spawnSync("git", ["-C", tmp, "clone", "-q", "-b", "main", ${JSON.stringify(sTarget.repoBare)}, "r"]); const r = path.join(tmp, "r"); spawnSync("git", ["-C", r, "config", "user.name", "M"]); spawnSync("git", ["-C", r, "config", "user.email", "m@example.invalid"]); writeFileSync(path.join(r, "moved.txt"), "1"); spawnSync("git", ["-C", r, "add", "moved.txt"]); spawnSync("git", ["-C", r, "commit", "-q", "-m", "move"]); spawnSync("git", ["-C", r, "push", "-q", "origin", "main"]); }`,
+      onCallScript: `if (agent === "desk:observer") { const tmp = ${JSON.stringify(scratch("target-mover-"))}; if (!existsSync(path.join(tmp, "r"))) { spawnSync("git", ["-C", tmp, "clone", "-q", "-b", "main", ${JSON.stringify(sTarget.repoBare)}, "r"]); const r = path.join(tmp, "r"); spawnSync("git", ["-C", r, "config", "user.name", "M"]); spawnSync("git", ["-C", r, "config", "user.email", "m@example.invalid"]); writeFileSync(path.join(r, "moved.txt"), "1"); spawnSync("git", ["-C", r, "add", "moved.txt"]); spawnSync("git", ["-C", r, "commit", "-q", "-m", "move"]); spawnSync("git", ["-C", r, "push", "-q", "origin", "main"]); } }`,
     })),
     pluginRoot,
   })
-  assert.equal(rTarget.ok, false)
-  assert.equal(rTarget.orgChart.find((s) => s.role === "parser-builder").holdReason, "target_push_rejected")
+  const moved = rTarget.orgChart.find((s) => s.role === "parser-builder")
+  assert.equal(moved.seatStatus, "launched", moved.holdReason)
+  assert.equal(runGit(sTarget.repoBare, ["show", "main:moved.txt"], { bare: true }), "1")
 
-  // Desk card modified concurrently before verified publish -> desk_publish_failed:card_modified_concurrently.
+  // Someone changed the card while this one worked: it stands down, publishing neither a second copy of the work nor a rejection.
   const sDeskPub = seedPreexistingLeaderRepos(spec)
+  const headBeforeDeskPub = runGit(sDeskPub.repoBare, ["rev-parse", "main"], { bare: true })
   const deskMutTmp1 = scratch("desk-mut-1-")
   const rDeskPub = await runLaunch({
     mission: spec,
@@ -162,9 +147,9 @@ test("wrong-output control, cross-role regression guard, and worker/observer/pub
     pluginRoot,
   })
   assert.equal(rDeskPub.ok, false)
-  assert.equal(rDeskPub.orgChart.find((s) => s.role === "parser-builder").holdReason, "desk_publish_failed:card_modified_concurrently")
+  assert.equal(rDeskPub.orgChart.find((s) => s.role === "parser-builder").holdReason, "stood_down:card_changed")
+  assert.equal(runGit(sDeskPub.repoBare, ["rev-parse", "main"], { bare: true }), headBeforeDeskPub)
 
-  // Desk card modified concurrently before blocked publish -> desk_blocked_publish_failed.
   const sDeskBlk = seedPreexistingLeaderRepos(spec)
   const deskMutTmp2 = scratch("desk-mut-2-")
   const rDeskBlk = await runLaunch({
@@ -180,8 +165,8 @@ test("wrong-output control, cross-role regression guard, and worker/observer/pub
     pluginRoot,
   })
   assert.equal(rDeskBlk.ok, false)
-  assert.match(rDeskBlk.orgChart.find((s) => s.role === "parser-builder").holdReason, /desk_blocked_publish_failed:card_modified_concurrently/u)
-  assert.ok(typeof mutateDeskCard === "function" && typeof deleteLeaseRef === "function")
+  assert.equal(rDeskBlk.orgChart.find((s) => s.role === "parser-builder").holdReason, "stood_down:card_changed")
+  assert.match(runGit(sDeskBlk.deskBare, ["show", "main:catalog/parser-builder/task.md"], { bare: true }), /<!-- race -->\s*$/u)
 })
 
 test("independent org criticism failure, mutation, timeout, authority drift, umbrella collision, and log-rejection controls fail closed", async () => {
@@ -474,3 +459,84 @@ if (agent === "desk:observer") {
   assert.match(rUnobs.status[0], /unobserved: cannot verify external checksum/u)
 })
 
+/** One launch of the default organization whose git and gh calls go through `intercept`, which returns a result to use instead of running them. */
+async function launchWith({ intercept = () => null, spec = defaultOrgLaunchMission(), workerBehaviors = {}, seeded = seedPreexistingLeaderRepos(spec) }) {
+  const run = await runLaunch({
+    mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, pluginRoot, env: makeIsolatedEnv(makeOrgMockCli({ workerBehaviors })),
+    spawnSyncImpl: (cmd, args, opts) => intercept(cmd, args, seeded) ?? spawnSync(cmd, args, opts),
+  })
+  return { run, seeded, seat: run.orgChart.find((s) => s.role === "parser-builder") }
+}
+
+/** Commits `content` to `file` on main of a shared repository, as another host would. */
+function commitElsewhere(bare, file, content) {
+  const dir = scratch("elsewhere-")
+  runGit(dir, ["clone", "-q", "-b", "main", bare, "r"])
+  writeFileSync(path.join(dir, "r", ...file.split("/")), content)
+  runGit(path.join(dir, "r"), ["add", "-A"])
+  runGit(path.join(dir, "r"), ["-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "theirs"])
+  runGit(path.join(dir, "r"), ["push", "-q", "origin", "main"])
+}
+
+test("a seat is left alone when its work is someone else's, cannot be read, or its card has just changed", async () => {
+  const owned = () => {
+    const spec = defaultOrgLaunchMission()
+    delete spec.judgment.allowPartialProgress
+    spec.roles.find((r) => r.id === "parser-builder").work = "https://github.com/o/r/issues/12"
+    return spec
+  }
+  const theirs = await launchWith({ spec: owned(), intercept: (cmd, args) => (cmd === "gh" ? { status: 0, stdout: args.includes("user") ? "me" : "alice" } : null) })
+  assert.deepEqual([theirs.seat.seatStatus, theirs.seat.holdReason, theirs.run.action], ["owned", "owned_by:alice", "left_to_owner"])
+  const unread = await launchWith({ spec: owned(), intercept: (cmd) => (cmd === "gh" ? { status: 1, stderr: "HTTP 502" } : null) })
+  assert.deepEqual([unread.seat.seatStatus, unread.seat.holdReason, unread.run.action], ["held", "owner_unreadable:HTTP 502", "held_owner_unreadable"])
+
+  let changed = false
+  const card = await launchWith({ intercept: (_cmd, args, seeded) => {
+    if (!changed && args.some((arg) => arg.startsWith("+refs/seats/"))) {
+      changed = true
+      commitElsewhere(seeded.deskBare, "catalog/parser-builder/log.md", "theirs\n")
+      commitElsewhere(seeded.deskBare, "catalog/parser-builder/task.md", "---\nstatus: processing\n---\n")
+    }
+    return null
+  } })
+  assert.deepEqual([card.seat.holdReason, card.run.action, card.run.workersSpawned], ["stood_down:card_changed", "stood_down", 0])
+})
+
+test("the critic's seat is left to a session already on it", async () => {
+  const spec = defaultOrgLaunchMission()
+  const seeded = seedPreexistingLeaderRepos(spec)
+  showSession(seeded.deskBare, `${spec.mission.track}/${spec.mission.id}`)
+  const { run } = await launchWith({ spec, seeded })
+  assert.equal(run.action, "left_to_owner")
+  assert.equal(run.holdReason, "running_on:other-host")
+})
+
+test("a push to the shared branch or the Desk that does not go through is reported as what happened", async () => {
+  const toTarget = (args) => args.includes("push") && path.basename(args[1]) === "target-publish"
+  const refused = await launchWith({ intercept: (_cmd, args) => (toTarget(args) ? { status: 1, stdout: "", stderr: "protected branch\nmore" } : null) })
+  assert.equal(refused.seat.holdReason, "target_push_rejected:protected branch")
+
+  // The other host changed the same file, so this seat's commits cannot be carried onto it.
+  let moved = false
+  const conflict = await launchWith({ intercept: (_cmd, args, seeded) => {
+    if (!moved && toTarget(args)) {
+      moved = true
+      commitElsewhere(seeded.repoBare, "src/reconcile.js", "export const theirs = true\n")
+    }
+    return null
+  } })
+  assert.equal(conflict.seat.holdReason, "stood_down:branch_moved")
+  assert.equal(runGit(conflict.seeded.repoBare, ["show", "main:src/reconcile.js"], { bare: true }), "export const theirs = true")
+
+  for (const [workerBehaviors, commit, reason] of [
+    [{}, "Complete role parser-builder", /^desk_publish_failed:desk_push_conflict$/u],
+    [{ "parser-builder": "wrong_output" }, "Record rejected launch for role parser-builder", /;desk_blocked_publish_failed:desk_push_conflict$/u],
+  ]) {
+    let recording = false
+    const { seat } = await launchWith({ workerBehaviors, intercept: (_cmd, args) => {
+      if (args.includes("commit")) recording = args.at(-1).startsWith(commit)
+      return recording && args.includes("push") && args.includes("HEAD:refs/heads/main") ? { status: 1, stdout: "", stderr: "non-fast-forward" } : null
+    } })
+    assert.match(seat.holdReason, reason)
+  }
+})

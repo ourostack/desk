@@ -4,13 +4,14 @@
 //
 // `updated_at` alone is not a revision: the drain's own label edits and status comment move it too. An issue is news only when
 // something other than the drain changed it since the revision last recorded for that issue.
-import { createHash, randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
+import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
 import { firstReplyProblem, sessionSetup } from "./successor-setup.cjs"
@@ -64,7 +65,7 @@ const blank = () => ({ seeded: false, seen: {}, pending: [] })
 /** The session a drain's wakes go to: the successor started for it when its configured session was archived or gone, else the configured one. A new configured session retires the successor. */
 const sessionOf = (drain, state) => (state?.successor && state.successor.from === drain.session ? state.successor.to : drain.session)
 
-/** Where the drain config, state and lock live: Desk's state folder (`$XDG_STATE_HOME`, else `~/.local/state`). */
+/** Where the drain config and state live: Desk's state folder (`$XDG_STATE_HOME`, else `~/.local/state`). */
 export function drainsHome({ env = process.env, homeDir = os.homedir() } = {}) {
   const configured = typeof env.XDG_STATE_HOME === "string" ? env.XDG_STATE_HOME.trim() : ""
   const stateHome = path.isAbsolute(configured) ? configured : path.join(homeDir, ".local", "state")
@@ -73,7 +74,7 @@ export function drainsHome({ env = process.env, homeDir = os.homedir() } = {}) {
 
 export function drainPaths(options = {}) {
   const home = drainsHome(options)
-  return { config: path.join(home, "config.json"), state: path.join(home, "state.json"), lock: path.join(home, "poll.lock") }
+  return { config: path.join(home, "config.json"), state: path.join(home, "state.json") }
 }
 
 const LAUNCHER_SOURCE = fileURLToPath(new URL("../../scripts/drains-launcher.mjs", import.meta.url))
@@ -218,236 +219,7 @@ export function readDrainConfig(file) {
 
 const seenIssue = (entry) => (typeof entry === "string" ? { updatedAt: entry } : entry)
 
-export function readDrainStates(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"))
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeDrainStates(file, states) {
-  assertNotRealStateUnderTest(path.dirname(file))
-  mkdirSync(path.dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(states, null, 2)}\n`)
-  renameSync(temporary, file)
-}
-
-const OWNER_FILE = /^owner-[0-9a-f-]{36}$/u
-const busy = (lockFile, who) => problem("desk_drains_busy", "drains lock", `${who} holds ${lockFile} and is still working`, `check that process; it releases the lock itself when it finishes, and a lock whose process has died is taken over by the next run`, "run the command again once it finishes")
-const lockProblem = (code, lockFile, probably, look, fix) => problem(code, "drains lock", probably, look, fix)
-const unavailable = (lockFile, error) => lockProblem("desk_drains_lock_unavailable", lockFile, `${lockFile} cannot be created or read because of ${error.code ?? error.message}`, `the permissions and free space of ${path.dirname(lockFile)}, and the error code ${error.code ?? "unknown"}`, "fix that, then run the command again")
-
-/**
- * Takes the lock, or throws. The lock is a directory that is published whole: a sibling `<lock>.new-<pid>-<token>` is filled with
- * the one file `owner-<token>` (this process's id) and then renamed onto the lock, which succeeds only where the lock is absent or
- * an empty directory. So the lock is never visible empty or half-written, and a live owner is never taken from, however long it
- * works. A dead owner is retired by removing its own `owner-<token>` file, a name no later owner reuses, so a contender holding a
- * stale view finds nothing to remove (ENOENT) instead of a newer owner's lock; the empty directory is then removed with `rmdir`,
- * which refuses a directory that has become someone's. Nothing is aged out, renamed away or removed recursively. An earlier Desk's
- * lock is a plain file: it is never replaced, because replacing it by name cannot be made safe against that Desk's own takeover.
- * `onStep` is a test seam called at "staging" (the sibling exists, the owner file is not written), "staged" and "inspected".
- */
-export function acquireDrainLock(lockFile, { alive = processAlive, onStep = () => {}, rename = publishDirectory } = {}) {
-  const dir = path.dirname(lockFile)
-  const base = path.basename(lockFile)
-  sweepStaging(dir, base, alive)
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const token = randomUUID()
-    const staging = path.join(dir, `${base}.new-${process.pid}-${token}`)
-    const owner = path.join(staging, `owner-${token}`)
-    let renamed = false
-    try {
-      try {
-        mkdirSync(staging)
-        onStep("staging")
-        writeFileSync(owner, `${process.pid}\n`)
-        onStep("staged")
-      } catch (error) {
-        throw unavailable(lockFile, error)
-      }
-      try {
-        rename(staging, lockFile)
-        renamed = true
-      } catch (error) {
-        // Platforms name an occupied target differently (POSIX ENOTEMPTY, ENOTDIR, EEXIST; Windows EPERM), so the error code is not
-        // trusted: the target itself is inspected next. Only a rename that failed with nothing in the way is a failure to use the lock.
-        // A move that was cut short (Windows, a timeout) may still have happened. It is ours only if the lock is a directory holding this
-        // acquisition's own `owner-<token>` (a name nothing else uses); any other target, live or legacy, is left alone.
-        if (!existsAt(staging) && holdsOwner(lockFile, `owner-${token}`)) renamed = true
-        else if (!existsAt(lockFile)) throw unavailable(lockFile, error)
-      }
-    } finally {
-      if (!renamed) removeStaging(staging)
-    }
-    if (renamed) return () => releaseDrainLock(lockFile, `owner-${token}`)
-    retireDeadOwner(lockFile, alive, onStep)
-  }
-  throw busy(lockFile, "another poll, which started while this one looked,")
-}
-
-/** The one step that must never replace what is at the lock: POSIX `rename` refuses all but an absent or empty directory, but Windows' replaces a plain file. */
-function publishDirectory(from, to) {
-  // Only Windows runs the first branch; the native Windows suite (desk-windows-suite.yml) exercises it, a Linux or macOS run cannot.
-  /* istanbul ignore if */
-  if (process.platform === "win32") moveWithoutReplace(from, to, { shells: ["pwsh", "powershell"] })
-  else renameSync(from, to)
-}
-
-// Fixed script, paths as data (environment), never interpolated. Directory.Move ends in MoveFileExW without MOVEFILE_REPLACE_EXISTING
-// (dotnet/runtime, Interop.MoveFileEx.cs and FileSystem.Windows.cs: MoveFile(..., overwrite: false)), so an existing target is refused
-// by the system, not by a check made first. Windows PowerShell 5.1 runs .NET Framework, whose Directory.InternalMove makes no existence
-// check either: it validates paths and the shared root, then calls Win32Native.MoveFile, i.e. MoveFileEx(src, dst, 2 /* MOVEFILE_COPY_ALLOWED */)
-// or MoveFileW, neither of which replaces (microsoft/referencesource@ec9fa9ae770d, mscorlib/system/io/directory.cs InternalMove and
-// mscorlib/microsoft/win32/win32native.cs MoveFile). The native per-shell target tests are evidence, not a proof of every interleaving. Exit 3 means "refused", with the outer exception, and its inner one if any, named on stderr.
-const MOVE_SCRIPT = "try { [System.IO.Directory]::Move($env:DESK_MOVE_FROM, $env:DESK_MOVE_TO) } catch { $e = $_.Exception; $i = $e.InnerException; [Console]::Error.Write('refused ' + $e.GetType().Name + ' ' + $e.HResult + $(if ($i) { ' inner ' + $i.GetType().Name + ' ' + $i.HResult } else { ' no-inner' })); exit 3 }"
-
-/**
- * Moves a directory to a path that must not exist, failing (and changing nothing) if anything is there. The next shell is tried only
- * when the first cannot be launched at all; a move that ran, was refused or timed out is never retried and never falls back to `rename`.
- */
-export function moveWithoutReplace(from, to, { shells, timeoutMs = TOKEN_MS }) {
-  for (const shell of shells) {
-    const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", MOVE_SCRIPT], { env: { ...process.env, DESK_MOVE_FROM: from, DESK_MOVE_TO: to }, encoding: "utf8", timeout: timeoutMs, windowsHide: true })
-    if (result.error?.code === "ENOENT") continue
-    if (result.error) throw Object.assign(new Error(`${shell}: ${result.error.message}`), { code: result.error.code })
-    if (result.status === 0) return
-    throw Object.assign(new Error(`Run the command again once what is at the lock is dealt with: ${shell} did not move it (exit ${result.status}): ${String(result.stderr).trim() || "no message"}`), { code: "desk_move_refused" })
-  }
-  throw Object.assign(new Error(`Install PowerShell (pwsh) or put powershell on PATH: none of ${shells.join(", ")} could be started`), { code: "desk_move_no_shell" })
-}
-
-function holdsOwner(lockFile, ownerName) {
-  try {
-    return lstatSync(lockFile).isDirectory() && lstatSync(path.join(lockFile, ownerName)).isFile()
-  } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false
-    throw unavailable(lockFile, error)
-  }
-}
-
-function existsAt(target) {
-  try {
-    lstatSync(target)
-    return true
-  } catch (error) {
-    if (error.code === "ENOENT") return false
-    throw unavailable(target, error)
-  }
-}
-
-function legacyLock(lockFile) {
-  let pid = "an unknown process"
-  try {
-    pid = `process ${Number.parseInt(readFileSync(lockFile, "utf8"), 10)}`
-  } catch {
-    // A file that cannot be read is named by its path alone.
-  }
-  return lockProblem("desk_drains_lock_legacy", lockFile, `${lockFile} is a file, the lock of an earlier Desk, and Desk cannot tell whether a poll still holds it (it names ${pid})`, `whether ${pid}, or any drains poll or ack started by an earlier Desk, is still running`, `once none is, remove ${lockFile} yourself and run the command again; Desk never replaces it, because that could take the lock from a poll that is still working`)
-}
-
-function removeStaging(staging) {
-  try {
-    for (const name of readdirSync(staging)) if (OWNER_FILE.test(name)) unlinkSync(path.join(staging, name))
-    rmdirSync(staging)
-  } catch (error) {
-    if (!["ENOENT", "ENOTEMPTY"].includes(error.code)) throw unavailable(staging, error)
-  }
-}
-
-/** A staging directory is never shared, so one whose creating process has died is a crash leftover and is removed by its exact name. */
-function sweepStaging(dir, base, alive) {
-  let names
-  try {
-    names = readdirSync(dir)
-  } catch (error) {
-    if (error.code === "ENOENT") return
-    throw unavailable(path.join(dir, base), error)
-  }
-  for (const name of names) {
-    const match = name.startsWith(`${base}.new-`) ? /^(\d+)-[0-9a-f-]{36}$/u.exec(name.slice(base.length + 5)) : null
-    if (match && !alive(Number(match[1]))) removeStaging(path.join(dir, name))
-  }
-}
-
-function retireDeadOwner(lockFile, alive, onStep) {
-  let names = null
-  try {
-    if (lstatSync(lockFile).isDirectory()) names = readdirSync(lockFile)
-  } catch (error) {
-    // A lock that vanished since the publish failed belongs to someone who just released it: the next attempt publishes.
-    /* istanbul ignore if -- a race with another process's release */
-    if (error.code === "ENOENT") return
-    throw unavailable(lockFile, error)
-  }
-  if (names === null) throw legacyLock(lockFile)
-  if (names.length === 0) return removeEmptyLock(lockFile)
-  if (names.length !== 1 || !OWNER_FILE.test(names[0])) {
-    throw lockProblem("desk_drains_lock_unrecognized", lockFile, `${lockFile} holds ${names.slice(0, 5).join(", ")}, which is not one owner file of this Desk's lock`, `${lockFile}, and whether another tool or a newer Desk made it`, "leave it, or ask its owner; Desk removes nothing it did not make")
-  }
-  let pid
-  try {
-    pid = Number.parseInt(readFileSync(path.join(lockFile, names[0]), "utf8"), 10)
-  } catch (error) {
-    /* istanbul ignore if -- a race with another process's release */
-    if (error.code === "ENOENT") return
-    throw unavailable(lockFile, error)
-  }
-  if (!Number.isInteger(pid) || pid <= 0) {
-    throw lockProblem("desk_drains_lock_unrecognized", lockFile, `${path.join(lockFile, names[0])} does not name a process`, `${lockFile}, and whether another tool or a newer Desk made it`, "leave it, or ask its owner; Desk removes nothing it did not make")
-  }
-  if (alive(pid)) throw busy(lockFile, `process ${pid}`)
-  onStep("inspected")
-  try {
-    unlinkSync(path.join(lockFile, names[0]))
-  } catch (error) {
-    if (error.code !== "ENOENT") throw unavailable(lockFile, error)
-  }
-  removeEmptyLock(lockFile)
-}
-
-/** `rmdir` fails on a directory that has an owner, so it cannot remove a lock published after it was looked at. */
-function removeEmptyLock(lockFile) {
-  try {
-    rmdirSync(lockFile)
-  } catch (error) {
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw unavailable(lockFile, error)
-  }
-}
-
-/** Removes only this run's own owner file, so a lock that has since passed to another owner is left alone. */
-function releaseDrainLock(lockFile, ownerName) {
-  try {
-    unlinkSync(path.join(lockFile, ownerName))
-  } catch (error) {
-    if (error.code !== "ENOENT") throw unavailable(lockFile, error)
-  }
-  removeEmptyLock(lockFile)
-}
-
-/** Runs `work`, which may be async, while this process holds the lock (see acquireDrainLock). Only this run's owner file is removed afterwards. */
-export async function withDrainLock(lockFile, work, { alive = processAlive, onStep } = {}) {
-  assertNotRealStateUnderTest(path.dirname(lockFile))
-  mkdirSync(path.dirname(lockFile), { recursive: true })
-  const release = acquireDrainLock(lockFile, { alive, onStep })
-  try {
-    return await work()
-  } finally {
-    release()
-  }
-}
-
-function processAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error.code === "EPERM"
-  }
-}
+export const readDrainStates = readStates
 
 // ── Polling ──
 
@@ -1146,17 +918,17 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
   const drains = readDrainConfig(paths.config)
   for (const drain of drains) if (readDrainStates(paths.state)[drain.repo]?.targetGone) recover({ paths, repo: drain.repo, now })
   const stored = readDrainStates(paths.state)
-  const states = Object.fromEntries(drains.map((drain) => [drain.repo, stored[drain.repo] ?? blank()]))
+  const polled = Object.fromEntries(drains.map((drain) => [drain.repo, structuredClone(stored[drain.repo]) ?? blank()]))
   const skipped = new Set()
   for (const drain of drains) {
-    const hold = quotaHold(freshestQuota(drains, states, drain.account), states[drain.repo].lastPollAt, now)
-    const last = states[drain.repo].lastPollAt
+    const hold = quotaHold(freshestQuota(drains, polled, drain.account), polled[drain.repo].lastPollAt, now)
+    const last = polled[drain.repo].lastPollAt
     // A drain with `everySeconds` is polled no more often than that; its last answers and state stay as they were.
     if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(drain.repo)
-    else if (hold) Object.assign(states[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
-    else await pollDrain(drain, states, { connect, now, desk })
+    else if (hold) Object.assign(polled[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
+    else await pollDrain(drain, polled, { connect, now, desk })
   }
-  writeDrainStates(paths.state, states)
+  const { states } = savePolled(paths.state, stored, polled)
   const wakes = drains.filter((drain) => states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
     const events = states[drain.repo].pending
     const id = wakeId(drain.repo, events)
@@ -1177,7 +949,7 @@ export function ackWake({ paths, repo, wake, error, now }) {
     // A failed successor start leaves its reason on the record; the next failed wake must not replace it with the app's archived message.
     if (state.targetGone?.session === session && state.recoverAt) state.targetGone.at = new Date(now).toISOString()
     else state.targetGone = { session, at: new Date(now).toISOString(), error: error.slice(0, 200) }
-    writeDrainStates(paths.state, states)
+    writeStates(paths.state, states)
   }
   if (!state || state.pending.length === 0) return { ok: true, changed: false, reason: "nothing is waiting" }
   if (wakeId(repo, state.pending) !== wake) return { ok: true, changed: false, reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
@@ -1190,7 +962,7 @@ export function ackWake({ paths, repo, wake, error, now }) {
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
     state.pending = []
   }
-  writeDrainStates(paths.state, states)
+  writeStates(paths.state, states)
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the events stay waiting" : "cleared the delivered events" }
 }
 
@@ -1261,25 +1033,34 @@ export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSy
  */
 export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
   const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
-  const states = readDrainStates(paths.state)
-  const state = states[repo]
+  let states = readDrainStates(paths.state)
+  let state = states[repo]
   if (!drain || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
   const predecessor = sessionOf(drain, state)
   if (state.targetGone.session !== predecessor) {
     delete state.targetGone
     delete state.recoverAt
-    writeDrainStates(paths.state, states)
+    writeStates(paths.state, states)
     return { ok: true, changed: false, reason: "the configured drain session changed" }
   }
   if (state.recoverAt && now - Date.parse(state.recoverAt) < RECOVER_RETRY_MS) return { ok: true, changed: false, reason: "a successor was tried a moment ago; trying again later" }
-  const started = state.targetGone.candidate ?? start({ repo, predecessor, account: drain.account })
+  let started = state.targetGone.candidate
+  if (!started) {
+    // Recorded before the start, which can take minutes, so a poll or ack that looks meanwhile sees it and starts no second one.
+    state.recoverAt = new Date(now).toISOString()
+    writeStates(paths.state, states)
+    started = start({ repo, predecessor, account: drain.account })
+    states = { ...readDrainStates(paths.state) }
+    state = states[repo] ??= state
+    state.targetGone ??= { session: predecessor }
+  }
   if (started.ok) {
     const problem = firstReplyProblem(started.session, started.expected)
     if (problem) {
       delete state.recoverAt
       state.targetGone.candidate = started
       state.targetGone.error = `${started.session}: ${problem}`
-      writeDrainStates(paths.state, states)
+      writeStates(paths.state, states)
       return { ok: false, changed: false, error: state.targetGone.error }
     }
     state.successor = { from: drain.session, to: started.session, predecessor, at: new Date(now).toISOString() }
@@ -1290,7 +1071,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
     state.recoverAt = new Date(now).toISOString()
     state.targetGone.error = `starting its successor failed: ${started.error}`
   }
-  writeDrainStates(paths.state, states)
+  writeStates(paths.state, states)
   return { ok: started.ok, changed: started.ok, ...(started.ok ? { session: started.session, predecessor } : { error: started.error }) }
 }
 

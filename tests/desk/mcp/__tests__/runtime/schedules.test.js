@@ -17,7 +17,7 @@ const WATCHDOG = { name: "watchdog", session: SESSION, prompt: "Watchdog: check 
 
 async function world(schedules = [WATCHDOG]) {
   const dir = await mkTempRoot("desk-schedules-")
-  const paths = { config: path.join(dir, "schedules.json"), state: path.join(dir, "schedules-state.json"), lock: path.join(dir, "schedule.lock") }
+  const paths = { config: path.join(dir, "schedules.json"), state: path.join(dir, "schedules-state.json") }
   writeFileSync(paths.config, JSON.stringify({ schedules }))
   const poll = (at) => pollSchedules({ paths, now: at, ackCommand: ["node", "drains.js"] })
   const ack = (name, wake, at, error) => ackSchedule({ paths, name, wake, error, now: at })
@@ -178,6 +178,15 @@ test("a gate that exits 0 delivers the prompt with its trimmed output as Why now
   assert.match(out.status[0], /gated by when, .*last gate: delivered \(when: exit 0\) \(main is red on ourostack\/desk\) under 1m ago/u)
   const again = await w.poll(NOW + 65 * MIN)
   assert.deepEqual(again.wakes.map((wake) => [wake.id, wake.message]), [[out.wakes[0].id, out.wakes[0].message]])
+})
+
+test("a delivery recorded while the poll's gate runs is kept, and the prompt is not sent again", async () => {
+  const w = await world([{ ...WATCHDOG, when: gateOf(0) }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const out = await pollSchedules({ paths: w.paths, now: due, ackCommand: [], gate: async () => { const { wakes: [wake] } = await w.poll(due); w.ack("watchdog", wake.id, due); return { exit: 0, stdout: "", stderr: "" } } })
+  assert.deepEqual(out.wakes, [])
+  assert.deepEqual((await w.poll(due + MIN)).wakes, [])
 })
 
 test("a gate that exits 1 skips quietly, records it and rechecks one interval later", async () => {

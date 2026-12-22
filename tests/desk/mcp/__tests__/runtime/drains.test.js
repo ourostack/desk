@@ -1,9 +1,9 @@
 // Issue drains: what the poll records, what it ignores and what it hands a runner to deliver. The GitHub side is a fake; every
-// state, config and lock file lives under a temporary root.
+// state and config file lives under a temporary root.
 import assert from "node:assert/strict"
 import { createHash, randomUUID } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, promises as fs, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import {
-  acquireDrainLock, moveWithoutReplace, ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
-  readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf, withDrainLock,
+  ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
+  readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 
@@ -38,7 +38,7 @@ function matches(actual, expected) {
 // One drain, a fake GitHub and a runner that delivers every wake the poll prints and reports back with its `done` command.
 async function world(issues, { comments = {}, events = {}, drain = DRAIN } = {}) {
   const dir = await mkTempRoot("desk-drains-")
-  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json"), lock: path.join(dir, "poll.lock") }
+  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
   const w = { issues, paths, sent: [], refuse: null, calls: { comments: [] } }
   w.comments = async (_repo, n) => comments[n] ?? []
   w.events = async (_repo, n) => events[n] ?? []
@@ -506,7 +506,7 @@ test("`drains why owner/name#n` prints the recorded reasons", async () => {
 
 test("self is resolved per repository from the account that polls it: a personal and a work drain in one poll", async () => {
   const dir = await mkTempRoot("desk-drains-")
-  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json"), lock: path.join(dir, "poll.lock") }
+  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
   const drains = [
     { repo: "acme/widgets", session: "58fbd57e-e371-4169-b013-2f413ab4a046", account: "personal" },
     { repo: "corp/tools", session: "48a0f0ab-56ad-406d-8831-5352815be337", account: "work-account" },
@@ -1085,9 +1085,26 @@ test("a refusal with no reason is still recorded as a failed wake", async () => 
   assert.equal(w.state().pending.length, 1)
 })
 
+test("an ack that lands while a poll reads GitHub is kept, and the poll's wake is not sent again", async () => {
+  const w = await world([])
+  await w.poll()
+  w.issues = [issue(1, T(1))]
+  const poll = () => pollDrains({ paths: w.paths, connect: w.connect, now: NOW, ackCommand: [] })
+  const { wakes: [first] } = await poll()
+  const read = w.api.openIssues
+  w.api.openIssues = async (...args) => {
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, now: NOW })
+    return read(...args)
+  }
+  assert.deepEqual((await poll()).wakes, [])
+  matches(w.state(), { lastWakeCount: 1 })
+  w.api.openIssues = read
+  assert.deepEqual((await poll()).wakes, [])
+})
+
 test("polls every drain once, one wake per repository, and forgets repositories no longer configured", async () => {
   const dir = await mkTempRoot("desk-drains-")
-  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json"), lock: path.join(dir, "poll.lock") }
+  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
   const other = { repo: "acme/gadgets", session: "9fd90fff-2ae7-4f49-8356-bd8c0b66d6db" }
   writeFileSync(paths.config, JSON.stringify({ drains: [DRAIN, other] }))
   let updated = "2026-11-13T01:00:00Z"
@@ -1170,7 +1187,7 @@ test("state and config live in Desk's state folder, from XDG_STATE_HOME or the h
   assert.equal(drainsHome({ env: {}, homeDir: "/h" }), path.join("/h", ".local", "state", "ouroboros-skills", "desk", "drains"))
   assert.ok(drainsHome().endsWith(path.join("ouroboros-skills", "desk", "drains")))
   assert.equal(drainPaths().config, path.join(drainsHome(), "config.json"))
-  assert.deepEqual(drainPaths({ env: { XDG_STATE_HOME: "/x" } }), { config: path.join("/x", "ouroboros-skills", "desk", "drains", "config.json"), state: path.join("/x", "ouroboros-skills", "desk", "drains", "state.json"), lock: path.join("/x", "ouroboros-skills", "desk", "drains", "poll.lock") })
+  assert.deepEqual(drainPaths({ env: { XDG_STATE_HOME: "/x" } }), { config: path.join("/x", "ouroboros-skills", "desk", "drains", "config.json"), state: path.join("/x", "ouroboros-skills", "desk", "drains", "state.json") })
 })
 
 const response = (body, { status = 200, link = null, headers = {} } = {}) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body), headers: { get: (name) => (name === "link" ? link : headers[name] ?? null), has: (name) => name in headers } })
@@ -1328,7 +1345,7 @@ test("quotaHold: nothing without a reading or after the window reset, a pause ne
 
 test("a drain whose account is low on quota is not polled, the quota is shared by the drains on that account, and another account carries on", async () => {
   const dir = await mkTempRoot("desk-drains-")
-  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json"), lock: path.join(dir, "poll.lock") }
+  const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
   const drains = [
     { repo: "corp/tools", session: "58fbd57e-e371-4169-b013-2f413ab4a046", account: "work" },
     { repo: "corp/apps", session: "48a0f0ab-56ad-406d-8831-5352815be337", account: "work" },
@@ -1549,7 +1566,7 @@ test("poll, ack and status run end to end through the command line, with the sta
   assert.deepEqual(readDrainStates(state)[DRAIN.repo].pending, [])
 })
 
-test("the command line says what is wrong: usage, a busy lock and a bad config", async () => {
+test("the command line says what is wrong: usage and a bad config", async () => {
   const dir = await mkTempRoot("desk-drains-")
   const config = path.join(dir, "config.json")
   const state = path.join(dir, "state.json")
@@ -1567,16 +1584,6 @@ test("the command line says what is wrong: usage, a busy lock and a bad config",
   const bad = await cli(["poll", "--config", config, "--state", state])
   assert.equal(bad.code, 1)
   assert.match(bad.err, /^desk: drains config: .* is not valid JSON/u)
-  writeFileSync(`${state}.lock`, String(process.pid))
-  const busy = await cli(["status", "--config", config, "--state", state], { now: () => NOW })
-  assert.equal(busy.code, 1)
-  const locked = await cli(["poll", "--config", config, "--state", state])
-  assert.match(locked.err, /cannot tell whether a poll still holds it/u)
-  assert.match(locked.err, /desk_drains_lock_legacy/u)
-  rmSync(`${state}.lock`)
-  mkdirSync(`${state}.lock`)
-  writeFileSync(path.join(`${state}.lock`, `owner-${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}`), `${process.pid}\n`)
-  assert.match((await cli(["poll", "--config", config, "--state", state])).err, /holds .* and is still working/u)
 })
 
 test("the Desk in use is named by its version, and by the release commit when the launcher's own copy runs", async () => {
@@ -1700,6 +1707,21 @@ test("a failed start of a successor is retried after ten minutes, never more oft
   assert.match(out.status.find((line) => line.startsWith("issue drain")), /archived or gone, starting a successor: starting its successor failed: the app is not running/u)
   recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 11 * 60_000, start: () => replied("22222222-2222-3333-4444-555555555555") })
   assert.equal(w.state().successor.to, "22222222-2222-3333-4444-555555555555")
+})
+
+test("an ack and a poll that both find the drain's session gone start one successor, and what is written meanwhile is kept", async () => {
+  const w = await world([])
+  await w.poll()
+  w.issues = [issue(1, T(1))]
+  const { wakes: [wake] } = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW, ackCommand: [] })
+  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, error: "session archived", now: NOW })
+  const recover = (start) => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start })
+  recover(() => {
+    recover(() => assert.fail("a second successor was started"))
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: { ...w.state(), openCount: 7 } }))
+    return { ok: false, error: "no" }
+  })
+  matches(w.state(), { openCount: 7, targetGone: { error: /no$/u } })
 })
 
 test("a successor lapses when the config names a new session, and an ordinary failure never starts one", async () => {
@@ -2282,411 +2304,6 @@ test("the state keeps GraphQL's quota beside REST's", async () => {
   await w.poll()
   matches(w.state(), { graphqlQuota })
   assert.equal(w.state().quota, undefined)
-})
-
-const DEAD = 999999
-const ownerFiles = (lock) => readdirSync(lock).filter((name) => name.startsWith("owner-"))
-const plant = (lock, pid, content = `${pid}\n`) => {
-  mkdirSync(lock)
-  const name = `owner-${randomUUID()}`
-  writeFileSync(path.join(lock, name), content)
-  return name
-}
-const liveExceptDead = (pid) => pid !== DEAD
-
-test("the lock is published whole and never taken from a live owner, however long it has held it", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  const seen = []
-  assert.equal(await withDrainLock(lock, () => {
-    const [name] = ownerFiles(lock)
-    assert.equal(Number.parseInt(readFileSync(path.join(lock, name), "utf8"), 10), process.pid)
-    return "done"
-  }, { onStep: (step) => seen.push([step, existsSync(lock)]) }), "done")
-  assert.deepEqual(seen, [["staging", false], ["staged", false]], "the lock does not exist until it is complete")
-  assert.deepEqual(readdirSync(dir), [], "release leaves neither the lock nor a staging directory")
-  const name = plant(lock, process.pid)
-  for (const minutes of [16, 60, 600]) {
-    const old = new Date(Date.now() - minutes * 60_000)
-    utimesSync(path.join(lock, name), old, old)
-    utimesSync(lock, old, old)
-    await assert.rejects(withDrainLock(lock, () => "never"), (error) => /desk_drains_busy/u.test(error.message) && /process \d+ holds .* and is still working/u.test(error.message) && !/remove|delete/u.test(error.message), `${minutes} minutes`)
-    assert.deepEqual(ownerFiles(lock), [name])
-  }
-})
-
-test("a run releases only its own owner file: a lock that has passed to a later owner is left alone", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  let release
-  const gate = new Promise((resolve) => { release = resolve })
-  const slow = withDrainLock(lock, () => gate)
-  const [mine] = ownerFiles(lock)
-  unlinkSync(path.join(lock, mine))
-  rmdirSync(lock)
-  const next = plant(lock, process.pid)
-  release("done")
-  assert.equal(await slow, "done")
-  assert.deepEqual(ownerFiles(lock), [next])
-})
-
-test("a contender that stages its lock while another publishes first gets nothing and leaves the published lock whole", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  let other
-  assert.throws(() => acquireDrainLock(lock, { onStep: (step) => { if (step === "staged") other ??= acquireDrainLock(lock) } }), /desk_drains_busy/u)
-  assert.equal(ownerFiles(lock).length, 1, "the published lock is exactly the other contender's")
-  assert.equal(readdirSync(dir).filter((name) => name.includes(".new-")).length, 0, "the loser removed its staging directory")
-  other()
-  assert.deepEqual(readdirSync(dir), [])
-})
-
-test("two contenders for a dead owner's lock cannot both take it: one that holds a stale view removes nothing of the winner's", () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "desk-drains-"))
-  try {
-    const lock = path.join(dir, "poll.lock")
-    plant(lock, DEAD)
-    let winner
-    assert.throws(() => acquireDrainLock(lock, {
-      alive: liveExceptDead,
-      onStep: (step) => { if (step === "inspected") winner ??= acquireDrainLock(lock, { alive: liveExceptDead }) },
-    }), /desk_drains_busy/u)
-    assert.equal(ownerFiles(lock).length, 1, "the winner's lock is intact")
-    assert.equal(Number.parseInt(readFileSync(path.join(lock, ownerFiles(lock)[0]), "utf8"), 10), process.pid)
-    winner()
-    assert.deepEqual(readdirSync(dir), [])
-    // The same dead owner, found by two contenders that both finish their takeover in turn.
-    plant(lock, DEAD)
-    const first = acquireDrainLock(lock, { alive: liveExceptDead })
-    assert.throws(() => acquireDrainLock(lock, { alive: liveExceptDead }), /desk_drains_busy/u)
-    first()
-    assert.deepEqual(readdirSync(dir), [])
-  } finally {
-    removeTreeSync(dir)
-  }
-})
-
-test("what a crash leaves is recovered without a marker: an empty lock, and staging directories of dead processes (not of live ones)", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  mkdirSync(lock)
-  const noOwnerYet = path.join(dir, `poll.lock.new-${DEAD}-${randomUUID()}`)
-  mkdirSync(noOwnerYet)
-  const emptyOwner = path.join(dir, `poll.lock.new-${DEAD}-${randomUUID()}`)
-  mkdirSync(emptyOwner)
-  writeFileSync(path.join(emptyOwner, `owner-${randomUUID()}`), "")
-  const livesStill = path.join(dir, `poll.lock.new-${process.pid}-${randomUUID()}`)
-  mkdirSync(livesStill)
-  const stranger = path.join(dir, "poll.lock.new-notmine")
-  mkdirSync(stranger)
-  assert.equal(await withDrainLock(lock, () => "ran", { alive: liveExceptDead }), "ran")
-  assert.deepEqual(readdirSync(dir).sort(), [path.basename(livesStill), "poll.lock.new-notmine"].sort())
-})
-
-test("a lock that Desk cannot vouch for fails closed with its own error and nothing is removed", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  const refuses = async (code, pattern) => {
-    await assert.rejects(withDrainLock(lock, () => "never", { alive: liveExceptDead }), (error) => error.message.includes(code) && pattern.test(error.message) && !/process \d+ holds/u.test(error.message))
-  }
-  for (const pid of [process.pid, DEAD]) {
-    writeFileSync(lock, `${pid}`)
-    await refuses("desk_drains_lock_legacy", /cannot tell whether a poll still holds it/u)
-    assert.equal(readFileSync(lock, "utf8"), `${pid}`, "a legacy lock file is never replaced")
-    rmSync(lock)
-  }
-  writeFileSync(lock, "not a pid")
-  await refuses("desk_drains_lock_legacy", /cannot tell/u)
-  rmSync(lock)
-  const name = plant(lock, process.pid, "not a pid")
-  await refuses("desk_drains_lock_unrecognized", /does not name a process/u)
-  writeFileSync(path.join(lock, "stranger"), "x")
-  await refuses("desk_drains_lock_unrecognized", /stranger/u)
-  rmSync(path.join(lock, "stranger"))
-  writeFileSync(path.join(lock, `owner-${randomUUID()}`), `${DEAD}\n`)
-  await refuses("desk_drains_lock_unrecognized", /owner-/u)
-  assert.equal(ownerFiles(lock).length, 2)
-  assert.equal(readFileSync(path.join(lock, name), "utf8"), "not a pid")
-})
-
-test("a lock that cannot be used for another reason than an owner names the error code instead of calling it busy", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  await assert.rejects(withDrainLock(path.join(dir, `${"x".repeat(400)}.lock`), () => "x"), (error) => /desk_drains_lock_unavailable/u.test(error.message) && (process.platform === "win32" ? /EINVAL|ENAMETOOLONG/u : /ENAMETOOLONG/u).test(error.message) && !/still working/u.test(error.message))
-  if (process.platform === "win32" || process.getuid?.() === 0) return
-  const locked = path.join(dir, "readonly")
-  mkdirSync(locked)
-  chmodSync(locked, 0o500)
-  try {
-    await assert.rejects(withDrainLock(path.join(locked, "poll.lock"), () => "x"), (error) => /desk_drains_lock_unavailable/u.test(error.message) && /EACCES/u.test(error.message) && !/still working/u.test(error.message))
-  } finally {
-    chmodSync(locked, 0o700)
-  }
-})
-
-test("a platform that reports an occupied lock with another error code (Windows: EPERM) is judged by inspecting the lock, not by the code", () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "desk-drains-"))
-  try {
-    const lock = path.join(dir, "poll.lock")
-    // Windows semantics: a rename onto any existing target fails with EPERM (or EEXIST), whatever it holds.
-    const windows = (code) => (from, to) => {
-      if (existsSync(to)) throw Object.assign(new Error(`${code}: rename`), { code })
-      renameSync(from, to)
-    }
-    const options = (code) => ({ alive: liveExceptDead, rename: windows(code) })
-    for (const code of ["EPERM", "EEXIST", "EACCES"]) {
-      const live = plant(lock, process.pid)
-      assert.throws(() => acquireDrainLock(lock, options(code)), (error) => /desk_drains_busy/u.test(error.message) && !/unavailable/u.test(error.message), `${code} live`)
-      assert.deepEqual(ownerFiles(lock), [live])
-      unlinkSync(path.join(lock, live))
-      rmdirSync(lock)
-      plant(lock, DEAD)
-      acquireDrainLock(lock, options(code))()
-      assert.deepEqual(readdirSync(dir), [], `${code} dead owner recovered`)
-      mkdirSync(lock)
-      acquireDrainLock(lock, options(code))()
-      assert.deepEqual(readdirSync(dir), [], `${code} empty lock recovered`)
-      writeFileSync(lock, `${DEAD}`)
-      assert.throws(() => acquireDrainLock(lock, options(code)), /desk_drains_lock_legacy/u, `${code} file`)
-      assert.equal(readFileSync(lock, "utf8"), `${DEAD}`)
-      rmSync(lock)
-      mkdirSync(lock)
-      writeFileSync(path.join(lock, "stranger"), "x")
-      assert.throws(() => acquireDrainLock(lock, options(code)), /desk_drains_lock_unrecognized/u, `${code} unknown`)
-      removeTreeSync(lock)
-      assert.equal(readdirSync(dir).length, 0, `${code} staging removed`)
-    }
-    // A real permission failure has nothing in the way, so it is named, not called busy.
-    const denied = () => { throw Object.assign(new Error("EPERM: rename"), { code: "EPERM" }) }
-    assert.throws(() => acquireDrainLock(lock, { rename: denied }), (error) => /desk_drains_lock_unavailable/u.test(error.message) && /EPERM/u.test(error.message) && !/still working/u.test(error.message))
-    assert.deepEqual(readdirSync(dir), [], "its staging is removed")
-  } finally {
-    removeTreeSync(dir)
-  }
-})
-
-const SHELLS = ["pwsh", "powershell"].filter((shell) => !spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], { timeout: 30_000 }).error)
-const TARGETS = {
-  absent: () => {},
-  file: (to) => writeFileSync(to, "OLD-FILE-LOCK"),
-  "file held open": (to) => { writeFileSync(to, "OLD-FILE-LOCK"); return openSync(to, "r+") },
-  "empty directory": (to) => mkdirSync(to),
-  "nonempty directory": (to) => { mkdirSync(to); writeFileSync(path.join(to, "owner-old"), "old") },
-}
-const readback = (target) => {
-  try {
-    return statSync(target).isDirectory() ? `dir[${readdirSync(target).join(",")}]` : `file[${readFileSync(target, "utf8")}]`
-  } catch (error) {
-    return `absent(${error.code})`
-  }
-}
-
-for (const shell of SHELLS) {
-  for (const [name, make] of Object.entries(TARGETS)) {
-    test(`${shell} moves a prepared directory onto ${name} without replacing what is there`, async () => {
-      const dir = await mkTempRoot("desk-drains-")
-      const from = path.join(dir, "from")
-      const to = path.join(dir, "poll.lock")
-      mkdirSync(from)
-      writeFileSync(path.join(from, "owner-new"), "new")
-      const handle = make(to)
-      const before = readback(to)
-      try {
-        if (name === "absent") {
-          moveWithoutReplace(from, to, { shells: [shell] })
-          assert.equal(readback(to), "dir[owner-new]")
-          assert.equal(readback(from), "absent(ENOENT)")
-        } else {
-          assert.throws(() => moveWithoutReplace(from, to, { shells: [shell] }), (error) => error.code === "desk_move_refused" && /refused \w+ -?\d+ (inner \w+ -?\d+|no-inner)/u.test(error.message))
-          assert.equal(readback(to), before, "the target is exactly as it was")
-          assert.equal(readback(from), "dir[owner-new]", "the prepared directory is untouched")
-        }
-      } finally {
-        if (handle !== undefined) closeSync(handle)
-      }
-    })
-  }
-}
-
-test("the lock is retired from an empty directory and published, and a legacy file that appears just before publication is refused, through a real no-replace move", { skip: SHELLS.length === 0 && "no PowerShell here" }, async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  const move = (from, to) => moveWithoutReplace(from, to, { shells: SHELLS })
-  mkdirSync(lock)
-  acquireDrainLock(lock, { rename: move })()
-  assert.deepEqual(readdirSync(dir), [], "an empty lock was removed, then the retry published and released")
-  assert.throws(() => acquireDrainLock(lock, { rename: (from, to) => { writeFileSync(to, "OLD-FILE-LOCK"); move(from, to) } }), /desk_drains_lock_legacy/u)
-  assert.equal(readFileSync(lock, "utf8"), "OLD-FILE-LOCK", "the earlier Desk's file is untouched")
-  assert.deepEqual(readdirSync(dir), ["poll.lock"], "our staging was removed")
-})
-
-test("only a shell that cannot be launched hands over to the next, and a move that ran is never repeated or replaced by rename", { skip: SHELLS.length === 0 && "no PowerShell here" }, async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const from = path.join(dir, "from")
-  mkdirSync(from)
-  writeFileSync(path.join(from, "owner-new"), "new")
-  const to = path.join(dir, "poll.lock")
-  assert.throws(() => moveWithoutReplace(from, to, { shells: ["desk-no-such-shell"] }), { code: "desk_move_no_shell" })
-  assert.throws(() => moveWithoutReplace(from, to, { shells: [SHELLS[0]], timeoutMs: 1 }), { code: "ETIMEDOUT" }, "a timeout is an error of its own")
-  moveWithoutReplace(from, to, { shells: ["desk-no-such-shell", SHELLS[0]] })
-  assert.equal(readback(to), "dir[owner-new]")
-})
-
-test("a publication that was cut short but happened is recognised as ours", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  const release = acquireDrainLock(lock, { rename: (from, to) => { renameSync(from, to); throw Object.assign(new Error("timed out after the move"), { code: "ETIMEDOUT" }) } })
-  assert.equal(ownerFiles(lock).length, 1)
-  release()
-  assert.deepEqual(readdirSync(dir), [])
-})
-
-test("a cut-short publication whose target is not our own directory is never taken as ours", async () => {
-  const timedOut = () => Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })
-  const foreign = await mkTempRoot("desk-drains-")
-  const foreignLock = path.join(foreign, "poll.lock")
-  const foreignOwner = path.join(foreignLock, "owner-11111111-1111-1111-1111-111111111111")
-  assert.throws(() => acquireDrainLock(foreignLock, { rename: (from) => { removeTreeSync(from); mkdirSync(foreignLock); writeFileSync(foreignOwner, `${process.pid}\n`); throw timedOut() } }), /desk_drains_busy/u)
-  assert.equal(readFileSync(foreignOwner, "utf8"), `${process.pid}\n`, "a live foreign owner is left untouched")
-  assert.deepEqual(readdirSync(foreignLock), ["owner-11111111-1111-1111-1111-111111111111"])
-
-  const legacy = await mkTempRoot("desk-drains-")
-  const legacyLock = path.join(legacy, "poll.lock")
-  assert.throws(() => acquireDrainLock(legacyLock, { rename: (from) => { removeTreeSync(from); writeFileSync(legacyLock, `${process.pid}\n`); throw timedOut() } }), /desk_drains_lock_legacy/u)
-  assert.equal(readFileSync(legacyLock, "utf8"), `${process.pid}\n`, "a legacy file is left untouched")
-})
-
-test("the file system does what the lock relies on, and an earlier Desk's file-only operations fail closed on the directory", { skip: process.platform === "win32" && "the lock's behaviour on Windows is not verified" }, async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const made = (name, file = "x") => { mkdirSync(path.join(dir, name)); writeFileSync(path.join(dir, name, "f"), file); return path.join(dir, name) }
-  const full = made("full")
-  assert.throws(() => renameSync(made("staged"), full), { code: "ENOTEMPTY" }, "a staged lock cannot replace a lock that has an owner")
-  mkdirSync(path.join(dir, "empty"))
-  renameSync(path.join(dir, "staged"), path.join(dir, "empty"))
-  writeFileSync(path.join(dir, "legacy"), "1")
-  assert.throws(() => renameSync(made("staged2"), path.join(dir, "legacy")), { code: "ENOTDIR" })
-  assert.throws(() => closeSync(openSync(full, "wx")), { code: "EEXIST" }, "an earlier Desk cannot create its lock over the directory")
-  assert.throws(() => readFileSync(full, "utf8"), { code: "EISDIR" })
-  assert.throws(() => rmSync(full, { force: true }), { code: "ERR_FS_EISDIR" }, "nor remove it")
-  assert.throws(() => unlinkSync(full), (error) => ["EISDIR", "EPERM"].includes(error.code))
-})
-
-test("two consecutive crashes of lock-owning processes, in each place, are recovered by the next poll", async () => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/drains.js", import.meta.url).href
-  const child = `import { writeSync } from "node:fs"
-    import { acquireDrainLock } from ${JSON.stringify(module)}
-    const at = process.env.CRASH_AT
-    const kill = (step) => { writeSync(1, "reached " + step); process.kill(process.pid, "SIGKILL") }
-    acquireDrainLock(process.env.LOCK, { onStep: (step) => { if (step === at) kill(step) } })
-    kill("held")`
-  for (const cycle of [1, 2]) {
-    for (const at of ["held", "staging", "staged"]) {
-      const crashed = spawnSync(process.execPath, ["--input-type=module", "-e", child], { env: { ...process.env, LOCK: lock, CRASH_AT: at } })
-      assert.equal(String(crashed.stdout), `reached ${at}`, `cycle ${cycle} reached ${at} before the kill`)
-      // Windows reports a killed process as a nonzero exit status with no signal name.
-      assert.equal(crashed.error, undefined, `cycle ${cycle} ${at} spawned`)
-      assert.equal(String(crashed.stderr), "", `cycle ${cycle} ${at} threw nothing before the kill`)
-      assert.ok(crashed.signal === "SIGKILL" || (process.platform === "win32" && crashed.signal === null && crashed.status !== 0 && crashed.status !== null), `cycle ${cycle} ${at} was killed (signal ${crashed.signal}, status ${crashed.status})`)
-      const left = readdirSync(dir)
-      assert.equal(left.length, 1, `${at} left one entry`)
-      assert.equal(left[0] === "poll.lock", at === "held", at)
-      assert.equal(await withDrainLock(lock, () => ownerFiles(lock).length), 1, `cycle ${cycle} recovered from ${at}`)
-      assert.deepEqual(readdirSync(dir), [], `cycle ${cycle} left nothing after ${at}`)
-    }
-  }
-})
-
-test("an unreadable or vanished part of the lock is named, not called busy, and nothing the lock holds is taken", async (t) => {
-  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs POSIX permissions as an ordinary user")
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  const unavailable = (what) => (error) => /desk_drains_lock_unavailable/u.test(error.message) && /EACCES|ENOENT/u.test(error.message) && !/still working/u.test(error.message) && what !== ""
-  assert.throws(() => acquireDrainLock(path.join(dir, "missing", "poll.lock")), unavailable("no parent directory"))
-  const unreadable = plant(lock, DEAD)
-  chmodSync(path.join(lock, unreadable), 0o000)
-  try {
-    assert.throws(() => acquireDrainLock(lock, { alive: liveExceptDead }), unavailable("owner file cannot be read"))
-  } finally {
-    chmodSync(path.join(lock, unreadable), 0o600)
-  }
-  const vanished = path.join(lock, unreadable)
-  unlinkSync(vanished)
-  symlinkSync(path.join(dir, "nowhere"), vanished)
-  assert.throws(() => acquireDrainLock(lock, { alive: liveExceptDead }), /desk_drains_busy/u, "an owner that vanished while being read is left to whoever is removing it, and the lock is judged busy")
-  unlinkSync(vanished)
-  rmdirSync(lock)
-  writeFileSync(lock, `${DEAD}`)
-  chmodSync(lock, 0o000)
-  try {
-    assert.throws(() => acquireDrainLock(lock, { alive: liveExceptDead }), /desk_drains_lock_legacy/u)
-  } finally {
-    chmodSync(lock, 0o600)
-  }
-  rmSync(lock)
-  const timedOut = () => Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })
-  assert.throws(() => acquireDrainLock(lock, { rename: (from) => { removeTreeSync(from); mkdirSync(lock); chmodSync(lock, 0o000); throw timedOut() } }), unavailable("our own directory cannot be inspected"))
-  chmodSync(lock, 0o700)
-  rmdirSync(lock)
-  let staging
-  assert.throws(() => acquireDrainLock(lock, { rename: (from) => { staging = from; chmodSync(from, 0o000); throw timedOut() } }), unavailable("staging cannot be cleaned"))
-  chmodSync(staging, 0o700)
-  removeTreeSync(staging)
-  assert.throws(() => acquireDrainLock(lock, { rename: () => { chmodSync(dir, 0o000); throw timedOut() } }), unavailable("staging cannot be looked at"))
-  chmodSync(dir, 0o700)
-  assert.equal(readdirSync(dir).length, 1, "the unreachable staging directory is left for the next run's sweep, which removes it once its process is gone")
-  assert.doesNotThrow(() => acquireDrainLock(lock, { alive: () => false })())
-  assert.deepEqual(readdirSync(dir), [])
-  chmodSync(dir, 0o300)
-  try {
-    assert.throws(() => acquireDrainLock(lock), unavailable("the directory cannot be listed"))
-  } finally {
-    chmodSync(dir, 0o700)
-  }
-})
-
-test("the lock's remaining failure paths name what failed: an error without a code, a stranger in staging, a leftover of process 0, a refusal with no message", async (t) => {
-  const dir = await mkTempRoot("desk-drains-")
-  const lock = path.join(dir, "poll.lock")
-  assert.throws(() => acquireDrainLock(lock, { rename: () => { throw new Error("boom") } }), (error) => /desk_drains_lock_unavailable/u.test(error.message) && /boom/u.test(error.message) && /error code unknown/u.test(error.message))
-  let staging
-  assert.throws(() => acquireDrainLock(lock, { rename: (from) => { staging = from; writeFileSync(path.join(from, "stranger"), "x"); throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) } }), /desk_drains_lock_unavailable/u)
-  assert.deepEqual(readdirSync(staging), ["stranger"], "a file that is not this run's owner file is not removed")
-  removeTreeSync(staging)
-  const orphan = path.join(dir, `poll.lock.new-0-${randomUUID()}`)
-  mkdirSync(orphan)
-  acquireDrainLock(lock)()
-  assert.deepEqual(readdirSync(dir), [], "a staging directory of process 0 is a leftover, never a live process")
-  if (process.platform === "win32") return
-  const from = path.join(dir, "from")
-  mkdirSync(from)
-  assert.throws(() => moveWithoutReplace(from, path.join(dir, "to"), { shells: ["false"] }), (error) => error.code === "desk_move_refused" && /exit 1\): no message/u.test(error.message), "a refusal that says nothing is still reported")
-  assert.equal(existsSync(from), true)
-  if (process.getuid?.() === 0) return t.skip("needs POSIX permissions as an ordinary user")
-  const locked = (setup, act, what) => {
-    const sub = mkdtempSync(path.join(dir, "case-"))
-    const target = path.join(sub, "poll.lock")
-    const finish = setup(sub, target)
-    try {
-      assert.throws(() => act(target, sub), (error) => /desk_drains_lock_unavailable/u.test(error.message) && /EACCES/u.test(error.message) && !/still working/u.test(error.message), what)
-    } finally {
-      chmodSync(sub, 0o700)
-      if (existsSync(target)) chmodSync(target, 0o700)
-    }
-    return finish
-  }
-  locked((sub, target) => { plant(target, DEAD); chmodSync(target, 0o500) }, (target) => acquireDrainLock(target, { alive: liveExceptDead }), "a dead owner's file that cannot be removed")
-  locked((sub, target) => { mkdirSync(target); writeFileSync(path.join(target, "a"), "x"); chmodSync(target, 0o000) }, (target) => acquireDrainLock(target), "a lock directory that cannot be read")
-  locked((sub, target) => mkdirSync(target), (target, sub) => acquireDrainLock(target, { rename: (staged) => { removeTreeSync(staged); chmodSync(sub, 0o500); throw Object.assign(new Error("not empty"), { code: "ENOTEMPTY" }) } }), "an empty lock that cannot be removed")
-  const sub = mkdtempSync(path.join(dir, "case-"))
-  const release = acquireDrainLock(path.join(sub, "poll.lock"))
-  chmodSync(path.join(sub, "poll.lock"), 0o500)
-  try {
-    assert.throws(release, (error) => /desk_drains_lock_unavailable/u.test(error.message) && /EACCES/u.test(error.message))
-  } finally {
-    chmodSync(path.join(sub, "poll.lock"), 0o700)
-  }
-  release()
 })
 
 test("edit histories that are unusable, behind, unexplained or already at a baseline's second are judged conservatively, and a failing issue holds the cursor back", async () => {

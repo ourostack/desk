@@ -6,7 +6,7 @@ import assert from "node:assert/strict"
 import { ACCOUNT_FAULTS, ACCOUNT_SEEN, carriedAccountFault } from "../../../../../plugins/desk/mcp/src/factory/flush-health.js"
 import { FLUSH_CODES } from "../../../../../plugins/desk/mcp/src/factory/flush.js"
 
-const EARLY = ["nothing_pending", "not_opted_in", "gh_too_old", "rate_limited", "offline", "locked", "deadline", "unexpected"]
+const EARLY = ["nothing_pending", "not_opted_in", "gh_too_old", "rate_limited", "offline", "deadline", "unexpected"]
 
 test("every flush result is a fault, a look that used the account, or an early end", () => {
   assert.deepEqual([...ACCOUNT_FAULTS, ...ACCOUNT_SEEN, ...EARLY].sort(), [...FLUSH_CODES].sort())

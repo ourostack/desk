@@ -2,15 +2,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, promises as fs, readFileSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { waitForNoProcessesUnder, processesWithCwdUnder, reapProcessesUnder } from "../_process_hygiene.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { staleDeskFinding } from "../../../../../plugins/desk/mcp/src/runtime/stale-desk.js"
 import {
-  REFRESH_CLAIM_FILE,
-  REFRESH_CLAIM_STALE_MS,
   REFRESH_STAMP_FILE,
   REFRESH_TTL_MS,
   claudeMarketplace,
@@ -158,7 +156,7 @@ test("planning: the switch and the node:test default disable it; a recent stamp 
 
 const fakeSpawn = (calls) => (command, args, opts) => { calls.push({ command, args, opts }); return { unref() { calls.at(-1).unref = true } } }
 
-test("starting claims and stamps the attempt before it spawns, detached and unref'd; a second planner loses the claim", async () => {
+test("starting stamps the attempt before it spawns, detached and unref'd; a second planner starts nothing until the stamp is an hour old", async () => {
   const { options, stateDir } = await ctx()
   const calls = []
   const first = planStaleRefresh(options)
@@ -166,13 +164,11 @@ test("starting claims and stamps the attempt before it spawns, detached and unre
   assert.equal(first.state, "ready")
   assert.equal(second.state, "ready")
   const spawnFn = (...args) => {
-    // At spawn time the claim and a pending stamp already exist.
-    assert.equal(existsSync(path.join(stateDir, REFRESH_CLAIM_FILE)), true)
     assert.equal(JSON.parse(readFileSync(path.join(stateDir, REFRESH_STAMP_FILE), "utf8")).ok, null)
     return fakeSpawn(calls)(...args)
   }
   assert.equal(startStaleRefresh({ ...options, prepared: first, spawn: spawnFn }).state, "started")
-  assert.equal(startStaleRefresh({ ...options, prepared: second, spawn: spawnFn }).state, "claimed_elsewhere")
+  assert.equal(startStaleRefresh({ ...options, prepared: second, spawn: spawnFn }).state, "started_elsewhere")
   assert.equal(calls.length, 1)
   assert.equal(calls[0].opts.detached, true)
   assert.equal(calls[0].opts.stdio, "ignore")
@@ -180,35 +176,7 @@ test("starting claims and stamps the attempt before it spawns, detached and unre
   const config = JSON.parse(calls[0].args[2])
   assert.equal(config.shown, "claude plugin update desk@ourostack")
   assert.equal(config.timeoutMs, 8000)
-})
-
-test("a stale claim is taken over; a live one is respected; a stamp written after planning wins over a late claim", async () => {
-  const { options, stateDir } = await ctx()
-  const claim = path.join(stateDir, REFRESH_CLAIM_FILE)
-  const calls = []
-  const prepared = planStaleRefresh(options)
-  writeFileSync(claim, "")
-  assert.equal(startStaleRefresh({ ...options, prepared, spawn: fakeSpawn(calls) }).state, "claimed_elsewhere")
-  const old = new Date(Date.now() - REFRESH_CLAIM_STALE_MS - 5000)
-  utimesSync(claim, old, old)
-  assert.equal(startStaleRefresh({ ...options, prepared, spawn: fakeSpawn(calls) }).state, "started")
-  assert.equal(calls.length, 1)
-  // The stamp the winner just wrote is fresh, so a boot that planned earlier backs off even after the claim is released.
-  await fs.rm(claim)
-  assert.equal(startStaleRefresh({ ...options, prepared, spawn: fakeSpawn(calls) }).state, "claimed_elsewhere")
-  assert.equal(existsSync(claim), false)
-  assert.equal(calls.length, 1)
-})
-
-test("two boots finding the same stale claim: one takes it over, the other backs off", async () => {
-  const { options, stateDir } = await ctx()
-  const claim = path.join(stateDir, REFRESH_CLAIM_FILE)
-  writeFileSync(claim, "")
-  const old = new Date(Date.now() - REFRESH_CLAIM_STALE_MS - 5000)
-  utimesSync(claim, old, old)
-  const prepared = planStaleRefresh(options)
-  const results = [startStaleRefresh({ ...options, prepared, spawn: fakeSpawn([]) }), startStaleRefresh({ ...options, prepared, spawn: fakeSpawn([]) })]
-  assert.deepEqual(results.map((r) => r.state), ["started", "claimed_elsewhere"])
+  assert.equal(startStaleRefresh({ ...options, prepared: second, spawn: spawnFn, now: () => Date.now() + REFRESH_TTL_MS }).state, "started")
 })
 
 test("a spawn that throws, or a state directory that cannot be made, is a failed start, logged, never a throw", async () => {
@@ -352,12 +320,11 @@ test("boot exits without waiting for a hung refresh; the runner kills the whole 
   // The runner, the shim and its sleeping grandchild all run in the state directory while the refresh hangs.
   assert.equal(await until(() => processesWithCwdUnder(f.stateDir).length >= 3, 6000), true, JSON.stringify(processesWithCwdUnder(f.stateDir)))
   assert.equal(JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok, null, "the boot process exited before the refresh finished")
-  // At the deadline the group is killed, the outcome recorded and the claim released, with nothing left running.
+  // At the deadline the group is killed, the outcome recorded, with nothing left running.
   const left = await waitForNoProcessesUnder(f.stateDir, 30000)
   assert.deepEqual(left, [], "orphaned processes after the deadline")
   const stamp = JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8"))
   assert.deepEqual([stamp.ok, stamp.reason, stamp.host], [false, "timeout", "claude"])
-  assert.equal(existsSync(path.join(f.stateDir, REFRESH_CLAIM_FILE)), false)
   assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /^\S+ \/desk stale Desk refresh failed \(claude: claude plugin update desk@ourostack\): timeout$/mu)
 })
 
@@ -365,7 +332,7 @@ test("a refresh that succeeds is recorded as such, and a missing command as not_
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
   await runHarness(f, 4000)
-  assert.equal(await until(() => existsSync(path.join(f.stateDir, REFRESH_STAMP_FILE)) && JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === true && !existsSync(path.join(f.stateDir, REFRESH_CLAIM_FILE))), true)
+  assert.equal(await until(() => existsSync(path.join(f.stateDir, REFRESH_STAMP_FILE)) && JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === true && existsSync(path.join(f.stateDir, "repairs.log"))), true)
   assert.equal(readFileSync(f.log, "utf8"), "run\n")
   assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /stale Desk refresh ran \(claude: claude plugin update desk@ourostack\); 3\.2\.0-alpha\.153 -> 3\.2\.0-alpha\.172/u)
   const missing = await shimmed("count")
@@ -380,7 +347,7 @@ test("a command that exits nonzero is recorded as failed", { skip: !posix }, asy
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
   // The real runner publishes its terminal stamp before appending the repair
-  // log and releasing the claim. Hold that actual intermediate window open,
+  // log. Hold that actual intermediate window open,
   // rather than relying on a lucky ordering between the two processes.
   const preload = path.join(f.dir, "delay-repair-log.cjs")
   await fs.writeFile(preload, `
@@ -396,7 +363,7 @@ fs.appendFileSync = function(file, ...args) {
   f.env = { ...f.env, NODE_OPTIONS: `${f.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`.trim() }
   await fs.writeFile(path.join(f.dir, "claude"), "#!/bin/sh\nexit 3\n", { mode: 0o755 })
   await runHarness(f, 4000)
-  assert.equal(await until(() => JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === false && !existsSync(path.join(f.stateDir, REFRESH_CLAIM_FILE))), true)
+  assert.equal(await until(() => JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === false && existsSync(path.join(f.stateDir, "repairs.log"))), true)
   assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /nonzero_exit exit 3/u)
 })
 
@@ -404,9 +371,9 @@ test("many agents booting together start one refresh", { skip: !posix }, async (
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
   const results = await Promise.all(Array.from({ length: 12 }, () => runHarness(f, 4000)))
-  const started = results.filter((r) => r.stdout.includes("start:started")).length
+  const started = results.filter((r) => /^start:started$/mu.test(r.stdout)).length
   assert.equal(started, 1, results.map((r) => r.stdout.replace(/\n/gu, " ")).join(" | "))
-  assert.equal(await until(() => existsSync(f.log) && !existsSync(path.join(f.stateDir, REFRESH_CLAIM_FILE))), true)
+  assert.equal(await until(() => existsSync(f.log)), true)
   await sleep(300)
   assert.equal(readFileSync(f.log, "utf8"), "run\n", "the command ran exactly once")
 })

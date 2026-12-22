@@ -229,9 +229,11 @@ test("improvement_next explains each refusal in one fixed sentence", async () =>
   assert.deepEqual(await next(w), { status: "none_open", meaning: NEXT_REFUSALS.none_open })
   const held = await claimed(w)
   const again = await next(w)
-  assert.deepEqual(again, { status: "claim_held", meaning: NEXT_REFUSALS.claim_held, key: held.card.key })
-  assert.equal(JSON.stringify(again).includes(held.claim_id), false)
-  // no daily cap: many claims in a day on one machine, one live claim at a time
+  assert.equal(again.status, "claimed")
+  assert.equal(again.card.key, held.card.key)
+  assert.match(again.taken_before.meaning, /pull request or live session/u)
+  assert.equal(again.claim_id, held.claim_id, "whoever finishes first can record it")
+  // no daily cap: many claims in a day on one machine, none of them blocking the next
   const capped = await where()
   for (const id of ["ourostack/factory#1", "ourostack/factory#2", "ourostack/factory#4"]) {
     const got = await claimed(capped, { source: "andon", id })
@@ -239,7 +241,7 @@ test("improvement_next explains each refusal in one fixed sentence", async () =>
   }
   await open(capped, { source: "andon", id: "ourostack/factory#3" })
   assert.equal((await next(capped)).status, "claimed")
-  assert.deepEqual(Object.keys(NEXT_REFUSALS).sort(), ["claim_held", "machine_key_unavailable", "none_open", "noninteractive", "too_many_cards"])
+  assert.deepEqual(Object.keys(NEXT_REFUSALS).sort(), ["machine_key_unavailable", "none_open", "noninteractive", "too_many_cards"])
   for (const sentence of Object.values(NEXT_REFUSALS)) assert.match(sentence, /^[^\n]+\.$/u)
 })
 

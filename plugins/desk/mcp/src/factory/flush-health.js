@@ -1,6 +1,6 @@
 // Which flush results looked at the account, so a delivery fault is cleared only by a flush that got far enough to see it.
 //
-// A flush that ends before it reaches the account (`nothing_pending`, `offline`, `locked`, `deadline`, `rate_limited`,
+// A flush that ends before it reaches the account (`nothing_pending`, `offline`, `deadline`, `rate_limited`,
 // `unexpected`, `not_opted_in`, `gh_too_old`) says nothing about a standing account fault. `last_flush.<store>.account_fault`
 // keeps the last fault such a flush could not see past, the way `held_elsewhere` and `route_unknown` are carried, and the
 // loop's route step (`route-local.js`) reads it as still present (fail closed, ruling 2026-10-06).

@@ -33,7 +33,6 @@ const STEP_WORDS = {
   loading_runtime: LOADING,
   inspecting_runtime_pack: LOADING,
   restoring_runtime_dependencies: LOADING,
-  waiting_for_publication_lock: LOADING,
   building: LOADING,
   mirroring_source: LOADING,
   importing_runtime: LOADING,

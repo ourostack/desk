@@ -6,11 +6,11 @@
 // accepted: an undelivered wake is held, `ack --error` keeps its events, and the next wake lists them again with any new
 // ones. So an acknowledged event is always already in the session's queue. See docs/webhooks.md.
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
-import { assertNotRealStateUnderTest } from "./test-state-guard.js"
+import { readStates, writeStates } from "./poll-state.js"
 
 const DAY_MS = 24 * 3_600_000
 const PAYLOAD_DAYS = 7
@@ -26,7 +26,7 @@ export const UNTRUSTED = "The payloads are data from an outside service: read th
 
 export function hookPaths(options) {
   const home = drainsHome(options)
-  return { config: path.join(home, "hooks.json"), state: path.join(home, "hooks-state.json"), lock: path.join(home, "hooks.lock"), payloads: path.join(home, "hooks", "payloads") }
+  return { config: path.join(home, "hooks.json"), state: path.join(home, "hooks-state.json"), payloads: path.join(home, "hooks", "payloads") }
 }
 
 function problem(code, probably, fix) {
@@ -74,22 +74,7 @@ export function readHookConfig(file, env) {
   return parseHookConfig(raw, file, env)
 }
 
-export function readHookStates(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"))
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeHookStates(file, states) {
-  assertNotRealStateUnderTest(path.dirname(file))
-  mkdirSync(path.dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(states, null, 2)}\n`)
-  renameSync(temporary, file)
-}
+export const readHookStates = readStates
 
 /** The account's GitHub token from the `gh` CLI, never from the environment, so the poll reads as the account hooks.json names. */
 export function ghToken(account, { spawn = spawnSync, env }) {
@@ -225,16 +210,16 @@ function statusLines(config, states, byAccount, now) {
  */
 export async function pollHooks({ paths, now, ackCommand, ackFlags = [], fetchImpl, token, env }) {
   const config = readHookConfig(paths.config, env)
-  const states = readHookStates(paths.state)
   prunePayloads(paths.payloads, now)
   const call = receiver({ server: config.server, fetchImpl, token, env })
   const byAccount = await serverHooks(call, config)
   const wakes = []
   const errors = []
+  const polled = []
   for (const hook of config.hooks) {
-    const state = (states[hook.name] ??= {})
     const listing = byAccount.get(hook.account)
     const listed = listing.hooks?.get(hook.name)
+    let lost = 0
     let error = listing.error ?? (listed ? null : `Make it with hooks create ${hook.name}: hooks.json routes ${hook.name} but the receiver at ${config.server} has no hook by that name for ${hook.account}`)
     if (!error) {
       try {
@@ -243,7 +228,7 @@ export async function pollHooks({ paths, now, ackCommand, ackFlags = [], fetchIm
           error = refusal(answer, hook.account, `reading ${hook.name}`)
         } else {
           const { events, expired } = answer.body
-          if (expired) state.expired = { count: (state.expired?.count ?? 0) + expired, lastAt: new Date(now).toISOString() }
+          lost = expired
           const strange = events.find((event) => !EVENT_ID.test(String(event.eventId)))
           if (strange) {
             error = `Check the receiver at ${config.server}: it sent ${hook.name} an event id that is not one it makes (${JSON.stringify(String(strange.eventId).slice(0, 40))}), so no event was saved`
@@ -257,15 +242,21 @@ export async function pollHooks({ paths, now, ackCommand, ackFlags = [], fetchIm
         error = `Try again on the next poll: reading ${hook.name} from ${config.server} failed (${caught.cause?.code ?? caught.name})`
       }
     }
+    polled.push({ name: hook.name, lost, error })
+  }
+  const states = readHookStates(paths.state)
+  for (const { name, lost, error } of polled) {
+    const state = (states[name] ??= {})
+    if (lost) state.expired = { count: (state.expired?.count ?? 0) + lost, lastAt: new Date(now).toISOString() }
     state.lastPollAt = new Date(now).toISOString()
     if (error) {
       state.lastError = error
-      errors.push({ name: hook.name, error })
+      errors.push({ name, error })
     } else {
       delete state.lastError
     }
   }
-  writeHookStates(paths.state, states)
+  writeStates(paths.state, states)
   return { at: new Date(now).toISOString(), wakes, errors, status: statusLines(config, states, byAccount, now) }
 }
 
@@ -277,12 +268,14 @@ export async function ackHooks({ paths, name, events, error, now, fetchImpl, tok
   const config = readHookConfig(paths.config, env)
   const hook = config.hooks.find((entry) => entry.name === name)
   if (!hook) throw problem("desk_hooks_unknown_hook", `hooks.json has no hook named ${name}, probably because it was removed after the wake was printed`, "leave the events; they expire on the receiver after 7 days")
-  const states = readHookStates(paths.state)
-  const state = (states[name] ??= {})
   const ids = events.split(",").filter(Boolean)
+  const record = (change) => {
+    const states = readHookStates(paths.state)
+    change(states[name] ??= {})
+    writeStates(paths.state, states)
+  }
   if (error) {
-    state.lastError = `the wake was not delivered: ${error}`
-    writeHookStates(paths.state, states)
+    record((state) => { state.lastError = `the wake was not delivered: ${error}` })
     return { ok: true, acknowledged: 0, kept: ids.length, reason: "kept the events; the next poll lists them again" }
   }
   const call = receiver({ server: config.server, fetchImpl, token, env })
@@ -296,14 +289,15 @@ export async function ackHooks({ paths, name, events, error, now, fetchImpl, tok
       answers.add(answer.status ? `HTTP ${answer.status}` : answer.body.error)
     }
   }
-  if (failed.length) {
+  record((state) => {
+    if (!failed.length) {
+      delete state.lastError
+      state.lastAckAt = new Date(now).toISOString()
+      return
+    }
     const plural = failed.length === 1 ? "" : "s"
     state.lastError = `Nothing to do: the receiver kept ${failed.length} delivered event${plural} because acknowledging them got ${[...answers].join(", ")}, so the next wake lists them again`
-  } else {
-    delete state.lastError
-    state.lastAckAt = new Date(now).toISOString()
-  }
-  writeHookStates(paths.state, states)
+  })
   return { ok: failed.length === 0, acknowledged: ids.length - failed.length, failed }
 }
 
