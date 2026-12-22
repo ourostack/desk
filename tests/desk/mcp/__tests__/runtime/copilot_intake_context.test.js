@@ -9,6 +9,7 @@ import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtim
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const sessionId = "11111111-1111-4111-8111-111111111111"
+const toolCallId = "call_0123456789abcdef0123456789abcdef"
 const input = cwd => ({
   sessionId, timestamp: 1792283246000, cwd, toolName: "skill",
   toolArgs: { skill: "brainstorming" },
@@ -32,6 +33,7 @@ test("a known root skill success receives bounded source-owned intake context, n
   for (const toolArgs of [good.toolArgs, JSON.stringify(good.toolArgs)]) {
     const result = invoke(cwd, env, { ...good, toolArgs })
     assert.deepEqual(Object.keys(result), ["additionalContext"])
+    assert.deepEqual(invoke(cwd, env, { ...good, toolArgs, toolCallId }), result)
     assert.ok(Buffer.byteLength(result.additionalContext) < 10000)
     for (const text of ["task", "Outcome", "Assumptions", "Recommended decisions", "Done means",
       "before", "existing", "go", "normal chat", "using-superpowers-with-desk"])
@@ -53,6 +55,7 @@ test("children, unknown scopes, failures and unrelated skills receive no context
     { ...good, toolArgs: { skill: "writing-plans" } },
     { ...good, toolResult: null }, { ...good, toolResult: [] },
     { ...good, toolResult: { resultType: "failure", textResultForLlm: "failed" } },
+    { ...good, toolCallId, agentId: null },
   ]
   for (const key of ["agentId", "agentType", "parentAgentId"])
     for (const value of [null, "", "child"]) cases.push({ ...good, [key]: value })
@@ -65,6 +68,9 @@ test("an unrecognized root brainstorming payload reports incompatibility without
   assert.equal(recordCopilotSession({ sessionId, folder: cwd, env }), true)
   for (const value of [
     { ...good, unknown: true },
+    { ...good, toolCallId, unknown: true },
+    { ...good, toolCallId: " " },
+    { ...good, toolCallId: [toolCallId] },
     { ...good, toolArgs: { skill: "brainstorming", extra: true } },
     { ...good, toolResult: { ...good.toolResult, extra: true } },
     { ...good, toolResult: { resultType: "success", textResultForLlm: "unknown result" } },

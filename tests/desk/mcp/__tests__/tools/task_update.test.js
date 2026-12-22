@@ -107,7 +107,7 @@ test("task_update adds schema_version to a legacy task without inventing created
 
   await task_update({
     deskRoot: root,
-    input: { track: "t", slug: "s", frontmatter: { status: "paused" } },
+    input: { track: "t", slug: "s", frontmatter: { status: "paused" }, pause_reason: { operator_words: "Pause this." } },
   })
 
   const after = await readFront(filePath)
@@ -483,7 +483,92 @@ test("task_update accepts `evidence` as a JSON string, the same tolerance `front
   assert.equal(data.evidence.ref, "https://github.com/example-org/example-repo/pull/42")
 })
 
-test("task_update needs no evidence for a transition to any status other than `done`, including `cancelled`", async () => {
+test("task_update refuses a pause without fresh evidence before changing the card, log, track or commit", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const task = { track: "ops", slug: "publish-guide" }
+  const file = path.join(root, "ops", "publish-guide", "task.md")
+  const track = path.join(root, "ops", "track.md")
+  await task_create({ deskRoot: root, input: { ...task, title: "Publish the guide", status: "processing" } })
+  await fs.writeFile(track, "## Tasks\n\n| Slug | State |\n|---|---|\n| publish-guide | processing |\n")
+  const before = await fs.readFile(file, "utf8")
+  const row = await fs.readFile(track, "utf8")
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  git("add", "ops/track.md")
+  git("commit", "-qm", "Record the current track row")
+  const head = git("rev-parse", "HEAD")
+  for (const change of [
+    { status: "paused" },
+    { frontmatter: { status: "paused" } },
+    { frontmatter: { status: "paused", pause_reason: { operator_words: "Pause this." } } },
+    { status: "paused", pause_reason: { operator_words: "we'll get there eventually" } },
+    { status: "paused", pause_reason: { operator_words: "Don't put this on hold" } },
+    { status: "paused", pause_reason: { operator_words: "Can you pause this video?" } },
+    { status: "paused", pause_reason: { operator_words: "Hold off on launching; keep going on the guide" } },
+    { status: "paused", pause_reason: { blocker: "waiting" } },
+    { status: "paused", pause_reason: { blocker: { error: " " } } },
+    { status: "paused", pause_reason: { blocker: { id: "later" } } },
+    { status: "paused", pause_reason: { blocker: { step: "not a step" } } },
+  ]) {
+    await assert.rejects(task_update({ deskRoot: root, input: { ...task, ...change, note: "Pause", log: "No progress" } }), /pause_reason/u)
+    assert.equal(await fs.readFile(file, "utf8"), before)
+    assert.equal(await fs.readFile(track, "utf8"), row)
+    assert.deepEqual(await fs.readdir(path.dirname(file)), ["task.md"])
+  }
+  await fs.writeFile(file, before.replace("status: processing", "status: paused\npause_reason:\n  operator_words: Pause this."))
+  await assert.rejects(task_update({ deskRoot: root, input: { ...task, note: "Unrelated" } }), /pause_reason/u)
+  assert.equal(git("rev-parse", "HEAD"), head)
+  assert.equal(git("diff", "--cached", "--name-only"), "")
+  const reason = { operator_words: "Please pause this." }
+  const accepted = await task_update({ deskRoot: root, input: { ...task, status: "paused", pause_reason: reason } })
+  assert.deepEqual(accepted.pause_reason, reason)
+  assert.match(await fs.readFile(track, "utf8"), /\| publish-guide \| paused \|/u)
+  await task_update({ deskRoot: root, input: { ...task, note: "Recorded a decision." } })
+  assert.deepEqual((await readFront(file)).data.pause_reason, reason)
+})
+
+test("task_update checks the wait against the resulting step table, without changing the card on refusal", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "ops", slug: "review-guide" }
+  const file = path.join(root, "ops", "review-guide", "task.md")
+  await task_create({ deskRoot: root, input: { ...task, title: "Review the guide", steps: [
+    { id: "old-check", repo: "—", depends_on: [], state: "dropped", reason: "No longer needed" },
+  ] } })
+  const pause = (id, step) => task_update({ deskRoot: root, input: { ...task, status: "paused", pause_reason: { blocker: { step: id } }, step } })
+  const before = await fs.readFile(file, "utf8")
+  for (const id of ["old-check", "no-such-row"]) {
+    await assert.rejects(pause(id), /pause_reason/u)
+    assert.equal(await fs.readFile(file, "utf8"), before)
+  }
+  const result = await pause("review-copy", { id: "review-copy", repo: "—", depends_on: [], state: "blocked", reason: "Waiting on review" })
+  assert.deepEqual(result.pause_reason, { blocker: { step: "review-copy" } })
+})
+
+test("task_update preserves a pause through notes, clears it on resume and never reuses it", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "ops", slug: "publish-guide" }
+  const file = path.join(root, "ops", "publish-guide", "task.md")
+  const update = (change) => task_update({ deskRoot: root, input: { ...task, ...change } })
+  await task_create({ deskRoot: root, input: { ...task, title: "Publish the guide", status: "processing" } })
+  const reason = { blocker: { id: "BUILD-417" } }
+  await update({ frontmatter: { status: "paused" }, pause_reason: reason })
+  await update({ note: "Build still running." })
+  assert.deepEqual((await readFront(file)).data.pause_reason, reason)
+  await assert.rejects(update({ frontmatter: { pause_reason: null } }), /pause_reason/u)
+  await update({ status: "processing" })
+  assert.equal((await readFront(file)).data.pause_reason, undefined)
+  await assert.rejects(update({ status: "paused" }), /pause_reason/u)
+  assert.equal((await readFront(file)).data.status, "processing")
+  const request = { operator_words: "Pause this while I review" }
+  await update({ status: "paused", pause_reason: request })
+  assert.deepEqual((await readFront(file)).data.pause_reason, request)
+})
+
+test("task_update needs no delivery evidence for a transition to any status other than `done`, including `cancelled`", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
     deskRoot: root,
@@ -493,7 +578,7 @@ test("task_update needs no evidence for a transition to any status other than `d
   for (const status of ["blocked", "paused", "collaborating", "cancelled"]) {
     const result = await task_update({
       deskRoot: root,
-      input: { track: "t", slug: "book-flights", frontmatter: { status } },
+      input: { track: "t", slug: "book-flights", frontmatter: { status }, ...(status === "paused" ? { pause_reason: { operator_words: "Pause here." } } : {}) },
     })
     assert.equal(result.status, "updated")
   }
@@ -796,7 +881,7 @@ test("task_update accepts a top-level `status` as an alias for `frontmatter.stat
   assert.equal(front.status, "validating")
   assert.equal(front.category, "general")
   // The same status in both places is fine; a different one is refused before the card is touched.
-  await task_update({ deskRoot: root, input: { track: "t", slug: "alias-status", status: "paused", frontmatter: { status: "paused" } } })
+  await task_update({ deskRoot: root, input: { track: "t", slug: "alias-status", status: "paused", frontmatter: { status: "paused" }, pause_reason: { operator_words: "Pause for now." } } })
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "alias-status", status: "blocked", frontmatter: { status: "paused" } } }), /`status` and `frontmatter.status` disagree/)
   assert.equal((await readFront(filePath)).data.status, "paused")
 })
@@ -1106,14 +1191,14 @@ test("reopening a done task needs a reason and removes its signoff", async () =>
 test("the side-state route still needs a reason", async () => {
   const root = await mkTempDeskRoot()
   const file = await validatingCard(root, "side-route")
-  const pause = await task_update({ deskRoot: root, input: { track: "t", slug: "side-route", frontmatter: { status: "paused" } }, finalize: async () => {} })
+  const pause = await task_update({ deskRoot: root, input: { track: "t", slug: "side-route", frontmatter: { status: "paused" }, pause_reason: { operator_words: "Hold off for now." } }, finalize: async () => {} })
   assert.equal(pause.return_recorded, undefined, "pausing is not a return")
   const before = await fs.readFile(file, "utf8")
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "side-route", frontmatter: { status: "processing" } }, finalize: async () => {} }), /from paused back to processing is a return and needs a reason/)
   assert.equal(await fs.readFile(file, "utf8"), before)
   const result = await task_update({ deskRoot: root, input: { track: "t", slug: "side-route", frontmatter: { status: "processing" }, return_reason: "external" }, finalize: async () => {} })
   assert.equal(result.return_recorded, "paused to processing, external, caught at_review")
-  const again = await task_update({ deskRoot: root, input: { track: "t", slug: "side-route", frontmatter: { status: "paused" } }, finalize: async () => {} })
+  const again = await task_update({ deskRoot: root, input: { track: "t", slug: "side-route", frontmatter: { status: "paused" }, pause_reason: { operator_words: "Pause this again." } }, finalize: async () => {} })
   assert.equal(again.return_recorded, undefined)
   const second = await task_update({ deskRoot: root, input: { track: "t", slug: "side-route", frontmatter: { status: "processing" } }, finalize: async () => {} })
   assert.equal(second.return_recorded, undefined, "a return is recorded once: the mark was reset to processing")

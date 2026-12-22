@@ -972,9 +972,11 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
   for (const prompt of [
     "Pause",
     "Pause for now.",
+    "Can you pause this task?",
     "Pause execution on this card for now — I'll let you know when to resume.",
     "Let's pause here.",
     "Hold off until we're ready to resume.",
+    "Hold off on this task while I review.",
     "Put this on hold.",
     "Stop working on this for now.",
     "Don't resume yet.",
@@ -991,6 +993,7 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Okay, resume now.",
     "Unpause and continue.",
     "Don't pause, keep going.",
+    "Don't put this on hold.",
     "Take this off hold.",
     "Go ahead and finish it.",
     "Continue working on this.",
@@ -1006,6 +1009,10 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
 
   for (const prompt of [
     "Fix the pause button in the audio player.",
+    "Can you pause this video?",
+    "Should I put this on hold?",
+    "Hold off on launching.",
+    "Stop working on the charts.",
     "Add a pause state to the state machine.",
     "What did you put in the resume step?",
     "When should we resume?",
@@ -1042,6 +1049,22 @@ function appendTurn(lines, host, ctx, { id, prompt, tools = [], reply }) {
 }
 
 for (const host of ["copilot", "claude"]) {
+  for (const [prompt, expected] of [
+    ["Hold off on launching; keep going on the guide", "correction"],
+    ["Pause this while I review", "paused"],
+  ]) {
+    test(`${host}: turn-end distinguishes a scoped hold from a timed pause: ${prompt}`, () => scratch(async ctx => {
+      const transcript = await fixture(ctx, host, {
+        reply: "I’ll wait.",
+        edit(lines) {
+          if (host === "copilot") lines[1].data.content = prompt
+          else lines[0].message.content = prompt
+        },
+      })
+      assert.equal((await checkTurnEnd(transcript)).status, expected)
+    }))
+  }
+
   test(`${host}: blocked card + explicit pause + blocked closure stays silent across conversational and read-only turns until explicit resume or new task (#2734)`, () => scratch(async ctx => {
     await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
     const blockedCard = ["task_focus", FOCUS, focused("blocked")]

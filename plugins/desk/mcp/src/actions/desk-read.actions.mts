@@ -81,7 +81,7 @@ export const deskReady = defineAction({
   input: {
     track: field.string({ label: "Track", description: "Optional track folder name to filter the queue.", optional: true }),
     limit: field.integer({ label: "Limit", description: "Maximum number of tasks to return (1-100, default 20).", optional: true, min: 1 }),
-    includePaused: field.boolean({ label: "Include paused", description: "Pass true to include paused tasks at the bottom of the queue.", optional: true, wire: "include_paused" }),
+    includePaused: field.boolean({ label: "Include paused", description: "Pass true to include paused tasks and each recorded `pause_reason`.", optional: true, wire: "include_paused" }),
   },
   output: {},
 });

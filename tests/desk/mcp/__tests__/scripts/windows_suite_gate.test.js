@@ -59,7 +59,7 @@ function run(files, extra = []) {
     const env = { ...process.env }
     delete env.NODE_TEST_CONTEXT
     const result = spawnSync(process.execPath, [runner, "--shard", "1/1", "--out", out, "--tests-root", tests, ...extra], { encoding: "utf8", timeout: 120000, env })
-    return { status: result.status, results: JSON.parse(readFileSync(out, "utf8")).results, summary: readFileSync(path.join(dir, "results-summary.md"), "utf8") }
+    return { status: result.status, results: JSON.parse(readFileSync(out, "utf8")).results, summary: readFileSync(path.join(dir, "results-summary.md"), "utf8"), log: result.stdout + result.stderr }
   } finally {
     removeTreeSync(dir)
   }
@@ -76,6 +76,95 @@ test("a failed test makes the job exit non-zero and is still written to the resu
   assert.equal(status, 1)
   assert.equal(results.find((r) => r.file === "b.test.js").fail, 1)
   assert.match(summary, /\| 2 \| 1 \| 0 \| 1 \| 1 \|/u)
+})
+
+function failingWriter(reason) {
+  return `
+import { test } from "node:test"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+test("concurrent writer", async () => {
+  const script = "/* private-command desk_factory: Windows ACL protection failed: decoy " + "x".repeat(3400) + " */\\nconsole.error(process.env.REFUSAL); process.exitCode = 1"
+  const env = { ...process.env, REFUSAL: "private-token\\nError: desk_factory: Windows ACL protection failed: " + ${JSON.stringify(reason)} + "\\n    at readResponse (file:///C:/Users/private-user/windows-acl.js:539:5)\\n::warning::private-detail" }
+  await promisify(execFile)(process.execPath, ["-e", script], { env })
+})
+`
+}
+
+test("the shard reports the writer's ACL refusal even after a long command, without publishing private stderr", () => {
+  const refusal = String.raw`Check the access rules, because inherited ones still apply: C:\Users\private-user\factory\consent.json`
+  const { status, results, summary, log } = run({ "writer.test.js": failingWriter(refusal) })
+  assert.equal(status, 1)
+  assert.equal(results[0].fail, 1)
+  assert.match(results[0].failures[0].stack, /windows-acl\.js:539:5/u)
+  for (const report of [summary, log, results[0].failures[0].error]) {
+    assert.match(report, /Windows ACL protection failed/u)
+    assert.match(report, /inherited ones still apply/u)
+    assert.match(report, /acl_inherited_rules/u)
+    assert.match(report, /consent\.json/u)
+  }
+  assert.doesNotMatch(JSON.stringify({ results, summary, log }), /private-|Users/u)
+})
+
+test("an ACL refusal names a staged marker without its identity, and an unknown reason stays private", () => {
+  const marker = String.raw`Use a path you own, not one owned by another user (S-1-5-21-123): C:\Users\private-user\factory\markers\private-id.json.12345678-1234-1234-1234-123456789abc.tmp\12345678-1234-1234-1234-123456789abc`
+  const { status, results, summary, log } = run({
+    "marker.test.js": failingWriter(marker),
+    "unknown.test.js": failingWriter("private-account: [private-token](https://example.invalid/)"),
+  })
+  assert.equal(status, 1)
+  assert.match(summary, /acl_foreign_owner/u)
+  assert.match(summary, /staged marker/u)
+  assert.match(summary, /unknown reason/u)
+  assert.doesNotMatch(JSON.stringify({ results, summary, log }), /private-|Users|S-1-5|12345678|example\.invalid/u)
+})
+
+test("an inline TAP error keeps the ACL reason but drops the path from every report", () => {
+  const inline = `import { test } from "node:test"
+test("inline refusal", () => {
+  throw new Error("desk_factory: Windows ACL protection failed: Check the access rules, because inherited ones still apply: C:/Users/private-user/factory/status.json")
+})`
+  const { status, results, summary, log } = run({ "inline.test.js": inline })
+  assert.equal(status, 1)
+  assert.match(summary, /status\.json.*acl_inherited_rules/u)
+  assert.doesNotMatch(JSON.stringify({ results, summary, log }), /private-user|Users/u)
+})
+
+test("a timeout midway through a TAP refusal hides the unfinished block but keeps the preceding hang clue", async () => {
+  const tap = `not ok 1 - previous writer
+  ---
+  error: 'desk_factory: Windows ACL protection failed: private-reason'
+  ...
+# waiting for the writer
+not ok 2 - writer
+  ---
+  error: |-
+    Command failed: private-command
+    Error: desk_factory: Windows ACL protection failed: Check the access rules, because inherited ones still apply: C:/Users/private-user/factory/consent.json
+    private-detail`
+  const result = await runChild({
+    command: process.execPath,
+    args: ["-e", "process.stdout.write(process.env.FIXTURE_TAP); setTimeout(() => {}, 60000)"],
+    cwd: process.cwd(), env: { ...process.env, FIXTURE_TAP: tap }, timeoutMs: 1500, relativeFile: "interrupted.test.js",
+  })
+  assert.equal(result.timedOut, true)
+  assert.match(result.tail, /waiting for the writer/u)
+  assert.match(result.tail, /consent\.json.*acl_inherited_rules/u)
+  assert.doesNotMatch(JSON.stringify(result), /private-/u)
+})
+
+test("redacting a writer's refusal leaves the next failure in the same file's excerpts", () => {
+  const mixed = failingWriter("Check the access rules, because inherited ones still apply: C:/Users/private-user/factory/consent.json\n...\nnot ok 99 - private-decoy") + `
+test("unrelated failure", () => { throw new Error("index was not updated") })`
+  const { status, results, summary, log } = run({ "mixed.test.js": mixed })
+  assert.equal(status, 1)
+  assert.equal(results[0].fail, 2)
+  assert.deepEqual(results[0].failedTests, ["concurrent writer", "unrelated failure"])
+  for (const excerpt of [results[0].firstFailures, results[0].outputTail]) {
+    assert.match(excerpt, /acl_inherited_rules/u)
+    assert.match(excerpt, /index was not updated/u)
+  }
+  assert.doesNotMatch(JSON.stringify({ results, summary, log }), /private-/u)
 })
 
 test("a file that hangs past its time limit makes the job exit non-zero", () => {

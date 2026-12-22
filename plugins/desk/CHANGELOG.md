@@ -1,5 +1,49 @@
 # desk plugin — changelog
 
+## 3.2.1409 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1306, moved by Ouro Current.
+
+`task_create` and `task_update` now require a `pause_reason` to pause work. Quote the operator’s request or give evidence of a blocker. “Eventually” alone leaves the task moving. Use `desk_ready` with `include_paused: true` to see why work stopped.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1408 — 2026-12-22
+
+Fixing a missing `mode` with `task_update` now keeps `local_only: true` for the same named clone, even if you omit the flag or change a relative path to an absolute one. You can still close the task with a local commit.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1407 — 2026-12-22
+
+`friction_rollup` now says when a desk has more friction files than one scan reads (5,000). The summary gives the number it did not read, and the answer carries `truncated: true` and `files_not_read` (it was `scan_truncated`, with no number). `desk_status` carries the same two fields. A desk with too many improvement cards no longer has all but its first folder of friction left out.
+
+When a new factory file's access rules cannot be set, the change now always stops there. With two particular error codes it was tried again without them.
+
+Desk's MCP server now vendors Ouro UI v1.3.1305, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1406 — 2026-12-22
+
+Desk now recognizes Copilot’s tool call ID when brainstorming starts. It reminds the agent to ask for agreement before changing code or tests, even in a repository you’ve approved for contributions. Work you’ve already approved can proceed without another request.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1405 — 2026-12-22
+
+Each friction entry is now a file of its own, so two sessions noting friction at the same moment, on one computer or on two, never write to the same file or meet a merge conflict in it. `friction_add` writes to `_meta/_friction/`, or to the track's `_friction/` folder, and names the file by its date, its title and a hash of its text.
+
+Archiving an entry moves its file into the `_archive/` folder beside it. Older entries in `_meta/friction.md` and in shared track files stay where they are: they are still searched, counted and archived, one file per entry, and nothing needs migrating.
+
+On Windows, two sessions changing one of the factory's own files at the same moment no longer trip over each other. A new file now gets its access rules while it waits, before it takes the old one's place. Until now it got them just after, so another session could meet it first, refuse it, and take a healthy session marker for a damaged one, which could lose what the marker had recorded.
+
+When Git times out while listing pending commits but exits with status zero, Desk now retries the read once. If Git still can’t list the commits, Desk keeps the count unknown and won’t replay or push an incomplete list.
+
+The factory loop no longer waits without end on the record of a worker that has ended, when another process has since taken its process id and the record names no start time to tell them apart. Such a record counts for a day, longer than any worker runs. Then the next worker removes it and runs, and session start says that this happened.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1404 — 2026-12-22
 
 Before an app or site is built, the lead now walks every flow as a new person, decides where private data lives, and asks what else is missing (sign-in, block and report, sources, telemetry, accessibility). Before release, a fresh agent reviews how it feels on a phone-size simulator.

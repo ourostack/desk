@@ -1,0 +1,42 @@
+"use strict";
+
+// Task writes and the turn-end hook use the same distinction between a request and a mention of a pause.
+const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off|stop\s+working|park\s+this|put\s+(?:this|it|the\s+task)\s+on\s+hold))\b/iu;
+const REQUEST = "(?:^|[.!?;:,\\n]\\s*|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)";
+// A complete directive can end or give its timing. A narrower object (“on launching”, “this video”) limits the hold to that activity.
+const END_OR_TIME = "(?=\\s*(?:$|[.!?;:,—])|\\s+(?:for|until|while|again|now|yet|please)\\b)";
+const SUBJECT = "(?:this|it|(?:this|the)\\s+(?:task|card|work|reminder))";
+const TASK = `(?:${SUBJECT}|(?:execution|work(?:ing)?)(?:\\s+on\\s+(?:${SUBJECT}|[\\w.-]+/[\\w.-]+))?)`;
+const PAUSE_PHRASE = new RegExp(
+  REQUEST + "(?:" + [
+    `pause(?:\\s+(?:(?:on\\s+)?${TASK}|here|everything|all\\s+(?:work|execution)))?${END_OR_TIME}`,
+    "\\b(?:stay|keep|leave\\s+(?:this|it|the\\s+(?:task|card|work))|remain)\\s+paused\\b",
+    "\\bkeep\\s+(?:execution|work|this|it)\\s+paused\\b",
+    `(?:hold\\s+off|stop\\s+working)(?:\\s+on\\s+${TASK})?${END_OR_TIME}`,
+    `(?:pausing|hold\\s+on|park|freeze)\\s+${TASK}${END_OR_TIME}`,
+    `(?:hold\\s+(?:execution|everything)|(?:put|keep|leave)\\s+(?:${SUBJECT}|execution)\\s+on\\s+hold|on\\s+hold\\s+for\\s+now|pausing\\s+for\\s+now|stop\\s+(?:execution|for\\s+now|here)|stand\\s+down)\\b`,
+    `(?:don['’]?t|do\\s+not)\\s+(?:continue|proceed|resume|execute|keep\\s+going|work\\s+on\\s+${SUBJECT}|start\\s+yet|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)${END_OR_TIME}`,
+    "\\bwait\\s+(?:for\\s+my\\s+(?:go[- ]?ahead|signal|word|ok(?:ay)?)|until\\s+i\\s+(?:say|tell\\s+you|resume|unblock|confirm))\\b",
+  ].join("|") + ")",
+  "iu",
+);
+const RESUME_PHRASE = new RegExp(
+  [
+    "(?:^|[.!?;:,\\n—-]\\s*|\\b(?:please|ok(?:ay)?,?|now,?|let['’]?s|let\\s+us|you\\s+can|ready\\s+to|time\\s+to|go\\s+ahead\\s+and)\\s+)resume(?!\\s*[:=]|\\s+(?:field|step|button|text|line|value|param|key|logic|handler)\\b)\\b",
+    "\\b(?:you(?:['’]re|\\s+are)|we(?:['’]re|\\s+are)|this\\s+is|it(?:['’]s|\\s+is)|(?:the\\s+)?(?:card|task)\\s+is)\\s+unblocked\\b",
+    "(?:^|[.!?;:,\\n—-]\\s*|\\b(?:please|ok(?:ay)?,?|now,?|let['’]?s|let\\s+us|you\\s+can|ready\\s+to)\\s+)(?:continue|proceed)(?:\\s+(?:working|execution|with\\b|the\\s+(?:task|card|work)\\b|now\\b)|\\s*[.!]?\\s*$)",
+    "\\b(?:go\\s+ahead(?:\\s+and\\b|\\s+with\\b|[.!?,;:]|$)|carry\\s+on|keep\\s+going|pick\\s+(?:this|it|the\\s+(?:task|card|work))\\s+(?:back\\s+)?up|start\\s+working\\s+(?:on\\s+(?:this|it|the\\s+(?:task|card))\\s+)?again|get\\s+back\\s+to\\s+(?:work|this|the\\s+(?:task|card))|ship\\s+it|green\\s+light)\\b",
+    "(?:^|[.!?;:,\\n—-]\\s*)approved(?:\\s*[.!?,;:]|\\s+(?:—|-|and|please|go|let)|\\s*$)|\\bi\\s+approved\\b|^\\s*go\\s*[.!]?\\s*$",
+  ].join("|"),
+  "iu",
+);
+
+function classifyPauseIntent(content) {
+  if (typeof content !== "string") return null;
+  if (UNPAUSE_PHRASE.test(content)) return "resume";
+  if (PAUSE_PHRASE.test(content)) return "pause";
+  if (RESUME_PHRASE.test(content)) return "resume";
+  return null;
+}
+
+module.exports = { classifyPauseIntent };

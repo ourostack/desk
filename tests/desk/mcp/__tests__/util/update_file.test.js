@@ -7,7 +7,7 @@ import path from "node:path"
 import test from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
 import { ensureDeskIgnores } from "../../../../../plugins/desk/mcp/src/util/desk-ignores.js"
-import { updateFileSync } from "../../../../../plugins/desk/mcp/src/util/update-file.js"
+import { updateFile, updateFileSync } from "../../../../../plugins/desk/mcp/src/util/update-file.js"
 
 const MODULE = new URL("../../../../../plugins/desk/mcp/src/util/update-file.js", import.meta.url).href
 const successor = (file, text) => `${file}.after-${createHash("sha256").update(text).digest("hex").slice(0, 32)}`
@@ -23,7 +23,7 @@ const setUp = async (text) => {
 test("eight processes adding to one file at once land every entry exactly once and leave nothing beside it", async () => {
   const { dir, file } = await setUp()
   // Each says "ready", then adds one entry a round, all starting the round at the same moment.
-  const script = `import { updateFileSync } from ${JSON.stringify(MODULE)}
+  const script = `import { updateFile, updateFileSync } from ${JSON.stringify(MODULE)}
 const [file, name, start] = process.argv.slice(1)
 for (let i = 0; i < 50; i += 1) {
   while (Date.now() < Number(start) + i * 20);
@@ -79,7 +79,7 @@ test("what a killed writer left beside a file goes with a later write in that fo
   // Killed before the claim, and after it when the file had already moved on.
   for (const [seen, at] of [["", 1], ["before\n", 2]]) {
     const script = `import fs from "node:fs"
-import { updateFileSync } from ${module}
+import { updateFile, updateFileSync } from ${module}
 let moves = 0
 const rename = (from, to) => {
   moves += 1
@@ -204,3 +204,18 @@ test("a symlink stays a symlink, a file keeps its permissions, and a new file ge
   updateFileSync(secret, add("one"))
   assert.deepEqual([mode(fresh), mode(secret)], [0o644, 0o600])
 })
+
+for (const code of ["EEXIST", "ENOTEMPTY"]) {
+  test(`protection that fails with ${code} is a failure, not a lost race: nothing goes in unprotected`, async () => {
+    const { dir, file } = await setUp("start\n")
+    let asked = 0
+    const protect = async () => {
+      asked += 1
+      throw Object.assign(new Error("not protected"), { code })
+    }
+    await assert.rejects(updateFile(file, add("a"), { protect }), { code, message: "not protected" })
+    assert.equal(asked, 1)
+    assert.deepEqual(lines(file), ["start"])
+    assert.deepEqual(readdirSync(dir), ["list"])
+  })
+}
