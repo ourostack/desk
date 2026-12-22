@@ -324,7 +324,7 @@ test("the actual producer invocation binds the maintained loader, dependency cwd
   assert.notEqual(importIndex, -1)
   assert.equal(args[importIndex - 1], process.execPath)
   const registration = decodeURIComponent(args[importIndex + 1].replace("data:text/javascript,", ""))
-  const loader = pathToFileURL(path.join(mcpRoot, "node_modules", "@istanbuljs", "esm-loader-hook", "index.js")).href
+  const loader = pathToFileURL(path.join(mcpRoot, "../../../tools/desk-build/coverage/loader.js")).href
   assert.equal(registration, `import { register } from "node:module"; const isMigrationDetectChild = ${DETECT_CHILD_SOURCE}; if (!isMigrationDetectChild(process.argv, process.env)) register(${JSON.stringify(loader)});`)
   assert.equal(options.env.NODE_OPTIONS, `--import=${args[importIndex + 1]}`)
   assert.equal(options.env.NODE_PATH, path.join(mcpRoot, "node_modules"))
