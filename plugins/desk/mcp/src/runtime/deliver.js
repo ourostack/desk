@@ -526,7 +526,6 @@ function sharedObjectLanded(git, stderr) {
   const named = /^error: unable to write file (.+): [^:\r\n]+\r?$/mu.exec(stderr)?.[1]
   if (!named) return false
   const store = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]).stdout.trim()
-  if (store === "") return false
   const loose = /^([0-9a-f]{2})[\\/]([0-9a-f]{38}|[0-9a-f]{62})$/u.exec(path.relative(path.resolve(store), path.resolve(named)))
   return loose !== null && existsSync(named) && git(["cat-file", "-t", loose[1] + loose[2]]).status === 0
 }
