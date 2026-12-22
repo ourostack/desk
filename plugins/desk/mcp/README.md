@@ -97,6 +97,8 @@ Index entry counts do not diagnose damage: a deliberate staged folder deletion c
 
 After `task_archive` returns `archive_pending`, keep the archived folder and index intact and follow its named repair action before retrying the same track and slug. Retry checks publication first. It can finish a staged move when HEAD still holds the original task, the index has no source entries, the archived files and index match the source, and any track-link update matches the one derived from HEAD. Another writer may have committed some archived files, such as `log.md`, if each matches its source path, content and Git mode. Extra or changed entries, partial staging and outside track edits stay pending. Do not unstage them to force recovery. See the [recovery checks](src/tools/archive-state.js) and [tests](../../../tests/desk/mcp/__tests__/tools/archive_staged_retry.test.js).
 
+A retry leaves staged edits to other files alone. It reports possible unfinished Markdown links and JSON citations in `links.not_rewritten`. Check `git diff --cached` before publishing those edits.
+
 When a recovery step runs `finish-commit.js --commit`, an unrelated commit can land between the check and the branch update. Desk checks the original change again up to three times and commits only on a parent that passes every check. If Git cannot confirm whether the commit landed, Desk stops and asks for a read-back.
 
 **Teammate notes (Crew):**

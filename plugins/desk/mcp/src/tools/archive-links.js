@@ -3,6 +3,7 @@
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { rewriteForMove } from "../util/archive-links.js"
+import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites } from "../util/citations.js"
 
@@ -45,6 +46,22 @@ function gitHasOutsideEdits(root, rel, spawnGit) {
 function noteMiss(state, entry) {
   state.not_rewritten_count++
   if (state.not_rewritten.length < MAX_EXAMPLES) state.not_rewritten.push(entry)
+}
+
+// After an interruption the original inbound plan is gone. Report possible link edits in the stage without taking another writer's changes.
+export function stagedArchiveLinks({ physicalRoot, head, scope, spawnGit }, slug) {
+  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const name = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const changed = git(spawnGit, physicalRoot, [
+    "diff", "--cached", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=M", "--name-only", "-z",
+    `-G(^|[/("<])${name}(/|[?#)">[:space:]]|$)`, head, "--", "*.md", "_shared/*.json", "pages/*.json",
+    ...scope.map(key => `:(exclude,top,literal)${key}`),
+    ...[...SKIP_DIRS].map(dir => `:(exclude,glob)**/${dir}/**`),
+  ])
+  if (!changed.ok) noteMiss(state, { file: ".", reason: `Git could not check staged links: ${changed.stderr}. Run git diff --cached to check for unfinished link updates.` })
+  else for (const file of changed.stdout.split("\0").filter(Boolean))
+    noteMiss(state, { file, reason: `The recovered move leaves this file's staged changes in place. Run git diff --cached to check its links to ${slug} before publishing them.` })
+  return state
 }
 
 function noteUnresolved(state, file, unresolved) {

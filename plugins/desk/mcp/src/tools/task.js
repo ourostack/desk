@@ -1812,7 +1812,6 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   // Links into and out of the task are planned before anything moves; a failed plan is reported in `links`, never blocks the archive.
   const linkWork = relocated ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit })
   const linkPlan = linkWork ? linkWork.plan : null
-  const linkState = linkWork ? linkWork.state : null
   if (linkWork) trackPlan = linkWork.trackPlan
   let prepared, moveSession, sessionClosed = false
   const closeSession = async () => {
@@ -1951,6 +1950,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
+    const linkState = linkWork ? linkWork.state : prepared.stagedLinks
     const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null
     if (links) result.links = links
     const answer = published ? { status: result.status, desk_note: result.desk_note, ...result } : result

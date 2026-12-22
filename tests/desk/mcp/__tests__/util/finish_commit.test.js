@@ -767,6 +767,21 @@ test("a finish that loses the first commit to another path builds on top of it",
   assert.equal(git(root, ["show", "HEAD:notes.md"]), "first\n")
 })
 
+test("a rewind after the ready check cannot become the parent even when the captured paths are unchanged", () => {
+  const root = repo()
+  lateCommit(root)
+  writeFileSync(path.join(root, "notes.md"), "mine\n")
+  const committed = capturedFailure(root, ["notes.md"], "save notes")
+  assert.equal(finish(root, ["notes.md"], "save notes", committed).state, "ready")
+  git(root, ["update-ref", "refs/heads/main", "HEAD^"])
+  const rewound = snapshot(root, ["notes.md", "late.md"])
+  for (const commit of [false, true]) {
+    const answer = finish(root, ["notes.md"], "save notes", committed, { commit })
+    assert.equal(answer.state, "held", answer.reason)
+    assert.deepEqual(snapshot(root, ["notes.md", "late.md"]), rewound)
+  }
+})
+
 test("a branch rewound to before the capture, with these paths different there, is held", () => {
   const root = repo()
   writeFileSync(path.join(root, "notes.md"), "old\n")

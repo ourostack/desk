@@ -55,7 +55,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
     return held("the route does not carry the captured change (paths, entries, HEAD, branch and message), so nothing can be checked")
   const wanted = [...expected].sort()
   const capture = { root, paths, wanted, before, branch, message, spawnGit }
-  let checked = qualify(capture)
+  let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
   for (let again = 0; ; again++) {
@@ -63,18 +63,13 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
     const answer = commitCaptured({ ...capture, head, env: recorded ? { ...env, [TOOL_COMMIT_ENV]: "1" } : env, toolCommit: recorded })
     if (recorded && answer.state === "finished") recordToolCommit(root, env, answer.commit)
     if (answer.state !== "held" || !answer.moved || again === QUALIFY_AGAIN) return answer
-    checked = qualify(capture)
+    checked = qualify(capture, head)
     if (checked.state !== "ready") return checked
     if (checked.head === head) return answer
-    if (head) {
-      const advance = git(spawnGit, root, ["merge-base", "--is-ancestor", head, checked.head])
-      if (advance.status === 1) return held(`nothing was committed: ${branch} no longer descends from the checked commit; inspect its history before retrying`)
-      if (!advance.ok) return { state: "unknown", reason: `Git could not check the history of ${branch}: ${advance.stderr}; read back again before retrying` }
-    }
   }
 }
 
-function qualify({ root, paths, wanted, before, branch, message, spawnGit }) {
+function qualify({ root, paths, wanted, before, branch, message, spawnGit }, parent) {
   const operation = operationAnswer(spawnGit, root)
   if (operation) return operation
   const onBranch = readCurrentBranch(spawnGit, root)
@@ -93,6 +88,11 @@ function qualify({ root, paths, wanted, before, branch, message, spawnGit }) {
     const was = before === "" ? [] : treeLines(spawnGit, root, before, paths)
     if (was === null) return { state: "unknown", reason: "Git could not read the earlier HEAD's entries at these paths" }
     if (!same(was, now)) return held("another commit changed these paths after this change was captured")
+  }
+  if (parent && head !== parent) {
+    const advance = git(spawnGit, root, ["merge-base", "--is-ancestor", parent, head])
+    if (advance.status === 1) return held(`nothing was committed: ${branch} no longer descends from the checked commit; inspect its history before retrying`)
+    if (!advance.ok) return { state: "unknown", reason: `Git could not check the history of ${branch}: ${advance.stderr}; read back again before retrying` }
   }
   const index = indexEntries(root, paths, spawnGit)
   if (index === null) return { state: "unknown", reason: "Git could not read the index at these paths" }

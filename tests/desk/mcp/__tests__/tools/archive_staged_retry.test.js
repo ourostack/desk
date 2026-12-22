@@ -140,6 +140,20 @@ test("staged retry without a track card publishes the relocation", async () => {
   assert.equal(git(f.root, "diff", "--cached", "--name-only"), "unrelated.txt")
 })
 
+test("a staged retry reports a failed inbound link check without losing the archive result", async () => {
+  const f = await timedOutArchive({ track: false })
+  const result = await retry(f, {
+    spawnGit(command, args, options) {
+      if (args[2] === "diff" && args.includes("--diff-filter=M")) return { status: 128, stderr: "index read failed" }
+      return spawnSync(command, args, options)
+    },
+  })
+  assert.equal(result.status, "archived")
+  assert.equal(result.links.not_rewritten_count, 1)
+  assert.match(result.links.not_rewritten[0].reason, /index read failed.*git diff --cached/u)
+  assert.equal(git(f.root, "diff", "--cached", "--name-only"), "unrelated.txt")
+})
+
 test("staged retry leaves a track with no archive links unchanged", async () => {
   const trackContent = "| Slug | State |\n|---|---|\n| `mode-proof` | done |\n"
   const f = await timedOutArchive({ trackContent })
@@ -149,12 +163,39 @@ test("staged retry leaves a track with no archive links unchanged", async () => 
   assert.equal(git(f.root, "diff", "--cached", "--name-only"), "unrelated.txt")
 })
 
+test("the returned repair cannot overwrite an archive commit from an independent index", async () => {
+  const f = await archiveFixture()
+  const foreign = "t/_archive/mode-proof/foreign.md"
+  let head, index
+  const pending = await retry(f, {
+    spawnGit(command, args, options) {
+      if (!head && branchUpdate(args)) {
+        commitOutside(f, foreign)
+        head = git(f.root, "rev-parse", "HEAD")
+        index = git(f.root, "ls-files", "-s")
+      }
+      return spawnSync(command, args, options)
+    },
+  })
+  assert.equal(pending.status, "archive_pending")
+  const [check, finish] = pending.route_around.steps.map(step => step.argv)
+  const results = [runArgv(check), runArgv(finish)]
+  assert.equal(git(f.root, "rev-parse", "HEAD"), head, "neither step moved the other writer's commit")
+  assert.equal(git(f.root, "show", `HEAD:${foreign}`), "outside")
+  assert.equal(git(f.root, "ls-files", "-s"), index)
+  for (const result of results) assert.ok([4, 5].includes(result.status), result.stdout)
+  assert.equal((await retry(f)).status, "archive_pending")
+})
+
 test("retry finishes the staged move after another writer commits just the archived log", async () => {
   const f = await archiveFixture()
   const old = "t/mode-proof", archived = "t/_archive/mode-proof"
   await fs.writeFile(path.join(f.source, "log.md"), "one copy\n")
   await fs.writeFile(path.join(f.root, "t/track.md"), trackBefore)
-  git(f.root, "add", "--", old, "t/track.md")
+  await fs.writeFile(path.join(f.root, "t/brief.md"), "[task](mode-proof/task.md)\n")
+  await fs.mkdir(path.join(f.root, "_shared"))
+  await fs.writeFile(path.join(f.root, "_shared/ref.json"), '"t/mode-proof/task.md"\n')
+  git(f.root, "add", "--", old, "t/track.md", "t/brief.md", "_shared/ref.json")
   git(f.root, "commit", "-qm", "task and log")
   const original = git(f.root, "rev-parse", `HEAD:${old}`)
   await fs.writeFile(path.join(f.root, "other.txt"), "someone else's work\n")
@@ -176,6 +217,10 @@ test("retry finishes the staged move after another writer commits just the archi
   assert.equal(git(f.root, "rev-parse", `HEAD:${archived}/log.md`), git(f.root, "rev-parse", `HEAD:${old}/log.md`))
   assert.equal(git(f.root, "ls-files", "--", old), "")
   assert.equal(git(f.root, "rev-parse", `${git(f.root, "write-tree")}:${archived}`), original)
+  assert.equal(git(f.root, "show", ":t/brief.md"), "[task](_archive/mode-proof/task.md)")
+  assert.equal(git(f.root, "show", ":_shared/ref.json"), '"t/_archive/mode-proof/task.md"')
+  await fs.appendFile(path.join(f.root, "t/brief.md"), "another writer's later edit\n")
+  const index = git(f.root, "ls-files", "-s")
   const pushes = []
   const recovered = await retry(f, { schedulePush: (request) => pushes.push(request) })
   assert.equal(recovered.status, "archived", recovered.publication?.reason)
@@ -184,7 +229,12 @@ test("retry finishes the staged move after another writer commits just the archi
   assert.equal(git(f.root, "ls-tree", "HEAD", "--", old), "")
   assert.equal(git(f.root, "rev-parse", `HEAD:${archived}`), original)
   assert.equal(git(f.root, "show", "HEAD:t/track.md"), trackAfter.trimEnd())
-  assert.equal(git(f.root, "status", "--porcelain"), "A  other.txt")
+  assert.deepEqual(recovered.links?.not_rewritten.map(entry => entry.file).sort(), ["_shared/ref.json", "t/brief.md"])
+  assert.equal(recovered.links.not_rewritten_count, 2)
+  assert.match(recovered.links.not_rewritten[0].reason, /git diff --cached/u)
+  assert.equal(git(f.root, "ls-files", "-s"), index)
+  assert.equal(git(f.root, "status", "--porcelain"), "M  _shared/ref.json\nA  other.txt\nMM t/brief.md")
+  assert.match(await fs.readFile(path.join(f.root, "t/brief.md"), "utf8"), /another writer's later edit/u)
   const head = git(f.root, "rev-parse", "HEAD")
   assert.equal((await retry(f)).status, "already_archived")
   assert.equal(git(f.root, "rev-parse", "HEAD"), head)

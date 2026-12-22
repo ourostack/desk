@@ -11,6 +11,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
+import { stagedArchiveLinks } from "./archive-links.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
@@ -419,6 +420,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   }
   return {
     git, snapshot, fence, trackPlan,
+    stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
     async atUse() {
       await fence.assert()
       await assertTrack()

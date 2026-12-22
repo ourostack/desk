@@ -383,10 +383,12 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     const now = headOf(root, step)
     if (now === null || now === before) break
     const theirs = treeEntries(root, now, relPaths, step)
-    const overtaken = !sameEntries(theirs, before === "" ? [] : treeEntries(root, before, relPaths, step))
+    const overtaken = theirs === null || !sameEntries(theirs, before === "" ? [] : treeEntries(root, before, relPaths, step))
+    const inHead = sameEntries(theirs, expected)
+    // A repair must still compare against the last safe parent. Naming the winning commit would let the repair overwrite it.
+    if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     before = now
-    if (sameEntries(theirs, expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-    if (overtaken) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
+    if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
     answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
   }
   if (answer.state === "finished") {
