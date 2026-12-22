@@ -983,12 +983,17 @@ try {
       '  if (mode === "rich") { console.log(JSON.stringify({ type: "hook.end", data: { hookType: "synthetic" } })); console.error("synthetic stderr\\n"); }',
       '  console.log(JSON.stringify({ type: "assistant.message", data: { content, toolRequests } }));',
       '  if (mode === "rich") console.log(JSON.stringify({ type: "tool.execution_complete", data: { result: "synthetic result" } }));',
+      '} else if (process.env.FAKE_UNREADABLE_CASE && prompt.includes("- id: " + process.env.FAKE_UNREADABLE_CASE + "\\n") && fs.readFileSync(log, "utf8").split("\\n").filter((line) => line.includes(\'"role":"judge"\') && line.includes("- id: " + process.env.FAKE_UNREADABLE_CASE)).length <= Number(process.env.FAKE_UNREADABLE_TIMES)) {',
+      '  const ids = [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => match[1]);',
+      '  const verdict = (passed) => JSON.stringify({ checks: ids.map((id) => ({ id, passed, evidence: "Unreadable evidence" })) });',
+      '  console.log({ conflict: verdict(true) + "\\n" + verdict(false), missing: JSON.stringify({ checks: [] }), quotes: verdict(true).replaceAll("Unreadable evidence", "It said \\"yes\\" here") }[process.env.FAKE_UNREADABLE_SHAPE]);',
       '} else if (mode === "garbage" || (mode === "flaky" && earlier === 0)) {',
       '  console.log("no verdict here");',
       '} else {',
       '  const ids = [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => match[1]);',
       '  const failing = (process.env.FAKE_FAIL || "").split(",");',
       '  console.log("```json\\n" + JSON.stringify({ checks: ids.map((id) => ({ id, passed: !failing.includes(id), evidence: "Fake evidence for " + id })) }) + "\\n```");',
+      '  if (mode === "verdict-then-exit") process.exitCode = 3;',
       '  if (mode === "trailing") console.log("\\nNote: the replies {as quoted} decided every check.");',
       "}",
     ].join("\n");
@@ -1102,7 +1107,7 @@ try {
       assert.match(hung.stdout, /fixture: timed out after 2 s with 0\/1 case\(s\) finished\. No receipt written/u, "a suite that runs out of time says so and stops its processes");
       const spent = run(["fixture", ...fake, "--suite-timeout-seconds", "1"]);
       assert.equal(spent.status, 1);
-      assert.match(spent.stdout + spent.stderr, /ran out of its 1 s/u, "a suite with no time left starts no case");
+      assert.match(spent.stdout + spent.stderr, /case case-1: fixture ran out of its 1 s/u, "a suite with no time left starts no case");
       assert.ok(Date.now() - startedHanging < 30000, "the suite timeout cuts the hanging subject short");
       assert.match(spawnSync(process.execPath, [cli, "run", "fixture", "--suite-timeout-seconds", "0"], { cwd: path.dirname(path.dirname(receiptFile)), encoding: "utf8" }).stderr, /--suite-timeout-seconds must be a positive whole number/u);
       const blankCase = run(["fixture", ...fake, "--case", ","]);
@@ -1202,7 +1207,7 @@ try {
         assert.equal(failed.status, 1);
         assert.equal(entries(keep).filter((name) => name.endsWith(".raw")).length, 1, "the subject output survives an exhausted judge failure");
         assert.equal(entries(keep).filter((name) => name.endsWith(".json")).length, 0, "no verdict is fabricated");
-        assert.deepEqual(calls().map((call) => call.role), ["subject", "judge", "judge"]);
+        assert.deepEqual(calls().map((call) => call.role), ["subject", "judge", "judge", "judge", "judge"]);
       }
 
       {
@@ -1238,6 +1243,19 @@ try {
             assert.equal(fs.existsSync(receiptFile), false, where);
           }
         }
+      }
+
+      {
+        // An unreadable reply that cannot be saved is a storage failure: no model runs again, and it is not called a harness error.
+        const { dir, run, calls, receiptFile } = runFixture();
+        const keep = path.join(dir, "kept-unreadable");
+        fs.mkdirSync(keep);
+        const failed = run(["fixture", ...fake, "--keep", keep], { FAKE_MODE: "garbage", FAKE_OBSTRUCT: keep, FAKE_OBSTRUCT_AT: "judge" });
+        assert.equal(failed.status, 1);
+        assert.match(failed.stderr, /case case-1: could not save the judge's reply under --keep/u);
+        assert.doesNotMatch(failed.stderr, /harness error/u);
+        assert.deepEqual(calls().map((call) => call.role), ["subject", "judge"]);
+        assert.equal(fs.existsSync(receiptFile), false);
       }
 
       {
@@ -1311,13 +1329,13 @@ try {
       // A verdict the judge never makes usable is the harness failing, not the skill: say so, and don't send the reader to fix behavior.
       for (const env of [{ FAKE_MODE: "garbage" }, { FAKE_MODE: "exit-judge" }]) {
         const result = run(["fixture", ...fake], env);
-        assert.match(result.stderr, /harness error in fixture \(not a behavior failure; no check was judged\)/u, JSON.stringify(env));
+        assert.match(result.stderr, /harness error in fixture \(not a behavior failure; this case was not judged\)/u, JSON.stringify(env));
         assert.match(result.stderr, /rerun the suite/u, JSON.stringify(env));
         assert.doesNotMatch(result.stderr, /Fix the behavior or the skill/u, JSON.stringify(env));
       }
       const garbageLog = path.join(dir, "garbage.jsonl");
       run(["fixture", ...fake], { FAKE_MODE: "garbage", FAKE_LOG: garbageLog });
-      assert.equal(fs.readFileSync(garbageLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).role).join(), "subject,judge,judge", "an unparseable verdict is judged once more before it is reported");
+      assert.equal(fs.readFileSync(garbageLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).role).join(), "subject,judge,judge,judge,judge", "a judge that never gives a readable verdict is asked four times, then reported");
       const behavior = run(["fixture", ...fake], { FAKE_FAIL: "check-must-not" });
       assert.match(behavior.stderr, /suite\(s\) failed: fixture\. Fix the behavior or the skill/u, "a failed check stays a behavior failure");
       assert.doesNotMatch(behavior.stderr, /harness error/u);
@@ -1332,6 +1350,64 @@ try {
       const flaky = run(["fixture", ...fake], { FAKE_MODE: "flaky", FAKE_LOG: flakyLog });
       assert.equal(flaky.status, 0, flaky.stderr);
       assert.equal(fs.readFileSync(flakyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).role).join(), "subject,judge,judge", "a malformed verdict is judged once more");
+    }
+
+    {
+      // One case's unreadable judge replies cost no other case its result, and a readable verdict is never asked for twice.
+      const twoCases = (suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2", description: "Second fixture case.", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) }); };
+      const judged = (calls, marker) => calls.filter((call) => call.role === "judge" && call.args[1].includes(`- id: ${marker}\n`));
+      const unreadable = (shape, times, extra = {}) => ({ FAKE_UNREADABLE_CASE: "check-must-2", FAKE_UNREADABLE_SHAPE: shape, FAKE_UNREADABLE_TIMES: String(times), ...extra });
+      for (const [shape, times, reason] of [["missing", 1, /the judge must return exactly these checks/u], ["quotes", 3, /the judge's JSON did not parse/u]]) {
+        const { run, calls, receipt } = runFixture(twoCases);
+        const recovered = run(["fixture", ...fake], unreadable(shape, times));
+        assert.equal(recovered.status, 0, `${shape}: ${recovered.stderr}`);
+        assert.match(recovered.stdout, reason, `${shape}: the run says why it asked again`);
+        assert.equal(receipt().cases.length, 2, shape);
+        assert.equal(calls().filter((call) => call.role === "subject").length, 2, `${shape}: no subject runs again`);
+        assert.equal(judged(calls(), "check-must").length, 1, `${shape}: the readable case is judged once`);
+        const [first, second] = judged(calls(), "check-must-2").map((call) => call.args[1]);
+        assert.equal(judged(calls(), "check-must-2").length, times + 1, shape);
+        assert.ok(second.startsWith(first), `${shape}: the judge is asked about the same evidence`);
+        assert.match(second.slice(first.length), reason, `${shape}: the judge is told what could not be read`);
+        assert.doesNotMatch(second.slice(first.length), /Unreadable evidence|It said|"passed"|not valid JSON|position \d/u, `${shape}: and not how it ruled`);
+      }
+
+      {
+        // A failing verdict that follows an unreadable reply is final, as is one that comes first.
+        const { run, calls, receiptFile } = runFixture(twoCases);
+        const failed = run(["fixture", ...fake], unreadable("conflict", 1, { FAKE_FAIL: "check-must,check-must-2" }));
+        assert.equal(failed.status, 1);
+        assert.match(failed.stdout, /the judge returned 2 conflicting verdicts; asking the judge again/u);
+        assert.match(failed.stdout, /FAILED case-1\.check-must: [\s\S]*FAILED case-2\.check-must-2: /u);
+        assert.equal(judged(calls(), "check-must").length, 1, "a readable failing verdict is not asked for again");
+        assert.equal(judged(calls(), "check-must-2").length, 2, "the first readable verdict ends the asking");
+        assert.equal(fs.existsSync(receiptFile), false);
+      }
+
+      {
+        const { dir, run, receiptFile } = runFixture(twoCases);
+        const keep = path.join(dir, "kept");
+        const lost = run(["fixture", ...fake, "--keep", keep], unreadable("quotes", 99));
+        assert.equal(lost.status, 1);
+        assert.match(lost.stdout, /fixture: 2\/2 check\(s\) passed across 1 case\(s\); 1 more case\(s\) did not finish/u, "the judged case keeps its result");
+        assert.match(lost.stderr, /harness error in fixture \(not a behavior failure; this case was not judged\): case case-2: the judge's JSON did not parse/u);
+        assert.doesNotMatch(lost.stderr, /Fix the behavior or the skill/u);
+        assert.equal(fs.existsSync(receiptFile), false, "a suite with an unjudged case writes no receipt");
+        const raw = fs.readdirSync(keep).find((name) => name.startsWith("case-2-") && name.endsWith(".raw"));
+        assert.deepEqual(fs.readdirSync(path.join(keep, raw)).filter((name) => name.startsWith("unreadable")).sort(), [1, 2, 3, 4].map((number) => `unreadable-judge-reply-${number}.txt`));
+        assert.match(fs.readFileSync(path.join(keep, raw, "unreadable-judge-reply-1.txt"), "utf8"), /It said "yes" here/u);
+
+        const crashedLog = path.join(dir, "crashed.jsonl");
+        const crashed = run(["fixture", ...fake], { FAKE_MODE: "verdict-then-exit", FAKE_LOG: crashedLog, FAKE_FAIL: "check-must" });
+        assert.equal(crashed.status, 1);
+        assert.match(crashed.stdout, /FAILED case-1\.check-must: Fake evidence/u, "a readable verdict stands even when the judge process then fails");
+        assert.equal(fs.readFileSync(crashedLog, "utf8").trim().split("\n").filter((line) => JSON.parse(line).role === "judge").length, 2, "each case is judged once");
+
+        const both = run(["fixture", ...fake], unreadable("quotes", 99, { FAKE_LOG: path.join(dir, "both.jsonl"), FAKE_FAIL: "check-must" }));
+        assert.equal(both.status, 1);
+        assert.match(both.stdout, /FAILED case-1\.check-must: Fake evidence/u, "an unreadable reply does not hide another case's failure");
+        assert.match(both.stderr, /suite\(s\) failed: fixture\. Fix the behavior or the skill[\s\S]*harness error in fixture/u);
+      }
     }
 
     {
