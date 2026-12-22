@@ -1,8 +1,9 @@
-// `drains.js lanes plan`: a lane ends only on positive proof, and every missing, unknown or failing signal holds it.
-// Git, gh and the process table are fakes, so each auto-archive kind of bug is one fixture.
+// `drains.js lanes plan`: a lane ends only on positive proof that its work is finished and saved, and every missing,
+// unknown or failing signal holds it. Git, gh, the files and the process table are fakes, so each auto-archive kind of
+// bug is one fixture; the desk's cards are read from a real Git repository and its upstream.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -11,77 +12,111 @@ import { hostLanes, listLaneProcesses, planLanes, readDeskCards, runCommand, ste
 
 const WT = "/w/repo-lane"
 const HEAD = "a".repeat(40)
-const SQUASHED = "b".repeat(40)
+const CARD = "/d/tracks/t/tasks/c/task.md"
 const MERGED = [{ number: 7, state: "MERGED", url: "https://github.com/o/r/pull/7", headRefOid: HEAD, mergedAt: "2026-12-22T10:00:00Z" }]
 const agent = (cwd = WT) => [
   { pid: 1, ppid: 0, rssKb: 10, command: "/Applications/App", cwd: "/" },
   { pid: 10, ppid: 1, rssKb: 1024 * 1024, command: "/u/bin/claude --keep-open", cwd },
   { pid: 11, ppid: 10, rssKb: 2048, command: "/bin/bash -c npm test", cwd },
 ]
+const v2 = ({ head = "lane", oid = HEAD, ab = "+0 -0", lines = [] } = {}) => [`# branch.oid ${oid}`, head && `# branch.head ${head}`, "# branch.upstream origin/lane", ab && `# branch.ab ${ab}`, ...lines].filter(Boolean).join("\n")
+const STATUS = "status --porcelain=v2 --branch --untracked-files=all"
+const error = (code) => Object.assign(new Error(code), { code })
+// Paths are compared in POSIX spelling, so the fixtures read the same on Windows.
+const posix = (file) => file.replace(/\\/gu, "/").replace(/^[A-Za-z]:/u, "")
 
-// Answers for one healthy, delivered lane; a test overrides one key to break one signal.
-function fakes(over = {}) {
+const card = (status, steps, worktree = WT) => ({
+  desk: "/d",
+  file: CARD,
+  text: `---\nstatus: ${status}\n---\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state]) => `| ${id} | — | o/r | ${state} | — |`).join("\n")}\n\n## Resources\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n| worktree:${worktree} | step one | — | removed-and-absent | — | — |\n`,
+})
+const DONE = card("done", [["one", "delivered"], ["two", "dropped"]])
+
+// Answers for one healthy, finished lane; a test overrides one key to break one signal.
+function fakes(over = {}, files = {}) {
   const answers = {
-    "rev-parse --path-format=absolute --show-toplevel --git-common-dir --absolute-git-dir": { ok: true, stdout: `${WT}\n/w/repo/.git\n/w/repo/.git/worktrees/lane` },
     "fetch --quiet --prune": { ok: true, stdout: "" },
-    "status --porcelain=v1 --untracked-files=all": { ok: true, stdout: "" },
-    "symbolic-ref --quiet --short HEAD": { ok: true, stdout: "lane" },
-    "rev-parse HEAD": { ok: true, stdout: HEAD },
+    [STATUS]: { ok: true, stdout: v2() },
     "stash list --format=%gs": { ok: true, stdout: "" },
     "rev-list --count HEAD --not --remotes": { ok: true, stdout: "0" },
-    "rev-list --count @{upstream}..HEAD": { ok: true, stdout: "0" },
-    "status --porcelain -- /d/tracks/t/tasks/c/task.md": { ok: true, stdout: "" },
     pr: { ok: true, stdout: JSON.stringify(MERGED) },
     ...over,
+  }
+  const disk = {
+    [`${WT}/.git`]: "gitdir: /w/repo/.git/worktrees/lane\n",
+    "/w/repo/.git/worktrees/lane/commondir": "../..\n",
+    [`${WT}2/.git`]: "gitdir: /w/repo/.git/worktrees/lane2\n",
+    "/w/repo/.git/worktrees/lane2/commondir": "../..\n",
+    ...files,
   }
   const calls = []
   const git = async (cwd, args) => {
     calls.push(args.join(" "))
-    if (args[0] === "rev-parse" && args[1] === "--path-format=absolute") {
-      if (!cwd.startsWith(WT)) return { ok: false, stdout: "", stderr: "not a git repository" }
-      const top = cwd.split("/").slice(0, 3).join("/")
-      if (top !== WT) return { ok: true, stdout: `${top}\n/w/repo/.git\n/w/repo/.git/worktrees/${top}` }
-    }
     return answers[args.join(" ")] ?? { ok: false, stdout: "", stderr: `unexpected git ${args.join(" ")}` }
   }
   const gh = async (cwd, args) => {
     calls.push(`gh ${args[0]} ${args[1]}`)
     return answers.pr
   }
-  return { git, gh, calls, exists: async () => false }
+  const readText = async (file) => {
+    const answer = disk[posix(file)]
+    if (answer instanceof Error) throw answer
+    if (answer === undefined) throw error("ENOENT")
+    return answer
+  }
+  return { git, gh, calls, readText, exists: async () => false }
 }
 
-const card = (status, steps) => ({
-  desk: "/d",
-  file: "/d/tracks/t/tasks/c/task.md",
-  text: `---\nstatus: ${status}\n---\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state]) => `| ${id} | — | o/r | ${state} | — |`).join("\n")}\n\n## Resources\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n| worktree:${WT} | step one | — | removed-and-absent | — | — |\n`,
-})
-
-async function plan(over, { processes = agent(), cards = [] } = {}) {
-  const deps = fakes(over)
+async function plan(over, { processes = agent(), cards = [DONE], files } = {}) {
+  const deps = fakes(over, files)
   const result = await planLanes({ processes, ...deps, cards })
   return { ...result, calls: deps.calls }
 }
 
-test("a lane whose last pull request merged exactly its HEAD, with a clean tree and nothing unpushed, would end", async () => {
+test("a lane whose pushed card is done, with its pull request merged at HEAD, a clean tree and nothing unpushed, would end", async () => {
   const { end, hold, status } = await plan()
   assert.equal(hold.length, 0)
   assert.equal(end[0].worktree, WT)
   assert.equal(end[0].agents[0].pid, 10)
   assert.match(status[0], /^lanes: 1 of 1 would end, freeing about 1\.0 GB; 0 held\. Nothing was ended or removed\.$/u)
-  assert.match(status[1], /pull request https:\/\/github\.com\/o\/r\/pull\/7 merged exactly this HEAD/u)
+  assert.match(status[1], /card \/d\/tracks\/t\/tasks\/c\/task\.md is done and pushed with every step settled; pull request https:\/\/github\.com\/o\/r\/pull\/7 merged exactly this HEAD/u)
+})
+
+test("a merged pull request at HEAD with a clean tree does not end a lane whose agent still has work: nothing says it finished", async () => {
+  const { end, hold, calls } = await plan({}, { cards: [] })
+  assert.equal(end.length, 0)
+  assert.match(hold[0].why, /nothing says its work is finished: no card its desk pushed names this worktree/u)
+  assert.match(hold[0].fix, /A merged pull request is not enough/u)
+  assert.deepEqual(calls, [])
+  const open = await plan({}, { cards: [card("doing", [["one", "delivered"], ["two", "in progress"]])] })
+  assert.match(open.hold[0].why, /is doing on its desk's upstream/u)
+})
+
+test("a process with a file open in the worktree holds the lane, even when its working folder is elsewhere", async () => {
+  const editor = { pid: 60, ppid: 1, rssKb: 1, command: "/usr/bin/vim", cwd: "/home/me", files: [`${WT}/src/notes.md`] }
+  const { end, hold } = await plan({}, { processes: [...agent(), editor] })
+  assert.equal(end.length, 0)
+  assert.match(hold[0].why, /another process works in it or has a file open there \(pid 60 vim\)/u)
+  const agentsChild = { pid: 12, ppid: 10, rssKb: 1, command: "node", cwd: "/tmp", files: [`${WT}/x`] }
+  assert.equal((await plan({}, { processes: [...agent(), agentsChild] })).end.length, 1)
+})
+
+test("a card is judged by what its desk pushed: a copy on disk that differs or cannot be read holds the lane", async () => {
+  const local = { [CARD]: DONE.text.replace("status: done", "status: doing") }
+  assert.match((await plan({}, { files: local })).hold[0].why, /on disk differs from what its desk pushed/u)
+  assert.equal((await plan({}, { files: { [CARD]: DONE.text } })).end.length, 1)
+  assert.match((await plan({}, { files: { [CARD]: error("EACCES") } })).hold[0].why, /on disk is unreadable: EACCES/u)
 })
 
 test("a merged pull request with a local commit that was never pushed holds the lane", async () => {
-  const { end, hold } = await plan({ "rev-parse HEAD": { ok: true, stdout: "c".repeat(40) }, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "1" } })
+  const { end, hold } = await plan({ [STATUS]: { ok: true, stdout: v2({ oid: "c".repeat(40) }) }, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "1" } })
   assert.equal(end.length, 0)
   assert.match(hold[0].why, /merged aaaaaaaaaaaa but HEAD is cccccccccccc/u)
   assert.match(hold[0].fix, /Push or open a pull request/u)
 })
 
 test("a squash merge whose branch was deleted still ends: main's sha differs, but the merged head is HEAD itself", async () => {
-  const merged = [{ ...MERGED[0], mergeCommit: SQUASHED }]
-  const { end } = await plan({ pr: { ok: true, stdout: JSON.stringify(merged) }, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "3" }, "rev-list --count @{upstream}..HEAD": { ok: false, stdout: "", stderr: "no upstream" } })
+  const { end } = await plan({ [STATUS]: { ok: true, stdout: v2({ ab: "" }) }, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "3" } })
   assert.equal(end.length, 1)
 })
 
@@ -91,19 +126,19 @@ test("a card marked done while a sibling step is still open holds the lane, even
   assert.match(hold[0].why, /is done but step two is in progress/u)
 })
 
-test("a done card with every step settled and committed ends a lane with no pull request; uncommitted, it holds", async () => {
+test("a done card ends a lane with no pull request when every commit is on a remote; every card naming it must be done", async () => {
   const none = { pr: { ok: true, stdout: "[]" } }
-  const done = card("done", [["one", "delivered"], ["two", "dropped"]])
-  assert.match((await plan(none, { cards: [done] })).end[0].why, /card .* is done with every step settled/u)
-  const dirty = await plan({ ...none, "status --porcelain -- /d/tracks/t/tasks/c/task.md": { ok: true, stdout: " M task.md" } }, { cards: [done] })
-  assert.match(dirty.hold[0].why, /uncommitted changes, so its done is not yet recorded/u)
-  const unpushed = await plan({ ...none, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "2" } }, { cards: [done] })
+  assert.doesNotMatch((await plan(none)).end[0].why, /pull request https/u)
+  const unpushed = await plan({ ...none, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "2" } })
   assert.match(unpushed.hold[0].why, /2 commits on HEAD reached no remote/u)
+  const second = { ...DONE, file: "/d/tracks/t/tasks/d/task.md" }
+  assert.match((await plan(none, { cards: [DONE, second] })).end[0].why, /cards .* are done and pushed/u)
+  assert.match((await plan(none, { cards: [DONE, { ...card("todo", []), file: "/d/other.md" }] })).hold[0].why, /other\.md is todo/u)
 })
 
 test("a worktree another live process has as its cwd holds the lane; a terminal shell running the agent does not", async () => {
   const foreign = await plan({}, { processes: [...agent(), { pid: 50, ppid: 1, rssKb: 1, command: "/usr/bin/vim notes.md", cwd: `${WT}/src` }] })
-  assert.match(foreign.hold[0].why, /another process works in it \(pid 50 vim\)/u)
+  assert.match(foreign.hold[0].why, /\(pid 50 vim\)/u)
   const shell = await plan({}, { processes: [{ pid: 1, ppid: 0, rssKb: 1, command: "Orca", cwd: "/" }, { pid: 5, ppid: 1, rssKb: 1, command: "-zsh", cwd: WT }, { pid: 6, ppid: 5, rssKb: 1, command: "claude", cwd: WT }] })
   assert.equal(shell.end[0].agents[0].pid, 6)
   const bare = await plan({}, { processes: [{ pid: 1, ppid: 0, rssKb: 1, command: "Orca", cwd: "/" }, { pid: 5, ppid: 1, rssKb: 1, command: "-zsh", cwd: WT }] })
@@ -115,16 +150,17 @@ test("a worktree another live process has as its cwd holds the lane; a terminal 
 test("a stash from the lane's branch, or one that names no branch, holds it; another branch's stash does not", async () => {
   assert.match((await plan({ "stash list --format=%gs": { ok: true, stdout: "WIP on lane: abc fix" } })).hold[0].why, /a stash holds work from lane/u)
   assert.match((await plan({ "stash list --format=%gs": { ok: true, stdout: "something odd" } })).hold[0].why, /names no branch/u)
+  assert.match((await plan({ "stash list --format=%gs": { ok: true, stdout: "WIP on (no branch): abc" } })).hold[0].why, /names no branch/u)
   assert.equal((await plan({ "stash list --format=%gs": { ok: true, stdout: "On other: wip" } })).end.length, 1)
 })
 
 test("Slugger's quiet worktrees each stay and say why: a stash, a never-pushed branch, a dirty file, a second live agent", async () => {
-  const noUpstream = { "rev-list --count @{upstream}..HEAD": { ok: false, stdout: "", stderr: "no upstream configured" }, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "2" }, pr: { ok: true, stdout: "[]" } }
+  const noUpstream = { [STATUS]: { ok: true, stdout: v2({ ab: "" }) }, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "2" }, pr: { ok: true, stdout: "[]" } }
   const cases = [
     [{ "stash list --format=%gs": { ok: true, stdout: "WIP on lane: abc half done" } }, {}, /a stash holds work from lane/u],
-    [noUpstream, {}, /no pull request for lane/u],
-    [noUpstream, { cards: [card("done", [["one", "delivered"]])] }, /2 commits on HEAD reached no remote/u],
-    [{ "status --porcelain=v1 --untracked-files=all": { ok: true, stdout: " M src/a.js" } }, {}, /uncommitted changes \(1 path\)/u],
+    [noUpstream, { cards: [] }, /nothing says its work is finished/u],
+    [noUpstream, {}, /2 commits on HEAD reached no remote/u],
+    [{ [STATUS]: { ok: true, stdout: v2({ lines: ["1 .M N... 100644 100644 100644 a b src/a.js"] }) } }, {}, /uncommitted changes \(1 path\)/u],
     [{}, { processes: [...agent(), { pid: 21, ppid: 1, rssKb: 1, command: "/opt/homebrew/bin/copilot", cwd: WT }] }, /2 agent sessions run in it/u],
   ]
   for (const [over, options, why] of cases) {
@@ -140,16 +176,19 @@ test("a gh error, a failed fetch or any Git signal that fails holds the lane and
   const cases = [
     [{ pr: { ok: false, stdout: "", stderr: "HTTP 502" } }, /pull requests for lane are unknown: gh said HTTP 502/u],
     [{ pr: { ok: true, stdout: "not json" } }, /something that is not a list/u],
+    [{ pr: { ok: true, stdout: "" } }, /something that is not a list/u],
     [{ "fetch --quiet --prune": failed }, /git fetch failed, so its remote state is unknown/u],
-    [{ "status --porcelain=v1 --untracked-files=all": failed }, /git status failed/u],
-    [{ "status --porcelain=v1 --untracked-files=all": { ok: true, stdout: "?? new.txt" } }, /uncommitted changes \(1 path\)/u],
-    [{ "symbolic-ref --quiet --short HEAD": failed }, /HEAD is detached/u],
+    [{ [STATUS]: failed }, /git status failed/u],
+    [{ [STATUS]: { ok: true, stdout: v2({ lines: ["? new.txt"] }) } }, /uncommitted changes \(1 path\)/u],
+    [{ [STATUS]: { ok: true, stdout: v2({ head: "(detached)" }) } }, /HEAD is detached/u],
+    [{ [STATUS]: { ok: true, stdout: v2({ head: "" }) } }, /HEAD is detached/u],
+    [{ [STATUS]: { ok: true, stdout: v2({ oid: "(initial)" }) } }, /HEAD is unreadable \(git status said \(initial\)\)/u],
+    [{ [STATUS]: { ok: true, stdout: "# branch.head lane" } }, /HEAD is unreadable \(git status said nothing\)/u],
     [{ "stash list --format=%gs": failed }, /stash list failed/u],
     [{ "rev-list --count HEAD --not --remotes": failed }, /unpushed commits are unknown/u],
-    [{ "rev-list --count @{upstream}..HEAD": { ok: true, stdout: "1" } }, /1 commit ahead of its upstream/u],
+    [{ [STATUS]: { ok: true, stdout: v2({ ab: "+1 -0" }) } }, /1 commit ahead of its upstream/u],
     [{ pr: { ok: true, stdout: JSON.stringify([{ ...MERGED[0], number: 8, state: "OPEN" }, MERGED[0]]) } }, /is still open/u],
     [{ pr: { ok: true, stdout: JSON.stringify([{ ...MERGED[0], number: 9, state: "CLOSED" }, MERGED[0]]) } }, /closed without merging/u],
-    [{ pr: { ok: true, stdout: "[]" } }, /no pull request for lane and no desk card records this worktree/u],
   ]
   for (const [over, why] of cases) {
     const { end, hold } = await plan(over)
@@ -158,35 +197,45 @@ test("a gh error, a failed fetch or any Git signal that fails holds the lane and
     assert.ok(hold[0].fix.length > 0)
   }
   const merging = fakes()
-  const { hold } = await planLanes({ processes: agent(), ...merging, exists: async (file) => file.endsWith("MERGE_HEAD") })
+  const { hold } = await planLanes({ processes: agent(), ...merging, cards: [DONE], exists: async (file) => file.endsWith("MERGE_HEAD") })
   assert.match(hold[0].why, /a Git MERGE_HEAD is in progress/u)
 })
 
-test("primary checkouts, gone worktrees and exited processes are never lanes, and Windows ends nothing", async () => {
-  const primary = await plan({ "rev-parse --path-format=absolute --show-toplevel --git-common-dir --absolute-git-dir": { ok: true, stdout: `${WT}\n${WT}/.git\n${WT}/.git` } })
-  assert.equal(primary.end.length + primary.hold.length, 0)
-  const gone = await plan({ "rev-parse --path-format=absolute --show-toplevel --git-common-dir --absolute-git-dir": { ok: false, stdout: "", stderr: "not a git repository" } })
-  assert.equal(gone.end.length + gone.hold.length, 0)
+test("a lane is found from the worktree's .git file with no process started; primary checkouts and odd folders are never lanes", async () => {
+  const notLanes = [
+    { [`${WT}/.git`]: error("EACCES") },
+    { [`${WT}/.git`]: "not a pointer" },
+    { "/w/repo/.git/worktrees/lane/commondir": error("ENOENT") },
+    { "/w/repo/.git/worktrees/lane/commondir": "." },
+    { [`${WT}/.git`]: error("ENOTDIR") },
+  ]
+  for (const files of notLanes) {
+    const { end, hold } = await plan({}, { files })
+    assert.equal(end.length + hold.length, 0, JSON.stringify(files))
+  }
+  const nested = await plan({}, { processes: agent(`${WT}/src/deep`) })
+  assert.equal(nested.end[0].worktree, WT)
   assert.equal((await plan({}, { processes: [] })).status[0], "lanes: 0 of 0 would end, freeing about 0.0 GB; 0 held. Nothing was ended or removed.")
   const windows = await planLanes({ processes: [], cwdReadable: false, ...fakes() })
   assert.match(windows.status[0], /no lane can be proven free and none would end/u)
 })
 
-test("planning is idempotent: two plans at once agree, fetch each repository once, and run no command that changes anything", async () => {
+test("planning is idempotent and light: two plans at once agree, fetch and read stashes once a repository, and change nothing", async () => {
   const deps = fakes()
-  const twoLanes = [...agent(), { pid: 30, ppid: 1, rssKb: 1, command: "claude", cwd: `${WT}2` }]
-  const [a, b] = await Promise.all([planLanes({ processes: agent(), ...deps }), planLanes({ processes: agent(), ...deps })])
+  const [a, b] = await Promise.all([planLanes({ processes: agent(), ...deps, cards: [DONE] }), planLanes({ processes: agent(), ...deps, cards: [DONE] })])
   assert.deepEqual(a.status, b.status)
-  const reads = /^(?:rev-parse|status|symbolic-ref|stash list|rev-list|fetch|gh pr list)/u
+  const reads = /^(?:status|stash list|rev-list|fetch|gh pr list)/u
   assert.deepEqual(deps.calls.filter((call) => !reads.test(call)), [])
   const once = fakes()
-  assert.equal((await planLanes({ processes: twoLanes, ...once })).end.length, 2)
-  assert.equal(once.calls.filter((call) => call.startsWith("fetch")).length, 1)
+  const twoLanes = [...agent(), { pid: 30, ppid: 1, rssKb: 1, command: "claude", cwd: `${WT}2` }]
+  assert.equal((await planLanes({ processes: twoLanes, ...once, cards: [DONE, { ...card("done", [], `${WT}2`), file: "/d/e.md" }] })).end.length, 2)
+  assert.deepEqual(["fetch", "stash"].map((verb) => once.calls.filter((call) => call.startsWith(verb)).length), [1, 1])
+  assert.equal(once.calls.length, 8)
 })
 
 test("drains.js lanes plan prints the plan as one JSON value, and refuses with what to do when processes cannot be listed", async () => {
   const deps = fakes()
-  const lanes = { listProcesses: async () => ({ processes: agent(), cwdReadable: true }), readCards: async () => ({ cards: [], problems: [] }), git: deps.git, gh: deps.gh }
+  const lanes = { listProcesses: async () => ({ processes: agent(), cwdReadable: true }), readCards: async () => ({ cards: [DONE], problems: [] }), git: deps.git, gh: deps.gh, readText: deps.readText }
   let out = ""
   const io = { stdout: { write: (chunk) => { out += chunk } }, stderr: { write: () => {} } }
   const env = { HOME: "/nowhere", DESK_DRAINS_HOME: "/nowhere/drains" }
@@ -226,52 +275,100 @@ test("drains.js lanes plan prints the plan as one JSON value, and refuses with w
   await assert.rejects(listLaneProcesses({ platform: "darwin", run: async () => ({ ok: false, stdout: "", stderr: "" }) }), /ps refused to list this host's processes and said nothing/u)
 })
 
-test("the host process table pairs each process with its working folder: lsof on macOS, /proc on Linux, none on Windows", async () => {
-  const table = "  10     1   501  2048 /u/bin/claude --keep-open\n  11    10   501    16 /bin/bash -c x\n  12     1     0     8 /usr/sbin/root-daemon\n  13     1   501     8 /exited\nnot a row"
-  const run = async (file, args) => (file === "lsof"
-    ? { ok: true, stdout: "p10\nfcwd\nn/w/repo-lane\np11\nfcwd" }
-    : args[0] === "-o" ? { ok: false, stdout: "   11\n" } : { ok: true, stdout: table })
-  const mac = await listLaneProcesses({ platform: "darwin", uid: 501, run })
-  assert.deepEqual(mac.processes[0], { pid: 10, ppid: 1, uid: 501, rssKb: 2048, command: "/u/bin/claude --keep-open", cwd: "/w/repo-lane" })
-  assert.deepEqual(mac.unreadable, [{ pid: 11, command: "/bin/bash -c x" }])
-  const linux = await listLaneProcesses({ platform: "linux", uid: 501, run: async (file, args) => (args[0] === "-o" ? { ok: true, stdout: "" } : run(file, args)), readLink: async (file) => {
-    if (file.includes("11")) throw Object.assign(new Error("gone"), { code: "ENOENT" })
-    if (file.includes("13")) throw Object.assign(new Error("denied"), { code: "EACCES" })
-    return "/w/repo-lane"
-  } })
-  assert.deepEqual([linux.processes.map((proc) => proc.cwd), linux.unreadable], [["/w/repo-lane", null, "/w/repo-lane", null], []])
+test("the host process table pairs each process with its working folder and open files, from one lsof on macOS and /proc on Linux", async () => {
+  const table = "  10     1   501  2048 /u/bin/claude --keep-open\n  11    10   501    16 /bin/bash -c x\n  12     1     0     8 /usr/sbin/root-daemon\n  13     1   501     8 /exited\n  99     1   501     8 node drains.js\nnot a row"
+  const lsofCalls = []
+  const run = async (file, args) => {
+    if (file === "lsof") { lsofCalls.push(args); return { ok: true, stdout: "n/orphan\np10\nfcwd\nn/w/repo-lane\nf5\nn/w/repo-lane/a.log\np11\nfcwd\nn/w\nnstray\np13" } }
+    return args[0] === "-o" ? { ok: false, stdout: "   13\n" } : { ok: true, stdout: table }
+  }
+  const mac = await listLaneProcesses({ platform: "darwin", uid: 501, run, self: 99 })
+  assert.deepEqual(mac.processes[0], { pid: 10, ppid: 1, uid: 501, rssKb: 2048, command: "/u/bin/claude --keep-open", cwd: "/w/repo-lane", files: ["/w/repo-lane", "/w/repo-lane/a.log"] })
+  assert.deepEqual(mac.processes.map((proc) => proc.pid), [10, 11, 12, 13])
+  assert.deepEqual(mac.unreadable, [{ pid: 13, command: "/exited" }])
+  assert.equal(lsofCalls.length, 1)
+  const fds = { 10: ["0", "3", "4"], 11: [] }
+  const links = { "/proc/10/cwd": "/w/repo-lane", "/proc/10/fd/0": "/dev/null", "/proc/10/fd/3": "/w/repo-lane/a.log", "/proc/10/fd/4": "socket:[1]", "/proc/11/cwd": "/w", "/proc/12/cwd": "/" }
+  const linux = await listLaneProcesses({ platform: "linux", uid: 501, self: 99, run: async (file, args) => (args[0] === "-o" ? { ok: true, stdout: "13" } : run(file, args)),
+    readLink: async (file) => {
+      if (file.startsWith("/proc/13")) throw error("EACCES")
+      if (file === "/proc/10/fd/4") throw error("ENOENT")
+      if (!(file in links)) throw error("ENOENT")
+      return links[file]
+    },
+    readDir: async (dir) => {
+      const pid = dir.split("/")[2]
+      if (pid === "13") throw error("EACCES")
+      if (!(pid in fds)) throw error("ENOENT")
+      return fds[pid]
+    } })
+  assert.deepEqual(linux.processes.map((proc) => [proc.pid, proc.cwd, proc.files]), [[10, "/w/repo-lane", ["/dev/null", "/w/repo-lane/a.log"]], [11, "/w", []], [12, "/", []], [13, null, []]])
+  assert.deepEqual(linux.unreadable, [{ pid: 13, command: "/exited" }])
   assert.deepEqual(await listLaneProcesses({ platform: "win32", run }), { processes: [], cwdReadable: false, unreadable: [] })
-  const clean = await listLaneProcesses({ platform: "linux", uid: 501, run, readLink: async () => "/w" })
-  assert.deepEqual(clean.unreadable, [])
+  const readable = await listLaneProcesses({ platform: "darwin", uid: 501, run: async (file, args) => (file === "lsof" ? { ok: true, stdout: "p10\nfcwd\nn/w" } : { ok: true, stdout: "  10     1   501     8 claude" }) })
+  assert.deepEqual(readable.unreadable, [])
 })
 
-test("a live process of this user whose working folder cannot be read holds every lane that would end", async () => {
-  const deps = fakes()
-  const one = await planLanes({ processes: agent(), unreadable: [{ pid: 40, command: "/usr/bin/node x.js" }], ...deps })
+test("a live process of this user whose folders cannot be read holds every lane that would end", async () => {
+  const one = await planLanes({ processes: agent(), unreadable: [{ pid: 40, command: "/usr/bin/node x.js" }], ...fakes(), cards: [DONE] })
   assert.equal(one.end.length, 0)
-  assert.match(one.hold[0].why, /a process of yours may be working here: its working folder is unreadable \(40 \/usr\/bin\/node\)$/u)
-  const many = await planLanes({ processes: agent(), unreadable: [1, 2, 3, 4].map((pid) => ({ pid, command: "x" })), ...fakes() })
+  assert.match(one.hold[0].why, /a process of yours may be working here: its folders are unreadable \(40 \/usr\/bin\/node\)$/u)
+  const many = await planLanes({ processes: agent(), unreadable: [1, 2, 3, 4].map((pid) => ({ pid, command: "x" })), ...fakes(), cards: [DONE] })
   assert.match(many.hold[0].why, /\(1 x, 2 x, 3 x, …\)$/u)
-  const already = await planLanes({ processes: agent(), unreadable: [{ pid: 40, command: "x" }], ...fakes({ pr: { ok: false, stdout: "", stderr: "gh down" } }) })
+  const already = await planLanes({ processes: agent(), unreadable: [{ pid: 40, command: "x" }], ...fakes({ pr: { ok: false, stdout: "", stderr: "gh down" } }), cards: [DONE] })
   assert.match(already.hold[0].why, /gh/u)
 })
 
-test("desk cards are every task.md under each desk; an unreadable desk or card is reported, never skipped silently", async () => {
+test("a desk that cannot be read holds every lane that would end, and is named", async () => {
+  const deps = fakes()
+  const { end, hold, status } = await planLanes({ processes: [...agent(), { pid: 12, ppid: 1, rssKb: 1, command: "x", cwd: null }], ...deps, cards: [DONE], cardProblems: ["desk /d is unreadable: git fetch said offline"] })
+  assert.equal(end.length, 0)
+  assert.match(hold[0].why, /a desk is unreadable, so a card naming this lane may be open \(desk \/d is unreadable: git fetch said offline\)/u)
+  assert.ok(status.includes("cards: desk /d is unreadable: git fetch said offline; no lane ends until every desk can be read"))
+})
+
+const sh = (cwd, ...args) => runCommand("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args], { cwd })
+
+test("desk cards are read from what the desk pushed: a card only on origin is found, a done never pushed is not", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "lanes-desk-"))
   try {
-    mkdirSync(path.join(root, "tracks", "t", "tasks", "c"), { recursive: true })
-    mkdirSync(path.join(root, ".git", "x"), { recursive: true })
-    writeFileSync(path.join(root, "tracks", "t", "tasks", "c", "task.md"), "---\nstatus: done\n---\n")
-    writeFileSync(path.join(root, ".git", "x", "task.md"), "hidden")
-    const { cards, problems } = await readDeskCards([root, path.join(root, "missing")])
-    assert.deepEqual(cards.map((card) => path.relative(root, card.file)), [path.join("tracks", "t", "tasks", "c", "task.md")])
-    assert.match(problems[0], /missing is unreadable/u)
-    const broken = await readDeskCards([root], { read: async () => { throw new Error("EACCES") } })
-    assert.match(broken.problems[0], /task\.md is unreadable: EACCES/u)
+    const origin = path.join(root, "origin.git")
+    const desk = path.join(root, "desk")
+    const other = path.join(root, "other")
+    assert.ok((await sh(root, "init", "--bare", origin)).ok)
+    assert.ok((await sh(root, "clone", origin, desk)).ok)
+    const write = (dir, rel, text) => { mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); writeFileSync(path.join(dir, rel), text) }
+    write(desk, "tracks/t/tasks/a/task.md", "---\nstatus: doing\n---\n")
+    write(desk, ".hidden/task.md", "hidden")
+    write(desk, "node_modules/x/task.md", "vendored")
+    await sh(desk, "add", "-A", "-f")
+    await sh(desk, "commit", "-qm", "a")
+    await sh(desk, "push", "-q", "origin", "HEAD:main")
+    await sh(desk, "branch", "-q", "--set-upstream-to=origin/main")
+    assert.ok((await sh(root, "clone", origin, other)).ok)
+    write(other, "tracks/t/tasks/b/task.md", "---\nstatus: doing\n---\n")
+    await sh(other, "add", "-A")
+    await sh(other, "commit", "-qm", "b")
+    await sh(other, "push", "-q", "origin", "HEAD:main")
+    write(desk, "tracks/t/tasks/a/task.md", "---\nstatus: done\n---\n")
+    await sh(desk, "commit", "-qam", "done but never pushed")
+    const git = (cwd, args, options) => runCommand("git", args, { cwd, ...options })
+    const { cards, problems } = await readDeskCards([desk, path.join(root, "missing")], { git })
+    const tasks = Object.fromEntries(cards.map((card) => [path.relative(realpathSync(desk), card.file).split(path.sep).join("/"), card.text]))
+    assert.deepEqual(tasks, { "tracks/t/tasks/a/task.md": "---\nstatus: doing\n---\n", "tracks/t/tasks/b/task.md": "---\nstatus: doing\n---\n" })
+    assert.match(problems[0], /missing is unreadable: git fetch said/u)
+    await sh(other, "branch", "-q", "--unset-upstream")
+    assert.match((await readDeskCards([other], { git })).problems[0], /other is unreadable: git said/u)
+    const noTop = await readDeskCards([desk], { git: async (cwd, args, options) => (args[0] === "rev-parse" ? { ok: false, stdout: "", stderr: "not a repository" } : git(cwd, args, options)) })
+    assert.match(noTop.problems[0], /git said not a repository/u)
+    const empty = await readDeskCards([desk], { git: async (cwd, args, options) => (args[0] === "ls-tree" ? { ok: true, stdout: "notes.md\0" } : git(cwd, args, options)) })
+    assert.deepEqual(empty, { cards: [], problems: [] })
+    const lying = (stdout, ok = true) => readDeskCards([desk], { git: async (cwd, args, options) => (args[0] === "cat-file" ? { ok, stdout: Buffer.from(stdout), stderr: "bad" } : git(cwd, args, options)) })
+    assert.match((await lying("x missing\n")).problems[0], /gave no card for tracks\/t\/tasks\/a\/task\.md/u)
+    assert.match((await lying("", false)).problems[0], /git cat-file said bad/u)
     const host = hostLanes(process.env)
-    assert.equal((await host.readCards([root])).cards.length, 1)
+    assert.equal((await host.readCards([desk])).cards.length, 2)
     assert.equal((await host.readCards(["~/no-such-desk-for-lanes"])).problems.length, 1)
-    assert.equal((await host.git(root, ["--version"])).ok, true)
     assert.equal(typeof (await host.gh(root, ["--version"])).ok, "boolean")
     assert.ok(Array.isArray((await host.listProcesses()).processes))
   } finally {
@@ -279,53 +376,43 @@ test("desk cards are every task.md under each desk; an unreadable desk or card i
   }
 })
 
-test("a command never throws: its outcome is ok with output, or not ok with why", async () => {
+test("a command never throws: its outcome is ok with output, or not ok with why; it can feed stdin and keep raw bytes", async () => {
   assert.deepEqual(await runCommand(process.execPath, ["-e", "process.stdout.write(' hi ')"]), { ok: true, stdout: "hi", stderr: "" })
   const failed = await runCommand(process.execPath, ["-e", "process.stderr.write('bad'); process.exit(3)"])
   assert.deepEqual([failed.ok, failed.stderr], [false, "bad"])
   assert.equal((await runCommand("/no/such/command-for-lanes", [])).ok, false)
+  const echoed = await runCommand(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], { input: "a\0b ", raw: true })
+  assert.deepEqual([...echoed.stdout], [...Buffer.from("a\0b ")])
 })
 
 test("a check that throws holds its lane instead of ending it", async () => {
-  const deps = fakes()
-  const { hold } = await planLanes({ processes: agent(), ...deps, exists: async () => { throw new Error("EACCES") } })
+  const { hold } = await planLanes({ processes: agent(), ...fakes(), cards: [DONE], exists: async () => { throw new Error("EACCES") } })
   assert.match(hold[0].why, /the check failed \(EACCES\)/u)
 })
 
-test("a card holds its lane while its status, steps or commit cannot be shown to be done", async () => {
-  const bare = { desk: "/d", file: "/d/tracks/t/tasks/c/task.md", text: `---\ntitle: x\n---\n\n## Resources\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n| worktree:${WT} | — | — | — | — | — |\n` }
-  const none = { pr: { ok: true, stdout: "[]" } }
-  assert.match((await plan(none, { cards: [bare] })).hold[0].why, /is without a status/u)
+test("a card holds its lane while its status or steps cannot be shown to be done; a card without steps can be done", async () => {
+  const bare = { desk: "/d", file: CARD, text: `---\ntitle: x\n---\n\n## Resources\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n| worktree:${WT}/ | — | — | — | — | — |\n` }
+  assert.match((await plan({}, { cards: [bare] })).hold[0].why, /is without a status/u)
   const stepless = { ...bare, text: bare.text.replace("title: x", "status: done") }
-  assert.equal((await plan(none, { cards: [stepless] })).end.length, 1)
+  assert.equal((await plan({}, { cards: [stepless] })).end.length, 1)
   const unreadable = { ...stepless, text: stepless.text.replace("## Resources", "## Steps\n\n| Step | State |\n|---|\n| one |\n\n## Resources") }
-  assert.match((await plan(none, { cards: [unreadable] })).hold[0].why, /steps table cannot be read/u)
-  const gitFails = { ...none, "status --porcelain -- /d/tracks/t/tasks/c/task.md": { ok: false, stdout: "", stderr: "index locked" } }
-  assert.match((await plan(gitFails, { cards: [stepless] })).hold[0].why, /whether card .* is committed is unknown: git said index locked/u)
-  const elsewhere = { ...bare, text: "---\nstatus: todo\n---\n" }
-  assert.match((await plan(none, { cards: [elsewhere] })).hold[0].why, /no pull request/u)
-})
-
-test("an unreadable HEAD, an empty gh answer and unreadable desks hold lanes and are named", async () => {
-  assert.match((await plan({ "rev-parse HEAD": { ok: false, stdout: "", stderr: "bad object" } })).hold[0].why, /git rev-parse HEAD failed \(bad object\)/u)
-  assert.equal((await plan({ pr: { ok: true, stdout: "" } })).end.length, 0)
-  const deps = fakes()
-  const { status } = await planLanes({ processes: [...agent(), { pid: 12, ppid: 1, rssKb: 1, command: "x", cwd: null }], ...deps, cardProblems: ["desk /d is unreadable: EACCES"] })
-  assert.ok(status.includes("cards: desk /d is unreadable: EACCES; lanes it might record hold unless their pull request proves them"))
+  assert.match((await plan({}, { cards: [unreadable] })).hold[0].why, /steps table cannot be read/u)
+  assert.match((await plan({}, { cards: [{ ...DONE, text: "---\nstatus: done\n---\n" }] })).hold[0].why, /nothing says its work is finished/u)
 })
 
 test("Git's own admin folder is read from disk: a missing marker is no operation, an unreadable one holds", async () => {
-  const deps = fakes()
-  const { exists, ...real } = deps
-  assert.equal((await planLanes({ processes: agent(), ...real })).end.length, 1)
-  const odd = fakes()
-  const git = async (cwd, args) => (args[1] === "--path-format=absolute" && cwd === WT ? { ok: true, stdout: `${WT}\n/w/repo/.git\n/unreadable\0admin` } : odd.git(cwd, args))
-  assert.match((await planLanes({ processes: agent(), git, gh: odd.gh })).hold[0].why, /the check failed/u)
+  const { exists, ...real } = fakes()
+  assert.equal((await planLanes({ processes: agent(), ...real, cards: [DONE] })).end.length, 1)
+  const { readText, ...fromDisk } = real
+  assert.equal((await planLanes({ processes: agent(os.tmpdir()), ...fromDisk })).hold.length, 0)
   const admin = mkdtempSync(path.join(os.tmpdir(), "lanes-admin-"))
   try {
     writeFileSync(path.join(admin, "MERGE_HEAD"), HEAD)
-    const merging = async (cwd, args) => (args[1] === "--path-format=absolute" && cwd === WT ? { ok: true, stdout: `${WT}\n/w/repo/.git\n${admin}` } : odd.git(cwd, args))
-    assert.match((await planLanes({ processes: agent(), git: merging, gh: odd.gh })).hold[0].why, /MERGE_HEAD/u)
+    const pointing = (gitdir) => fakes({}, { [`${WT}/.git`]: `gitdir: ${gitdir}\n`, [`${posix(gitdir)}/commondir`]: "/w/repo/.git" })
+    const merging = pointing(admin)
+    assert.match((await planLanes({ processes: agent(), git: merging.git, gh: merging.gh, readText: merging.readText, cards: [DONE] })).hold[0].why, /MERGE_HEAD/u)
+    const odd = pointing("/unreadable\0admin")
+    assert.match((await planLanes({ processes: agent(), git: odd.git, gh: odd.gh, readText: odd.readText, cards: [DONE] })).hold[0].why, /the check failed/u)
   } finally {
     removeTreeSync(admin)
   }
@@ -342,5 +429,5 @@ test("a process seen only once, like a Git status an app polls in each worktree,
   let settled = 0
   const steady = await steadyProcesses(async () => tables.shift(), async () => { settled++ })
   assert.deepEqual([settled, steady.processes.map((proc) => proc.pid), steady.unreadable], [1, [1, 10, 11, 51], []])
-  assert.match((await planLanes({ ...steady, ...fakes() })).hold[0].why, /another process works in it \(pid 51 node\)/u)
+  assert.match((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).hold[0].why, /another process works in it or has a file open there \(pid 51 node\)/u)
 })

@@ -118,7 +118,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
-      lanes: "Lanes (an agent session in its own worktree) that are delivered and may end, read from Git, GitHub and the desk; see docs/lanes.md.",
+      lanes: "Lanes (an agent session in its own worktree) that are finished and may end, read from Git, GitHub and the cards their desk pushed; see docs/lanes.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
     },
     commands: [
@@ -249,13 +249,13 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         }
         return { status: pluginlessRuntimeLines(findPluginlessRuntimes(processes)) }
       }),
-      command("lanes plan", { ...READ, summary: "List each lane on this host that would end because its work is delivered, and each held lane with why and what to do; it only fetches, and ends or removes nothing.", flags: { desk: { type: "string", repeat: true, placeholder: "<desk path>", description: "A desk whose cards may prove a lane done; defaults to the desks keepers.json names." } }, examples: ["lanes plan", "lanes plan --desk ~/desk"] }, async (input) => {
+      command("lanes plan", { ...READ, summary: "List each lane on this host that would end because a pushed done card says its work is finished and nothing in it is unsaved, and each held lane with why and what to do; it only fetches, and ends or removes nothing.", flags: { desk: { type: "string", repeat: true, placeholder: "<desk path>", description: "A desk whose cards may prove a lane done; defaults to the desks keepers.json names." } }, examples: ["lanes plan", "lanes plan --desk ~/desk"] }, async (input) => {
         let desks = input.desk
         // An unreadable keepers.json leaves only pull requests as proof, which the status line below says.
         if (!desks) try { desks = readKeeperConfig(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
         const found = await lanes.listProcesses()
         const { cards, problems } = await lanes.readCards(desks)
-        const plan = await planLanes({ ...found, git: lanes.git, gh: lanes.gh, cards, cardProblems: problems })
+        const plan = await planLanes({ ...found, git: lanes.git, gh: lanes.gh, cards, cardProblems: problems, readText: lanes.readText })
         const brief = (lane) => ({ worktree: lane.worktree, agent: lane.agents[0] ?? null, rssMb: Math.round(lane.rssKb / 1024), why: lane.why, ...(lane.fix ? { fix: lane.fix } : {}) })
         return withDesk({ status: [...plan.status, ...(desks.length ? [] : ["cards: no desk given here or in keepers.json, so only pull requests can prove a lane delivered; pass --desk <desk path> to let done cards count."])], end: plan.end.map(brief), hold: plan.hold.map(brief) }, { script, env })
       }),
