@@ -25,12 +25,15 @@ function removeEmpty(folder) {
   }
 }
 
+// Windows refuses to replace a file while anyone has it open, and several sessions reading it keep it open in turn: about eleven seconds of tries.
+const BUSY_FILE_ATTEMPTS = 60
+
 /** Moves the change waiting in `next` into place while the file still says `seen`. */
 function finish(next, file, seen, rename) {
   for (const name of ifThere(() => readdirSync(next), [])) {
     if (readText(file) !== seen) continue
     try {
-      renameWithRetry(path.join(next, name), file, { rename })
+      renameWithRetry(path.join(next, name), file, { rename, attempts: BUSY_FILE_ATTEMPTS })
     } catch (error) {
       // Another writer moved it at the same moment: ENOENT, or EINVAL on macOS.
       if (existsSync(path.join(next, name))) throw error

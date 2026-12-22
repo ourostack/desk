@@ -29,6 +29,12 @@ for (const code of ["EPERM", "EACCES", "EBUSY"]) {
   })
 }
 
+test("a caller that asks for more attempts outlasts a file others keep open longer", () => {
+  const { calls, rename } = flaky("EPERM", 30)
+  renameWithRetry("a.tmp", "a", { rename, sleep: () => {}, platform: "win32", attempts: 60 })
+  assert.equal(calls.length, 31)
+})
+
 test("a removal or a read that Windows refuses for a moment is tried again, and its answer comes back", () => {
   let refused = 2
   const read = () => {
