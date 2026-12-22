@@ -1,1 +1,0 @@
-Windows drain runners can fetch the same local release together without Git rejecting a shared hard link. A runner also checks the age of the exact release pointer it read, so another runner’s update cannot make an older copy look fresh. If a clone fails, `resolve.log` reports any recognised cause and which copy runs instead, even on the first launch.
