@@ -603,10 +603,16 @@ test("an issue that is filed but cannot be counted toward the day is still repor
   assert.match(lines[0], /^desk-problem: Check that Desk can write its status file, code="filing_not_counted" cause=\w+\n$/u)
 }))
 
-test("two filings of the same new problem at once leave one open issue: the newer one is closed as its duplicate", () => scratch(async ({ env }) => {
+function concurrentFilings(env, secondLookup, timeoutMs = 5_000) {
   const issues = []
   const comments = []
-  const both = Promise.withResolvers()
+  const firstStep = Promise.withResolvers()
+  const bothCreated = Promise.withResolvers()
+  let lookups = 0
+  const waitFor = async (gate, step) => {
+    const timer = setTimeout(() => gate.reject(new Error(`Timed out waiting for ${step}`)), timeoutMs)
+    try { await gate.promise } finally { clearTimeout(timer) }
+  }
   const fingerprint = fingerprintOf("desk-sync", "concurrent failure")
   const runner = async (args, options = {}) => {
     if (args[0] === "--version") return { code: 0, stdout: VERSION, stderr: "" }
@@ -616,16 +622,25 @@ test("two filings of the same new problem at once leave one open issue: the newe
       const method = args[2]
       const route = args[7]
       if (route === `repos/${STORE}`) return { code: 0, stdout: JSON.stringify(PUSH), stderr: "" }
-      if (route.startsWith(`repos/${STORE}/issues?`)) return { code: 0, stdout: JSON.stringify(issues), stderr: "" }
+      if (route.startsWith(`repos/${STORE}/issues?`)) {
+        if (++lookups === 2) {
+          if (secondLookup === "before") firstStep.resolve()
+          else await waitFor(firstStep, "the first issue creation")
+        }
+        // Keep both initial reads on the empty snapshot. Only the post-create checks see the two issues.
+        return { code: 0, stdout: JSON.stringify(issues.length < 2 ? [] : issues), stderr: "" }
+      }
       if (method === "POST" && /\/comments$/u.test(route)) comments.push([route, JSON.parse(options.input).body])
       if (/\/comments(\?|$)/u.test(route)) return { code: 0, stdout: method === "GET" ? "[]" : "{\"id\":1}", stderr: "" }
       if (method === "POST" && route === `repos/${STORE}/issues`) {
+        if (secondLookup === "before") await waitFor(firstStep, "the second issue lookup")
         const number = issues.length + 1
         const html_url = `https://github.com/${STORE}/issues/${number}`
         issues.push({ number, html_url, title: "t", body: `${FINGERPRINT_PREFIX}${fingerprint} -->`, labels: [{ name: LABEL }], state: "open", pull_request: null })
-        // Both have looked and found nothing before either issue exists.
-        if (number === 2) both.resolve()
-        await both.promise
+        if (number === 1) {
+          if (secondLookup === "after") firstStep.resolve()
+          await waitFor(bothCreated, "the second issue creation")
+        } else bothCreated.resolve()
         return { code: 0, stdout: JSON.stringify({ number, html_url }), stderr: "" }
       }
       if (method === "PATCH") {
@@ -635,15 +650,27 @@ test("two filings of the same new problem at once leave one open issue: the newe
     }
     return { code: 1, stdout: "", stderr: "unexpected call\n" }
   }
-  const [a, b] = await Promise.all([
-    fileDeskProblem(env, { mechanism: "desk-sync", rawText: "concurrent failure", runner }),
-    fileDeskProblem(env, { mechanism: "desk-sync", rawText: "concurrent failure", runner }),
-  ])
-  assert.deepEqual([a.result, b.result].sort(), ["filed", "known"])
-  assert.equal(a.url, b.url, "both answer with the issue that stays")
-  assert.deepEqual(issues.map(({ state, state_reason }) => [state, state_reason]), [["open", undefined], ["closed", "duplicate"]])
-  assert.deepEqual(comments, [[`repos/${STORE}/issues/2/comments`, "Duplicate of #1"]])
-  assert.equal((await readStatus(env)).desk_problem_filed[STORE].length, 1, "the closed duplicate does not count toward the day's cap")
+  const file = () => fileDeskProblem(env, { mechanism: "desk-sync", rawText: "concurrent failure", runner })
+  return { file, issues, comments }
+}
+
+for (const order of ["before", "after"]) {
+  test(`two filings close the newer issue as a duplicate when the second lookup arrives ${order} the first create`, () => scratch(async ({ env }) => {
+    const { file, issues, comments } = concurrentFilings(env, order)
+    const [a, b] = await Promise.all([file(), file()])
+    assert.deepEqual([a.result, b.result].sort(), ["filed", "known"])
+    assert.equal(a.url, b.url, "both answer with the issue that stays")
+    assert.equal(a.url, `https://github.com/${STORE}/issues/1`)
+    assert.deepEqual(issues.map(({ state, state_reason }) => [state, state_reason]), [["open", undefined], ["closed", "duplicate"]])
+    assert.deepEqual(comments, [[`repos/${STORE}/issues/2/comments`, "Duplicate of #1"]])
+    assert.equal((await readStatus(env)).desk_problem_filed[STORE].length, 1, "the closed duplicate does not count toward the day's cap")
+  }))
+}
+
+test("a missing second filing fails the fixture and clears the pending attempt", () => scratch(async ({ env }) => {
+  const { file } = concurrentFilings(env, "after", 0)
+  await assert.rejects(file(), /waiting for the second issue creation/u)
+  assert.deepEqual((await readStatus(env))[PENDING_KEY], {})
 }))
 
 // ── runFileDeskProblemCli: the detached filer's whole CLI surface, unit-tested directly ───────────
