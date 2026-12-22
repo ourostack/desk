@@ -11,9 +11,17 @@ Independent review is a required engineering input, not a second implementation 
 
 The reviewer uses the current candidate on its channel, the task branch as it stands when the review runs; there is no frozen candidate. Record the head it reviewed, uncommitted diff/content fingerprints and dependency/configuration fingerprints as evidence only, together with the requested outcome, approval and terminal boundaries, prior findings, test selection and available validation evidence. Give the reviewer enough primary source to evaluate the change, with precise exclusions and known unknowns. Distinguish the current reviewed source from historical runs. A reviewer that may experiment in a scratch copy gets the scratch rule for child briefs from `desk:work-orchestration` in its brief.
 
-Use an admitted independent reviewer. RoboRev is a first-class reviewer where the host overlay supplies its supported launcher; invoke that overlay's published skill rather than constructing another generic launcher. Verify the actual backend and effective instructions/plugins, not merely a command name or absent `--agent` flag. A failed, timed-out, cancelled, partial, stale or unavailable review is not an approval.
+## Arrange independent review
 
-If the host cannot launch the required independent reviewer, return the review brief to the authorized parent for review. Do not self-certify and do not invent a fallback reviewer or weaker standard. Reviewer availability does not authorize extra delegation.
+If you're a child implementing the change, return the review brief and evidence to your authorized parent to arrange review. If you're the child reviewer, review the change yourself and report your findings. Do not delegate the review again.
+
+If policy requires a person or a specific reviewer for this review, use only that reviewer. Human approval before merge is a separate step: complete the authorized review now and leave that approval pending.
+
+As the main agent, check the task's delegation rules and the host's subagent tool. When both allow read-only review and no specific reviewer is required, use `superpowers:requesting-code-review` to dispatch a fresh subagent that didn't write the change. This reviewer is admitted without RoboRev. Wait for its report on the current candidate.
+
+For RoboRev, use only the supported launcher in the host overlay's published skill. Verify the actual backend and effective instructions/plugins, not merely a command name or absent `--agent` flag.
+
+If no authorized reviewer can run, keep review open and name the missing permission or capability and the next step. Reviewer availability does not authorize extra delegation. Do not self-certify or invent a fallback reviewer or weaker standard. A failed, timed-out, cancelled, partial, stale or unavailable review is not an approval.
 
 ## Disposition and re-review
 

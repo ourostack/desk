@@ -1,0 +1,1 @@
+Without RoboRev, the [independent review skill](skills/independent-review/SKILL.md) now directs the main agent to start a fresh Superpowers reviewer when the host supports it and delegation is authorized. Any requirement for a specific reviewer or human approval still applies.
