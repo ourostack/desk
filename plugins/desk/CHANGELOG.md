@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1409 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1306, moved by Ouro Current.
+
+`task_create` and `task_update` now require a `pause_reason` to pause work. Quote the operator’s request or give evidence of a blocker. “Eventually” alone leaves the task moving. Use `desk_ready` with `include_paused: true` to see why work stopped.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1408 — 2026-12-22
 
 Fixing a missing `mode` with `task_update` now keeps `local_only: true` for the same named clone, even if you omit the flag or change a relative path to an absolute one. You can still close the task with a local commit.
