@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1412 — 2026-12-22
+
+The existing keeper poll can now reconcile authorized cards with primary lane activity, retry blocked work and request verified card/resource completion through a keyed host binding. A shared, helpable Git compare-and-swap journal keeps concurrent hosts on the same operation without locks or leases. Reconciliation, launches and restarts are off by default. There is no stock durable create-or-restart host binding yet; ordinary app or Shepherd creation must not be enabled as though it were idempotent.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1411 — 2026-12-22
 
 The first `task_update` after an idle restart can now append its log entry without a `desk_status` call and a retry. Writes wait for startup and check the destination again within the same 10 seconds, without repeating a full admission for an unchanged desk.
