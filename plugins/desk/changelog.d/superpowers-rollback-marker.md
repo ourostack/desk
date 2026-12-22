@@ -1,1 +1,0 @@
-Superpowers 7.1.1: when a hook refresh fails, the rollback now removes only directories that still hold the marker file the refresh wrote. Before, on Windows, it could remove a directory someone else had deleted and recreated, because the new one can share the old one's path, creation time and inode ([#2961](https://github.com/ourostack/desk/issues/2961)).
