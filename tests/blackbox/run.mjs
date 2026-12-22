@@ -641,7 +641,8 @@ async function deskTools(ctx, world, session, shared, options) {
   await check(ctx, "friction_add.setup", "tools", async () => {
     const added = await call("friction_add", { body: "The search index rebuild blocked the session for a minute." })
     assert(!added.isError, added.text.slice(0, 300))
-    assert(read("_meta/friction.md").includes("blocked the session for a minute"), "friction_add did not write _meta/friction.md")
+    const noted = added.json.path
+    assert(noted.startsWith("_meta/_friction/") && read(noted).includes("blocked the session for a minute"), "friction_add did not write the entry's file in _meta/_friction/")
   })
   await check(ctx, "friction_add.system_opens_card", "tools", async () => {
     const added = await call("friction_add", { about: "system", title: "Boot output repeats the task list", body: "The boot listed every task twice.", friction_class: "skill" })

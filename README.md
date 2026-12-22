@@ -46,7 +46,7 @@ my-desk/
     menu-fix/              # a task: one outcome
       task.md              # state, next step, links to evidence
       evidence/
-  _meta/friction.md        # what got in the way, so it gets fixed
+  _meta/_friction/         # what got in the way, so it gets fixed
 ```
 
 Desk is the product; **[Agentic Engineering Epoch 3](plugins/desk/docs/agentic-engineering-v3-rfc.md)** is the way of working it carries, and this repository is its home.

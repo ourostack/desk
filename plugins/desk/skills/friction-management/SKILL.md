@@ -5,7 +5,7 @@ description: Use to capture friction about how the agent worked or about Desk it
 
 # Friction management
 
-`$DESK/_meta/friction.md` is the cross-track friction log; each track has `<track>/_friction/*.md`. This skill covers appending new entries during real use, reconciling closed issues, and archiving resolved entries in the same commit via `friction_rollup` and `curator` so the log holds only open entries.
+`$DESK/_meta/_friction/` is the cross-track friction log; each track has `<track>/_friction/`. Each entry is a file of its own. Older entries are in `$DESK/_meta/friction.md`, which is still read and archived from but gets no new ones. This skill covers appending new entries during real use, reconciling closed issues, and archiving resolved entries in the same commit via `friction_rollup` and `curator` so the log holds only open entries.
 
 ## What goes on the corkboard
 
@@ -28,7 +28,7 @@ capture friction close to where it hurts. Pin whenever the operator teaches some
 
 When you notice a recurring rough edge:
 
-1. decide the scope (`system` via `friction_add` with `about: "system"`, else `setup`; default cross-track `_meta/friction.md`, or track-local with `track` + `theme`).
+1. decide the scope (`system` via `friction_add` with `about: "system"`, else `setup`; default cross-track `_meta/_friction/`, or track-local with `track` + `theme`).
 2. capture while fresh using `friction_add`, leading with the concrete cost and root cause:
 
    ```markdown
@@ -40,7 +40,7 @@ When you notice a recurring rough edge:
    **Status**: open.
    ```
 
-3. `friction_add` locks, appends, and commits the entry automatically.
+3. `friction_add` writes the entry's file and commits it.
 
 ## 2. Reconcile and archive in one motion
 
@@ -49,7 +49,7 @@ In the log means open. Clear resolved items atomically:
 - **Already-closed GitHub issues/PRs:** call `friction_rollup` with `{ reconcile: true, apply: true }` to close/ship resolved improvement cards and archive their matching friction entries verbatim in one commit.
 - **Cluster with improvement cards:** call `improvement_update` with `card_keys`, `countermeasure` (or `close_reason`), and `archive_friction: true` to update cards and archive matching entries together.
 - **Entry-only cluster:** call `friction_rollup` with `{ apply: true, archive_cluster: "<cluster_id>", resolution: "<PR URL or disposition>" }`.
-- **Single manual archive:** update ONLY `**Status**: landed in <repo> commit \`<sha>\` (PR #N) — <summary>.` (or `partial` noting what stays open) and move the verbatim entry to `_meta/_archive/friction-YYYY-MM-DD[-<theme>].md` (or `<track>/_friction/_archive/`) in the same commit.
+- **Single manual archive:** update ONLY `**Status**: landed in <repo> commit \`<sha>\` (PR #N) — <summary>.` (or `partial` noting what stays open) and move its file into the `_archive/` beside it (an entry still in an older log becomes a file of its own there) in the same commit.
 
 ## 3. Never delete, never rewrite
 

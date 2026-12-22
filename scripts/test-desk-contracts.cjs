@@ -25,7 +25,7 @@ function contract(label, check) {
   try {
     check();
   } catch (error) {
-    contractFailures.push(`${label}: ${error.message.split("\n", 1)[0]}`);
+    contractFailures.push(`${label}: ${error.message}`);
   }
 }
 

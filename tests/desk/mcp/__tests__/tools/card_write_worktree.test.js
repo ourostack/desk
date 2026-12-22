@@ -50,25 +50,24 @@ test("a card written from a worktree on a feature branch lands on origin/main, a
   const result = await friction_add({ deskRoot: worktree, input: { body: "## 2026-11-12 — worktree write\n\nLands on main." }, schedulePush: noPush })
 
   assert.equal(result.commit, undefined, `committed on the default branch: ${JSON.stringify(result.commit)}`)
-  assert.match(remoteFile(origin, "_meta/friction.md").stdout, /Lands on main\./u, "origin/main holds the card")
+  assert.match(remoteFile(origin, result.path).stdout, /Lands on main\./u, "origin/main holds the card")
   assert.equal(git(worktree, ["rev-parse", "HEAD"]), git(worktree, ["rev-parse", "origin/main"]), "the feature branch has no commit of its own: it fast-forwards to the published one")
   assert.equal(git(worktree, ["status", "--porcelain"]), "", "nothing is left staged in the worktree")
   assert.equal(git(root, ["rev-parse", "HEAD"]), mainHead, "the main checkout's HEAD did not move")
   assert.equal(git(root, ["status", "--porcelain"]), mainStatus, "the main checkout's working tree and index are as they were")
   assert.equal(await fs.readFile(path.join(root, "unrelated.txt"), "utf8"), "not mine\n")
-  await assert.rejects(fs.access(path.join(root, "_meta", "friction.md")), "the main checkout has no copy of the card")
+  await assert.rejects(fs.access(path.join(root, result.path)), "the main checkout has no copy of the card")
 })
 
 test("a second card write from the same worktree lands on origin/main too", async () => {
   const { origin, worktree } = await mainAndWorktree()
-  await friction_add({ deskRoot: worktree, input: { body: "## 2026-11-12 — first\n\nFirst entry." }, schedulePush: noPush })
+  const first = await friction_add({ deskRoot: worktree, input: { body: "## 2026-11-12 — first\n\nFirst entry." }, schedulePush: noPush })
 
   const second = await friction_add({ deskRoot: worktree, input: { body: "## 2026-11-12 — second\n\nSecond entry." }, schedulePush: noPush })
 
   assert.equal(second.commit, undefined, `committed on the default branch: ${JSON.stringify(second.commit)}`)
-  const remote = remoteFile(origin, "_meta/friction.md").stdout
-  assert.match(remote, /First entry\./u)
-  assert.match(remote, /Second entry\./u)
+  assert.match(remoteFile(origin, first.path).stdout, /First entry\./u)
+  assert.match(remoteFile(origin, second.path).stdout, /Second entry\./u)
 })
 
 // Stands in for one git call (matched on its arguments) with a fixed answer; every other call runs for real.
@@ -204,7 +203,7 @@ test("a worktree branch with commits of its own keeps them, and the published ca
   assert.equal(result.commit, undefined)
   assert.equal(git(worktree, ["rev-parse", "HEAD"]), head, "the branch's own commit stays where it was")
   assert.equal(git(worktree, ["diff", "--cached", "--name-only"]), "", "the published card is no longer staged")
-  assert.match(await fs.readFile(path.join(worktree, "_meta", "friction.md"), "utf8"), /Still published\./u, "the card on disk is untouched")
+  assert.match(await fs.readFile(path.join(worktree, result.path), "utf8"), /Still published\./u, "the card on disk is untouched")
 })
 
 // Runs the call for real, then reports it cut off, as a client's timeout would look from the tool.

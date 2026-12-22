@@ -1,5 +1,5 @@
-// Friction rollup: scan all open friction across `_meta/friction.md`, `<track>/_friction/*.md` (excluding `_archive/`)
-// and `_meta/improvement/*.md`, optionally reconcile linked GitHub issues/PRs via ONE batched GraphQL query per repo,
+// Friction rollup: scan all open friction across `_meta/_friction/*.md`, `<track>/_friction/*.md` (excluding `_archive/`), the older
+// `_meta/friction.md` log and `_meta/improvement/*.md`, optionally reconcile linked GitHub issues/PRs via ONE batched GraphQL query per repo,
 // cluster remaining open items by root cause, compute `drain_due`, and atomically archive resolved entries.
 //
 // Also exports `frictionBacklogSummary`, the cheap offline summary `desk_status` embeds with zero network calls.
@@ -16,10 +16,12 @@ import { deskRelativePath } from "../util/paths.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { stageAndCommitFiles, stagingAllowed } from "../tools/_card-commit.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { slugify } from "../util/fm.js"
+import { renameWithRetry } from "../util/rename-retry.js"
 import { updateFileSync } from "../util/update-file.js"
 
 const HOUR_MS = 60 * 60 * 1000
-const DEFAULT_MAX_FILES = 500
+const DEFAULT_MAX_FILES = 5000
 const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024
 const DEFAULT_CLUSTER_LIMIT = 50
 const DEFAULT_GRAPHQL_BATCH = 50
@@ -149,13 +151,24 @@ function contentHash(raw) {
   return createHash("sha256").update(raw.trim()).digest("hex").slice(0, 16)
 }
 
+// The name of a file that holds one entry. No slug has a dot in it, so an older track file, which can hold many, never matches.
+const OWN_FILE = /\.[0-9a-f]{8}\.md$/u
+
+/** The name an entry's own file gets: the date, the title and a hash of the text, so two entries never share a file and the same one is kept once. */
+export function frictionFileName(text, { date, title }) {
+  const slug = [...slugify(title).replace(/^\d{4}-\d{2}-\d{2}-?/u, "")].slice(0, 40).join("").replace(/-+$/u, "")
+  return `${date}-${slug || "untitled"}.${contentHash(text).slice(0, 8)}.md`
+}
+
 /**
  * Splits a friction markdown file into structured entry objects while preserving exact raw blocks and any leading
  * header/identity comment so archiving can reassemble the remaining live entries without modifying surviving text.
  */
 export function parseFrictionMarkdown(text, { filePath, fileMtimeIso = null, track = null }) {
   const normalized = text.replace(/\r\n/gu, "\n")
-  const lines = normalized.split("\n")
+  // A file of its own is one entry whatever its text looks like.
+  const own = OWN_FILE.test(filePath)
+  const lines = own ? [""] : normalized.split("\n")
   const prefixLines = []
   let startLine = 0
 
@@ -181,7 +194,7 @@ export function parseFrictionMarkdown(text, { filePath, fileMtimeIso = null, tra
   }
 
   // Split remaining lines into raw entry blocks on `---` rules and `## ` headings (respecting fenced code blocks).
-  const blocks = []
+  const blocks = own && normalized.trim() !== "" ? [normalized.trim()] : []
   let current = []
   let inFence = false
   const flush = () => {
@@ -278,7 +291,7 @@ export function parseFrictionMarkdown(text, { filePath, fileMtimeIso = null, tra
 }
 
 /**
- * Scans `_meta/friction.md`, `<track>/_friction/*.md` (excluding `_archive/`), and `_meta/improvement/*.md` locally
+ * Scans `_meta/friction.md`, `_meta/_friction/*.md`, `<track>/_friction/*.md` (excluding `_archive/`), and `_meta/improvement/*.md` locally
  * with strict bounds and no network calls.
  */
 export async function scanOpenFriction({
@@ -305,7 +318,7 @@ export async function scanOpenFriction({
   const skipped = { ...cardsRead.skipped }
   const noteSkip = (kind) => { skipped[kind] = (skipped[kind] ?? 0) + 1 }
 
-  // Walk top-level track folders for `<track>/_friction/*.md`, strictly skipping `_archive/` and hidden/meta folders.
+  // Walk `_meta` and the top-level track folders for `_friction/*.md`, strictly skipping `_archive/` and hidden/meta folders.
   let rootEntries = []
   try {
     rootEntries = await fs.readdir(base, { withFileTypes: true })
@@ -315,7 +328,7 @@ export async function scanOpenFriction({
   }
   rootEntries.sort((a, b) => a.name.localeCompare(b.name))
   for (const dirent of rootEntries) {
-    if (!dirent.isDirectory() || dirent.isSymbolicLink() || dirent.name.startsWith("_") || dirent.name.startsWith(".")) continue
+    if (!dirent.isDirectory() || dirent.isSymbolicLink() || (dirent.name !== "_meta" && /^[_.]/u.test(dirent.name))) continue
     const frictionDir = path.join(base, dirent.name, "_friction")
     let dirEntries
     try {
@@ -336,7 +349,7 @@ export async function scanOpenFriction({
         truncated = true
         break
       }
-      fileTargets.push({ abs: path.join(frictionDir, item.name), track: dirent.name })
+      fileTargets.push({ abs: path.join(frictionDir, item.name), track: dirent.name === "_meta" ? null : dirent.name })
     }
     if (truncated) break
   }
@@ -829,35 +842,10 @@ export function clusterOpenFriction({
 // ---------------------------------------------------------------------------
 // Single-motion friction archiving
 
-const SEPARATOR = "\n---\n\n"
-
-/** `text` with `entry` after it, the way every friction file separates its entries. */
-export function appendFriction(text, entry) {
-  return `${text}${text.endsWith("\n") ? "" : "\n"}${SEPARATOR}${entry}`
-}
-
-/** Whether `text` holds `entry` as an entry of its own, after another or as `first`, the way the file began. */
-export function holdsFriction(text, entry, first) {
-  const all = `${text}${SEPARATOR}`
-  return all.startsWith(`${first}${SEPARATOR}`) || all.includes(`${SEPARATOR}${entry}${SEPARATOR}`)
-}
-
 function withUpdatedStatusLine(rawEntry, statusText) {
   const statusLine = `**Status**: ${statusText}`
   if (STATUS_LINE.test(rawEntry)) return rawEntry.replace(STATUS_LINE, `$1${statusText}`)
   return `${rawEntry.trimEnd()}\n\n${statusLine}`
-}
-
-function archiveTargetPath({ deskRoot, personPrefix, sourceRelPath, dateStr, theme }) {
-  const base = safeBaseDir(deskRoot, personPrefix)
-  const cleanTheme = theme ? `-${theme.replace(/[^a-z0-9-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40)}` : ""
-  const fileName = `friction-${dateStr}${cleanTheme}.md`
-  const relFromBase = personPrefix === "" ? sourceRelPath : sourceRelPath.replace(new RegExp(`^${personPrefix}/`, "u"), "")
-  const trackMatch = /^([^/]+)\/_friction\//u.exec(relFromBase)
-  if (trackMatch !== null) {
-    return path.join(base, trackMatch[1], "_friction", "_archive", fileName)
-  }
-  return path.join(base, "_meta", "_archive", fileName)
 }
 
 export async function archiveFrictionEntries({
@@ -865,8 +853,6 @@ export async function archiveFrictionEntries({
   personPrefix = "",
   targets,
   statusTextFor,
-  archiveTheme = "",
-  now = new Date(),
   spawnGit = spawnSync,
   schedulePush = schedulePushDefault,
   commit = true,
@@ -879,7 +865,6 @@ export async function archiveFrictionEntries({
   }
   const base = safeBaseDir(deskRoot, personPrefix)
   if (base === null) return { status: "refused", result: "invalid_location", archived_count: 0, modified_paths: [] }
-  const dateStr = new Date(now).toISOString().slice(0, 10)
 
   const byFile = new Map()
   for (const target of targets) {
@@ -907,37 +892,45 @@ export async function archiveFrictionEntries({
 
   const modifiedRelPaths = new Set(extraCommitPaths)
   let archivedCount = 0
-  const heading = (rel) => `# Friction archive — ${dateStr}${archiveTheme ? ` (${archiveTheme})` : ""}\n\nEntries moved verbatim from \`${rel}\` after resolution.`
 
   for (const { rel, abs } of absFilesToTouch) {
     const read = await readRegularFileBounded(abs, DEFAULT_MAX_FILE_BYTES)
     if (!read.ok) continue
     const wanted = new Map(byFile.get(rel).map((target) => [target.hash, target]))
-    // The open entries to move, and what stays.
-    const split = (text) => {
-      const { prefix, entries } = parseFrictionMarkdown(text, { filePath: rel, fileMtimeIso: read.mtimeIso })
-      const leaves = (entry) => wanted.has(entry.hash) && !entry.closed
-      return { moved: entries.filter(leaves), left: [prefix, entries.filter((entry) => !leaves(entry)).map((entry) => entry.raw).join("\n\n---\n\n")].filter((part) => part !== "").join("\n\n") }
-    }
-    const { moved } = split(read.text)
+    const leaves = (entry) => wanted.has(entry.hash) && !entry.closed
+    const parse = (text) => parseFrictionMarkdown(text, { filePath: rel, fileMtimeIso: read.mtimeIso })
+    const moved = parse(read.text).entries.filter(leaves)
     if (moved.length === 0) continue
+    const settled = (raw, entry) => `${withUpdatedStatusLine(raw.trimEnd(), statusTextFor(entry, wanted.get(entry.hash)))}\n`
 
-    // The archive is written first, so stopping between the two leaves an entry in both files; one already there is not added again.
-    const destAbs = archiveTargetPath({ deskRoot, personPrefix, sourceRelPath: rel, dateStr, theme: archiveTheme })
-    await fs.mkdir(path.dirname(destAbs), { recursive: true })
-    updateFileSync(destAbs, (text) => {
-      const start = text ?? heading(rel)
-      const next = moved
-        .map((entry) => withUpdatedStatusLine(entry.raw, statusTextFor(entry, wanted.get(entry.hash))))
-        .filter((entry) => !start.includes(entry))
-        .reduce((all, entry) => appendFriction(all, `${entry}\n`), start)
-      return next === start ? null : next
-    }, { mode: 0o666 })
-    updateFileSync(abs, (text) => {
-      const { moved: found, left } = split(text ?? "")
-      return found.length === 0 ? null : left === "" ? "" : `${left}\n`
-    })
-    modifiedRelPaths.add(rel).add(posixRel(deskRoot, destAbs))
+    // `<track>/_friction/x.md` and `_meta/_friction/x.md` go to the `_archive` beside them, and entries of `_meta/friction.md` to `_meta/_friction/_archive`.
+    const folder = path.dirname(abs)
+    const archive = path.join(path.basename(folder) === "_friction" ? folder : path.join(folder, "_friction"), "_archive")
+    await fs.mkdir(archive, { recursive: true })
+    if (OWN_FILE.test(rel)) {
+      const dest = path.join(archive, path.basename(abs))
+      try {
+        renameWithRetry(abs, dest)
+      } catch (error) {
+        if (error.code === "ENOENT") continue // Another session archived it first.
+        throw error
+      }
+      updateFileSync(dest, (text) => settled(text, moved[0]), { newestWins: true })
+      modifiedRelPaths.add(posixRel(deskRoot, dest))
+    } else {
+      // An older log with many entries. Each gets its own archive file first, so stopping halfway leaves an entry in both places, never in neither.
+      for (const entry of moved) {
+        const dest = path.join(archive, frictionFileName(entry.raw, { date: entry.timestamp.slice(0, 10), title: entry.title }))
+        updateFileSync(dest, () => settled(entry.raw, entry), { mode: 0o666, newestWins: true })
+        modifiedRelPaths.add(posixRel(deskRoot, dest))
+      }
+      updateFileSync(abs, (text) => {
+        const { prefix, entries } = parse(text ?? "")
+        const left = [prefix, entries.filter((entry) => !leaves(entry)).map((entry) => entry.raw).join("\n\n---\n\n")].filter((part) => part !== "").join("\n\n")
+        return entries.some(leaves) ? left && `${left}\n` : null
+      })
+    }
+    modifiedRelPaths.add(rel)
     archivedCount += moved.length
   }
 
@@ -1066,8 +1059,6 @@ export async function rollupFriction({
       personPrefix,
       targets: cluster.friction_refs,
       statusTextFor: () => resolution.trim(),
-      archiveTheme: cluster.theme,
-      now,
       spawnGit,
       schedulePush,
       commit: true,
@@ -1133,7 +1124,6 @@ export async function rollupFriction({
               ? `reconciled — improvement card ${target.settled_card.key} already ${target.settled_card.state}${target.settled_card.countermeasure ? ` (${target.settled_card.countermeasure})` : ""}.`
               : `reconciled — linked GitHub issue already closed (${target.resolved_urls.join(", ")}).`
         ),
-        archiveTheme: "reconciled",
         now,
         spawnGit,
         schedulePush,

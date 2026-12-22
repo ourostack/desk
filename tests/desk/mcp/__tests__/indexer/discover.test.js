@@ -221,6 +221,7 @@ test("isIndexable matches the intended set", () => {
   assert.equal(isIndexable("_meta/tips/x.md"), true)
   assert.equal(isIndexable("tips/x.md"), false)
   assert.equal(isIndexable("trackA/tips/x.md"), true)
+  assert.equal(isIndexable("_meta/_friction/foo.md"), true)
   assert.equal(isIndexable("trackA/_friction/foo.md"), true)
   assert.equal(isIndexable("trackA/_friction/foo.txt"), false)
   assert.equal(isIndexable("trackA/notes.md"), false)
@@ -271,6 +272,11 @@ test("classify is purely path-driven", () => {
     task_slug: null,
   })
   assert.deepEqual(classify("_meta/friction.md"), {
+    kind: "friction",
+    track: null,
+    task_slug: null,
+  })
+  assert.deepEqual(classify("_meta/_friction/2026-12-22-slow.0123abcd.md"), {
     kind: "friction",
     track: null,
     task_slug: null,
