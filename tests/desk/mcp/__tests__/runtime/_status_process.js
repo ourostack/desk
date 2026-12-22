@@ -31,6 +31,14 @@ const record = (value) => {
 const children = new Set()
 const readers = new Set()
 let maxReaders = 0
+const originalExecFile = childProcess.execFile
+childProcess.execFile = (file, args, ...rest) => {
+  // Keep the canonical shared identity while confining every journal transport to the fixture's bare repository.
+  const local = process.env.DESK_STATUS_FIXTURE_ORIGIN
+  const argv = file === "git" && ["ls-remote", "fetch", "push"].some((command) => args.includes(command)) && local
+    ? args.map((arg) => arg === "origin" ? local : arg) : args
+  return originalExecFile(file, argv, ...rest)
+}
 const originalFork = childProcess.fork
 childProcess.fork = (file, args, options) => {
   const reader = String(file).endsWith("status-inspection-child.js")

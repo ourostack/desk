@@ -1,6 +1,6 @@
 // The focused task card of a stalled session: where its card is, whether the card says the session may rest, and the nudge text.
 // This file imports only `node:` built-ins and Desk's lifecycle list: the poller runs from a bare checkout with no installed
-// dependencies, so it cannot use the card parser (gray-matter) or the blocker reader in desk/active-tasks.js, and reads the three
+// dependencies, so it cannot use the card parser (gray-matter) or the blocker reader in desk/active-tasks.js, and reads the
 // frontmatter keys and the blocker it needs itself.
 // Shared by the poller (`stalled.js`, run by an always-on agent runtime) and by Desk's own fallback in a session (`desk_status`
 // and the first reply, see docs/stalled-nudges.md). Nothing here writes.
@@ -66,12 +66,12 @@ export function findFocusedCard(bases, { track, slug }) {
   return null
 }
 
-/** `{ data: { status, nudge, updated }, content }` from a card's text: the top-level frontmatter keys Desk reads here, and the body. */
+/** `{ data: { status, paused, nudge, updated }, content }` from a card's text: the top-level frontmatter keys Desk reads here, and the body. */
 function parseCard(raw) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/u.exec(raw)
   const data = {}
   for (const line of (match?.[1] ?? "").split(/\r?\n/u)) {
-    const pair = /^(status|nudge|updated):[ \t]*(.*?)[ \t]*$/u.exec(line)
+    const pair = /^(status|paused|nudge|updated):[ \t]*(.*?)[ \t]*$/u.exec(line)
     if (pair === null) continue
     const value = pair[2].replace(/^(['"])(.*)\1$/u, "$2")
     data[pair[1]] = value
@@ -133,6 +133,7 @@ export function namesHumanGate(blocker, now) {
 export function cardRestReason(card, now) {
   const status = cardStatus(card)
   if (card.archived || TERMINAL_STATES.includes(status)) return `the card is ${card.archived ? "archived" : status}`
+  if (status === "paused" || status === "drafting" || String(card.data.paused).toLowerCase() === "true") return `the card is ${status === "drafting" ? status : "paused"}`
   if (String(card.data.nudge).toLowerCase() === "false") return "the card says nudge: false"
   if (status === "collaborating") return "the card is collaborating: it waits for a person's approval"
   const blocker = blockerOf(card.content)

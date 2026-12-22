@@ -98,7 +98,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     const t = now()
     let identity
     try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], now: t }), now: t, identity }
+    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, identity }
     try { return await run(args) } catch (error) {
       /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
       if (typeof error?.keepersConfigInvalid !== "string") throw error
@@ -189,10 +189,10 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }, async (input) => {
         return runLaunch({ missionPath: input.mission, workspace: input.workspace, desk: input.desk, repo: input.repo, host: input.host, timeoutMs: input["timeout-ms"], now: now(), env })
       }),
-      command("keepers check", { effect: "private", summary: "Show this host's heartbeat and list what needs a job: expired or endlessly renewed waits, unverified endings, unfinished card work and a silent peer.", flags: { config: CONFIG } }, async (input) => {
+      command("keepers check", { effect: "private", summary: "Show heartbeat, unfinished work and peer findings; preview configured card reconciliation without dispatching it.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
       }),
-      command("keepers poll", { effect: "private", summary: "Run the keeper check, publish this host's heartbeat and print at most one bounded wake for the owner session when actionable findings are unacknowledged.", flags: { config: CONFIG, state: STATE } }, async (input) => {
+      command("keepers poll", { effect: "private", summary: "Reconcile configured cards with observed lanes, publish heartbeat and print the remaining keeper wake. Reconciliation and lane launches are off by default.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => pollKeepers({ ...args, ackCommand, ackFlags: ackFlags(input, args.paths) })), { script, env })
       }),
       command("keepers ack", ACK("keeper", {}), (input) => {

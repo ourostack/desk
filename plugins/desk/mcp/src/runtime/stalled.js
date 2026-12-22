@@ -12,6 +12,10 @@ import { drainPaths, drainsHome, readDrainConfig } from "./drains.js"
 import { NUDGE_PREFIX, cardBases, cardRestReason, cardStatus, findFocusedCard, nudgeText } from "./focused-card.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { copilotHome, endsWithFinalReport, findFocus, lastActivity, openWork, readWorkspaceFile, sessionStateDir } from "./session-activity.js"
+import { keeperPaths, readKeeperConfig } from "./keepers.js"
+import { readKeeperInputs } from "./keeper-inputs.js"
+import { reconcileKeeperWork } from "./keeper-reconcile.js"
+import { redactCredentialLikeText } from "../util/redact.js"
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
@@ -137,7 +141,7 @@ async function assessSession({ id, dir, now, config, database, drainSessions, st
   const rest = cardRestReason(card, now)
   if (rest !== null) return leave(rest, { focusCache, card: `${track}/${slug}` })
   if (state?.nudgedStretch === last.ms) return leave("it was already nudged for this idle stretch", { focusCache, card: `${track}/${slug}` })
-  return { ...base, verdict: "nudge", reason: "its focused card is unfinished and nothing is running", card: `${track}/${slug}`, track, slug, cardStatus: cardStatus(card), idle, stretch: last.ms, focusCache }
+  return { ...base, verdict: "nudge", reason: "its focused card is unfinished and nothing is running", card: `${track}/${slug}`, cardFile: card.file, track, slug, cardStatus: cardStatus(card), idle, stretch: last.ms, focusCache }
 }
 
 /** Check every session under the app's session folder. */
@@ -186,7 +190,7 @@ export async function stalledStatus({ paths, now, env, homeDir, database }) {
   const config = readStalledConfig(paths.config)
   const states = { sessions: readStates(paths.state).sessions ?? {} }
   const { results, database: db } = await assessSessions({ now, config, env, states, homeDir, drainSessions: drainSessionsOf(env), database })
-  return { checked: results.filter((result) => result.early !== true).map(({ focusCache, stretch, early, ...result }) => result), status: statusLines(results, db) }
+  return { checked: results.filter((result) => result.early !== true).map(({ focusCache, stretch, early, cardFile, ...result }) => result), status: statusLines(results, db) }
 }
 
 /**
@@ -194,10 +198,30 @@ export async function stalledStatus({ paths, now, env, homeDir, database }) {
  * lands, so a runner that holds it (the session still has the last wake queued) leaves exactly one nudge waiting. A session that
  * got going again drops its offer, and the next idle stretch may be nudged once more.
  */
-export async function pollStalled({ paths, now, ackCommand, ackFlags, env, homeDir, database }) {
+export async function pollStalled({ paths, now, ackCommand, ackFlags, env, homeDir, database, reconcileImpl = reconcileKeeperWork }) {
   const config = readStalledConfig(paths.config)
   const states = { sessions: readStates(paths.state).sessions ?? {} }
-  const { results, ids, database: db } = await assessSessions({ now, config, env, states, homeDir, drainSessions: drainSessionsOf(env), database })
+  const { results, ids, database: db } = await assessSessions({
+    now, config, env, states, homeDir, drainSessions: drainSessionsOf(env), database,
+  })
+  const files = new Set(results.filter((result) => result.verdict === "nudge").map((result) => path.resolve(result.cardFile)))
+  let reconciliation = null
+  const reconcileErrors = []
+  if (files.size > 0) {
+    try {
+      const keeper = readKeeperConfig(keeperPaths({ env }).config)
+      if (keeper.reconcile?.mode === "act") reconciliation = await reconcileImpl({
+        config: keeper, inputs: readKeeperInputs({ desks: keeper.desks ?? [], now, includeReconcile: true, files }), now, env,
+      })
+    } catch (error) {
+      reconcileErrors.push({ code: "stalled_keeper_unavailable", error: `Run drains keepers check after repairing the keeper config or host binding: ${redactCredentialLikeText(error.keepersConfigInvalid ?? error.message)}` })
+    }
+  }
+  const managed = new Set(reconciliation?.mode === "act" ? reconciliation.managed.map((entry) => path.resolve(entry.root, entry.card, "task.md")) : [])
+  for (const result of results) if (result.verdict === "nudge" && managed.has(path.resolve(result.cardFile))) {
+    result.verdict = "leave"
+    result.reason = "the keeper's card reconciler handled this card on this poll"
+  }
   const next = { sessions: {} }
   const wakes = []
   for (const id of ids) {
@@ -216,8 +240,8 @@ export async function pollStalled({ paths, now, ackCommand, ackFlags, env, homeD
     wakes.push({ id, name: `stalled card: ${result.name}`, session: result.session, message: nudgeText({ track: result.track, slug: result.slug, status: result.cardStatus, idle: result.idle }), replaces: NUDGE_PREFIX, done: [...ackCommand, "stalled", "ack", "--session", result.session, "--wake", id, ...ackFlags] })
   }
   const saved = savePolled(paths.state, states.sessions, next.sessions, "sessions")
-  const errors = Object.entries(saved.states).filter(([, state]) => state.lastError).map(([session, state]) => ({ session, error: state.lastError }))
-  return { at: new Date(now).toISOString(), wakes: wakes.filter((wake) => !saved.moved.has(wake.session)), errors, status: statusLines(results, db) }
+  const errors = [...reconcileErrors, ...Object.entries(saved.states).filter(([, state]) => state.lastError).map(([session, state]) => ({ session, error: state.lastError }))]
+  return { at: new Date(now).toISOString(), wakes: wakes.filter((wake) => !saved.moved.has(wake.session)), errors, status: statusLines(results, db), ...(reconciliation === null ? {} : { reconciliation }) }
 }
 
 /** Record how a wake went. A delivery that landed ends the idle stretch's nudge for good; a failed one keeps the wake offered. A wake that is not the one offered last is left alone. */
