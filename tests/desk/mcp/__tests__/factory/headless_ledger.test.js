@@ -967,12 +967,28 @@ test("a reservation still counts when another process has a newer change pending
 }))
 
 test("processes reserving at once are each counted exactly once", () => scratch(async (env, root) => {
-  await reserve(env, "evaluate", at(0, 1))
+  const first = await reserve(env, "evaluate", at(0, 1))
   const module = new URL("../../../../../plugins/desk/mcp/src/factory/headless-ledger.js", import.meta.url).href
-  const script = `const { reserveAgentLaunch } = await import(${JSON.stringify(module)})
-for (let round = 0; round < 5; round += 1) console.log((await reserveAgentLaunch(process.env, { kind: "evaluate", now: ${at(0, 2)} })).state)`
+  const script = `const module = ${JSON.stringify(module)}
+const { createHeadlessLedger } = await import(module)
+const { readStatus, updateStatus } = await import(new URL("./outbox.js", module))
+let cause
+const observe = (fn) => async (...args) => {
+  try { return await fn(...args) } catch (error) {
+    if (error instanceof Error) cause = [fn.name, error.code, error.syscall, error.stack.split("\\n")[1]]
+    throw error
+  }
+}
+const { reserveAgentLaunch } = createHeadlessLedger({ readStatus: observe(readStatus), updateStatus: observe(updateStatus) })
+for (let round = 0; round < 5; round += 1) {
+  cause = undefined
+  const { state, token } = await reserveAgentLaunch(process.env, { kind: "evaluate", now: ${at(0, 2)} })
+  console.log(JSON.stringify({ state, revision: token?.revision, cause }))
+}`
   const runs = await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env })))
-  assert.deepEqual(runs.flatMap(({ stdout }) => stdout.trim().split("\n")), Array(20).fill("reserved"))
+  const results = runs.flatMap(({ stdout }) => stdout.trim().split("\n").map(line => JSON.parse(line)))
+  assert.deepEqual(results.map(result => result.state), Array(20).fill("reserved"), JSON.stringify(results.filter(result => result.state !== "reserved")))
+  assert.deepEqual(results.map(result => result.revision).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => first.token.revision + i + 1))
   assert.equal((await ledgerOf(root)).spent, 21)
 }))
 
