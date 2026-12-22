@@ -1,0 +1,1 @@
+If Git refuses a commit because the push worker’s private index is busy, Desk tries that commit once more if the lock has cleared. When a cherry-pick fails with a fatal error, Desk keeps the batch local and reports the Git error instead of calling it a merge conflict.
