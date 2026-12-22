@@ -275,7 +275,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     scope: {
       type: "string",
       enum: ["personal", "desk", "team"],
-      description: "Whose behaviour the lesson changes. \"personal\": this person's preference, in their AGENTS.md. \"desk\": how Desk's tools or an installed plugin's skills behave; needs `owner`. \"team\": every teammate's agents in a shared repository; needs `source`.",
+      description: "Whose behaviour the lesson changes. \"personal\": this person's preference, on their LESSONS.md shelf. \"desk\": how Desk's tools or an installed plugin's skills behave; needs `owner`. \"team\": every teammate's agents in a shared repository; needs `source`.",
     },
     topic: text("The rule's short name, on one line; a later lesson with the same topic replaces it."),
     body: text("The rule, on one line."),

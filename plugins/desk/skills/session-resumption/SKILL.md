@@ -115,7 +115,7 @@ required_mcps:
 
 **Missing transport:** report the missing key and the actual capability affected, without guessing a cause from absence alone. Determine whether an already-authorized, trusted alternative provides the same needed data or action with the required identity, scope and effect visibility. If so, resume the same task and record the alternative and its limitations in the mapped progress record; do not claim the MCP loaded or the helper repaired.
 
-If no permitted path provides a required capability, hold only the dependent work and name the exact gap and attempted recovery. Continue independent safe work. A required host-recovery or sole-writer condition above cannot be replaced by a convenient transport. Never bypass actual authentication or access denials, source-trust checks, protected mutations or conflicting writers. Do not create a maintenance child, tooling branch or new task because resumption encountered a missing MCP.
+If no permitted path provides a required capability, hold only the dependent work and name the exact gap and attempted recovery. Continue independent safe work. A required host-recovery or sole-writer condition above cannot be replaced by a convenient transport. Never bypass actual authentication or access denials, source-trust checks, protected mutations or conflicting writers. A missing MCP is fixed in its own lane (`desk-problem` step 3), not in this task.
 
 if the iteration doc has no `required_mcps:` field, there is nothing to check here — go on and re-enter the phase.
 
