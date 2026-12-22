@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import * as path from "node:path"
 import { localMember } from "./crew-member.js"
-import { crewWorkspace } from "./crew-roster.js"
+import { crewWorkspace, isCrewWorkspace } from "./crew-roster.js"
 import { readMachineDesks, resolveMachineDesk } from "./machine-desks.js"
 import { personPrefix } from "../util/paths.js"
 import { isHosted } from "../runtime/hosted.js"
@@ -32,7 +32,7 @@ const linked = file => {
 
 export function needsMember(root) {
   return linked(path.join(root, "_meta")) || linked(path.join(root, "_meta", "desks.md")) ||
-    crewWorkspace(root).crew || Boolean(stat(path.join(root, "_meta", "crew.json")))
+    isCrewWorkspace(root)
 }
 
 function scope(desk, { env, homeDir, person }) {

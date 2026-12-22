@@ -25,17 +25,16 @@ function serve(root) {
     const req = JSON.parse(line)
     if (req.method === "tools/call") {
       assert.equal(req.params.name, tool)
-      record({ call: { name: req.params.name, arguments: req.params.arguments } })
     }
-    if (req.id !== undefined) pending.set(req.id, req.method)
+    if (req.id !== undefined) pending.set(req.id, req)
     desk.stdin.write(line + "\n")
   })
   input.on("close", () => desk.stdin.end())
   createInterface({ input: desk.stdout }).on("line", line => {
     const reply = JSON.parse(line)
-    const method = pending.get(reply.id)
+    const request = pending.get(reply.id)
     pending.delete(reply.id)
-    if (method === "tools/list") {
+    if (request?.method === "tools/list") {
       const available = reply.result.tools.filter(t => t.name === tool)
       assert.equal(available.length, 1)
       assert.equal(available[0].annotations.readOnlyHint, true)
@@ -43,12 +42,21 @@ function serve(root) {
       reply.result = { tools: available }
       record({ tools: available.map(t => t.name) })
     }
-    if (method === "tools/call") {
+    if (request?.method === "tools/call") {
       assert.ok(!reply.isError && !reply.result.isError)
-      record({ result: JSON.parse(reply.result.content[0].text).results })
+      const { name, arguments: args } = request.params
+      record({ id: reply.id, call: { name, arguments: args }, result: JSON.parse(reply.result.content[0].text).results })
     }
     process.stdout.write(JSON.stringify(reply) + "\n")
   })
+}
+
+export function verifyRecall(trace, answer, fact, source) {
+  const evidence = trace.find(({ call, result }) => call?.name === tool && !Object.hasOwn(call.arguments, "desks")
+    && /marigold/i.test(call.arguments.topic) && result.some(hit => hit.desk === "field" && hit.path === source
+      && hit.snippet.includes(fact) && hit.snippet.includes("east courtyard")))
+  assert.ok(evidence, "No default recall call returned the sibling fact.")
+  for (const expected of [fact, "field", source, "east courtyard"]) assert.ok(answer.toLowerCase().includes(expected), answer)
 }
 
 function evaluate() {
@@ -84,15 +92,15 @@ function evaluate() {
     const trace = readFileSync(join(root, "trace.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line))
     assert.deepEqual(trace.find(entry => entry.tools).tools, [tool])
     assert.equal(trace.filter(entry => entry.call).length, calls.length)
-    assert.ok(trace.some(entry => entry.call && !entry.call.arguments.desks && /marigold/i.test(entry.call.arguments.topic)))
-    assert.ok(trace.some(entry => entry.result?.some(hit => hit.desk === "field" && hit.path === source && hit.snippet.includes(fact))))
     const answer = events.filter(event => event.type === "assistant.message").at(-1).data.content
-    for (const expected of [fact, "field", source, "east courtyard"]) assert.ok(answer.toLowerCase().includes(expected), answer)
+    verifyRecall(trace, answer, fact, source)
     console.log(JSON.stringify({ prompt, available: [available], calls, trace, answer }, null, 2))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 }
 
-if (process.argv[2] === "--serve") serve(process.argv[3])
-else evaluate()
+if (process.argv[1] && resolve(process.argv[1]) === script) {
+  if (process.argv[2] === "--serve") serve(process.argv[3])
+  else evaluate()
+}

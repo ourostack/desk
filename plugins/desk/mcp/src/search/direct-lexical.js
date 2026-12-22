@@ -1,19 +1,61 @@
 import Database from "../db/sqlite.js"
-import { discover } from "../indexer/discover.js"
+import { describeFiles, listFiles } from "../indexer/discover.js"
+import { readGitTimestampContextAsync } from "../desk/freshness.js"
 import { chunkBody } from "../indexer/chunk.js"
 import { isTombstoned, loadTombstoneLedger } from "../artifacts/tombstones.js"
 import { deskPluginRoot } from "../package-metadata.js"
-import { indexedSearch, indexedTimeline } from "../tools/search.js"
+import { buildFtsQuery, indexedSearch, indexedTimeline, termCoverage } from "../tools/search.js"
+
+// Keep source bodies for one batch (or one larger document), not the entire checkout. Resolve dates once
+// so a desk with thousands of undated notes still takes just one Git log and status.
+async function* batches(deskRoot, options) {
+  const files = await listFiles(deskRoot, options)
+  const gitContext = await readGitTimestampContextAsync(deskRoot, files.map(file => file.path), options)
+  for (let start = 0; start < files.length;) {
+    let end = start + 1, bytes = files[start].size
+    while (end < files.length && bytes + files[end].size <= 256 * 1024 && end - start < 64) bytes += files[end++].size
+    yield await describeFiles(deskRoot, files.slice(start, end), { ...options, gitContext })
+    start = end
+  }
+}
+
+// File-only queries return one section per document. Do not build a second full-text copy of a desk:
+// keep its best evidence for this request and the card metadata used to rank it. FTS still checks the match.
+function candidateChunks(body, terms) {
+  if (terms === null) return chunkBody(body).slice(0, 1)
+  let best, most = 0
+  for (const chunk of chunkBody(body)) {
+    const count = termCoverage(chunk.text, terms)
+    if (count > most) {
+      best = chunk
+      most = count
+      if (most === terms.size) break
+    }
+  }
+  return best ? [best] : []
+}
+
+// Skip parsing files that cannot contribute a hit. Keep task and log metadata for freshness, and let
+// the tokenizer decide about diacritics and compound terms rather than dropping those candidates.
+function possibleMatch(terms) {
+  const wanted = [...terms]
+  return (rel, raw) => {
+    if (/(?:^|\/)(?:task|log)\.md$/u.test(rel) || /[^\x00-\x7f]/u.test(raw)) return true
+    const lower = raw.toLowerCase()
+    return wanted.some(term => term.includes("_") || lower.includes(term))
+  }
+}
 
 /**
  * Read the desk's files afresh into a disposable in-memory corpus and search it with the same FTS5 tokenizer, BM25 and
  * query serialization as the search engine. Serves searches made before the session's search engine has started.
  * Recovery opts into strict discovery; ordinary pre-engine searches keep tolerant reads.
  */
-export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to }, { strict = false, person } = {}) {
+export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to }, { strict = false, person, shortlist = false } = {}) {
   signal?.throwIfAborted()
   const tombstones = await loadTombstoneLedger({ pluginRoot: deskPluginRoot() })
-  const documents = await discover(deskRoot, { signal, strict, person })
+  const terms = String(query ?? "").trim() ? new Set(buildFtsQuery(query).terms.map(term => term.toLowerCase())) : null
+  const includeRaw = shortlist && terms ? possibleMatch(terms) : null
   const db = new Database(":memory:")
   try {
     db.exec(`
@@ -28,20 +70,22 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
     `)
     const addDoc = db.prepare("INSERT INTO docs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     const addChunk = db.prepare("INSERT INTO chunks (doc_id, chunk_index, text, heading) VALUES (?, ?, ?, ?)")
-    db.transaction(() => {
-      let id = 0
+    let id = 0
+    const addBatch = db.transaction(documents => {
       for (const doc of documents) {
         signal?.throwIfAborted()
         if (isTombstoned(tombstones, doc)) continue
         const encodedLogEntries = doc.log_entries?.length ? JSON.stringify(doc.log_entries) : null
         addDoc.run(++id, doc.path, doc.kind, doc.track, doc.task_slug, doc.status,
           doc.updated_at, doc.snapshot_date ?? null, encodedLogEntries, Number(doc.is_archived), JSON.stringify(doc.frontmatter))
-        for (const [index, chunk] of chunkBody(doc.body).entries()) {
+        const chunks = shortlist ? candidateChunks(doc.body, terms) : chunkBody(doc.body)
+        for (const [index, chunk] of chunks.entries()) {
           addChunk.run(id, index, chunk.text, chunk.heading)
         }
       }
-      db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
-    })()
+    })
+    for await (const documents of batches(deskRoot, { signal, strict, person, includeRaw })) addBatch(documents)
+    if (terms !== null) db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
     signal?.throwIfAborted()
     const search = kind === "timeline" ? indexedTimeline : indexedSearch
     const result = await search({

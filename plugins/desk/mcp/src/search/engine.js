@@ -104,7 +104,7 @@ function fuseRankings(lists, limit) {
       const entry = fused.get(result.path)
       const add = 1 / (FUSION_K + rank + 1)
       if (entry === undefined) fused.set(result.path, { ...result, score: add })
-      else fused.set(result.path, { ...entry, score: entry.score + add, match: "meaning_and_exact_words" })
+      else fused.set(result.path, { ...entry, matched_terms: entry.matched_terms ?? result.matched_terms, score: entry.score + add, match: "meaning_and_exact_words" })
     })
   }
   return [...fused.values()].map((result) => ({ ...result, score: Number(result.score.toFixed(6)) }))

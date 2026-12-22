@@ -168,7 +168,7 @@ function clampLimit(limit) {
  * Returns `{ matchExpr, terms }` where `matchExpr` is what we feed to MATCH
  * and `terms` is the raw token list used for snippet centering.
  */
-function buildFtsQuery(query) {
+export function buildFtsQuery(query) {
   const terms = (query ?? "")
     .split(/[^A-Za-z0-9_]+/)
     .map((t) => t.trim())
@@ -178,6 +178,14 @@ function buildFtsQuery(query) {
   // join with OR for a relaxed lexical match.
   const matchExpr = terms.map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ")
   return { matchExpr, terms }
+}
+
+// Use the whole section, not the cropped snippet. Two desks' local BM25 ranges say nothing about each other.
+export function termCoverage(text, terms) {
+  const words = ` ${text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}\p{Co}]+/gu, " ")} `
+  let count = 0
+  for (const term of terms) if (words.includes(` ${term.replace(/_+/gu, " ").trim()} `)) count++
+  return count
 }
 
 // ---------------------------------------------------------------------------
@@ -522,12 +530,18 @@ async function acrossDesks(context, desks, kind, input) {
   if (answers.length === 1 && !reply.results) return reply
   const results = answers.flatMap(({ target, result }) => result.results.map((hit, rank) => ({ hit: { ...hit, desk: target.name }, rank })))
   if (answers.length > 1) {
-    // Fused meaning ranks and raw BM25 scores have different scales. Interleave those lists by rank.
     if (timeline) results.sort(({ hit: a }, { hit: b }) => comparableUpdatedAt(b).localeCompare(comparableUpdatedAt(a)) || a.path.localeCompare(b.path))
-    else if (recall && reply.search_mode !== "exact_words") {
-      results.sort((a, b) => a.rank - b.rank || Number(a.hit.match === "meaning") - Number(b.hit.match === "meaning"))
-      reply.search_mode = "meaning_and_exact_words"
-    } else results.sort(({ hit: a }, { hit: b }) => b.score - a.score || a.path.localeCompare(b.path))
+    else {
+      // Prefer broader evidence, then interleave by local rank. A single matching section has zero local
+      // BM25 after normalization, and meaning ranks are on another scale altogether.
+      const terms = new Set(buildFtsQuery(recall ? input.topic : input.query).terms.map(term => term.toLowerCase()))
+      for (const { hit, rank } of results) {
+        const matched = hit.matched_terms ?? termCoverage(hit.snippet, terms)
+        hit.score = (matched + 1 / (rank + 1)) / (terms.size + 1)
+      }
+      results.sort(({ hit: a }, { hit: b }) => b.score - a.score || a.path.localeCompare(b.path))
+      if (recall && reply.search_mode !== "exact_words") reply.search_mode = "meaning_and_exact_words"
+    }
   }
   const files = answers.filter(({ target }) => target !== current)
   if (recall && files.length) {
@@ -558,6 +572,7 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
   const now = opts?.now ?? Date.now()
 
   const { matchExpr, terms } = buildFtsQuery(query)
+  const distinctTerms = new Set(terms.map(term => term.toLowerCase()))
   const filter = buildDocsFilter(filters)
   // desk_search default: active. Day-to-day signal; archive on opt-in.
   const scopeFilter = resolveScopeFilter(scope, "active")
@@ -610,6 +625,7 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
         updated_at: row.updated_at,
         ...enriched.extra,
         snippet: makeSnippet(row.text, terms),
+        matched_terms: termCoverage(row.text, distinctTerms),
         score,
         score_breakdown: breakdown,
       })

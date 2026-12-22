@@ -128,16 +128,13 @@ export async function listFiles(deskRoot, { signal, strict, changed = null, pers
 }
 
 /** Reads and describes `files` from listFiles. A file that cannot be read is left out. */
-export async function describeFiles(deskRoot, files, { signal, strict, person }) {
+export async function describeFiles(deskRoot, files, { signal, strict, person, gitContext, includeRaw }) {
   const results = []
   for (const file of files) {
-    const desc = await describeDoc(file, signal, strict)
+    const desc = await describeDoc(file, signal, strict, includeRaw)
     if (desc) results.push(desc)
   }
-  // Git's log and large status queries span a whole repository, including other members.
-  if (person) {
-    for (const doc of results) doc.updated_at ??= resolveFileUpdatedAt({ mtimeMs: doc.mtime })
-  } else await populateFileUpdatedAt(deskRoot, results, signal)
+  await populateFileUpdatedAt(deskRoot, results, signal, { person, gitContext })
   throwIfAborted(signal)
   return results
 }
@@ -180,13 +177,14 @@ async function walk(deskRoot, dir, out, signal, exclusionRules, strict, allowed)
 }
 
 /** Sets `updated_at` on each of `docs` whose frontmatter gives none: its last commit's time, or its modification time while it has changes Git does not hold. */
-export async function populateFileUpdatedAt(deskRoot, docs, signal) {
+export async function populateFileUpdatedAt(deskRoot, docs, signal, { person, gitContext } = {}) {
   const needingFallback = docs.filter((doc) => doc.frontmatter_updated === null)
   if (needingFallback.length === 0) return
   throwIfAborted(signal)
-  const gitContext = await readGitTimestampContextAsync(
+  gitContext ??= await readGitTimestampContextAsync(
     deskRoot,
     needingFallback.map((doc) => doc.path),
+    { person },
   )
   throwIfAborted(signal)
   for (const doc of needingFallback) {
@@ -372,7 +370,7 @@ const isTrackCard = (segments) => segments.length === 2 && segments[1] === "trac
 // `<track>/<folder>/…/<file>`: below a track's own folder, outside the desk's reserved `_` and `.` folders.
 const inTrack = (segments) => segments.length >= 3 && !/^[_.]/u.test(segments[0])
 
-async function describeDoc({ path: rel, absPath, mtimeMs, size }, signal, strict) {
+async function describeDoc({ path: rel, absPath, mtimeMs, size }, signal, strict, includeRaw) {
   throwIfAborted(signal)
   let raw
   try {
@@ -383,6 +381,7 @@ async function describeDoc({ path: rel, absPath, mtimeMs, size }, signal, strict
     return null
   }
   throwIfAborted(signal)
+  if (includeRaw && !includeRaw(rel, raw)) return null
   let parsed
   try {
     parsed = matter(raw, {})

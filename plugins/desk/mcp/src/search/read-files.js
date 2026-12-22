@@ -11,7 +11,7 @@ export async function readFiles(targets, request) {
       const found = await directLexicalSearch({
         ...request, deskRoot: target.path,
         ...(recall ? { query: request.topic, scope: request.scope ?? "all" } : {}),
-      }, { person: target.person, strict: true })
+      }, { person: target.person, strict: true, shortlist: true })
       const result = recall ? {
         topic: request.topic, search_mode: "exact_words",
         results: found.results.map(({ score_breakdown, ...hit }) => ({ ...hit, match: "exact_words" })),
