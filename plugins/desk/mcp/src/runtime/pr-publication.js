@@ -241,8 +241,13 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   }
   let pr = list()
   if (pr === undefined) {
-    gh(["pr", "create", "--repo", repo.full, "--head", branch, "--base", base, "--title", "Publish workspace changes",
-      "--body", `Workspace publication of ${head}. The published ${POLICY} defines the checks required before merging.`], false)
+    try {
+      gh(["pr", "create", "--repo", repo.full, "--head", branch, "--base", base, "--title", "Publish workspace changes",
+        "--body", `Workspace publication of ${head}. The published ${POLICY} defines the checks required before merging.`], false)
+    } catch (error) {
+      // GitHub refuses a second pull request for a branch: another worker publishing the same commit opened it first.
+      if (list() === undefined) throw error
+    }
     pr = list()
   }
   if (pr === undefined) throw Object.assign(new Error("Run it again: The created publication PR could not be read back"), { code: "pr_publication_run_it_again_the_created" })

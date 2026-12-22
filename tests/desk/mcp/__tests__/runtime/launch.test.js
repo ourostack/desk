@@ -6,7 +6,7 @@ import fs, { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
-import { removeTree } from "../_remove_tree.js"
+import { removeTree, removeTreeSync } from "../_remove_tree.js"
 import { drainsHome } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { showSession } from "./_org_launch_helpers.js"
@@ -828,7 +828,7 @@ test("two launches that seed one workspace together both use the repositories th
   }) })
   assert.equal(second.action, "resumed_verified")
   assert.deepEqual(readdirSync(workspace).sort(), ["desk.git", "repo.git"])
-  await assert.rejects(() => runLaunch({ workspace: scratch("launch-seed-lost-"), host: "copilot", now: NOW, env, spawnSyncImpl: whileSeeding((dir) => fs.rmSync(path.join(dir, "desk.git"), { recursive: true, force: true })) }), { code: "ENOENT" })
+  await assert.rejects(() => runLaunch({ workspace: scratch("launch-seed-lost-"), host: "copilot", now: NOW, env, spawnSyncImpl: whileSeeding((dir) => removeTreeSync(path.join(dir, "desk.git"))) }), { code: "ENOENT" })
 })
 
 test("a branch that moved or vanished while the worker ran is never overwritten", async () => {

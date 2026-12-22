@@ -115,6 +115,16 @@ test("published policy is absent, valid, or explicitly refused before delivery",
   assert.deepEqual(publicationPolicy((args) => ({ status: 0, stdout: args[0] === "show" ? JSON.stringify(policy) : ".desk/publication.json" }), onto), policy)
 })
 
+test("two workers publishing one commit share its pull request: the one GitHub refuses a second for uses the first", () => {
+  const f = fixture({ create: true })
+  const base = f.request.spawnGit
+  f.request.spawnGit = (command, args, options) => {
+    const result = base(command, args, options)
+    return args[1] === "create" ? { status: 1, stderr: "a pull request for this branch already exists" } : result
+  }
+  assert.equal(publishPullRequest(f.request).receipt.url, f.pr.url)
+})
+
 test("a gh quota refusal is reported as a quota wait, auth only when gh says so, and other failures name neither", () => {
   const quota = "Wait until 11:09 (12 min), then rerun: the work account has 464 of 5000 REST calls left, under the floor of 500.\nsecond line"
   for (const [stderr, expected, forbidden] of [

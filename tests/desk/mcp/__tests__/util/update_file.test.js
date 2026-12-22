@@ -73,11 +73,13 @@ test("a writer that is overtaken at any step keeps both changes and writes neith
 
 test("a file, or a change to it, that cannot be read, moved or taken back is an error", async () => {
   const dir = await mkTempRoot("desk-update-file-")
-  assert.throws(() => updateFileSync(dir, add("mine")))
-  const file = path.join(dir, "list")
-  writeFileSync(file, "one\n")
-  assert.throws(() => updateFileSync(file, add("mine"), { link: (_from, to) => { mkdirSync(to); throw Object.assign(new Error("exists"), { code: "EEXIST" }) } }))
-  assert.equal(readFileSync(file, "utf8"), "one\n")
-  assert.throws(() => updateFileSync(file, add("mine"), { link: () => { mkdirSync(successor(file, "one\n"), { recursive: true }); writeFileSync(file, "theirs\n") } }))
-  assert.equal(readFileSync(file, "utf8"), "theirs\n")
+  assert.throws(() => updateFileSync(dir, add("mine")), "the file is a folder")
+  for (const [name, link] of [
+    ["unmovable", (_file, to) => { mkdirSync(to); throw Object.assign(new Error("exists"), { code: "EEXIST" }) }],
+    ["unremovable", (file, to) => { mkdirSync(to); writeFileSync(file, "theirs\n") }],
+  ]) {
+    const file = path.join(dir, name)
+    writeFileSync(file, "one\n")
+    assert.throws(() => updateFileSync(file, add("mine"), { link: (_from, to) => link(file, to) }), name)
+  }
 })

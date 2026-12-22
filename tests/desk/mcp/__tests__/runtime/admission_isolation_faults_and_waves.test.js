@@ -306,7 +306,7 @@ test("isolation handles PR requalification, post-push PR check failures, direct-
   assert.deepEqual(qb2.checkout, { state: "behind", reason: "skipped_commits" })
 })
 
-test("sync-push.js feature-branch skip, busy non-partial/plain status, delivered-ok line, and compact root-level paths", async () => {
+test("sync-push.js feature-branch skip, delivered-ok line, and compact root-level paths", async () => {
   // Feature branch with origin/HEAD -> `deliveryIsPublication` skip reason.
   const shared = await mkCrewFixture({ prPolicy: false })
   git(shared.desk, ["remote", "set-head", "origin", "main"])
@@ -322,21 +322,12 @@ test("sync-push.js feature-branch skip, busy non-partial/plain status, delivered
   assert.equal(await runSyncPushCli({ argv: ["--root", shared.desk, "--debounce-ms", "0"], env: process.env, io: okIo }), 0)
   assert.match(okOut.stdout, /sync-push\.js: ok: delivered 1 local commit\(s\)/u)
 
-  // Busy without partial delivery and without blocking paths + busy with missing reason + skipped with real repo + reconciled ok + blocked partial without delivered_paths_count.
-  updateSyncStatus(shared.desk, process.env, { blocked: true, reason: "auth_failed", paths: [], blocking: [], partial_delivery: false, unpushed: null })
-  const { out: busyPlain, io: busyIo } = cliIo()
-  assert.equal(await runSyncPushCli({ argv: ["--root", shared.desk], env: process.env, io: busyIo, runWorker: async () => ({ result: "busy" }) }), 0)
-  assert.match(busyPlain.stdout, /Last recorded state: blocked \(auth_failed\)/u)
-
-  updateSyncStatus(shared.desk, process.env, { blocked: true, reason: null, paths: [], blocking: [], partial_delivery: false, unpushed: null })
-  const { out: busyUnknown, io: buIo } = cliIo()
-  assert.equal(await runSyncPushCli({ argv: ["--root", shared.desk], env: process.env, io: buIo, runWorker: async () => ({ result: "busy" }) }), 0)
-  assert.match(busyUnknown.stdout, /Last recorded state: blocked \(unknown\)/u)
-
+  // Skipped with real repo + reconciled ok + blocked partial without delivered_paths_count.
   const { out: skipReal, io: srIo } = cliIo()
   assert.equal(await runSyncPushCli({ argv: ["--root", shared.desk], env: process.env, io: srIo, runWorker: async () => ({ result: "skipped" }) }), 0)
   assert.match(skipReal.stdout, /no push target is configured/u)
 
+  updateSyncStatus(shared.desk, process.env, { blocked: true, reason: null, paths: [], blocking: [], partial_delivery: false, unpushed: null })
   const { out: reconciledOut, io: recIo } = cliIo()
   assert.equal(await runSyncPushCli({
     argv: ["--root", shared.desk], env: process.env, io: recIo,

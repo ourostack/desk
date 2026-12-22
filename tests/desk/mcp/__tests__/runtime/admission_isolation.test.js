@@ -18,7 +18,6 @@ import {
 } from "../../../../../plugins/desk/mcp/src/runtime/admission-isolation.js"
 import { deliver, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import {
-  joinPushWorkers,
   deskPushNote,
   readSyncStatus,
   runPushWorker,
@@ -551,23 +550,7 @@ test("sync-push.js reports what it actually did on ok, busy, skipped, test_isola
   assert.match(partialProc.stderr, /tandem-design\/headers-model/u)
   assert.match(partialProc.stderr, /desk alice/u)
 
-  // 2. While another worker is running (`busy`), `sync-push.js` prints its PID + last recorded block (never silent!).
-  const worker = await joinPushWorkers({ root: shared.desk, env: process.env })
-  assert.equal(typeof worker?.leave, "function")
-  try {
-    const busyProc = spawnSync(process.execPath, [SYNC_PUSH_SCRIPT, "--root", shared.desk, "--debounce-ms", "0"], {
-      encoding: "utf8", env: process.env,
-    })
-    assert.equal(busyProc.status, 0)
-    assert.match(busyProc.stdout, /sync-push\.js: busy:/u)
-    assert.match(busyProc.stdout, new RegExp(`pid ${process.pid}`, "u"))
-    assert.match(busyProc.stdout, /desks\/alice\/tandem-design\/headers-model\/workbench\.html/u)
-    assert.match(busyProc.stdout, /tandem-design\/headers-model/u)
-  } finally {
-    worker.leave()
-  }
-
-  // 3. `skipped` (no remote) prints why it skipped (never silent!).
+  // 2. `skipped` (no remote) prints why it skipped (never silent!).
   const plain = await mkTempRoot("desk-iso-plain-")
   const skippedProc = spawnSync(process.execPath, [SYNC_PUSH_SCRIPT, "--root", plain, "--debounce-ms", "0"], {
     encoding: "utf8", env: process.env,
@@ -575,7 +558,7 @@ test("sync-push.js reports what it actually did on ok, busy, skipped, test_isola
   assert.equal(skippedProc.status, 0)
   assert.match(skippedProc.stdout, /sync-push\.js: skipped:.*no remote or upstream/iu)
 
-  // 4. Delete offending file -> `ok` prints reconciled/cleared (never silent!), then second `ok` prints nothing to push.
+  // 3. Delete offending file -> `ok` prints reconciled/cleared (never silent!), then second `ok` prints nothing to push.
   await commitFiles(shared.desk, { "desks/alice/tandem-design/headers-model/workbench.html": null }, "repair by delete")
   const okProc = spawnSync(process.execPath, [SYNC_PUSH_SCRIPT, "--root", shared.desk, "--debounce-ms", "0"], {
     encoding: "utf8", env: process.env,

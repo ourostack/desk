@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
-import { joinPushWorkers, readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { rememberCheckout, savesFor, settleSaves, stuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -255,8 +255,6 @@ test("feature recovery holds on uncertain publication, other writers and changed
   await held(/no longer match/u, refuse("--absolute-git-dir"))
   await held(/no longer match/u, refuse("diff-tree"))
   await held(/no longer match/u, refuse("hash-object"))
-  const worker = await joinPushWorkers({ root: feature, env: process.env })
-  try { await held(/push worker is running/u) } finally { worker.leave() }
   for (const [name, expected] of [["index.lock", /lock the index/u], ["MERGE_HEAD", /Git operation/u]]) {
     const marker = path.join(git(feature, ["rev-parse", "--absolute-git-dir"]), name)
     await fs.writeFile(marker, `${pr.base}\n`, { flag: "wx" })

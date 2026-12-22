@@ -10,7 +10,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { promises as fs, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
 import { spawnSync } from "node:child_process"
@@ -18,7 +18,6 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
-import { deliveryPaths } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import {
@@ -30,8 +29,6 @@ import {
   finalUnpushedCheck,
   hasRemoteConfigured,
   hasRemoteConfiguredAsync,
-  joinPushWorkers,
-  pushWorkersDir,
   reportGitReadFailure,
   waitForStatusGitReads,
   hostFromEnv,
@@ -46,7 +43,6 @@ import {
 } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 const instantClock = { sleep: () => Promise.resolve() }
-const dead = () => { throw Object.assign(new Error("ESRCH"), { code: "ESRCH" }) }
 
 function git(root, args) {
   const location = existsSync(path.join(root, "HEAD")) ? ["--git-dir", root] : ["-C", root]
@@ -98,90 +94,14 @@ function originCommitCount(origin) {
   return git(origin, ["log", "--oneline", "main"]).trim().split("\n").filter(Boolean).length
 }
 
-const shownIn = (root) => readdirSync(pushWorkersDir({ root, env: process.env })).filter((name) => name.endsWith(".json"))
-
-/** What a push worker that started at `since` left behind, or what an unreadable one wrote. */
-function showWorker(root, record) {
-  const dir = pushWorkersDir({ root, env: process.env })
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  writeFileSync(path.join(dir, "other.json"), typeof record === "string" ? record : `${JSON.stringify(record)}\n`)
-}
-
 // ---------------------------------------------------------------------------
 // Path resolution.
 // ---------------------------------------------------------------------------
 
-test("pushWorkersDir and syncStatusPath live under the desk state directory, keyed by the root", async () => {
+test("syncStatusPath lives under the desk state directory, keyed by the root", async () => {
   const root = await mkTempRoot("desk-sync-worker-paths-")
   const env = process.env
-  assert.equal(pushWorkersDir({ root, env }), path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.workers`))
   assert.equal(syncStatusPath({ root, env }), path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.status.json`))
-})
-
-// ---------------------------------------------------------------------------
-// One push worker per checkout, seen from which workers are running.
-// ---------------------------------------------------------------------------
-
-test("under a node:test run, joinPushWorkers refuses a real (non-temp) state home rather than writing to it, without throwing", async (t) => {
-  // A HOME that is writable but outside the OS temp directory stands in for the developer's real home.
-  const fakeReal = mkFakeRealRoot("desk-sync-worker-fake-real-")
-  t.after(() => removeTree(fakeReal))
-  assert.deepEqual(await joinPushWorkers({ root: "/some/desk-root", env: { HOME: fakeReal } }), { refused: true })
-  assert.equal(existsSync(path.join(fakeReal, ".local")), false, "the guard refuses before creating anything under the fake real home")
-})
-
-test("a second push worker for a checkout stands down while the first runs, and works once it has left", async () => {
-  const root = await mkTempRoot("desk-sync-worker-join-")
-  const first = await joinPushWorkers({ root, env: process.env })
-  assert.equal(shownIn(root).length, 1)
-  assert.equal(await joinPushWorkers({ root, env: process.env }), null)
-  assert.equal(shownIn(root).length, 1, "the one that stood down is not shown")
-  first.leave()
-  first.leave()
-  const next = await joinPushWorkers({ root, env: process.env })
-  assert.equal(typeof next.leave, "function")
-  next.leave()
-  assert.deepEqual(shownIn(root), [])
-})
-
-test("two push workers that start together: the older one works and the newer one stands down", async () => {
-  const root = await mkTempRoot("desk-sync-worker-together-")
-  const [older, newer] = await Promise.all([1000, 2000].map((since) => joinPushWorkers({ root, env: process.env, now: () => since })))
-  assert.equal(typeof older?.leave, "function")
-  assert.equal(newer, null)
-  older.leave()
-  const sameInstant = await Promise.all([1, 2, 3].map(() => joinPushWorkers({ root, env: process.env, now: () => 1000 })))
-  assert.equal(sameInstant.filter(Boolean).length, 1, "exactly one works when they start in the same instant")
-  sameInstant.find(Boolean).leave()
-})
-
-test("a push worker whose process has ended is cleared with the worktree it left, at once", async () => {
-  for (const [record, options] of [[{ pid: 4242, start: "x", since: 1 }, { kill: dead }], [{ pid: process.pid, start: "an-earlier-process", since: 1 }, {}]]) {
-    const root = await mkTempRoot("desk-sync-worker-ended-")
-    showWorker(root, record)
-    const { tree } = deliveryPaths({ root, env: process.env, pid: record.pid })
-    mkdirSync(tree, { recursive: true })
-    const worker = await joinPushWorkers({ root, env: process.env, ...options })
-    assert.equal(typeof worker?.leave, "function")
-    assert.equal(existsSync(tree), false)
-    assert.equal(shownIn(root).length, 1)
-    worker.leave()
-  }
-})
-
-test("a push worker whose start time nobody can read counts as running, and a record that is not one is ignored", async () => {
-  for (const [record, options] of [[{ pid: process.pid, since: 1 }, {}], [{ pid: process.pid, start: "", since: 1 }, {}], [{ pid: process.pid, start: "x", since: 1 }, { processStart: async () => null }]]) {
-    const root = await mkTempRoot("desk-sync-worker-unread-")
-    showWorker(root, record)
-    assert.equal(await joinPushWorkers({ root, env: process.env, ...options }), null)
-  }
-  for (const record of ["not json", { pid: "12", since: 1 }]) {
-    const root = await mkTempRoot("desk-sync-worker-corrupt-")
-    showWorker(root, record)
-    const worker = await joinPushWorkers({ root, env: process.env })
-    assert.equal(typeof worker?.leave, "function")
-    worker.leave()
-  }
 })
 
 // ---------------------------------------------------------------------------
@@ -383,26 +303,9 @@ test("Review Focus: schedulePush returns immediately, and the real detached work
 // runPushWorker.
 // ---------------------------------------------------------------------------
 
-test("runPushWorker exits quietly (busy) without pushing while another worker is running", async () => {
-  const { origin, cloneA } = await mkOriginWithClone()
-  await writeAndCommit(cloneA, "extra.md", "extra\n", "extra")
-  const held = await joinPushWorkers({ root: cloneA, env: process.env })
-
-  let pushCalled = false
-  const spawnGit = (cmd, args, opts) => {
-    if (args.includes("push")) pushCalled = true
-    return spawnSync(cmd, args, opts)
-  }
-  const result = await runPushWorker({ root: cloneA, env: process.env, spawnGit, clock: instantClock })
-  assert.deepEqual(result, { result: "busy" })
-  assert.equal(pushCalled, false)
-  assert.equal(originCommitCount(origin), 1, "nothing was pushed while busy")
-  held.leave()
-})
-
 test("under a node:test run, runPushWorker treats a refused state folder as a non-throwing 'could not run' result, and logs it to stderr rather than staying silent", async (t) => {
   // Fix round for PR #101 (review: CHANGES NEEDED). Ruling (a) and (b) together: a refusal is a third outcome
-  // distinct from both a normal push and "busy" (another worker is running) -- runPushWorker must resolve, not
+  // distinct from a normal push -- runPushWorker must resolve, not
   // reject, and the refusal must be visible on stderr rather than silently swallowed, even though the CLI's own
   // stdio is ignored in production (defaultSpawnWorker's real spawn uses `stdio: "ignore"`; this only matters to a
   // caller -- a test, a manual invocation -- that inspects this process's stderr directly).
@@ -763,8 +666,8 @@ test("the recovery CLI fails a blocked publication instead of returning success"
   }
 })
 
-test("the recovery CLI preserves intentional busy and skipped outcomes", async () => {
-  for (const result of ["busy", "skipped", "ok"]) {
+test("the recovery CLI exits 0 for a skipped and a finished run", async () => {
+  for (const result of ["skipped", "ok"]) {
     assert.equal(await runSyncPushCli({
       argv: ["--root", "/made-up/workspace"], env: {},
       runWorker: async () => ({ result }),
@@ -888,7 +791,7 @@ test("under a node:test run, finalUnpushedCheck still reports unpushed even thou
   // Git, independent of whether it manages to record that in the status file; a status write that cannot be
   // persisted -- an unwritable folder, or here, the state guard refusing a real, non-temp state home under what
   // looks like a node:test run -- must never be reported as "unavailable" just because the write failed. It used to
-  // reject with DESK_TEST_REAL_STATE here (the same uncaught-crash shape as joinPushWorkers, since updateSyncStatus
+  // reject with DESK_TEST_REAL_STATE here (the same uncaught-crash shape, since updateSyncStatus
   // had the identical unguarded throw); now the write degrades to a no-op and finalUnpushedCheck's own git-derived
   // answer is untouched. Only the state directory is faked; the Git root stays a real, temp-based fixture.
   const { cloneA } = await mkOriginWithClone()
@@ -1226,13 +1129,12 @@ function pendingPublicationSpawnGit(origin, { pendingUntilRound = Number.POSITIV
 
 const fastPublicationClock = () => { let now = 0; return { now: () => (now += 400_000), sleep: () => {} } }
 
-test("runPushWorker sleeps, leaves, and hands off to a strictly newer verified release copy during pending_checks retries (#2683)", async () => {
+test("runPushWorker sleeps, then hands off to a strictly newer verified release copy during pending_checks retries (#2683)", async () => {
   const { origin, cloneA } = await mkPendingPublicationRepo()
   const state = await mkTempRoot("desk-sync-handoff-state-")
   const env = { ...process.env, XDG_STATE_HOME: state }
   const waits = []
   let spawned = null
-  let shownAtSpawn = null
   let unrefed = false
   let errorListenerRan = false
 
@@ -1247,7 +1149,6 @@ test("runPushWorker sleeps, leaves, and hands off to a strictly newer verified r
     spawnGit: pendingPublicationSpawnGit(origin),
     findNewerScript: () => ({ version: "3.2.1188", pluginRoot: newerRoot, script: newerScript }),
     spawnHandoff: (cmd, args, opts) => {
-      shownAtSpawn = readdirSync(pushWorkersDir({ root: cloneA, env }))
       spawned = { cmd, args, opts }
       return {
         on: (event, handler) => { if (event === "error") { handler(new Error("unused")); errorListenerRan = true } },
@@ -1258,7 +1159,6 @@ test("runPushWorker sleeps, leaves, and hands off to a strictly newer verified r
 
   assert.deepEqual(result, { result: "handed_off", to: "3.2.1188" })
   assert.deepEqual(waits, [0, 2000], "waits the retry delay before handing off so retries never tight-loop")
-  assert.deepEqual(shownAtSpawn, [], "this worker has left before the newer one is spawned")
   assert.equal(spawned.cmd, process.execPath)
   assert.deepEqual(spawned.args, [newerScript, "--root", cloneA, "--debounce-ms", "0"])
   assert.equal(spawned.opts.detached, true)

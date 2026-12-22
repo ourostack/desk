@@ -7,14 +7,8 @@
 // "the push worker outliving its parent", pinned by this module's own
 // tests).
 //
-// One worker is enough. Each worker shows itself in a file of its own under
-// `$XDG_STATE_HOME/ouroboros-skills/desk/sync/<root key>.workers/`
-// (outside the desk, so it can never itself be committed), then looks at the
-// others: a worker that sees an older one still running stands down, because
-// the older one pushes everything that exists by the time it runs `git push`.
-// A worker that has ended is recognised by its process and never waited on.
-// Two that miss each other are safe: each replays in its own worktree, and the
-// remote takes one push and refuses the other, which then finds nothing left.
+// Every save starts a worker, and any number may run at once: each looks at what the remote is missing, and the same commits on the
+// same base always build the same commit, branch and pull request, so a second worker finds the work done.
 //
 // The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
@@ -44,12 +38,11 @@
 
 import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
-import { readOwnProcessStart, readProcessStart } from "../readiness/process-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { clearCheckout, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
@@ -65,7 +58,7 @@ import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
-import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, deliveryPaths, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
+import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
@@ -87,13 +80,8 @@ function run(spawnGit, root, args) {
 }
 
 // ---------------------------------------------------------------------------
-// Which push workers are running.
+// Where the worker keeps its records.
 // ---------------------------------------------------------------------------
-
-/** Where the push workers of this root show that they are running, one file each. */
-export function pushWorkersDir({ root, env }) {
-  return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.workers`)
-}
 
 /** Where Desk's last successful fetch time for this root is recorded: its own file, so that write never rewrites the pull record. */
 function fetchOkPath({ root, env }) {
@@ -135,82 +123,6 @@ function readJsonIfPresent(file) {
   } catch {
     return null
   }
-}
-
-// A worker's record names it by `pid` and, when Desk could read it, `start`: together they name one process.
-function hasStart(record) {
-  return typeof record.start === "string" && record.start !== ""
-}
-
-// Whether a PID is running; `kill(pid, 0)` only checks, it sends nothing.
-function pidRunning(pid, kill) {
-  try {
-    kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-// Reading our own start time again spawns a fresh PowerShell Get-CimInstance on Windows, so reuse the cached read when the default reader targets this process.
-function readStart(pid, processStart) {
-  return pid === process.pid && processStart === readProcessStart ? readOwnProcessStart() : processStart(pid)
-}
-
-/** Whether the process a record names is still running. A reused PID is told apart by its start time; one that cannot be read counts as running. */
-async function stillRunning(record, processStart, kill) {
-  if (!pidRunning(record.pid, kill)) return false
-  if (!hasStart(record)) return true
-  const current = await readStart(record.pid, processStart)
-  return current === null || current === record.start
-}
-
-/** The push workers shown for `root`, oldest first, each with its own file. */
-function shownWorkers({ root, env }) {
-  const dir = pushWorkersDir({ root, env })
-  let names
-  try {
-    names = readdirSync(dir)
-  } catch {
-    return []
-  }
-  return names.filter((name) => name.endsWith(".json")).map((name) => ({ ...readJsonIfPresent(path.join(dir, name)), file: path.join(dir, name) }))
-    .filter((record) => Number.isSafeInteger(record.pid))
-    .sort((a, b) => a.since - b.since || (a.file < b.file ? -1 : 1))
-}
-
-/**
- * Shows this process as a push worker for `root` and looks at the others: `null` when an older one is still running, else `{ leave }`.
- * Never throws: under a node:test run whose state folder is the real one it resolves `{ refused: true }`, because a session started
- * under any `node --test` inherits NODE_TEST_CONTEXT and the detached worker must not crash there.
- */
-export async function joinPushWorkers({ root, env, pid = process.pid, processStart = readProcessStart, kill = process.kill, now = Date.now }) {
-  const dir = pushWorkersDir({ root, env })
-  try {
-    assertNotRealStateUnderTest(path.dirname(dir), { env })
-  } catch (error) {
-    // istanbul ignore next -- assertNotRealStateUnderTest's own contract is "throws an Error with
-    // .code = DESK_TEST_REAL_STATE; never throws otherwise", so this rethrow has no other error to see.
-    if (error.code !== DESK_TEST_REAL_STATE) throw error
-    return { refused: true }
-  }
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const since = now()
-  const file = path.join(dir, `${pid}-${randomUUID()}.json`)
-  const leave = () => rmSync(file, { force: true })
-  // Written whole under another name first, so nobody reads half a record.
-  writeFileSync(`${file}.tmp`, `${JSON.stringify({ pid, start: await readStart(pid, processStart), since })}\n`, { mode: 0o600 })
-  renameWithRetry(`${file}.tmp`, file)
-  for (const other of shownWorkers({ root, env })) {
-    if (other.file === file) break
-    if (await stillRunning(other, processStart, kill)) {
-      leave()
-      return null
-    }
-    // It ended without clearing up after itself.
-    for (const left of [other.file, deliveryPaths({ root, env, pid: other.pid }).tree, deliveryPaths({ root, env, pid: other.pid }).scratch]) rmSync(left, { recursive: true, force: true })
-  }
-  return { leave }
 }
 
 // ---------------------------------------------------------------------------
@@ -964,8 +876,7 @@ function handOffToNewerRelease({ root, env, findNewerScript, spawnImpl = spawn }
 }
 
 /**
- * Runs the whole worker cycle for `root`: stand down if an older worker is
- * running, debounce, commit the task logs waiting for a commit once they
+ * Runs the whole worker cycle for `root`: debounce, commit the task logs waiting for a commit once they
  * are quiet (`runtime/append-lane.js`), skip the push when there is no remote
  * or no upstream (never an error — controller ruling 2), otherwise deliver in a loop
  * that keeps re-checking what is undelivered until nothing is, so a worker
@@ -973,7 +884,7 @@ function handOffToNewerRelease({ root, env, findNewerScript, spawnImpl = spawn }
  * Never throws — including when the state folder is refused under a node:test run
  * (`result: "test_isolation_refused"`, logged to `stderr` rather than left
  * silent), which `runSyncPushCli`/`sync-push.js` still resolve to exit code
- * 0 for, the same as `"busy"` or `"skipped"`. `clock`, `spawnGit`,
+ * 0 for, the same as `"skipped"`. `clock`, `spawnGit`,
  * `fileProblem`, `stderr`, `quietMs` and `maxWaitMs` are test seams.
  */
 export async function runPushWorker(options) {
@@ -1004,9 +915,8 @@ async function pushRounds(options) {
   for (let round = 0; ; round += 1) {
     // Only the first round waits out the debounce.
     const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 })
-    // A commit or a log entry made after this worker's last check starts a worker that sees this one and stands down, so this one looks
-    // once more after leaving and goes round again for anything left. Logs Git would not commit, a round that stood down, and a long run
-    // of entries leave the rest to the next worker (every entry starts one).
+    // Looks once more for a commit or a log entry made after its last check. Logs Git would not commit and a long run of entries are left
+    // to the next worker (every entry starts one).
     if (["committed", "empty"].includes(logs) && round < MAX_ROUNDS && waitingLogs(options.root, spawnGit).length > 0) continue
     if (result.result === "blocked" && round < MAX_ROUNDS && typeof observedHead === "string" && observedHead !== "") {
       const headAfter = run(spawnGit, options.root, ["rev-parse", "HEAD"]).stdout.trim()
@@ -1022,8 +932,12 @@ async function pushRound({
   root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, spawnGit = spawnSync, clock = REAL_CLOCK, fileProblem = queueDeskProblemFiling,
   stderr = process.stderr, quietMs, maxWaitMs, publicationClock,
 }) {
-  const worker = await joinPushWorkers({ root, env })
-  if (worker?.refused) {
+  try {
+    assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
+  } catch (error) {
+    // istanbul ignore next -- assertNotRealStateUnderTest's own contract is "throws an Error with
+    // .code = DESK_TEST_REAL_STATE; never throws otherwise", so this rethrow has no other error to see.
+    if (error.code !== DESK_TEST_REAL_STATE) throw error
     // Not silent, even though the CLI's own stdio is ignored (`defaultSpawnWorker`): the reason still lands
     // wherever this process's stderr goes, for anyone inspecting it directly (a test, a manual `node sync-push.js`
     // run). A session launched under any `node --test` inherits NODE_TEST_CONTEXT, so this is the ordinary
@@ -1032,23 +946,18 @@ async function pushRound({
     stderr.write(`Desk sync worker: refused the real state folder under what looks like a node:test run (${DESK_TEST_REAL_STATE}); not pushing this cycle.\n`)
     return { result: { result: "test_isolation_refused" } }
   }
-  if (worker === null) return { result: { result: "busy" } }
   let observedHead = ""
-  try {
-    // A legacy marker identifies a checkout, not the bytes of a log. It cannot authorize publishing a held PR write.
-    if (isLinkedCheckout(root)) return { result: { result: "skipped" } }
-    const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
-    await clock.sleep(debounceMs)
-    // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
-    await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
-    const logs = commitWaitingLogs(root, spawnGit)
-    if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
-    if (!pushable) return { result: { result: "skipped" }, logs }
-    const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved: (head) => { observedHead = head } })
-    return { result, logs, observedHead }
-  } finally {
-    worker.leave()
-  }
+  // A legacy marker identifies a checkout, not the bytes of a log. It cannot authorize publishing a held PR write.
+  if (isLinkedCheckout(root)) return { result: { result: "skipped" } }
+  const pushable = !upstreamAbsent(root, spawnGit) && !deliveryIsPublication(root, spawnGit)
+  await clock.sleep(debounceMs)
+  // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
+  await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
+  const logs = commitWaitingLogs(root, spawnGit)
+  if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
+  if (!pushable) return { result: { result: "skipped" }, logs }
+  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved: (head) => { observedHead = head } })
+  return { result, logs, observedHead }
 }
 
 // ---------------------------------------------------------------------------
@@ -1144,20 +1053,6 @@ function describeSkipped(root, outcome) {
   return "no push target is configured for this checkout"
 }
 
-function describeBusy(root, env) {
-  const [older] = shownWorkers({ root, env })
-  const holder = older ? ` (pid ${older.pid})` : ""
-  const status = readSyncStatus({ root, env })
-  if (status?.blocked === true) {
-    const blocking = blockingEntriesFor(status)
-    const count = typeof status.unpushed === "number" ? `, ${status.unpushed} unpushed` : ""
-    const what = blocking.length > 0 ? `, blocking: ${formatBlockingSummary(blocking)}` : ""
-    const mode = status.partial_delivery === true ? "partially delivered and blocked" : "blocked"
-    return `sync-push.js: busy: another push worker${holder} is already pushing ${root}; nothing was pushed in this run. Last recorded state: ${mode} (${status.reason ?? "unknown"}${count}${what}). Wait for it to finish, then call desk_status or rerun sync-push.js.`
-  }
-  return `sync-push.js: busy: another push worker${holder} is already pushing ${root}; nothing was pushed in this run. Wait for it to finish, then call desk_status or rerun sync-push.js.`
-}
-
 function sloWarning(publication) {
   if (publication?.slo_exceeded !== true || typeof publication.duration_ms !== "number") return ""
   const seconds = Math.round(publication.duration_ms / 1000)
@@ -1187,13 +1082,13 @@ function stripEmbeddedRecovery(rawDetail) {
  * unit-tested directly rather than through a subprocess — the script itself
  * is one line, the same shape as `file-desk-problem.js`'s own
  * `runFileDeskProblemCli`. Blocked publication throws so the CLI exits
- * nonzero; ok, busy, skipped and test-isolation runs print one truthful line
+ * nonzero; ok, skipped and test-isolation runs print one truthful line
  * saying what happened and exit 0. `runWorker` is a test seam.
  */
 export async function runSyncPushCli({ argv = process.argv.slice(2), env = process.env, runWorker = runPushWorker, io = process, spawnGit = spawnSync } = {}) {
   const cli = defineCli({
     name: "sync-push.js",
-    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, busy, skipped, handed off, or blocked)."],
+    about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, skipped, handed off, or blocked)."],
     command: defineCommand({
       name: "sync-push.js",
       summary: "Push the desk's unpushed commits and report the outcome.",
@@ -1218,26 +1113,19 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           })))
           if (top.status !== 0 || save?.checkout?.top !== top.stdout.trim())
             throw held("Check the original checkout and publication ID: Desk has no matching pending publication here.")
-          // The workers' folder is named from the native path. Git spells Windows paths with forward slashes.
-          const worker = await joinPushWorkers({ root: path.resolve(save.checkout.top), env })
-          if (!worker || worker.refused) throw held("Wait for sync to finish, then retry recovery: a push worker is running for this checkout.")
-          try {
-            if (save.kind === "linked") {
-              let text
-              try { text = recoverWorktreePublication({ root, env, save, spawnGit }) } catch (error) { throw held(error.message) }
-              return { result: "reconciled", text }
-            }
-            const reason = recoverCardPublication({ save, spawnGit })
-            if (reason) throw held(reason)
-            clearCheckout({ root, env, save })
-            return { result: "reconciled", text: `sync-push.js: reconciled the feature checkout with published commit ${save.head}. Nothing was pushed. Continue with the next update.` }
-          } finally {
-            worker.leave()
+          if (save.kind === "linked") {
+            let text
+            try { text = recoverWorktreePublication({ root, env, save, spawnGit }) } catch (error) { throw held(error.message) }
+            return { result: "reconciled", text }
           }
+          const reason = recoverCardPublication({ save, spawnGit })
+          if (reason) throw held(reason)
+          clearCheckout({ root, env, save })
+          return { result: "reconciled", text: `sync-push.js: reconciled the feature checkout with published commit ${save.head}. Nothing was pushed. Continue with the next update.` }
         }
         const before = readSyncStatus({ root, env })
         const outcome = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS })
-        if (outcome?.result !== undefined && !["ok", "busy", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
+        if (outcome?.result !== undefined && !["ok", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {
           throw new Error(redactCredentialLikeText(deskFailure({
             code: "sync_push_unexpected_result",
             thing: "sync-push.js: the sync worker ended in a state it does not know",
@@ -1271,7 +1159,6 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
           })))
         }
-        if (outcome?.result === "busy") return { result: "busy", text: redactCredentialLikeText(describeBusy(root, env)) }
         if (outcome?.result === "skipped") return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${describeSkipped(root, outcome)}; nothing was pushed.`) }
         if (outcome?.result === "test_isolation_refused") return { result: "test_isolation_refused", text: `sync-push.js: skipped: test isolation guard refused the real state folder (${DESK_TEST_REAL_STATE}); nothing was pushed.` }
         if (outcome?.result === "handed_off") {
