@@ -14,6 +14,8 @@ import { loadEmbedder, MODEL } from "./embedder.js"
 import { openVectorStore } from "./vectors.js"
 import { removeGoneWorktreeSearch, removeOldIndex } from "./old-index.js"
 import { directLexicalSearch } from "./direct-lexical.js"
+import { scopedSearch } from "./files-router.js"
+import { needsMember } from "../desk/read-desks.js"
 import { Worker } from "node:worker_threads"
 
 // ERR_INVALID_STATE: another search met a damaged index and closed it while this one was reading it.
@@ -141,6 +143,7 @@ export const SEARCH_WORDING = Object.freeze({
 })
 
 export function createSearchEngine(options) {
+  if (options.filesOnly || needsMember(options.deskRoot)) return scopedSearch
   const { deskRoot, stateDir, semantic, loadModel, watch, batchSize, pauseMs, now, cleanup, modelWaitMs, modelIdleMs } = {
     stateDir: path.join(options.deskRoot, ".state"),
     semantic: "background",

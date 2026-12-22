@@ -98,26 +98,28 @@ function stripPersonPrefix(relPath) {
  *                    hash, mtime, frontmatter, body }
  */
 // Strict reads reject anything unreadable instead of leaving it out.
-export async function discover(deskRoot, { signal, strict = false } = {}) {
-  const results = await describeFiles(deskRoot, await listFiles(deskRoot, { signal, strict }), { signal, strict })
+export async function discover(deskRoot, { signal, strict = false, person } = {}) {
+  const results = await describeFiles(deskRoot, await listFiles(deskRoot, { signal, strict, person }), { signal, strict, person })
   // Stable ordering — easier to reason about in tests and in CLI output.
   return results.sort((a, b) => a.path.localeCompare(b.path))
 }
 
 /** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */
-export async function listFiles(deskRoot, { signal, strict, changed = null }) {
+export async function listFiles(deskRoot, { signal, strict, changed = null, person }) {
   throwIfAborted(signal)
-  const rules = await loadExclusionRules({ deskRoot })
+  // Prune before either walk, including .gitignore discovery. Only the admitted member and shared metadata are readable.
+  const allowed = person ? rel => rel === "desks" || rel === `desks/${person}` || rel.startsWith(`desks/${person}/`) || rel === "_meta" || rel.startsWith("_meta/") : null
+  const rules = await loadExclusionRules({ deskRoot, allowed })
   let paths = []
-  if (changed === null) await walk(deskRoot, deskRoot, paths, signal, rules, strict)
+  if (changed === null) await walk(deskRoot, deskRoot, paths, signal, rules, strict, allowed)
   else paths = [...changed].filter((rel) => inScope(rel, rules))
   const files = []
   for (const rel of paths) {
     throwIfAborted(signal)
     const absPath = path.join(deskRoot, ...rel.split("/"))
     try {
-      const stat = await fs.stat(absPath)
-      if (stat.isFile()) files.push({ path: rel, absPath, mtimeMs: stat.mtimeMs, size: stat.size })
+      const stat = person === undefined ? await fs.stat(absPath) : await fs.lstat(absPath)
+      if (stat.isFile() && stat.nlink === 1) files.push({ path: rel, absPath, mtimeMs: stat.mtimeMs, size: stat.size })
     } catch (error) {
       if (strict) throw error
     }
@@ -126,18 +128,21 @@ export async function listFiles(deskRoot, { signal, strict, changed = null }) {
 }
 
 /** Reads and describes `files` from listFiles. A file that cannot be read is left out. */
-export async function describeFiles(deskRoot, files, { signal, strict }) {
+export async function describeFiles(deskRoot, files, { signal, strict, person }) {
   const results = []
   for (const file of files) {
     const desc = await describeDoc(file, signal, strict)
     if (desc) results.push(desc)
   }
-  await populateFileUpdatedAt(deskRoot, results, signal)
+  // Git's log and large status queries span a whole repository, including other members.
+  if (person) {
+    for (const doc of results) doc.updated_at ??= resolveFileUpdatedAt({ mtimeMs: doc.mtime })
+  } else await populateFileUpdatedAt(deskRoot, results, signal)
   throwIfAborted(signal)
   return results
 }
 
-async function walk(deskRoot, dir, out, signal, exclusionRules, strict) {
+async function walk(deskRoot, dir, out, signal, exclusionRules, strict, allowed) {
   throwIfAborted(signal)
   let entries
   try {
@@ -157,8 +162,9 @@ async function walk(deskRoot, dir, out, signal, exclusionRules, strict) {
       // decide whether to include them.
       const sub = path.join(dir, name)
       const relDir = toDeskPath(path.relative(deskRoot, sub))
+      if (allowed && !allowed(relDir)) continue
       if (shouldSkipDirectory(relDir, exclusionRules)) continue
-      await walk(deskRoot, sub, out, signal, exclusionRules, strict)
+      await walk(deskRoot, sub, out, signal, exclusionRules, strict, allowed)
       continue
     }
     if (!ent.isFile()) continue
@@ -166,8 +172,9 @@ async function walk(deskRoot, dir, out, signal, exclusionRules, strict) {
     if (!name.endsWith(".md")) continue
 
     const rel = toDeskPath(path.relative(deskRoot, path.join(dir, name)))
+    if (allowed && !allowed(rel)) continue
     if (isExcluded(rel, exclusionRules)) continue
-    if (!isIndexable(rel)) continue
+    if (!isIndexable(rel) && !(allowed && rel.startsWith("_meta/"))) continue
     out.push(rel)
   }
 }
@@ -245,6 +252,7 @@ export function isIndexable(relPath) {
   // leading `desks/<alias>/` write-prefix.
   const segments = stripPersonPrefix(relPath).split("/")
   const base = segments[segments.length - 1]
+  if (segments[0] === "_planning" && base.endsWith(".md")) return true
   if (TASK_DOC_BASENAMES.has(base)) return true
 
   // The AGENTS.md session start prints: lesson_add writes lessons there, so search must find them.

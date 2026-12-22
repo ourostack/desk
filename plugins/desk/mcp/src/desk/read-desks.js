@@ -1,0 +1,79 @@
+// Boot and the two read tools use the same live registry and membership checks. No index, network or checkout writes.
+import { lstatSync, realpathSync } from "node:fs"
+import { homedir } from "node:os"
+import * as path from "node:path"
+import { localMember } from "./crew-member.js"
+import { crewWorkspace } from "./crew-roster.js"
+import { readMachineDesks, resolveMachineDesk } from "./machine-desks.js"
+import { personPrefix } from "../util/paths.js"
+import { isHosted } from "../runtime/hosted.js"
+
+function select(machine, desks) {
+  if (desks === undefined) return machine
+  if (desks === "current") return machine.filter(desk => desk.current)
+  const invalid = problem => {
+    throw Object.assign(new Error(`Call desk_status to check desk names, then pass desks: ["name"] or desks: "current". ${problem}`), { code: "invalid_desks" })
+  }
+  if (!Array.isArray(desks) || !desks.length || desks.some(name => typeof name !== "string" || !name.trim())) {
+    invalid("The desk selection was empty or malformed.")
+  }
+  return [...new Set(desks.map(name => {
+    const found = resolveMachineDesk(name, machine, { byName: true })
+    if (!found.desk) invalid(found.problem)
+    return found.desk
+  }))]
+}
+
+const stat = file => lstatSync(file, { throwIfNoEntry: false })
+const linked = file => {
+  const info = stat(file)
+  return info?.isSymbolicLink() || (info?.isFile() && info.nlink !== 1)
+}
+
+export function needsMember(root) {
+  return linked(path.join(root, "_meta")) || linked(path.join(root, "_meta", "desks.md")) ||
+    crewWorkspace(root).crew || Boolean(stat(path.join(root, "_meta", "crew.json")))
+}
+
+function scope(desk, { env, homeDir, person }) {
+  const root = desk.path
+  if (!desk.present) return { reason: "Not on this machine." }
+  if (!desk.current && (!path.isAbsolute(root) || !stat(root).isDirectory() || path.relative(realpathSync(root), root))) {
+    return { reason: "Register the desk's real folder, not a link." }
+  }
+  const meta = path.join(root, "_meta")
+  if (linked(meta) || linked(path.join(meta, "desks.md")) || linked(path.join(meta, "featured.md"))) {
+    return { reason: "Check for links in _meta before searching." }
+  }
+  if (desk.kind !== "crew" && !(desk.current && person) && !needsMember(root)) return { person: null }
+  // DESK_PERSON names the session's member. A different workspace has its own roster, even for the same login.
+  const identityEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== "DESK_PERSON"))
+  const workspace = crewWorkspace(root)
+  const member = desk.current && person
+    ? workspace.roster?.find(row => row.alias === person)?.alias
+    : localMember({ deskRoot: root, env: identityEnv, homeDir, workspace }).person
+  if (!member || linked(path.join(root, "desks")) || !stat(personPrefix(root, member))?.isDirectory()) {
+    return { reason: "Check the Crew roster and your own desk folder with desk_status." }
+  }
+  return { person: member }
+}
+
+export function readDesks({ deskRoot, env = process.env, homeDir = env.HOME || homedir(), person, primary = deskRoot, desks }) {
+  const machine = isHosted(env) ? [] : readMachineDesks({ root: primary, env, homeDir, machineOnly: true })
+  const current = machine.find(desk => desk.current)
+  // A linked session reads the checkout it opened, not a second copy from the registered primary.
+  const here = { name: path.basename(deskRoot), ...current, current: true, path: deskRoot, present: true }
+  const selected = select([here, ...machine.filter(desk => !desk.current && desk.path !== deskRoot)], desks)
+  const targets = []
+  const skipped = []
+  for (const desk of selected) {
+    try {
+      const result = scope(desk, { env, homeDir, person })
+      if (result.reason) skipped.push({ desk: desk.name, reason: result.reason })
+      else targets.push({ ...desk, person: result.person })
+    } catch {
+      skipped.push({ desk: desk.name, reason: "Check that Desk can read the registered folder." })
+    }
+  }
+  return { targets, skipped }
+}

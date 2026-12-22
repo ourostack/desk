@@ -99,6 +99,7 @@ import { noteSignoffListed } from "./signoff-listed.js"
 import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
+import { readDesks } from "../desk/read-desks.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -135,7 +136,7 @@ export function resolveBootRoot({
     const resolved = resolveStartupDeskRoot({ args: {}, env, cwd, homeDir, readActivationConfig })
     return {
       status: "ready", path: resolved.root, source: resolved.source, binding_path: bindingPath,
-      ...(resolved.worktree ? { worktree: true } : {}),
+      ...(resolved.worktree ? { worktree: true, primary: resolved.worktree.primary } : {}),
       ...(resolved.cwd_mismatch === undefined ? {} : { cwd_mismatch: resolved.cwd_mismatch }),
     }
   } catch (error) {
@@ -1812,6 +1813,7 @@ export async function bootOnce({
     plugin_update: pluginUpdate,
     other_sessions: otherWork,
     machine_desks: readMachineDesks({ homeDir, root: root.path, env }),
+    recall_desks: readDesks({ deskRoot: root.path, homeDir, env, person: member?.person, primary: root.primary }).targets.map(desk => desk.name),
     release_alert: releaseFinding?.release_alert ?? null,
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),

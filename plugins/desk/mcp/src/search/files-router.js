@@ -2,6 +2,19 @@
 import { directLexicalSearch } from "./direct-lexical.js"
 
 const STARTING = "Desk search is still starting; try again in a few seconds."
+const FROM_FILES = "Search matches exact words in the allowed files."
+
+// A shared cache cannot establish which member may read a section. Scoped reads always start from the files.
+export const scopedSearch = Object.freeze({
+  filesOnly: true,
+  warm() {},
+  noteChange() {},
+  close() {},
+  searchStatus: () => ({ state: "exact_words_only", message: FROM_FILES }),
+  async reindex() {
+    return { status: "ok", action: "not_needed", search: this.searchStatus() }
+  },
+})
 
 const filesRouter = Object.freeze({
   async lexical(request) {
@@ -18,5 +31,5 @@ const filesRouter = Object.freeze({
 
 /** The engine owns classified index recovery; before admission, searches read files directly. */
 export function searchRouter(engine) {
-  return typeof engine?.lexical === "function" ? engine : filesRouter
+  return engine?.filesOnly || typeof engine?.lexical === "function" ? engine : filesRouter
 }

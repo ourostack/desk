@@ -427,6 +427,10 @@ export function formatBootText(result) {
   if (typeof result.plugin_update?.line === "string") lines.push(result.plugin_update.line)
   if (Array.isArray(result.other_sessions?.lines)) lines.push(...result.other_sessions.lines)
   const desksLine = machineDesksLine(result.machine_desks ?? [])
+  if (result.recall_desks) {
+    const names = result.recall_desks
+    lines.push(`Recall covers ${names.length} ${names.length === 1 ? "desk" : "desks"}${names.length ? `: ${names.join(", ")}` : ""}.`)
+  }
   if (desksLine !== null) lines.push(desksLine)
   if (typeof result.release_alert?.line === "string") lines.push(result.release_alert.line)
   if (typeof result.desk_problems?.line === "string") lines.push(result.desk_problems.line)

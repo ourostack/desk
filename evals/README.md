@@ -1,5 +1,7 @@
 # Skill evaluations
 
+For the live MCP-only recall check, run `node scripts/eval-desk-recall.mjs` from the checkout with an authenticated Copilot CLI. It gives a fresh child only `desk_recall`, checks the server's read-only tool listing and actual calls, and requires the answer to cite a randomized fact from a second synthetic desk. It prints the trace and removes both desks.
+
 These files are behavior contracts for external agent runs.
 
 Regex prose checks can remain textually correct while composed runtime behavior regresses; these cases preserve external-run contracts, while CI validates schema, coverage, and source freshness only.

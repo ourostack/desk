@@ -1,0 +1,250 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { promises as fs } from "node:fs"
+import path from "node:path"
+import { mkTempDeskRoot, writeFile } from "./_search_helpers.js"
+import { desk_recall, desk_search } from "../../../../../plugins/desk/mcp/src/tools/search.js"
+import * as runtime from "../../../../../plugins/desk/mcp/src/server.js"
+import { readDesks } from "../../../../../plugins/desk/mcp/src/desk/read-desks.js"
+import { readFiles, searchFiles } from "../../../../../plugins/desk/mcp/src/search/read-files.js"
+import { startInProcess } from "../runtime/_in_process_desk.js"
+import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
+
+const registry = `| desk | local path | repo |
+|---|---|---|
+| studio | ~/here | example/one |
+| field | ~/there | example/two |
+| away | ~/offline | example/three |
+`
+const crew = `
+| crew | local path | repo |
+|---|---|---|
+| team | ~/team | example/team |
+`
+const roster = `| alias | identity |
+|---|---|
+| red | first-example |
+| blue | second-example |
+`
+
+async function machine(rows = registry) {
+  const home = await mkTempDeskRoot()
+  await writeFile(home, ".config/desk/registry-path", "~/registry.md\n")
+  await writeFile(home, "registry.md", rows)
+  await writeFile(home, "here/road/plan/task.md", "---\nupdated: 2026-01-01\n---\nSlate")
+  await writeFile(home, "there/road/plan/task.md", "---\nupdated: 2026-02-01\n---\nSlate. Choose cinnabar for the west gate.")
+  return { deskRoot: path.join(home, "here"), env: { HOME: home, DESK_IDENTITY: "first-example" } }
+}
+
+const sources = result => result.results.map(hit => `${hit.desk}:${hit.path}`).sort()
+
+test("recall finds a fact only in the other registered desk and cites it without changing that desk", async () => {
+  const fixture = await machine()
+  const root = path.join(fixture.env.HOME, "there")
+  await writeFile(root, ".state/desk-index.sqlite", "a stale index")
+  const snapshot = async () => Promise.all((await fs.readdir(root, { recursive: true })).sort().map(async file => {
+    const stat = await fs.stat(path.join(root, file))
+    return [file, stat.mtimeMs, stat.isFile() && await fs.readFile(path.join(root, file), "utf8")]
+  }))
+  const before = await snapshot()
+  const result = await desk_recall({ ...fixture, input: { topic: "cinnabar" } })
+  assert.deepEqual(sources(result), ["field:road/plan/task.md"])
+  assert.match(result.results[0].snippet, /west gate/u)
+  assert.deepEqual(result.desks_searched, ["studio", "field"])
+  assert.deepEqual(result.skipped_desks.map(d => d.desk), ["away"])
+  assert.deepEqual(await snapshot(), before)
+})
+
+for (const [name, tool, key] of [["desk_search", desk_search, "query"], ["desk_recall", desk_recall, "topic"]]) {
+  test(`${name} respects the requested names, skips absent desks and never accepts arbitrary paths`, async () => {
+    const fixture = await machine()
+    const read = (desks, more) => tool({ ...fixture, input: { [key]: "slate", desks, ...more } })
+    assert.deepEqual(sources(await read()), ["field:road/plan/task.md", "studio:road/plan/task.md"])
+    assert.deepEqual(sources(await read("current")), ["studio:road/plan/task.md"])
+    assert.deepEqual(sources(await read(["field", "field"])), ["field:road/plan/task.md"])
+    assert.deepEqual((await read(["away"])).skipped_desks.map(entry => entry.desk), ["away"])
+    assert.equal((await read(undefined, { limit: 1 })).results.length, 1)
+    for (const bad of [[], null, "all", [" "], [4], ["unknown"], [fixture.deskRoot]]) {
+      await assert.rejects(read(bad), /desk_status/u)
+    }
+  })
+
+  test(`${name} through MCP sees only the signed-in member and shared metadata, even when a different desk is bound`, async () => {
+    const fixture = await machine(registry + crew)
+    const team = path.join(fixture.env.HOME, "team")
+    await writeFile(team, "_meta/desks.md", roster)
+    for (const file of ["desks/red/road/plan/task.md", "_meta/policy.md", "desks/blue/road/plan/task.md", "road/plan/task.md", "_shared/wiki.md", "desks/red/private/task.md", "desks/red/road/plan/ignored.md"]) {
+      await writeFile(team, file, "cinnabar")
+    }
+    await writeFile(team, ".gitignore", "ignored.md\n")
+    await fs.mkdir(path.join(team, "desks/blue/.gitignore"))
+    await fs.symlink(path.join(team, "desks/blue"), path.join(team, "desks/red/link"), "junction")
+    const read = async (args = {}) => {
+      const reply = await runtime.callTool({ ...fixture, name, input: { [key]: "cinnabar", desks: ["team"] }, ...args })
+      assert.ok(!reply.isError, reply.content[0].text)
+      return JSON.parse(reply.content[0].text)
+    }
+    const expected = ["team:_meta/policy.md", "team:desks/red/road/plan/task.md"]
+    assert.deepEqual(sources(await read({ env: { ...fixture.env, DESK_PERSON: "blue" } })), expected)
+    const stale = async () => ({ results: [{ path: "desks/blue/road/plan/task.md" }] })
+    assert.deepEqual(sources(await read({ deskRoot: team, person: "red", statusContext: { search: { lexical: stale, semantic: stale } } })), expected)
+    assert.deepEqual(sources(await read({ env: { ...fixture.env, DESK_IDENTITY: "outsider" } })), [])
+    await fs.rm(path.join(team, "_meta/desks.md"))
+    assert.deepEqual(sources(await read()), [])
+  })
+}
+
+test("the newest window, track, archive scope and global limit apply across desks", async () => {
+  const fixture = await machine()
+  await writeFile(fixture.env.HOME, "there/other/plan/task.md", "---\nupdated: 2026-03-01\n---\nSlate")
+  await writeFile(fixture.env.HOME, "there/_archive/old/task.md", "cinnabar")
+  const read = input => desk_search({ ...fixture, input })
+  assert.deepEqual(sources(await read({ query: "slate", newest: true, filters: { track: "road" }, limit: 1 })), ["field:road/plan/task.md"])
+  assert.deepEqual(sources(await read({ filters: { since: "2026-02-01", until: "2026-02-28" } })), ["field:road/plan/task.md"])
+  assert.deepEqual(sources(await read({ query: "cinnabar" })), ["field:road/plan/task.md"])
+  assert.deepEqual(sources(await read({ query: "x", newest: true })), [])
+  assert.deepEqual(sources(await desk_recall({ ...fixture, input: { topic: "cinnabar", scope: "archived" } })), ["field:_archive/old/task.md"])
+})
+
+test("a read-only MCP session uses its own registry, responds during file search and opens no on-disk indexes", async t => {
+  const { deskRoot, env } = await machine()
+  await writeFile(env.HOME, "there/_planning/day.md", "sunflower")
+  const desk = await startInProcess({
+    argv: ["--root", deskRoot], env: { ...env, DESK_READ_ONLY_CHILD: "1" },
+    runtimeImporter: async () => runtime, readinessPolicy: { semantic: "unsupported" },
+  })
+  t.after(() => desk.close())
+  await desk.settled()
+  const catalog = (await desk.client.listTools()).tools
+  for (const name of ["desk_recall", "desk_search"]) {
+    const tool = catalog.find(entry => entry.name === name)
+    assert.equal(tool.annotations.readOnlyHint, true)
+    assert.ok(tool.inputSchema.properties.desks)
+  }
+  const lookup = desk.call("desk_recall", { topic: "sunflower" })
+  await desk.client.ping()
+  assert.deepEqual(sources((await lookup).payload), ["field:_planning/day.md"])
+  assert.deepEqual(sources((await desk.call("desk_search", { query: "slate", desks: ["studio"] })).payload), ["studio:road/plan/task.md"])
+  assert.equal((await desk.call("desk_doctor", { reindex: true })).payload.action, "not_needed")
+  for (const root of ["here", "there"]) await assert.rejects(fs.stat(path.join(env.HOME, root, ".state")), { code: "ENOENT" })
+})
+
+test("Crew warm-up and invalidated membership never open the repository-wide index", async () => {
+  const fixture = await machine(registry + crew)
+  const root = path.join(fixture.env.HOME, "team")
+  await writeFile(root, "_meta/desks.md", roster)
+  await writeFile(root, "desks/red/work/one/task.md", "cinnabar")
+  const engine = runtime.createSearchEngine({ deskRoot: root })
+  engine.warm()
+  engine.noteChange("desks/red/work/one/task.md")
+  const read = person => desk_search({ ...fixture, person, deskRoot: root, search: engine, input: { query: "cinnabar", desks: "current" } })
+  assert.deepEqual(sources(await read("red")), ["team:desks/red/work/one/task.md"])
+  assert.deepEqual(sources(await read("unknown")), [])
+  await fs.unlink(path.join(root, "_meta/desks.md"))
+  assert.deepEqual(sources(await read("red")), [])
+  await engine.close()
+  await assert.rejects(fs.stat(path.join(root, ".state")), { code: "ENOENT" })
+})
+
+test("boot names only readable desks; links, absent folders and missing Crew membership never widen reads", async () => {
+  const fixture = await machine(registry + "| shortcut | ~/link | example/link |\n" + crew)
+  const home = fixture.env.HOME
+  await writeFile(home, "outside/track/task/task.md", "forbidden")
+  await fs.symlink(path.join(home, "outside"), path.join(home, "link"), "junction")
+  await writeFile(home, "team/_meta/desks.md", roster)
+  await fs.mkdir(path.join(home, "team/desks"))
+  await fs.symlink(path.join(home, "outside"), path.join(home, "team/desks/red"), "junction")
+  const describe = () => readDesks(fixture).targets.map(target => target.name)
+  const boot = () => formatBootText({ status: "ready", recall_desks: describe() })
+  assert.match(boot(), /Recall covers 2 desks: studio, field\./u)
+  await fs.symlink(path.join(home, "outside"), path.join(home, "there/_meta"), "junction")
+  assert.match(boot(), /Recall covers 1 desk: studio\./u)
+  assert.deepEqual(sources(await desk_search({ ...fixture, input: { query: "forbidden" } })), [])
+  await fs.symlink(path.join(home, "outside"), path.join(home, "here/_meta"), "junction")
+  assert.match(boot(), /Recall covers 0 desks\./u)
+})
+
+test("without a trusted registry only the current desk is searched, including in a hosted session", async () => {
+  const fixture = await machine()
+  await writeFile(fixture.deskRoot, "_meta/desks.md", registry)
+  const all = await desk_search({ ...fixture, env: { ...fixture.env, DESK_HOSTED: "1" } })
+  assert.deepEqual(sources(all), ["here:road/plan/task.md"])
+  await fs.unlink(path.join(fixture.env.HOME, ".config/desk/registry-path"))
+  const current = await desk_recall({ ...fixture, input: { topic: "slate" } })
+  assert.deepEqual(sources(current), ["here:road/plan/task.md"])
+  assert.equal(current.desk_searched.root, fixture.deskRoot)
+  assert.deepEqual((await desk_recall(fixture)).results, [])
+})
+
+test("keep current meaning hits beside exact matches, even at identical relative paths", async () => {
+  const fixture = await machine()
+  const search = runtime.createSearchEngine({
+    deskRoot: fixture.deskRoot, linkedWorktree: true, stateDir: path.join(fixture.env.HOME, "state/search/studio"),
+    loadModel: async () => ({ embed: () => new Float32Array([1, 0]), dimension: 2 }),
+  })
+  try {
+    search.warm()
+    await search.settled()
+    const found = await desk_recall({ ...fixture, search, input: { topic: "cinnabar" } })
+    assert.deepEqual(sources(found), ["field:road/plan/task.md", "studio:road/plan/task.md"])
+    assert.equal(found.search_mode, "meaning_and_exact_words")
+    assert.deepEqual(found.results.map(hit => hit.match), ["exact_words", "meaning"])
+    assert.match(found.note, /field/u)
+  } finally {
+    await search.close()
+  }
+})
+
+test("bad excludes skip only the unreadable sibling; cancellation is never reported as an empty search", async () => {
+  const fixture = await machine()
+  const { targets } = readDesks(fixture)
+  const pages = await readFiles(targets, { kind: "recall", topic: "cinnabar" })
+  assert.equal(pages[1].result.results[0].match, "exact_words")
+  await fs.mkdir(path.join(fixture.env.HOME, "there/.gitignore"))
+  assert.equal((await readFiles(targets, { kind: "lexical", query: "slate" }))[1].desk, "field")
+  const result = await desk_search({ ...fixture, input: { query: "slate" } })
+  assert.deepEqual(sources(result), ["studio:road/plan/task.md"])
+  assert.match(result.skipped_desks.find(d => d.desk === "field").reason, /readable/u)
+  const controller = new AbortController()
+  const pending = searchFiles(targets, { kind: "lexical", query: "slate" }, controller.signal)
+  controller.abort()
+  await assert.rejects(pending, { name: "AbortError" })
+  await assert.rejects(desk_recall({ ...fixture, input: {}, signal: controller.signal }), { name: "AbortError" })
+})
+
+test("Crew discovery itself prunes other folders and linked files, including on a mislabeled solo row", async () => {
+  const fixture = await machine()
+  const other = path.join(fixture.env.HOME, "there")
+  await writeFile(other, "_meta/desks.md", roster)
+  await writeFile(other, "_meta/process.md", "slate")
+  await writeFile(other, "desks/red/work/one/task.md", "slate")
+  await writeFile(other, "desks/red/notes.md", "not a track document")
+  await writeFile(other, "desks/blue/work/one/task.md", "slate")
+  await writeFile(other, "task.md", "slate")
+  await fs.link(path.join(other, "task.md"), path.join(other, "desks/red/work/one/outside.md"))
+  const { targets } = readDesks(fixture)
+  const [, field] = await readFiles(targets, { kind: "recall", topic: "slate", scope: "active" })
+  assert.deepEqual(field.result.results.map(hit => hit.path).sort(), ["_meta/process.md", "desks/red/work/one/task.md"])
+})
+
+test("bad rows fail closed and a linked session reads its own copy of a registered desk", async () => {
+  const fixture = await machine()
+  const linked = path.join(fixture.env.HOME, "copy")
+  await writeFile(linked, "_planning/note.md", "slate")
+  await writeFile(fixture.env.HOME, "there/_meta", "not a directory")
+  const { targets, skipped } = readDesks({ ...fixture, deskRoot: linked, primary: fixture.deskRoot })
+  assert.deepEqual(targets.map(t => t.path), [linked])
+  assert.equal(skipped[0].desk, "field")
+  assert.deepEqual((await readFiles(targets, { kind: "lexical", query: "slate" }))[0].result.results.map(hit => hit.path), ["_planning/note.md"])
+  assert.equal(readDesks({ deskRoot: linked, env: {} }).targets[0].name, "copy")
+})
+
+test("equal times and scores are deterministic across desks", async () => {
+  const fixture = await machine()
+  await fs.rename(path.join(fixture.env.HOME, "there/road"), path.join(fixture.env.HOME, "there/apple"))
+  await writeFile(fixture.env.HOME, "there/apple/plan/task.md", "---\nupdated: 2026-01-01\n---\nSlate")
+  for (const newest of [true, false]) {
+    const page = await desk_search({ ...fixture, input: { query: "slate", newest, limit: 1 }, opts: { now: Date.parse("2026-03-01") } })
+    assert.equal(page.results[0].desk, "field")
+  }
+})

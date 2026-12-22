@@ -8,6 +8,8 @@ import * as path from "node:path"
 import { toDeskPath } from "../util/paths.js"
 import { describeDesk } from "../util/desk-owner.js"
 import { searchRouter } from "../search/files-router.js"
+import { readDesks } from "../desk/read-desks.js"
+import { searchFiles } from "../search/read-files.js"
 import { objectInput } from "../util/object-input.js"
 import {
   combineScore,
@@ -29,15 +31,9 @@ const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 50
 const SNIPPET_MAX_CHARS = 280
 
-// Every field each search tool reads off `input` — not in the exported
-// `desk_search`/`desk_recall` themselves
-// (they spread `...input` into the query router unread) but in the paired
-// `indexed*` function below that actually destructures it. Kept next to
-// this module so a field added to one of those reads is a field added here
-// in the same diff. __tests__/tool_schema_parity.test.js checks these
-// against each tool's declared schema in tool-schemas.js.
-export const DESK_SEARCH_FIELDS = ["query", "limit", "filters", "scope", "newest"]
-export const DESK_RECALL_FIELDS = ["topic", "limit", "scope"]
+// tool_schema_parity.test.js checks the fields used by these tools and their indexed backends.
+export const DESK_SEARCH_FIELDS = ["query", "limit", "filters", "scope", "newest", "desks"]
+export const DESK_RECALL_FIELDS = ["topic", "limit", "scope", "desks"]
 /**
  * Read `<deskRoot>/_meta/featured.md` and return the first track slug listed
  * (one per line). Returns null when absent or empty.
@@ -477,8 +473,8 @@ function firstChunkText(row) {
  * Returns:
  *   { results: [...], search_mode: "lexical", latency_ms: number, query: string }
  */
-export async function desk_search({ deskRoot, input, opts, search, queryRouter, signal }) {
-  const request = { ...input }
+export async function desk_search(context) {
+  const { desks, ...request } = context.input ?? {}
   // A JSON-string `filters` would otherwise read as no filters at all.
   if (request.filters != null) request.filters = objectInput(request.filters, {
     tool: "desk_search",
@@ -487,19 +483,61 @@ export async function desk_search({ deskRoot, input, opts, search, queryRouter, 
     example: '{"track": "desk-plugin", "status": ["implementing", "blocked"]}',
   })
   // No query, or `newest: true`, lists documents by the time they were last updated instead of ranking them; the window is `filters.since` to `filters.until`.
-  if (request.newest === true || !String(request.query ?? "").trim()) {
-    return withDesk(deskRoot, await newestDocuments({
-      deskRoot, input: { ...request, from: request.filters?.since, to: request.filters?.until }, opts, search, queryRouter, signal,
-    }))
-  }
-  return withDesk(deskRoot, await (queryRouter ?? searchRouter(search)).lexical({
-    ...request, deskRoot, now: opts?.now, opts, signal, kind: "lexical",
-  }))
+  const newest = request.newest === true || !String(request.query ?? "").trim()
+  return acrossDesks(context, desks, newest ? "timeline" : "lexical", request)
 }
 
-// Names the desk a read searched, so a miss in the wrong desk reads as one.
-function withDesk(deskRoot, result) {
-  return { ...result, desk_searched: describeDesk(deskRoot) }
+async function acrossDesks(context, desks, kind, input) {
+  const started = Date.now()
+  const { deskRoot, env, person, statusContext, opts, search, queryRouter, signal } = context
+  signal?.throwIfAborted()
+  const { targets, skipped } = readDesks({ deskRoot, env, person, primary: statusContext?.root?.worktree?.primary, desks })
+  const current = targets.find(target => target.current && !target.person && !search?.filesOnly)
+  const others = targets.filter(target => target !== current)
+  const recall = kind === "recall"
+  const timeline = kind === "timeline"
+  const request = timeline ? { ...input, from: input.filters?.since, to: input.filters?.until } : input
+  const answers = []
+  if (current) {
+    const router = queryRouter ?? searchRouter(search)
+    const result = timeline
+      ? await newestDocuments({ ...context, input: request })
+      : recall
+        ? await router.semantic({ ...input, deskRoot, opts, signal, kind })
+        : await router.lexical({ ...request, deskRoot, now: opts?.now, opts, signal, kind })
+    answers.push({ target: current, result })
+  }
+  if (others.length) {
+    const pages = await searchFiles(others, { ...request, kind, now: opts?.now }, signal)
+    for (const page of pages) {
+      if (page.reason) skipped.push(page)
+      else answers.push(page)
+    }
+  }
+  const reply = { ...answers[0]?.result }
+  if (answers.length === 1) {
+    const [only] = answers
+    reply.desk_searched = only.target.current ? describeDesk(deskRoot) : { root: only.target.path, name: only.target.name }
+  }
+  if (answers.length === 1 && !reply.results) return reply
+  const results = answers.flatMap(({ target, result }) => result.results.map((hit, rank) => ({ hit: { ...hit, desk: target.name }, rank })))
+  if (answers.length > 1) {
+    // Fused meaning ranks and raw BM25 scores have different scales. Interleave those lists by rank.
+    if (timeline) results.sort(({ hit: a }, { hit: b }) => comparableUpdatedAt(b).localeCompare(comparableUpdatedAt(a)) || a.path.localeCompare(b.path))
+    else if (recall && reply.search_mode !== "exact_words") {
+      results.sort((a, b) => a.rank - b.rank || Number(a.hit.match === "meaning") - Number(b.hit.match === "meaning"))
+      reply.search_mode = "meaning_and_exact_words"
+    } else results.sort(({ hit: a }, { hit: b }) => b.score - a.score || a.path.localeCompare(b.path))
+  }
+  const files = answers.filter(({ target }) => target !== current)
+  if (recall && files.length) {
+    reply.note = [reply.note, `Exact words only: ${files.map(({ target }) => target.name).join(", ")}.`].filter(Boolean).join(" ")
+  }
+  if (!recall && others.length) reply.latency_ms = Date.now() - started
+  return {
+    ...reply, results: results.slice(0, clampLimit(input.limit)).map(row => row.hit),
+    desks_searched: answers.map(({ target }) => target.name), skipped_desks: skipped,
+  }
 }
 
 // Shared result contract for the engine's index and a fresh in-memory FTS corpus; `db` is either one.
@@ -596,10 +634,9 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
 
 // desk_recall — "do I remember anything about X", ranked by meaning in the session's search engine
 // (src/search/engine.js), which always answers.
-export async function desk_recall({ deskRoot, input, opts, search, queryRouter, signal }) {
-  return withDesk(deskRoot, await (queryRouter ?? searchRouter(search)).semantic({
-    ...input, deskRoot, opts, signal, kind: "recall",
-  }))
+export async function desk_recall(context) {
+  const { desks, ...input } = context.input ?? {}
+  return acrossDesks(context, desks, "recall", input)
 }
 
 // ---------------------------------------------------------------------------

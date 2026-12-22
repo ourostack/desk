@@ -10,10 +10,10 @@ import { indexedSearch, indexedTimeline } from "../tools/search.js"
  * query serialization as the search engine. Serves searches made before the session's search engine has started.
  * Recovery opts into strict discovery; ordinary pre-engine searches keep tolerant reads.
  */
-export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to }, { strict = false } = {}) {
+export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to }, { strict = false, person } = {}) {
   signal?.throwIfAborted()
   const tombstones = await loadTombstoneLedger({ pluginRoot: deskPluginRoot() })
-  const documents = await discover(deskRoot, { signal, strict })
+  const documents = await discover(deskRoot, { signal, strict, person })
   const db = new Database(":memory:")
   try {
     db.exec(`
