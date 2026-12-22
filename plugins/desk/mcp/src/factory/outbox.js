@@ -77,8 +77,7 @@
 // stale (older than one hour) temp files swept on the next write to that
 // folder; every read-modify-write of a shared JSON file (`consent.json`,
 // `jobs-index.json`, `delivered/*.json`, `visibility.json`, `status.json`)
-// is serialized by a stale-recoverable lock file, the same shape as the
-// planned `flush.lock`; a JSON state file that fails to parse, or parses to
+// is serialized by a stale-recoverable lock file; a JSON state file that fails to parse, or parses to
 // the wrong shape, is moved aside and read as empty, and a corrupt
 // local-facts file is quarantined with reason `invalid`, rather than either
 // throwing and blocking every other file. A read re-checks the same
@@ -474,8 +473,7 @@ async function listRegularFiles(dir, pattern) {
 
 /**
  * Serializes a read-modify-write of `file` with an `O_EXCL` lock file next
- * to it (`<file>.lock`, holding `{pid, started_at}`), the same shape as the
- * `flush.lock`: a lock whose recorded process is gone is removed at once, never waited on. The lock file
+ * to it (`<file>.lock`, holding `{pid, started_at}`): a lock whose recorded process is gone is removed at once, never waited on. The lock file
  * itself is not Windows-ACL-protected — it lives inside an already-protected
  * directory (every directory this module owns grants only the current user,
  * with inheritance, so a fresh file created inside one is never exposed by

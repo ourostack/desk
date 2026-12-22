@@ -122,7 +122,7 @@ test("Desk's own migration blocks never put a backslash before a double quote or
 test("the real tidy instructions finish on the selected bash and preserve literal text and expanded commands", async () => {
   const { blocks } = readMigrations(deskPluginRoot).find((migration) => migration.id === "02-tidy-desk")
   const root = await mkTempRoot("desk-tidy-instructions-")
-  const report = "Tidy claim: fixture-token fixture-time\ntrack_missing_scope: billing-disputes"
+  const report = "track_missing_scope: billing-disputes"
   // Only the report is controlled: execute the shipped instruction block, including its shell expansions.
   const reporter = 'node() { printf \'%s\\n\' "$TIDY_TEST_REPORT"; }\n'
   const pluginRoot = '/fixture/plugin "quoted" $literal `uname` %s\\n'
@@ -136,7 +136,7 @@ test("the real tidy instructions finish on the selected bash and preserve litera
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stderr, "")
     assert.ok(result.stdout.startsWith(`${report}\n\nTidy this desk now, as ordinary work in this session.`))
-    const flags = ` --root '${toolsRoot}'${person ? ` --person '${person}'` : ""} --claim 'fixture-token'`
+    const flags = ` --root '${toolsRoot}'${person ? ` --person '${person}'` : ""}`
     assert.ok(result.stdout.includes(`run: node '${pluginRoot}/mcp/scripts/tidy-status.js' --defer '<one-line reason>'${flags}\n`))
     assert.ok(result.stdout.includes(`with: node '${pluginRoot}/mcp/scripts/tidy-status.js' --write-record${flags}\n`))
     assert.ok(result.stdout.includes('in the form "<what belongs>; not <what doesn\'t>".'))
@@ -901,15 +901,7 @@ test("scripts/migrations.js runs Desk's own tidy migration and prints its steps 
   assert.match(result.stdout, /track_missing_scope: billing-disputes/u)
   assert.match(result.stdout, /Tidy this desk now, as ordinary work in this session\./u)
   assert.match(result.stdout, /\nAnnounce line, filled in with this run's own counts and commit link:\nI tidied up my desk a bit: /u)
-  // The steps carry this run's claim to the record and defer commands.
-  const token = /^Tidy claim: (\S+) /mu.exec(result.stdout)[1]
-  assert.ok(result.stdout.includes(`--write-record --root '${pending.desk}' --claim '${token}'`))
-  assert.ok(result.stdout.includes(`--defer '<one-line reason>' --root '${pending.desk}' --claim '${token}'`))
-  // While that claim is fresh, a second session is told the tidy is taken, at startup and from the command.
-  const again = spawnSync(process.execPath, [script, "run", "02-tidy-desk", "--tools-root", pending.desk], { env: pending.env, cwd: pending.home, encoding: "utf8" })
-  assert.equal(again.status, 0)
-  assert.match(again.stdout, /^Migration 02-tidy-desk is on hold because another session has been tidying this desk since \S+; nothing to do now\.\n$/u)
-  assert.match(await bootMigrationLine({ host: "claude", env: { ...pending.env, CLAUDE_PROJECT_DIR: pending.home }, budgetMs: 60_000 }), /^Desk migrations: 02-tidy-desk is on hold because another session has been tidying this desk since \S+\. Nothing to do for it now/u)
+  assert.ok(result.stdout.includes(`--write-record --root '${pending.desk}'`))
   const tidy = await tidyDesk({ messy: false })
   const nothing = spawnSync(process.execPath, [script, "run", "02-tidy-desk", "--tools-root", tidy.desk], { env: tidy.env, cwd: tidy.home, encoding: "utf8" })
   assert.deepEqual([nothing.status, nothing.stdout], [0, "Migration 02-tidy-desk is not needed; nothing to do.\n"])

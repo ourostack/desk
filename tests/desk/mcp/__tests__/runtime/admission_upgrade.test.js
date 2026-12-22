@@ -343,7 +343,6 @@ test("readiness diagnostic pure: the third opt-in accepts only the closed existi
     ["inspecting_runtime_pack", "inspecting_runtime_pack"],
     ["restoring_runtime_dependencies", "restoring_runtime_dependencies"],
     ["mirroring_source", "mirroring_source"],
-    ["waiting_for_publication_lock:/private/raw-name", "waiting_for_publication_lock"],
     ["building:" + "a".repeat(64), "building"],
     ["unrecognized:/private/raw-name", null],
     ["inspecting_runtime_pack:/private/raw-name", null],
@@ -388,8 +387,7 @@ return fixture;`
 
 test("readiness diagnostic pure: compact phases retain both critical RPCs and mark absent or lost phase coverage", async () => {
   const { failurePrefix } = await diagnostics()
-  const labels = ["inspecting_runtime_pack", "restoring_runtime_dependencies", "waiting_for_publication_lock",
-    "building", "mirroring_source", "waiting_for_publication_lock", "building"]
+  const labels = ["inspecting_runtime_pack", "restoring_runtime_dependencies", "building", "mirroring_source", "building"]
   const cov = [["m", "client"], ["w", "mirror"], ["c", "server"], ["c", "journal"], ["m", "worker"]]
     .map(([r, m]) => ({ r, e: "cov", m }))
   const phases = labels.map(m => ({ r: "m", e: "phase", m }))

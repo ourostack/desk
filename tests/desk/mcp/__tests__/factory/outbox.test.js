@@ -1353,17 +1353,17 @@ test("on Windows, refusals separated by a sighting of the held lock are timed ap
 }))
 
 test("a stale lock that cannot be removed is waited on between tries, not retried in a tight loop", (t) => scratch(async (env) => {
-  const original = fs.open
+  const original = { open: fs.open, stat: fs.stat, rename: fs.rename }
   let step = 0
   const refusing = t.mock.method(fs, "open", async (...args) => {
-    if (!String(args[0]).endsWith(".lock") || step >= 3) return original.apply(fs, args)
+    if (!String(args[0]).endsWith(".lock") || step >= 3) return original.open.apply(fs, args)
     step += 1
     throw Object.assign(new Error("exists"), { code: "EEXIST" })
   })
-  const stat = t.mock.method(fs, "stat", async (...args) => (String(args[0]).endsWith(".lock") ? { mtimeMs: 0 } : original.apply(fs, args)))
+  const stat = t.mock.method(fs, "stat", async (...args) => (String(args[0]).endsWith(".lock") ? { dev: 1n, ino: 1n, mtimeMs: 0n, mtimeNs: 0n } : original.stat.apply(fs, args)))
   const rename = t.mock.method(fs, "rename", async (...args) => {
     if (String(args[0]).endsWith(".lock")) throw Object.assign(new Error("held open"), { code: "EPERM" })
-    return original.apply(fs, args)
+    return original.rename.apply(fs, args)
   })
   try {
     const started = performance.now()

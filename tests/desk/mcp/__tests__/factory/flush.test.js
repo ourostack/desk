@@ -21,7 +21,6 @@ import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
 import { BOT, TOKEN, fakeGitHub, httpError } from "./_fake_github.js"
 import { indexJob } from "./_index_helper.js"
 import { STORE, scratch } from "./_session_helpers.js"
-import { different } from "../_file_identity.js"
 import { removeTree } from "../_remove_tree.js"
 
 const moduleUrl = new URL("../../../../../plugins/desk/mcp/src/factory/flush.js", import.meta.url)
@@ -88,7 +87,7 @@ async function publishedFor(env, facts, { deskVisibility = "unknown", visibility
 
 test("flush without consent, with a declined store or without an account records a stable code and never runs gh", () => scratch(async ({ env }) => {
   const { flush, FLUSH_CODES } = await load()
-  assert.deepEqual([...FLUSH_CODES].sort(), ["account_cannot_deliver", "auth_failed", "deadline", "delivered_pr_open", "fork_pending", "gh_missing", "gh_too_old", "intake_stale_retried", "locked", "no_account", "not_opted_in", "nothing_pending", "offline", "rate_limited", "store_missing", "unexpected"])
+  assert.deepEqual([...FLUSH_CODES].sort(), ["account_cannot_deliver", "auth_failed", "deadline", "delivered_pr_open", "fork_pending", "gh_missing", "gh_too_old", "intake_stale_retried", "no_account", "not_opted_in", "nothing_pending", "offline", "rate_limited", "store_missing", "unexpected"])
   const github = fakeGitHub()
   assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "not_opted_in" })
   assert.equal(existsSync(path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk", "factory")), false, "flushing never creates factory state")
@@ -1151,63 +1150,33 @@ test("the token is used only as the runner's token option: never an argument, re
 }))
 
 // ---------------------------------------------------------------------------
-// The lock and the deadline.
+// Flushes that overlap, and the deadline.
 // ---------------------------------------------------------------------------
 
-test("a live flush.lock makes a second flush return locked without touching status; a ten-minute-old lock is recovered", () => scratch(async ({ env }) => {
-  const { flush } = await load()
-  await optIn(env)
-  await put(env, localFacts(1))
-  const root = await factoryStateRoot(env)
-  await writeStatus(env, { last_flush: { [STORE]: { at: "2026-09-27T00:00:00.000Z", result: "offline" } } })
-  const lock = path.join(root, "flush.lock")
-  await fs.writeFile(lock, JSON.stringify({ pid: 1, started_at: "x" }), { mode: 0o600 })
-  const github = fakeGitHub()
-  assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "locked" })
-  assert.equal(github.calls.length, 0)
-  assert.equal((await readStatus(env)).last_flush[STORE].result, "offline")
-  const old = new Date(Date.now() - 11 * 60 * 1000)
-  await fs.utimes(lock, old, old)
-  assert.equal((await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup })).result, "delivered_pr_open")
-  assert.equal(existsSync(lock), false, "the flush removes its own lock")
-}))
-
-test("concurrent flushes: exactly one delivers and the other is locked", () => scratch(async ({ env }) => {
-  const { flush } = await load()
-  await optIn(env)
-  await put(env, localFacts(1))
-  let release
-  const gate = new Promise((resolve) => { release = resolve })
-  const github = fakeGitHub()
-  const slow = async (args, options) => {
-    if (args[0] === "--version") await gate
-    return github.runner(args, options)
-  }
-  const first = flush(env, { store: STORE, runner: slow, anonymousLookup: github.anonymousLookup })
-  // The first flush holds the lock once its file exists; how long that takes depends on the machine (on Windows each protected write starts PowerShell), so wait for the file, not a fixed time.
-  const lock = path.join(await factoryStateRoot(env), "flush.lock")
-  for (let waited = 0; !existsSync(lock) && waited < 60000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(existsSync(lock), true, "the first flush takes the lock")
-  const second = await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup })
-  release()
-  assert.deepEqual(second, { result: "locked" })
-  assert.equal((await first).result, "delivered_pr_open")
-}))
-
-test("a lock replaced by another owner during a flush is left in place", () => scratch(async ({ env }) => {
-  const { flush } = await load()
-  await optIn(env)
-  await put(env, localFacts(1))
-  const root = await factoryStateRoot(env)
-  const lock = path.join(root, "flush.lock")
-  const github = fakeGitHub()
-  const runner = async (args, options) => {
-    if (args[0] === "--version") await fs.writeFile(lock, JSON.stringify({ token: "another-owner" }))
-    return github.runner(args, options)
-  }
-  await flush(env, { store: STORE, runner, anonymousLookup: github.anonymousLookup })
-  assert.equal(JSON.parse(await fs.readFile(lock, "utf8")).token, "another-owner")
-}))
+// Another flush runs start to finish at the worst moments: just before this one makes the branch, and just before it opens the pull request.
+for (const [moment, route] of [["branch", /\/git\/refs$/u], ["pull request", /\/pulls$/u]]) {
+  test(`flushes that overlap at the ${moment} share one pull request, and the next flush sends what the last push left out`, () => scratch(async ({ env }) => {
+    const { flush } = await load()
+    await optIn(env)
+    await put(env, localFacts(1))
+    const github = fakeGitHub()
+    const go = (runner) => flush(env, { store: STORE, runner, anonymousLookup: github.anonymousLookup })
+    let raced = false
+    const result = await go(async (args, options) => {
+      if (!raced && args.includes("POST") && args.some((arg) => route.test(arg))) {
+        raced = true
+        await put(env, localFacts(2))
+        assert.equal((await go(github.runner)).result, "delivered_pr_open")
+      }
+      return github.runner(args, options)
+    })
+    assert.equal(raced, true)
+    assert.equal(result.result, "delivered_pr_open")
+    assert.equal((await go(github.runner)).result, "delivered_pr_open")
+    assert.equal(github.pulls.length, 1)
+    assert.equal(github.pulls[0].body, "2", "both files are in the pull request")
+  }))
+}
 
 test("the deadline is enforced at every runner boundary", () => scratch(async ({ env }) => {
   const { flush } = await load()
@@ -1513,29 +1482,6 @@ test("a missing intake ID, an unusable lock and a failing clock are unexpected, 
   assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "unexpected" })
 }))
 
-test("lock edge cases: an open failure is unexpected, a lock that vanishes is taken, a lock that cannot be removed stays locked", (t) => scratch(async ({ env }) => {
-  const { flush } = await load()
-  await optIn(env)
-  await put(env, localFacts(1))
-  const root = await factoryStateRoot(env)
-  const lock = path.join(root, "flush.lock")
-  const github = fakeGitHub()
-  const open = fs.open
-  const denied = t.mock.method(fs, "open", (file, ...rest) => (file === lock ? Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })) : open(file, ...rest)))
-  assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "unexpected" })
-  denied.mock.restore()
-  await fs.writeFile(lock, "{}", { mode: 0o600 })
-  const stat = fs.stat
-  const vanished = t.mock.method(fs, "stat", (file, ...rest) => (file === lock ? Promise.reject(Object.assign(new Error("gone"), { code: "ENOENT" })) : stat(file, ...rest)))
-  assert.equal((await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup })).result, "delivered_pr_open")
-  vanished.mock.restore()
-  await fs.mkdir(lock)
-  const old = new Date(Date.now() - 11 * 60 * 1000)
-  await fs.utimes(lock, old, old)
-  assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "locked" })
-  await fs.rmdir(lock)
-}))
-
 test("defaults: no options is unexpected, and no runner is needed until the network is", () => scratch(async ({ env }) => {
   const { flush, flushConsented } = await load()
   assert.deepEqual(await flush(env), { result: "unexpected" })
@@ -1631,44 +1577,6 @@ test("closed PRs are read newest first across pages and stop at the last PR alre
   assert.equal(later.filter((call) => isApi(call, "GET", /\/pulls\?state=closed/u)).length, 1, "the listing stops at the first PR already read")
   assert.equal(later.filter((call) => isApi(call, "GET", /\/comments\?/u)).length, 1)
   assert.equal((await readStatus(env)).last_flush[STORE].rejections_through, 147)
-}))
-
-test("a stale lock replaced by another flush between its two reads is left to that flush", (t) => scratch(async ({ env }) => {
-  const { flush } = await load()
-  await optIn(env)
-  await put(env, localFacts(1))
-  const lock = path.join(await factoryStateRoot(env), "flush.lock")
-  await fs.writeFile(lock, "{}", { mode: 0o600 })
-  const old = new Date(Date.now() - 11 * 60 * 1000)
-  await fs.utimes(lock, old, old)
-  const stat = fs.stat
-  let reads = 0
-  t.mock.method(fs, "stat", async (file, ...rest) => {
-    const value = await stat(file, ...rest)
-    if (file === lock && ++reads === 2) return { ...value, ino: different(value.ino) }
-    return value
-  })
-  const github = fakeGitHub()
-  assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "locked" })
-  assert.equal(existsSync(lock), true, "the replacement lock is not removed")
-}))
-
-test("a flush whose lock file vanished mid-run finishes without error", () => scratch(async ({ env }) => {
-  const { flush } = await load()
-  await optIn(env)
-  await put(env, localFacts(1))
-  const lock = path.join(await factoryStateRoot(env), "flush.lock")
-  const github = fakeGitHub()
-  let removed = false
-  const runner = async (...args) => {
-    if (!removed) {
-      removed = true
-      await fs.rm(lock, { force: true })
-    }
-    return github.runner(...args)
-  }
-  assert.equal((await flush(env, { store: STORE, runner, anonymousLookup: github.anonymousLookup })).result, "delivered_pr_open")
-  assert.equal(removed, true)
 }))
 
 test("reading the desk's remote counts against the flush deadline", () => scratch(async ({ base, env }) => {

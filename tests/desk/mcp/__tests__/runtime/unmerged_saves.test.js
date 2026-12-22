@@ -1270,17 +1270,6 @@ test("2055 warning: a missing file is absence only when its folder chain is usab
   assert.match(savesModule.ownerWarningLines({ env: w.env }).join("\n"), /folder of status records is unreadable/u)
 })
 
-test("2055 warning: a warning record held by another live process refuses the update with a coded error and changes nothing", async () => {
-  const w = await world("warn-locked")
-  warnOf(w, 5)
-  const file = warningPath(w)
-  const start = "2026-11-30T00:00:00.000Z"
-  writeFileSync(`${file}.lock`, `${JSON.stringify({ token: "held", pid: process.ppid, start })}\n`)
-  assert.throws(() => syncWorker.updateSyncWarnings({ root: w.desk, env: w.env }, (current) => ({ ...current, overflow: 9 }), { waitMs: 20, processStart: () => start }), /sync_warning_record_locked/u)
-  rmSync(`${file}.lock`)
-  assert.equal(syncWorker.readSyncWarnings({ root: w.desk, env: w.env }).overflow, 0)
-})
-
 test("2055 warning: clearing an observed warning whose record has since been corrupted leaves a lost marker, not absence", async () => {
   const w = await world("warn-corrupt-clear")
   warnOf(w, 7)

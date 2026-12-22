@@ -13,7 +13,7 @@ import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/
 import { fastGitAnswer, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { fetchAhead, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { lfsSkipEnv } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { acquireSyncLock, readSyncStatus, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { joinPushWorkers, readSyncStatus, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 const SAVE_BUDGET_MS = 1000
 const FILES = 12000
@@ -71,15 +71,15 @@ test("a save on a 12,000-file repository returns in under a second even when the
 
 test("a stuck sync worker never blocks the next save", { skip: process.platform === "win32" ? "POSIX hook" : false }, async () => {
   const { root } = await bigRepo()
-  const lock = await acquireSyncLock({ root, env: process.env })
-  assert.ok(lock && !lock.refused && !lock.release === false, "the test holds the sync lock, as a worker stuck in a push does")
+  const stuck = await joinPushWorkers({ root, env: process.env })
+  assert.equal(typeof stuck?.leave, "function")
   try {
     save(root, "warm up\n")
     const { committed, ms } = save(root, "while stuck\n")
     assert.equal(committed.ok, true, committed.stderr)
-    assert.ok(ms < SAVE_BUDGET_MS, `the save took ${ms} ms while a sync held the lock`)
+    assert.ok(ms < SAVE_BUDGET_MS, `the save took ${ms} ms while another worker was running`)
   } finally {
-    lock.release()
+    stuck.leave()
   }
 })
 

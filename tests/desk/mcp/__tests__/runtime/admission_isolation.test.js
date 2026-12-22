@@ -18,7 +18,7 @@ import {
 } from "../../../../../plugins/desk/mcp/src/runtime/admission-isolation.js"
 import { deliver, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import {
-  acquireSyncLock,
+  joinPushWorkers,
   deskPushNote,
   readSyncStatus,
   runPushWorker,
@@ -551,9 +551,9 @@ test("sync-push.js reports what it actually did on ok, busy, skipped, test_isola
   assert.match(partialProc.stderr, /tandem-design\/headers-model/u)
   assert.match(partialProc.stderr, /desk alice/u)
 
-  // 2. While another worker holds the sync lock (`busy`), `sync-push.js` prints holder PID + last recorded block (never silent!).
-  const lock = await acquireSyncLock({ root: shared.desk, env: process.env })
-  assert.ok(lock && !lock.refused)
+  // 2. While another worker is running (`busy`), `sync-push.js` prints its PID + last recorded block (never silent!).
+  const worker = await joinPushWorkers({ root: shared.desk, env: process.env })
+  assert.equal(typeof worker?.leave, "function")
   try {
     const busyProc = spawnSync(process.execPath, [SYNC_PUSH_SCRIPT, "--root", shared.desk, "--debounce-ms", "0"], {
       encoding: "utf8", env: process.env,
@@ -564,7 +564,7 @@ test("sync-push.js reports what it actually did on ok, busy, skipped, test_isola
     assert.match(busyProc.stdout, /desks\/alice\/tandem-design\/headers-model\/workbench\.html/u)
     assert.match(busyProc.stdout, /tandem-design\/headers-model/u)
   } finally {
-    lock.release()
+    worker.leave()
   }
 
   // 3. `skipped` (no remote) prints why it skipped (never silent!).

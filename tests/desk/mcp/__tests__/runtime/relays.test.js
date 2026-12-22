@@ -80,7 +80,7 @@ function github() {
 
 async function setup(relays, { drains = [] } = {}) {
   const dir = await mkTempRoot("desk-relays-")
-  const paths = { config: path.join(dir, "relays.json"), state: path.join(dir, "relays-state.json"), lock: path.join(dir, "relays.lock") }
+  const paths = { config: path.join(dir, "relays.json"), state: path.join(dir, "relays-state.json") }
   const drainFiles = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
   writeFileSync(paths.config, JSON.stringify({ relays }))
   writeFileSync(drainFiles.config, JSON.stringify({ drains }))
@@ -253,6 +253,26 @@ test("dispatch: the handled runs survive a restart, so nothing fires again, and 
   again.world.on("GET", runsRoute, () => ({ workflow_runs: runs }))
   await again.poll(NOW + 9 * MIN)
   assert.equal(again.world.writes.length, 0, "a fresh process with the saved state does not fire the handled run")
+})
+
+test("dispatch: two polls that overlap fire a head once", async () => {
+  const w = await setup([IMMEDIATE])
+  let runs = []
+  let during = null
+  w.world.on("GET", runsRoute, () => ({ workflow_runs: runs }))
+  w.world.on("GET", /\/repos\/o\/pages$/u, () => ({ default_branch: "main" }))
+  await w.poll()
+  runs = [{ id: 2, status: "completed", conclusion: "success", head_sha: "b".repeat(40), head_branch: "main", html_url: "https://github.test/runs/2", run_number: 2 }]
+  const { paths, drainFiles } = w
+  const connect = async (...args) => {
+    const api = await w.world.connect(...args)
+    return { ...api, get: async (...call) => { const answer = await api.get(...call); await during?.(); return answer } }
+  }
+  during = async () => { during = null; await w.poll(NOW + 60_000) }
+  await pollRelays({ paths, drainFiles, connect, now: NOW + 60_000 })
+  assert.equal(w.world.writes.length, 1)
+  await w.poll(NOW + 120_000)
+  assert.equal(w.world.writes.length, 1)
 })
 
 test("dispatch: the same head succeeding five times fires once, for that head, and later successes on it never fire", async () => {

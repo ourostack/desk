@@ -1,12 +1,11 @@
-// The launcher a wake runner calls: it fetches the release branch into its own clone, and without one resolves the released Desk through Agency's plugin cache, falls back to the last good path and says so.
+// The launcher a wake runner calls: it fetches the release branch into a copy per release, and without one resolves the released Desk through Agency's plugin cache, falls back to the last good path and says so.
 import assert from "node:assert/strict"
 import { spawn as spawnAsync, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
-import { removeTree } from "../_remove_tree.js"
 import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { launch, makeGit } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
@@ -187,7 +186,7 @@ function releaseRepo(root, { script = true } = {}) {
   return { repo, commit }
 }
 
-test("fetches the release branch into its own clone, runs it, and refreshes only when the branch moved", async () => {
+test("fetches the release branch into its own copy, runs it, and fetches again only when the branch moved", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
   const first = commit("3.2.122")
@@ -205,13 +204,13 @@ test("fetches the release branch into its own clone, runs it, and refreshes only
   assert.deepEqual(r.calls[0].slice(0, 2), ["/node", [script, "poll"]])
   assert.deepEqual(r.err, [])
   assert.equal(readFileSync(script, "utf8"), "// 3.2.122\n")
-  assert.equal(existsSync(path.join(dir, "desk-release", "other")), false, "only plugins/desk is checked out")
-  // Unchanged: one probe and one rev-parse, nothing fetched.
+  assert.equal(existsSync(path.join(dir, "releases", first, "other")), false, "only plugins/desk is checked out")
+  // Unchanged: one probe, nothing fetched.
   const verbs = []
-  const counting = (args, ms) => { verbs.push(args.find((arg) => ["ls-remote", "rev-parse", "fetch", "clone"].includes(arg))); return spawnSync("git", args, { encoding: "utf8", timeout: ms }) }
+  const counting = (args, ms) => { verbs.push(args.find((arg) => ["ls-remote", "rev-parse", "clone"].includes(arg))); return spawnSync("git", args, { encoding: "utf8", timeout: ms }) }
   r = go({ git: counting })
-  assert.deepEqual(verbs, ["ls-remote", "rev-parse"])
-  // A new release updates the Git cache but runs from a separate immutable copy.
+  assert.deepEqual(verbs, ["ls-remote"])
+  // A new release is a new copy.
   const second = commit("3.2.123")
   r = go()
   assert.equal(readFileSync(r.calls[0][1][0], "utf8"), "// 3.2.123\n")
@@ -220,7 +219,7 @@ test("fetches the release branch into its own clone, runs it, and refreshes only
   assert.equal(existsSync(r.lastGood), false, "the Agency cache is never consulted while the own copy works")
 })
 
-test("when GitHub cannot be asked, the own copy runs and one line says so; a broken clone is fetched again", async () => {
+test("when GitHub cannot be asked, the own copy runs and one line says so", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
   const sha = commit("3.2.122")
@@ -233,12 +232,6 @@ test("when GitHub cannot be asked, the own copy runs and one line says so; a bro
   assert.equal(r.err.length, 1)
   assert.ok(r.err[0].endsWith(`fetch-failed: could not fetch the released Desk (could not resolve host); using the copy from ${sha.slice(0, 8)}\n`), r.err[0])
   assert.equal(readFileSync(r.log, "utf8"), r.err[0])
-  // A clone that git cannot read is replaced.
-  const clone = path.join(path.dirname(r.log), "desk-release")
-  writeFileSync(path.join(clone, ".git", "HEAD"), "garbage")
-  const fixed = run(root, cache, base)
-  assert.equal(fixed.calls[0][2].env.DESK_DRAINS_RELEASE, sha)
-  assert.deepEqual(fixed.err, [])
 })
 
 test("with no clone and no GitHub, the Agency cache is used and the line gives both reasons; every way git can fail has a reason", async () => {
@@ -299,49 +292,27 @@ test("a git that cannot find git-remote-https is retried with the helper directo
   assert.equal(makeGit(() => ({ status: 0 }), {}, () => true)([], 5).status, 0)
 })
 
-test("the fetch is single-flight: a fresh fetch or a live lock means the current copy is used with no git call and no error line", async () => {
+test("within a minute of the last look the current copy runs with no git call", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
-  const first = commit("3.2.122")
-  const dir = path.join(root, "state", "ouroboros-skills", "desk", "drains")
-  const real = (args, ms) => spawnSync("git", args, { encoding: "utf8", timeout: ms })
-  const go = (git) => {
-    const calls = []
-    const err = []
-    launch({ argv: ["poll"], env: { XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo }, home: root, git: (args, ms) => { const verb = args.find((a) => ["ls-remote", "fetch", "clone"].includes(a)); if (verb) calls.push(verb); return git(args, ms) }, spawn: () => ({ status: 0 }), stderr: { write: (t) => err.push(t) }, execPath: "/node" })
-    return { calls, err }
-  }
-  assert.deepEqual(go(real).calls, ["ls-remote", "clone"])
-  commit("3.2.123")
-  // Under a minute since the last success: no network at all.
-  assert.deepEqual(go(real), { calls: [], err: [] })
-  // Older than that but another live runner (this process) holds the lock: still no fetch, no error.
-  const old = new Date(Date.now() - 120_000)
-  utimesSync(path.join(dir, "last-fetch"), old, old)
-  mkdirSync(path.join(dir, "fetch.lock"))
-  writeFileSync(path.join(dir, "fetch.lock", "pid"), String(process.pid))
-  assert.deepEqual(go(real), { calls: [], err: [] })
-  // A lock whose owner is gone, or that has no readable owner and is old, is cleared and the fetch goes ahead.
-  writeFileSync(path.join(dir, "fetch.lock", "pid"), "2147483646")
-  assert.deepEqual(go(real).calls, ["ls-remote", "fetch"])
-  assert.equal(existsSync(path.join(dir, "fetch.lock")), false, "the lock is released")
-  utimesSync(path.join(dir, "last-fetch"), old, old)
-  mkdirSync(path.join(dir, "fetch.lock"))
-  utimesSync(path.join(dir, "fetch.lock"), old, old)
-  assert.deepEqual(go(real).calls, ["ls-remote"])
-  assert.equal(existsSync(path.join(dir, "fetch.lock")), false)
-  assert.notEqual(first, undefined)
+  commit("3.2.122")
+  const env = { DESK_DRAINS_RELEASE_URL: repo }
+  run(root, path.join(root, "none"), { env, git: undefined, now: () => new Date() })
+  const again = run(root, path.join(root, "none"), { env, git: () => assert.fail("no git call expected"), now: () => new Date() })
+  assert.deepEqual([again.status, again.err], [0, []])
 })
 
-test("runners started together share one clone without a shallow.lock error or a stray line", async () => {
+test("runners that find a new release together all run it, with no stray line and nothing left behind", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
   commit("3.2.122")
   const dir = path.join(root, "state", "ouroboros-skills", "desk", "drains")
-  // The first install has no clone yet, so it is made alone; the overlapping ticks are the steady state.
   launch({ argv: ["poll"], env: { XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo }, home: root, spawn: () => ({ status: 0 }), stderr: { write() {} }, execPath: "/node" })
   const old = new Date(Date.now() - 120_000)
   utimesSync(path.join(dir, "last-fetch"), old, old)
+  // The shared clone and lock of an earlier Desk go too.
+  mkdirSync(path.join(dir, "desk-release"))
+  mkdirSync(path.join(dir, "fetch.lock"))
   commit("3.2.123")
   const launcher = new URL("../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs", import.meta.url).href
   const code = `import(${JSON.stringify(launcher)}).then(({ launch }) => { process.exitCode = launch({ argv: ["poll"], spawn: () => ({ status: 0 }), execPath: "/node" }) })`
@@ -353,46 +324,16 @@ test("runners started together share one clone without a shallow.lock error or a
     child.on("close", (status) => resolve({ status, err }))
   }))
   for (const { status, err } of await Promise.all(runs)) {
-    assert.equal(err.includes("shallow.lock"), false, err)
-    assert.equal(status, 0, err)
+    assert.deepEqual([status, err], [0, ""])
   }
-  assert.equal(existsSync(path.join(dir, "fetch.lock")), false)
-  assert.equal(readFileSync(path.join(dir, "desk-release", "plugins", "desk", "mcp", "scripts", "drains.js"), "utf8"), "// 3.2.123\n")
+  const release = readFileSync(path.join(dir, "last-fetch"), "utf8")
+  assert.equal(readFileSync(path.join(dir, "releases", release, "plugins", "desk", "mcp", "scripts", "drains.js"), "utf8"), "// 3.2.123\n")
+  assert.deepEqual(readdirSync(path.join(dir, "releases")).filter((name) => name.endsWith(".tmp")), [])
   assert.equal(existsSync(path.join(dir, "resolve.log")), false)
-})
-
-test("a sibling resolves the previous release while checkout has removed the shared script", async () => {
-  const root = await mkTempRoot("desk-launcher-")
-  const { repo, commit } = releaseRepo(root)
-  commit("3.2.122")
-  const cache = path.join(root, "none")
-  const env = { DESK_DRAINS_RELEASE_URL: repo }
-  const first = run(root, cache, { env, git: undefined, now: () => new Date() })
-  const dir = path.dirname(first.log)
-  const mutable = path.join(dir, "desk-release", "plugins", "desk", "mcp", "scripts", "drains.js")
-  const old = new Date(Date.now() - 120_000)
   utimesSync(path.join(dir, "last-fetch"), old, old)
-  commit("3.2.123")
-  let sibling
-  let probes = 0
-  const git = (args, ms) => {
-    if (args.includes("checkout")) {
-      renameSync(mutable, `${mutable}.held`)
-      try {
-        probes++
-        sibling = run(root, cache, { env, git: undefined, now: () => new Date() })
-      } finally {
-        renameSync(`${mutable}.held`, mutable)
-      }
-    }
-    return spawnSync("git", args, { encoding: "utf8", timeout: ms })
-  }
-  const updated = run(root, cache, { env, git, now: () => new Date() })
-  assert.equal(probes, 1)
-  assert.equal(sibling.status, 0, sibling.err.join(""))
-  assert.deepEqual(sibling.err, [])
-  assert.equal(updated.status, 0)
-  assert.equal(readFileSync(updated.calls[0][1][0], "utf8"), "// 3.2.123\n")
+  launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0 }), stderr: { write() {} }, execPath: "/node" })
+  assert.deepEqual(readdirSync(dir).sort(), ["last-fetch", "releases", "runners"])
+  assert.deepEqual(readdirSync(path.join(dir, "releases")), [release])
 })
 
 test("a selected release stays intact until its runner exits, then the next refresh reclaims it", async () => {
@@ -426,54 +367,19 @@ test("a selected release stays intact until its runner exits, then the next refr
   assert.equal(existsSync(selected), false, "an idle refresh reclaims the unused release")
 })
 
-test("an existing pre-snapshot clone migrates offline without claiming a successful fetch", async () => {
-  const root = await mkTempRoot("desk-launcher-")
-  const { repo, commit } = releaseRepo(root)
-  const sha = commit("3.2.122")
-  const env = { DESK_DRAINS_RELEASE_URL: repo }
-  const seeded = run(root, path.join(root, "none"), { env, git: undefined })
-  const dir = path.dirname(seeded.log)
-  await removeTree(path.join(dir, "releases"))
-  writeFileSync(path.join(dir, "last-fetch"), "")
-  const migrated = run(root, path.join(root, "none"), {
-    env,
-    git: (args, ms) => args.includes("ls-remote") ? offline() : spawnSync("git", args, { encoding: "utf8", timeout: ms }),
-  })
-  assert.equal(migrated.status, 0)
-  assert.equal(migrated.calls[0][2].env.DESK_DRAINS_RELEASE, sha)
-  assert.equal(readFileSync(migrated.calls[0][1][0], "utf8"), "// 3.2.122\n")
-  assert.match(migrated.err[0], /fetch-failed: could not fetch the released Desk \(offline\); using the copy/u)
-})
-
-test("a failed snapshot publication preserves the previous complete release and reports the failure", async () => {
+test("a release that cannot be copied preserves the previous complete release and reports the failure", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
   const first = commit("3.2.122")
   const env = { DESK_DRAINS_RELEASE_URL: repo }
   const seeded = run(root, path.join(root, "none"), { env, git: undefined })
   const dir = path.dirname(seeded.log)
-  const plugin = path.join(dir, "desk-release", "plugins", "desk")
   const second = commit("3.2.123")
-  let probes = 0
-  const git = (args, ms) => {
-    const result = spawnSync("git", args, { encoding: "utf8", timeout: ms })
-    if (args.includes("checkout")) {
-      renameSync(plugin, `${plugin}.held`)
-      probes++
-    }
-    return result
-  }
-  let failed
-  try {
-    failed = run(root, path.join(root, "none"), { env, git })
-  } finally {
-    renameSync(`${plugin}.held`, plugin)
-  }
-  assert.equal(probes, 1)
+  const failed = run(root, path.join(root, "none"), { env, git: (args, ms) => (args.includes("sparse-checkout") ? { status: 1, stderr: "No space left on device\n" } : spawnSync("git", args, { encoding: "utf8", timeout: ms })) })
   assert.equal(failed.status, 0, failed.err.join(""))
   assert.equal(failed.calls[0][2].env.DESK_DRAINS_RELEASE, first)
   assert.equal(readFileSync(failed.calls[0][1][0], "utf8"), "// 3.2.122\n")
-  assert.match(failed.err[0], /fetch-failed: could not fetch the released Desk \(ENOENT/u)
+  assert.match(failed.err[0], /fetch-failed: could not fetch the released Desk \(No space left on device\)/u)
   assert.equal(readFileSync(path.join(dir, "last-fetch"), "utf8"), first)
   assert.equal(existsSync(path.join(dir, "releases", `${second}.${process.pid}.tmp`)), false)
   const recovered = run(root, path.join(root, "none"), { env, git: undefined })
@@ -481,26 +387,16 @@ test("a failed snapshot publication preserves the previous complete release and 
   assert.deepEqual(recovered.err, [])
 })
 
-test("a busy fetch resolves the published copy without reading Git, and a failed spawn releases its lease", async () => {
+test("a runner whose script cannot be started is no longer shown as running", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
   commit("3.2.122")
-  const env = { XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo, AGENCY_PLUGIN_CACHE: path.join(root, "none") }
-  const seeded = run(root, path.join(root, "none"), { env, git: undefined })
-  const dir = path.dirname(seeded.log)
-  const old = new Date(Date.now() - 120_000)
-  utimesSync(path.join(dir, "last-fetch"), old, old)
-  mkdirSync(path.join(dir, "fetch.lock"))
-  writeFileSync(path.join(dir, "fetch.lock", "pid"), String(process.pid))
-  const git = () => { throw new Error("a busy reader must not read the mutable Git cache") }
-  const busy = run(root, path.join(root, "none"), { env, git, now: () => new Date() })
-  assert.equal(busy.status, 0, busy.err.join(""))
-  assert.deepEqual(busy.err, [])
-  assert.throws(() => launch({ argv: ["poll"], env, home: root, git, spawn: () => { throw new Error("spawn refused") } }), /spawn refused/u)
-  assert.deepEqual(readdirSync(path.join(dir, "runners")), [])
+  const env = { XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo }
+  assert.throws(() => launch({ argv: ["poll"], env, home: root, spawn: () => { throw new Error("spawn refused") } }), /spawn refused/u)
+  assert.deepEqual(readdirSync(path.join(root, "state", "ouroboros-skills", "desk", "drains", "runners")), [])
 })
 
-test("refresh prunes dead runner leases but preserves unknown entries", async () => {
+test("a new release clears runners that have ended but preserves unknown entries", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
   commit("3.2.122")
@@ -540,84 +436,5 @@ test("release advances between probe and fetch publish the checked-out commit, n
     assert.equal(readFileSync(selected.calls[0][1][0], "utf8"), "// 3.2.124\n")
     assert.equal(selected.calls[0][2].env.DESK_DRAINS_RELEASE, fetched)
     assert.equal(readFileSync(path.join(path.dirname(selected.log), "last-fetch"), "utf8"), fetched)
-  }
-})
-
-test("a stale-lock reaper cannot remove the replacement owner's lock", async () => {
-  const root = await mkTempRoot("desk-launcher-")
-  const { repo, commit } = releaseRepo(root)
-  commit("3.2.122")
-  const env = { DESK_DRAINS_RELEASE_URL: repo }
-  const seeded = run(root, path.join(root, "none"), { env, git: undefined })
-  const dir = path.dirname(seeded.log)
-  const lock = path.join(dir, "fetch.lock")
-  const old = new Date(Date.now() - 20 * 60_000)
-  utimesSync(path.join(dir, "last-fetch"), old, old)
-  mkdirSync(lock)
-  writeFileSync(path.join(lock, "pid"), "2147483646")
-  const recent = new Date(Date.now() - 10_000)
-  utimesSync(lock, recent, recent)
-  const owner = `owner-${process.pid}-00000000-0000-0000-0000-000000000000`
-  const kill = process.kill
-  let observed = 0
-  let selected
-  try {
-    process.kill = (pid, signal) => {
-      if (pid !== 2147483646) return kill(pid, signal)
-      renameSync(lock, `${lock}.observed-stale`)
-      mkdirSync(lock)
-      writeFileSync(path.join(lock, owner), "")
-      writeFileSync(path.join(lock, "pid"), String(process.pid))
-      observed++
-      throw Object.assign(new Error("observed owner is gone"), { code: "ESRCH" })
-    }
-    selected = run(root, path.join(root, "none"), {
-      env, now: () => new Date(),
-      git: () => { throw new Error("a reaper entered the replacement owner's checkout") },
-    })
-  } finally {
-    process.kill = kill
-  }
-  assert.equal(observed, 1)
-  assert.equal(selected.status, 0, selected.err.join(""))
-  assert.deepEqual(selected.err, [])
-  assert.equal(existsSync(path.join(lock, owner)), true)
-  assert.equal(readFileSync(path.join(lock, "pid"), "utf8"), String(process.pid))
-})
-
-test("lock reclamation preserves live or unknown ownership and recovers abandoned owners", async (t) => {
-  for (const kind of ["live", "unknown", "starting", "dead", "empty"]) {
-    await t.test(kind, async () => {
-      const root = await mkTempRoot("desk-launcher-")
-      const { repo, commit } = releaseRepo(root)
-      commit("3.2.122")
-      const env = { DESK_DRAINS_RELEASE_URL: repo }
-      const seeded = run(root, path.join(root, "none"), { env, git: undefined })
-      const dir = path.dirname(seeded.log)
-      const lock = path.join(dir, "fetch.lock")
-      const old = new Date(Date.now() - 20 * 60_000)
-      utimesSync(path.join(dir, "last-fetch"), old, old)
-      mkdirSync(lock)
-      if (kind === "live" || kind === "dead") {
-        const pid = kind === "live" ? process.pid : 2147483646
-        writeFileSync(path.join(lock, `owner-${pid}-00000000-0000-0000-0000-000000000000`), "")
-        writeFileSync(path.join(lock, "pid"), String(pid))
-      }
-      if (kind === "unknown") writeFileSync(path.join(lock, "unexpected-owner"), "")
-      if (kind !== "starting") utimesSync(lock, old, old)
-      let probes = 0
-      const selected = run(root, path.join(root, "none"), {
-        env, now: () => new Date(),
-        git: (args, ms) => {
-          if (args.includes("ls-remote")) probes++
-          return spawnSync("git", args, { encoding: "utf8", timeout: ms })
-        },
-      })
-      const abandoned = kind === "dead" || kind === "empty"
-      assert.equal(selected.status, 0, selected.err.join(""))
-      assert.deepEqual(selected.err, [])
-      assert.equal(probes, abandoned ? 1 : 0)
-      assert.equal(existsSync(lock), !abandoned)
-    })
   }
 })

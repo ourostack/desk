@@ -1176,8 +1176,8 @@ test("flush --store runs one delivery attempt through the injected runner and pr
 test("a refusal exits 1: not opted in, locked or busy, alone or on any finalized job", () => {
   assert.equal(outcome({ result: "delivered" }), "ok")
   assert.equal(outcome({ ok: false, result: "x" }), "error")
-  for (const result of ["not_opted_in", "locked", "busy"]) assert.equal(outcome({ result }), "error")
-  assert.equal(outcome({ jobs: { a: { result: "retained" }, b: { result: "locked" } } }), "error")
+  for (const result of ["not_opted_in", "busy"]) assert.equal(outcome({ result }), "error")
+  assert.equal(outcome({ jobs: { a: { result: "retained" }, b: { result: "busy" } } }), "error")
   assert.equal(outcome({ jobs: { a: { result: "retained" } } }), "ok")
 })
 

@@ -6,11 +6,11 @@
 // that an unchanged world costs no model turn. See docs/schedules.md.
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
-import { assertNotRealStateUnderTest } from "./test-state-guard.js"
+import { readStates, savePolled, writeStates } from "./poll-state.js"
 
 const MINUTE_MS = 60_000
 const GATE_OUTPUT_CAP = 2048
@@ -20,7 +20,7 @@ const GATE_SKIPPED = "skipped (when: nothing to do)"
 
 export function schedulePaths(options) {
   const home = drainsHome(options)
-  return { config: path.join(home, "schedules.json"), state: path.join(home, "schedules-state.json"), lock: path.join(home, "schedule.lock") }
+  return { config: path.join(home, "schedules.json"), state: path.join(home, "schedules-state.json") }
 }
 
 function problem(code, thing, probably, look, fix) {
@@ -78,22 +78,7 @@ export function readScheduleConfig(file) {
   return parseScheduleConfig(raw, file)
 }
 
-export function readScheduleStates(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"))
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeScheduleStates(file, states) {
-  assertNotRealStateUnderTest(path.dirname(file))
-  mkdirSync(path.dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(states, null, 2)}\n`)
-  renameSync(temporary, file)
-}
+export const readScheduleStates = readStates
 
 const clip = (text, cap) => {
   const trimmed = String(text).trim()
@@ -179,22 +164,22 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
   const schedules = readScheduleConfig(paths.config)
   const stored = readScheduleStates(paths.state)
   const nowIso = new Date(now).toISOString()
-  const states = {}
+  const polled = {}
   for (const schedule of schedules) {
     const previous = stored[schedule.name]
     const reseed = !previous?.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
     const { lastSentAt, lastGate } = previous ?? {}
-    states[schedule.name] = reseed
+    polled[schedule.name] = reseed
       ? { lastSentAt, lastGate, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString() }
       : { ...previous }
     if (!schedule.when) {
-      delete states[schedule.name].lastGate
-      delete states[schedule.name].notBefore
+      delete polled[schedule.name].lastGate
+      delete polled[schedule.name].notBefore
     }
   }
   const wakes = []
   for (const schedule of schedules) {
-    const state = states[schedule.name]
+    const state = polled[schedule.name]
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
     const id = scheduleWakeId(schedule, state.nextAt)
     let message = schedule.prompt
@@ -229,9 +214,10 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
       done: [...ackCommand, "schedule", "ack", "--name", schedule.name, "--wake", id, ...ackFlags],
     })
   }
-  writeScheduleStates(paths.state, states)
+  const saved = savePolled(paths.state, stored, polled)
+  const { states } = saved
   const errors = schedules.filter((schedule) => states[schedule.name].lastError).map((schedule) => ({ name: schedule.name, error: states[schedule.name].lastError }))
-  return { at: nowIso, wakes, errors, status: scheduleStatusLines(schedules, states, now) }
+  return { at: nowIso, wakes: wakes.filter((wake) => !saved.moved.has(wake.name)), errors, status: scheduleStatusLines(schedules, states, now) }
 }
 
 /** Record how a wake went. A delivery that landed moves the next run one interval on from now; a failed one keeps the schedule due. A wake that is not the one offered last is left alone. */
@@ -254,6 +240,6 @@ export function ackSchedule({ paths, name, wake, error, now }) {
       ...(state.whenEveryMinutes ? { notBefore: new Date(now + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
     }
   }
-  writeScheduleStates(paths.state, states)
+  writeStates(paths.state, states)
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the schedule stays due" : "recorded the delivery and moved the next run one interval on" }
 }

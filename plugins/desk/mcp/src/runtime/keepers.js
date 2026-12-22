@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { drainsHome } from "./drains.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
-import { assertNotRealStateUnderTest } from "./test-state-guard.js"
+import { readStates, writeStates } from "./poll-state.js"
 
 const PEER_QUIET_MS = 30 * 60_000
 const RENEWED_WAITS = 3
@@ -325,7 +325,7 @@ function ambiguous(host, peers, ownKey = null) {
 
 export function keeperPaths(options) {
   const home = drainsHome(options)
-  return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json"), lock: path.join(home, "keepers.lock") }
+  return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json") }
 }
 
 /** `keepers.json`: `{ "host": "<this host's name>", "repo": "<clone whose origin both hosts push to>", "context": "<optional deployment name every keeper here shares>", "session": "<optional owner session id that receives wakes from keepers poll>", "peers": [{ "host": "<name>", "publicKey": "<that host's keepers identity>" }], "desks": ["<absolute path of a Desk root to read for unfinished work>"] }`; a peer with an `ssh` alias is read over ssh instead. */
@@ -358,23 +358,6 @@ export async function keepersCheck({ config, heartbeatDir, endings, inputs = nul
   return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
 }
 
-function readKeeperState(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"))
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeKeeperState(file, state) {
-  assertNotRealStateUnderTest(path.dirname(file))
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`)
-  renameSync(tmp, file)
-}
-
 const findingKey = (f) => f.id ?? [f.kind, f.desk ?? "", f.card ?? "", f.peer ?? "", f.on ?? "", f.condition?.id ?? ""].join("|")
 const findingsFingerprint = (list) => createHash("sha1").update(JSON.stringify([...new Set(list.map(findingKey))].sort())).digest("hex").slice(0, 16)
 
@@ -396,7 +379,7 @@ function wakeMessage({ host, findings: list }) {
  */
 export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup }) {
   const checked = await keepersCheck({ config, heartbeatDir, endings, inputs, now, read, identity, lookup, conditionLookup })
-  const state = readKeeperState(paths.state)
+  const state = readStates(paths.state)
   const wakes = []
   const status = [...checked.status]
   if (checked.findings.length === 0) {
@@ -425,14 +408,14 @@ export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs
       })
     }
   }
-  writeKeeperState(paths.state, state)
+  writeStates(paths.state, state)
   const errors = state.lastError ? [{ error: state.lastError }] : []
   return { at: new Date(now).toISOString(), host: checked.host, findings: checked.findings, wakes, errors, status }
 }
 
 /** Record how a keeper wake went. Delivery suppresses unchanged findings until they clear or change; failure keeps the wake offered for retry. */
 export function ackKeepers({ paths, wake, error, now }) {
-  const state = readKeeperState(paths.state)
+  const state = readStates(paths.state)
   if (state.offered?.id !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
   if (error) {
     state.lastError = `the keeper wake was not delivered: ${error}`
@@ -441,6 +424,6 @@ export function ackKeepers({ paths, wake, error, now }) {
     delete state.offered
     delete state.lastError
   }
-  writeKeeperState(paths.state, state)
+  writeStates(paths.state, state)
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the wake stays offered" : "recorded the delivery; unchanged findings will not wake again" }
 }

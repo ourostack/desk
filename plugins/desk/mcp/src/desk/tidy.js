@@ -36,12 +36,13 @@
 // report lists uncommitted changes, its steps leave those alone, and staged
 // moves that fix findings show that another session is already tidying.
 //
-// - A hold. When the tidy stops (no person resolves, the tools and the script
-//   disagree about the desk, Git is mid-merge, or the agent stops it with
-//   `--defer <reason>`), a hold records the reason and a fingerprint of the
-//   state that stopped it. Detect then prints `held: <reason>` and exits 1
-//   until that state changes or HOLD_MAX_MS passes, so the hooks show one
-//   line with the reason instead of the instruction.
+// - Something in the way now (no person resolves, the tools and the script
+//   disagree about the desk, Git is mid-merge). Detect looks each time, prints
+//   `held: <reason>` and exits 1, so the hooks show one line with the reason
+//   instead of the instruction. Nothing is recorded.
+// - A person's "not now". `--defer <reason>`, the one hold there is, keeps
+//   Detect quiet the same way until the desk's latest commit or uncommitted
+//   changes differ, or HOLD_MAX_MS passes.
 // - The `gh` identity lookup. In Detect, a cold identity cache starts the
 //   lookup in a background process that writes the cache, and Detect does
 //   not fire this time, so a slow `gh` never holds up session start and the
@@ -576,22 +577,21 @@ function describe(root, person) {
 }
 
 // Why the tidy cannot run this session, or null when it can: `line` is what
-// the agent says instead of the Announce line, and `kind` names the state
-// whose fingerprint holds the tidy until it changes (null: nothing to hold,
-// because Detect does not fire for it).
+// the agent says instead of the Announce line, and `reason` what Detect prints
+// (none where Detect does not fire).
 function stopReason(status, spawnGit) {
   if (status.unresolved_person) {
-    return { kind: "who", reason: "no person in this crew workspace's roster matches this session", line: "I couldn't tell which desk in this crew workspace is mine, so I left every desk as it is." }
+    return { reason: "no person in this crew workspace's roster matches this session", line: "I couldn't tell which desk in this crew workspace is mine, so I left every desk as it is." }
   }
   if (status.mismatch === "person" && status.resolved.person === null) {
-    return { kind: "who", reason: "the Desk tools' person does not match this session's identity", line: `I left my desk untidied: the Desk tools name ${status.person} as this session's person, but I couldn't resolve this session's identity to a person in the crew registry.` }
+    return { reason: "the Desk tools' person does not match this session's identity", line: `I left my desk untidied: the Desk tools name ${status.person} as this session's person, but I couldn't resolve this session's identity to a person in the crew registry.` }
   }
   if (status.mismatch) {
-    return { kind: "who", reason: "the Desk tools and the tidy resolve different desks", line: `I left my desk untidied: the Desk tools use ${describe(status.root, status.person)}, but the tidy found ${describe(status.resolved.root, status.resolved.person)}.` }
+    return { reason: "the Desk tools and the tidy resolve different desks", line: `I left my desk untidied: the Desk tools use ${describe(status.root, status.person)}, but the tidy found ${describe(status.resolved.root, status.resolved.person)}.` }
   }
-  if (!status.applicable) return { kind: null, line: `I left my desk untidied: ${status.reason}.` }
+  if (!status.applicable) return { line: `I left my desk untidied: ${status.reason}.` }
   const problem = tidySafetyProblem(status.root, { spawnGit })
-  if (problem !== null) return { kind: "busy", reason: problem, line: `I left my desk untidied for now because ${problem}; I'll tidy it in a later session.` }
+  if (problem !== null) return { reason: problem, line: `I left my desk untidied for now because ${problem}; I'll tidy it in a later session.` }
   return null
 }
 
@@ -621,44 +621,23 @@ function removeFile(file) {
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16)
 
-function rosterText(root) {
-  try {
-    return readFileSync(path.join(root, "_meta", "desks.md"), "utf8")
-  } catch {
-    return ""
-  }
-}
-
-// The state a hold of `kind` waits on. "who": which desk and person the
-// script resolves, and the crew roster. "busy": the Git operation in
-// progress. "agent" (from `--defer`): the desk's latest commit and the
-// uncommitted paths in this session's own desk.
-function holdFingerprint(kind, status, spawnGit) {
-  if (kind === "who") return digest([status.resolved, rosterText(status.resolved.root ?? status.root)])
-  if (kind === "busy") return digest(tidySafetyProblem(status.root, { spawnGit }))
+// What a deferral waits on: the desk's latest commit and the uncommitted paths in this session's own desk.
+function deferFingerprint(status, spawnGit) {
   const head = run(spawnGit, "git", ["-C", status.root, "rev-parse", "HEAD"])
   return digest([head.stdout.trim(), uncommittedPaths(status.root, status.subtree, { spawnGit })])
 }
 
-function writeHold(gitDir, status, { kind, reason }, { spawnGit, now }) {
-  try {
-    writeFileSync(path.join(gitDir, HOLD_FILE), `${JSON.stringify({ kind, reason, fingerprint: holdFingerprint(kind, status, spawnGit), held_at: now }, null, 2)}\n`)
-  } catch {
-    // An unwritable Git folder only means Detect fires again next session.
-  }
-}
-
 /**
- * Why Detect should not fire although the tidy is needed, or null: a hold
- * whose state has not changed.
+ * The reason a person deferred the tidy, or null when nobody did or the desk
+ * has changed since.
  */
 export function heldReason(status, { spawnGit = spawnSync, now = Date.now() } = {}) {
   const gitDir = gitCommonDir(status.root, spawnGit)
   if (gitDir === null) return null
   const hold = readJson(path.join(gitDir, HOLD_FILE))
-  if (hold === null || !["who", "busy", "agent"].includes(hold.kind) || typeof hold.held_at !== "number" || !hasText(hold.reason)) return null
+  if (hold === null || typeof hold.held_at !== "number" || !hasText(hold.reason)) return null
   if (now - hold.held_at < 0 || now - hold.held_at >= HOLD_MAX_MS) return null
-  return hold.fingerprint === holdFingerprint(hold.kind, status, spawnGit) ? hold.reason.trim() : null
+  return hold.fingerprint === deferFingerprint(status, spawnGit) ? hold.reason.trim() : null
 }
 
 function reportText(status, dirty) {
@@ -698,12 +677,11 @@ const usageError = (code, problem, fix) => new AxError({ code, exit: 2, thing: "
  *                       otherwise; print `held: <reason>` when it is held
  *   --report            print the report and exit 0 when the tidy can run
  *                       now; otherwise print
- *                       the one line to say instead (and hold the tidy when
- *                       Detect would fire again) and exit 1
+ *                       the one line to say instead and exit 1
  *   --write-record      refuse (see `writeRecordProblem`) unless step 7's own
  *                       checks pass; otherwise write _meta/organization.json
  *                       in this session's own desk, then release any hold
- *   --defer <reason>    hold the tidy until the desk's latest commit or its
+ *   --defer <reason>    a person said not now: hold the tidy until the desk's latest commit or its
  *                       uncommitted paths change
  *   --refresh-identity  look the `gh` identity up and cache it (Detect starts
  *                       this in the background)
@@ -761,7 +739,7 @@ function runTidy({
 
   if (args.mode === "detect") {
     if (!status.needed) return 1
-    const held = heldReason(status, { spawnGit, now: clock })
+    const held = stopReason(status, spawnGit)?.reason ?? heldReason(status, { spawnGit, now: clock })
     if (held === null) return 0
     io.stdout.write(`held: ${held}\n`)
     return 1
@@ -773,12 +751,12 @@ function runTidy({
   }
 
   const stop = stopReason(status, spawnGit)
-  const gitDir = status.root === null ? null : gitCommonDir(status.root, spawnGit)
   if (stop !== null) {
-    if (stop.kind !== null && gitDir !== null && args.mode === "report") writeHold(gitDir, status, stop, { spawnGit, now: clock })
     io.stdout.write(`${stop.line}\n`)
     return 1
   }
+
+  const gitDir = gitCommonDir(status.root, spawnGit)
 
   // The tidy ends in a hand commit of the cards it moved; the desk's own pre-commit hook (refuses a hand commit that edits a card) is installed with it.
   // Best effort: a failure to install never stops the tidy, and the boot names it.
@@ -792,7 +770,7 @@ function runTidy({
 
   if (args.mode === "defer") {
     const reason = args.reason.replace(/[\x00-\x1f\x7f]+/gu, " ").trim()
-    writeHold(gitDir, status, { kind: "agent", reason }, { spawnGit, now: clock })
+    writeFileSync(path.join(gitDir, HOLD_FILE), `${JSON.stringify({ reason, fingerprint: deferFingerprint(status, spawnGit), held_at: clock }, null, 2)}\n`)
     io.stdout.write(`The tidy is on hold: ${reason}. Session start names it until this desk's latest commit or its uncommitted changes differ, and then the tidy runs again.\n`)
     return 0
   }

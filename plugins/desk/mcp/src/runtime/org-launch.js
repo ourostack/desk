@@ -85,7 +85,7 @@ const RESOURCE_KEYS = new Set(["id", "failureDomain", "capabilities", "authority
 const NEXT_STEP = {
   left_to_owner: "Nothing to do here: someone else is on that seat. A later drains launch starts it if it is still unfinished and free",
   stood_down: "Nothing was published for that seat. Run drains launch again to pick up whatever is still unfinished",
-  held_owner_unreadable: "Run drains launch again once gh can read the seat's work URL and git can fetch and push the Desk",
+  held_owner_unreadable: "Retry drains launch: gh could not read the seat's work URL, or git could not fetch or push the Desk, just now",
   held_critic_needs_another_host: "Run the same drains launch from a host that ran none of these roles",
 }
 const JUDGMENT_KEYS = new Set(["authorityScope", "requireIndependentCritic", "allowPartialProgress", "maxRolesPerHost", "requireDistinctCriticFailureDomain"])

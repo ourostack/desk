@@ -7,8 +7,10 @@
 // references only), checked by the public gate `validatePublishedBytes`, and
 // only those bytes leave the machine. The steps:
 //
-//   1. Take `flush.lock` in the protected state folder (a lock older than ten
-//      minutes is abandoned and replaced); a live lock returns `locked`.
+//   1. Find the protected state folder. Two flushes may run at once: each
+//      rebuilds the same branch from what the outbox and the store hold, and a
+//      file stays pending until the default branch holds it, so whichever push
+//      lands last, the next flush sends what it left out.
 //   2. Read the store's consent and account. Release the quarantine an older
 //      Desk wrote when the store refused its facts as
 //      `private_plugins_missing` (`releaseRefusedPluginNames`): this Desk
@@ -148,10 +150,8 @@
 // files.
 
 import { spawn as spawnProcess } from "node:child_process"
-import { randomBytes } from "node:crypto"
 import { promises as fsp } from "node:fs"
 import * as path from "node:path"
-import { setTimeout as sleep } from "node:timers/promises"
 
 import { deskTimingKept, deskVisibilityOf, githubRepoOfRemote, visibilityMap } from "./desk-visibility.js"
 import { readDeskRemote } from "./desk-repo.js"
@@ -204,7 +204,6 @@ import {
 import { refreshAndon } from "./andon-watch.js"
 import { carriedAccountFault } from "./flush-health.js"
 import { CHECK_UNAVAILABLE, captureOnBranch, judge, namesRecord, planCapture, prepareCaptureContext, saveCheckUnavailable, saveDropped, saveForgotten, saveInvalid, saveNotReady, saveRefused, saveSent, saveSettled, sentRecord, storeAcceptsCapture } from "./capture-flush.js"
-import { clearAbandonedLock } from "./process-lock.js"
 import { isTriagePath } from "./triage-schema.js"
 import { validateLabelsBytes } from "./label-schema.js"
 import { labelBinding, releaseReboundLabels, withdrawLabels } from "./label-binding.js"
@@ -223,7 +222,7 @@ import { CONTEXT_PATH } from "./context-schema.js"
 /** Every result `flush` can return. */
 export const FLUSH_CODES = Object.freeze([
   "delivered_pr_open", "intake_stale_retried", "nothing_pending", "not_opted_in", "no_account", "gh_missing", "gh_too_old", "auth_failed",
-  "store_missing", "account_cannot_deliver", "fork_pending", "rate_limited", "offline", "locked", "deadline", "unexpected",
+  "store_missing", "account_cannot_deliver", "fork_pending", "rate_limited", "offline", "deadline", "unexpected",
 ])
 
 export const INTAKE_TITLE = "Factory intake"
@@ -232,7 +231,6 @@ export const MIN_GH_VERSION = Object.freeze([2, 40, 0])
 export const DEFAULT_DEADLINE_MS = 120000
 export const FINALIZE_QUIET_MS = 5000
 
-const LOCK_STALE_MS = 10 * 60 * 1000
 const MAX_FILES = 500
 const MAX_CLOSED_PRS = 300
 // Refusals that mean the intake branch was stale, not that its facts are bad: the files stay pending, and the next batch is rebuilt on the store's current default branch.
@@ -354,38 +352,6 @@ export function anonymousGithub({ fetch: fetchImpl = globalThis.fetch } = {}) {
     } finally {
       clearTimeout(timer)
     }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// The lock.
-// ---------------------------------------------------------------------------
-
-async function acquireLock(root) {
-  const file = path.join(root, "flush.lock")
-  const token = randomBytes(16).toString("hex")
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const handle = await fsp.open(file, "wx", 0o600)
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, started_at: new Date().toISOString(), token }))
-      } finally {
-        await handle.close()
-      }
-      return { file, token }
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error
-      if (!(await clearAbandonedLock(file, { maxAgeMs: LOCK_STALE_MS }))) return null
-    }
-  }
-  return null
-}
-
-async function releaseLock({ file, token }) {
-  try {
-    if (JSON.parse(await fsp.readFile(file, "utf8")).token === token) await fsp.unlink(file)
-  } catch {
-    // Gone or replaced: never remove another owner's lock.
   }
 }
 
@@ -880,9 +846,9 @@ async function pushBatch(client, { target, branch, base, batch }) {
     if (head?.tree?.sha === tree && parents.length === 1 && parents[0] === base.sha) return headSha
   }
   const commit = requireSha((await client.need("POST", `repos/${target.repo}/git/commits`, { message: INTAKE_TITLE, tree, parents: [base.sha] }))?.sha)
-  const moved = headSha === null
-    ? await client.need("POST", `repos/${target.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit })
-    : await client.need("PATCH", `repos/${target.repo}/git/refs/heads/${branch}`, { sha: commit, force: true })
+  // A 422 says another flush made the branch since it was read, so it is moved like any other.
+  const made = headSha === null ? await client.api("POST", `repos/${target.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit }) : { status: 422 }
+  const moved = made.status === 422 ? await client.need("PATCH", `repos/${target.repo}/git/refs/heads/${branch}`, { sha: commit, force: true }) : made.json
   if (moved?.object?.sha !== commit) stop("unexpected")
   return commit
 }
@@ -897,7 +863,9 @@ async function openPr(client, { store, head, base, count, retracted }) {
   const existing = await findOpenPr(client, store, head)
   let pr = existing
   if (pr === undefined) {
-    pr = await client.need("POST", `repos/${store}/pulls`, { title: INTAKE_TITLE, head: head.label, base, body, maintainer_can_modify: false })
+    const made = await client.api("POST", `repos/${store}/pulls`, { title: INTAKE_TITLE, head: head.label, base, body, maintainer_can_modify: false })
+    // A 422 says another flush opened it since it was looked for: it is on this branch, so it is the one to report.
+    pr = made.status === 422 ? await findOpenPr(client, store, head) : made.json
   } else if (pr.body !== body) {
     await client.need("PATCH", `repos/${store}/pulls/${pr.number}`, { body })
   }
@@ -1458,17 +1426,13 @@ async function deliver(env, context) {
 async function flushDetailed(env, { store, runner = ghRunner(), deadlineMs = DEFAULT_DEADLINE_MS, now = Date.now, transform = toPublished, maxFiles = MAX_FILES, maxBytes = MAX_BYTES, anonymousLookup = anonymousGithub(), planContexts = planContextPublication, readRemote = readDeskRemote }) {
   const deadline = now() + deadlineMs
   if (!isRepo(store)) return { result: "unexpected", pending: null }
-  let lock
   try {
     // A machine without factory state has decided nothing; flushing must not create the state that turns on finalize requests.
-    const root = await factoryStateRoot(env, { create: false })
-    if (root === null) return { result: "not_opted_in", pending: null }
-    lock = await acquireLock(root)
+    if (await factoryStateRoot(env, { create: false }) === null) return { result: "not_opted_in", pending: null }
   } catch {
-    // An unsafe state folder or an unusable lock file: nothing is sent.
+    // An unsafe state folder: nothing is sent.
     return { result: "unexpected", pending: null }
   }
-  if (lock === null) return { result: "locked", pending: null }
   const progress = { pending: null, rejectionsThrough: null, rejectionsUnmatched: 0, refused: null, heldElsewhere: null, routeUnknown: null, retractionStalled: null, newerFormat: null, visibilityUnasked: null, intakePushed: null, intakePrs: null, deferred: null }
   let outcome
   try {
@@ -1522,8 +1486,6 @@ async function flushDetailed(env, { store, runner = ghRunner(), deadlineMs = DEF
     })
   } catch {
     // A status that cannot be written never changes the result.
-  } finally {
-    await releaseLock(lock)
   }
   const waiting = outcome.result === "nothing_pending" ? [] : DELIVERED_OPEN.has(outcome.result) ? progress.pending : null
   // A job held only for a visibility answer has nothing in `pending` (it has no published bytes), yet it is not delivered: it counts as waiting.
@@ -1665,16 +1627,8 @@ export async function finalize(env, {
   let delivered = settled
   for (const store of [...byStore.keys()].sort()) {
     const files = byStore.get(store)
-    let outcome
-    do {
-      const remaining = deadline - now()
-      if (remaining <= 0) {
-        outcome = { result: "deadline", pending: null }
-        break
-      }
-      outcome = await flushStore(env, { store, runner, deadlineMs: remaining, now, anonymousLookup })
-      if (outcome.result === "locked") await sleep(Math.min(1000, Math.max(0, deadline - now())))
-    } while (outcome.result === "locked")
+    const remaining = deadline - now()
+    const outcome = remaining <= 0 ? { result: "deadline", pending: null } : await flushStore(env, { store, runner, deadlineMs: remaining, now, anonymousLookup })
     flushes[store] = outcome.result
     const done = (outcome.result === "nothing_pending" || DELIVERED_OPEN.has(outcome.result)) && Array.isArray(outcome.pending)
       && files.every((name) => !outcome.pending.includes(name))

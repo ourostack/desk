@@ -203,16 +203,14 @@ const respected = [
 const lock = ${JSON.stringify(lock)}
 const unlink = fs.unlinkSync
 let replaced = false
-for (const name of ["renameSync", "unlinkSync"]) {
-  const original = fs[name]
-  fs[name] = function (file, ...rest) {
-    if (!replaced && file === lock) {
-      replaced = true
-      unlink(lock)
-      fs.writeFileSync(lock, ${JSON.stringify(named(holder.pid))})
-    }
-    return original.call(this, file, ...rest)
+const rename = fs.promises.rename
+fs.promises.rename = async function (file, ...rest) {
+  if (!replaced && file === lock) {
+    replaced = true
+    unlink(lock)
+    fs.writeFileSync(lock, ${JSON.stringify(named(holder.pid))})
   }
+  return rename.call(this, file, ...rest)
 }
 `)
     return { nodeOptions: `--require ${JSON.stringify(preload)}`, release: () => holder.kill("SIGKILL"), lock, holder: holder.pid }

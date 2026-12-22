@@ -293,6 +293,7 @@ export function fakeGitHub({
     }
     if (method === "POST" && pathPart === `repos/${store}/pulls`) {
       const [owner, ref] = body.head.includes(":") ? body.head.split(":") : [storeOwner, body.head]
+      if (pulls.some((pr) => pr.state === "open" && pr.head.label === `${owner}:${ref}`)) return httpError(422, "Validation Failed")
       const number = 100 + pulls.length + 1
       const pr = {
         number, state: "open", merged_at: null, title: body.title, body: body.body,

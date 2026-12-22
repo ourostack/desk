@@ -4,14 +4,14 @@
 // The facts come from the Copilot app's own files: each session's history (session-activity.js) and its database (read-only).
 // See docs/stalled-nudges.md.
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { readFileSync, readdirSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainPaths, drainsHome, readDrainConfig } from "./drains.js"
 import { NUDGE_PREFIX, cardBases, cardRestReason, cardStatus, findFocusedCard, nudgeText } from "./focused-card.js"
+import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { copilotHome, endsWithFinalReport, findFocus, lastActivity, openWork, readWorkspaceFile, sessionStateDir } from "./session-activity.js"
-import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
@@ -19,7 +19,7 @@ const STALLED_DEFAULTS = Object.freeze({ idleMinutes: 15, maxIdleHours: 24, desk
 
 export function stalledPaths(options) {
   const home = drainsHome(options)
-  return { config: path.join(home, "stalled.json"), state: path.join(home, "stalled-state.json"), lock: path.join(home, "stalled.lock") }
+  return { config: path.join(home, "stalled.json"), state: path.join(home, "stalled-state.json") }
 }
 
 function problem(code, thing, probably, look, fix) {
@@ -48,23 +48,6 @@ export function readStalledConfig(file) {
   if (!Number.isInteger(maxIdleHours) || maxIdleHours < 1) throw bad("has a maxIdleHours that is not a whole number of hours, 1 or more")
   if (!Array.isArray(desks) || desks.some((desk) => typeof desk !== "string" || desk.trim() === "")) throw bad("has a desks that is not a list of folder paths")
   return { idleMinutes, maxIdleHours, desks: desks.map((desk) => (desk.startsWith("~") ? path.join(os.homedir(), desk.slice(1)) : desk)) }
-}
-
-function readStalledStates(file) {
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"))
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && parsed.sessions !== null && typeof parsed.sessions === "object" ? parsed : { sessions: {} }
-  } catch {
-    return { sessions: {} }
-  }
-}
-
-function writeStalledStates(file, states) {
-  assertNotRealStateUnderTest(path.dirname(file))
-  mkdirSync(path.dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(states, null, 2)}\n`)
-  renameSync(temporary, file)
 }
 
 /**
@@ -201,7 +184,7 @@ function statusLines(results, database) {
 /** What a poll would do now, recording nothing: the sessions to nudge and why each other session with a focused card is left alone. */
 export async function stalledStatus({ paths, now, env, homeDir, database }) {
   const config = readStalledConfig(paths.config)
-  const states = readStalledStates(paths.state)
+  const states = { sessions: readStates(paths.state).sessions ?? {} }
   const { results, database: db } = await assessSessions({ now, config, env, states, homeDir, drainSessions: drainSessionsOf(env), database })
   return { checked: results.filter((result) => result.early !== true).map(({ focusCache, stretch, early, ...result }) => result), status: statusLines(results, db) }
 }
@@ -213,7 +196,7 @@ export async function stalledStatus({ paths, now, env, homeDir, database }) {
  */
 export async function pollStalled({ paths, now, ackCommand, ackFlags, env, homeDir, database }) {
   const config = readStalledConfig(paths.config)
-  const states = readStalledStates(paths.state)
+  const states = { sessions: readStates(paths.state).sessions ?? {} }
   const { results, ids, database: db } = await assessSessions({ now, config, env, states, homeDir, drainSessions: drainSessionsOf(env), database })
   const next = { sessions: {} }
   const wakes = []
@@ -232,14 +215,14 @@ export async function pollStalled({ paths, now, ackCommand, ackFlags, env, homeD
     state.offered = { id, stretch: result.stretch }
     wakes.push({ id, name: `stalled card: ${result.name}`, session: result.session, message: nudgeText({ track: result.track, slug: result.slug, status: result.cardStatus, idle: result.idle }), replaces: NUDGE_PREFIX, done: [...ackCommand, "stalled", "ack", "--session", result.session, "--wake", id, ...ackFlags] })
   }
-  writeStalledStates(paths.state, next)
-  const errors = Object.entries(next.sessions).filter(([, state]) => state.lastError).map(([session, state]) => ({ session, error: state.lastError }))
-  return { at: new Date(now).toISOString(), wakes, errors, status: statusLines(results, db) }
+  const saved = savePolled(paths.state, states.sessions, next.sessions, "sessions")
+  const errors = Object.entries(saved.states).filter(([, state]) => state.lastError).map(([session, state]) => ({ session, error: state.lastError }))
+  return { at: new Date(now).toISOString(), wakes: wakes.filter((wake) => !saved.moved.has(wake.session)), errors, status: statusLines(results, db) }
 }
 
 /** Record how a wake went. A delivery that landed ends the idle stretch's nudge for good; a failed one keeps the wake offered. A wake that is not the one offered last is left alone. */
 export function ackStalled({ paths, session, wake, error, now }) {
-  const states = readStalledStates(paths.state)
+  const states = { sessions: readStates(paths.state).sessions ?? {} }
   const state = states.sessions[session]
   if (state?.offered?.id !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
   if (error) {
@@ -250,6 +233,6 @@ export function ackStalled({ paths, session, wake, error, now }) {
     delete state.offered
     delete state.lastError
   }
-  writeStalledStates(paths.state, states)
+  writeStates(paths.state, states)
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the nudge stays offered" : "recorded the delivery; this idle stretch is not nudged again" }
 }

@@ -3,8 +3,12 @@
 // author. Only where nobody owns it, or two hosts share its owner's account, can two launchers both start it; then each shows
 // what its session was last seen doing on `refs/seats/<seat>/<session>` in the shared Desk repo. These records are observations:
 // nothing is granted or renewed, and a seat with no recent activity is simply missing, so the next host to look starts it.
+// "Recent" is measured by the looking host alone: it notes when it first saw each record, so no two hosts' clocks are compared.
 import { createHash } from "node:crypto"
+import * as path from "node:path"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
+import { drainsHome } from "./drains.js"
+import { readStates, savePolled } from "./poll-state.js"
 
 const RECENT_MS = 10 * 60_000
 const WORK_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/([1-9]\d*)$/u
@@ -58,19 +62,25 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob, git
   if (elsewhere) return { ...elsewhere, host: null }
   const folder = `refs/seats/${createHash("sha256").update(seat).digest("hex").slice(0, 16)}`
   const ref = `${folder}/${session}`
+  const sightings = path.join(drainsHome({ env }), "seats-seen.json")
   const others = () => {
     git(["fetch", "-q", "--prune", "--no-tags", "origin", `+${folder}/*:${folder}/*`])
-    const lines = git(["for-each-ref", "--format=%(refname) %(contents:subject)", folder]).stdout.split("\n").filter(Boolean)
+    const lines = git(["for-each-ref", "--format=%(refname) %(objectname) %(contents:subject)", folder]).stdout.split("\n").filter(Boolean)
     const seen = { live: [], ended: [] }
+    const before = readStates(sightings)
+    const after = Object.fromEntries(Object.entries(before).filter(([name]) => !name.startsWith(`${folder}/`)))
     for (const line of lines) {
-      const name = line.slice(0, line.indexOf(" "))
+      const [name, sha] = line.split(" ", 2)
       if (name === ref) continue
+      const at = before[name]?.sha === sha ? before[name].at : clock()
+      after[name] = { sha, at }
       let record = null
-      try { record = JSON.parse(line.slice(name.length + 1)) } catch { /* not an activity record, so it shows nobody working */ }
-      const live = record?.seat === seat && clock() - Date.parse(record.lastActivityAt) < RECENT_MS && !(record.host === host && processGone(record.pid))
+      try { record = JSON.parse(line.slice(name.length + sha.length + 2)) } catch { /* not an activity record, so it shows nobody working */ }
+      const live = record?.seat === seat && clock() - at < RECENT_MS && !(record.host === host && processGone(record.pid))
       if (live) seen.live.push(record)
       else seen.ended.push(name)
     }
+    savePolled(sightings, before, after)
     seen.live.sort(olderFirst)
     return seen
   }

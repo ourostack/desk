@@ -420,9 +420,10 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
 // Replaying in a private worktree, and pushing.
 // ---------------------------------------------------------------------------
 
-export function deliveryPaths({ root, env }) {
+export function deliveryPaths({ root, env, pid = process.pid }) {
   const dir = path.join(resolveDeskStateDir({ env }), "sync")
-  const key = lastStartRootKey(root)
+  // Per process: a second push worker replaying the same desk must not remove the first one's worktree.
+  const key = `${lastStartRootKey(root)}.${pid}`
   return { tree: path.join(dir, `${key}.deliver`), scratch: path.join(dir, `${key}.merge`), hooks: path.join(dir, "no-hooks") }
 }
 

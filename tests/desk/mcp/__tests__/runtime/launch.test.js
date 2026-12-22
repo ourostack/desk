@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
+import { drainsHome } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { showSession } from "./_org_launch_helpers.js"
 import { defaultLaunchMission, overlayVerifyFiles, parseObserverReport, runLaunch, validateLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
@@ -741,8 +742,10 @@ test("a job another live session is on is left alone, and unusable repositories 
   assert.equal(elsewhere.holdReason, "running_on:other-host")
   assert.equal(elsewhere.workerSpawned, false)
 
-  // The same session, quiet for longer than the window, is not on it any more.
-  showSession(path.join(ws, "desk.git"), mBase.card, { lastActivityAt: new Date(Date.now() - 11 * 60_000).toISOString() })
+  // The same session, showing nothing new for longer than the window, is not on it any more.
+  const seenFile = path.join(drainsHome({ env }), "seats-seen.json")
+  const sightings = JSON.parse(readFileSync(seenFile, "utf8"))
+  writeFileSync(seenFile, JSON.stringify(Object.fromEntries(Object.entries(sightings).map(([ref, seen]) => [ref, { ...seen, at: seen.at - 11 * 60_000 }]))))
   const restarted = await runLaunch({ workspace: ws, host: "copilot", now: NOW, env, hostId: "local-host" })
   assert.equal(restarted.action, "executed_verified")
 
@@ -1897,19 +1900,12 @@ if (agent === "desk:worker") {
   symlinkSync(fakeRealDesk, path.join(symWs, "desk.git"), process.platform === "win32" ? "junction" : undefined)
   await assert.rejects(() => runLaunch({ workspace: symWs, env: cleanEnv({ DESK: fakeRealDesk }) }), hasCode("launch-workspace-unsafe"))
 
-  // Bare repo inside --workspace with a non-local remote, protected local remote, or non-bare child is refused; safe local file:// remote is allowed!
-  const remoteWs = path.join(badWsRoot, "remote-ws")
-  mkdirSync(remoteWs, { recursive: true })
-  runGit(remoteWs, ["init", "-q", "--bare", "-b", "main", "desk.git"])
-  runGit(remoteWs, ["init", "-q", "--bare", "-b", "main", "repo.git"])
-  runGit(path.join(remoteWs, "repo.git"), ["remote", "add", "origin", "https://github.com/example/forbidden.git"], { bare: true })
-  await assert.rejects(() => runLaunch({ workspace: remoteWs, env: cleanEnv() }), hasCode("launch-workspace-unsafe"))
-  runGit(path.join(remoteWs, "repo.git"), ["remote", "set-url", "origin", `file://${fakeRealDesk.replace(/\\/gu, "/")}`], { bare: true })
-  await assert.rejects(() => runLaunch({ workspace: remoteWs, env: cleanEnv({ DESK: fakeRealDesk }) }), hasCode("launch-workspace-unsafe"))
-  const safeRemoteDir = path.join(badWsRoot, "safe-mirror")
-  mkdirSync(safeRemoteDir, { recursive: true })
-  runGit(path.join(remoteWs, "repo.git"), ["remote", "set-url", "origin", safeRemoteDir], { bare: true })
-  await assert.rejects(() => runLaunch({ workspace: remoteWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) }), hasCode("launch-git-failed"))
+  // Repositories that hold no commits yet cannot be launched from.
+  const emptyWs = path.join(badWsRoot, "empty-ws")
+  mkdirSync(emptyWs, { recursive: true })
+  runGit(emptyWs, ["init", "-q", "--bare", "-b", "main", "desk.git"])
+  runGit(emptyWs, ["init", "-q", "--bare", "-b", "main", "repo.git"])
+  await assert.rejects(() => runLaunch({ workspace: emptyWs, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: copCli }) }), hasCode("launch-git-failed"))
 
   const nonBareWs = path.join(badWsRoot, "nonbare-ws")
   mkdirSync(path.join(nonBareWs, "desk.git"), { recursive: true })
@@ -2204,7 +2200,7 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(unreadablePreAudit.holdReason, "offsite_authority_changed:card_status_unreadable")
 
   // Simulate post-push audit finding target changed after push succeeded.
-  let showRefCount = 0
+  let targetLooks = 0
   const postTargetDrift = await runLaunch({
     workspace: ws,
     host: "copilot",
@@ -2212,9 +2208,10 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
     env,
     spawnSyncImpl: (cmd, args, opts) => {
       const r = spawnSync(cmd, args, opts)
-      if (cmd === "git" && args.includes("show-ref") && String(args[1] ?? "").endsWith("repo.git")) {
-        showRefCount += 1
-        if (showRefCount === 3) return { ...r, stdout: `${r.stdout}\n${"f".repeat(40)} refs/heads/drift\n` }
+      // The audit before the record is published is the first look at the target branch, and the one after it the second.
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        targetLooks += 1
+        if (targetLooks === 2) return { ...r, stdout: `${"f".repeat(40)}\trefs/heads/main\n` }
       }
       return r
     },

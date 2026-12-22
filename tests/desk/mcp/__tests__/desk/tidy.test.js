@@ -439,7 +439,7 @@ test("on a crew desk the person comes from the identity column, with DESK_PERSON
   assert.equal(override.person, "bob")
 })
 
-test("on a crew desk where no person resolves, Detect fires so the tidy says so in one line", async () => {
+test("on a crew desk where no person resolves, Detect and the report each say so in one line", async () => {
   const root = crewDesk()
   for (const spawnGh of [
     () => ({ status: 1, stdout: "" }),
@@ -455,13 +455,13 @@ test("on a crew desk where no person resolves, Detect fires so the tidy says so 
     assert.equal(result.applicable, false)
     assert.equal(result.subtree, null)
   }
-  // Detect never waits on gh: a cold cache starts the lookup in the background, and Detect fires once the cache has the answer.
+  // Detect never waits on gh: a cold cache starts the lookup in the background, and Detect says so once the cache has the answer.
   const homeDir = tempDir()
   backgrounds.length = 0
   assert.deepEqual(await cli(["--detect"], { env: { DESK: root }, homeDir, spawnGh: noGh }), { code: 1, stdout: "", stderr: "" })
   assert.deepEqual(backgrounds, [[process.execPath, SCRIPT, "--refresh-identity", "--root", root]])
   assert.equal((await cli(["--refresh-identity", "--root", root], { homeDir, spawnGh: () => ({ status: 1, stdout: "" }) })).code, 0)
-  assert.equal((await cli(["--detect"], { env: { DESK: root }, homeDir, spawnGh: noGh })).code, 0)
+  assert.equal((await cli(["--detect"], { env: { DESK: root }, homeDir, spawnGh: noGh })).stdout, "held: no person in this crew workspace's roster matches this session\n")
   const line = await cli(["--report"], { env: { DESK: root }, spawnGh: () => ({ status: 1, stdout: "" }) })
   assert.deepEqual(line, { code: 1, stdout: "I couldn't tell which desk in this crew workspace is mine, so I left every desk as it is.\n", stderr: "" })
 })
@@ -752,10 +752,10 @@ test("the organization record has the documented shape", () => {
 
 test("--detect exits 0 only when the tidy is needed, and prints nothing", async () => {
   const messy = soloDesk()
-  assert.deepEqual(await cli(["--detect", "--root", messy]), { code: 0, stdout: "", stderr: "" })
-  assert.equal((await cli(["--detect", "--root", soloDesk({ messy: false })])).code, 1)
+  assert.deepEqual(await cli(["--detect", "--root", messy], { env: { DESK: messy } }), { code: 0, stdout: "", stderr: "" })
+  const tidy = soloDesk({ messy: false })
+  assert.equal((await cli(["--detect", "--root", tidy], { env: { DESK: tidy } })).code, 1)
   assert.equal((await cli(["--detect"], { env: { DESK: messy } })).code, 0)
-  assert.equal((await cli(["--detect", "--root", crewDesk(), "--person", "bob"], { env: { DESK_IDENTITY: "nobody" } })).code, 0)
   assert.equal((await cli(["--detect", "--root", path.join(messy, "missing")])).code, 1)
 })
 
@@ -1191,38 +1191,27 @@ test("a second session gets the same report, which shows what the first one alre
   assert.equal((await cli(["--detect"], { env })).code, 0)
 })
 
-test("a tidy that stops is held with its reason until the state that stopped it changes", async () => {
-  // Git mid-merge: held until the merge ends.
+test("while something is in the way Detect says what, from what it sees now, and fires once that is gone", async () => {
   const merging = soloDesk()
   write(path.join(merging, ".git"), "MERGE_HEAD", "")
-  assert.equal((await cli(["--report"], { env: { DESK: merging } })).code, 1)
   assert.deepEqual(await cli(["--detect"], { env: { DESK: merging } }), { code: 1, stdout: "held: the desk repository is in the middle of a merge\n", stderr: "" })
   rmSync(path.join(merging, ".git", "MERGE_HEAD"))
   assert.deepEqual(await cli(["--detect"], { env: { DESK: merging } }), { code: 0, stdout: "", stderr: "" })
 
-  // No person resolves on a crew desk: held until the identity or the roster changes.
   const crew = crewDesk()
   const nobody = { DESK: crew, DESK_IDENTITY: "nobody" }
-  assert.equal((await cli(["--report"], { env: nobody })).code, 1)
   assert.deepEqual(await cli(["--detect"], { env: nobody }), { code: 1, stdout: "held: no person in this crew workspace's roster matches this session\n", stderr: "" })
-  assert.equal((await cli(["--detect"], { env: nobody, now: NOW + HOLD_MAX_MS })).code, 0, "a hold lapses after HOLD_MAX_MS")
-  assert.equal((await cli(["--detect"], { env: nobody, now: NOW - 1 })).code, 0, "a hold from the future does not count")
-  write(crew, "_meta/desks.md", `${readFileSync(path.join(crew, "_meta/desks.md"), "utf8")}| carol | carol-login | desks/carol |\n`)
-  assert.equal((await cli(["--detect"], { env: nobody })).code, 0, "a changed roster lifts the hold")
-  assert.equal((await cli(["--report"], { env: nobody })).code, 1)
-  assert.equal((await cli(["--detect"], { env: nobody })).code, 1)
-  assert.equal((await cli(["--detect"], { env: { DESK: crew, DESK_IDENTITY: "Bob-Login" } })).code, 0, "a person resolving lifts the hold")
+  assert.equal((await cli(["--detect"], { env: { DESK: crew, DESK_IDENTITY: "Bob-Login" } })).code, 0)
+  const as = (identity) => cli(["--detect", "--root", crew, "--person", "bob"], { env: { DESK: crew, DESK_IDENTITY: identity } })
+  assert.equal((await as("alice-login")).stdout, "held: the Desk tools and the tidy resolve different desks\n")
+  assert.equal((await as("nobody")).stdout, "held: the Desk tools' person does not match this session's identity\n")
 
-  // The tools and the script disagree about the person.
-  const bob = { DESK: crew, DESK_IDENTITY: "alice-login" }
-  assert.equal((await cli(["--report", "--root", crew, "--person", "bob"], { env: bob })).code, 1)
-  assert.deepEqual((await cli(["--detect"], { env: bob })).code, 1)
-  assert.equal((await cli(["--detect", "--root", crew, "--person", "bob"], { env: bob })).stdout, "held: the Desk tools and the tidy resolve different desks\n")
-  assert.equal((await cli(["--report", "--root", crew, "--person", "bob"], { env: { DESK: crew, DESK_IDENTITY: "nobody" } })).code, 1)
-  assert.equal((await cli(["--detect", "--root", crew, "--person", "bob"], { env: { DESK: crew, DESK_IDENTITY: "nobody" } })).stdout, "held: the Desk tools' person does not match this session's identity\n")
+  // A report that stops records nothing.
+  assert.equal((await cli(["--report"], { env: nobody })).code, 1)
+  assert.equal(existsSync(path.join(crew, ".git", "desk-tidy-hold.json")), false)
 })
 
-test("the agent defers a tidy it cannot finish, and it returns once the desk's commit or uncommitted changes differ", async () => {
+test("a person puts the tidy off, and it returns once the desk's commit or uncommitted changes differ", async () => {
   const root = soloDesk()
   const env = { DESK: root }
   assert.deepEqual(await cli(["--defer", "tidy paths hold\nanother session's changes"], { env }), {
@@ -1234,26 +1223,24 @@ test("the agent defers a tidy it cannot finish, and it returns once the desk's c
   write(root, "another-loose-file.txt", "new\n")
   assert.equal((await cli(["--detect"], { env })).code, 0)
 
+  assert.equal((await cli(["--defer", "later"], { env })).code, 0)
+  assert.equal((await cli(["--detect"], { env, now: NOW + HOLD_MAX_MS })).code, 0, "it lapses after HOLD_MAX_MS")
+  assert.equal((await cli(["--detect"], { env, now: NOW - 1 })).code, 0, "one from the future does not count")
+
   // A new report lifts any hold, and a malformed hold is ignored.
   assert.equal((await cli(["--defer", "again"], { env })).code, 0)
   assert.equal((await cli(["--detect"], { env })).code, 1)
   const again = await cli(["--report"], { env })
   assert.equal(again.code, 0)
   assert.throws(() => readFileSync(path.join(root, ".git", "desk-tidy-hold.json")), { code: "ENOENT" })
-  for (const hold of [{ kind: "later", reason: "x", held_at: NOW }, { kind: "agent", reason: " ", held_at: NOW }, { kind: "agent", reason: "x" }, []]) {
+  for (const hold of [{ reason: "x", held_at: NOW }, { reason: " ", held_at: NOW }, { reason: "x" }, []]) {
     writeFileSync(path.join(root, ".git", "desk-tidy-hold.json"), JSON.stringify(hold))
     assert.equal(heldReason(status(root), { now: NOW + 1 }), null)
   }
   assert.equal(heldReason({ root: tempDir() }), null, "outside Git nothing is held")
 })
 
-test("a hold that cannot be written only means Detect fires again, and Detect survives a background lookup that cannot start", async () => {
-  const root = soloDesk()
-  mkdirSync(path.join(root, ".git", "desk-tidy-hold.json"))
-  write(path.join(root, ".git"), "MERGE_HEAD", "")
-  assert.equal((await cli(["--report"], { env: { DESK: root } })).code, 1)
-  assert.equal((await cli(["--detect"], { env: { DESK: root } })).code, 0)
-
+test("Detect survives a background lookup that cannot start", async () => {
   const crew = crewDesk()
   const failing = () => {
     throw new Error("spawn EAGAIN")
@@ -1261,11 +1248,8 @@ test("a hold that cannot be written only means Detect fires again, and Detect su
   assert.deepEqual(await cli(["--detect"], { env: { DESK: crew }, spawnBackground: failing }), { code: 1, stdout: "", stderr: "" })
 })
 
-// An agent's Bash shell has no CLAUDE_PROJECT_DIR (M4-7 live rerun): the tidy
-// resolved no desk there, stopped, and wrote a hold whose fingerprint recorded
-// that; the session-start hook, which has CLAUDE_PROJECT_DIR, resolved the desk,
-// saw another fingerprint and fired again at every start.
-test("an agent's shell resolves the desk from its working folder, so a hold it writes is honored at session start", async () => {
+// An agent's Bash shell has no CLAUDE_PROJECT_DIR, and the session-start hook has.
+test("an agent's shell resolves the same desk from its working folder as the session-start hook does", async () => {
   const crew = crewDesk()
   const home = tempDir()
   const shell = { env: { DESK_IDENTITY: "nobody" }, cwd: crew, homeDir: home }
@@ -1278,14 +1262,6 @@ test("an agent's shell resolves the desk from its working folder, so a hold it w
   assert.deepEqual(fromShell.resolved, fromHook.resolved)
   assert.equal(fromShell.mismatch, false)
   assert.equal(fromHook.mismatch, false)
-
-  // The shell's report stops (no person resolves) and writes the hold; the hook's
-  // Detect reads the same fingerprint and reports it held instead of pending.
-  assert.equal((await cli(["--report", "--root", crew], shell)).code, 1)
-  const hold = JSON.parse(readFileSync(path.join(crew, ".git", "desk-tidy-hold.json"), "utf8"))
-  assert.equal(hold.reason, "no person in this crew workspace's roster matches this session")
-  assert.deepEqual(await cli(["--detect"], hook), { code: 1, stdout: `held: ${hold.reason}\n`, stderr: "" })
-  assert.deepEqual(await cli(["--detect", "--root", crew], shell), { code: 1, stdout: `held: ${hold.reason}\n`, stderr: "" })
 
   // A working folder counts only when it is a desk, and only when the host names
   // no project.

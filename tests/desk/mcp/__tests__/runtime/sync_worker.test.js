@@ -1,17 +1,16 @@
-// sync-worker.js — the background push worker and its lock (M4-6 "agents
+// sync-worker.js — the background push worker (M4-6 "agents
 // never fight the desk" Part 3, spec.md §2 "Background push, one retry").
 //
 // Real synthetic Git repos throughout (a bare origin plus one or more
 // clones), per spec.md §7 — not mocked command shapes, except for the
 // specific race windows and forced-rejection paths that real Git cannot be
-// made to hit deterministically (the lock's compare-and-write race, and a
-// push still rejected after an already-clean rebase), which use a scripted
-// `spawnGit`/`readLock` seam that falls through to the real command for
+// made to hit deterministically (a push still rejected after an
+// already-clean rebase), which use a scripted `spawnGit` seam that falls through to the real command for
 // everything it does not deliberately intercept.
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { promises as fs, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
 import { spawnSync } from "node:child_process"
@@ -19,12 +18,11 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
-import { readOwnProcessStart, resetOwnProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
+import { deliveryPaths } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import {
   DEFAULT_DEBOUNCE_MS,
-  acquireSyncLock,
   aheadBehindCounts,
   aheadBehindCountsAsync,
   defaultSpawnWorker,
@@ -32,12 +30,13 @@ import {
   finalUnpushedCheck,
   hasRemoteConfigured,
   hasRemoteConfiguredAsync,
+  joinPushWorkers,
+  pushWorkersDir,
   reportGitReadFailure,
   waitForStatusGitReads,
   hostFromEnv,
   queueDeskProblemFiling,
   readSyncStatus,
-  resolveSyncLockPath,
   runPushWorker,
   runSyncPushCli,
   schedulePush,
@@ -99,206 +98,87 @@ function originCommitCount(origin) {
   return git(origin, ["log", "--oneline", "main"]).trim().split("\n").filter(Boolean).length
 }
 
-function writeLockFile(root, env, record) {
-  const file = resolveSyncLockPath({ root, env })
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  writeFileSync(file, `${JSON.stringify(record)}\n`)
-  return file
-}
+const shownIn = (root) => readdirSync(pushWorkersDir({ root, env: process.env })).filter((name) => name.endsWith(".json"))
 
-function readLockFile(root, env) {
-  return JSON.parse(readFileSync(resolveSyncLockPath({ root, env }), "utf8"))
+/** What a push worker that started at `since` left behind, or what an unreadable one wrote. */
+function showWorker(root, record) {
+  const dir = pushWorkersDir({ root, env: process.env })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(path.join(dir, "other.json"), typeof record === "string" ? record : `${JSON.stringify(record)}\n`)
 }
 
 // ---------------------------------------------------------------------------
 // Path resolution.
 // ---------------------------------------------------------------------------
 
-test("resolveSyncLockPath and syncStatusPath live under the desk state directory, keyed by the root", async () => {
+test("pushWorkersDir and syncStatusPath live under the desk state directory, keyed by the root", async () => {
   const root = await mkTempRoot("desk-sync-worker-paths-")
   const env = process.env
-  assert.equal(resolveSyncLockPath({ root, env }), path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.lock`))
+  assert.equal(pushWorkersDir({ root, env }), path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.workers`))
   assert.equal(syncStatusPath({ root, env }), path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.status.json`))
 })
 
 // ---------------------------------------------------------------------------
-// The lock.
+// One push worker per checkout, seen from which workers are running.
 // ---------------------------------------------------------------------------
 
-test("under a node:test run, acquireSyncLock refuses a real (non-temp) state home rather than writing to it, without throwing", async (t) => {
-  // Fix round for PR #101 (review: CHANGES NEEDED). The reviewer reproduced a crash: acquireSyncLock used to reject
-  // with DESK_TEST_REAL_STATE here, uncaught all the way through runPushWorker and the detached sync-push.js worker's
-  // own top-level await, so a real session launched under any `node --test` (NODE_TEST_CONTEXT is inherited by every
-  // child process) would crash instead of silently skipping a push cycle. Ruling (a): the guard now degrades locally
-  // to `{ refused: true }`, a third sentinel distinct from both a normal `{ token, release }` lock and the `null`
-  // "busy" contention result, so runPushWorker can tell the two apart and treat a refusal as "could not run this
-  // cycle", never a crash.
-  //
-  // A HOME that genuinely exists and is genuinely writable, but sits outside the OS temp directory: stands in for
-  // the developer's real home, so a lock file landing here would be exactly the incident the guard exists to stop.
+test("under a node:test run, joinPushWorkers refuses a real (non-temp) state home rather than writing to it, without throwing", async (t) => {
+  // A HOME that is writable but outside the OS temp directory stands in for the developer's real home.
   const fakeReal = mkFakeRealRoot("desk-sync-worker-fake-real-")
   t.after(() => removeTree(fakeReal))
-  const lock = await acquireSyncLock({ root: "/some/desk-root", env: { HOME: fakeReal } })
-  assert.deepEqual(lock, { refused: true })
+  assert.deepEqual(await joinPushWorkers({ root: "/some/desk-root", env: { HOME: fakeReal } }), { refused: true })
   assert.equal(existsSync(path.join(fakeReal, ".local")), false, "the guard refuses before creating anything under the fake real home")
 })
 
-test("acquireSyncLock creates a fresh lock file, and release() removes it", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  const lock = await acquireSyncLock({ root, env: process.env })
-  assert.notEqual(lock, null)
-  const record = readLockFile(root, process.env)
-  assert.equal(record.token, lock.token)
-  assert.equal(record.pid, process.pid)
-  lock.release()
-  assert.equal(existsSync(resolveSyncLockPath({ root, env: process.env })), false)
+test("a second push worker for a checkout stands down while the first runs, and works once it has left", async () => {
+  const root = await mkTempRoot("desk-sync-worker-join-")
+  const first = await joinPushWorkers({ root, env: process.env })
+  assert.equal(shownIn(root).length, 1)
+  assert.equal(await joinPushWorkers({ root, env: process.env }), null)
+  assert.equal(shownIn(root).length, 1, "the one that stood down is not shown")
+  first.leave()
+  first.leave()
+  const next = await joinPushWorkers({ root, env: process.env })
+  assert.equal(typeof next.leave, "function")
+  next.leave()
+  assert.deepEqual(shownIn(root), [])
 })
 
-test("release() is a no-op, without throwing, once the lock file is already gone", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  const lock = await acquireSyncLock({ root, env: process.env })
-  lock.release()
-  assert.doesNotThrow(() => lock.release())
+test("two push workers that start together: the older one works and the newer one stands down", async () => {
+  const root = await mkTempRoot("desk-sync-worker-together-")
+  const [older, newer] = await Promise.all([1000, 2000].map((since) => joinPushWorkers({ root, env: process.env, now: () => since })))
+  assert.equal(typeof older?.leave, "function")
+  assert.equal(newer, null)
+  older.leave()
 })
 
-test("release() leaves a different token's lock alone", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  const lock = await acquireSyncLock({ root, env: process.env })
-  writeLockFile(root, process.env, { token: "someone-else", pid: process.pid, start: null })
-  lock.release()
-  assert.equal(readLockFile(root, process.env).token, "someone-else")
+test("a push worker whose process has ended is cleared with the worktree it left, at once", async () => {
+  for (const [record, options] of [[{ pid: 4242, start: "x", since: 1 }, { kill: dead }], [{ pid: process.pid, start: "an-earlier-process", since: 1 }, {}]]) {
+    const root = await mkTempRoot("desk-sync-worker-ended-")
+    showWorker(root, record)
+    const { tree } = deliveryPaths({ root, env: process.env, pid: record.pid })
+    mkdirSync(tree, { recursive: true })
+    const worker = await joinPushWorkers({ root, env: process.env, ...options })
+    assert.equal(typeof worker?.leave, "function")
+    assert.equal(existsSync(tree), false)
+    assert.equal(shownIn(root).length, 1)
+    worker.leave()
+  }
 })
 
-test("a second acquire on a still-live root returns null: the contention rule is to exit quietly", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  const first = await acquireSyncLock({ root, env: process.env })
-  const second = await acquireSyncLock({ root, env: process.env })
-  assert.notEqual(first, null)
-  assert.equal(second, null)
-  first.release()
-})
-
-test("a lock whose recorded owner is no longer running is taken over", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(root, process.env, { token: "stale", pid: 4242, start: "whatever" })
-  const lock = await acquireSyncLock({ root, env: process.env, kill: dead })
-  assert.notEqual(lock, null)
-  assert.notEqual(readLockFile(root, process.env).token, "stale")
-  lock.release()
-})
-
-test("a lock with no recorded start, or an empty one, is treated as alive and not taken over", async () => {
-  const rootA = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(rootA, process.env, { token: "no-start", pid: process.pid })
-  assert.equal(await acquireSyncLock({ root: rootA, env: process.env }), null)
-
-  const rootB = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(rootB, process.env, { token: "empty-start", pid: process.pid, start: "" })
-  assert.equal(await acquireSyncLock({ root: rootB, env: process.env }), null)
-})
-
-test("a lock whose recorded start no longer matches its pid's current start (a reused pid) is taken over", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(root, process.env, { token: "reused-pid", pid: process.pid, start: "not-the-real-start" })
-  const lock = await acquireSyncLock({ root, env: process.env })
-  assert.notEqual(lock, null)
-  lock.release()
-})
-
-test("a lock whose current start cannot be read is treated as alive and not taken over", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(root, process.env, { token: "unreadable-start", pid: process.pid, start: "whatever" })
-  const result = await acquireSyncLock({ root, env: process.env, processStart: async () => null })
-  assert.equal(result, null)
-})
-
-test("acquireSyncLock reuses readOwnProcessStart for this process and reads other PIDs directly", async (t) => {
-  t.after(resetOwnProcessStart)
-  resetOwnProcessStart()
-  await readOwnProcessStart({ read: async () => "cached:own-start" })
-
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  const ownLock = await acquireSyncLock({ root, env: process.env })
-  assert.notEqual(ownLock, null)
-  assert.equal(readLockFile(root, process.env).start, "cached:own-start")
-  assert.equal(await acquireSyncLock({ root, env: process.env }), null)
-  ownLock.release()
-
-  const otherRoot = await mkTempRoot("desk-sync-worker-lock-")
-  const seenPids = []
-  const otherLock = await acquireSyncLock({
-    root: otherRoot,
-    env: process.env,
-    pid: process.pid + 1,
-    processStart: async (targetPid) => {
-      seenPids.push(targetPid)
-      return `other:${targetPid}`
-    },
-  })
-  assert.notEqual(otherLock, null)
-  assert.deepEqual(seenPids, [process.pid + 1])
-  assert.equal(readLockFile(otherRoot, process.env).start, `other:${process.pid + 1}`)
-  otherLock.release()
-
-  const otherDefaultRoot = await mkTempRoot("desk-sync-worker-lock-")
-  const otherDefaultLock = await acquireSyncLock({ root: otherDefaultRoot, env: process.env, pid: 2147483647 })
-  assert.notEqual(otherDefaultLock, null)
-  assert.equal(readLockFile(otherDefaultRoot, process.env).start, null)
-  otherDefaultLock.release()
-})
-
-test("a transient null readOwnProcessStart failure does not block later reused-pid lock takeover", async (t) => {
-  t.after(resetOwnProcessStart)
-  resetOwnProcessStart()
-  assert.equal(await readOwnProcessStart({ read: async () => null }), null)
-
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(root, process.env, { token: "reused-pid", pid: process.pid, start: "not-the-real-start" })
-  const lock = await acquireSyncLock({ root, env: process.env })
-  assert.notEqual(lock, null)
-  assert.notEqual(readLockFile(root, process.env).token, "reused-pid")
-  assert.equal(typeof (await readOwnProcessStart()), "string")
-  lock.release()
-})
-
-test("a corrupt (unparseable) lock file is treated as already gone, and taken over", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  const file = resolveSyncLockPath({ root, env: process.env })
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  writeFileSync(file, "not json")
-  const lock = await acquireSyncLock({ root, env: process.env })
-  assert.notEqual(lock, null)
-  lock.release()
-})
-
-test("the takeover re-confirms the lock has not changed since the staleness check, aborting when it has", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(root, process.env, { token: "placeholder", pid: 4242, start: "x" }) // forces the fast create-exclusive path to fail
-  const staleRecord = { token: "stale", pid: 4242, start: "x" }
-  const racedInRecord = { token: "raced-in", pid: 4242, start: "x" }
-  let calls = 0
-  const readLock = () => (calls++ === 0 ? staleRecord : racedInRecord)
-  assert.equal(await acquireSyncLock({ root, env: process.env, readLock, kill: dead }), null)
-})
-
-test("the takeover aborts when the lock disappears between the staleness check and the write", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(root, process.env, { token: "placeholder", pid: 4242, start: "x" })
-  const staleRecord = { token: "stale", pid: 4242, start: "x" }
-  let calls = 0
-  const readLock = () => (calls++ === 0 ? staleRecord : null)
-  assert.equal(await acquireSyncLock({ root, env: process.env, readLock, kill: dead }), null)
-})
-
-test("the takeover proceeds when the lock is unchanged between the staleness check and the write", async () => {
-  const root = await mkTempRoot("desk-sync-worker-lock-")
-  writeLockFile(root, process.env, { token: "placeholder", pid: 4242, start: "x" })
-  const staleRecord = { token: "stale", pid: 4242, start: "x" }
-  const readLock = () => staleRecord
-  const lock = await acquireSyncLock({ root, env: process.env, readLock, kill: dead })
-  assert.notEqual(lock, null)
-  assert.equal(readLockFile(root, process.env).token, lock.token)
-  lock.release()
+test("a push worker whose start time nobody can read counts as running, and a record that is not one is ignored", async () => {
+  for (const [record, options] of [[{ pid: process.pid, since: 1 }, {}], [{ pid: process.pid, start: "", since: 1 }, {}], [{ pid: process.pid, start: "x", since: 1 }, { processStart: async () => null }]]) {
+    const root = await mkTempRoot("desk-sync-worker-unread-")
+    showWorker(root, record)
+    assert.equal(await joinPushWorkers({ root, env: process.env, ...options }), null)
+  }
+  for (const record of ["not json", { pid: "12", since: 1 }]) {
+    const root = await mkTempRoot("desk-sync-worker-corrupt-")
+    showWorker(root, record)
+    const worker = await joinPushWorkers({ root, env: process.env })
+    assert.equal(typeof worker?.leave, "function")
+    worker.leave()
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -500,11 +380,10 @@ test("Review Focus: schedulePush returns immediately, and the real detached work
 // runPushWorker.
 // ---------------------------------------------------------------------------
 
-test("runPushWorker exits quietly (busy) without pushing when another worker already holds the lock", async () => {
+test("runPushWorker exits quietly (busy) without pushing while another worker is running", async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "extra.md", "extra\n", "extra")
-  const held = await acquireSyncLock({ root: cloneA, env: process.env })
-  assert.notEqual(held, null)
+  const held = await joinPushWorkers({ root: cloneA, env: process.env })
 
   let pushCalled = false
   const spawnGit = (cmd, args, opts) => {
@@ -515,12 +394,12 @@ test("runPushWorker exits quietly (busy) without pushing when another worker alr
   assert.deepEqual(result, { result: "busy" })
   assert.equal(pushCalled, false)
   assert.equal(originCommitCount(origin), 1, "nothing was pushed while busy")
-  held.release()
+  held.leave()
 })
 
-test("under a node:test run, runPushWorker treats a refused lock as a non-throwing 'could not run' result, and logs it to stderr rather than staying silent", async (t) => {
-  // Fix round for PR #101 (review: CHANGES NEEDED). Ruling (a) and (b) together: a refused lock is a third outcome
-  // distinct from both a normal push and "busy" (another worker holds the lock) -- runPushWorker must resolve, not
+test("under a node:test run, runPushWorker treats a refused state folder as a non-throwing 'could not run' result, and logs it to stderr rather than staying silent", async (t) => {
+  // Fix round for PR #101 (review: CHANGES NEEDED). Ruling (a) and (b) together: a refusal is a third outcome
+  // distinct from both a normal push and "busy" (another worker is running) -- runPushWorker must resolve, not
   // reject, and the refusal must be visible on stderr rather than silently swallowed, even though the CLI's own
   // stdio is ignored in production (defaultSpawnWorker's real spawn uses `stdio: "ignore"`; this only matters to a
   // caller -- a test, a manual invocation -- that inspects this process's stderr directly).
@@ -1006,7 +885,7 @@ test("under a node:test run, finalUnpushedCheck still reports unpushed even thou
   // Git, independent of whether it manages to record that in the status file; a status write that cannot be
   // persisted -- an unwritable folder, or here, the state guard refusing a real, non-temp state home under what
   // looks like a node:test run -- must never be reported as "unavailable" just because the write failed. It used to
-  // reject with DESK_TEST_REAL_STATE here (the same uncaught-crash shape as acquireSyncLock, since updateSyncStatus
+  // reject with DESK_TEST_REAL_STATE here (the same uncaught-crash shape as joinPushWorkers, since updateSyncStatus
   // had the identical unguarded throw); now the write degrades to a no-op and finalUnpushedCheck's own git-derived
   // answer is untouched. Only the state directory is faked; the Git root stays a real, temp-based fixture.
   const { cloneA } = await mkOriginWithClone()
@@ -1344,14 +1223,13 @@ function pendingPublicationSpawnGit(origin, { pendingUntilRound = Number.POSITIV
 
 const fastPublicationClock = () => { let now = 0; return { now: () => (now += 400_000), sleep: () => {} } }
 
-test("runPushWorker sleeps, releases sync.lock, and hands off to a strictly newer verified release copy during pending_checks retries (#2683)", async () => {
+test("runPushWorker sleeps, leaves, and hands off to a strictly newer verified release copy during pending_checks retries (#2683)", async () => {
   const { origin, cloneA } = await mkPendingPublicationRepo()
   const state = await mkTempRoot("desk-sync-handoff-state-")
   const env = { ...process.env, XDG_STATE_HOME: state }
-  const lockPath = resolveSyncLockPath({ root: cloneA, env })
   const waits = []
   let spawned = null
-  let lockExistedAtSpawn = null
+  let shownAtSpawn = null
   let unrefed = false
   let errorListenerRan = false
 
@@ -1366,7 +1244,7 @@ test("runPushWorker sleeps, releases sync.lock, and hands off to a strictly newe
     spawnGit: pendingPublicationSpawnGit(origin),
     findNewerScript: () => ({ version: "3.2.1188", pluginRoot: newerRoot, script: newerScript }),
     spawnHandoff: (cmd, args, opts) => {
-      lockExistedAtSpawn = existsSync(lockPath)
+      shownAtSpawn = readdirSync(pushWorkersDir({ root: cloneA, env }))
       spawned = { cmd, args, opts }
       return {
         on: (event, handler) => { if (event === "error") { handler(new Error("unused")); errorListenerRan = true } },
@@ -1377,7 +1255,7 @@ test("runPushWorker sleeps, releases sync.lock, and hands off to a strictly newe
 
   assert.deepEqual(result, { result: "handed_off", to: "3.2.1188" })
   assert.deepEqual(waits, [0, 2000], "waits the retry delay before handing off so retries never tight-loop")
-  assert.equal(lockExistedAtSpawn, false, "sync.lock is released before the newer worker is spawned")
+  assert.deepEqual(shownAtSpawn, [], "this worker has left before the newer one is spawned")
   assert.equal(spawned.cmd, process.execPath)
   assert.deepEqual(spawned.args, [newerScript, "--root", cloneA, "--debounce-ms", "0"])
   assert.equal(spawned.opts.detached, true)

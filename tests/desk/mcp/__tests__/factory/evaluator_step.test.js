@@ -358,7 +358,7 @@ const HOURS = 60 * 60 * 1000
 const age = async (file, ms) => { const when = new Date(Date.now() - ms); await fs.utimes(file, when, when) }
 const DEAD = 424242
 
-test("a lock is taken over only when its process is gone, or when it is older than the outer age", () => scratch(async (env) => {
+test("a lock is taken over only when its process is gone, when nobody named themselves in it within 30 seconds, or when it is older than the outer age", () => scratch(async (env) => {
   await setConsent(env, { store: STORE, contribute: true })
   const root = await factoryStateRoot(env)
   await fs.mkdir(path.join(root, "locks"), { recursive: true })
@@ -371,13 +371,13 @@ test("a lock is taken over only when its process is gone, or when it is older th
   await age(lock, 5 * HOURS)
   assert.deepEqual(await step(env, seams({ processAlive: () => true })), { ok: true, result: "busy" }, "age alone, even hours, does not take over a live lock")
 
-  await fs.writeFile(lock, "{}")
-  await age(lock, 5 * HOURS)
-  assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "busy" }, "an unreadable record is held until the outer age")
-  await fs.writeFile(lock, "not json")
-  assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "busy" }, "a record that does not parse is held")
-  await fs.writeFile(lock, JSON.stringify({ pid: "12", token: "x" }))
-  assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "busy" }, "a record without a usable process id is held")
+  for (const text of ["{}", "not json", JSON.stringify({ pid: "12", token: "x" })]) {
+    await fs.writeFile(lock, text)
+    assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "busy" }, "a holder that has only just created its lock has time to name itself")
+    await age(lock, 31_000)
+    assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "no_jobs_waiting" }, "a lock nobody named themselves in was left by a crash")
+  }
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid, token: "x" }))
   await age(lock, 7 * HOURS)
   assert.deepEqual(await step(env, seams({ processAlive: () => true })), { ok: true, result: "no_jobs_waiting" }, "past the outer age the lock is taken over")
 

@@ -673,19 +673,26 @@ export function runBoundedChild({ spawn, cmd, args, cwd, env, timeoutMs, maxByte
       child.stderr?.destroy?.()
       resolve(result)
     }
-    // Some hosts print nothing until they finish, so a running process is the activity.
-    const activity = setInterval(() => onActivity?.(), activityMs)
+    // What the child prints shows it working, so one that stops printing stops counting. A host that prints nothing until it finishes shows only that it runs.
+    let heard = 0
+    let heardBefore = 0
+    const activity = setInterval(() => {
+      if (heard === 0 || heard > heardBefore) onActivity?.()
+      heardBefore = heard
+    }, activityMs)
     const timer = setTimeout(() => {
       killProcessGroup(child, platform)
       settle({ kind: "timeout", code: null, pid, stdout: "", stderr: "" })
     }, timeoutMs)
     child.stdout?.on("data", (chunk) => {
+      heard += chunk.length
       if (outTruncated) return
       outSize += chunk.length
       if (outSize > maxBytes) { outTruncated = true; outChunks.length = 0; return }
       outChunks.push(chunk)
     })
     child.stderr?.on("data", (chunk) => {
+      heard += chunk.length
       if (errTruncated) return
       errSize += chunk.length
       if (errSize > maxBytes) { errTruncated = true; errChunks.length = 0; return }
@@ -2871,7 +2878,7 @@ export async function runLaunch({
       const unreadable = seat.reason.startsWith("owner_unreadable") || seat.reason.startsWith("activity_unreadable")
       return notStarted(seat, unreadable ? "held_owner_unreadable" : "left_to_owner", {
         status: [unreadable
-          ? `${mission.card} was not started because nobody could tell who is on it (${seat.reason}); run drains launch again once ${seat.reason.startsWith("owner") ? `gh can read ${mission.work}` : "git can fetch and push the Desk"}`
+          ? `Retry drains launch for ${mission.card}: ${seat.reason.startsWith("owner") ? `gh could not read ${mission.work}` : "git could not fetch or push the Desk"} just now, so who is on it is unknown (${seat.reason})`
           : `${mission.card} was left alone (${seat.reason}); nothing to do here, and a later drains launch starts it if it is still unfinished and free`],
       })
     }

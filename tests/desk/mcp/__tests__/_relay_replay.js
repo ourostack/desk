@@ -45,7 +45,7 @@ function fakeGithub(answer) {
 
 async function relayWorld(relay) {
   const dir = await mkTempRoot("desk-relay-replay-")
-  const paths = { config: path.join(dir, "relays.json"), state: path.join(dir, "relays-state.json"), lock: path.join(dir, "relays.lock") }
+  const paths = { config: path.join(dir, "relays.json"), state: path.join(dir, "relays-state.json") }
   const drainFiles = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
   writeFileSync(paths.config, JSON.stringify({ relays: [relay] }))
   writeFileSync(drainFiles.config, JSON.stringify({ drains: [] }))

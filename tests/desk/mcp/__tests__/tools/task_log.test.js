@@ -10,8 +10,8 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { logSummary } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { activeTasks } from "../../../../../plugins/desk/mcp/src/desk/active-tasks.js"
-import { resolveSyncLockPath } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { readFileSync } from "node:fs"
+import { pushWorkersDir } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { readdirSync, readFileSync } from "node:fs"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { removeTree } from "../_remove_tree.js"
 
@@ -30,7 +30,9 @@ const git = (root, args) => {
 }
 const workerPid = (root) => {
   try {
-    return JSON.parse(readFileSync(resolveSyncLockPath({ root, env: process.env }), "utf8")).pid ?? null
+    const dir = pushWorkersDir({ root, env: process.env })
+    const [name] = readdirSync(dir).filter((file) => file.endsWith(".json"))
+    return name ? JSON.parse(readFileSync(path.join(dir, name), "utf8")).pid : null
   } catch {
     return null
   }
