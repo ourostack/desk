@@ -634,9 +634,11 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const next = host === "copilot"
     ? "A milestone, a peer reply or a scheduled wake does not finish the assignment. Check the whole outcome and continue any ready work now."
     : "If ready work remains, do it.";
-  const finish = host === "copilot" ? "finish your reply or call task_complete in autopilot" : "send a normal reply";
+  const finish = host === "copilot"
+    ? "The person may see only your final reply or the summary you give task_complete in autopilot. Make it stand alone: briefly answer their original request, including what you found and what it means. Never report or cite Desk bookkeeping (task_focus, the closure, the card's name, path or status). End with any question or decision request that still needs their answer. Don't invent one."
+    : "Send a normal reply.";
   return { status: "correction", output: { decision: "block", reason:
-    `Keep working the card, or record a structured turn_end closure with task_focus before replying. ${TAG} Your focused card ${s.target} is ${s.status}, and ${verdict.why}. ${next} If none remains, never add an Ending: line to your reply to the operator — call task_focus with one of these turn_end objects filled in with facts you can show, then ${finish}:\n${TURN_END_FORM}\n"no_ready_work" is a valid ending: record it, never invent work to avoid it. This is the only correction; do not repeat finished steps.` } };
+    `Keep working the card, or record a structured turn_end closure with task_focus before replying. ${TAG} The focused card is open: ${verdict.why}. ${next} If none remains, never add an Ending: line to your reply. Call task_focus with one of these turn_end objects filled in with facts you can show:\n${TURN_END_FORM}\n"no_ready_work" is a valid ending: record it, never invent work to avoid it. This is the only correction; do not repeat finished steps. ${finish}` } };
 }
 
 // Headless lanes (no transcript, no hooks): `check` reads the lane's output file and judges its last `Ending:` line.
