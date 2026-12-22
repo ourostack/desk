@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { removeOldIndex, runCommand } from "../../../../../plugins/desk/mcp/src/search/old-index.js"
+import { indexDbPath } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 async function stateWithOldIndex() {
@@ -54,4 +55,15 @@ test("runCommand reports a command's exit status and output, or why it could not
   assert.deepEqual(await runCommand(process.execPath, ["-e", "process.exit(1)"]), { status: 1, stdout: "" })
   const missing = await runCommand(path.join(path.dirname(process.execPath), "no-such-command-desk"), [])
   assert.equal(missing.error.code, "ENOENT")
+})
+
+test("another Desk version's index is removed unless a process has it open, and this version's own is kept", async () => {
+  const stateDir = path.join(await mkTempRoot("desk-old-index-"), ".state")
+  mkdirSync(stateDir, { recursive: true })
+  const own = path.basename(indexDbPath(stateDir))
+  const [unused, inUse] = ["desk-index-000000000000.sqlite", "desk-index-111111111111.sqlite"]
+  for (const name of [own, unused, `${unused}-wal`, inUse]) writeFileSync(path.join(stateDir, name), "x".repeat(1000))
+  const run = async (_command, args) => (args.some((arg) => arg.includes(inUse)) ? { status: 0, stdout: "4242\n" } : { status: 1, stdout: "" })
+  assert.deepEqual(await removeOldIndex(stateDir, { platform: "darwin", run }), { removed: true, bytes: 2000 })
+  assert.deepEqual(readdirSync(stateDir).sort(), [own, inUse].sort())
 })

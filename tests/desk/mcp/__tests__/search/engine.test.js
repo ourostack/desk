@@ -326,13 +326,12 @@ test("a new server on a desk whose vectors are stored answers its first recall b
   assert.deepEqual(second.calls, ["automobile"])
 })
 
-test("model and in-memory index evict when idle, preserve searchStatus, and rebuild transparently on next search (#2308, #2370)", async (t) => {
+test("the model is dropped when idle, searchStatus is kept, and the next recall loads it again (#2308, #2370)", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
   const counter = countingModel()
   let loads = 0
   const engine = engineFor(t, deskRoot, {
     modelIdleMs: 25,
-    indexIdleMs: 60,
     watch: () => ({ close() {} }),
     loadModel: async (opts) => { loads += 1; return counter.loadModel(opts) },
   })
@@ -341,9 +340,9 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   assert.equal(loads, 1)
   assert.equal(engine.searchStatus().state, "ready")
 
-  // Wait for model eviction first, then full index eviction.
+  // Wait for model eviction.
   await new Promise((resolve) => setTimeout(resolve, 110))
-  // Status still reports ready from cached counts without waking the index or reloading the model.
+  // Status still reports ready without reloading the model.
   assert.deepEqual(engine.searchStatus(), {
     state: "ready",
     message: SEARCH_WORDING.ready,
@@ -353,7 +352,7 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   })
   assert.equal(loads, 1)
 
-  // A subsequent lexical search rebuilds the index without reloading the model.
+  // An exact-word search does not need the model.
   const lex = await engine.lexical({ query: "soup" })
   assert.deepEqual(lex.results.map((r) => r.path), ["food/task-b/task.md"])
   await engine.settled()
@@ -365,8 +364,8 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   assert.equal(rec.search_mode, "meaning")
   assert.equal(rec.results[0].path, "cars/task-a/task.md")
 
-  // Idle timers disabled when <= 0; closing an engine whose DB was never opened or already evicted succeeds cleanly.
-  const disabled = engineFor(t, deskRoot, { semantic: "unsupported", modelIdleMs: 0, indexIdleMs: 0, watch: () => ({ close() {} }) })
+  // The idle timer is off when <= 0; closing an engine whose index was never opened succeeds cleanly.
+  const disabled = engineFor(t, deskRoot, { semantic: "unsupported", modelIdleMs: 0, watch: () => ({ close() {} }) })
   await disabled.lexical({ query: "car" })
   const unopened = createSearchEngine({ deskRoot, semantic: "unsupported", watch: () => ({ close() {} }), cleanup: () => ({ removed: false, bytes: 0 }) })
   await unopened.close()
@@ -375,7 +374,6 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   let releaseLoad
   const busy = engineFor(t, deskRoot, {
     modelIdleMs: 10,
-    indexIdleMs: 15,
     watch: () => ({ close() {} }),
     loadModel: () => new Promise((resolve) => { releaseLoad = () => resolve(counter.loadModel({ stateDir: path.join(deskRoot, ".state") })) }),
   })

@@ -49,12 +49,6 @@ test("small fixture desk → expected doc + chunk counts", async () => {
     assert.equal(docCount, 4)
     const chunkCount = db.prepare("SELECT count(*) AS c FROM chunks").get().c
     assert.ok(chunkCount >= 4, `expected >=4 chunks; got ${chunkCount}`)
-
-    // refs_graph picked up planning_of + doing_of for the trackA/task-1
-    // task.
-    const refs = db.prepare("SELECT ref_kind FROM refs_graph").all().map((r) => r.ref_kind)
-    assert.ok(refs.includes("planning_of"), `refs=${refs.join(",")}`)
-    assert.ok(refs.includes("doing_of"), `refs=${refs.join(",")}`)
   } finally {
     closeDb(db)
   }
@@ -174,7 +168,7 @@ test("deleting a doc removes it from the index on next pass", async () => {
   }
 })
 
-test("a lexical failure rolls back deletions, earlier documents, chunks and refs", async () => {
+test("a lexical failure rolls back deletions, earlier documents and chunks", async () => {
   const root = await mkRoot()
   await w(root, "track/a/task.md", "# before")
   await w(root, "track/a/planning.md", "# plan")
@@ -182,7 +176,7 @@ test("a lexical failure rolls back deletions, earlier documents, chunks and refs
   const db = openDb(root)
   try {
     await rebuildIndex(root, { db })
-    const snapshot = () => ["docs", "chunks", "refs_graph"].map((table) =>
+    const snapshot = () => ["docs", "chunks"].map((table) =>
       db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all())
     const before = snapshot()
     await removeTree(path.join(root, "track", "removed"))

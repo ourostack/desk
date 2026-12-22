@@ -108,7 +108,7 @@ test("desk_status reports root, runtime and search without creating .state", asy
   const root = makeRoot()
   const runtimeCacheDir = path.join(root, "..", "runtime-cache")
   const sourceMirrorPath = path.join(runtimeCacheDir, "source-mirror", "abc123")
-  const dbPath = indexDbPath(root)
+  const dbPath = indexDbPath(path.join(root, ".state"))
   try {
     mkdirSync(path.join(root, "ops", "status-check"), { recursive: true })
     writeFileSync(

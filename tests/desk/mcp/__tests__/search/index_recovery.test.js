@@ -28,7 +28,7 @@ async function fixture(t) {
   const prepare = Database.prototype.prepare
   t.mock.method(Database.prototype, "prepare", function (sql, ...args) {
     // This statement belongs to the engine's index transaction, not the direct corpus.
-    if (fault && sql === "SELECT id, path, hash, updated_at, snapshot_date, log_entries FROM docs") {
+    if (fault && sql === "SELECT path, hash, mtime, size FROM docs") {
       beforeFault()
       throw fault
     }
@@ -346,6 +346,7 @@ test("GivenRefreshOverlapsIndexFailure_WhenItsCorpusIsDenied_ItCannotClearNewerF
       const denied = Object.assign(new Error("synthetic concurrent corpus refusal"), { code: "EACCES" })
       let deny = false
       let failPin = true
+      let gated = stage !== "planning"
       st.mock.method(fs, "readFile", async function (file, ...args) {
         if (file === featured) {
           searchReached()
@@ -356,7 +357,9 @@ test("GivenRefreshOverlapsIndexFailure_WhenItsCorpusIsDenied_ItCannotClearNewerF
         return readFile.call(this, file, ...args)
       })
       st.mock.method(fs, "stat", async function (file, ...args) {
-        if (stage !== "planning" && file === target) {
+        // Only the refresh waits: the older search's own file read comes after it and is refused.
+        if (gated && file === target) {
+          gated = false
           refreshReached()
           await refreshGate
         }

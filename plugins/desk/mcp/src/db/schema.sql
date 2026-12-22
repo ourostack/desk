@@ -1,4 +1,4 @@
--- desk MCP search index schema. The search engine (src/search/engine.js) keeps it in memory.
+-- desk MCP search index schema. One file per desk (db/init.js), shared by every session on it.
 
 -- ---------------------------------------------------------------------------
 -- docs: one row per file under <root>/ that gets indexed (task.md,
@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS docs (
   snapshot_date TEXT,                       -- YYYY-MM-DD declared snapshot date for shared docs
   log_entries TEXT,                         -- JSON array of dated heading stamps for task log.md files
   hash TEXT NOT NULL,                       -- sha256 of file content for dirty-detection
-  mtime INTEGER NOT NULL,                   -- filesystem mtime for fast first-pass dirty check
+  mtime REAL NOT NULL,                      -- filesystem mtime (ms) and size: a file that matches both is not read again
+  size INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,   -- 1 if the doc lives under any _archive/ ancestor
   frontmatter TEXT                          -- raw JSON of full frontmatter object
 );
@@ -44,20 +45,6 @@ CREATE TABLE IF NOT EXISTS chunks (
 
 CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_text_hash ON chunks(text_hash);
-
--- ---------------------------------------------------------------------------
--- refs_graph: directed edges between docs (e.g., task.md → its planning.md,
--- doing.md → its task.md), refreshed by the indexer.
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS refs_graph (
-  src_doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
-  dst_doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
-  ref_kind TEXT NOT NULL,                   -- planning_of | doing_of | feedback_of | linked_from_body | predecessor | etc.
-  PRIMARY KEY (src_doc_id, dst_doc_id, ref_kind)
-);
-
-CREATE INDEX IF NOT EXISTS idx_refs_src ON refs_graph(src_doc_id);
-CREATE INDEX IF NOT EXISTS idx_refs_dst ON refs_graph(dst_doc_id);
 
 -- ---------------------------------------------------------------------------
 -- chunks_fts: FTS5 virtual table over chunks.text, content-linked to chunks

@@ -9,9 +9,7 @@ import { promises as fs } from "node:fs"
 import {
   openDb,
   closeDb,
-  runMigrations,
 } from "../../../../../plugins/desk/mcp/src/db/init.js"
-import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 async function tmpRoot() {
@@ -22,8 +20,8 @@ test("openDb creates parent .state dir + applies schema idempotently", async () 
   const root = await tmpRoot()
   const db = openDb(root)
   try {
-    // Re-applying migrations on an already-initialized DB is a no-op.
-    assert.doesNotThrow(() => runMigrations(db))
+    // A second session opens the same file while the first has it open.
+    assert.doesNotThrow(() => closeDb(openDb(root)))
     // .state dir got created.
     const stateDir = path.join(root, ".state")
     const stat = await fs.stat(stateDir)
@@ -33,7 +31,7 @@ test("openDb creates parent .state dir + applies schema idempotently", async () 
   }
 })
 
-test("openDb installs all required tables (docs, chunks, refs_graph)", async () => {
+test("openDb installs all required tables (docs, chunks)", async () => {
   const root = await tmpRoot()
   const db = openDb(root)
   try {
@@ -41,7 +39,7 @@ test("openDb installs all required tables (docs, chunks, refs_graph)", async () 
       .prepare("SELECT name FROM sqlite_master WHERE type IN ('table','virtual') ORDER BY name")
       .all()
       .map((r) => r.name)
-    for (const t of ["docs", "chunks", "refs_graph"]) {
+    for (const t of ["docs", "chunks"]) {
       assert.ok(rows.includes(t), `missing table ${t}; got: ${rows.join(", ")}`)
     }
   } finally {
@@ -106,17 +104,4 @@ test("closeDb is safe with no handle and on a handle already closed", async () =
   closeDb(db)
   closeDb(db)
   assert.equal(db.open, false)
-})
-
-test("runMigrations adds snapshot_date and log_entries to an older docs table", () => {
-  const db = new Database(":memory:")
-  try {
-    db.exec("CREATE TABLE docs (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, track TEXT, task_slug TEXT, status TEXT, updated_at TEXT, hash TEXT NOT NULL, mtime INTEGER NOT NULL, is_archived INTEGER NOT NULL DEFAULT 0)")
-    runMigrations(db)
-    const cols = new Set(db.prepare("PRAGMA table_info(docs)").all().map((c) => c.name))
-    assert.ok(cols.has("snapshot_date"))
-    assert.ok(cols.has("log_entries"))
-  } finally {
-    closeDb(db)
-  }
 })
