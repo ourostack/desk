@@ -1044,7 +1044,7 @@ test("push workers that run at once deliver each commit once, and every one of t
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
 })
 
-test("workers with another Git identity, time zone and clock rebuild the same commits as the same ids", async (t) => {
+test("workers with another time zone and clock rebuild the same commits as the same ids", async (t) => {
   const { desk, elsewhere } = await mkShared()
   await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
   git(elsewhere, ["push", "-q", "origin", "main"])
@@ -1057,12 +1057,41 @@ test("workers with another Git identity, time zone and clock rebuild the same co
   const build = (pid) => replay({ git: worker(desk), spawnGit: spawnSync, paths: deliveryPaths({ root: desk, env: process.env, pid }), onto, commits, prefix: "", unread: [] })
   const first = build(1)
   assert.deepEqual(first.skipped, [])
-  const before = { ...process.env }
-  t.after(() => { for (const key of Object.keys(other)) before[key] === undefined ? delete process.env[key] : process.env[key] = before[key] })
-  const other = { GIT_COMMITTER_NAME: "Other", GIT_COMMITTER_EMAIL: "other@example.com", GIT_AUTHOR_NAME: "Other", GIT_AUTHOR_EMAIL: "other@example.com", TZ: "Asia/Tokyo" }
-  Object.assign(process.env, other)
+  const zone = process.env.TZ
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone })
+  process.env.TZ = "Asia/Tokyo"
   await new Promise((resolve) => setTimeout(resolve, 1100))
   assert.equal(build(2).head, first.head)
+})
+
+test("a remote that accepts only known committer emails takes a rebuilt save, whose author and committer are the person saving", async () => {
+  const shared = await mkShared()
+  const { origin, desk, elsewhere } = shared
+  const saver = "saver@example.com"
+  git(desk, ["config", "user.email", saver])
+  git(desk, ["config", "user.name", "Saver"])
+  const known = [saver, git(elsewhere, ["config", "user.email"]).trim()]
+  const hook = path.join(origin, "hooks", "pre-receive")
+  mkdirSync(path.dirname(hook), { recursive: true })
+  writeFileSync(hook, `#!/bin/sh
+while read old new ref; do
+  for email in $(git log --format=%ce "$new" --not --all); do
+    case "$email" in ${known.join("|")}) ;; *) echo "unknown committer $email" >&2; exit 1 ;; esac
+  done
+done
+`, { mode: 0o755 })
+  // The rule is live: a committer it does not know is refused.
+  await commit(elsewhere, "notes/remote.md", "advance\n", "advance base")
+  const stranger = spawnSync("git", ["-C", elsewhere, "-c", "user.email=desk@localhost", "commit", "-q", "--allow-empty", "-m", "stranger"], { encoding: "utf8" })
+  assert.equal(stranger.status, 0, stranger.stderr)
+  assert.match(spawnSync("git", ["-C", elsewhere, "push", "-q", "origin", "main"], { encoding: "utf8" }).stderr, /unknown committer desk@localhost/u)
+  git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
+  git(elsewhere, ["push", "-q", "origin", "main"])
+
+  // Replayed onto the remote's new commit.
+  await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
+  assert.equal(deliver({ root: desk }).state, "delivered")
+  assert.equal(bare(origin, ["log", "-1", "--format=%s %an %ae %cn %ce", "main"]).trim(), `desk: save Saver ${saver} Saver ${saver}`)
 })
 
 test("a rebuilt commit whose sources' dates Git cannot read is still delivered, and its pull request's receipt says so", async () => {
@@ -1076,7 +1105,7 @@ test("a rebuilt commit whose sources' dates Git cannot read is still delivered, 
   const noDates = (cmd, args, opts) => (args.some((arg) => String(arg).startsWith("--format=%ct")) ? { status: 128, stdout: "", stderr: "read failed" } : server.spawnGit(cmd, args, opts))
   const result = deliver({ root: desk, spawnGit: noDates, publicationClock: server.clock })
   assert.equal(result.state, "delivered", JSON.stringify(result))
-  assert.match(result.publication.stamp_unread, /git show.*read failed/u)
+  assert.match(result.publication.date_unread, /git show.*read failed/u)
   assert.ok(subjectsOnOrigin(origin).includes("desk: save"))
 })
 

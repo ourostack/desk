@@ -447,24 +447,21 @@ function removeEndedWorktrees({ root, env }) {
 }
 
 /**
- * Who and when a commit built on `onto` from `source` says it is from: the source's committer, and the newer of the two dates. A worker's
- * own clock, time zone or Git identity would give its copy of the same commits another id, and so another branch and pull request.
- * When Git cannot say, the worker's own are used and why is added to `unread`, which `unreadStamp` puts on the pull request's receipt.
+ * When a commit built on `onto` from `source` says it was made: the newer of their two dates, in UTC. A worker's own clock or time zone would
+ * give its copy of the same commits another id, and so another branch and pull request. Who made it stays the repository's own `user.name` and
+ * `user.email`, which every worker on a checkout shares and a remote's email rule knows. When Git cannot say, the worker's clock is used and
+ * why is added to `unread`, which `unreadDate` puts on the pull request's receipt.
  */
-function sourceStamp(git, onto, source, unread) {
-  const read = git(["show", "-s", "--format=%ct%x00%cn%x00%ce", onto, source])
-  const [first, last] = [lines(read.stdout)[0], lines(read.stdout).at(-1)].map((line) => String(line).split("\0"))
-  if (read.status !== 0 || last.length !== 3) {
-    unread.push(scrubGitFailureDetail({ command: "git show", ...readFailureOf(read) }))
-    return {}
-  }
-  const [, name, email] = last
-  const date = `@${Math.max(Number(first[0]), Number(last[0]))} +0000`
-  return { GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: date }
+function sourceDate(git, onto, source, unread) {
+  const read = git(["show", "-s", "--format=%ct", onto, source])
+  const dates = lines(read.stdout).map(Number)
+  if (read.status === 0 && dates.length > 0) return `@${Math.max(...dates)} +0000`
+  unread.push(scrubGitFailureDetail({ command: "git show", ...readFailureOf(read) }))
+  return undefined
 }
 
-/** What a publication receipt says when the commit's stamp could not be read, so a second pull request for the same saves is explained. */
-export const unreadStamp = (unread) => (unread.length === 0 ? {} : { stamp_unread: unread[0] })
+/** What a publication receipt says when its commit's date could not be read, so a second pull request for the same saves is explained. */
+export const unreadDate = (unread) => (unread.length === 0 ? {} : { date_unread: unread[0] })
 
 // A sparse-checkout pattern (gitignore syntax, non-cone) that matches exactly one path from the top of the tree.
 const exactPattern = (file) => `/${file.replace(/[\\*?[\]!#]/gu, "\\$&").replace(/ $/u, "\\ ")}`
@@ -511,8 +508,10 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, onto], CHECKOUT_TIMEOUT_MS)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)
-  const stamp = sourceStamp(git, onto, commits.at(-1), unread)
-  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, stamp)
+  // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
+  const date = sourceDate(git, onto, commits.at(-1), unread)
+  const dated = date === undefined ? {} : { GIT_COMMITTER_DATE: date }
+  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, dated)
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -673,9 +672,9 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
 }
 
 function commitTreeOn({ topGit, tree, parent, subject, source, unread }) {
-  const stamp = sourceStamp(topGit, parent, source, unread)
-  const author = Object.fromEntries(Object.entries(stamp).map(([key, value]) => [key.replace("COMMITTER", "AUTHOR"), value]))
-  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, { ...stamp, ...author })
+  const date = sourceDate(topGit, parent, source, unread)
+  const dated = date === undefined ? {} : { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
+  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, dated)
   const sha = created.stdout.trim()
   return created.status === 0 && OBJECT_ID.test(sha) ? sha : null
 }
@@ -1187,7 +1186,7 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, qua
 export function deliver(request) {
   const unread = []
   const outcome = deliverCommits({ ...request, unread })
-  return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadStamp(unread) } } : outcome
+  return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
 function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread }) {

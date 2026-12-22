@@ -13,7 +13,7 @@ import * as path from "node:path"
 import { localMember } from "../desk/crew-member.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { ghLogins } from "../desk/gh-logins.js"
-import { deliveryPaths, removeWorktree, replay, runner, unreadStamp, upstreamOf } from "./deliver.js"
+import { deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
@@ -830,7 +830,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
     mark([], "rebased replacement could not be published")
     return "waiting"
   }
-  Object.assign(receipt, unreadStamp(unread))
+  Object.assign(receipt, unreadDate(unread))
   if (publishError === null) outcome.merged.push(receipt)
   else if (receipt.pending_checks === true) {
     outcome.pending.push({ url: receipt.url, replaces: save.url, head: built.head, publication: receipt, error: publishError.message })
