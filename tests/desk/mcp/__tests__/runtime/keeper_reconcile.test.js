@@ -4,6 +4,7 @@ import path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { reconcileConfig, reconcileKeeperWork, reconcileScope, callReconcileHost } from "../../../../../plugins/desk/mcp/src/runtime/keeper-reconcile.js"
 import { WORK_RECONCILE_PROTOCOL as protocol } from "../../../../../plugins/desk/mcp/src/factory/work-reconcile.js"
+import { runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { pollKeepers } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 
 const now = Date.parse("2026-12-22T12:00:00Z")
@@ -231,6 +232,8 @@ test("HTTPS and SSH clone spellings agree on a card's shared identity", async ()
 
 test("origin failures retain their command and cause; non-GitHub repository case stays distinct", async () => {
   const dir = await mkTempRoot("keeper-origin-missing-")
+  const initialized = await runWorkCommand("git", ["init", "--quiet", dir], { encoding: "utf8", timeout: 10_000 })
+  assert.equal(initialized.status, 0, initialized.stderr || initialized.error?.message)
   await assert.rejects(reconcileScope(dir), { code: "keeper_reconcile_origin_unreadable" })
   for (const [run, reason] of [[{ status: 1, error: new Error("fixture: EACCES") }, /fixture: EACCES/u],
     [{ status: 8 }, /exit 8/u]]) {
