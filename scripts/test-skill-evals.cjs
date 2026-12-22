@@ -1246,6 +1246,19 @@ try {
       }
 
       {
+        // An unreadable reply that cannot be saved is a storage failure: no model runs again, and it is not called a harness error.
+        const { dir, run, calls, receiptFile } = runFixture();
+        const keep = path.join(dir, "kept-unreadable");
+        fs.mkdirSync(keep);
+        const failed = run(["fixture", ...fake, "--keep", keep], { FAKE_MODE: "garbage", FAKE_OBSTRUCT: keep, FAKE_OBSTRUCT_AT: "judge" });
+        assert.equal(failed.status, 1);
+        assert.match(failed.stderr, /case case-1: could not save the judge's reply under --keep/u);
+        assert.doesNotMatch(failed.stderr, /harness error/u);
+        assert.deepEqual(calls().map((call) => call.role), ["subject", "judge"]);
+        assert.equal(fs.existsSync(receiptFile), false);
+      }
+
+      {
         const { dir, run } = runFixture();
         const keep = path.join(dir, "kept-once");
         const onceLog = path.join(dir, "once.jsonl");
