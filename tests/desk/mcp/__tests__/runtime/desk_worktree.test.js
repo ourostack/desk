@@ -232,6 +232,7 @@ test("boot and fresh MCP sessions use the sparse desk worktree and one PR from i
     gh: async () => ({ status: 1 }), repoFn: () => ({ states: [], pending: [] }), prFn: () => ({ prs: [], pending: [] }),
   })
   assert.equal(boot.root.path, lane)
+  assert.deepEqual(boot.recall_desks, ["Solo"])
   assert.equal(boot.sync.nothingToSync, "worktree")
   assert.equal(existsSync(join(options.homeDir, "personal-desk/.git/hooks/pre-commit")), false)
   const before = await server.callTool({ deskRoot: lane, name: "desk_status", statusContext: { root: resolve().root }, env: options.env })

@@ -19,10 +19,10 @@ const SENSITIVE_SEGMENTS = new Set([
 ])
 const SENSITIVE_NAME_RE = /(?:^|[-_.])(api[-_]?key|credential|credentials|private[-_]?key|secret|secrets)(?:[-_.]|$)/u
 
-export async function loadExclusionRules({ deskRoot }) {
+export async function loadExclusionRules({ deskRoot, allowed }) {
   if (!deskRoot) return { gitignore: [] }
   const gitignore = []
-  await collectGitignoreRules(deskRoot, "", gitignore)
+  await collectGitignoreRules(deskRoot, "", gitignore, allowed)
   return {
     gitignore,
   }
@@ -47,7 +47,7 @@ export function hasGitignoreNegation(rules) {
     .some((rule) => normalizeGitignoreRule(rule).negated)
 }
 
-async function collectGitignoreRules(deskRoot, baseDir, out) {
+async function collectGitignoreRules(deskRoot, baseDir, out, allowed) {
   const gitignore = await readGitignoreAtBase(deskRoot, baseDir)
   if (!gitignore.valid) {
     const error = Object.assign(new Error("Check that the .gitignore file can be read, then run it again: gitignore exclusion rules could not be read"), { code: "exclusions_check_that_the_gitignore_file" })
@@ -70,8 +70,9 @@ async function collectGitignoreRules(deskRoot, baseDir, out) {
     if (!entry.isDirectory()) continue
     if (SKIP_GITIGNORE_SCAN_DIRS.has(entry.name)) continue
     const relDir = joinRel(baseDir, entry.name)
+    if (allowed && !allowed(relDir)) continue
     if (isSensitivePath(relDir) || isHiddenPath(relDir)) continue
-    await collectGitignoreRules(deskRoot, relDir, out)
+    await collectGitignoreRules(deskRoot, relDir, out, allowed)
   }
 }
 
@@ -79,12 +80,12 @@ async function readGitignoreAtBase(deskRoot, baseDir) {
   const gitignorePath = path.join(deskRoot, baseDir, GITIGNORE_PATH)
   let stat
   try {
-    stat = await fs.stat(gitignorePath)
+    stat = await fs.lstat(gitignorePath)
   } catch (error) {
     if (error.code === "ENOENT") return { valid: true, body: "" }
     return { valid: false, body: "" }
   }
-  if (!stat.isFile()) return { valid: false, body: "" }
+  if (!stat.isFile() || stat.nlink !== 1) return { valid: false, body: "" }
   try {
     return {
       valid: true,

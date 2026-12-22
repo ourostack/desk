@@ -27,6 +27,7 @@ import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
 import { compactStatus } from "./status-compact.js"
 import { memberMessage, settleMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
+import { startupChangesNothing } from "../factory/headless-flag.js"
 import { runtimeIdentity } from "./runtime-identity.js"
 import { checkPluginUpdate } from "./plugin-update.js"
 import { deskPluginRoot, deskVersion } from "../package-metadata.js"
@@ -653,7 +654,11 @@ export function createDeskSession(deps) {
     let engine
     try {
       engine = context.runtimeServer.createSearchEngine({
-        deskRoot, semantic: policy.semantic,
+        deskRoot, semantic: policy.semantic, person: context.person, env, primary: context.root.worktree?.primary,
+        // A registered Crew can temporarily lose its roster. Never warm a workspace-wide index in that gap.
+        filesOnly: Boolean(context.person) || startupChangesNothing(env) ||
+          readMachineDesks({ root: context.root.worktree?.primary ?? deskRoot, homeDir: env.HOME, env, machineOnly: true })
+            .some(desk => desk.current && desk.kind === "crew"),
         ...(context.root.worktree ? { stateDir: path.join(deskStateDir, "search", lastStartRootKey(deskRoot)), linkedWorktree: true } : {}),
       })
     } catch (error) {
@@ -977,6 +982,7 @@ export function createDeskSession(deps) {
       deskRoot: context.root.root,
       name,
       input,
+      ...(name === "desk_search" || name === "desk_recall" ? { env } : {}),
       person: context.person ?? null,
       statusContext: statusContext(search),
       signal,

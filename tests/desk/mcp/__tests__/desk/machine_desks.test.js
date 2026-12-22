@@ -109,6 +109,8 @@ test("a session booted in a crew desk lists the personal desk's path in its boot
   const home = await machine()
   const gh = async (args) => (args[0] === "--version" ? { code: 0, stdout: "gh version 2.54.0\n", stderr: "" } : args[0] === "auth" ? { code: 0, stdout: "github.com\n  - Active account: ari\n", stderr: "" } : { code: 1, stdout: "", stderr: "" })
   const root = path.join(home, "CIT-workspace")
+  await fs.mkdir(path.join(root, "desks", "ari"), { recursive: true })
+  await fs.writeFile(path.join(root, "_meta", "desks.md"), "| alias | identity |\n|---|---|\n| ari | fixture-member |\n")
   const result = await bootOnce({
     env: { DESK: root, DESK_PERSON: "ari" }, cwd: root, homeDir: home, gh, jq: async () => ({ code: 0, stdout: "jq-1.7\n", stderr: "" }),
     syncFn: async () => ({ state: "synced" }),
@@ -117,6 +119,7 @@ test("a session booted in a crew desk lists the personal desk's path in its boot
   })
   assert.equal(result.machine_desks.some((desk) => desk.path === path.join(home, "personal-desk")), true)
   assert.match(formatBootText(result), /Other desks on this machine .*personal \S*personal-desk/u)
+  assert.match(formatBootText(result), /Recall covers 3 desks: cit, work-default, personal\./u)
 })
 
 test("odd registries and requests: owner-only and ambiguous matches, unknown names, bare rows, an explicit registry file, paths outside home", async () => {

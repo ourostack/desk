@@ -242,6 +242,15 @@
       ]
     },
     {
+      "id": "cli:drains lanes plan",
+      "group": "drains-lanes",
+      "when": "A dry run listing which lanes on this host are delivered and could end, and why every other lane is held",
+      "effect": "read",
+      "errors": [
+        { "code": "process-list-failed", "means": "ps refused to list this host's processes, so no lane was judged", "fix": "Run the ps command the message names yourself to see why, then plan again" }
+      ]
+    },
+    {
       "id": "cli:drains progress",
       "group": "drains-keep-moving",
       "when": "Counting what a card has shipped: merged pull requests GitHub confirms and named acceptance passes from outcomes rather than messages, commits or busy",
@@ -923,8 +932,8 @@
       "when": "A wake runner's one stable entry for the drains CLI: it fetches the released Desk and runs drains.js with the arguments given",
       "effect": "write",
       "errors": [
-        { "code": "fetch-failed", "means": "GitHub could not be reached or the fetch failed, so the last published copy of Desk runs; one line goes to stderr and resolve.log.", "fix": "Nothing is needed unless the line repeats; check network access to github.com." },
-        { "code": "release-unresolved", "means": "No released Desk could be resolved from the cache and there is no last good path, so it exits 1 without running anything.", "fix": "Check the line's reason, run a Desk update or restore access to github.com, then start the runner again." }
+        { "code": "fetch-failed", "means": "The release fetch failed. The launcher runs the previous copy or the Agency cache and reports which one in stderr and resolve.log.", "fix": "The next poll tries again. If the error repeats, check the cause in resolve.log and run git ls-remote <release-source> refs/heads/release to check access." },
+        { "code": "release-unresolved", "means": "The Agency cache was unavailable. The launcher runs the last good script if it still exists, otherwise it exits 1.", "fix": "Check the line's reason, run a Desk update or restore access to github.com, then start the runner again." }
       ]
     },
     {

@@ -1,5 +1,27 @@
 # desk plugin — changelog
 
+## 3.2.1420 — 2026-12-22
+
+Windows drain runners can fetch the same local release together without Git rejecting a shared hard link. A runner also checks the age of the exact release pointer it read, so another runner’s update cannot make an older copy look fresh. If a clone fails, `resolve.log` reports any recognised cause and which copy runs instead, even on the first launch.
+
+`drains lanes plan` lists each lane on this host that is delivered and may end, and each lane it holds, with the reason and what to do. A lane is an agent session in its own worktree. Positive proof only: either the branch's last pull request merged with its current head, or the cards that name the lane are done and committed. On top of that, the tree is clean, nothing is unpushed, no stash names the branch, and no other process runs in the worktree. Anything unknown holds the lane. It ends nothing yet. See [docs/lanes.md](docs/lanes.md).
+
+Desk's MCP server now vendors Ouro UI v1.3.1318, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1319, moved by Ouro Current.
+
+`desk_recall` and `desk_search` now include the other desks registered on this machine, even for a child with no file access. Each hit names its desk and file. Use `desks: "current"` or a list of desk names to narrow the search. Startup names the desks covered, and results explain any skipped desks. Crew reads stay within your folder and shared `_meta`. Writes still go to the current desk unless you name another one.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1419 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1316, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1317, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1418 — 2026-12-22
 
 Desk's MCP server now vendors Ouro UI v1.3.1315, moved by Ouro Current.

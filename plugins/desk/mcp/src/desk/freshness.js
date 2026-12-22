@@ -394,16 +394,20 @@ export function readGitTimestampContext(deskRoot, candidatePaths = [], { spawnGi
  * Asynchronous batched Git timestamp lookup (used by `discover` so `search.warm()` never blocks
  * the event loop). Shares the `(realRoot, head)` commit-time cache with `readGitTimestampContext`.
  */
-export async function readGitTimestampContextAsync(deskRoot, candidatePaths = [], { execGit = execFileAsync } = {}) {
+export async function readGitTimestampContextAsync(deskRoot, candidatePaths = [], { execGit = execFileAsync, person } = {}) {
   if (candidatePaths.length === 0 || !hasGitDir(deskRoot)) return EMPTY_GIT_CONTEXT
   const headRes = await runGitAsync(deskRoot, ["rev-parse", "--verify", "-q", "HEAD"], execGit)
   const head = headRes?.status === 0 ? String(headRes.stdout).trim() : ""
   if (!head) return EMPTY_GIT_CONTEXT
 
-  const key = cacheKey(deskRoot, head)
+  // Never let a large Crew query drop its path restriction, or reuse a different member's history.
+  const roots = person ? [`desks/${person}`, "_meta"] : []
+  const key = person ? `${cacheKey(deskRoot, head)}\0${person}` : cacheKey(deskRoot, head)
   let commitTimes = commitTimeCache.get(key)
   if (!commitTimes) {
-    const logRes = await runGitAsync(deskRoot, logArgs(), execGit)
+    const args = logArgs()
+    if (person) args.push("--", ...roots.map(root => `:(literal)${root}`))
+    const logRes = await runGitAsync(deskRoot, args, execGit)
     if (logRes?.status !== 0) return EMPTY_GIT_CONTEXT
     commitTimes = parseGitLogTimestamps(logRes.stdout)
     saveCachedTimes(key, commitTimes)
@@ -411,7 +415,7 @@ export async function readGitTimestampContextAsync(deskRoot, candidatePaths = []
 
   const prefixRes = await runGitAsync(deskRoot, ["rev-parse", "--show-prefix"], execGit)
   const prefix = prefixRes?.status === 0 ? String(prefixRes.stdout).trim() : ""
-  const statusRes = await runGitAsync(deskRoot, statusArgs(candidatePaths), execGit)
+  const statusRes = await runGitAsync(deskRoot, statusArgs(person ? roots : candidatePaths), execGit)
   if (statusRes?.status !== 0) return EMPTY_GIT_CONTEXT
   return { head, commitTimes, dirty: parseGitDirtyPaths(statusRes.stdout, prefix) }
 }
