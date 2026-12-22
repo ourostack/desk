@@ -42,7 +42,7 @@ function fakeGitHub({
 const ask = (fake, extra = {}) => prDelivery({ repo: "ourostack/desk", number: 200, env: {}, fetchFn: fake.fetchFn, ...extra })
 const run = (fake, evidence = PR, env = {}) => checkDelivery({ toolName: "task_update", evidence, env, fetchFn: fake.fetchFn })
 const withPolicy = (policy, rest = {}) => fakeGitHub({ policy: { status: 200, body: policy }, ...rest })
-const filesOf = (...names) => [{ status: 200, body: [{}, ...names.map((filename) => ({ filename }))] }]
+const filesOf = (...names) => [{ status: 200, body: names.map((filename) => ({ filename })) }]
 
 test("a pull request that carries the label is delivered", async () => {
   const fake = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: "x" } } })
@@ -110,6 +110,37 @@ test("the files are read page by page, up to three pages", async () => {
   const endless = fakeGitHub({ files: [{ status: 200, body: full }] })
   assert.equal((await ask(endless)).status, "not_verified")
   assert.equal(endless.calls.filter((call) => call.url.includes("/files?")).length, 3)
+})
+
+test("a recovered read must still prove the merge and every required label", async () => {
+  const openReplies = ["{}", '{"labels":[],"merged_at":null}']
+  const open = await ask(fakeGitHub(), { ghApi: async () => ({ status: 200, body: openReplies.shift() }) })
+  assert.equal(open.status, "undelivered")
+  assert.equal(open.merged, false)
+  const full = Array.from({ length: 100 }, (_, i) => ({ filename: `tests/${i}.js` }))
+  const fake = fakeGitHub({ files: [{ status: 200, body: full }, ...filesOf("plugins/desk/late.js")] })
+  let reads = 0
+  const fetchFn = async (url, options) => {
+    if (url.endsWith("&page=2") && ++reads === 1) return { status: 200, text: async () => "[{}]" }
+    return fake.fetchFn(url, options)
+  }
+  const answer = await ask({ fetchFn })
+  assert.equal(answer.status, "undelivered")
+  assert.equal(answer.unmet[0].delivered_at.name, "released")
+  assert.equal(reads, 2)
+})
+
+test("a failed request keeps its HTTP error, even when it follows an unreadable body", async () => {
+  for (const status of [401, 403, 429, 502]) {
+    const fake = fakeGitHub({ files: [{ status, body: "" }] })
+    const answer = await ask(fake)
+    assert.equal(answer.status, "not_verified")
+    assert.match(answer.reason, new RegExp(`HTTP ${status}`, "u"))
+    assert.equal(fake.calls.filter(({ url }) => url.includes("/files?")).length, 1)
+  }
+  const replies = [{ status: 200, body: "" }, { status: 429, body: "" }]
+  const limited = await ask(fakeGitHub(), { ghApi: async () => replies.shift() })
+  assert.match(limited.reason, /HTTP 429/u)
 })
 
 test("a repo with no policy defaults to merge and says no delivery rule is declared; all-merge rules ask nothing more", async () => {

@@ -33,7 +33,7 @@
 // `GITHUB_TOKEN` when set, else anonymous); when `gh` is not signed in and no env token is set, it falls back once to anonymous `fetch` for
 // public repos. Any HTTP 401, 403, 404 on a hidden repo, 429, 5xx or CLI refusal stays `not_verified`. Callers that inject `fetchFn` without
 // `ghApi` use `fetchFn` directly (with `GH_TOKEN`/`GITHUB_TOKEN` or an explicitly injected `ghRunner`) and never run `gh`.
-// Limit: a pull request's first 300 changed files are read; more than that is `not_verified`.
+// An unreadable HTTP 200 for the pull request or a page of files gets one more read of that same route. A full third page is `not_verified`.
 
 import { execFile } from "node:child_process"
 import { accessSync, constants as fsConstants, statSync } from "node:fs"
@@ -219,6 +219,21 @@ const why = (answer) => (answer.status !== 0 ? `HTTP ${answer.status}` : answer.
 const notVerified = (reason) => ({ status: "not_verified", reason })
 const hiddenReason = (repo, answer) => `${repo} is not visible to GitHub requests from here (${why(answer)}), so whether it declares delivery rules is unknown; set GH_TOKEN or sign in with gh (gh auth login) for a private repo`
 
+async function readEvidence(ask, route, usable) {
+  let answer
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    answer = await github(ask, route)
+    if (answer.status !== 200) return { status: answer.status, reason: why(answer) }
+    const value = parse(answer.body)
+    if (usable(value)) return { value }
+  }
+  const bytes = Buffer.byteLength(answer.body ?? "")
+  return { reason: `unreadable response body after one retry; last read: ${bytes} byte${bytes === 1 ? "" : "s"}. Retry the delivery check later` }
+}
+
+const usablePull = (pr) => Array.isArray(pr?.labels) && (pr.merged_at === null || (typeof pr.merged_at === "string" && pr.merged_at !== ""))
+const usableFiles = (files) => Array.isArray(files) && files.every((file) => typeof file?.filename === "string" && file.filename !== "")
+
 // A glob over repo-relative paths: `**` matches across folders, `*` and `?` stay inside one folder.
 function globToRegExp(glob) {
   let source = ""
@@ -269,14 +284,14 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
   ask.ledgered = ledgeredFetch(ask.fetchFn, { env, login: () => (ask.gh === undefined ? "" : activeLogin(env)), label: "desk-gate" })
   if (fromGh !== undefined) ask.gh = { run: ghRunner, now }
   // The pull request comes first: it must exist, and its base branch says which copy of the rules applies.
-  const prAnswer = await github(ask, `/repos/${repo}/pulls/${number}`)
+  const prAnswer = await readEvidence(ask, `/repos/${repo}/pulls/${number}`, usablePull)
   if (prAnswer.status === 404) {
     // A private or hidden repo also answers 404, so "no such pull request" is believed only when the repo itself is visible.
     const visible = await github(ask, `/repos/${repo}`)
     return visible.status === 200 ? { status: "not_found" } : notVerified(hiddenReason(repo, visible))
   }
-  const pr = prAnswer.status === 200 ? parse(prAnswer.body) : null
-  if (pr === null || !Array.isArray(pr.labels)) return notVerified(`pull request ${repo}#${number} could not be read from GitHub (${why(prAnswer)})`)
+  const pr = prAnswer.value
+  if (pr === undefined) return notVerified(`pull request ${repo}#${number} could not be read from GitHub (${prAnswer.reason})`)
 
   // Not merged is never delivered, whatever the rules say.
   if (!pr.merged_at) return { status: "undelivered", unmet: [{ need: "be merged" }], merged: false, state: pr.state === "closed" ? "closed" : "open" }
@@ -307,10 +322,10 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
   // Which rules does this pull request's change fall under? Files are read only when a rule that needs more than the merge exists.
   const changed = []
   for (let page = 1; page <= FILE_PAGES; page += 1) {
-    const filesAnswer = await github(ask, `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`)
-    const files = filesAnswer.status === 200 ? parse(filesAnswer.body) : null
-    if (!Array.isArray(files)) return notVerified(`the files of ${repo}#${number} could not be read from GitHub (${why(filesAnswer)})`)
-    changed.push(...files.map((file) => String(file?.filename ?? "")).filter((name) => name !== ""))
+    const filesAnswer = await readEvidence(ask, `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`, usableFiles)
+    const files = filesAnswer.value
+    if (files === undefined) return notVerified(`the files of ${repo}#${number} could not be read from GitHub (${filesAnswer.reason})`)
+    changed.push(...files.map((file) => file.filename))
     if (files.length < 100) break
     if (page === FILE_PAGES) return notVerified(`${repo}#${number} changes more than ${FILE_PAGES * 100} files, so its rules cannot be matched`)
   }

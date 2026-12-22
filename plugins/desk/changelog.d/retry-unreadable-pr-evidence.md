@@ -1,0 +1,1 @@
+When GitHub returns an unreadable pull request or page of changed files with HTTP 200, Desk now reads it once more before deciding whether a step was delivered. If the second response is unreadable too, Desk reports the size of the last response in bytes without showing its contents.
