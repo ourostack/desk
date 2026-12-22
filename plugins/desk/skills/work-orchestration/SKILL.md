@@ -19,11 +19,11 @@ Think it through before you ask for go. Read the actual source material and writ
 
 ## Every seat
 
-Before you build or change anything people or agents use (a screen, a site, an email, a command, an MCP tool, an error, a store listing), write a short perspectives pass in the brief or the pull request, without being asked. For an app or a site, do the product pass below as well.
+Before you build or change anything people or agents use (a screen, a site, an email, a command, an MCP tool, an error, a store listing), write a short perspectives pass, without being asked, and put it in the brief, the pull request or your reply. When you build an app or a site itself, do the product pass below as well.
 
-1. **Sit in each seat** and write what it is like there. For people: whoever starts it; whoever receives it, with the product, without it and on another platform; someone embarrassed by it; a bad actor; someone using a screen reader or the largest text. For agents: the one calling it, one that misread it, and one on another harness.
+1. **Sit in each seat** and write what it is like there. For people: whoever starts it; whoever receives it, with the product, without it and on another platform; someone embarrassed by it; a bad actor; someone using a screen reader or the largest text. For agents: the one calling it, one that misread it, and one on another harness. Leave out a seat that changes nothing.
 2. **Write at least three candidates** for the words on each surface, tool descriptions and errors included. Read them from each seat, and keep the best with the reason.
-3. **Walk it for real** and keep the evidence: a screenshot of each step on the real screen, the email in a real inbox, or the transcript of a fresh agent doing a real job with the command or tool. A surface whose only evidence is unit tests has not been walked, so it is not done.
+3. **Walk it for real** and keep the evidence: a screenshot of each step on the real screen, the email in a real inbox, or the transcript of a fresh agent doing a real job with the command or tool. A surface whose only evidence is unit tests has not been walked, so it is not done. When there is nothing to run yet, have a fresh reader do the job from the words alone, and name the walk still owed.
 
 A one-word fix needs one line, not a document.
 
