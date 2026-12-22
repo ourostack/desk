@@ -8,11 +8,13 @@ import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_
 
 test("a retry checks the last binary file and publishes the exact tree without starting Git per file",async () => {
   const f = await archiveFixture()
+  git(f.root,"config","core.autocrlf","true")
+  await fs.writeFile(path.join(f.root,".gitattributes"),"t/mode-proof/* binary\n")
   const names = ["-notes with spaces", ...(process.platform === "win32" ? [] : ['"line\nbreak"'])]
   for (let i = names.length; i < 59; i++) names.push(`file-${i}`)
   const bytes = Buffer.from([0,255,254,13,10,1])
   for (const name of [...names,"資料"]) await fs.writeFile(path.join(f.source,name),bytes)
-  git(f.root,"add","--","t/mode-proof")
+  git(f.root,"add","--",".gitattributes","t/mode-proof")
   git(f.root,"commit","-qm","binary companions")
   const expected = git(f.root,"rev-parse","HEAD:t/mode-proof")
   await fs.rename(f.source,f.destination)
@@ -32,6 +34,27 @@ test("a retry checks the last binary file and publishes the exact tree without s
   assert.equal(git(f.root,"status","--porcelain"),"")
   assert.ok(calls.length < 40,`62 files started ${calls.length} Git processes`)
   assert.ok(calls.filter(cmd => cmd === "hash-object").length <= 2)
+})
+
+test("a directory cannot stand in for a missing tracked file during recovery",async () => {
+  const f = await interrupted()
+  await fs.rename(f.file,path.join(f.root,"original"))
+  await fs.mkdir(f.file)
+  await assertPendingUnchanged(f)
+  assert.ok((await fs.stat(f.file)).isDirectory())
+})
+
+test("a retry preserves a symlink placeholder's raw bytes even at a filtered card path",async () => {
+  const f = await archiveFixture({symlinks:false})
+  const file = "t/mode-proof/task.md"
+  const sha = git(f.root,"rev-parse",`HEAD:${file}`)
+  git(f.root,"update-index","--cacheinfo",`120000,${sha},${file}`)
+  git(f.root,"commit","-qm","link stored as a plain file")
+  await fs.writeFile(path.join(f.root,".gitattributes"),"*.md filter=proof\n")
+  git(f.root,"config","filter.proof.clean","tr a-z A-Z")
+  await fs.rename(f.source,f.destination)
+  assert.equal((await retry(f)).status,"archived")
+  assert.equal(git(f.root,"ls-tree","HEAD","t/_archive/mode-proof/task.md"),`120000 blob ${sha}\tt/_archive/mode-proof/task.md`)
 })
 
 test("a retry applies clean filters at the absent source path, even when raw bytes match HEAD",async () => {

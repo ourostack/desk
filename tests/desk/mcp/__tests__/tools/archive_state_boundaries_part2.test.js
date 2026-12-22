@@ -171,6 +171,18 @@ test("a retry refuses incomplete or misdirected Git attributes before it can ski
   }
 })
 
+test("an oversized attribute response is retried in smaller batches without losing the last file's filter",async () => {
+  const f = await interrupted()
+  await fs.writeFile(path.join(f.root,".gitattributes"),"t/mode-proof/task.md text eol=crlf\n")
+  git(f.root,"config","core.safecrlf","true")
+  const spawnGit = (cmd,args,options) => {
+    if (args[2] === "check-attr" && options.input.split("\0").length > 2)
+      return {status:null,stdout:"partial",error:{code:"ENOBUFS"}}
+    return spawnSync(cmd,args,options)
+  }
+  await assert.rejects(prepare(f,{relocated:true,spawnGit}),/hash-object/u)
+})
+
 test("recovery checks SHA-256 blobs and source EOL rules against the captured bytes",async () => {
   const f = await plainFixture()
   git(f.root,"init","-q","-b","main","--object-format=sha256")
