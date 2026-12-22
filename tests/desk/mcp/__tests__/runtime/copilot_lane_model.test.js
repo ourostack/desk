@@ -151,6 +151,53 @@ test("a successor of a session on the default context verifies, as the app recor
   assert.equal(invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "default" } })).permissionDecision, "deny")
 })
 
+test("an interrupted resume keeps root confirmation only while the complete setup stays the same", async () => {
+  const env = await envWith()
+  env.COPILOT_HOME = env.XDG_STATE_HOME
+  const sessionId = "33333333-3333-4333-8333-333333333333"
+  const dir = path.join(env.COPILOT_HOME, "session-state", sessionId)
+  mkdirSync(dir, { recursive: true })
+  const profile = { selectedModel: "chosen", reasoningEffort: "high", contextTier: "long_context" }
+  const start = { type: "session.start", data: { sessionId, ...profile } }
+  const resume = changes => ({ type: "session.resume", data: { ...profile, ...changes } })
+  const usage = { type: "session.usage_record", data: { usage: { interactionType: "conversation-agent", model: "chosen", reasoningEffort: "high" } } }
+  const helper = { ...usage, agentId: "helper" }
+  const kickoff = { prompt: `Succeeds: ${sessionId}`, model: "chosen", reasoning_effort: "high", context_tier: "long_context", mode: "interactive" }
+  const launch = (events, changes) => {
+    writeFileSync(path.join(dir, "events.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n")
+    return invoke(env, call("create_session", { kickoff: { ...kickoff, ...changes } }))
+  }
+  const unverified = events => {
+    const result = launch(events)
+    assert.equal(result.permissionDecision, "deny", JSON.stringify(events))
+    assert.match(result.permissionDecisionReason, /verify its root usage/u)
+  }
+
+  assert.equal(launch([start, usage, resume()]).permissionDecision, "allow")
+  const repeated = [start, usage, resume(), helper, resume()]
+  assert.equal(launch(repeated).permissionDecision, "allow")
+  assert.equal(launch(repeated, { model: "other" }).permissionDecision, "deny")
+  unverified([start, helper, resume()])
+  const defaults = [start, resume({ contextTier: null }), usage, resume({ contextTier: "none" }), resume({ contextTier: "default" })]
+  assert.equal(launch(defaults, { context_tier: "default" }).permissionDecision, "allow")
+
+  for (const change of [
+    { selectedModel: "other" }, { reasoningEffort: "low" }, { contextTier: null },
+    { selectedModel: undefined }, { reasoningEffort: undefined }, { contextTier: undefined },
+    { selectedModel: "auto" }, { reasoningEffort: "unknown" }, { contextTier: "unknown" },
+  ]) {
+    unverified([start, usage, resume(change)])
+  }
+  const switched = [start, usage, resume({ reasoningEffort: "low" }), resume()]
+  unverified([...switched, helper])
+  assert.equal(launch([...switched, usage, resume()]).permissionDecision, "allow")
+  unverified([start, usage, { type: "session.model_change", data: { newModel: "other" } }, resume()])
+  unverified([start, resume({ selectedModel: "other" }), usage, resume()])
+  unverified([start, resume({ reasoningEffort: "low" }), usage, resume()])
+  const changed = [start, usage, resume({ selectedModel: "other", reasoningEffort: "low" }), { type: "session.usage_record", data: { usage: { model: "other" } } }]
+  assert.equal(launch(changed, { model: "other", reasoning_effort: "low" }).permissionDecision, "allow")
+})
+
 test("an explicit mode is never changed, and a missing one becomes autopilot", async () => {
   const env = await envWith()
   assert.deepEqual(invoke(env, call("create_session", { kickoff: { model: "m", mode: "plan" } })), {})
