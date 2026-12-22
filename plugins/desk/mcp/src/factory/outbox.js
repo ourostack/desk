@@ -76,7 +76,7 @@
 // stale (older than one hour) temp files swept on the next write to that
 // folder; every read-modify-write of a shared JSON file (`consent.json`,
 // `jobs-index.json`, `delivered/*.json`, `visibility.json`, `status.json`)
-// goes through `updateFileSync`: a writer that another one got ahead of
+// goes through `updateFile`: a writer that another one got ahead of
 // makes its change again on the newer text. A JSON state file that fails to parse, or parses to
 // the wrong shape, is moved aside and read as empty, and a corrupt
 // local-facts file is quarantined with reason `invalid`, rather than either
@@ -102,7 +102,7 @@ import {
 } from "./os-protect.js"
 import { EXACT, lstatExactIfPresent, sameFile } from "../util/file-identity.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
-import { readTextSync, updateFileSync } from "../util/update-file.js"
+import { readTextSync, updateFile } from "../util/update-file.js"
 import { freshVisibility } from "./desk-visibility.js"
 import { OWNER_SOURCE, REPO_SOURCE } from "./repo-name.js"
 import { assertWindowsAclAvailable, protectWindowsPaths } from "./windows-acl.js"
@@ -455,17 +455,19 @@ async function listRegularFiles(dir, pattern) {
 
 /**
  * Changes one small file that other processes change too: `change(text | null)` answers the new text (or bytes), or null to leave it. The folder and the
- * result get the same protection as any other write here. It answers what `updateFileSync` does.
+ * result get the same protection as any other write here. It answers what `updateFile` does.
  */
 async function updateProtected(root, file, change, { platform, env, runner }) {
   const windowsBatch = []
   await ensureDirChain(path.dirname(file), root, platform, windowsBatch)
+  if (windowsBatch.length > 0) await protectWindowsPaths(windowsBatch, { env, runner, label: NAMING.label })
   await sweepStaleTmp(path.dirname(file))
-  const written = updateFileSync(file, change, { mode: OWNER_FILE_MODE, newestWins: true })
-  if (written === null) return null
-  await protectLeafFile(file, platform, NAMING)
-  // What a swap puts in place is always a new file.
-  if (platform === "win32") await protectWindowsPaths([...windowsBatch, { path: file, kind: "file", created: true }], { env, runner, label: NAMING.label })
+  // Before the swap: a reader that meets a file with its access rules still to come takes it for a damaged one.
+  const protect = async (waiting) => {
+    if (platform === "win32") await protectWindowsPaths([{ path: waiting, kind: "file", created: true }], { env, runner, label: NAMING.label, memoize: false })
+  }
+  const written = await updateFile(file, change, { mode: OWNER_FILE_MODE, newestWins: true, protect })
+  if (written !== null) await protectLeafFile(file, platform, NAMING)
   return written
 }
 
@@ -583,7 +585,13 @@ async function readMarkerAt(file, directory, { env, platform, runner }) {
   await assertMarkerDirectory(directory)
   await assertMarkerLeaf(file, identity)
   await protectLeafFile(file, platform, NAMING)
-  if (platform === "win32") await protectWindowsPaths([{ path: file, kind: "file", created: false }], { env, runner, label: NAMING.label })
+  if (platform === "win32") {
+    await protectWindowsPaths([{ path: file, kind: "file", created: false }], { env, runner, label: NAMING.label }).catch(async (error) => {
+      // A marker replaced during the check is a changed one, whatever the check says.
+      await assertMarkerLeaf(file, identity)
+      throw error
+    })
+  }
   await assertMarkerLeaf(file, identity)
   await assertMarkerDirectory(directory)
   const marker = JSON.parse(text)

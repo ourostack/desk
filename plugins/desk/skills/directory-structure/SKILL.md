@@ -14,7 +14,8 @@ $DESK/
   AGENTS.md                             # operator preferences that compose with every session's instructions
   artifacts/                            # optional: search vector packs and snapshots from older Desk builds; Desk no longer reads or writes them
   _meta/
-    friction.md                         # append-only friction backlog for this operator
+    _friction/                          # cross-track friction, one file per entry; archived siblings in _friction/_archive/
+    friction.md                         # older friction entries; read, never added to
     operator-rules.md                   # optional: longer operator rules that AGENTS.md points to
     preview-feedback.md                 # explicitly offered, attributed preview feedback (see preview-feedback); distinct from an iteration's feedback.md
     organization.json                   # written by the one-time tidy (see "What may sit where")

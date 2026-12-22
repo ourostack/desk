@@ -3,23 +3,19 @@ import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
-import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
 import matter from "gray-matter"
 import {
-  findFilenameEquivalent,
   readMarkdown,
   parseMarkdownText,
   serializeMarkdown,
   slugify,
-  today,
   patchFrontmatterFields,
   patchMarkdownFrontmatter,
   assertFrontmatterPatchable,
 } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { mkTempDeskRoot } from "../tools/_helpers.js"
-import { removeTree } from "../_remove_tree.js"
 
 test("vendored Unicode 16 category tables match their pinned source", async () => {
   const root = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/util/unicode-16/", import.meta.url))
@@ -60,62 +56,6 @@ test("flow-style frontmatter uses parsed fallback instead of appending an invali
   const result = await readMarkdown(file)
   assert.deepEqual(result.data,{status:"done",title:"Keep me",factory_report:fields.factory_report})
   assert.equal(result.content,"\nOwned body.\n")
-})
-
-test("filename equivalence is pinned across case and normalization", async () => {
-  const root = await mkTempDeskRoot()
-  const missing = path.join(root, "missing", "file.md")
-  await assert.rejects(() => findFilenameEquivalent(missing), /confined candidate resolver/)
-  assert.equal(
-    await findFilenameEquivalent(missing, (name) => path.join(path.dirname(missing), name)),
-    null,
-  )
-
-  const directory = path.join(root, "files")
-  await fs.mkdir(directory, { recursive: true })
-  const resolveCandidate = (name) => path.join(directory, name)
-  await fs.writeFile(path.join(directory, "_CON.md"), "case", "utf8")
-  assert.equal(
-    path.basename(await findFilenameEquivalent(path.join(directory, "_con.md"), resolveCandidate)),
-    "_CON.md",
-  )
-  await fs.writeFile(path.join(directory, "cafe\u0301.md"), "normalization", "utf8")
-  assert.match(
-    await fs.readFile(await findFilenameEquivalent(path.join(directory, "café.md"), resolveCandidate), "utf8"),
-    /normalization/,
-  )
-  assert.equal(await findFilenameEquivalent(path.join(directory, "absent.md"), resolveCandidate), null)
-
-  const nonDirectory = path.join(root, "not-a-directory")
-  await fs.writeFile(nonDirectory, "file", "utf8")
-  await assert.rejects(
-    () => findFilenameEquivalent(
-      path.join(nonDirectory, "child.md"),
-      (name) => path.join(nonDirectory, name),
-    ),
-    (error) => error.code === "ENOTDIR",
-  )
-})
-
-test("equivalent-name symlinks cannot escape friction roots", async () => {
-  const root = await mkTempDeskRoot()
-  const outside = await fs.mkdtemp(path.join(tmpdir(), "desk-slug-symlink-"))
-  try {
-    const outsideFriction = path.join(outside, "friction.md")
-    await fs.writeFile(outsideFriction, "<!-- desk-friction:v2 theme=caf -->\n\nOutside.\n", "utf8")
-    const frictionDirectory = path.join(root, "t1", "_friction")
-    await fs.mkdir(frictionDirectory, { recursive: true })
-    await fs.symlink(outsideFriction, path.join(frictionDirectory, `${today()}-CAF.md`))
-    await assert.rejects(
-      () => friction_add({
-        deskRoot: root,
-        input: { track: "t1", theme: "caf", body: "Must stay confined." },
-      }),
-      /resolves outside the desk \(via a symbolic link\)/,
-    )
-  } finally {
-    await removeTree(outside)
-  }
 })
 
 test("slugify preserves Unicode letters, marks, and numbers", () => {
@@ -161,7 +101,7 @@ test("Unicode slugs reach track-friction file paths", async () => {
     input: { track: "t1", theme: "安全/路径", body: "Friction body." },
   })
   assert.equal(path.posix.dirname(friction.path), "t1/_friction")
-  assert.match(path.basename(friction.path), /^\d{4}-\d{2}-\d{2}-安全-路径\.md$/)
+  assert.match(path.basename(friction.path), /^\d{4}-\d{2}-\d{2}-安全-路径\.[0-9a-f]{8}\.md$/)
   assert.match(await fs.readFile(path.join(root, friction.path), "utf8"), /Friction body/)
 
 })
@@ -178,80 +118,6 @@ test("reserved-name escaping stays distinct for both write orders", async () => 
     }
     assert.notEqual(frictionPaths[0], frictionPaths[1])
   }
-})
-
-test("case-fold-equivalent inputs share friction paths", async () => {
-  const root = await mkTempDeskRoot()
-
-  const firstFriction = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", theme: "Straße", body: "First friction." },
-  })
-  const secondFriction = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", theme: "STRASSE", body: "Second friction." },
-  })
-  assert.equal(secondFriction.path, firstFriction.path)
-  assert.match(await fs.readFile(path.join(root, firstFriction.path), "utf8"), /Second friction/)
-})
-
-test("legacy paths are reused only when their identity is provable", async () => {
-  const root = await mkTempDeskRoot()
-  const frictionSlug = "ma-ana-notes"
-  const frictionPath = path.join(root, "t1", "_friction", `${today()}-${frictionSlug}.md`)
-  await fs.mkdir(path.dirname(frictionPath), { recursive: true })
-  await fs.writeFile(frictionPath, "Original friction.\n", "utf8")
-
-  const friction = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", theme: "mañana notes", body: "Updated friction." },
-  })
-  assert.equal(friction.path, `t1/_friction/${today()}-mañana-notes.md`)
-  assert.equal(await fs.readFile(frictionPath, "utf8"), "Original friction.\n")
-  assert.match(await fs.readFile(path.join(root, friction.path), "utf8"), /Updated friction/)
-
-  const ambiguousPath = path.join(root, "t1", "_friction", `${today()}-untitled.md`)
-  await fs.writeFile(ambiguousPath, "Ambiguous legacy friction.\n", "utf8")
-  const unicodeFriction = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", theme: "日本語の教訓", body: "Specific friction." },
-  })
-  assert.notEqual(unicodeFriction.path, path.relative(root, ambiguousPath))
-  assert.match(unicodeFriction.path, /日本語の教訓\.md$/)
-  assert.equal(await fs.readFile(ambiguousPath, "utf8"), "Ambiguous legacy friction.\n")
-
-  const collidingLegacyPath = path.join(root, "t1", "_friction", `${today()}-x-con.md`)
-  await fs.writeFile(collidingLegacyPath, "Legacy x-con friction.\n", "utf8")
-  const reservedFriction = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", theme: "CON", body: "Reserved friction." },
-  })
-  assert.match(reservedFriction.path, /-_con\.md$/)
-  assert.equal(await fs.readFile(collidingLegacyPath, "utf8"), "Legacy x-con friction.\n")
-
-  const defaultFriction = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", body: "New unthemed friction." },
-  })
-  assert.match(defaultFriction.path, /-_untitled\.md$/)
-  assert.equal(await fs.readFile(ambiguousPath, "utf8"), "Ambiguous legacy friction.\n")
-
-  const exactLegacyPath = path.join(root, "t1", "_friction", `${today()}-caf.md`)
-  const occupiedNamespacePath = path.join(root, "t1", "_friction", `${today()}-_CAF.md`)
-  await fs.writeFile(exactLegacyPath, "Legacy café friction.\n", "utf8")
-  await fs.writeFile(occupiedNamespacePath, "Unverified namespace collision.\n", "utf8")
-  const exactCollision = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", theme: "caf", body: "Distinct caf friction." },
-  })
-  assert.match(exactCollision.path, /-__caf\.md$/)
-  const exactCollisionAgain = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", theme: "caf", body: "Second caf update." },
-  })
-  assert.equal(exactCollisionAgain.path, exactCollision.path)
-  assert.equal(await fs.readFile(exactLegacyPath, "utf8"), "Legacy café friction.\n")
-  assert.equal(await fs.readFile(occupiedNamespacePath, "utf8"), "Unverified namespace collision.\n")
 })
 
 test("readMarkdown reports a missing file clearly", async () => {

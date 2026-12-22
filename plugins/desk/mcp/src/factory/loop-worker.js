@@ -10,7 +10,7 @@
 //
 // Safe and detached:
 //   - A worker that finds another one running on this machine answers `busy` (`startWorker`), because the queue is the machine's. Nothing
-//     is held: should two ever run at once, each job is still claimed by one of them. Nothing is ever matched by name or signalled.
+//     is held: a record nobody can confirm stops counting after a day (recorded as `stale_worker_removed`), and should two ever run at once, each job is still claimed by one of them. Nothing is ever matched by name or signalled.
 //   - A fixed time budget: no step starts after `LOOP_BUDGET_MS` (20 minutes); the evaluator step gets a deadline
 //     that leaves `LATER_STEPS_RESERVE_MS` for the later steps; and the process ends itself at the budget plus
 //     `CEILING_GRACE_MS` if a step hangs. The evaluator's facts scan is left out of that budget: the step asks
@@ -165,7 +165,8 @@ export async function runLoopWorker(env, {
   if (root === null) return answer("no_factory_state")
   // A desk that has not opted in stays silent: nothing is recorded, so no health line or card follows from it.
   if (!hasContributingStore(env)) return answer("no_consenting_store")
-  const stop = await startWorker(root, { alive })
+  let staleRecord = false
+  const stop = await startWorker(root, { alive, onStale: () => { staleRecord = true } })
   if (stop === null) return ended(answer("busy"))
 
   const started = clock()
@@ -235,7 +236,8 @@ export async function runLoopWorker(env, {
       outcome.steps[step.name] = read.result
     }
     if (stopped !== null) outcome.result = stopped
-    await ended(outcome)
+    // Session start tells the person that an ended worker's record had kept the loop from running.
+    await ended(staleRecord && stopped === null ? { ...outcome, result: "stale_worker_removed" } : outcome)
   } finally {
     clearTimeout(ceiling)
     await stop()

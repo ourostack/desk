@@ -5,6 +5,7 @@ import { mkdtempSync } from "node:fs"
 import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { checkPollDelay, PUBLICATION_SLO_MS, publicationPolicy, publicationRecovery, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 
 const head = "a".repeat(40)
@@ -102,6 +103,16 @@ function fixture(options = {}) {
   }
   return { calls, request, pr }
 }
+
+test("a pending-list retry cannot turn a published policy into a direct push (#3024)", () => {
+  const listings = [".desk/publication.json\n", ""]
+  const git = runner((cmd, args) => {
+    if (args.includes("ls-tree")) return { status: 0, error: { code: "ETIMEDOUT" }, stdout: listings.shift() }
+    assert.ok(args.includes("show"))
+    return ok(policy)
+  }, "/made-up/workspace")
+  assert.deepEqual(publicationPolicy(git, onto), policy)
+})
 
 test("published policy is absent, valid, or explicitly refused before delivery", () => {
   assert.equal(publicationPolicy(() => ({ status: 0, stdout: "" }), onto), null)

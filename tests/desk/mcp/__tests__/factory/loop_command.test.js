@@ -16,6 +16,7 @@ import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-sta
 import { conditionOf, observeConditions } from "../../../../../plugins/desk/mcp/src/factory/loop-conditions.js"
 import { runMeasureStep } from "../../../../../plugins/desk/mcp/src/factory/loop-health.js"
 import { readWorker, WORKER_STATE_FILE, processAlive, runningWorkers, startWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker-state.js"
+import { loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { factoryStateRoot, readStatus, requestEvaluation, setConsent, updateStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { removeTree, removeTreeSync } from "../_remove_tree.js"
 
@@ -237,6 +238,28 @@ test("a worker that sees another one start with it steps back", () => scratch(as
   const startOf = async (pid) => { if (pid === process.pid) await otherWorker(root); return null }
   assert.equal(await startWorker(root, { startOf }), null)
   assert.deepEqual(await fs.readdir(path.join(root, "workers")), [String(process.ppid)])
+}))
+
+test("a record that names no start time counts for a day; then the next worker removes it, runs and says so", () => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const other = await otherWorker(root)
+  const age = (hours) => fs.utimes(other, new Date(), new Date(Date.now() - hours * 3600 * 1000))
+  await age(23)
+  assert.equal((await run(ctx, [], {})).result, "busy")
+  await age(25)
+  assert.deepEqual(await runningWorkers(root), [], "the kick starts a worker")
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)], "and leaves the record for it")
+  assert.equal((await run(ctx, [], {})).result, "completed")
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [])
+  assert.equal((await readStatus(ctx.env)).loop.worker.result, "stale_worker_removed")
+  assert.match(loopWorkerLine({ env: ctx.env }), /^Factory loop: runs again; it had waited on the record of a worker that ended/u)
+}))
+
+test("a worker whose start time is confirmed counts however old its record is", () => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const other = await otherWorker(root, "its start")
+  await fs.utimes(other, new Date(), new Date(Date.now() - 48 * 3600 * 1000))
+  assert.deepEqual(await runningWorkers(root, { startOf: async () => "its start" }), [process.ppid])
 }))
 
 test("a worker that ends while its record is being read counts as running that once", () => scratch(async (ctx) => {

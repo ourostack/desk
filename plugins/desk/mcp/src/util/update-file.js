@@ -65,9 +65,9 @@ function finish(next, file, seen, rename) {
  * Puts `text` in the place of `seen`; false when another writer changed the file first. The change waits in a folder of its own, under a name
  * nobody uses twice, and renaming that folder to the one name the successor of `seen` has works for one writer only: a folder with something
  * in it cannot be replaced. Whoever finds it there moves it into place, so a writer that dies leaves nothing to wait for, and one that comes
- * back late finds nothing left to move.
+ * back late finds nothing left to move. Yields the waiting file before anyone else can see it.
  */
-function swap(file, seen, text, mode, rename) {
+function* swap(file, seen, text, mode, rename) {
   const id = randomUUID()
   const mine = `${file}.${id}.tmp`
   const next = `${file}.after-${createHash("sha256").update(seen ?? "").digest("hex").slice(0, 32)}`
@@ -82,6 +82,7 @@ function swap(file, seen, text, mode, rename) {
   mkdirSync(mine)
   try {
     writeFileSync(path.join(mine, id), text, { flush: true, mode: ifThere(() => statSync(file).mode, mode) })
+    yield path.join(mine, id)
     renameWithRetry(mine, next, { rename: claim })
   } catch (error) {
     ifThere(() => unlinkSync(path.join(mine, id)))
@@ -112,7 +113,30 @@ function swap(file, seen, text, mode, rename) {
  *
  * A symlink stays one, unless it leads nowhere, and a file keeps its permissions; a new file gets `mode`. `rename` is for tests.
  */
-export function updateFileSync(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
+export function updateFileSync(target, change, options) {
+  const steps = changes(target, change, options)
+  let step
+  do step = steps.next()
+  while (!step.done)
+  return step.value
+}
+
+/** `updateFileSync` for a file that needs more than a mode: `await protect(waiting)` runs on each new file before it is put in place, so nobody meets it unprotected. */
+export async function updateFile(target, change, { protect, ...options }) {
+  const steps = changes(target, change, options)
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+    try {
+      await protect(step.value)
+    } catch (error) {
+      // The change is taken back, and the error thrown on.
+      steps.throw(error)
+    }
+  }
+}
+
+function* changes(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
   clearLeftovers(path.dirname(target))
   let landed = null
   let began
@@ -128,6 +152,6 @@ export function updateFileSync(target, change, { mode = 0o600, newestWins = fals
     const text = change(seen)
     if (text === null || text === seen) return landed ?? text
     began = Date.now()
-    if (swap(file, seen, text, mode, rename)) landed = text
+    if (yield* swap(file, seen, text, mode, rename)) landed = text
   }
 }

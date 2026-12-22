@@ -22,7 +22,7 @@ import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/ou
 import { readCards } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { createSearchEngine } from "../../../../../plugins/desk/mcp/src/search/engine.js"
 import { osEnv } from "../_os_env.js"
-import { mkTempDeskRoot, exists } from "./_helpers.js"
+import { readFriction, mkTempDeskRoot, exists } from "./_helpers.js"
 
 const DAY = /\d{4}-\d{2}-\d{2}/u.source
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../plugins/desk")
@@ -536,12 +536,12 @@ test("lesson_add desk says plainly when no improvement card opened", async () =>
   const result = await lesson_add({ deskRoot: root, env, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "foundation" } })
   assert.equal(result.in_effect, false)
   assert.equal(result.improvement, "factory_state_unavailable")
-  assert.equal(result.message, "Not in effect, and no improvement card opened (factory_state_unavailable), so nothing will act on this lesson yet. The note is in _meta/friction.md.")
+  assert.match(result.message, /^Not in effect, and no improvement card opened \(factory_state_unavailable\), so nothing will act on this lesson yet\. The note is in _meta\/_friction\/[^/ ]+\.md\.$/u)
   assert.deepEqual(result.route_around.steps[0].arguments, { scope: "desk", owner: "foundation", topic: "Rule", body: "Do it." })
   assert.equal(result.route_around.steps[0].tool, "lesson_add")
   assert.equal(Object.keys(result)[0], "next", "the answer opens with the next step")
   assert.match(result.next, /^The lesson is recorded but its improvement card isn't written yet: run route_around\.steps now, in order, then read back that the card is open\.$/u)
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /Lesson for `foundation`: \*\*Rule\.\*\* Do it\./u)
+  assert.match(await readFriction(root), /Lesson for `foundation`: \*\*Rule\.\*\* Do it\./u)
 })
 
 test("lesson_add desk passes on the card's own route when the card opened but its commit did not land", async () => {

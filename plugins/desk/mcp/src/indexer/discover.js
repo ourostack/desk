@@ -2,7 +2,7 @@
 //
 // Per planning Unit 4 + desk-search-design §2 + 1.1 archive-search amendment:
 //   In scope: task.md, planning.md, doing.md, feedback.md, friction notes
-//             (cross-cutting at _meta/friction.md + track-local under
+//             (_meta/_friction/*.md, the older _meta/friction.md and a track's
 //             _friction/*.md), lesson notes at _meta/tips/*.md, and the
 //             AGENTS.md session start prints (the desk's and a person's
 //             desks/<alias>/AGENTS.md), where lesson_add records lessons, and the
@@ -272,7 +272,7 @@ export function isIndexable(relPath) {
     return true
   }
 
-  // Track-local friction: <track>/_friction/<file>.md
+  // Friction, one file per entry: _meta/_friction/<file>.md or <track>/_friction/<file>.md
   const fricIdx = segments.indexOf("_friction")
   if (fricIdx >= 0 && base.endsWith(".md")) {
     return true
@@ -345,10 +345,10 @@ export function classify(relPath) {
     return { kind: "friction", track: null, task_slug: null }
   }
 
-  // Track-local friction: <track>/_friction/<file>.md.
+  // Friction, one file per entry: _meta/_friction/<file>.md or <track>/_friction/<file>.md.
   const fricIdx = segments.indexOf("_friction")
   if (fricIdx > 0) {
-    return { kind: "friction", track: segments[0], task_slug: null }
+    return { kind: "friction", track: segments[0] === "_meta" ? null : segments[0], task_slug: null }
   }
 
   if (isTrackCard(segments)) return { kind: "track", track: segments[0], task_slug: null }

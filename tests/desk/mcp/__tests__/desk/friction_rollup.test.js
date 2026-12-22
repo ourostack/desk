@@ -75,6 +75,22 @@ async function mkGitDesk(prefix = "desk-rollup-") {
   return { deskRoot, git }
 }
 
+// Every archived entry's text, in file-name order.
+async function archivedText(base, folder = "_meta") {
+  const archive = path.join(base, folder, "_friction", "_archive")
+  return (await Promise.all((await fs.readdir(archive)).sort().map((name) => fs.readFile(path.join(archive, name), "utf8")))).join("\n")
+}
+
+async function olderLog(deskRoot, notes) {
+  const file = path.join(deskRoot, "_meta", "friction.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, `${notes.join("\n\n---\n\n")}\n`, "utf8")
+  return file
+}
+
+const openTargets = async (deskRoot, text) => (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries
+  .filter((entry) => entry.raw.includes(text)).map(({ path: from, hash }) => ({ path: from, hash }))
+
 test("clustering groups duplicate and related entries into unified root-cause clusters while excluding _archive and landed entries", async () => {
   const deskRoot = await mkTempRoot("desk-cluster-")
   await fs.mkdir(path.join(deskRoot, "_meta"), { recursive: true })
@@ -363,7 +379,7 @@ test("batched GraphQL reconciliation runs ONE query per repo, obeys strict evide
   // Verify ALL card + friction + archive updates landed in ONE atomic Git commit!
   const changedInCommit = git("show", "--name-only", "--format=", "HEAD").trim().split("\n").filter(Boolean)
   assert.ok(changedInCommit.some((f) => f === "_meta/friction.md"))
-  assert.ok(changedInCommit.some((f) => f === "_meta/_archive/friction-2026-12-09-reconciled.md"))
+  assert.ok(changedInCommit.some((f) => f.startsWith("_meta/_friction/_archive/")))
   assert.equal(changedInCommit.filter((f) => f.startsWith("_meta/improvement/")).length, 3)
 
   // Verify cards on disk
@@ -383,7 +399,7 @@ test("batched GraphQL reconciliation runs ONE query per repo, obeys strict evide
   assert.equal(liveText.includes("Closed desk issue with PR"), false)
   assert.equal(liveText.includes("Closed shepherd issue"), false)
 
-  const archiveText = await fs.readFile(path.join(deskRoot, "_meta", "_archive", "friction-2026-12-09-reconciled.md"), "utf8")
+  const archiveText = await archivedText(deskRoot)
   assert.ok(archiveText.includes("Closed desk issue with PR"))
   assert.ok(archiveText.includes("https://github.com/ourostack/desk/pull/150"))
   assert.ok(archiveText.includes("Closed shepherd issue"))
@@ -460,7 +476,7 @@ test("reconcile apply archives entries whose card key names an already shipped o
   assert.ok(liveText.includes("card key names no card"))
   assert.equal(liveText.includes("fixed by a shipped card"), false)
   assert.equal(liveText.includes("closed by a triage sweep"), false)
-  const archiveText = await fs.readFile(path.join(deskRoot, "_meta", "_archive", "friction-2026-12-09-reconciled.md"), "utf8")
+  const archiveText = await archivedText(deskRoot)
   assert.ok(archiveText.includes(`improvement card ${keyShipped} already shipped (${PR_URL})`))
   assert.ok(archiveText.includes(`improvement card ${keyClosed} already closed_unverified.`))
 })
@@ -515,7 +531,7 @@ test("improvement_update batch-ships a whole cluster and archives matching frict
   const filesInCommit = git("show", "--name-only", "--format=", "HEAD").trim().split("\n").filter(Boolean)
   assert.equal(filesInCommit.filter((f) => f.startsWith("_meta/improvement/")).length, 3)
   assert.ok(filesInCommit.includes("_meta/friction.md"))
-  assert.ok(filesInCommit.some((f) => f.startsWith("_meta/_archive/friction-2026-12-09")))
+  assert.equal(filesInCommit.filter((f) => f.startsWith("_meta/_friction/_archive/")).length, 3, "one file per archived entry")
 
   // Verify remaining live friction file still has the unrelated entry untouched
   const remainingLive = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
@@ -1082,8 +1098,6 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   await fs.mkdir(path.join(archDesk, "desks", "ari", "ops", "_friction", "_archive"), { recursive: true })
   const trackFile = path.join(archDesk, "desks", "ari", "ops", "_friction", "2026-12-09-snag.md")
   await fs.writeFile(trackFile, "No status line entry\n", "utf8")
-  const existingArch = path.join(archDesk, "desks", "ari", "ops", "_friction", "_archive", "friction-2026-12-09.md")
-  await fs.writeFile(existingArch, "# Existing archive without trailing newline", "utf8")
   const parsedTrack = parseFrictionMarkdown("No status line entry\n", { filePath: "desks/ari/ops/_friction/2026-12-09-snag.md" })
   const archNoGit = await archiveFrictionEntries({
     deskRoot: archDesk,
@@ -1100,7 +1114,7 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   assert.equal(archNoGit.commit, "not_git")
   assert.equal(archNoGit.archived_count, 1)
   assert.equal(await fs.readFile(trackFile, "utf8"), "")
-  assert.ok((await fs.readFile(existingArch, "utf8")).includes("**Status**: done."))
+  assert.equal(await archivedText(path.join(archDesk, "desks", "ari"), "ops"), "No status line entry\n\n**Status**: done.\n")
 
   // Archive with commit: false and no matching entries -> no_change
   const archNoMatch = await archiveFrictionEntries({
@@ -1238,7 +1252,6 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   await fs.mkdir(path.join(multiArch, "ops", "_friction", "_archive"), { recursive: true })
   await fs.writeFile(path.join(multiArch, "ops", "_friction", "2026-12-09-a.md"), "Entry A\n", "utf8")
   await fs.writeFile(path.join(multiArch, "ops", "_friction", "2026-12-09-b.md"), "Entry B\n", "utf8")
-  await fs.writeFile(path.join(multiArch, "ops", "_friction", "_archive", "friction-2026-12-09.md"), "# Existing\n", "utf8")
   const pA = parseFrictionMarkdown("Entry A\n", { filePath: "ops/_friction/2026-12-09-a.md" })
   const pB = parseFrictionMarkdown("Entry B\n", { filePath: "ops/_friction/2026-12-09-b.md" })
   const archTwo = await archiveFrictionEntries({
@@ -1397,45 +1410,72 @@ test("scans and reconciles >256 KiB _meta/friction.md by default and warns witho
   assert.match(warned.summary, /Warning:.*_meta\/friction\.md/u)
 })
 
-test("a friction file another session removes while its entries are archived stays removed, with the entries in the archive", async (t) => {
+test("an older log another session removes while its entries are archived stays removed, with each entry in a file of its own", async (t) => {
   const deskRoot = await mkTempRoot("desk-friction-gone-")
-  await friction_add({ deskRoot, input: { body: "only note" }, schedulePush: () => {} })
-  const file = path.join(deskRoot, "_meta", "friction.md")
-  const targets = (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.map(({ path: from, hash }) => ({ path: from, hash }))
+  const file = await olderLog(deskRoot, ["only note"])
+  const targets = await openTargets(deskRoot, "only note")
   const mkdir = fs.mkdir
   t.mock.method(fs, "mkdir", async (...args) => {
     await fs.unlink(file)
     return mkdir(...args)
   })
-  assert.equal((await archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", now: NOW, commit: false })).archived_count, 1)
-  assert.deepEqual(await fs.readdir(path.join(deskRoot, "_meta")), ["_archive"])
+  assert.equal((await archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", commit: false })).archived_count, 1)
+  assert.deepEqual(await fs.readdir(path.join(deskRoot, "_meta")), ["_friction"])
+  assert.equal(await archivedText(deskRoot), "only note\n\n**Status**: landed\n")
 })
 
-test("entries added while others are archived stay, and archiving the same entry twice at once keeps one copy of it", async () => {
-  const deskRoot = await mkTempRoot("desk-friction-together-")
-  await friction_add({ deskRoot, input: { body: "first note" }, schedulePush: () => {} })
-  await friction_add({ deskRoot, input: { body: "second note" }, schedulePush: () => {} })
-  const targets = (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.filter((entry) => entry.raw.includes("first note")).map(({ path: file, hash }) => ({ path: file, hash }))
-  assert.equal(targets.length, 1)
-  const archive = () => archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", now: NOW, commit: false })
-  await Promise.all([archive(), friction_add({ deskRoot, input: { body: "third note" }, schedulePush: () => {} }), archive()])
-  const live = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
-  assert.equal(live.includes("first note"), false)
-  for (const kept of ["second note", "third note"]) assert.equal(live.split(kept).length, 2)
-  const [name] = await fs.readdir(path.join(deskRoot, "_meta", "_archive"))
-  assert.equal((await fs.readFile(path.join(deskRoot, "_meta", "_archive", name), "utf8")).split("first note").length, 2)
-})
-
-test("the same entry archived twice at once is archived once when Windows refuses to replace a file that is open", async (t) => {
+test("archiving an entry of an older log twice at once keeps one copy of it and every other entry, also when Windows refuses to replace an open file", async (t) => {
   const deskRoot = await mkTempRoot("desk-friction-open-")
-  for (const body of ["first note", "second note"]) await friction_add({ deskRoot, input: { body }, schedulePush: () => {} })
-  const file = path.join(deskRoot, "_meta", "friction.md")
-  const targets = (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.filter((entry) => entry.raw.includes("first note")).map(({ path: from, hash }) => ({ path: from, hash }))
-  const archive = () => archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", now: NOW, commit: false })
+  const file = await olderLog(deskRoot, ["first note", "second note"])
+  const targets = await openTargets(deskRoot, "first note")
+  const archive = () => archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", commit: false })
   await callsAgainstOpenReader(t, file, [archive, archive])
-  const live = await fs.readFile(file, "utf8")
-  assert.equal(live.includes("first note"), false)
-  assert.equal(live.split("second note").length, 2)
-  const [name] = await fs.readdir(path.join(deskRoot, "_meta", "_archive"))
-  assert.equal((await fs.readFile(path.join(deskRoot, "_meta", "_archive", name), "utf8")).split("first note").length, 2)
+  assert.equal(await fs.readFile(file, "utf8"), "second note\n")
+  assert.equal(await archivedText(deskRoot), "first note\n\n**Status**: landed\n")
+})
+
+test("archiving an entry moves its own file, whatever its text looks like, and leaves the others alone", async () => {
+  const deskRoot = await mkTempRoot("desk-friction-own-")
+  const body = "# Slow boot\n\n## What happened\n\nIt waited.\n\n---\n\n## What helped\n\nNothing."
+  const add = (input) => friction_add({ deskRoot, input, schedulePush: () => {} })
+  const entry = await add({ body })
+  const other = await add({ track: "ops", body: "Another note." })
+  const { entries } = await scanOpenFriction({ deskRoot, personPrefix: "" })
+  assert.deepEqual(entries.map(({ path: from, track, title, raw }) => ({ from, track, title, raw })).sort((a, b) => a.from.localeCompare(b.from)), [
+    { from: entry.path, track: null, title: "Slow boot", raw: body },
+    { from: other.path, track: "ops", title: "Another note.", raw: "Another note." },
+  ])
+  const targets = entries.filter((open) => open.path === entry.path).map(({ path: from, hash }) => ({ path: from, hash }))
+  const archive = () => archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", commit: false })
+  const results = await Promise.all([archive(), archive()])
+  assert.deepEqual(results.map((result) => result.archived_count).sort(), [0, 1])
+  assert.deepEqual(await fs.readdir(path.join(deskRoot, "_meta", "_friction")), ["_archive"])
+  assert.deepEqual(await fs.readdir(path.join(deskRoot, "_meta", "_friction", "_archive")), [path.basename(entry.path)])
+  assert.equal(await archivedText(deskRoot), `${body}\n\n**Status**: landed\n`)
+  assert.equal(await fs.readFile(path.join(deskRoot, other.path), "utf8"), "Another note.\n")
+  assert.equal((await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.length, 1)
+})
+
+test("a committed entry's move is one commit, and a move that fails is reported", { skip: process.platform === "win32" }, async (t) => {
+  const deskRoot = await mkTempRoot("desk-friction-move-")
+  const git = (...args) => {
+    const run = spawnSync("git", ["-C", deskRoot, ...args], { encoding: "utf8" })
+    assert.equal(run.status, 0, run.stderr)
+    return run.stdout
+  }
+  git("init", "-q")
+  git("config", "user.email", "test@example.com")
+  git("config", "user.name", "Test")
+  const archive = async (body) => {
+    const added = await friction_add({ deskRoot, input: { body }, schedulePush: () => {} })
+    return { added, run: async () => archiveFrictionEntries({ deskRoot, targets: await openTargets(deskRoot, body), statusTextFor: () => "landed", schedulePush: () => {} }) }
+  }
+  const { added, run } = await archive("only note")
+  assert.equal((await run()).commit, "committed")
+  assert.deepEqual(git("show", "--no-renames", "--name-only", "--format=", "HEAD").trim().split("\n"), [added.path, added.path.replace("_friction/", "_friction/_archive/")])
+  assert.equal(git("status", "--porcelain"), "")
+
+  const stuck = await archive("stuck note")
+  await fs.mkdir(path.join(deskRoot, stuck.added.path.replace("_friction/", "_friction/_archive/")))
+  await assert.rejects(stuck.run(), { code: "EISDIR" })
 })

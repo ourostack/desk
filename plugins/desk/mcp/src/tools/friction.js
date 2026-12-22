@@ -1,12 +1,10 @@
-// friction_add — append a friction entry to the operator's friction log.
+// friction_add — write a friction entry to the operator's friction log, a folder with one file per entry, so sessions never write the same file.
 //
 // Two scopes per `plugins/desk/skills/friction-management/SKILL.md`:
-//   - Cross-cutting (no `track`):  `<root>/_meta/friction.md`
-//   - Track-local (with `track`):  `<root>/<track>/_friction/<YYYY-MM-DD>-<theme>.md`
+//   - Cross-cutting (no `track`):  `<root>/_meta/_friction/<YYYY-MM-DD>-<title>.<hash>.md`
+//   - Track-local (with `track`):  `<root>/<track>/_friction/<YYYY-MM-DD>-<title>.<hash>.md`
 //
-// Both are append-only; if the file already exists, the new entry is
-// appended with a separator (no rewriting of prior entries — see the skill's
-// "never delete, never rewrite" rule).
+// Entries written before that are in `_meta/friction.md` and in track files that can hold several. They are read, and never added to.
 //
 // `about` says what the friction is about: `setup` (the default) is this
 // desk's own setup and stays on the desk; `system` is the shared system
@@ -22,16 +20,17 @@
 // right after, synchronously in the call (M4-6 Part 2); pushing is a later
 // part.
 
-import { promises as fs, readFileSync } from "node:fs"
+import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { findFilenameEquivalent, today, slugify, pathExists } from "../util/fm.js"
+import { today } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
-import { stagingAllowed, stageAndCommitFile, writeCardCommitted, cardCommitMessage } from "./_card-commit.js"
+import { stageAndCommitFile, writeCardCommitted, cardCommitMessage } from "./_card-commit.js"
 import { unfinishedNext } from "../util/route-around.js"
 import { cardKey, openImprovement } from "../desk/improvement-cards.js"
-import { appendFriction, holdsFriction } from "../desk/friction-rollup.js"
+import { frictionFileName } from "../desk/friction-rollup.js"
+import { isGitRepository } from "../util/git-stage.js"
 import { updateFileSync } from "../util/update-file.js"
 import { FRICTION_CLASSES, fileKaizenCard, fingerprintOf, rewritePrivate } from "../factory/kaizen-file.js"
 import { PATTERNS } from "../factory/schema.js"
@@ -77,30 +76,6 @@ export const FRICTION_ADD_FIELDS = [
 
 function relPath(deskRoot, absPath) {
   return deskRelativePath(deskRoot, absPath)
-}
-
-function trackFrictionIdentity(themeSlug) {
-  return `<!-- desk-friction:v2 theme=${themeSlug} -->`
-}
-
-async function resolveTrackFrictionPath({ deskRoot, person, track, themeSlug }) {
-  const date = today()
-  const identity = trackFrictionIdentity(themeSlug)
-  let fileSlug = themeSlug
-  const resolveCandidate = (name) => resolveWriteTarget({
-    deskRoot,
-    person,
-    segments: [track, "_friction", name],
-  })
-  while (true) {
-    const filePath = await resolveCandidate(`${date}-${fileSlug}.md`)
-    const existingPath = await findFilenameEquivalent(filePath, resolveCandidate)
-    if (!existingPath) return { filePath, identity }
-    // Read synchronously: Windows refuses the swap while a file is open, and the swap blocks the event loop that would close an asynchronous read.
-    const [firstLine] = readFileSync(existingPath, "utf8").split(/\r?\n/u)
-    if (firstLine === identity) return { filePath: existingPath, identity }
-    fileSlug = `_${fileSlug}`
-  }
 }
 
 const OPENED_CODES = new Set(["opened", "duplicate", "reopened"])
@@ -155,7 +130,7 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  * Input:
  *   {
  *     track?: string,    // omit for cross-cutting; include for track-local
- *     theme?: string,    // short slug for the track-local filename; defaults "untitled"
+ *     theme?: string,    // names the file; default: the title, else the body's first line
  *     body: string,      // the entry body (without surrounding `---` separators)
  *     about?: "setup" | "system",  // default "setup"; "system" records a kaizen candidate
  *     title?: string,    // required for "system": the card's title
@@ -167,18 +142,11 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  *     error_code?: string,  // the code of a Desk failure line: the one call that reports it. Defaults `about` to "system" and `title` to "Desk error <code>", makes `body` optional, and appends the failure's evidence (its message and stack, the Desk version, host, desk path and recent sync status, credentials redacted) to the entry on the desk
  *   }
  *
- * Side effects: appends to the resolved friction file. Track-local files begin
- * with an identity comment so lossy legacy filenames cannot absorb unrelated
- * entries. Creates parent dirs + the file itself if missing. Adds a leading
- * `---` separator between entries (and a trailing newline) so future entries
- * land cleanly.
+ * Side effects: writes the entry as a file of its own, named by the date, its title and a hash of its text, so the same entry on
+ * the same day is kept once. Creates the parent folder if missing.
  *
- * On a Git desk, also stages the file it wrote — when it held no unstaged
- * changes before this write — and commits exactly that file right after
- * (M4-6 Part 2). A commit failure never loses the write: it comes back as
- * `commit: { status: "failed", reason }` on the result, omitted entirely on
- * a normal, silent success, when the file was already dirty, or on a
- * non-Git desk.
+ * On a Git desk, also commits exactly that file right after (M4-6 Part 2). A commit failure never loses the write: it comes back as
+ * `commit: { status: "failed", reason }` on the result, omitted entirely on a normal, silent success or on a non-Git desk.
  *
  * For system friction the improvement card is opened after the entry is written (the key is the friction fingerprint, so a
  * retry never opens a second card; a closed card with the key is reopened), as a second, separate committed write; the
@@ -234,32 +202,9 @@ export async function friction_add({ deskRoot, input, person = null, search, env
     card = { title: title.trim(), plugin, frictionClass, signal: values.signal ?? null, evidenceJobs: values.evidence_jobs ?? [] }
   }
 
-  let filePath
-  let identity = null
-  if (typeof track === "string" && track.length > 0) {
-    const themeSlug = slugify(theme) || "untitled"
-    const resolved = await resolveTrackFrictionPath({
-      deskRoot,
-      person,
-      track,
-      themeSlug,
-    })
-    filePath = resolved.filePath
-    identity = resolved.identity
-  } else {
-    filePath = await resolveWriteTarget({
-      deskRoot,
-      person,
-      segments: ["_meta", "friction.md"],
-    })
-  }
-
   // The desk write must be possible before anything is filed.
-  await fs.mkdir(path.dirname(filePath), { recursive: true })
-  // Checked once the parent dir exists (a brand-new track's `_friction/`
-  // folder may not, yet) and before this call's own write, so it reads only
-  // whether another session already left this file dirty.
-  const stage = stagingAllowed(filePath, spawnGit)
+  const folder = await resolveWriteTarget({ deskRoot, person, segments: [typeof track === "string" && track !== "" ? track : "_meta", "_friction"] })
+  await fs.mkdir(folder, { recursive: true })
 
   // Friction about a tool owned in ourostack (Desk included) becomes an issue on that tool's repo, where its drain reads it.
   // Desk's own parts also keep their improvement card; the other tools get the issue alone.
@@ -303,12 +248,11 @@ export async function friction_add({ deskRoot, input, person = null, search, env
 
   // The card's key carries the fingerprint, so the note names it: the agent that picks the card up finds the note by it.
   if (fingerprint !== null) entry = `${entry.trimEnd()}\n\nImprovement card key: \`friction_candidate:${fingerprint}\`.`
-  const trimmedBody = entry.endsWith("\n") ? entry : `${entry}\n`
-  const first = identity ? `${identity}\n\n${trimmedBody}` : trimmedBody
-  updateFileSync(filePath, (text) => {
-    if (text === null) return first
-    return holdsFriction(text, trimmedBody, first) ? null : appendFriction(text, trimmedBody)
-  }, { mode: 0o666 })
+  const text = `${entry.trimEnd()}\n`
+  const title = values.theme || card?.title || body.trimStart().split("\n")[0]
+  const filePath = path.join(folder, frictionFileName(text, { date: today(), title }))
+  updateFileSync(filePath, (there) => there === null ? text : null, { mode: 0o666 })
+  const stage = isGitRepository(folder, spawnGit)
 
   const commit = stage
     ? stageAndCommitFile(filePath, `friction_add: ${values.plugin ?? "desk-plugin"}`, spawnGit, deskRoot)

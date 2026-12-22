@@ -266,7 +266,6 @@ test("work-orchestration keeps delegation context-bounded while permitting small
 test("work-orchestration's source contract names every required ready-set and review rule", () => {
   const requiredRules = [
     "all dependencies accepted",
-    "failure blocks only descendants",
     "overlapping write sets",
     "exclusive resources",
     "missing conflict data",

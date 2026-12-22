@@ -11,6 +11,8 @@ import { lesson_add as lessonAdd } from "../../../../../plugins/desk/mcp/src/too
 import { task_create, task_update, stageAndCommitCard } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
+import { frictionFileName } from "../../../../../plugins/desk/mcp/src/desk/friction-rollup.js"
+import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { writeCardCommitted } from "../../../../../plugins/desk/mcp/src/tools/_card-commit.js"
@@ -102,7 +104,7 @@ const cases = [
   },
   {
     name: "friction_add",
-    rel: "_meta/friction.md",
+    rel: `_meta/_friction/${frictionFileName("## 2026-05-22 — onboarding hurts\n\nFoo.", { date: today(), title: "onboarding hurts" })}`,
     run: (root, spawnGit, schedulePush) => friction_add({ deskRoot: root, input: { body: "## 2026-05-22 — onboarding hurts\n\nFoo." }, spawnGit, schedulePush }),
   },
   {
@@ -284,7 +286,7 @@ test("the route of a commit that did not land, run by hand, commits exactly the 
   assert.match(local.stdout, /"state":"committed"/u, "committed here")
   assert.equal(git(root, ["rev-parse", "HEAD~1"]).trim(), seed, "exactly one commit")
   for (const ran of runArgv(route.published_when.argv)) assert.equal(ran.status, 0, `published: ${ran.stdout}${ran.stderr}`)
-  const remote = remoteShow(origin, "_meta/friction.md")
+  const remote = remoteShow(origin, result.path)
   assert.equal(remote.status, 0, remote.stderr)
   assert.match(remote.stdout, /onboarding hurts/u, "the remote holds the change")
   assert.match(git(root, ["status", "--porcelain"]), /\?\? unrelated\.txt/u, "nothing else was committed")

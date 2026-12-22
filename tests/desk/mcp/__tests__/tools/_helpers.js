@@ -37,3 +37,10 @@ export async function exists(p) {
     return false
   }
 }
+
+/** The text of every friction entry in `root` (a desk or a person's folder), one file each, in file-name order. */
+export async function readFriction(root) {
+  const folder = path.join(root, "_meta", "_friction")
+  const names = (await fs.readdir(folder)).filter((name) => name.endsWith(".md")).sort()
+  return (await Promise.all(names.map((name) => fs.readFile(path.join(folder, name), "utf8")))).join("\n")
+}

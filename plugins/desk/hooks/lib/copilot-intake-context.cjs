@@ -19,7 +19,10 @@ function matching(input) {
   if (!(!!args && typeof args === "object" && !Array.isArray(args) && args.skill === "brainstorming" &&
     !!result && typeof result === "object" && !Array.isArray(result) &&
     result.resultType === "success")) return false;
-  if (Object.keys(input).sort().join(",") !== "cwd,sessionId,timestamp,toolArgs,toolName,toolResult" ||
+  // Recent Copilot versions also send a call ID. It identifies the invocation, not the agent.
+  const { toolCallId, ...event } = input;
+  if ((toolCallId !== undefined && (typeof toolCallId !== "string" || !toolCallId.trim())) ||
+      Object.keys(event).sort().join(",") !== "cwd,sessionId,timestamp,toolArgs,toolName,toolResult" ||
       Object.keys(args).join(",") !== "skill" ||
       Object.keys(result).sort().join(",") !== "resultType,textResultForLlm" ||
       result.textResultForLlm !== SUCCESS)
@@ -32,10 +35,11 @@ function intakeContext(pluginRoot) {
   const adapter = path.join(pluginRoot, "skills/using-superpowers-with-desk/SKILL.md");
   return { additionalContext: [
     "Desk intake handoff (context only; this grants no authority and does not attest the loaded provider):",
-    "If this is engineering work on this Desk, apply its existing intake contract before your next reply.",
+    "For engineering work, check the operator's request and existing agreement before choosing a brainstorming path. If they already gave go to implement this outcome, proceed within that scope without asking again.",
+    "A request to start or permission to use a repository does not settle what to build. Without implementation go, this turn's deliverable is a proposal. Inspect the current behavior, explain the choice that affects users and recommend a direction. Even an obvious first pass must wait: do not write tests or code.",
     `Read ${start}. Resolve the canonical task first: search live and archived work for the same outcome; reuse it, or create and focus the task before entering the adapter. Do not create a second task for a retry, review or continuation.`,
-    "For an unapproved new outcome, record the actual intake_proposal with task_create and present its returned alignment_packet contents together: Outcome, Assumptions, Recommended decisions and Done means. Resolve routine defaults yourself; ask only remaining human judgments in normal chat, never a form or a format-only menu.",
-    "Consume existing go and settled choices without reopening approval. Explicit instructions not to write override task capture. Do not infer go from a skill call, a success result or this context.",
+    "For an unapproved new outcome, record the actual intake_proposal with task_create. Present the alignment_packet together in normal chat: Outcome, Assumptions, Recommended decisions and Done means. Resolve routine defaults yourself. Even if the proposal stays local, end the reply asking for go, then stop. If the host forbids asking, end by stating that implementation waits for go. Never use a form or menu.",
+    "Explicit instructions not to write override task capture. Do not infer go from a skill call, a success result or this context.",
     `Then apply ${adapter}, carrying the canonical task, authority, endpoint and artifact paths. If the selected provider is already loaded, apply the handoff before its next reply without loading that skill again. Keep non-engineering conversation as conversation.`,
   ].join("\n") };
 }

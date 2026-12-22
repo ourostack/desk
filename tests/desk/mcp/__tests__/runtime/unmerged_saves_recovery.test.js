@@ -172,6 +172,16 @@ test("DIRTY pull requests rebase all commits in a multi-commit save onto newest 
     }
     return res
   }
+  // A retry that returns only the first commit must not replace and close the original save (#3024).
+  const interrupted = ["", `${git(desk, ["rev-parse", "HEAD^"])}\n`]
+  const timedOut = (cmd, args, opts) => args.includes("rev-list") && args.includes("--reverse")
+    ? { status: 0, error: { code: "ETIMEDOUT" }, stdout: interrupted.shift() }
+    : dirtyGh(cmd, args, opts)
+  const deferred = settleSaves({ root: desk, env, spawnGit: timedOut, clock: clockOf() })
+  assert.deepEqual(deferred.waiting, ["https://github.example/team/workspace/pull/1"])
+  assert.equal(gh.prs.get(1).state, "OPEN")
+  assert.equal(gh.prs.size, 1)
+
   const outcome = settleSaves({ root: desk, env, spawnGit: dirtyGh, clock: clockOf() })
   assert.deepEqual(outcome.rebased, ["https://github.example/team/workspace/pull/1"])
   assert.equal(gh.prs.get(1).state, "CLOSED")
