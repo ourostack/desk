@@ -147,7 +147,6 @@ When the operator asks a counterfactual — *"if we don't do X, what happens?"*,
 
 Stop and surface to the operator ONLY when one of these is true:
 
-- The work is new and nothing recorded gives a go. A request to start it, such as "get this started", is not one: send the understanding note, end by asking for go, and edit no code or tests until it comes (`using-desk`).
 - A change of scope, or a reversal of something agreed at go. How the agreed outcome is built is yours, architecture included: when a requirement they stated needs a different design that undoes nothing they agreed, such as a new output layout or module boundary, their go already covers it, so build it and say what changed. When you can name a gap between what you built and what they required, close it before you finish, unless closing it meets a stop in this list; don't leave it as a limitation or a recommendation.
 - Unless recorded standing authority (above) names it, an irreversible action affecting shared systems (force push to main, dropping a database table, sending external messages, posting to public surfaces without prior shape signoff).
 - A live shared-state/configuration mutation that the operator did not ask for — even when it is staged or reversible. A grant that names the change counts as asking for it.
