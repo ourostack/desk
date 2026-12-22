@@ -3,6 +3,16 @@ import { performance } from "node:perf_hooks"
 
 const limitations = "Interval measurements, not request-only CPU: process CPU includes worker/background threads; main-thread CPU and event-loop active/idle include unrelated callbacks. Overlapping stages cannot be summed. Active time does not distinguish synchronous blocking from descheduling. Unsupported metrics are null."
 
+// A full workflow rerun can remove the artifact while the failed job's log survives.
+export function statusProcessDiagnostic(slowest, trace, capMs) {
+  if (!slowest || slowest.wallMs < capMs) return { slowest }
+  if (!trace) return { slowest, overlap: null }
+  const request = trace.requests.find(entry => entry.requestId === slowest.call) ?? null
+  const stages = !request || request.endMs === null ? null : trace.stages.filter(stage =>
+    stage.startMs < request.endMs && (stage.endMs === null || stage.endMs > request.startMs))
+  return { slowest, overlap: { request, stages, dropped: trace.dropped } }
+}
+
 export async function finishStatusFixture({ close, publish, children }) {
   const errors = []
   let childrenAtClose
