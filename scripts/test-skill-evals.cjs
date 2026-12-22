@@ -166,6 +166,8 @@ try {
     write(dir, suite, known);
     assert.equal(validateRepo(dir).suites, 1);
     assert.equal(contractFingerprint({ ...suite, knownFailure: known }), contractFingerprint(suite));
+    fs.mkdirSync(path.join(dir, "evals", "receipts"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "evals", "receipts", "fixture.json"), JSON.stringify(receipt(suite)));
     const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.match(run.stdout, /KNOWN FAILURE fixture\/case-1 \(observed 2026-11-13\): https:\/\/github\.com\/owner\/repo\/issues\/1/u);
     const passing = path.join(dir, "result.json");
