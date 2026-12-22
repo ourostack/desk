@@ -21,7 +21,6 @@ import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
-const mcpRoot = path.join(repoRoot, "plugins", "desk", "mcp")
 const fixturePlatform = "unit-os"
 const fixtureArch = "unit-arch"
 const fixtureNodeAbi = "999"
