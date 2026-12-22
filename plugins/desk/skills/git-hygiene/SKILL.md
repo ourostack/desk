@@ -9,7 +9,7 @@ description: Use at session start, before work in a repo, after every ref change
 
 > **overlay users**: consumer overlays may add their own state-sync workflow for the `$DESK/` repo, identity context (e.g. enterprise-managed git accounts), and overlay-specific anti-patterns. This skill stays generic.
 
-The agent's pushes must reach the remote intact and on the right branch. This skill covers source-as-evidence reads, the pre-push CI-parity gate, merge-conflict EOL/BOM rules, force-push rules, and the post-commit verify gate.
+The agent's pushes must reach the remote intact and on the right branch. This skill covers source-as-evidence reads, the pre-push gate, merge-conflict EOL/BOM rules, force-push rules, and the post-commit verify gate.
 
 ## Code repos
 
@@ -127,35 +127,38 @@ It means every repo in the current investigation, code repos most of all when th
 
 ## Pre-push gate
 
-Every `git push` that carries code changes is a CI-parity boundary. The agent reproduces every routine gate the CI pipelines will run, locally, **before** the push — not after, not in parallel, not optimistically. Explicit final-candidate expensive gates use the exact-SHA exception below.
+Prove each change once, on the machine with room for it.
+
+- **On a machine other agent sessions share, CI builds and tests.** Run the formatter, push the branch, and read the CI run for that commit (open the pull request if a push starts none). Don't repeat CI's build, test, lint or type-check jobs there: dozens of lanes doing so push each other and the human's own agent into swap. Where a repository can run one command on a runner for you (Ouroboros: plain `cargo test`, `check` or `clippy`), use that between pushes. Run locally only what needs this machine's own sign-ins, hardware or running app, limited to the one test.
+- **On a machine you have to yourself,** run the three layers below before the push.
 
 **One push rule.** Push a branch with `git push -u origin HEAD`, never a bare `git push`: a branch with no upstream makes a bare push print nothing and send nothing. Then confirm `git rev-parse HEAD` equals the sha in `git ls-remote origin refs/heads/<branch>`. If they differ, the push failed; say so and fix it, never report a silent success, and never wait on CI for a commit the remote does not have. Never pass `--delete-branch` to `gh pr merge`: GitHub retargets stacked pull requests only when it deletes the head branch itself (the repo setting "Automatically delete head branches"), and a client-side delete closes them. Rely on that setting, or run `gh pr edit <n> --base <base>` on each dependent first.
 
 Before a task's first push in a session, know its push route: the `Push routes` line for that repo, which the `task_focus` reply for the task carries. The startup boot checks no routes, so if this session has none, call `task_focus` for the task first, and push only as the account and route it names.
 
-Three layers, all mandatory, all green:
+The three layers:
 
 1. **Build.** Compile the affected project(s) in the same configuration CI uses. For .NET, that's `--configuration Release`, which enables `TreatWarningsAsErrors` / `CodeAnalysisTreatWarningsAsErrors` + analyzer + formatter MSBuild targets. Debug config skips several gates; it is not a substitute. Language-equivalent rules for other stacks — whatever posture the CI pipeline uses, the local build matches it.
 2. **Test.** Run the test projects that cover the touched code. The scope is set by the diff, not by the closest test project (see `## Test scope — cover consumers` below). If the full suite is too slow, filter — but filter across every test project touched by the change, not one.
 3. **Formatter.** Run the style gate the CI pipeline enforces (`dotnet csharpier --check`, `prettier --check`, `gofmt -l`, `rustfmt --check`, etc.). A Release .NET build that invokes csharpier-as-MSBuild-target covers this inside layer 1; standalone formatter runs are the fallback when the build config doesn't.
 
-All three green → push. Any red → fix locally, re-run all three, then push. **Never push red.** The pipelines will reject the push, you'll wait 20–40 minutes for CI to report what you could have learned in 60 seconds, and every reviewer-visible red pipeline on the PR erodes the signal that green ones are meaningful.
+Fix a red layer and rerun it before you push.
 
 ### Pre-push gate is not an iteration gate
 
-The pre-push gate runs before every `git push`. It does **not** run between every edit in a local iteration loop — drafting, exploring, and mid-iteration fix-ups are exempt. The distinction is the push boundary: inside the loop, the agent iterates freely; at the push, CI-parity is the only correct posture.
+It runs at the push, not between edits.
 
-A corollary: **do not wait for CI pipelines to finalize before starting the next iteration.** Local gates have already established that the push won't red the pipeline. Trust that and keep moving. Waiting on CI between iterations multiplies queue time by iteration count — a 5-iteration loop with one 20-minute CI wait per iteration becomes a two-hour human-facing latency for what could have been ~10 minutes of contiguous agent work plus one end-of-loop CI wait.
+A corollary: **do not wait for CI pipelines to finalize before starting the next iteration.** Keep working while it runs.
 
 At end-of-loop (convergence reached, findings drained, or operator interrupt), wait for the most recent push's pipelines to finalize. If any pipeline goes red, treat it as a new finding — fix, push, wait again. Only when all pipelines are green does the loop exit.
 
 ### Final-candidate expensive gates
 
-Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Intermediate pushes still require the smallest targeted build, test, and formatter proof that covers their changes.
+Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Intermediate pushes still need the smallest targeted proof that covers their changes.
 
 Run each expensive gate after the last source, configuration, or dependency mutation against the exact candidate SHA and before final delivery. Record the SHA, command, and retained artifact or report. If that SHA or any relevant input changes, invalidate the proof and rerun the gate.
 
-This defers redundant local execution; it is not waived validation. CI may still run the expensive gate on earlier pushes, and any failure remains actionable.
+CI may still run the expensive gate on earlier pushes, and any failure remains actionable.
 
 ### Attribute failures after they happen
 
@@ -177,7 +180,7 @@ Exact build / test / formatter commands live under `../repo-knowledge/<repo>/` (
 
 ## Test scope — cover consumers, not just the unit under change
 
-A filtered test run covers only the test project you point it at. When a change touches a public surface, the pre-push run must cover every consumer project's tests. List touched files with `git diff --name-only origin/<base>...HEAD`, map each to its test project by the conventions in `repo-knowledge/<repo>/`, and run each distinct test project. When the diff touches a signature, interface, abstract type or DTO, default to the repo's broad target (often the full solution); use per-service runs only when the change is provably internal.
+A filtered test run covers only the test project you point it at. When a change touches a public surface, the run that proves it, in CI or before the push, must cover every consumer project's tests. List touched files with `git diff --name-only origin/<base>...HEAD`, map each to its test project by the conventions in `repo-knowledge/<repo>/`, and run each distinct test project. When the diff touches a signature, interface, abstract type or DTO, default to the repo's broad target (often the full solution); use per-service runs only when the change is provably internal.
 
 ## Test-count sanity check
 
