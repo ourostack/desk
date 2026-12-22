@@ -126,8 +126,10 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     } })}\n${JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "focus", success: true } })}\n`)
     const host = path.join(base, "host.mjs")
     writeFileSync(host, `
-      import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-      const request = JSON.parse(readFileSync(0, "utf8"));
+      import { appendFileSync, writeFileSync } from "node:fs";
+      let input = "";
+      for await (const chunk of process.stdin) input += chunk;
+      const request = JSON.parse(input);
       appendFileSync(${JSON.stringify(hostCalls)}, request.method + "\\n");
       setTimeout(() => {
         console.log(JSON.stringify({protocol: request.protocol, card: request.card.id, idempotent: true, state: "observed",

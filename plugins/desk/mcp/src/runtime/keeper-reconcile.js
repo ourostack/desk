@@ -71,7 +71,7 @@ export async function reconcileKeeperWork({ config, inputs, now, clock = Date.no
       if (active) managed.push({ root: item.root, card: item.card })
     } else if (item.work === "unknown") {
       entries.push({ card: null, desk: item.desk, relative: item.card, result: "card_unverified",
-        code: "keeper_reconcile_card_unverified", error: redactCredentialLikeText(`Run drains keepers check after repairing ${item.card}: ${item.partial ?? "its work and full revision could not be established"}`) })
+        code: "keeper_reconcile_card_unverified", error: redactCredentialLikeText(`Run drains keepers check after repairing ${item.card}: ${item.partial ?? "the card scanner returned unknown work without a reason"}`) })
       if (active) managed.push({ root: item.root, card: item.card })
     } else if (item.reconcile) candidates.push(item)
   }
@@ -79,7 +79,7 @@ export async function reconcileKeeperWork({ config, inputs, now, clock = Date.no
   let scopeUnverified = false
   for (const source of inputs?.sources ?? []) {
     if (source.state !== "ok") {
-      entries.push({ card: null, result: "source_unavailable", error: source.reason ?? "A configured Desk could not be fully read" })
+      entries.push({ card: null, result: "source_unavailable", error: source.reason ?? `Run drains keepers check after checking ${source.root}: the source scan returned ${source.state} without a reason` })
       if (source.state !== "partial") { scopeUnverified = true; continue }
     }
     if (candidates.length === 0) continue

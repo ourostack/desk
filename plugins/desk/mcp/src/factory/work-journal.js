@@ -8,7 +8,7 @@ const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
 export function runWorkCommand(command, args, { input, ...options }) {
   return new Promise((resolve) => {
     let inputError = null
-    const child = execFile(command, args, options, (error, stdout, stderr) => {
+    const child = execFile(command, args, { ...options, windowsHide: true }, (error, stdout, stderr) => {
       const failure = error ?? inputError
       resolve({ status: failure ? Number.isInteger(failure.code) ? failure.code : null : 0, stdout, stderr, error: failure })
     })

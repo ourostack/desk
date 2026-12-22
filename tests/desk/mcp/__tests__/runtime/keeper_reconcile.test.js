@@ -133,8 +133,10 @@ test("the production host command transports stdin without blocking the calling 
   const request = { protocol, method: "inspect", card: { id: "github.com/example/desk#work/repair" } }
   let responsive = false
   const tick = new Promise((resolve) => setImmediate(() => { responsive = true; resolve() }))
-  const result = await callReconcileHost([process.execPath, "-e", `
-    const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  const result = await callReconcileHost([process.execPath, "--input-type=module", "-e", `
+    let input = "";
+    for await (const chunk of process.stdin) input += chunk;
+    const request = JSON.parse(input);
     setTimeout(() => console.log(JSON.stringify({protocol: request.protocol, card: request.card.id, idempotent: true, state: "observed", observation: {fixture: true}})), 50);
   `], request)
   assert.equal(responsive, true)
