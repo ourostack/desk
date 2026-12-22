@@ -526,7 +526,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(git, onto, commits.at(-1), unread)
-  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE: date })
+  const wt = (args, timeout, env) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE: date, ...env })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -536,6 +536,16 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
   if (populated.status !== 0) return { error: populated.stderr }
+  const pick = (...args) => {
+    const once = () => wt(["cherry-pick", ...args], CHECKOUT_TIMEOUT_MS, { LC_ALL: "C" })
+    const result = once()
+    if (result.status !== 128) return result
+    // Try once more only when Git named this private index lock and it has already gone.
+    const lock = /Unable to create '(.+[\\/]index\.lock)': File exists\b/u.exec(result.stderr)
+    const indexLock = path.resolve(path.dirname(patternFile), "..", "index.lock")
+    return lock && path.resolve(lock[1]) === indexLock && !existsSync(indexLock) ? once() : result
+  }
+  const pickFailure = (result) => ({ error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(result) }) })
   const replayed = []
   const skipped = []
   for (const commit of commits) {
@@ -551,29 +561,24 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
       }
       archivedSlug = /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1]
     }
-    const pick = () => wt(["cherry-pick", "--allow-empty-message", commit], CHECKOUT_TIMEOUT_MS)
-    let picked = pick()
-    if (picked.status === 128) {
-      // Git refused the private index before applying the pick. Try once only if that exact lock has gone.
-      const lock = /Unable to create '(.+[\\/]index\.lock)': File exists\b/u.exec(picked.stderr)
-      const indexLock = path.resolve(path.dirname(patternFile), "..", "index.lock")
-      if (lock && path.resolve(lock[1]) === indexLock && !existsSync(indexLock)) picked = pick()
-    }
+    const picked = pick("--allow-empty-message", commit)
     if (picked.status === 0) {
       replayed.push(commit)
       continue
     }
     // Git exits 1 for a conflict or an empty pick. A fatal error must not turn into a skipped commit.
-    if (picked.status !== 1) return { error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(picked) }) }
+    if (picked.status !== 1) return pickFailure(picked)
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
     const unresolved = conflicted.filter((file) => !resolveConflict({ git: wt, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
-      if (wt(["cherry-pick", empty ? "--skip" : "--continue"], CHECKOUT_TIMEOUT_MS).status === 0) {
+      const finished = pick(empty ? "--skip" : "--continue")
+      if (finished.status === 0) {
         replayed.push(commit)
         continue
       }
+      if (finished.status !== 1) return pickFailure(finished)
     }
     wt(["cherry-pick", "--abort"])
     skipped.push({ commit, paths: unresolved })

@@ -1062,14 +1062,18 @@ test("push workers that run at once deliver each commit once, and every one of t
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
 })
 
-test("a private pick refused by Git runs again only after that index lock is gone", async () => {
+test("a private pick refused by Git runs again only after that index lock is gone", async (t) => {
   const { origin, desk } = await mkDiverged()
   await commit(desk, "tasks/more.md", "more\n", "second")
   const local = git(desk, ["rev-parse", "HEAD"]).trim()
   let tries = 0
   let release = false
+  const locale = process.env.LC_ALL
+  t.after(() => { if (locale === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = locale })
+  process.env.LC_ALL = "de_DE.UTF-8"
   const contend = (cmd, args, opts) => {
     if (!args.includes("cherry-pick") || args.at(-1) !== local || ++tries > 1) return spawnSync(cmd, args, opts)
+    assert.equal(opts.env.LC_ALL, "C")
     const lock = path.join(git(args[1], ["rev-parse", "--absolute-git-dir"]).trim(), "index.lock")
     writeFileSync(lock, "", { flag: "wx" })
     try {
@@ -1095,19 +1099,22 @@ test("a private pick refused by Git runs again only after that index lock is gon
 
 test("a failed Git pick is not a content conflict and never publishes a partial replay", async () => {
   const { origin, desk } = await mkDiverged()
-  await commit(desk, "tasks/more.md", "more\n", "second")
+  await commit(desk, "notes/remote.md", "local\n", "second")
+  git(desk, ["commit", "-qm", "empty", "--allow-empty"])
   const before = bare(origin, ["rev-parse", "main"])
   const local = git(desk, ["rev-parse", "HEAD"]).trim()
-  const refuse = intercept(args => args.includes("cherry-pick") && args.at(-1) === local,
-    () => ({ status: 128, stdout: "", stderr: "fatal: unable to create '/Users/alice/desk/index.lock': Permission denied\n" }))
-  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: refuse, fileProblem() {} })
-  assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 2 })
-  assert.equal(bare(origin, ["rev-parse", "main"]), before)
-  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), local)
-  const status = readSyncStatus({ root: desk, env: process.env })
-  assert.match(status.error, /git cherry-pick exited 128.*Permission denied/u)
-  assert.doesNotMatch(status.error, /alice/u)
-  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  for (const step of [local, "--continue", "--skip"]) {
+    const refuse = intercept(args => args.includes("cherry-pick") && args.at(-1) === step,
+      () => ({ status: 128, stdout: "", stderr: "fatal: unable to create '/Users/alice/desk/index.lock': Permission denied\n" }))
+    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: refuse, fileProblem() {} })
+    assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 3 }, step)
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
+    assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), local)
+    const status = readSyncStatus({ root: desk, env: process.env })
+    assert.match(status.error, /git cherry-pick exited 128.*Permission denied/u)
+    assert.doesNotMatch(status.error, /alice/u)
+    assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  }
 })
 
 test("workers with another time zone and clock rebuild the same commits as the same ids", async (t) => {
