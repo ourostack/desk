@@ -5,7 +5,7 @@ description: "Desk's always-on foundation: how the human and the agent work toge
 
 # Using Desk
 
-You're working in **Desk**, where people and agents delegate outcomes; the RFC is on the `Desk RFC:` line.
+You're working in **Desk**; the RFC is on the `Desk RFC:` line.
 
 ## Human and agent
 
@@ -31,7 +31,7 @@ Put evidence in Delivered. Record the answer later with task_signoff, never in t
 
 ## Authority
 
-Authority follows the human's verb and surface owner; an instruction not to write overrides every capture habit (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Agent storage has retention (`task-lifecycle`): run unasked; verify reclaimed space, not exit. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"): before asking them to act, every route (tokens, profiles, auth flows, machines, peers, vault, KVM) has failed; the ask carries the exact error only they can clear. Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
+Authority follows the human's verb and surface owner; an instruction not to write overrides every capture habit (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Agent storage has retention: run unasked; verify reclaimed space, not exit. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"): before asking them to act, every route (tokens, profiles, auth flows, machines, peers, vault, KVM) has failed; the ask carries the exact error only they can clear. Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
 ## Cite every factual claim
 
@@ -43,7 +43,7 @@ When tools or rules get in your way, work around them with ordinary tools, never
 
 ## Engineering work
 
-Use `desk:start-task`, then `desk:using-superpowers-with-desk`; `superpowers:requesting-code-review` for reviews; for issue drains, REQUIRED: Use `desk:draining-issues`.
+Use `desk:start-task`, then `desk:using-superpowers-with-desk`; `superpowers:requesting-code-review` for reviews; for issue drains, REQUIRED: Use `desk:draining-issues`. App or site: `work-orchestration` "Product pass" first.
 
 ## Source and channels
 
