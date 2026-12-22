@@ -887,12 +887,8 @@ async function runSuite(entry, context, api) {
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
   }
-  if (failures.length > 0) {
-    if (unexpected.length === 0) {
-      log(`${summary}\n${detail}\n${known.filter((entry) => failures.some((failure) => failure.case === entry.case)).map((entry) => `KNOWN FAILURE ${suite.id}/${entry.case} still reproduces (${entry.issue})`).join("\n")}\nNo receipt written and the knownFailure stays.`);
-      return { suite: suite.id, outcome: "known-failure" };
-    }
-    log(`${summary}\n${detail}\nNo receipt written: a receipt records only a passing run.`);
+  if (unexpected.length > 0) {
+    log(`${summary}\n${detail}\nNo receipt written: a check failed outside the cases knownFailure names.`);
     return { suite: suite.id, outcome: "failed" };
   }
   const judge = options.subjectModel === options.judgeModel ? "self-judged" : "independent";
@@ -906,15 +902,19 @@ async function runSuite(entry, context, api) {
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
     judge,
-    counts: { cases: { total: cases.length, passed: cases.length }, checks: { total, passed } },
+    counts: { cases: { total: cases.length, passed: cases.filter((testCase) => testCase.checks.every((check) => check.passed)).length }, checks: { total, passed } },
   };
+  // The receipt keeps a known failure's failed checks, so validate can still hold every other case to a pass.
+  const reproduced = known.filter((entry) => failures.some((failure) => failure.case === entry.case));
+  const stillFailing = reproduced.length === 0 ? "" : `\n${detail}\n${reproduced.map((entry) => `KNOWN FAILURE ${suite.id}/${entry.case} still reproduces (${entry.issue})`).join("\n")}`;
+  const outcome = reproduced.length > 0 ? "known-failure" : "passed";
   if (options.dryRun) {
-    log(`${summary}\nDry run: no receipt written.`);
-    return { suite: suite.id, outcome: "passed" };
+    log(`${summary}${stillFailing}\nDry run: no receipt written.`);
+    return { suite: suite.id, outcome };
   }
   const result = api.recordResult(label, { run, cases }, root, { ignoreKnownFailure: known.length > 0 });
-  log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}\nRecorded ${result.receipt}; commit it with the fingerprint change.${known.length > 0 ? ` The suite now passes: delete its knownFailure from ${label}.` : ""}`);
-  return { suite: suite.id, outcome: "passed" };
+  log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}; commit it with the fingerprint change.${known.length > 0 && reproduced.length === 0 ? ` The suite now passes: delete its knownFailure from ${label}.` : ""}`);
+  return { suite: suite.id, outcome };
 }
 
 async function runCommand(args, api) {
