@@ -130,12 +130,14 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (archiveRetry) {
-    const { head, track, slug, paths: move } = archiveRetry
+    const { head, branch, log, track, slug, paths: move } = archiveRetry
+    // A tree comparison alone cannot distinguish two branches at the same commit. Check just the saved log so the read stays bounded.
+    const checkLog = finishArgv(root, [log], message, { branch, before: head, expected: capture.expected.filter(line => line.endsWith(`\t${log}`)) })
     return {
       summary: "Another commit saved the matching archived log. Keep the move staged and let task_archive recheck it.",
       steps: [
-        { step: "Check whether the task or archive changed again. If Git fails or exits nonzero, stop and preserve the files.", argv: ["git", "-C", root, "diff", "--quiet", head, "HEAD", "--", ...move] },
-        { step: "Only after exit 0, run task_archive with the same track and slug. If it still reports archive_pending, stop and report its reason.", tool: "task_archive", arguments: { track, slug } },
+        { step: `Check for changes to the move, then verify the checkout is still on ${branch}. The second check confirms only the saved log. If either check fails or exits nonzero, stop and preserve the files.`, argv: [["git", "-C", root, "diff", "--quiet", head, "HEAD", "--", ...move], checkLog] },
+        { step: `Only if both checks exit 0, run task_archive on ${branch} with the same track and slug. If it still reports archive_pending, stop and report its reason.`, tool: "task_archive", arguments: { track, slug } },
       ],
       committed_locally_when: { argv: ["git", "-C", root, "diff", "--cached", "--quiet", "HEAD", "--", ...move], expect: "task_archive reports archived or already_archived and the staged move now matches HEAD (exit 0)" },
       published_when,

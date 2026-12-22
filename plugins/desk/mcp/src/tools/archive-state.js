@@ -266,7 +266,7 @@ async function matchingLogRetry(git, move) {
     const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
     await retry.atUse()
     if (retry.git.head !== current || retry.git.branch !== git.branch) return null
-    return { head: current, paths: retry.git.scope, track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
+    return { head: current, branch: git.branch, log, paths: retry.git.scope, track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
   } catch {
     return null
   }

@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
 import { archiveFixture, commitOutside, git, retry } from "./_archive_state_helpers.js"
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { assertRoute } from "./_route_around.js"
+import { argvsOf, assertRoute } from "./_route_around.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { removeTree } from "../_remove_tree.js"
@@ -254,8 +254,16 @@ test("retry finishes the staged move after another writer commits just the archi
   assert.equal(recover.tool, "task_archive")
   assert.deepEqual(recover.arguments, { track: "t", slug: "mode-proof" })
   assert.match(pending.route_around.summary, /task_archive/u)
-  assert.equal(runArgv(check.argv).status, 0)
-  assert.doesNotMatch(JSON.stringify(pending.route_around.steps), /finish-commit\.js|--commit/u)
+  const authorized = () => argvsOf(check).every(argv => runArgv(argv).status === 0)
+  git(f.root, "switch", "-qc", "elsewhere")
+  const switchedIndex = git(f.root, "ls-files", "-s")
+  assert.equal(authorized(), false, "the same HEAD on another branch must not authorize task_archive")
+  assert.equal(git(f.root, "rev-parse", "HEAD"), logCommit)
+  assert.equal(git(f.root, "ls-files", "-s"), switchedIndex)
+  assert.match(check.step, /main/u)
+  assert.doesNotMatch(JSON.stringify(pending.route_around.steps), /--commit/u)
+  git(f.root, "switch", "-q", "main")
+  assert.equal(authorized(), true)
   await fs.appendFile(path.join(f.root, "t/brief.md"), "another writer's later edit\n")
   const index = git(f.root, "ls-files", "-s")
   const pushes = []
