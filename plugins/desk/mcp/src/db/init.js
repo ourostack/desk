@@ -1,30 +1,34 @@
 // SQLite index init.
 //
 // Opens (or creates) the search index, applies schema.sql idempotently and
-// returns a SQLite Database handle. The search engine opens it in
-// memory (`dbPath: ":memory:"`); without `dbPath` it is
-// `<deskRoot>/.state/desk-index.sqlite`.
+// returns a SQLite Database handle.
 
+import { createHash } from "node:crypto"
 import { readFileSync, mkdirSync, existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as path from "node:path"
 import Database from "./sqlite.js"
 import { ensureDeskIgnores } from "../util/desk-ignores.js"
 import { ensureCardGuard } from "../desk/card-commit-guard.js"
+import { TOMBSTONE_LEDGER_PATH } from "../artifacts/tombstones.js"
+import { deskPluginRoot } from "../package-metadata.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-/** Read the schema.sql file as a string. Exposed for tests + diagnostics. */
-function readSchemaSql() {
-  return readFileSync(path.join(__dirname, "schema.sql"), "utf-8")
-}
+const readSource = (rel) => readFileSync(path.join(__dirname, rel), "utf-8")
 
-/**
- * Resolve the on-disk path where the index DB lives for a given desk root.
- * Lives under `<root>/.state/` per desk-search-design §3.
- */
-export function indexDbPath(deskRoot) {
-  return path.join(deskRoot, ".state", "desk-index.sqlite")
+// What decides the index's contents, with the redaction ledger. Its hash names the file, so Desk versions that index differently, running side by side, never share one.
+const SOURCES = ["schema.sql", "../indexer/index.js", "../indexer/discover.js", "../indexer/exclusions.js", "../indexer/chunk.js", "../indexer/text-hash.js", "../desk/freshness.js", "../artifacts/tombstones.js"]
+let version = null
+
+/** The index file in a desk's state folder. */
+export function indexDbPath(stateDir) {
+  if (version === null) {
+    const ledger = path.join(deskPluginRoot(), TOMBSTONE_LEDGER_PATH)
+    const hash = SOURCES.reduce((sum, rel) => sum.update(readSource(rel)), createHash("sha256"))
+    version = hash.update(existsSync(ledger) ? readFileSync(ledger) : "").digest("hex").slice(0, 12)
+  }
+  return path.join(stateDir, `desk-index-${version}.sqlite`)
 }
 
 /**
@@ -37,7 +41,7 @@ export function indexDbPath(deskRoot) {
  * @returns {import("./sqlite.js").Database}
  */
 export function openDb(deskRoot, opts = {}) {
-  const dbPath = opts.dbPath ?? indexDbPath(deskRoot)
+  const dbPath = opts.dbPath ?? indexDbPath(path.join(deskRoot, ".state"))
   const dbDir = path.dirname(dbPath)
   if (!existsSync(dbDir)) {
     mkdirSync(dbDir, { recursive: true })
@@ -49,26 +53,20 @@ export function openDb(deskRoot, opts = {}) {
   }
   const db = new Database(dbPath)
   try {
-    // foreign_keys lets ON DELETE CASCADE actually cascade. WAL and FULL matter only for an index on disk.
+    // Sessions share the file, and WAL lets them read while one writes. Only creating it waits here; SQLite's wait stops the whole process, so a later write that finds the file busy fails at once and the indexer retries it.
+    db.pragma("busy_timeout = 5000")
     db.pragma("journal_mode = WAL")
-    db.pragma("synchronous = FULL")
+    db.pragma("synchronous = NORMAL")
+    // foreign_keys lets ON DELETE CASCADE actually cascade.
     db.pragma("foreign_keys = ON")
-    runMigrations(db)
+    db.exec(readSource("schema.sql"))
+    db.pragma("busy_timeout = 20")
   } catch (error) {
     // An unreadable database fails on the first pragma, after the handle is open. Windows will not rename or delete a file that is still open, so the quarantine that moves a corrupt index aside would fail while the handle waits for garbage collection.
     try { db.close() } catch { /* the original error is the one to report */ }
     throw error
   }
   return db
-}
-
-/** Apply schema.sql; every statement is idempotent (IF NOT EXISTS). */
-export function runMigrations(db) {
-  db.exec(readSchemaSql())
-  const cols = new Set(db.prepare("PRAGMA table_info(docs)").all().map((col) => col.name))
-  for (const col of ["snapshot_date", "log_entries"]) {
-    if (!cols.has(col)) db.exec(`ALTER TABLE docs ADD COLUMN ${col} TEXT`)
-  }
 }
 
 /** Clean shutdown — close DB handle. Safe to call multiple times. */

@@ -28,7 +28,7 @@ async function fixture(t) {
   const prepare = Database.prototype.prepare
   t.mock.method(Database.prototype, "prepare", function (sql, ...args) {
     // This statement belongs to the engine's index transaction, not the direct corpus.
-    if (fault && sql === "SELECT id, path, hash, updated_at, snapshot_date, log_entries FROM docs") {
+    if (fault && sql.startsWith("SELECT path, hash, ")) {
       beforeFault()
       throw fault
     }
@@ -130,10 +130,6 @@ test("GivenIndexFailure_WhenRequestNeedsUnsupportedSemantics_ItDoesNotFallBack",
   {
     const error = fail("SQLITE_IOERR")
     await assert.rejects(router.lexical({ deskRoot, kind: "unsupported", query: "seedword" }), actual => actual === error)
-  }
-  {
-    const error = fail("SQLITE_IOERR")
-    await assert.rejects(engine.semantic({ kind: "recall", topic: "seedword" }), actual => actual === error)
   }
   const error = fail("SQLITE_IOERR")
   await assert.rejects(engine.reindex(), actual => actual === error)
@@ -346,6 +342,7 @@ test("GivenRefreshOverlapsIndexFailure_WhenItsCorpusIsDenied_ItCannotClearNewerF
       const denied = Object.assign(new Error("synthetic concurrent corpus refusal"), { code: "EACCES" })
       let deny = false
       let failPin = true
+      let gated = stage !== "planning"
       st.mock.method(fs, "readFile", async function (file, ...args) {
         if (file === featured) {
           searchReached()
@@ -356,7 +353,9 @@ test("GivenRefreshOverlapsIndexFailure_WhenItsCorpusIsDenied_ItCannotClearNewerF
         return readFile.call(this, file, ...args)
       })
       st.mock.method(fs, "stat", async function (file, ...args) {
-        if (stage !== "planning" && file === target) {
+        // Only the refresh waits: the older search's own file read comes after it and is refused.
+        if (gated && file === target) {
+          gated = false
           refreshReached()
           await refreshGate
         }
@@ -387,4 +386,16 @@ test("GivenRefreshOverlapsIndexFailure_WhenItsCorpusIsDenied_ItCannotClearNewerF
       assert.equal(engine.searchStatus().lexical_backend, "unavailable")
     })
   }
+})
+
+test("GivenIndexFailure_WhenRecallRuns_ItAnswersFromFilesAndSaysSo", async (t) => {
+  const { engine, fail, restore } = await fixture(t)
+  fail("SQLITE_BUSY")
+  const recall = await engine.semantic({ kind: "recall", topic: "seedword" })
+  assert.deepEqual(recall.results.map(row => [row.path, row.match]), [["work/one/task.md", "exact_words"]])
+  assert.equal(recall.search_mode, "exact_words")
+  assert.match(recall.note, /index is unavailable/u)
+  restore()
+  assert.equal((await engine.semantic({ kind: "recall", topic: "seedword" })).results.length, 1)
+  assert.equal(engine.searchStatus().state, "exact_words_only")
 })

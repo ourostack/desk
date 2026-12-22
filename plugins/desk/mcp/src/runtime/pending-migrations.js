@@ -42,9 +42,7 @@ import * as path from "node:path"
 import { diffStagedPaths, formatDeskProblem, formatIndexDriftProblem, snapshotStagedPaths } from "./index-drift.js"
 import { isWslRelay, resolveBash } from "../util/bash.js"
 import { isGitRepository } from "../util/git-stage.js"
-import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
-import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
-import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
+import { axCli } from "./ax-cli.js"
 
 // All Detect blocks together, plus any Safety check and Migrate the hook runs,
 // get this long. The Copilot hook has 5 s in all and the registry's boot
@@ -581,6 +579,7 @@ export function agencyMigrationRoots({ home, engine = "copilot" }) {
  * through unchanged.
  */
 export async function runMigrationCli({ argv, env = process.env, io, pluginRoot, cwd, spawn, spawnGit = spawnSync, home = env.HOME || os.homedir() }) {
+  const { AxError, defineCli, defineCommand, runCli } = axCli()
   const cli = defineCli({
     name: "migrations",
     about: ["Runs Desk's own session-start migrations, and names the folders other plugins' migrations are read from."],

@@ -3,7 +3,10 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { existsSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
+import { StatementSync } from "node:sqlite"
 import * as path from "node:path"
+import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
+import { closeDb, indexDbPath, openDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { createSearchEngine, SEARCH_WORDING } from "../../../../../plugins/desk/mcp/src/search/engine.js"
 import { loadEmbedder } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { mkTempDeskRoot, writeFile } from "../tools/_search_helpers.js"
@@ -326,13 +329,12 @@ test("a new server on a desk whose vectors are stored answers its first recall b
   assert.deepEqual(second.calls, ["automobile"])
 })
 
-test("model and in-memory index evict when idle, preserve searchStatus, and rebuild transparently on next search (#2308, #2370)", async (t) => {
+test("the model is dropped when idle, searchStatus is kept, and the next recall loads it again (#2308, #2370)", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
   const counter = countingModel()
   let loads = 0
   const engine = engineFor(t, deskRoot, {
     modelIdleMs: 25,
-    indexIdleMs: 60,
     watch: () => ({ close() {} }),
     loadModel: async (opts) => { loads += 1; return counter.loadModel(opts) },
   })
@@ -341,9 +343,9 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   assert.equal(loads, 1)
   assert.equal(engine.searchStatus().state, "ready")
 
-  // Wait for model eviction first, then full index eviction.
+  // Wait for model eviction.
   await new Promise((resolve) => setTimeout(resolve, 110))
-  // Status still reports ready from cached counts without waking the index or reloading the model.
+  // Status still reports ready without reloading the model.
   assert.deepEqual(engine.searchStatus(), {
     state: "ready",
     message: SEARCH_WORDING.ready,
@@ -353,7 +355,7 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   })
   assert.equal(loads, 1)
 
-  // A subsequent lexical search rebuilds the index without reloading the model.
+  // An exact-word search does not need the model.
   const lex = await engine.lexical({ query: "soup" })
   assert.deepEqual(lex.results.map((r) => r.path), ["food/task-b/task.md"])
   await engine.settled()
@@ -365,8 +367,8 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   assert.equal(rec.search_mode, "meaning")
   assert.equal(rec.results[0].path, "cars/task-a/task.md")
 
-  // Idle timers disabled when <= 0; closing an engine whose DB was never opened or already evicted succeeds cleanly.
-  const disabled = engineFor(t, deskRoot, { semantic: "unsupported", modelIdleMs: 0, indexIdleMs: 0, watch: () => ({ close() {} }) })
+  // The idle timer is off when <= 0; closing an engine whose index was never opened succeeds cleanly.
+  const disabled = engineFor(t, deskRoot, { semantic: "unsupported", modelIdleMs: 0, watch: () => ({ close() {} }) })
   await disabled.lexical({ query: "car" })
   const unopened = createSearchEngine({ deskRoot, semantic: "unsupported", watch: () => ({ close() {} }), cleanup: () => ({ removed: false, bytes: 0 }) })
   await unopened.close()
@@ -375,7 +377,6 @@ test("model and in-memory index evict when idle, preserve searchStatus, and rebu
   let releaseLoad
   const busy = engineFor(t, deskRoot, {
     modelIdleMs: 10,
-    indexIdleMs: 15,
     watch: () => ({ close() {} }),
     loadModel: () => new Promise((resolve) => { releaseLoad = () => resolve(counter.loadModel({ stateDir: path.join(deskRoot, ".state") })) }),
   })
@@ -432,4 +433,194 @@ test("closing a search engine aborts an in-flight model download and does not re
   const afterClose = await late.semantic({ kind: "recall", topic: "car" })
   assert.equal(afterClose.search_mode, "exact_words")
   assert.equal(calls, 1, "a closed engine must never start a new model load")
+})
+
+test("sessions on a desk share one index file: a later one rereads only what changed since, and starting together is harmless", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP, "garden/task-c/task.md": GARDEN })
+  const quiet = { semantic: "unsupported", watch: () => ({ close() {} }) }
+  const paths = async (engine, query) => (await engine.lexical({ query })).results.map((result) => result.path)
+
+  const together = Array.from({ length: 4 }, () => engineFor(t, deskRoot, quiet))
+  for (const found of await Promise.all(together.map((engine) => paths(engine, "soup")))) assert.deepEqual(found, ["food/task-b/task.md"])
+  const db = openDb(deskRoot)
+  t.after(() => closeDb(db))
+  assert.equal(db.prepare("SELECT COUNT(*) FROM docs").pluck().get(), 3)
+  assert.equal(db.prepare("SELECT COUNT(*) FROM chunks").pluck().get(), db.prepare("SELECT COUNT(DISTINCT doc_id || '/' || chunk_index) FROM chunks").pluck().get())
+
+  await writeFile(deskRoot, "food/task-b/task.md", SOUP.replace(/soup/giu, "goulash"))
+  await fs.rm(path.join(deskRoot, "garden/task-c/task.md"))
+  const read = []
+  const originalReadFile = fs.readFile
+  t.mock.method(fs, "readFile", function (file, ...args) {
+    if (String(file).endsWith("task.md")) read.push(path.relative(deskRoot, file))
+    return originalReadFile.call(this, file, ...args)
+  })
+  const later = engineFor(t, deskRoot, quiet)
+  assert.deepEqual(await paths(later, "goulash"), ["food/task-b/task.md"])
+  assert.deepEqual(read, [path.join("food", "task-b", "task.md")], "only the changed file is read")
+  assert.equal(db.prepare("SELECT COUNT(*) FROM docs").pluck().get(), 2, "the deleted file left the index")
+  assert.deepEqual(await paths(together[0], "goulash"), ["food/task-b/task.md"], "a session already running answers from the same index")
+})
+
+test("a damaged index file is built again from the desk's files, before a session opens it or while it is in use", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const stateDir = path.join(deskRoot, ".state")
+  await fs.mkdir(stateDir, { recursive: true })
+  await fs.writeFile(indexDbPath(stateDir), "not a database, but long enough to be read as one".repeat(100))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const soup = async () => (await engine.lexical({ query: "soup" })).results.map((result) => result.path)
+  assert.deepEqual(await soup(), ["food/task-b/task.md"])
+
+  const prepare = Database.prototype.prepare
+  let damaged = true
+  t.mock.method(Database.prototype, "prepare", function (sql, ...args) {
+    if (damaged && this.name === indexDbPath(stateDir)) {
+      damaged = false
+      throw Object.assign(new Error("database disk image is malformed"), { code: "SQLITE_CORRUPT" })
+    }
+    return prepare.call(this, sql, ...args)
+  })
+  assert.deepEqual(await soup(), ["food/task-b/task.md"], "answered from the files")
+  assert.equal(engine.searchStatus().index_error, "SQLITE_CORRUPT")
+  assert.deepEqual(await soup(), ["food/task-b/task.md"], "answered from the index built again")
+  assert.equal(engine.searchStatus().state, "exact_words_only")
+})
+
+test("a session that cannot write the desk's state folder keeps its own index in memory", async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  await fs.mkdir(indexDbPath(path.join(deskRoot, ".state")), { recursive: true })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  assert.deepEqual((await engine.lexical({ query: "soup" })).results.map((result) => result.path), ["food/task-b/task.md"])
+
+  // An index another session made, in a folder this one may only read.
+  const shared = await desk({ "food/task-b/task.md": SOUP })
+  const readOnly = engineFor(t, shared, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  await readOnly.lexical({ query: "soup" })
+  const exec = Database.prototype.exec
+  t.mock.method(Database.prototype, "exec", function (sql) {
+    if (sql === "BEGIN IMMEDIATE" && this.name !== ":memory:") throw Object.assign(new Error("attempt to write a readonly database"), { code: "SQLITE_READONLY" })
+    return exec.call(this, sql)
+  })
+  await writeFile(shared, "food/task-b/task.md", SOUP.replace(/soup/giu, "goulash"))
+  readOnly.noteChange("food/task-b/task.md")
+  assert.deepEqual((await readOnly.lexical({ query: "goulash" })).results.map((result) => result.path), ["food/task-b/task.md"])
+})
+
+test("while another session writes, a write waits its turn without blocking the server, and rereads only the changed file", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  await engine.lexical({ query: "soup" })
+  const other = openDb(deskRoot)
+  t.after(() => closeDb(other))
+  other.exec("BEGIN IMMEDIATE")
+  await writeFile(deskRoot, "food/task-b/task.md", SOUP.replace(/soup/giu, "goulash"))
+  engine.noteChange("food/task-b/task.md")
+  let turns = 0
+  const timer = setInterval(() => { turns += 1; if (turns === 20) other.exec("COMMIT") }, 5)
+  t.after(() => clearInterval(timer))
+  assert.deepEqual((await engine.lexical({ query: "goulash" })).results.map((result) => result.path), ["food/task-b/task.md"])
+  assert.ok(turns >= 20, "the event loop kept running while the write waited")
+  assert.equal(engine.searchStatus().state, "exact_words_only", "waiting is not a failure")
+})
+
+test("damaged vectors leave the shared index alone: searches and recall answer by exact words", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, countingModel())
+  await engine.reindex()
+  await engine.settled()
+  const inode = async () => (await fs.stat(indexDbPath(path.join(deskRoot, ".state")))).ino
+  const before = await inode()
+  const vectors = new Database(path.join(deskRoot, ".state", "desk-vectors.sqlite"))
+  vectors.exec("DROP TABLE vectors")
+  vectors.close()
+  engine.noteChange("food/task-b/task.md")
+  assert.deepEqual((await engine.lexical({ query: "soup" })).results.map((result) => result.path), ["food/task-b/task.md"])
+  assert.equal((await engine.semantic({ kind: "recall", topic: "soup" })).results[0].path, "food/task-b/task.md")
+  await engine.settled()
+  assert.equal(await inode(), before)
+  assert.equal(engine.searchStatus().sections_ready, 0)
+})
+
+test("an index that fails while recall waits for the model, or during a refresh, is rebuilt before it is used", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/notes.md": "# Soup\n\nBarley soup.\n" })
+  assert.equal(spawnSync("git", ["init", "-q", deskRoot]).status, 0)
+  let release
+  const engine = engineFor(t, deskRoot, { modelWaitMs: 60_000, watch: () => ({ close() {} }), loadModel: () => new Promise((resolve) => { release = resolve }) })
+  await engine.lexical({ query: "soup" })
+  let onPrepare = () => {}
+  const prepare = Database.prototype.prepare
+  t.mock.method(Database.prototype, "prepare", function (sql, ...args) {
+    onPrepare(sql)
+    return prepare.call(this, sql, ...args)
+  })
+  const failOnce = (start) => (sql) => {
+    if (!sql.startsWith(start)) return
+    onPrepare = () => {}
+    throw Object.assign(new Error("database disk image is malformed"), { code: "SQLITE_CORRUPT" })
+  }
+
+  const recall = engine.semantic({ kind: "recall", topic: "soup" })
+  await until(() => release !== undefined)
+  onPrepare = failOnce("SELECT path, hash, ")
+  engine.noteChange("food/task-b/notes.md")
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  release(null)
+  assert.deepEqual((await recall).results.map((result) => result.path), ["food/task-b/notes.md"])
+
+  // Status finds the damage while a full refresh, its reading done, asks Git for dates.
+  let status
+  onPrepare = (sql) => {
+    if (sql.startsWith("DELETE FROM docs")) setImmediate(() => {
+      onPrepare = failOnce("SELECT COUNT(DISTINCT text_hash)")
+      status = engine.searchStatus()
+    })
+  }
+  engine.noteChange(".gitignore")
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  assert.equal(status.state, "index_unavailable")
+  assert.notEqual(engine.searchStatus().state, "index_unavailable")
+  release(null)
+})
+
+test("sections saved to a vectors file that is replaced during the pass are embedded again", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const model = countingModel()
+  let damage = null
+  const get = StatementSync.prototype.get
+  const engine = engineFor(t, deskRoot, { ...model, batchSize: 1, loadModel: async (options) => {
+    const loaded = await model.loadModel(options)
+    // The first check after a save finds the damage.
+    return { ...loaded, embed: (text) => { damage ??= Object.assign(new Error("database disk image is malformed"), { code: "ERR_SQLITE_ERROR", errcode: 11 }); return loaded.embed(text) } }
+  } })
+  t.mock.method(StatementSync.prototype, "get", function (...args) {
+    if (damage instanceof Error && this.sourceSQL.startsWith("SELECT 1 FROM vectors")) {
+      const error = damage
+      damage = false
+      throw error
+    }
+    return get.apply(this, args)
+  })
+  await engine.reindex()
+  await engine.settled()
+  assert.equal(damage, false)
+  assert.equal(engine.searchStatus().state, "ready")
+})
+
+test("an index that cannot be opened for now is answered from the files; a fault in Desk's own SQL is thrown", async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const exec = Database.prototype.exec
+  const busy = t.mock.method(Database.prototype, "exec", function (sql) {
+    if (sql.includes("CREATE TABLE") && this.name !== ":memory:") throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
+    return exec.call(this, sql)
+  })
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  assert.equal(engine.searchStatus().index_error, "SQLITE_BUSY")
+  busy.mock.restore()
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  assert.equal(engine.searchStatus().state, "exact_words_only")
+
+  const fault = Object.assign(new Error("no such column"), { code: "SQLITE_ERROR" })
+  t.mock.method(Database.prototype, "prepare", () => { throw fault })
+  assert.throws(() => engine.searchStatus(), fault)
 })

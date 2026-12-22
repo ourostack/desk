@@ -14,6 +14,6 @@ test("status's direct API defaults its context without provisioning missing stat
   assert.equal(body.status, "ok")
   assert.equal(body.root.path, root)
   assert.deepEqual(body.write_scope, { mode: "workspace", person: null, relative_path: "." })
-  assert.equal(existsSync(indexDbPath(root)), false)
+  assert.equal(existsSync(indexDbPath(path.join(root, ".state"))), false)
   assert.deepEqual(readdirSync(root), [])
 })

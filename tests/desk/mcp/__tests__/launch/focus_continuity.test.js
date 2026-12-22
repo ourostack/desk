@@ -72,7 +72,7 @@ const harbor = { track: "ops", slug: "harbor-lights" }
 const update = (session, task = harbor) => session.call("task_update", { ...task, status: "paused" })
 
 // The product files and card bytes, by hash, so a failure names the file and not 30 MB of model weights. The search index's SQLite files and the downloaded embedding model are runtime cache that a server may touch at any time, so they alone are left out.
-const RUNTIME_CACHE = [/^\.state\/desk-vectors\.sqlite(?:-shm|-wal|-journal)?$/u, /^\.state\/embedding-model(?:\/|$)/u]
+const RUNTIME_CACHE = [/^\.state\/desk-(?:index-[0-9a-f]+|vectors)\.sqlite(?:-shm|-wal|-journal)?$/u, /^\.state\/embedding-model(?:\/|$)/u]
 
 function snapshotDesk(fixture) {
   const files = []

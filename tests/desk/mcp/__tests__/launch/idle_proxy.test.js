@@ -524,7 +524,7 @@ test("runIdleProxy starts index.js under the chosen Node with the host's own pid
   const started = runIdleProxy({ ...common(), env: { A: "1" } })
   assert.equal(started.error, null)
   assert.equal(started.proxy.running(), true)
-  assert.deepEqual(calls[0].slice(0, 2), ["/node", ["/mcp/index.js", "--root", "/d"]])
+  assert.deepEqual(calls[0].slice(0, 2), ["/node", ["--max-semi-space-size=4", "/mcp/index.js", "--root", "/d"]])
   assert.deepEqual(calls[0][2].stdio, ["pipe", "pipe", "inherit", "ipc"])
   assert.match(calls[0][2].env.DESK_FOCUS_HANDOFF_TOKEN, /^[0-9a-f]{32}$/u)
   runIdleProxy({ ...common(), env: { DESK_FOCUS_HANDOFF_TOKEN: "inherited" } })
@@ -552,7 +552,7 @@ test("bootstrap.cjs runs the proxy when its own Node is the right one, index.js 
   })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(spawns.length, 1)
-  assert.deepEqual(spawns[0][1], [path.join(path.dirname(bootstrapPath), "index.js"), "--root", "/d"])
+  assert.deepEqual(spawns[0][1], ["--max-semi-space-size=4", path.join(path.dirname(bootstrapPath), "index.js"), "--root", "/d"])
   void proxied
 
   const inProcess = []
@@ -665,7 +665,7 @@ test("the idle proxy starts each new server from the chosen Desk, keeps a plugin
     spawn: (...call) => { calls.push(call); return Object.assign(new EventEmitter(), { stdin: new EventEmitter(), stdout: new PassThrough(), kill() {} }) },
   })
   run({})
-  assert.deepEqual(calls[0][1], ["/new/mcp/index.js", "--root", "/d"])
+  assert.deepEqual(calls[0][1], ["--max-semi-space-size=4", "/new/mcp/index.js", "--root", "/d"])
   assert.equal(calls[0][2].env.DESK_PLUGIN_ROOT, "/new")
   assert.match(logs.join(""), /running Desk 3\.2\.290 from \/new/u)
   run({ DESK_PLUGIN_ROOT: "/own" })
@@ -674,10 +674,10 @@ test("the idle proxy starts each new server from the chosen Desk, keeps a plugin
   assert.equal(calls[2][2].env.DESK_PLUGIN_ROOT, "/pinned", "a root the host set that exists stays")
   choice = null
   run({})
-  assert.equal(calls[3][1][0], "/own/mcp/index.js")
+  assert.equal(calls[3][1][1], "/own/mcp/index.js")
   choice = new Error("scan failed")
   run({})
-  assert.equal(calls[4][1][0], "/own/mcp/index.js")
+  assert.equal(calls[4][1][1], "/own/mcp/index.js")
 })
 
 test("a session whose own Desk folder was removed keeps working: the next server runs the newest installed copy of the same Desk", () => {
@@ -1434,7 +1434,7 @@ test("selecting a non-current Node runs under the idle proxy and checks newestDe
   })
   assert.equal(spawns.length, 1)
   assert.equal(spawns[0][0], fakeSelected, "the proxy spawns the selected non-current Node")
-  assert.equal(spawns[0][1][0], path.join(s.mcp("newer"), "index.js"), "newestDesk checks engines and ABI against the selected Node (24/137), not current (22/127)")
+  assert.equal(spawns[0][1][1], path.join(s.mcp("newer"), "index.js"), "newestDesk checks engines and ABI against the selected Node (24/137), not current (22/127)")
   assert.match(logs.join(""), /running Desk 3\.2\.290/u)
 })
 
@@ -1513,7 +1513,7 @@ test("a failing newer sibling copy falls back to the bundled Desk without failin
     setTimer: () => 1,
     clearTimer() {},
     spawn: (node, argv) => {
-      spawns.push([node, argv[0]])
+      spawns.push([node, argv[1]])
       const c = new EventEmitter()
       c.pid = 200 + children.length
       c.written = []
@@ -1577,7 +1577,7 @@ test("a newer sibling copy that crashes during tools/list or after an idle stop 
     setTimer: () => 1,
     clearTimer() {},
     spawn: (node, argv) => {
-      spawns.push(argv[0])
+      spawns.push(argv[1])
       const c = new EventEmitter()
       c.pid = 300 + children.length
       c.written = []
@@ -1738,7 +1738,7 @@ test("a broken selected Node falls back to the compatible current Node on sync t
     exit() {},
     kill() {},
     spawn: (node, argv) => {
-      bootSpawns.push([node, argv[0]])
+      bootSpawns.push([node, argv[1]])
       const c = new EventEmitter()
       c.pid = 400 + bootChildren.length
       c.written = []

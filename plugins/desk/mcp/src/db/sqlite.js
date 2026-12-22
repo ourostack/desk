@@ -16,6 +16,7 @@ const SQLITE_ERROR_CODES = Object.freeze({
   8: "SQLITE_READONLY",
   10: "SQLITE_IOERR",
   11: "SQLITE_CORRUPT",
+  13: "SQLITE_FULL",
   14: "SQLITE_CANTOPEN",
   19: "SQLITE_CONSTRAINT",
   26: "SQLITE_NOTADB",
@@ -123,7 +124,8 @@ export class Database {
     return (...args) => {
       const depth = this._txDepth
       const savepoint = `desk_sp_${depth}`
-      this.exec(depth === 0 ? "BEGIN" : `SAVEPOINT ${savepoint}`)
+      // IMMEDIATE takes the write turn up front: a transaction that read first could not wait for another session's write.
+      this.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT ${savepoint}`)
       this._txDepth = depth + 1
       try {
         const result = fn(...args)

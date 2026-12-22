@@ -1,26 +1,35 @@
 // index.js — builds the exact-word search index.
 //
-// Walks the desk root, parses each doc, hash-compares to the existing index,
-// re-chunks and upserts on change, and refreshes refs_graph. Idempotent:
-// running it twice on a clean tree reindexes nothing. Section vectors are not
-// made here; the search engine (src/search/engine.js) embeds sections by their
-// text_hash in the background.
+// Lists the desk's documents and reads only those whose size or modification
+// time differs from the index, a batch at a time, so a rebuild holds little in
+// memory. The index file is shared by every session on the desk: each batch is
+// one short transaction, any session may run it at any time, and running it
+// twice changes nothing. Section vectors are not made here; the search engine
+// (src/search/engine.js) embeds sections by their text_hash in the background.
 
+import { statSync } from "node:fs"
 import { openDb, closeDb } from "../db/init.js"
 import { isTombstoned, loadTombstoneLedger } from "../artifacts/tombstones.js"
-import { discover } from "./discover.js"
+import { describeFiles, listFiles, populateFileUpdatedAt } from "./discover.js"
 import { chunkBody } from "./chunk.js"
-import { computeRefs } from "./refs.js"
 import { chunkTextHash } from "./text-hash.js"
+
+// Documents read at a time, and written in one transaction.
+const BATCH = 500
+const WRITE = 50
+const BUSY_WAIT_MS = 3000
 
 /**
  * Run the indexer against `deskRoot` and return a summary.
  *
  * @param {string} deskRoot
  * @param {object} [opts]
- * @param {object} [opts.db] — reuse an already-open DB handle (the search engine's in-memory one).
+ * @param {object} [opts.db] — reuse an already-open DB handle (the search engine's).
  * @param {string} [opts.dbPath] — override DB path (tests).
  * @param {object} [opts.tombstones] — `{ pluginRoot }` whose redaction ledger keeps documents out of the index.
+ * @param {Iterable<string>} [opts.changed] — look at these desk-relative paths only, not the whole desk.
+ * @param {boolean} [opts.reread] — read every document, even one whose size and time match the index.
+ * @param {boolean} [opts.strict] — reject when a file cannot be read, instead of leaving it out.
  * @param {AbortSignal} [opts.signal]
  * @returns {Promise<{ docs_indexed: number, docs_skipped: number,
  *                     docs_removed: number, docs_tombstoned: number,
@@ -40,48 +49,93 @@ export async function rebuildIndex(deskRoot, opts = {}) {
 
   try {
     throwIfAborted(opts.signal)
-    const discoveredRaw = await discover(deskRoot, { signal: opts.signal })
+    const read = { signal: opts.signal, strict: opts.strict === true }
     const tombstones = await loadTombstoneLedger({ pluginRoot: opts.tombstones?.pluginRoot })
-    const discovered = discoveredRaw.filter((doc) => !isTombstoned(tombstones, doc))
-    summary.docs_tombstoned = discoveredRaw.length - discovered.length
-    throwIfAborted(opts.signal)
-    const discoveredByPath = new Map(discovered.map((d) => [d.path, d]))
-
-    db.transaction(() => {
-      const existing = db.prepare("SELECT id, path, hash, updated_at, snapshot_date, log_entries FROM docs").all()
-      const existingByPath = new Map(existing.map((row) => [row.path, row]))
-      const delStmt = db.prepare("DELETE FROM docs WHERE path = ?")
-      for (const row of existing) {
-        throwIfAborted(opts.signal)
-        if (!discoveredByPath.has(row.path)) {
-          delStmt.run(row.path)
-          summary.docs_removed += 1
-        }
+    const known = new Map(db.prepare("SELECT path, hash, mtime, size, updated_at FROM docs").all().map((row) => [row.path, row]))
+    const files = await listFiles(deskRoot, { ...read, changed: opts.changed })
+    const found = new Set(files.map((file) => file.path))
+    const gone = [...(opts.changed ?? known.keys())].filter((rel) => !found.has(rel))
+    const stale = []
+    const undated = []
+    for (const file of files) {
+      const row = known.get(file.path)
+      if (opts.reread || !matches(row, file)) stale.push(file)
+      else {
+        summary.docs_skipped += 1
+        // Dated by its modification time, for want of a commit then: Git may have one by now.
+        if (!opts.changed && row.updated_at === new Date(row.mtime).toISOString()) undated.push({ ...row, frontmatter_updated: null })
       }
-      for (const doc of discovered) {
-        throwIfAborted(opts.signal)
-        const encodedLogEntries = doc.log_entries?.length ? JSON.stringify(doc.log_entries) : null
-        const prev = existingByPath.get(doc.path)
-        if (
-          prev &&
-          prev.hash === doc.hash &&
-          prev.updated_at === doc.updated_at &&
-          prev.snapshot_date === (doc.snapshot_date ?? null) &&
-          prev.log_entries === encodedLogEntries
-        ) {
-          summary.docs_skipped += 1
-          continue
-        }
-        indexOneDoc(db, doc, encodedLogEntries, summary)
-        summary.docs_indexed += 1
-      }
-      refreshRefs(db, discovered)
-    })()
+    }
+    const stored = db.prepare("SELECT mtime, size FROM docs WHERE path = ?")
+    const remove = db.prepare("DELETE FROM docs WHERE path = ? AND mtime = ? AND size = ?")
+    // Only the row this run saw is dropped: another session may have indexed a newer copy since.
+    const drop = (rel) => {
+      const row = known.get(rel)
+      if (row) summary.docs_removed += Number(remove.run(rel, row.mtime, row.size).changes)
+    }
+    while (stale.length > 0 || gone.length > 0) {
+      // Sessions that start together read the same desk: a document another one has indexed by now is not read again.
+      const batch = stale.splice(0, BATCH).filter((file) => {
+        if (opts.reread || !matches(stored.get(file.path), file)) return true
+        summary.docs_skipped += 1
+        return false
+      })
+      const docs = new Map((await describeFiles(deskRoot, batch, read)).map((doc) => [doc.path, doc]))
+      do {
+        const files = batch.splice(0, WRITE)
+        await write(db, opts.signal, () => {
+          gone.splice(0).forEach(drop)
+          for (const file of files) {
+            const rel = file.path
+            const doc = docs.get(rel)
+            if (doc && isTombstoned(tombstones, doc)) summary.docs_tombstoned += 1
+            if (!doc || isTombstoned(tombstones, doc)) {
+              drop(rel)
+              continue
+            }
+            if ((!opts.reread && matches(stored.get(rel), file)) || changedSince(file)) {
+              summary.docs_skipped += 1
+              continue
+            }
+            indexOneDoc(db, doc, summary)
+            summary.docs_indexed += 1
+          }
+        })
+      } while (batch.length > 0)
+    }
+    await populateFileUpdatedAt(deskRoot, undated, opts.signal)
+    const dated = undated.filter((doc) => doc.updated_at !== known.get(doc.path).updated_at)
+    if (dated.length > 0) {
+      const date = db.prepare("UPDATE docs SET updated_at = ? WHERE path = ? AND mtime = ? AND size = ?")
+      await write(db, opts.signal, () => dated.forEach((doc) => date.run(doc.updated_at, doc.path, doc.mtime, doc.size)))
+    }
   } finally {
     if (ownsDb) closeDb(db)
   }
 
   return summary
+}
+
+// One short transaction. While another session is writing, it waits its turn without holding up this server's other work.
+async function write(db, signal, work) {
+  const giveUp = Date.now() + BUSY_WAIT_MS
+  for (;;) {
+    throwIfAborted(signal)
+    try {
+      return db.transaction(work)()
+    } catch (error) {
+      if (error.code !== "SQLITE_BUSY" || Date.now() > giveUp) throw error
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20 + Math.random() * 80))
+  }
+}
+
+const matches = (row, file) => row?.mtime === file.mtimeMs && row.size === file.size
+
+// The file was read before the write transaction began: if it has changed, the next run reads it, and a newer copy another session indexed meanwhile stays.
+function changedSince(file) {
+  const now = statSync(file.absPath, { throwIfNoEntry: false })
+  return now?.mtimeMs !== file.mtimeMs || now.size !== file.size
 }
 
 function throwIfAborted(signal) {
@@ -91,14 +145,14 @@ function throwIfAborted(signal) {
   throw err
 }
 
-function indexOneDoc(db, doc, encodedLogEntries, summary) {
+function indexOneDoc(db, doc, summary) {
   const chunks = chunkBody(doc.body).map((chunk) => ({ ...chunk, text_hash: chunkTextHash(chunk.text) }))
 
   const row = db.prepare(
     `INSERT INTO docs (path, kind, track, task_slug, status, schema_version,
-                       created_at, updated_at, snapshot_date, log_entries, hash, mtime, is_archived, frontmatter)
+                       created_at, updated_at, snapshot_date, log_entries, hash, mtime, size, is_archived, frontmatter)
      VALUES (@path, @kind, @track, @task_slug, @status, @schema_version,
-             @created_at, @updated_at, @snapshot_date, @log_entries, @hash, @mtime, @is_archived, @frontmatter)
+             @created_at, @updated_at, @snapshot_date, @log_entries, @hash, @mtime, @size, @is_archived, @frontmatter)
      ON CONFLICT(path) DO UPDATE SET
        kind=excluded.kind,
        track=excluded.track,
@@ -111,6 +165,7 @@ function indexOneDoc(db, doc, encodedLogEntries, summary) {
        log_entries=excluded.log_entries,
        hash=excluded.hash,
        mtime=excluded.mtime,
+       size=excluded.size,
        is_archived=excluded.is_archived,
        frontmatter=excluded.frontmatter
      RETURNING id`,
@@ -124,9 +179,10 @@ function indexOneDoc(db, doc, encodedLogEntries, summary) {
     created_at: doc.created_at,
     updated_at: doc.updated_at,
     snapshot_date: doc.snapshot_date ?? null,
-    log_entries: encodedLogEntries,
+    log_entries: doc.log_entries?.length ? JSON.stringify(doc.log_entries) : null,
     hash: doc.hash,
     mtime: doc.mtime,
+    size: doc.size,
     is_archived: doc.is_archived ? 1 : 0,
     frontmatter: JSON.stringify(doc.frontmatter),
   })
@@ -163,17 +219,4 @@ function sameChunk(row, chunk) {
     row.heading === chunk.heading &&
     row.start_offset === chunk.start_offset &&
     row.end_offset === chunk.end_offset
-}
-
-function refreshRefs(db, docs) {
-  const edges = computeRefs(docs)
-  db.exec("DELETE FROM refs_graph")
-  if (!edges.length) return
-  const lookup = db.prepare("SELECT id FROM docs WHERE path = ?")
-  const ins = db.prepare(
-    "INSERT OR IGNORE INTO refs_graph (src_doc_id, dst_doc_id, ref_kind) VALUES (?, ?, ?)",
-  )
-  for (const e of edges) {
-    ins.run(lookup.get(e.from).id, lookup.get(e.to).id, e.ref_kind)
-  }
 }

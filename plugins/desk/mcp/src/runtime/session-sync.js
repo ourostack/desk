@@ -20,8 +20,7 @@ import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { commitWaitingLogs } from "./append-lane.js"
-import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
-import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
+import { axCli } from "./ax-cli.js"
 
 const GIT_TIMEOUT_MS = 10_000
 // The whole sequence's own wall-clock budget: session start cannot afford an unbounded sync step, so each git call gets
@@ -324,6 +323,7 @@ async function runSync({
  */
 export async function runSessionSyncCli({ argv = process.argv.slice(2), env = process.env, io = process, syncFn = syncWorkspace } = {}) {
   let lines = ""
+  const { defineCli, defineCommand, runCli } = axCli()
   const cli = defineCli({
     name: "session-sync.js",
     about: ["Pulls the desk's remote into the bound desk at session start and prints a Desk problem block when it cannot."],

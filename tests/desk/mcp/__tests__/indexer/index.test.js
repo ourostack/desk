@@ -4,6 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
+import { spawnSync } from "node:child_process"
 
 import { rebuildIndex } from "../../../../../plugins/desk/mcp/src/indexer/index.js"
 import { openDb, closeDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
@@ -49,12 +50,6 @@ test("small fixture desk → expected doc + chunk counts", async () => {
     assert.equal(docCount, 4)
     const chunkCount = db.prepare("SELECT count(*) AS c FROM chunks").get().c
     assert.ok(chunkCount >= 4, `expected >=4 chunks; got ${chunkCount}`)
-
-    // refs_graph picked up planning_of + doing_of for the trackA/task-1
-    // task.
-    const refs = db.prepare("SELECT ref_kind FROM refs_graph").all().map((r) => r.ref_kind)
-    assert.ok(refs.includes("planning_of"), `refs=${refs.join(",")}`)
-    assert.ok(refs.includes("doing_of"), `refs=${refs.join(",")}`)
   } finally {
     closeDb(db)
   }
@@ -174,7 +169,7 @@ test("deleting a doc removes it from the index on next pass", async () => {
   }
 })
 
-test("a lexical failure rolls back deletions, earlier documents, chunks and refs", async () => {
+test("a lexical failure rolls back deletions, earlier documents and chunks", async () => {
   const root = await mkRoot()
   await w(root, "track/a/task.md", "# before")
   await w(root, "track/a/planning.md", "# plan")
@@ -182,7 +177,7 @@ test("a lexical failure rolls back deletions, earlier documents, chunks and refs
   const db = openDb(root)
   try {
     await rebuildIndex(root, { db })
-    const snapshot = () => ["docs", "chunks", "refs_graph"].map((table) =>
+    const snapshot = () => ["docs", "chunks"].map((table) =>
       db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all())
     const before = snapshot()
     await removeTree(path.join(root, "track", "removed"))
@@ -245,4 +240,33 @@ test("an edit rewrites only the sections that changed and drops sections that ar
     }
     assert.equal(rows().length, 2, "sections past the end of the shorter file are removed")
   } finally { closeDb(db) }
+})
+
+test("a file dated by its modification time takes its commit's time once Git has one", async () => {
+  const root = await mkRoot()
+  const git = (...args) => assert.equal(spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { env: { ...process.env, GIT_AUTHOR_DATE: "2020-01-02T03:04:05Z" } }).status, 0)
+  git("init", "-q")
+  await w(root, "trackA/task-1/doing.md", "# Doing\n")
+  const updated = () => {
+    const db = openDb(root)
+    try { return db.prepare("SELECT updated_at FROM docs").pluck().get() } finally { closeDb(db) }
+  }
+  await rebuildIndex(root)
+  assert.notEqual(updated().slice(0, 4), "2020")
+  git("add", "trackA")
+  git("commit", "-q", "-m", "doing")
+  await rebuildIndex(root)
+  assert.equal(updated(), "2020-01-02T03:04:05.000Z")
+})
+
+test("a document another session indexed after this one read the index is not read again", async (t) => {
+  const root = await mkRoot()
+  await w(root, "trackA/task-1/doing.md", "# Doing\n")
+  await rebuildIndex(root)
+  const db = openDb(root)
+  t.after(() => closeDb(db))
+  const prepare = db.prepare.bind(db)
+  db.prepare = (sql) => (sql.startsWith("SELECT path, hash, ") ? { all: () => [] } : prepare(sql))
+  const summary = await rebuildIndex(root, { db })
+  assert.deepEqual([summary.docs_indexed, summary.docs_skipped], [0, 1])
 })

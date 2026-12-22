@@ -62,8 +62,7 @@ import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUn
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
-import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
-import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
+import { axCli } from "./ax-cli.js"
 
 const GIT_TIMEOUT_MS = 10_000
 export const DEFAULT_DEBOUNCE_MS = 2000
@@ -1086,6 +1085,7 @@ function stripEmbeddedRecovery(rawDetail) {
  * saying what happened and exit 0. `runWorker` is a test seam.
  */
 export async function runSyncPushCli({ argv = process.argv.slice(2), env = process.env, runWorker = runPushWorker, io = process, spawnGit = spawnSync } = {}) {
+  const { defineCli, defineCommand, runCli } = axCli()
   const cli = defineCli({
     name: "sync-push.js",
     about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, skipped, handed off, or blocked)."],

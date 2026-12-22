@@ -14,9 +14,9 @@ import { mkTempRoot } from "../_temp_roots.js"
 async function deskWithCorruptIndex() {
   const root = await mkTempRoot("desk-corrupt-index-")
   writeFileSync(path.join(root, "task.md"), "# Harbor\n\nFerry log.\n")
-  mkdirSync(path.dirname(indexDbPath(root)), { recursive: true })
-  writeFileSync(indexDbPath(root), "SQLite format 3\u0000truncated")
-  writeFileSync(`${indexDbPath(root)}-wal`, "stale wal")
+  mkdirSync(path.dirname(indexDbPath(path.join(root, ".state"))), { recursive: true })
+  writeFileSync(indexDbPath(path.join(root, ".state")), "SQLite format 3\u0000truncated")
+  writeFileSync(`${indexDbPath(path.join(root, ".state"))}-wal`, "stale wal")
   return root
 }
 

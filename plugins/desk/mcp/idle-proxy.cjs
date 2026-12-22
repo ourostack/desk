@@ -786,7 +786,8 @@ function runIdleProxy(o) {
         stderr.write("[desk-mcp] idle proxy: running Desk " + newest.version + " from " + newest.pluginRoot + "\n");
       }
       var nodePath = usingFallbackNode ? o.fallbackNode : o.node;
-      return spawn(nodePath, [indexFile].concat(o.args), { stdio: ["pipe", "pipe", "inherit", "ipc"], env: childEnv, windowsHide: true });
+      // V8 lets short-lived objects fill 48 MB before it collects them, and a server that goes quiet after its start never gives that back. 4 MB spaces cost a start nothing measurable.
+      return spawn(nodePath, ["--max-semi-space-size=4", indexFile].concat(o.args), { stdio: ["pipe", "pipe", "inherit", "ipc"], env: childEnv, windowsHide: true });
     },
     onChildStartupFailed: function (reason) {
       if (lastNewestRoot !== null) {

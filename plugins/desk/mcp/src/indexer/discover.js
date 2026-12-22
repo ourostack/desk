@@ -97,46 +97,47 @@ function stripPersonPrefix(relPath) {
  *                    status, schema_version, created_at, updated_at,
  *                    hash, mtime, frontmatter, body }
  */
-// `cache` (from createDiscoverCache), kept by a long-lived caller, lets a file whose size and modification time are
-// unchanged be reused without reading it again, and lets `rediscover` update the list from changed paths alone.
-export function createDiscoverCache() {
-  return { docs: new Map(), rules: null }
+// Strict reads reject anything unreadable instead of leaving it out.
+export async function discover(deskRoot, { signal, strict = false } = {}) {
+  const results = await describeFiles(deskRoot, await listFiles(deskRoot, { signal, strict }), { signal, strict })
+  // Stable ordering — easier to reason about in tests and in CLI output.
+  return results.sort((a, b) => a.path.localeCompare(b.path))
 }
 
-// rebuildIndex calls discover itself, and its source is pinned by the shared artifacts' source hash, so a caller that
-// reaches discover through it hands over its cache here, just before that call; the next discover of `deskRoot` in the
-// same turn takes it. With `changed` (after a full run with that cache) it rereads only those paths.
-let handOver = null
-
-export function useForNextDiscover(deskRoot, cache, changed, { strict = false } = {}) {
-  handOver = deskRoot === null ? null : { deskRoot, cache, changed, strict }
-}
-
-// Recovery needs a complete fresh corpus: strict reads reject omissions instead of reusing cache or skipping failures.
-export async function discover(deskRoot, { signal, cache = null, strict = false } = {}) {
-  const handed = handOver?.deskRoot === deskRoot ? handOver : null
-  if (handed) handOver = null
-  strict ||= handed?.strict === true
-  if (handed?.changed && !strict) return rediscover(deskRoot, { cache: handed.cache, changed: handed.changed, signal })
-  cache = strict ? null : handed?.cache ?? cache
+/** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */
+export async function listFiles(deskRoot, { signal, strict, changed = null }) {
   throwIfAborted(signal)
+  const rules = await loadExclusionRules({ deskRoot })
+  let paths = []
+  if (changed === null) await walk(deskRoot, deskRoot, paths, signal, rules, strict)
+  else paths = [...changed].filter((rel) => inScope(rel, rules))
+  const files = []
+  for (const rel of paths) {
+    throwIfAborted(signal)
+    const absPath = path.join(deskRoot, ...rel.split("/"))
+    try {
+      const stat = await fs.stat(absPath)
+      if (stat.isFile()) files.push({ path: rel, absPath, mtimeMs: stat.mtimeMs, size: stat.size })
+    } catch (error) {
+      if (strict) throw error
+    }
+  }
+  return files
+}
+
+/** Reads and describes `files` from listFiles. A file that cannot be read is left out. */
+export async function describeFiles(deskRoot, files, { signal, strict }) {
   const results = []
-  const exclusionRules = await loadExclusionRules({ deskRoot })
-  await walk(deskRoot, deskRoot, results, signal, exclusionRules, cache?.docs ?? null, strict)
-  throwIfAborted(signal)
+  for (const file of files) {
+    const desc = await describeDoc(file, signal, strict)
+    if (desc) results.push(desc)
+  }
   await populateFileUpdatedAt(deskRoot, results, signal)
   throwIfAborted(signal)
-  if (cache) {
-    cache.rules = exclusionRules
-    const found = new Set(results.map((doc) => doc.path))
-    for (const rel of cache.docs.keys()) if (!found.has(rel)) cache.docs.delete(rel)
-  }
-  // Stable ordering — easier to reason about in tests and in CLI output.
-  results.sort((a, b) => a.path.localeCompare(b.path))
   return results
 }
 
-async function walk(deskRoot, dir, out, signal, exclusionRules, cache, strict) {
+async function walk(deskRoot, dir, out, signal, exclusionRules, strict) {
   throwIfAborted(signal)
   let entries
   try {
@@ -157,50 +158,22 @@ async function walk(deskRoot, dir, out, signal, exclusionRules, cache, strict) {
       const sub = path.join(dir, name)
       const relDir = toDeskPath(path.relative(deskRoot, sub))
       if (shouldSkipDirectory(relDir, exclusionRules)) continue
-      await walk(deskRoot, sub, out, signal, exclusionRules, cache, strict)
+      await walk(deskRoot, sub, out, signal, exclusionRules, strict)
       continue
     }
     if (!ent.isFile()) continue
     if (name.endsWith(".bak")) continue
     if (!name.endsWith(".md")) continue
 
-    const abs = path.join(dir, name)
-    const rel = toDeskPath(path.relative(deskRoot, abs))
+    const rel = toDeskPath(path.relative(deskRoot, path.join(dir, name)))
     if (isExcluded(rel, exclusionRules)) continue
     if (!isIndexable(rel)) continue
-
-    const desc = cache ? await describeCached(deskRoot, abs, rel, signal, cache) : await describeDoc(deskRoot, abs, rel, signal, strict)
-    if (desc) out.push(desc)
+    out.push(rel)
   }
 }
 
-async function describeCached(deskRoot, abs, rel, signal, cache) {
-  let stat
-  try {
-    stat = await fs.stat(abs)
-  } catch {
-    return null
-  }
-  const hit = cache.get(rel)
-  if (hit?.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.desc
-  const desc = await describeDoc(deskRoot, abs, rel, signal)
-  if (desc) cache.set(rel, { mtimeMs: stat.mtimeMs, size: stat.size, desc })
-  return desc
-}
-
-/** After a full `discover` with `cache`: the same list, rereading only the desk-relative `.md` paths in `changed`. */
-async function rediscover(deskRoot, { cache, changed, signal }) {
-  const reread = []
-  for (const rel of changed) {
-    const desc = inScope(rel, cache.rules) ? await describeCached(deskRoot, path.join(deskRoot, ...rel.split("/")), rel, signal, cache.docs) : null
-    if (desc === null) cache.docs.delete(rel)
-    else reread.push(desc)
-  }
-  await populateFileUpdatedAt(deskRoot, reread, signal)
-  return [...cache.docs.values()].map((entry) => entry.desc).sort((a, b) => a.path.localeCompare(b.path))
-}
-
-async function populateFileUpdatedAt(deskRoot, docs, signal) {
+/** Sets `updated_at` on each of `docs` whose frontmatter gives none: its last commit's time, or its modification time while it has changes Git does not hold. */
+export async function populateFileUpdatedAt(deskRoot, docs, signal) {
   const needingFallback = docs.filter((doc) => doc.frontmatter_updated === null)
   if (needingFallback.length === 0) return
   throwIfAborted(signal)
@@ -391,16 +364,13 @@ const isTrackCard = (segments) => segments.length === 2 && segments[1] === "trac
 // `<track>/<folder>/…/<file>`: below a track's own folder, outside the desk's reserved `_` and `.` folders.
 const inTrack = (segments) => segments.length >= 3 && !/^[_.]/u.test(segments[0])
 
-async function describeDoc(deskRoot, abs, rel, signal, strict = false) {
+async function describeDoc({ path: rel, absPath, mtimeMs, size }, signal, strict) {
   throwIfAborted(signal)
   let raw
-  let stat
   try {
-    raw = await fs.readFile(abs, "utf8")
-    throwIfAborted(signal)
-    stat = await fs.stat(abs)
+    raw = await fs.readFile(absPath, "utf8")
   } catch (err) {
-    if (strict || err.name === "AbortError") throw err
+    if (strict) throw err
     // File vanished or unreadable mid-walk; skip silently.
     return null
   }
@@ -434,7 +404,7 @@ async function describeDoc(deskRoot, abs, rel, signal, strict = false) {
 
   return {
     path: rel,
-    absPath: abs,
+    absPath,
     kind,
     track,
     task_slug,
@@ -447,11 +417,11 @@ async function describeDoc(deskRoot, abs, rel, signal, strict = false) {
     snapshot_date,
     log_entries,
     hash,
-    mtime: Math.floor(stat.mtimeMs),
+    mtime: mtimeMs,
+    size,
     is_archived,
     frontmatter: fm,
     body,
-    raw,
   }
 }
 
