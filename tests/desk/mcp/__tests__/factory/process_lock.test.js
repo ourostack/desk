@@ -7,7 +7,7 @@ import { mkdtempSync, promises as fs } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { LOCK_OUTER_AGE_MS, processAlive, releaseLock, takeLock, touchLock, trackChild } from "../../../../../plugins/desk/mcp/src/factory/process-lock.js"
+import { LOCK_OUTER_AGE_MS, clearAbandonedLock, processAlive, releaseLock, takeLock, touchLock, trackChild } from "../../../../../plugins/desk/mcp/src/factory/process-lock.js"
 import { removeTree, removeTreeSync } from "../_remove_tree.js"
 
 async function scratch(run) {
@@ -125,4 +125,21 @@ test("a takeover that fails always removes its guard file, and the next taker is
   await assert.rejects(fs.stat(path.join(dir, "x.running.takeover")), "the guard is gone")
   await removeTree(path.join(dir, "x.running"))
   assert.ok(await takeLock(root, { name: "x.running" }))
+}))
+
+test("a file lock is cleared at once when its process is gone, and otherwise only past its age", () => scratch(async (root) => {
+  const file = path.join(root, "x.lock")
+  const now = async (content, ageMs, options) => {
+    await fs.writeFile(file, content)
+    const at = new Date(Date.now() - ageMs)
+    await fs.utimes(file, at, at)
+    return clearAbandonedLock(file, options)
+  }
+  assert.equal(await now(`{"pid":4242}`, 0, { alive: () => false }), true)
+  await assert.rejects(() => fs.lstat(file), { code: "ENOENT" })
+  assert.equal(await now(`{"pid":4242}`, 60 * 60_000, { alive: () => true }), false)
+  assert.equal(await now(`{"pid":4242}`, 60 * 60_000, { alive: () => true, maxAgeMs: 1000 }), true)
+  assert.equal(await now("", 0, {}), false)
+  assert.equal(await now("", 60_000, {}), true)
+  assert.deepEqual(await fs.readdir(root), [])
 }))

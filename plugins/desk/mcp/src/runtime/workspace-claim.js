@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
+import { clearAbandonedLock } from "../factory/process-lock.js"
 import { foldPath, nativeGitPath, samePath } from "./native-path.js"
 import { readProcessStart } from "../readiness/process-start.js"
 import { EXACT, sameFile } from "../util/file-identity.js"
@@ -32,7 +33,11 @@ export async function withWorkspaceClaim({ repository: givenRepository, worktree
     for (const identity of [`branch:${branch}`, `worktree:${foldPath(worktree)}`].sort()) {
       const file = path.join(directory, `${createHash("sha256").update(identity).digest("hex")}.lock`)
       let handle
-      try { handle = await fs.open(file, "wx", 0o600) } catch (error) {
+      try {
+        // A crash leaves its claim behind; one whose process is gone protects nobody.
+        await clearAbandonedLock(file)
+        handle = await fs.open(file, "wx", 0o600)
+      } catch (error) {
         if (error.code === "EEXIST") throw Object.assign(new Error(`Release the claim or choose another resource: resource already claimed: ${identity}`), { code: "workspace_claim_release_the_claim_or_choose" })
         throw error
       }

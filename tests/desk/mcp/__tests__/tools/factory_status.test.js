@@ -262,7 +262,7 @@ test("the doctor's summary has a Loop block from the stored record: counts, unav
   const text = factorySummary(status)
   const block = text.slice(text.indexOf("Loop"))
   assert.match(block, /^Loop\n/u)
-  assert.match(block, /3 open, 1 claimed, 0 claim expired, 2 shipped, 1 verifying/u)
+  assert.match(block, /3 open, 1 claimed, 2 shipped, 1 verifying/u)
   assert.match(block, /oldest open 8 days; oldest in verification unavailable \(none in verification\)/u)
   assert.match(block, /andon 1, store build failing unavailable \(stale\), desk problems 0, loop alarm cards 2/u)
   assert.match(block, /headless evaluator no_credentials, 4 waiting, 1 gave up/u)

@@ -6,11 +6,10 @@ import * as path from "node:path"
 import { parseFrontmatterLite } from "../../../../../plugins/desk/mcp/src/desk/frontmatter-lite.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { defaultLaunchMission, runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
-import { claimCard } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
-import { cloneSeeded, drainsScript, makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos } from "./_org_launch_helpers.js"
+import { cloneSeeded, drainsScript, makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos, showSession } from "./_org_launch_helpers.js"
 
-test("adopted leader edge cases, active leader adoption, prior leases, tamper checks, and preflight guards", async () => {
+test("adopted leader edge cases, seats someone else is on, tamper checks, and preflight guards", async () => {
   const spec = defaultOrgLaunchMission()
   const env = makeIsolatedEnv(makeOrgMockCli())
 
@@ -156,47 +155,17 @@ test("adopted leader edge cases, active leader adoption, prior leases, tamper ch
   assert.equal(rRegHead.ok, false)
   assert.equal(rRegHead.orgChart.find((s) => s.role === "schema-lead").holdReason, "declared_done_regressed_at_head")
 
-  // 4. Active existing leader adoption (`lease.state === "held"` on authorized available host) & unauthorized/unknown prior lease!
+  // 4. A seat another live session is on is left to it, and what depends on it waits.
   const sActive = seedPreexistingLeaderRepos(spec)
-  const actTmp = scratch("act-tmp-")
-  const leaseHome = path.join(actTmp, "copilot-home")
-  const sessionId = "active-leader-session-1"
-  mkdirSync(path.join(leaseHome, "session-state", sessionId), { recursive: true })
-  writeFileSync(path.join(leaseHome, "session-state", sessionId, "events.jsonl"), `${JSON.stringify({ type: "session.start", timestamp: new Date(NOW).toISOString() })}\n`, "utf8")
-  runGit(actTmp, ["clone", "-q", "-b", "main", sActive.deskBare, "d"])
-  await claimCard({ authority: path.join(actTmp, "d"), host: "host-compute-a", card: "catalog/parser-builder", owner: sessionId, repo: "local/target", branch: "main", now: NOW, env: { ...env, COPILOT_HOME: leaseHome }, push: () => ({ state: "none" }), allowTakeover: false })
-  const rActive = await runLaunch({ mission: spec, desk: sActive.deskBare, repo: sActive.repoBare, host: "copilot", now: NOW + 1000, env, pluginRoot, leaseCopilotHome: leaseHome })
-  assert.equal(rActive.ok, false)
-  assert.equal(rActive.action, "held_active_leader")
+  showSession(sActive.deskBare, "catalog/parser-builder")
+  const rActive = await runLaunch({ mission: spec, desk: sActive.deskBare, repo: sActive.repoBare, host: "copilot", now: NOW + 1000, env, pluginRoot })
+  assert.equal(rActive.action, "left_to_owner")
   assert.equal(rActive.workersSpawned, 0)
-  assert.equal(rActive.leasesMutated, 0)
   const activeSeat = rActive.orgChart.find((s) => s.role === "parser-builder")
-  assert.equal(activeSeat.seatStatus, "adopted")
-  assert.equal(activeSeat.active, true)
-  assert.equal(activeSeat.owner, sessionId)
+  assert.equal(activeSeat.seatStatus, "running")
+  assert.equal(activeSeat.owner, "other-session")
+  assert.equal(activeSeat.executionHost, "other-host")
   assert.equal(rActive.orgChart.find((s) => s.role === "report-publisher").holdReason, "waiting_on_handoff:parser-builder")
-  // Same active-leader check with unlimited maxRolesPerHost (omitted) and default allowPartialProgress (omitted).
-  const activeUnlimited = structuredClone(spec)
-  delete activeUnlimited.judgment.maxRolesPerHost
-  delete activeUnlimited.judgment.allowPartialProgress
-  const rActiveUnlim = await runLaunch({ mission: activeUnlimited, desk: sActive.deskBare, repo: sActive.repoBare, host: "copilot", now: NOW + 1000, env, pluginRoot, leaseCopilotHome: leaseHome })
-  assert.equal(rActiveUnlim.ok, false)
-  assert.equal(rActiveUnlim.action, "held_active_leader")
-  assert.equal(rActiveUnlim.orgChart.find((s) => s.role === "parser-builder").active, true)
-
-  // Active lease on a DIFFERENT host (host-compute-b, which lacks parser-builder's capabilities) -> held_unauthorized_or_unavailable_lease!
-  const sBadActive = seedPreexistingLeaderRepos(spec)
-  const baTmp = scratch("ba-tmp-")
-  runGit(baTmp, ["clone", "-q", "-b", "main", sBadActive.deskBare, "d"])
-  await claimCard({ authority: path.join(baTmp, "d"), host: "host-compute-b", card: "catalog/parser-builder", owner: sessionId, repo: "local/target", branch: "main", now: NOW, env: { ...env, COPILOT_HOME: leaseHome }, push: () => ({ state: "none" }), allowTakeover: false })
-  const rBadActive = await runLaunch({ mission: spec, desk: sBadActive.deskBare, repo: sBadActive.repoBare, host: "copilot", now: NOW + 1000, env, pluginRoot, leaseCopilotHome: leaseHome })
-  assert.equal(rBadActive.ok, false)
-  assert.equal(rBadActive.orgChart.find((s) => s.role === "parser-builder").holdReason, "held_unauthorized_or_unavailable_lease")
-
-  // Unknown prior lease (no local session history) -> held (unknown_writer_state).
-  const rUnknownLease = await runLaunch({ mission: spec, desk: sBadActive.deskBare, repo: sBadActive.repoBare, host: "copilot", now: NOW + 1000, env, pluginRoot })
-  assert.equal(rUnknownLease.ok, false)
-  assert.equal(rUnknownLease.orgChart.find((s) => s.role === "parser-builder").holdReason, "unknown_writer_state")
 
   // 5. Missing branch, dirty HEAD symlink, missing/unreadable/non-open/evidence-on-open card, and uncalibrated baseline!
   const missingBranchSpec = defaultOrgLaunchMission()
@@ -290,14 +259,14 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
     verify: { command: ["node", "-e", "process.exit(1)"] },
   })
   const seededMin = seedPreexistingLeaderRepos(defaultOrgLaunchMission())
-  // Add opt-before card + switch schema-lead to org: frontmatter metadata (owner/host/lease_token inside org:) and remove log.md on parser-builder!
+  // Add opt-before card + switch schema-lead to org: frontmatter metadata (owner/host inside org:) and remove log.md on parser-builder!
   const mTmp = scratch("min-tmp-")
   runGit(mTmp, ["clone", "-q", "-b", "main", seededMin.deskBare, "d"])
   const mDesk = path.join(mTmp, "d")
   runGit(mDesk, ["config", "user.name", "M"])
   runGit(mDesk, ["config", "user.email", "m@example.invalid"])
   const created = new Date(NOW).toISOString()
-  writeFileSync(path.join(mDesk, "catalog", "schema-lead", "task.md"), `---\nschema_version: 1\ntitle: "Schema"\nstatus: done\ncreated: ${JSON.stringify(created)}\nupdated: ${JSON.stringify(created)}\ntrack: catalog\nvalidator: "desk:observer"\norg:\n  owner: "org-schema-lead"\n  host: "host-compute-a"\n  lease_token: "tok-schema-1"\nevidence:\n  kind: commit\n  ref: ${JSON.stringify(seededMin.baselineSha)}\n  recorded_at: ${JSON.stringify(created)}\n---\n\n# Schema\n`, "utf8")
+  writeFileSync(path.join(mDesk, "catalog", "schema-lead", "task.md"), `---\nschema_version: 1\ntitle: "Schema"\nstatus: done\ncreated: ${JSON.stringify(created)}\nupdated: ${JSON.stringify(created)}\ntrack: catalog\nvalidator: "desk:observer"\norg:\n  owner: "org-schema-lead"\n  host: "host-compute-a"\nevidence:\n  kind: commit\n  ref: ${JSON.stringify(seededMin.baselineSha)}\n  recorded_at: ${JSON.stringify(created)}\n---\n\n# Schema\n`, "utf8")
   mkdirSync(path.join(mDesk, "catalog", "opt-before"), { recursive: true })
   writeFileSync(path.join(mDesk, "catalog", "opt-before", "task.md"), `---\nschema_version: 1\ntitle: "Opt"\nstatus: processing\n---\n\n# Opt\n`, "utf8")
   runGit(mDesk, ["rm", "-q", "catalog/parser-builder/log.md"])
@@ -310,7 +279,6 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
   minStrict.judgment.allowPartialProgress = false
   const rMin = await runLaunch({ mission: minStrict, desk: seededMin.deskBare, repo: seededMin.repoBare, host: "copilot", now: NOW, env, pluginRoot })
   assert.equal(rMin.ok, true)
-  assert.equal(rMin.orgChart.find((s) => s.role === "schema-lead").leaseToken, "tok-schema-1")
   assert.equal(rMin.orgChart.find((s) => s.role === "report-publisher").plannedHost, "host-dom-d")
   assert.equal(rMin.missingSeats.length, 1)
   assert.equal(rMin.missingSeats[0].role, "opt-before")
@@ -400,14 +368,6 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
   const rFix = await runLaunch({ mission: fixSpec, desk: sFix.deskBare, repo: sFix.repoBare, host: "copilot", now: NOW, env, pluginRoot })
   assert.equal(rFix.ok, false)
   assert.match(rFix.orgChart.find((s) => s.role === "parser-builder").holdReason, /^verify_fixture_overlaps_repo_file:README\.md$/u)
-
-  // 6. Active lease when maxRolesPerHost is null AND held lease on unknown host (resource === null)!
-  const sNullRes = seedPreexistingLeaderRepos(spec)
-  const nrTmp = scratch("nr-tmp-")
-  runGit(nrTmp, ["clone", "-q", "-b", "main", sNullRes.deskBare, "d"])
-  await claimCard({ authority: path.join(nrTmp, "d"), host: "host-unknown-x", card: "catalog/parser-builder", owner: "sess-unknown-1", repo: "local/target", branch: "main", now: NOW, env, push: () => ({ state: "none" }), allowTakeover: false })
-  const rNullRes = await runLaunch({ mission: spec, desk: sNullRes.deskBare, repo: sNullRes.repoBare, host: "copilot", now: NOW + 1000, env, pluginRoot })
-  assert.equal(rNullRes.orgChart.find((s) => s.role === "parser-builder").failureDomain, null)
 
   // 7. Required missing seat with 0 workers & 0 verified seats (zero eligible hosts -> every role in missingSeats, exit 1 via CLI, NEVER falls through to single-worker!).
   const noRunSpec = defaultOrgLaunchMission()
@@ -631,7 +591,7 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
     (err) => err?.shape?.code === "launch-host-unavailable",
   )
 
-  // Staggered parallel independent roles (dependsOn: []) with pre-existing lease on Role 1 halts Role 2 without racing repo.git!
+  // Staggered parallel independent roles (dependsOn: []) with another session on Role 1: Role 2 still starts.
   const parSpec = defaultOrgLaunchMission()
   parSpec.roles = [
     { ...parSpec.roles.find((r) => r.id === "parser-builder"), id: "role-a", card: "catalog/role-a", dependsOn: [] },
@@ -643,13 +603,10 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
   parSeedSpec.judgment.allowPartialProgress = false
   for (const r of parSeedSpec.resources) r.available = false
   await runLaunch({ mission: parSeedSpec, workspace: parWs, host: "copilot", now: NOW, env, pluginRoot })
-  const parClone = scratch("par-claim-")
-  runGit(parClone, ["clone", "-q", "-b", "main", path.join(parWs, "desk.git"), "d"])
-  await claimCard({ authority: path.join(parClone, "d"), host: "host-compute-a", card: "catalog/role-a", owner: "active-concurrent-a", repo: "local/target", branch: "main", now: NOW, env, push: () => ({ state: "none" }), allowTakeover: false })
+  showSession(path.join(parWs, "desk.git"), "catalog/role-a")
   const rStagger = await runLaunch({ mission: parSpec, desk: path.join(parWs, "desk.git"), repo: path.join(parWs, "repo.git"), host: "copilot", now: NOW + 500, env, pluginRoot })
-  assert.equal(rStagger.ok, false)
-  assert.equal(rStagger.workersSpawned, 0)
-  assert.equal(rStagger.leasesMutated, 0)
-  assert.equal(rStagger.orgChart.find((s) => s.role === "role-b").holdReason, "branch_held_by_concurrent_writer")
+  assert.equal(rStagger.action, "left_to_owner")
+  assert.equal(rStagger.orgChart.find((s) => s.role === "role-a").seatStatus, "running")
+  assert.equal(rStagger.orgChart.find((s) => s.role === "role-b").seatStatus, "launched")
 })
 

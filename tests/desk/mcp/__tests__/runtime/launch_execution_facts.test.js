@@ -1,7 +1,7 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -14,7 +14,7 @@ import {
   runLaunch,
   summarizeExecutionFacts,
 } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
-import { claimCard } from "../../../../../plugins/desk/mcp/src/runtime/leases.js"
+import { showSession } from "./_org_launch_helpers.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -924,7 +924,7 @@ process.exit(1)
   assert.equal(rOk.ok, true)
   assert.equal(rOk.action, "executed_verified")
   assert.equal(rOk.critic.verified, true)
-  assert.equal(rOk.critic.executionFacts.executionLocality, "local_single_host")
+  assert.equal(rOk.critic.executionFacts.executionLocality, "launcher_host")
   assert.equal(rOk.critic.executionFacts.roles.find((r) => r.role === "schema-lead").executionSource, "offsite_or_prior_run")
   assert.equal(rOk.critic.executionFacts.roles.find((r) => r.role === "schema-lead").telemetryStatus, "unobserved")
   assert.equal(rOk.critic.executionFacts.roles.find((r) => r.role === "parser-builder").executionSource, "local_launcher")
@@ -1040,11 +1040,7 @@ process.stdout.write(JSON.stringify({ type: "result", exitCode: 0 }) + "\\n")
   runGit(eu4, ["commit", "-q", "-m", "Add optional open role and reset umbrella log"])
   runGit(eu4, ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
-  const optLeaseHome = scratch("org-opt-lease-home-")
-  const optSess = "active-optional-session-1"
-  mkdirSync(path.join(optLeaseHome, "session-state", optSess), { recursive: true })
-  writeFileSync(path.join(optLeaseHome, "session-state", optSess, "events.jsonl"), `${JSON.stringify({ type: "session.start", timestamp: new Date(NOW).toISOString() })}\n`, "utf8")
-  await claimCard({ authority: eu4, host: "host-compute-b", card: "catalog/optional-notes", owner: optSess, repo: "local/target", branch: "main", now: NOW, env: cleanEnv({ COPILOT_HOME: optLeaseHome }), push: () => ({ state: "none" }), allowTakeover: false })
+  showSession(deskBare4, "catalog/optional-notes")
 
   const rActiveOpt = await runLaunch({
     mission: optSpec,
@@ -1054,7 +1050,6 @@ process.stdout.write(JSON.stringify({ type: "result", exitCode: 0 }) + "\\n")
     now: NOW + 30_000,
     env: cleanEnv({ DESK_COPILOT_CLI: makeOrgFactsCli({ expectAllPrior: true }) }),
     pluginRoot,
-    leaseCopilotHome: optLeaseHome,
   })
   assert.equal(rActiveOpt.ok, true)
   const optRoleFacts = rActiveOpt.critic.executionFacts.roles.find((r) => r.role === "optional-notes")

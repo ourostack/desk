@@ -34,7 +34,7 @@ export const improvementNext = defineAction({
   consent: "write",
   label: "Next improvement",
   description: "Take the next improvement card to work on.",
-  agent: "Use when you take on improvement work: take the next improvement card, the open card that waited longest, or the lead card of a cluster (`cluster_id`) from `friction_rollup`. Claims the card for a limited time and returns it with `claim_id` and the authority statement. In an authorized unattended maintenance session (opted-in desk or `DESK_AUTONOMOUS_DRAIN=1`), pass `autonomous: true`. A refusal comes back as `status` (claim_held, none_open, too_many_cards, machine_key_unavailable or noninteractive) with a one-line `meaning`. Optional `session` is the session's UUID.",
+  agent: "Use when you take on improvement work: take the next improvement card, the open card that waited longest, or the lead card of a cluster (`cluster_id`) from `friction_rollup`. Returns the card with `claim_id` and the authority statement; `taken_before` names who took it earlier and has not finished. In an authorized unattended maintenance session (opted-in desk or `DESK_AUTONOMOUS_DRAIN=1`), pass `autonomous: true`. A refusal comes back as `status` (none_open, too_many_cards, machine_key_unavailable or noninteractive) with a one-line `meaning`. Optional `session` is the session's UUID.",
   input: {
     session: field.string({ label: "Session", description: "The session's UUID, when known.", optional: true }),
     autonomous: field.boolean({ label: "Autonomous", description: "Pass true in an authorized unattended maintenance session on an opted-in desk.", optional: true }),

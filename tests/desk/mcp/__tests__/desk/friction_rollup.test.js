@@ -282,14 +282,14 @@ test("batched GraphQL reconciliation runs ONE query per repo, obeys strict evide
     await openImprovement({ deskRoot, personPrefix: "", key: k, source: src, evidence: ev, plugin: "desk", signal: null, now: RECENT })
   }
 
-  // Open one older card and claim it so it holds a live claim (reconciliation must skip live-claimed cards).
-  const keyOldLive = cardKey("desk_problem", "ourostack/desk#109")
-  await openImprovement({ deskRoot, personPrefix: "", key: keyOldLive, source: "desk_problem", evidence: ["issue:ourostack/desk#109"], plugin: "desk", signal: null, now: OLD })
+  // Open one older card and claim it; GitHub says its issue is closed, so reconciliation closes it all the same.
+  const keyClaimed = cardKey("desk_problem", "ourostack/desk#109")
+  await openImprovement({ deskRoot, personPrefix: "", key: keyClaimed, source: "desk_problem", evidence: ["issue:ourostack/desk#109"], plugin: "desk", signal: null, now: OLD })
   git("add", "_meta/improvement")
   git("commit", "-q", "-m", "seed cards")
   const liveClaimed = await improvement_next({ deskRoot, input: {}, env, now: NOW, schedulePush: () => {} })
   assert.equal(liveClaimed.status, "claimed")
-  assert.equal(liveClaimed.card.key, keyOldLive)
+  assert.equal(liveClaimed.card.key, keyClaimed)
 
   // Friction entries referencing issues across TWO repos (ourostack/desk and ourostack/shepherd)
   await fs.writeFile(path.join(deskRoot, "_meta", "friction.md"), [
@@ -354,8 +354,7 @@ test("batched GraphQL reconciliation runs ONE query per repo, obeys strict evide
 
   // Verify applied dispositions
   assert.deepEqual(result.applied.shipped_cards, [keyClosedWithPr])
-  assert.deepEqual(result.applied.closed_cards, [keyClosedNoPr])
-  assert.deepEqual(result.applied.skipped_live_claims, [keyOldLive])
+  assert.deepEqual([...result.applied.closed_cards].sort(), [keyClaimed, keyClosedNoPr].sort())
   assert.equal(result.applied.archived_entries, 2, "only the 2 fully resolved entries archived; multi-link and missing stay open")
   assert.equal(result.applied.commit, "committed")
   assert.equal(pushes.length, 1)
@@ -364,7 +363,7 @@ test("batched GraphQL reconciliation runs ONE query per repo, obeys strict evide
   const changedInCommit = git("show", "--name-only", "--format=", "HEAD").trim().split("\n").filter(Boolean)
   assert.ok(changedInCommit.some((f) => f === "_meta/friction.md"))
   assert.ok(changedInCommit.some((f) => f === "_meta/_archive/friction-2026-12-09-reconciled.md"))
-  assert.equal(changedInCommit.filter((f) => f.startsWith("_meta/improvement/")).length, 2)
+  assert.equal(changedInCommit.filter((f) => f.startsWith("_meta/improvement/")).length, 3)
 
   // Verify cards on disk
   const afterCards = Object.fromEntries((await readCards({ deskRoot, personPrefix: "" })).cards.map((c) => [c.key, c]))
@@ -374,7 +373,7 @@ test("batched GraphQL reconciliation runs ONE query per repo, obeys strict evide
   assert.equal(afterCards[keyClosedNoPr].close_reason, "reconciled")
   assert.equal(afterCards[keyStillOpen].state, "open")
   assert.equal(afterCards[keyUnmergedPr].state, "open", "closed unmerged PR must NOT resolve card")
-  assert.equal(afterCards[keyOldLive].state, "claimed", "live-claimed card must NOT be closed by reconciliation")
+  assert.equal(afterCards[keyClaimed].state, "closed_unverified")
 
   // Verify remaining live friction file still holds multi-link & missing entries untouched, and archive holds verbatim resolved entries
   const liveText = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
@@ -465,7 +464,7 @@ test("reconcile apply archives entries whose card key names an already shipped o
   assert.ok(archiveText.includes(`improvement card ${keyClosed} already closed_unverified.`))
 })
 
-test("improvement_update batch-ships a whole cluster and archives matching friction entries in ONE atomic commit, refusing if a sibling is live-claimed by another machine", async () => {
+test("improvement_update batch-ships a whole cluster and archives matching friction entries in ONE atomic commit, and another machine is given other work first", async () => {
   const { deskRoot, git } = await mkGitDesk("desk-batch-")
   const env1 = await mkMachineEnv("desk-m1-")
   const env2 = await mkMachineEnv("desk-m2-")
@@ -489,32 +488,12 @@ test("improvement_update batch-ships a whole cluster and archives matching frict
   assert.equal(claim1.cluster.cluster_id, "desk:git-sync")
   assert.equal(claim1.cluster.card_keys.length, 3)
 
-  // Machine 2 trying to claim the same cluster_id MUST be refused with claim_held (no collision!)
-  const collision = await improvement_next({ deskRoot, input: { cluster_id: "desk:git-sync" }, env: env2, now: NOW, schedulePush: () => {} })
-  assert.equal(collision.status, "claim_held")
-  assert.equal(collision.key, claim1.card.key)
-
-  // Machine 2 calling ordinary improvement_next({}) MUST skip contested siblings in Machine 1's active cluster
-  const skipContested = await improvement_next({ deskRoot, input: {}, env: env2, now: NOW, schedulePush: () => {} })
-  assert.equal(skipContested.status, "none_open")
-
-  // Now open an unrelated card in another cluster -> Machine 2 claims that uncontested cluster cleanly
+  // An unrelated card, opened later than the cluster's own, is what Machine 2 gets: a cluster someone is draining goes last
   const otherKey = cardKey("friction_candidate", FP4)
   await openImprovement({ deskRoot, personPrefix: "", key: otherKey, source: "friction_candidate", evidence: [`fingerprint:${FP4}`], plugin: "shepherd", signal: null, now: RECENT })
   const claim2 = await improvement_next({ deskRoot, input: {}, env: env2, now: NOW, schedulePush: () => {} })
   assert.equal(claim2.status, "claimed")
   assert.equal(claim2.card.key, otherKey)
-
-  // Machine 1 trying to batch-ship including Machine 2's live-claimed card MUST refuse with claim_held_by_other (writing nothing!)
-  const badBatch = await improvement_update({
-    deskRoot,
-    input: { key: claim1.card.key, claim_id: claim1.claim_id, card_keys: [...keys, otherKey], countermeasure: PR_URL, archive_friction: true },
-    now: NOW,
-    schedulePush: () => {},
-  })
-  assert.equal(badBatch.status, "refused")
-  assert.equal(badBatch.result, "claim_held_by_other")
-  assert.equal(badBatch.key, otherKey)
 
   // Machine 1 batch-ships its own 3-card cluster + archives all 3 matching friction entries in ONE atomic commit!
   const shipped = await improvement_update({
@@ -812,19 +791,18 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", systemReconcile: true, entries: [{ key: k1, patch: { state: "closed_unverified" } }], now: NOW })).result, "missing_close_reason")
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", systemReconcile: true, entries: [{ key: k1, patch: { unknown: 1 } }], now: NOW })).result, "unknown_field")
 
-  // Close k3 via systemReconcile, then re-run to hit already_closed_unverified skip + live_claim skip
+  // Close k3 via systemReconcile, then re-run to hit the already_closed_unverified skip
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", systemReconcile: true, entries: [{ key: k3, patch: { state: "closed_unverified", close_reason: "reconciled" } }], now: NOW })).result, "updated")
   const claim1 = await improvement_next({ deskRoot, input: {}, env, now: NOW, schedulePush: () => {} })
   const skipRun = await updateCardsBatch({
     deskRoot, personPrefix: "", systemReconcile: true,
     entries: [
       { key: k3, patch: { state: "closed_unverified", close_reason: "reconciled" } },
-      { key: claim1.card.key, patch: { state: "closed_unverified", close_reason: "reconciled" } },
     ],
     now: NOW,
   })
   assert.equal(skipRun.result, "no_change")
-  assert.deepEqual(skipRun.skipped.map((s) => s.reason), ["already_closed_unverified", "live_claim"])
+  assert.deepEqual(skipRun.skipped.map((s) => s.reason), ["already_closed_unverified"])
 
   // Curator updateCardsBatch validation guards
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "x", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")

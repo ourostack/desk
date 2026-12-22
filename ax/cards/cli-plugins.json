@@ -188,7 +188,7 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "A runner cycle collecting timed prompts now due, running each schedule's when gate, emitting verified lease-backed cutovers, and holding fail-closed on unverified lease state",
+      "when": "A runner cycle collecting timed prompts now due and running each schedule's when gate",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "schedules.json is not valid JSON or one schedule entry is malformed", "fix": "Correct the schedule the message names against docs/schedules.md and poll again" },
@@ -208,7 +208,7 @@
     {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
-      "when": "Seeing each timed prompt's next run, last delivery, gate result, and any bound lease hold or cutover without moving anything",
+      "when": "Seeing each timed prompt's next run, last delivery and gate result without moving anything",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "A schedule entry in schedules.json is malformed, so no lines were listed", "fix": "Repair that schedule entry, then list the schedules again" },
@@ -281,321 +281,9 @@
       ]
     },
     {
-      "id": "cli:drains leases status",
-      "group": "drains-keep-moving",
-      "when": "Listing each card claim as held, lapsed, ownerless, unknown, transferring, transfer_held, or recovery_held",
-      "effect": "read",
-      "errors": [
-        {
-          "code": "leases-file-invalid",
-          "means": "claims.json cannot be read, so no claim was judged",
-          "fix": "Repair or remove claims.json in the drains folder and rerun leases status"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be used, so no lease authority was read",
-          "fix": "Repair keepers.json in the drains folder and rerun leases status"
-        },
-        {
-          "code": "leases-authority-unavailable",
-          "means": "The shared Git lease authority could not be reached or read, so no claim was judged",
-          "fix": "Check the repo clone and its origin remote in keepers.json and rerun leases status"
-        },
-        {
-          "code": "leases-authority-invalid",
-          "means": "The shared Git lease authority holds unreadable claim data, so no claim was judged",
-          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases status"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains leases take",
-      "group": "drains-keep-moving",
-      "when": "A session atomically claiming a card to work on, refusing takeover when the current claim is held, unverified, or in planned handoff",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "lease-owner-missing",
-          "means": "The card or the owning session was not given, so nothing was claimed",
-          "fix": "Pass --card and --owner with the session id"
-        },
-        {
-          "code": "leases-file-invalid",
-          "means": "claims.json cannot be read, so the claim was not changed",
-          "fix": "Repair or remove claims.json in the drains folder and rerun leases take"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be used, so no lease authority was read",
-          "fix": "Repair keepers.json in the drains folder and rerun leases take"
-        },
-        {
-          "code": "leases-authority-required",
-          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local claim was written",
-          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun leases take"
-        },
-        {
-          "code": "leases-authority-unavailable",
-          "means": "The lease authority could not be reached or updated (or claims.lock stayed busy), so ownership could not be established",
-          "fix": "Check the repo clone and its origin remote in keepers.json (or claims.lock in the drains folder) and rerun leases take"
-        },
-        {
-          "code": "leases-authority-invalid",
-          "means": "The shared Git lease authority holds unreadable claim data, so the claim was not changed",
-          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases take"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains leases handoff",
-      "group": "drains-keep-moving",
-      "when": "Freezing an active card claim to open or update a scoped durable planned handoff with host-release state and pre-transfer effect readback, immediately invalidating the predecessor's lease token",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "leases-transfer-input-invalid",
-          "means": "Required handoff inputs (--card, --owner, --token) or scope/release values are missing or malformed, so nothing was changed",
-          "fix": "Pass non-empty --card, --owner, and --token values with valid --to-owner, --to-host, and --host-release options, then rerun leases handoff"
-        },
-        {
-          "code": "leases-effects-invalid",
-          "means": "The --effects JSON file cannot be read, parsed, or validated as unique effect readback records, so nothing was changed",
-          "fix": "Pass --effects <file> pointing to a readable JSON array of [{ key, destination, fencing, state, ref? }] entries, then rerun leases handoff"
-        },
-        {
-          "code": "leases-file-invalid",
-          "means": "claims.json cannot be read, so the handoff was not recorded",
-          "fix": "Repair or remove claims.json in the drains folder and rerun leases handoff"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be used, so no lease authority was read",
-          "fix": "Repair keepers.json in the drains folder and rerun leases handoff"
-        },
-        {
-          "code": "leases-authority-required",
-          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local handoff was written",
-          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun leases handoff"
-        },
-        {
-          "code": "leases-authority-unavailable",
-          "means": "The lease authority could not be reached or updated (or claims.lock stayed busy), so the handoff was not recorded",
-          "fix": "Check the repo clone and its origin remote in keepers.json (or claims.lock in the drains folder) and rerun leases handoff"
-        },
-        {
-          "code": "leases-authority-invalid",
-          "means": "The shared Git lease authority holds unreadable claim or transfer data, so nothing was changed",
-          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases handoff"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains leases accept",
-      "group": "drains-keep-moving",
-      "when": "Atomically accepting a scoped planned handoff as the successor after confirming host release and reconciling old and new external effect readback, rotating to a new exclusive lease token",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "leases-transfer-input-invalid",
-          "means": "Required acceptance inputs (--card, --owner, --token) are missing or blank, so ownership was not changed",
-          "fix": "Pass non-empty --card, --owner, and --token values from drains leases status, then rerun leases accept"
-        },
-        {
-          "code": "leases-effects-invalid",
-          "means": "The --effects JSON file cannot be read, parsed, or validated as unique effect readback records, so ownership was not changed",
-          "fix": "Pass --effects <file> pointing to a readable JSON array of [{ key, destination, fencing, state, ref? }] entries, then rerun leases accept"
-        },
-        {
-          "code": "leases-file-invalid",
-          "means": "claims.json cannot be read, so the handoff was not accepted",
-          "fix": "Repair or remove claims.json in the drains folder and rerun leases accept"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be used, so no lease authority was read",
-          "fix": "Repair keepers.json in the drains folder and rerun leases accept"
-        },
-        {
-          "code": "leases-authority-required",
-          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local transfer was accepted",
-          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun leases accept"
-        },
-        {
-          "code": "leases-authority-unavailable",
-          "means": "The lease authority could not be reached or updated (or claims.lock stayed busy), so ownership was not transferred",
-          "fix": "Check the repo clone and its origin remote in keepers.json (or claims.lock in the drains folder) and rerun leases accept"
-        },
-        {
-          "code": "leases-authority-invalid",
-          "means": "The shared Git lease authority holds unreadable claim or transfer data, so nothing was changed",
-          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun leases accept"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains leases recover",
-      "group": "drains-keep-moving",
-      "when": "Recovering one abruptly lost active lease to one cold successor after verifying a signed Shepherd receipt and frozen fenced-destination readback",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "leases-recovery-input-invalid",
-          "means": "Required recovery inputs (--card, --owner, --receipt, --public-key, or mutually exclusive --destination/--op vs --effects) are missing or malformed, so nothing was changed",
-          "fix": "Pass non-empty --card, --owner, --receipt, and --public-key values with either --destination plus --op or --effects, then rerun drains leases recover"
-        },
-        {
-          "code": "leases-effects-invalid",
-          "means": "The --effects JSON file cannot be read, parsed, or validated as unique effect readback records, so ownership was not changed",
-          "fix": "Pass --effects <file> containing [] when zero external effects exist, or use --destination with --op for live fenced readback, then rerun drains leases recover"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be used, so no lease authority was read",
-          "fix": "Repair keepers.json in the drains folder and rerun drains leases recover"
-        },
-        {
-          "code": "leases-authority-required",
-          "means": "keepers.json names participating peer hosts without a shared repo, so no host-local recovery was written",
-          "fix": "Set repo in keepers.json to a clone of a shared Git repository reachable by every participating host and rerun drains leases recover"
-        },
-        {
-          "code": "leases-authority-unavailable",
-          "means": "The shared Git lease authority could not be reached or updated, so ownership was not recovered",
-          "fix": "Check the repo clone and its origin remote in keepers.json and rerun drains leases recover"
-        },
-        {
-          "code": "leases-authority-invalid",
-          "means": "The shared Git lease authority holds unreadable claim or recovery data, so nothing was changed",
-          "fix": "Inspect refs/leases/* on the shared Git remote, repair or remove the corrupt ref, and rerun drains leases recover"
-        },
-        {
-          "code": "leases-destination-invalid",
-          "means": "The destination or authority path passed for live frozen readback is invalid",
-          "fix": "Pass an initialized disposable fenced bare Git destination via --destination and valid --op values, then rerun drains leases recover"
-        },
-        {
-          "code": "leases-destination-unavailable",
-          "means": "Git failed while syncing the fenced destination before reading durable receipt refs",
-          "fix": "Check that git is installed and the destination and lease authority paths are writable local bare Git repositories, then rerun drains leases recover"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains leases fence",
-      "group": "drains-keep-moving",
-      "when": "Opting one disposable local bare Git destination into repo-local atomic generation, operation ID, and target commit enforcement bound to a local bare Git lease authority",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "leases-destination-invalid",
-          "means": "The destination, card, target ref, or local bare Git authority is missing, malformed, non-bare, a symlink, co-located with the authority, or points at a non-local remote",
-          "fix": "Pass a fresh or existing disposable bare Git directory via --destination, a card via --card, and a separate local bare Git authority via --authority (or repo in keepers.json), then rerun leases fence"
-        },
-        {
-          "code": "leases-destination-unavailable",
-          "means": "Git could not initialize or configure the disposable fenced destination repository",
-          "fix": "Confirm git is available on PATH and the destination path is writable, then rerun leases fence"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be used to resolve the default lease authority",
-          "fix": "Repair keepers.json or pass --authority explicitly, then rerun leases fence"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains leases publish",
-      "group": "drains-keep-moving",
-      "when": "Atomically pushing one target commit, its create-only operation receipt, and its fence chain update to an opt-in disposable fenced Git destination under a live lease token",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "leases-destination-invalid",
-          "means": "Required publish inputs (--destination, --clone, --card, --owner, --token, --op, --ref, or --commit) are missing, malformed, or point to an unfenced destination",
-          "fix": "Initialize the destination with drains leases fence and pass valid --destination, --clone, --card, --owner, --token, --op, and --ref values, then rerun leases publish"
-        },
-        {
-          "code": "leases-destination-unavailable",
-          "means": "Git could not read the destination fence or construct the commit objects needed for the atomic push",
-          "fix": "Check that the clone and destination repositories are readable and writable, then rerun leases publish"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be read while resolving the default host name",
-          "fix": "Repair keepers.json or pass --host explicitly, then rerun leases publish"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains leases readback",
-      "group": "drains-keep-moving",
-      "when": "Inspecting a Git destination's fence and durable refs, syncing its card fence, and emitting verifiable effect readback JSON for handoff and accept",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "leases-destination-invalid",
-          "means": "Required readback inputs (--destination, --card, --op, or optional --ref / --authority) are missing or invalid",
-          "fix": "Pass --destination, --card, and at least one --op value (and a local bare Git --authority if specified), then rerun leases readback"
-        },
-        {
-          "code": "leases-destination-unavailable",
-          "means": "Git failed while syncing the destination fence commit before reading durable receipt refs",
-          "fix": "Check that git is installed and the destination and lease authority paths are writable local bare Git repositories, then rerun leases readback"
-        },
-        {
-          "code": "keepers-config-invalid",
-          "means": "keepers.json cannot be used while resolving the expected lease authority",
-          "fix": "Repair keepers.json or pass --authority explicitly, then rerun leases readback"
-        }
-      ]
-    },
-    {
-      "id": "cli:drains rehearse",
-      "group": "drains-keep-moving",
-      "when": "Rehearsing an organization launch in an isolated dry-run to prove Git CAS leases, independent observer outcomes, cold handoff, reciprocal observation, and fencing",
-      "effect": "write",
-      "errors": [
-        {
-          "code": "rehearse-mission-unreadable",
-          "means": "The mission JSON file passed to --mission could not be read or parsed",
-          "fix": "Pass --mission <file> pointing to a readable JSON mission file, or omit --mission to run the built-in fixture"
-        },
-        {
-          "code": "rehearse-mission-invalid",
-          "means": "The mission specification is missing required fields, has invalid host availability or side-effect states, or violates evaluator independence",
-          "fix": "Fix the field named in the error message in the mission JSON and rerun drains rehearse"
-        },
-        {
-          "code": "rehearse-workspace-unsafe",
-          "means": "The --workspace path is a symlink, not a directory, overlaps real Desk or session state, is non-empty without a rehearsal marker, or holds a different mission",
-          "fix": "Pass a fresh empty directory outside DESK, XDG_STATE_HOME, and COPILOT_HOME, or omit --workspace"
-        },
-        {
-          "code": "rehearse-role-preset-invalid",
-          "means": "Desk's built-in worker.agent.md or observer.agent.md role preset could not be loaded or does not declare independent evaluation",
-          "fix": "Repair or reinstall Desk's agents/worker.agent.md and agents/observer.agent.md files and rerun drains rehearse"
-        },
-        {
-          "code": "rehearse-durable-record-invalid",
-          "means": "A durable rehearsal record file (marker, mission, handoff, effects ledger, or external sink) in --workspace is missing or corrupt",
-          "fix": "Remove the damaged workspace folder or pass a fresh --workspace <dir> and rerun drains rehearse"
-        },
-        {
-          "code": "leases-authority-unavailable",
-          "means": "The isolated bare Git lease authority could not be initialized, reached, or updated",
-          "fix": "Confirm git is available on PATH and the workspace folder is writable, then rerun drains rehearse"
-        },
-        {
-          "code": "leases-authority-invalid",
-          "means": "The isolated bare Git lease authority holds unreadable claim data under refs/leases/*",
-          "fix": "Remove the damaged rehearsal workspace or pass a fresh --workspace <dir>, then rerun drains rehearse"
-        }
-      ]
-    },
-    {
       "id": "cli:drains launch",
       "group": "drains-keep-moving",
-      "when": "Running a disposable desk:worker and blind desk:observer on an isolated single-job or multi-role organization mission and resuming cold from ordinary Desk and Git state",
+      "when": "Running a disposable desk:worker and blind desk:observer for each seat of a mission that is missing, leaving seats someone else is on, from any host",
       "effect": "write",
       "errors": [
         {
@@ -630,8 +318,8 @@
         },
         {
           "code": "launch-workspace-unsafe",
-          "means": "The workspace, --desk, or --repo path is a symlink, dirty clone, non-local remote, non-empty unrelated folder, or overlaps protected Desk or host config state",
-          "fix": "Pass a fresh isolated directory or local bare Git repositories outside DESK and host config folders, then rerun drains launch"
+          "means": "The workspace, --desk, or --repo path is a symlink, dirty clone, clone with no shared remote, non-empty unrelated folder, or overlaps protected Desk or host config state",
+          "fix": "Pass a fresh isolated directory or the shared repositories' Git URLs, or repositories outside DESK and host config folders, then rerun drains launch"
         },
         {
           "code": "launch-host-unsupported",
@@ -657,16 +345,6 @@
           "code": "launch-git-failed",
           "means": "A Git operation on the isolated shared Desk or target repository exited non-zero",
           "fix": "Confirm git is on PATH and the isolated shared repositories are readable and writable, then rerun drains launch"
-        },
-        {
-          "code": "leases-authority-unavailable",
-          "means": "The shared Desk Git lease authority could not be reached or updated",
-          "fix": "Confirm git is available and the shared Desk repository is writable, then rerun drains launch"
-        },
-        {
-          "code": "leases-authority-invalid",
-          "means": "The shared Desk Git lease authority holds unreadable claim data under refs/leases/*",
-          "fix": "Inspect or repair refs/leases/* in the shared Desk repository, then rerun drains launch"
         }
       ]
     },
@@ -683,7 +361,7 @@
     {
       "id": "cli:drains keepers check",
       "group": "drains-keep-moving",
-      "when": "A scheduled run outside agent sessions that shows this host's heartbeat and lists waits, endings, claims, unfinished ready card work with no verified claim, and a peer keeper that need a job",
+      "when": "A scheduled run outside agent sessions that shows this host's heartbeat and lists waits, endings, unfinished ready card work, and a peer keeper that need a job",
       "effect": "write",
       "errors": [
         { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, each peer's host and pinned publicKey, each named once, and desks as a list of absolute Desk root paths, and rerun keepers check" },

@@ -32,19 +32,10 @@
 //
 // Ruling (2026-09-27, review of the startup-hook change): the startup hooks
 // tell the agent to run the tidy whenever Detect fires, so Detect must not
-// fire when the tidy cannot make progress, and only one session may tidy a
-// desk at a time.
+// fire when the tidy cannot make progress. Two sessions may both start it: the
+// report lists uncommitted changes, its steps leave those alone, and staged
+// moves that fix findings show that another session is already tidying.
 //
-// - A claim. `--report` takes an exclusive claim in the desk's Git folder
-//   before it prints the steps, and the steps carry its token to
-//   `--write-record` and `--defer`. While another session's claim is fresh
-//   (CLAIM_STALE_MS), `--report` prints one line instead of the steps and
-//   Detect reports the tidy as held. Claims are numbered generations
-//   (`desk-tidy-claim.<n>.json`), and the newest is the current one. A
-//   session takes over by linking a fully written file to the next number,
-//   which fails when another session got there first, and then checks that
-//   no newer generation appeared; nothing ever deletes or rewrites another
-//   session's claim, so two sessions can never both hold one.
 // - A hold. When the tidy stops (no person resolves, the tools and the script
 //   disagree about the desk, Git is mid-merge, or the agent stops it with
 //   `--defer <reason>`), a hold records the reason and a fingerprint of the
@@ -56,9 +47,9 @@
 //   not fire this time, so a slow `gh` never holds up session start and the
 //   next session start has the identity.
 
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawn as spawnChild, spawnSync } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -103,13 +94,9 @@ const IDENTITY_TIMEOUT_MS = 10_000
 const IDENTITY_FOUND_TTL_MS = 24 * 60 * 60 * 1000
 const IDENTITY_FAILED_TTL_MS = 60 * 60 * 1000
 
-// A claim older than this is abandoned (its session ended mid-tidy), and
-// another session may take it over.
-export const CLAIM_STALE_MS = 30 * 60 * 1000
 // A hold lapses after this even when nothing changed, so the tidy is tried
 // again now and then.
 export const HOLD_MAX_MS = 7 * 24 * 60 * 60 * 1000
-const CLAIM_NAME = /^desk-tidy-claim\.(\d+)\.json$/u
 const HOLD_FILE = "desk-tidy-hold.json"
 const TIDY_STATUS_SCRIPT = fileURLToPath(new URL("../../scripts/tidy-status.js", import.meta.url))
 
@@ -271,7 +258,7 @@ function base(fields, reason) {
  * in the background (see `ghIdentity`); until it lands, `needed` is false.
  * `root`/`person` are the Desk tools' own (from `desk_status`); without
  * `root` the script's own resolution is used. `needed` is the Detect
- * predicate, before any claim or hold (see `heldReason`).
+ * predicate, before any hold (see `heldReason`).
  */
 export function tidyStatus({
   root,
@@ -608,7 +595,7 @@ function stopReason(status, spawnGit) {
   return null
 }
 
-// ── Claim and hold, both in the desk repository's Git folder ─────────────
+// ── The hold, in the desk repository's Git folder ────────────────────────
 
 function gitCommonDir(root, spawnGit) {
   const result = run(spawnGit, "git", ["-C", root, "rev-parse", "--git-common-dir"])
@@ -629,92 +616,6 @@ function removeFile(file) {
     unlinkSync(file)
   } catch {
     // Already gone.
-  }
-}
-
-function freshClaim(claim, now) {
-  return claim !== null && typeof claim.token === "string" && typeof claim.claimed_at === "number" &&
-    now - claim.claimed_at >= 0 && now - claim.claimed_at < CLAIM_STALE_MS
-}
-
-const claimFile = (gitDir, generation) => path.join(gitDir, `desk-tidy-claim.${generation}.json`)
-
-// The claim generations in the Git folder, newest first.
-function claimGenerations(gitDir) {
-  let names
-  try {
-    names = readdirSync(gitDir)
-  } catch {
-    return []
-  }
-  return names.flatMap((name) => {
-    const match = CLAIM_NAME.exec(name)
-    return match === null ? [] : [Number(match[1])]
-  }).sort((a, b) => b - a)
-}
-
-// The current (newest) claim and its generation, or null when there is none.
-// `claim` is null when the file is unreadable, which counts as stale.
-function currentClaim(gitDir) {
-  const [generation] = claimGenerations(gitDir)
-  return generation === undefined ? null : { generation, claim: readJson(claimFile(gitDir, generation)) }
-}
-
-// Writes a claim to a private file beside the generations, so a generation
-// only ever appears fully written.
-function stagedClaim(gitDir, claim) {
-  const file = path.join(gitDir, `desk-tidy-claim-${randomUUID()}.tmp`)
-  writeFileSync(file, `${JSON.stringify(claim)}\n`, { mode: 0o600 })
-  return file
-}
-
-/**
- * takeClaim(gitDir, { now, token?, link? }) -> { token } | { held: { claimed_at } }
- *
- * The exclusive claim on tidying this desk. A fresh current claim is another
- * session's. Otherwise this session links its claim to the next generation:
- * the link fails when a racing session took that generation first, and a
- * generation newer than ours means a racing session that started from an
- * older view won, so ours is withdrawn. Older generations are then pruned.
- * `link` is `fs.linkSync`, injectable so tests can stage a race.
- */
-export function takeClaim(gitDir, { now, token = randomUUID(), link = linkSync }) {
-  const current = currentClaim(gitDir)
-  if (current !== null && freshClaim(current.claim, now)) return { held: current.claim }
-  const generation = (current?.generation ?? 0) + 1
-  const mine = claimFile(gitDir, generation)
-  let staged = null
-  try {
-    staged = stagedClaim(gitDir, { token, claimed_at: now })
-    link(staged, mine)
-  } catch {
-    return { held: readJson(mine) ?? { claimed_at: now } }
-  } finally {
-    if (staged !== null) removeFile(staged)
-  }
-  const [newest, ...older] = claimGenerations(gitDir)
-  if (newest !== generation) {
-    removeFile(mine)
-    return { held: readJson(claimFile(gitDir, newest)) ?? { claimed_at: now } }
-  }
-  for (const stale of older) removeFile(claimFile(gitDir, stale))
-  return { token }
-}
-
-// Another session's fresh claim, or null when `token` may act.
-function otherClaim(gitDir, token, now) {
-  const current = currentClaim(gitDir)
-  return current !== null && freshClaim(current.claim, now) && current.claim.token !== token ? current.claim : null
-}
-
-// Releases the current claim when it is `token`'s, by replacing it with one
-// claimed at the epoch, so the next session may take over at once. The
-// generation stays, so the numbering only ever grows; a newer generation, or
-// another session's claim, is left alone.
-function releaseClaim(gitDir, token) {
-  const current = currentClaim(gitDir)
-  if (current !== null && current.claim?.token === token) {
-    renameSync(stagedClaim(gitDir, { token, claimed_at: 0 }), claimFile(gitDir, current.generation))
   }
 }
 
@@ -748,14 +649,12 @@ function writeHold(gitDir, status, { kind, reason }, { spawnGit, now }) {
 }
 
 /**
- * Why Detect should not fire although the tidy is needed, or null: another
- * session's fresh claim, or a hold whose state has not changed.
+ * Why Detect should not fire although the tidy is needed, or null: a hold
+ * whose state has not changed.
  */
 export function heldReason(status, { spawnGit = spawnSync, now = Date.now() } = {}) {
   const gitDir = gitCommonDir(status.root, spawnGit)
   if (gitDir === null) return null
-  const claim = currentClaim(gitDir)?.claim ?? null
-  if (freshClaim(claim, now)) return `another session has been tidying this desk since ${new Date(claim.claimed_at).toISOString()}`
   const hold = readJson(path.join(gitDir, HOLD_FILE))
   if (hold === null || !["who", "busy", "agent"].includes(hold.kind) || typeof hold.held_at !== "number" || !hasText(hold.reason)) return null
   if (now - hold.held_at < 0 || now - hold.held_at >= HOLD_MAX_MS) return null
@@ -781,13 +680,12 @@ function reportText(status, dirty) {
 
 const FLAGS = {
   detect: { type: "boolean", description: "Exit 0 when the tidy is needed and not held, 1 otherwise; print `held: <reason>` when it is held." },
-  report: { type: "boolean", description: "Take the claim, print the report and its claim token, and exit 0 when the tidy can run now; otherwise print the one line to say instead and exit 1." },
-  "write-record": { type: "boolean", description: "Write _meta/organization.json in this session's own desk once step 7's own checks pass, then release the claim and any hold." },
-  defer: { type: "string", placeholder: "<reason>", description: "Hold the tidy until the desk's latest commit or its uncommitted paths change, and release the claim." },
+  report: { type: "boolean", description: "Print the report and exit 0 when the tidy can run now; otherwise print the one line to say instead and exit 1." },
+  "write-record": { type: "boolean", description: "Write _meta/organization.json in this session's own desk once step 7's own checks pass, then release any hold." },
+  defer: { type: "string", placeholder: "<reason>", description: "Hold the tidy until the desk's latest commit or its uncommitted paths change." },
   "refresh-identity": { type: "boolean", description: "Look the `gh` identity up and cache it (needs --root; Detect starts this in the background)." },
   root: { type: "string", description: "The Desk tools' own root, from desk_status." },
   person: { type: "string", description: "The Desk tools' own person, from desk_status." },
-  claim: { type: "string", description: "The token --report printed." },
 }
 const MODES = ["detect", "report", "write-record", "defer", "refresh-identity"]
 
@@ -798,21 +696,19 @@ const usageError = (code, problem, fix) => new AxError({ code, exit: 2, thing: "
  *   (none)              print tidyStatus as JSON; exit 0
  *   --detect            exit 0 when the tidy is needed and not held, 1
  *                       otherwise; print `held: <reason>` when it is held
- *   --report            take the claim, print the report and its claim token,
- *                       and exit 0 when the tidy can run now; otherwise print
+ *   --report            print the report and exit 0 when the tidy can run
+ *                       now; otherwise print
  *                       the one line to say instead (and hold the tidy when
  *                       Detect would fire again) and exit 1
  *   --write-record      refuse (see `writeRecordProblem`) unless step 7's own
  *                       checks pass; otherwise write _meta/organization.json
- *                       in this session's own desk, then release the claim
- *                       and any hold
+ *                       in this session's own desk, then release any hold
  *   --defer <reason>    hold the tidy until the desk's latest commit or its
- *                       uncommitted paths change, and release the claim
+ *                       uncommitted paths change
  *   --refresh-identity  look the `gh` identity up and cache it (Detect starts
  *                       this in the background)
  * `--root <path>` and `--person <alias>` are the Desk tools' own root and
- * person, from `desk_status`; `--claim <token>` is the token `--report`
- * printed.
+ * person, from `desk_status`.
  */
 export async function runTidyStatusCli({ argv, env, io, ...deps }) {
   let code = 1
@@ -828,7 +724,7 @@ export async function runTidyStatusCli({ argv, env, io, ...deps }) {
       flags: FLAGS,
       text: ({ lines }) => lines,
       run: (input) => {
-        const args = { mode: MODES.find((mode) => input[mode] !== undefined) ?? "json", root: input.root, person: input.person, claim: input.claim, reason: input.defer }
+        const args = { mode: MODES.find((mode) => input[mode] !== undefined) ?? "json", root: input.root, person: input.person, reason: input.defer }
         if (args.mode === "defer" && !hasText(args.reason)) throw usageError("defer-reason", "--defer needs a one-line reason", "tidy-status --defer <reason>")
         if (args.mode === "refresh-identity" && !hasText(args.root)) throw usageError("refresh-root", "--refresh-identity needs --root", "tidy-status --refresh-identity --root <root>")
         code = runTidy({ args, env, io: { stdout: { write: (text) => { lines += text } } }, ...deps })
@@ -889,29 +785,14 @@ function runTidy({
   installGuard(status.root, { spawnGit })
 
   if (args.mode === "report") {
-    const claim = takeClaim(gitDir, { now: clock })
-    if (claim.held !== undefined) {
-      io.stdout.write(`Another session has been tidying this desk since ${new Date(claim.held.claimed_at).toISOString()}, so I left the tidy to it. If that session is this one, carry on with the steps it printed.\n`)
-      return 1
-    }
     removeFile(path.join(gitDir, HOLD_FILE))
     io.stdout.write(reportText(status, uncommittedPaths(status.root, status.subtree, { spawnGit })))
-    io.stdout.write(`Tidy claim: ${claim.token} (this session's until ${new Date(clock + CLAIM_STALE_MS).toISOString()}; the record and defer commands below carry it)\n`)
     return 0
-  }
-
-  // Past this check the claim is this session's, stale or absent, so both
-  // modes below may release it.
-  const other = otherClaim(gitDir, args.claim, clock)
-  if (other !== null) {
-    io.stdout.write(`Another session has been tidying this desk since ${new Date(other.claimed_at).toISOString()}, so I changed nothing.\n`)
-    return 1
   }
 
   if (args.mode === "defer") {
     const reason = args.reason.replace(/[\x00-\x1f\x7f]+/gu, " ").trim()
     writeHold(gitDir, status, { kind: "agent", reason }, { spawnGit, now: clock })
-    releaseClaim(gitDir, args.claim)
     io.stdout.write(`The tidy is on hold: ${reason}. Session start names it until this desk's latest commit or its uncommitted changes differ, and then the tidy runs again.\n`)
     return 0
   }
@@ -923,7 +804,6 @@ function runTidy({
   }
 
   const file = writeOrganizationRecord(status.subtree, now === undefined ? undefined : new Date(now))
-  releaseClaim(gitDir, args.claim)
   removeFile(path.join(gitDir, HOLD_FILE))
   io.stdout.write(`${path.relative(status.root, file)}\n`)
   return 0

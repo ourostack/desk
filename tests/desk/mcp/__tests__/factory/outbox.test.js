@@ -1361,18 +1361,18 @@ test("a stale lock that cannot be removed is waited on between tries, not retrie
     throw Object.assign(new Error("exists"), { code: "EEXIST" })
   })
   const stat = t.mock.method(fs, "stat", async (...args) => (String(args[0]).endsWith(".lock") ? { mtimeMs: 0 } : original.apply(fs, args)))
-  const unlink = t.mock.method(fs, "unlink", async (...args) => {
+  const rename = t.mock.method(fs, "rename", async (...args) => {
     if (String(args[0]).endsWith(".lock")) throw Object.assign(new Error("held open"), { code: "EPERM" })
     return original.apply(fs, args)
   })
   try {
     const started = performance.now()
     await setConsent(env, { store: STORE, contribute: true })
-    assert.equal(unlink.mock.callCount(), 4, "three refused removals, each followed by another try, and the release of the lock taken at last")
+    assert.equal(rename.mock.calls.filter((call) => String(call.arguments[0]).endsWith(".lock")).length, 3, "three refused removals, each followed by another try")
     // Three waits of 15 ms; timers may fire a millisecond early, and a tight loop would finish in far less.
     assert.ok(performance.now() - started >= 30, "the loop waited between tries")
   } finally {
-    unlink.mock.restore()
+    rename.mock.restore()
     stat.mock.restore()
     refusing.mock.restore()
   }

@@ -167,22 +167,19 @@ test("improvementBootCheck counts the cards a session may take, with the age of 
   const claimed = await claimNext({ env, deskRoot: desk, personPrefix: "", now: NOW - 1000 })
   assert.equal(claimed.result, "claimed")
   assert.equal(claimed.card.key, old, "the oldest card was claimed first")
-  // A live claim is not offered, so it is not counted open; the card still exists, so its key is listed.
+  // A card someone took is not counted open, however long ago; the card still exists, so its key is listed.
   const summary = await improvementBootCheck({ deskRoot: desk, personPrefix: "", env, now: NOW })
   assert.equal(summary.open, 3)
   assert.equal(summary.oldest_days, 3)
   assert.deepEqual(summary.open_keys.sort(), [old, young, held, closed].sort())
-  // Once the claim has run out, the card counts again, with its age.
   const later = NOW + 5 * 60 * 60 * 1000
-  const expired = await improvementBootCheck({ deskRoot: desk, personPrefix: "", env, now: later })
-  assert.equal(expired.open, 4)
-  assert.equal(expired.oldest_days, 6)
+  assert.equal((await improvementBootCheck({ deskRoot: desk, personPrefix: "", env, now: later })).open, 3)
   // A closed card is no longer an open card, and does not count.
   const shut = await updateCard({ deskRoot: desk, personPrefix: "", key: closed, patch: { state: "closed_unverified", close_reason: "wont_fix" }, now: later })
   assert.equal(shut.result, "updated")
   const after = await improvementBootCheck({ deskRoot: desk, personPrefix: "", env, now: later })
   assert.equal(after.open_keys.includes(closed), false)
-  assert.equal(after.open, 3)
+  assert.equal(after.open, 2)
 }))
 
 test("improvementBootCheck reports an unreadable folder, set-aside files and a cut-off read, and never throws for a bad read", async () => {

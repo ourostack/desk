@@ -10,7 +10,6 @@ import { readFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
-import { inspectLeaseTransfer, leasePaths } from "./leases.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 
 const MINUTE_MS = 60_000
@@ -18,8 +17,6 @@ const GATE_OUTPUT_CAP = 2048
 const GATE_STDERR_CAP = 200
 const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
-const FORBIDDEN_ROOT_KEYS = ["cutover", "cutovers"]
-const FORBIDDEN_ENTRY_KEYS = ["cutover", "cutovers", "from", "to", "confirmedAt", "transferredFrom", "leaseToken", "transferToken"]
 
 export function schedulePaths(options) {
   const home = drainsHome(options)
@@ -43,19 +40,9 @@ export function parseScheduleConfig(raw, file) {
   }
   const list = parsed?.schedules
   if (!Array.isArray(list)) throw bad('has no "schedules" array')
-  for (const field of FORBIDDEN_ROOT_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(parsed, field)) {
-      throw bad(`sets "${field}"; cutover routing comes only from a verified exclusive Git lease transfer, never from schedules.json`)
-    }
-  }
   const names = new Set()
   return list.map((entry, index) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw bad(`schedules[${index}] is not an object`)
-    for (const field of FORBIDDEN_ENTRY_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(entry, field)) {
-        throw bad(`schedules[${index}] sets "${field}"; cutover routing comes only from a verified exclusive Git lease transfer, never from schedules.json`)
-      }
-    }
     const { session, prompt, everyMinutes, name } = entry
     if (!isText(session)) throw bad(`schedules[${index}].session is not a session id`)
     if (!isText(prompt)) throw bad(`schedules[${index}].prompt is not the text to send`)
@@ -67,18 +54,6 @@ export function parseScheduleConfig(raw, file) {
     for (const [field, value] of [["whenEveryMinutes", whenEveryMinutes], ["whenTimeoutSeconds", whenTimeoutSeconds]]) {
       if (value !== undefined && (!Number.isInteger(value) || value < 1)) throw bad(`schedules[${index}].${field} is not a whole number, 1 or more`)
     }
-    let lease
-    if (entry.lease !== undefined) {
-      if (entry.lease === null || typeof entry.lease !== "object" || Array.isArray(entry.lease)) {
-        throw bad(`schedules[${index}].lease must be an object with { "card": "<card>" }`)
-      }
-      const extraKeys = Object.keys(entry.lease).filter((field) => field !== "card")
-      if (extraKeys.length > 0) {
-        throw bad(`schedules[${index}].lease sets unsupported field(s) ${extraKeys.join(", ")}; only "card" is allowed`)
-      }
-      if (!isText(entry.lease.card)) throw bad(`schedules[${index}].lease.card is not a lease card id`)
-      lease = { card: entry.lease.card.trim() }
-    }
     const key = (name ?? session).trim()
     if (names.has(key)) throw bad(`schedules[${index}] reuses the name ${key}; give each schedule on one session its own "name"`)
     names.add(key)
@@ -88,7 +63,6 @@ export function parseScheduleConfig(raw, file) {
       prompt,
       everyMinutes,
       ...(when === undefined ? {} : { when: [...when], ...(whenEveryMinutes === undefined ? {} : { whenEveryMinutes }), ...(whenTimeoutSeconds === undefined ? {} : { whenTimeoutSeconds }) }),
-      ...(lease === undefined ? {} : { lease }),
     }
   })
 }
@@ -172,39 +146,26 @@ function judgeGate(run, now) {
   return { send: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason}), prompt delivered anyway` } }
 }
 
-const scheduleWakeId = (schedule, nextAt, cutover) => createHash("sha1")
-  .update(JSON.stringify(cutover
-    ? [schedule.name, schedule.session, schedule.prompt, nextAt, cutover.from, cutover.to, cutover.confirmedAt]
-    : [schedule.name, schedule.session, schedule.prompt, nextAt]))
-  .digest("hex")
-  .slice(0, 16)
+const scheduleWakeId = (schedule, nextAt) => createHash("sha1").update(JSON.stringify([schedule.name, schedule.session, schedule.prompt, nextAt])).digest("hex").slice(0, 16)
 
 function span(ms) {
   const minutes = Math.max(0, Math.round(ms / MINUTE_MS))
   return minutes < 1 ? "under 1m" : minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`
 }
 
-/** One line per schedule: its cadence, when it last landed, when it runs next, and any bound lease hold or verified cutover. */
+/** One line per schedule: its cadence, when it last landed and when it runs next. */
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = states[schedule.name]
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
-    const bound = schedule.lease ? `, lease ${schedule.lease.card}` : ""
-    const head = `schedule ${schedule.name} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${gated}${bound}`
+    const head = `schedule ${schedule.name} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${gated}`
     if (!state?.nextAt) return `${head}, not polled yet`
     const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : "never sent"
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
     const wait = due - now
     const next = wait <= 0 ? "due now" : `next run in ${span(wait)} (${new Date(due).toISOString()})`
     const gate = state.lastGate ? `, last gate: ${state.lastGate.result}${state.lastGate.why ? ` (${state.lastGate.why})` : ""} ${span(now - Date.parse(state.lastGate.at))} ago` : ""
-    const matchingHold = schedule.lease && state.lastHold && state.lastHold.card === schedule.lease.card && state.lastHold.session === schedule.session ? state.lastHold : null
-    const matchingCutover = schedule.lease && state.lastCutover && state.lastCutover.card === schedule.lease.card && state.lastCutover.from === schedule.session ? state.lastCutover : null
-    const lease = matchingHold
-      ? `, held (${matchingHold.code}): ${matchingHold.reason}`
-      : matchingCutover
-        ? `, cutover -> ${matchingCutover.to.slice(0, 8)} (confirmed ${matchingCutover.confirmedAt})`
-        : ""
-    return `${head}, ${sent}, ${next}${gate}${lease}${state.lastError ? `, last error: ${state.lastError}` : ""}`
+    return `${head}, ${sent}, ${next}${gate}${state.lastError ? `, last error: ${state.lastError}` : ""}`
   })
 }
 
@@ -212,11 +173,9 @@ export function scheduleStatusLines(schedules, states, now) {
  * Print the schedules that are due. A new schedule is first due one interval after it is first seen. A due schedule is offered
  * once per poll with the same id until a delivery lands, so a runner that holds it (the session still has the last prompt
  * queued) leaves exactly one prompt waiting, never a pile. Each wake names its own text as `replaces`, so a runner takes an
- * older copy still queued in the session back before it sends the new one. A schedule bound to a shared Git lease card reads
- * the authoritative ref read-only, emits verified single-hop `wake.cutover` after a completed planned handoff, and holds
- * fail-closed with a Shepherd-compatible `decisions` entry on active handoffs, unverified evidence, or authority errors.
+ * older copy still queued in the session back before it sends the new one.
  */
-export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], env = process.env, gate = runWhenGate, inspectLease = inspectLeaseTransfer }) {
+export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gate = runWhenGate }) {
   const schedules = readScheduleConfig(paths.config)
   const stored = readScheduleStates(paths.state)
   const nowIso = new Date(now).toISOString()
@@ -232,23 +191,14 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], env
       delete states[schedule.name].lastGate
       delete states[schedule.name].notBefore
     }
-    if (!schedule.lease) {
-      delete states[schedule.name].lastHold
-      delete states[schedule.name].lastCutover
-    } else {
-      const s = states[schedule.name]
-      if (s.lastHold && (s.lastHold.card !== schedule.lease.card || s.lastHold.session !== schedule.session)) delete s.lastHold
-      if (s.lastCutover && (s.lastCutover.card !== schedule.lease.card || s.lastCutover.from !== schedule.session)) delete s.lastCutover
-    }
   }
   const wakes = []
-  const decisions = []
   for (const schedule of schedules) {
     const state = states[schedule.name]
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
-    const baseId = scheduleWakeId(schedule, state.nextAt)
+    const id = scheduleWakeId(schedule, state.nextAt)
     let message = schedule.prompt
-    if (schedule.when && state.owedKey === baseId && typeof state.offeredMessage === "string") {
+    if (schedule.when && state.owedKey === id && typeof state.offeredMessage === "string") {
       message = state.offeredMessage
     } else if (schedule.when) {
       const judged = judgeGate(await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S), now)
@@ -258,45 +208,16 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], env
         delete state.offeredMessage
         delete state.owedKey
         delete state.owedAt
-        delete state.lastHold
         state.nextAt = new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString()
         continue
       }
       if (judged.addition) message = `${schedule.prompt}\n\n${judged.addition}`
       state.offeredMessage = message
     }
-    if (state.owedKey !== baseId) {
-      state.owedKey = baseId
+    if (state.owedKey !== id) {
+      state.owedKey = id
       state.owedAt = nowIso
     }
-    let cutover
-    if (schedule.lease) {
-      const checked = inspectLease({ paths: leasePaths({ env }), card: schedule.lease.card, expectedPredecessor: schedule.session, expectedSchedule: schedule.name, now, env })
-      if (checked.state === "held") {
-        delete state.offered
-        delete state.lastCutover
-        state.lastHold = { at: nowIso, code: checked.code, reason: checked.reason, card: schedule.lease.card, session: schedule.session }
-        decisions.push({
-          decision: "held",
-          schedule: schedule.name,
-          card: schedule.lease.card,
-          session: schedule.session,
-          seenAt: state.owedAt,
-          at: nowIso,
-          code: checked.code,
-          reason: `held: ${schedule.name}: ${checked.reason}`,
-        })
-        continue
-      }
-      delete state.lastHold
-      if (checked.state === "cutover") {
-        cutover = { ...checked.cutover, schedule: schedule.name }
-        state.lastCutover = { from: cutover.from, to: cutover.to, confirmedAt: cutover.confirmedAt, card: schedule.lease.card }
-      } else {
-        delete state.lastCutover
-      }
-    }
-    const id = cutover ? scheduleWakeId(schedule, state.nextAt, cutover) : baseId
     state.offered = id
     wakes.push({
       id,
@@ -305,13 +226,12 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], env
       seenAt: state.owedAt,
       message,
       replaces: schedule.prompt,
-      ...(cutover ? { cutover } : {}),
       done: [...ackCommand, "schedule", "ack", "--name", schedule.name, "--wake", id, ...ackFlags],
     })
   }
   writeScheduleStates(paths.state, states)
   const errors = schedules.filter((schedule) => states[schedule.name].lastError).map((schedule) => ({ name: schedule.name, error: states[schedule.name].lastError }))
-  return { at: nowIso, wakes, decisions, errors, status: scheduleStatusLines(schedules, states, now) }
+  return { at: nowIso, wakes, errors, status: scheduleStatusLines(schedules, states, now) }
 }
 
 /** Record how a wake went. A delivery that landed moves the next run one interval on from now; a failed one keeps the schedule due. A wake that is not the one offered last is left alone. */
@@ -327,7 +247,6 @@ export function ackSchedule({ paths, name, wake, error, now }) {
     delete state.offeredMessage
     delete state.owedKey
     delete state.owedAt
-    delete state.lastHold
     states[name] = {
       ...state,
       lastSentAt: new Date(now).toISOString(),

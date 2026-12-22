@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { after } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
@@ -362,3 +363,11 @@ export function seedPreexistingLeaderRepos(orgSpec, { includeObserverLog = true,
   return built
 }
 
+
+/** Shows another session on `seat` in the shared Desk, as seats.js records it. */
+export function showSession(deskBare, seat, { session = "other-session", host = "other-host", pid = 1, startedAt = "2026-01-01T00:00:00.000Z", lastActivityAt = new Date().toISOString() } = {}) {
+  const record = JSON.stringify({ seat, session, host, pid, startedAt, lastActivityAt })
+  const id = ["-c", "user.name=Other", "-c", "user.email=other@example.invalid"]
+  const commit = runGit(deskBare, [...id, "commit-tree", "HEAD^{tree}", "-m", record], { bare: true })
+  runGit(deskBare, ["update-ref", `refs/seats/${createHash("sha256").update(seat).digest("hex").slice(0, 16)}/${session}`, commit], { bare: true })
+}

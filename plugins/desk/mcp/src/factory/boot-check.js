@@ -467,8 +467,7 @@ export async function improvementBootCheck({ deskRoot, personPrefix = "", now = 
   }
   within()
   if (found === null || found.unreadable) return { ...NO_CARDS, open_keys: [] }
-  const live = (card) => card.claim !== null && typeof card.claim?.expires_at === "string" && Date.parse(card.claim.expires_at) > now
-  const available = found.cards.filter((card) => card.state === "open" || (card.state === "claimed" && !live(card)))
+  const available = found.cards.filter((card) => card.state === "open")
   const times = available.map((card) => Date.parse(card.last_opened_at)).filter((at) => !Number.isNaN(at))
   return {
     status: "ok",

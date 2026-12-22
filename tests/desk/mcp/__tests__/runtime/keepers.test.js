@@ -199,12 +199,7 @@ test("gaming: a later ending replaces an earlier one, so a done after an expired
 })
 
 test("gaming: the findings take no session status, so a session that is busy cannot hide one", () => {
-  assert.equal(findings({ endings: [wait("a", -5)], leases: [], now: NOW, busy: true, sessions: [{ running: true }] }).length, 1)
-})
-
-test("lapsed, ownerless and unknown claims map to distinct findings", () => {
-  const leases = [{ card: "a", state: "lapsed", why: "x" }, { card: "b", state: "ownerless", why: "y" }, { card: "c", state: "held", why: "z" }, { card: "d", state: "unknown", why: "u" }]
-  assert.deepEqual(findings({ leases, now: NOW }).map((f) => [f.kind, f.card]), [["lease_lapsed", "a"], ["no_owner", "b"], ["lease_unverified", "d"]])
+  assert.equal(findings({ endings: [wait("a", -5)], now: NOW, busy: true, sessions: [{ running: true }] }).length, 1)
 })
 
 test("two hosts check each other: a peer is verified only by a fresh heartbeat signed with its pinned key", () => {
@@ -243,11 +238,11 @@ test("gaming: a heartbeat signed for another deployment's context is unverifiabl
   assert.deepEqual(kinds("prod", undefined), ["peer_unverifiable"])
   // the configured context reaches both the heartbeat this keeper publishes and the check of its peer
   const dir = scratch("hb-")
-  await keepersCheck({ config: { host: "laptop", peers: [], context: "prod" }, heartbeatDir: dir, endings: [], leases: [], now: NOW, identity: mini })
+  await keepersCheck({ config: { host: "laptop", peers: [], context: "prod" }, heartbeatDir: dir, endings: [], now: NOW, identity: mini })
   assert.equal(JSON.parse(readFileSync(path.join(dir, "laptop.json"), "utf8")).context, "desk-keeper-heartbeat-v1:prod")
   const shown = readFileSync(path.join(dir, "laptop.json"), "utf8")
   const other = { host: "x", peers: [{ host: "laptop", publicKey: mini.publicKey }] }
-  const check = (context) => keepersCheck({ config: { ...other, context }, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW, read: () => shown, identity: newId() })
+  const check = (context) => keepersCheck({ config: { ...other, context }, heartbeatDir: scratch("hb-"), endings: [], now: NOW, read: () => shown, identity: newId() })
   assert.deepEqual((await check("prod")).findings.map((f) => f.kind), [])
   assert.deepEqual((await check("staging")).findings.map((f) => f.kind), ["peer_unverifiable"])
 })
@@ -268,7 +263,7 @@ test("a run shows this host's signed heartbeat, which its peer can then read", a
   const dir = scratch("keepers-")
   const identity = newId()
   const config = { host: "laptop", peers: [{ host: "mini", ssh: "m" }] }
-  const r = await keepersCheck({ config, heartbeatDir: dir, endings: [], leases: [], now: NOW, read: () => null, identity })
+  const r = await keepersCheck({ config, heartbeatDir: dir, endings: [], now: NOW, read: () => null, identity })
   const shown = readFileSync(path.join(dir, "laptop.json"), "utf8")
   assert.equal(JSON.parse(shown).at, at(0))
   assert.deepEqual(r.findings.map((f) => f.kind), ["peer_unverifiable"])
@@ -277,7 +272,7 @@ test("a run shows this host's signed heartbeat, which its peer can then read", a
 })
 
 test("gaming: a keeper whose own heartbeat is unsigned or unpublished says so as a finding", async () => {
-  const run = (config, identity) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW, identity })
+  const run = (config, identity) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], now: NOW, identity })
   const notRepo = scratch("norepo-")
   assert.deepEqual((await run({ host: "mini", repo: notRepo, peers: [] }, null)).findings.map((f) => f.kind), ["own_heartbeat_unpublished"])
   assert.deepEqual((await run({ host: "mini", repo: notRepo, peers: [] }, newId())).findings.map((f) => f.kind), ["own_heartbeat_unpublished"])
@@ -286,7 +281,7 @@ test("gaming: a keeper whose own heartbeat is unsigned or unpublished says so as
 
 test("gaming: one key or name may not stand for two identities", async () => {
   const k = newId(); const own = newId()
-  const bad = (config, identity = null) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW, identity })
+  const bad = (config, identity = null) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], now: NOW, identity })
   await assert.rejects(bad({ host: "a", peers: [{ host: "b", publicKey: k.publicKey }, { host: "c", publicKey: k.publicKey }] }), (e) => /another peer/.test(e.keepersConfigInvalid))
   await assert.rejects(bad({ host: "a", peers: [{ host: "b", publicKey: own.publicKey }] }, own), (e) => /own key/.test(e.keepersConfigInvalid))
   await assert.rejects(bad({ host: "a", peers: [{ host: "b" }, { host: "b" }] }), (e) => /more than once/.test(e.keepersConfigInvalid))
@@ -298,7 +293,7 @@ test("gaming: one key or name may not stand for two identities", async () => {
 
 test("gaming: an equivalent encoding of a key cannot slip past the one-key-one-identity checks", async () => {
   const own = newId(); const k = newId()
-  const bad = (config, identity = null) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW, identity })
+  const bad = (config, identity = null) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], now: NOW, identity })
   await assert.rejects(bad({ host: "a", peers: [{ host: "b", publicKey: `${own.publicKey}\n` }] }, own), (e) => /own key/.test(e.keepersConfigInvalid))
   await assert.rejects(bad({ host: "a", peers: [{ host: "b", publicKey: k.publicKey }, { host: "c", publicKey: ` ${k.publicKey}\n` }] }), (e) => /another peer/.test(e.keepersConfigInvalid))
 })
@@ -373,7 +368,7 @@ test("two hosts check each other through a shared git remote, with no ssh", asyn
   for (const n of ["a", "b"]) git(root, "clone", "-q", "origin.git", n)
   const ids = { laptop: newId(), mini: newId() }
   const cfg = (host, peer, n) => ({ host, repo: path.join(root, n), peers: [{ host: peer, publicKey: ids[peer].publicKey }] })
-  const run = (config, now) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], leases: [], now, identity: ids[config.host] })
+  const run = (config, now) => keepersCheck({ config, heartbeatDir: scratch("hb-"), endings: [], now, identity: ids[config.host] })
   assert.equal((await run(cfg("laptop", "mini", "a"), NOW)).findings.length, 1, "the peer has shown nothing yet")
   assert.equal((await run(cfg("mini", "laptop", "b"), NOW)).findings.length, 0, "the mini reads the laptop's published heartbeat")
   assert.equal((await run(cfg("laptop", "mini", "a"), NOW + 5 * 60_000)).findings.length, 0, "and the laptop reads the mini's")
@@ -393,9 +388,9 @@ test("two hosts check each other through a shared git remote, with no ssh", asyn
 test("a heartbeat that cannot be published says so and is still shown locally", async () => {
   const notRepo = scratch("keepers-no-repo-")
   assert.equal(publish({ repo: notRepo, host: "mini", now: NOW }), false, "a folder that is no git repository publishes nothing")
-  const result = await keepersCheck({ config: { host: "mini", repo: notRepo, peers: [] }, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW })
+  const result = await keepersCheck({ config: { host: "mini", repo: notRepo, peers: [] }, heartbeatDir: scratch("hb-"), endings: [], now: NOW })
   assert.equal(result.status[0], "mini: heartbeat shown locally only; publishing to the shared repo failed")
-  const signed = await keepersCheck({ config: { host: "mini", repo: notRepo, peers: [] }, heartbeatDir: scratch("hb-"), endings: [], leases: [], now: NOW, identity: newId() })
+  const signed = await keepersCheck({ config: { host: "mini", repo: notRepo, peers: [] }, heartbeatDir: scratch("hb-"), endings: [], now: NOW, identity: newId() })
   assert.equal(signed.status[0], "mini: heartbeat shown locally only; publishing to the shared repo failed")
   assert.equal(signed.findings[0].kind, "own_heartbeat_unpublished")
 })
@@ -430,7 +425,7 @@ test("a config with a bad host, repo or context names none of them, and a check 
   assert.deepEqual([cfg.host, cfg.repo, "context" in cfg], [null, null, false])
   writeFileSync(file, JSON.stringify({ host: "laptop", repo: "/r", context: "prod", peers: [] }))
   assert.deepEqual(readKeeperConfig(file), { host: "laptop", repo: "/r", peers: [], context: "prod" })
-  const result = await keepersCheck({ config: { host: null }, heartbeatDir: dir, endings: [], leases: [], now: NOW })
+  const result = await keepersCheck({ config: { host: null }, heartbeatDir: dir, endings: [], now: NOW })
   assert.ok(Array.isArray(result.findings ?? []))
 })
 
@@ -441,26 +436,13 @@ const noReady = (card, t = 0) => ({ card, at: at(t), ending: { kind: "no_ready_w
 
 test("unfinished ready work is flagged though a session looks busy, and no ending, however recent, suppresses it", () => {
   const inputs = inputsOf([ready("d", "t/a")])
-  assert.deepEqual(kinds(findings({ endings: [], leases: [], inputs, now: NOW })), ["unattended_work:d:t/a"])
+  assert.deepEqual(kinds(findings({ endings: [], inputs, now: NOW })), ["unattended_work:d:t/a"])
   for (const ending of [{ kind: "done", shipped: "u" }, { kind: "waiting", on: "Ari", wake: "w", expires: at(60), blocks: "x" }, { kind: "unverified", why: "w" }]) {
-    const out = findings({ endings: [{ card: "d/t/a", at: at(-1), ending }], leases: [], inputs, now: NOW })
+    const out = findings({ endings: [{ card: "d/t/a", at: at(-1), ending }], inputs, now: NOW })
     assert.ok(out.some((f) => f.kind === "unattended_work" && f.card === "t/a"), ending.kind)
   }
-  assert.match(findings({ inputs, now: NOW })[0].why, /no verified active claim/u)
-  assert.deepEqual(findings({ endings: [], leases: [], now: NOW }), [])
-})
-
-test("only a held lease that names the card exactly quiets it; lapsed, ownerless and unknown-state leases do not, and say ownership is unverified", () => {
-  const inputs = inputsOf([ready("d", "t/a", { work: "ready_steps", ready: ["s"] })])
-  assert.deepEqual(kinds(findings({ leases: [{ card: "d/t/a", state: "held", why: "w" }], inputs, now: NOW })), [])
-  for (const state of ["lapsed", "ownerless", "unknown"]) {
-    const out = findings({ leases: [{ card: "d/t/a", state, why: "w" }], inputs, now: NOW })
-    assert.ok(out.some((f) => f.kind === "unattended_work"), state)
-  }
-  const unknown = findings({ leases: [{ card: "d/t/a", state: "unknown", why: "w" }], inputs, now: NOW }).find((f) => f.kind === "unattended_work")
-  assert.match(unknown.why, /ownership unverified/u)
-  assert.match(unknown.why, /not proof .*absent|not proof nobody/u)
-  assert.match(unknown.why, /not permission to take/u)
+  assert.match(findings({ inputs, now: NOW })[0].why, /not proof nobody is working on it, so look for its owner/u)
+  assert.deepEqual(findings({ endings: [], now: NOW }), [])
 })
 
 test("a card at rest, or with no work, is quiet", () => {
@@ -487,36 +469,33 @@ test("input problems are findings, never an empty verdict", () => {
   assert.match(unknown[0].why, /could not be judged: the card was cut at 64 KiB/u)
 })
 
-test("two desks with the same track and slug: a legacy lease or ending credits neither and the scope is ambiguous", () => {
+test("two desks with the same track and slug: an unqualified ending credits neither and the scope is ambiguous", () => {
   const inputs = inputsOf([ready("one", "work/x"), ready("two", "work/x")])
-  const lease = findings({ leases: [{ card: "work/x", state: "held", why: "w" }], inputs, now: NOW })
-  assert.deepEqual(kinds(lease).sort(), ["ambiguous_scope::work/x", "unattended_work:one:work/x", "unattended_work:two:work/x"])
-  assert.match(lease.find((f) => f.kind === "ambiguous_scope").why, /one, two/u)
   const ending = findings({ endings: [noReady("work/x")], inputs, now: NOW })
   assert.deepEqual(kinds(ending).sort(), ["ambiguous_scope::work/x", "unattended_work:one:work/x", "unattended_work:two:work/x"])
-  assert.match(ending.find((f) => f.kind === "unattended_work").why, /ownership unverified/u)
-  assert.equal(new Set(lease.map((f) => f.id)).size, lease.length)
+  assert.match(ending.find((f) => f.kind === "ambiguous_scope").why, /one, two/u)
+  assert.match(ending.find((f) => f.kind === "unattended_work").why, /could belong to any of one, two/u)
+  assert.equal(new Set(ending.map((f) => f.id)).size, ending.length)
 })
 
 test("a desk-qualified record joins only its own desk; a unique legacy id joins; an unknown card is reported", () => {
   const inputs = inputsOf([ready("one", "work/x"), ready("two", "work/x"), ready("one", "work/solo")])
-  const held = (card) => ({ card, state: "held", why: "w" })
-  assert.deepEqual(kinds(findings({ leases: [held("one/work/x")], inputs, now: NOW })), ["unattended_work:two:work/x", "unattended_work:one:work/solo"])
-  assert.deepEqual(kinds(findings({ leases: [held("work/solo")], inputs, now: NOW })), ["unattended_work:one:work/x", "unattended_work:two:work/x"])
+  const own = findings({ endings: [noReady("one/work/x")], inputs, now: NOW })
+  assert.deepEqual(kinds(own), ["ready_work_open:one:work/x", "unattended_work:two:work/x", "unattended_work:one:work/solo"])
   const unique = findings({ endings: [noReady("work/solo")], inputs, now: NOW })
   assert.ok(unique.some((f) => f.kind === "ready_work_open" && f.card === "work/solo"))
-  assert.ok(findings({ leases: [held("ghost/a/b"), held("nonsense")], inputs: inputsOf([]), now: NOW }).filter((f) => f.kind === "unknown_card").length === 2)
+  assert.ok(findings({ endings: [noReady("ghost/a/b"), noReady("nonsense")], inputs: inputsOf([]), now: NOW }).filter((f) => f.kind === "unknown_card").length === 2)
 })
 
 test("keepersCheck passes inputs through and shows the desk beside each finding", async () => {
-  const r = await keepersCheck({ config: { host: null, repo: null, peers: [] }, heartbeatDir: tmpdir(), endings: [], leases: [], inputs: inputsOf([ready("d", "t/a")]), now: NOW })
+  const r = await keepersCheck({ config: { host: null, repo: null, peers: [] }, heartbeatDir: tmpdir(), endings: [], inputs: inputsOf([ready("d", "t/a")]), now: NOW })
   assert.deepEqual(kinds(r.findings), ["unattended_work:d:t/a"])
   assert.ok(r.status.some((line) => line.startsWith("unattended_work d/t/a:")))
 })
 
-test("2045-R1: desks that share a name are not one desk; a desk-qualified lease credits none of them and ids stay distinct", () => {
+test("2045-R1: desks that share a name are not one desk; a desk-qualified ending credits none of them and ids stay distinct", () => {
   const inputs = inputsOf([ready("d", "work/x", { root: "/a/d" }), ready("d", "work/x", { root: "/b/d" })])
-  const out = findings({ leases: [{ card: "d/work/x", state: "held", why: "w" }], inputs, now: NOW })
+  const out = findings({ endings: [noReady("d/work/x")], inputs, now: NOW })
   assert.equal(out.filter((f) => f.kind === "unattended_work").length, 2)
   assert.equal(new Set(out.map((f) => f.id)).size, out.length)
   assert.ok(out.some((f) => f.kind === "ambiguous_scope"))
@@ -524,30 +503,24 @@ test("2045-R1: desks that share a name are not one desk; a desk-qualified lease 
 
 test("2045-R2: a legacy id is not unique while another configured source was not fully read, so it credits nothing", () => {
   const inputs = inputsOf([ready("one", "work/x")], [{ root: "/r/one", state: "ok", cards: 1 }, { root: "/r/two", state: "partial", reason: "x", cards: 0 }])
-  const lease = findings({ leases: [{ card: "work/x", state: "held", why: "w" }], inputs, now: NOW })
-  assert.ok(lease.some((f) => f.kind === "unattended_work" && /ownership unverified/u.test(f.why)))
   const ending = findings({ endings: [noReady("work/x")], inputs, now: NOW })
   assert.ok(!ending.some((f) => f.kind === "ready_work_open"))
-  assert.ok(ending.some((f) => f.kind === "unattended_work"))
+  assert.ok(ending.some((f) => f.kind === "unattended_work" && /not proven unique/u.test(f.why)))
 })
 
 test("2045-R8: a desk-qualified record is not credited while an unread source could hold another desk of that name", () => {
   for (const unread of [{ root: "/b/d", state: "unavailable", reason: "x", cards: 0 }, { root: "/b/crew", state: "partial", reason: "alias unread", cards: 0 }]) {
     const inputs = inputsOf([ready("d", "work/x", { root: "/a/d" })], [{ root: "/a/d", state: "ok", cards: 1 }, unread])
-    const lease = findings({ leases: [{ card: "d/work/x", state: "held", why: "w" }], inputs, now: NOW })
-    assert.ok(lease.some((f) => f.kind === "unattended_work" && /ownership unverified/u.test(f.why)))
     const ending = findings({ endings: [noReady("d/work/x")], inputs, now: NOW })
     assert.ok(!ending.some((f) => f.kind === "ready_work_open"))
   }
 })
 
-test("2045-R3: an in-progress step with no verified claim is unfinished work; a held claim quiets it", () => {
+test("2045-R3: an in-progress step is unfinished work", () => {
   const inputs = inputsOf([ready("d", "t/a", { work: "in_progress_steps", in_progress: ["b"] })])
   const none = findings({ inputs, now: NOW })
   assert.deepEqual(kinds(none), ["unattended_work:d:t/a"])
   assert.match(none[0].why, /in progress step b/u)
-  assert.ok(findings({ leases: [{ card: "d/t/a", state: "lapsed", why: "w" }], inputs, now: NOW }).some((f) => f.kind === "unattended_work"))
-  assert.ok(!findings({ leases: [{ card: "d/t/a", state: "held", why: "w" }], inputs, now: NOW }).some((f) => f.kind === "unattended_work"))
 })
 
 test("2045-R6: the newest ending of a card decides after legacy and qualified ids are joined", () => {
@@ -584,7 +557,7 @@ test("2046: pollKeepers emits one bounded acknowledged wake covering missed wake
   const hbDir = path.join(root, "hb")
   // Both peers start healthy and quiet.
   assert.equal(publish({ repo: path.join(root, "b"), host: "devbox", now: NOW, identity: ids.devbox }), true)
-  const healthy = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [], leases: [], inputs: inputsOf([]), now: NOW, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  const healthy = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [], inputs: inputsOf([]), now: NOW, ackCommand: ["node", "run.mjs"], identity: ids.mini })
   assert.deepEqual(healthy.findings, [])
   assert.deepEqual(healthy.wakes, [])
 
@@ -592,7 +565,7 @@ test("2046: pollKeepers emits one bounded acknowledged wake covering missed wake
   const later = NOW + 45 * 60_000
   const endings = [wait("t/a", -10, "CI", -30), { card: "t/a", at: at(-5), ending: { kind: "no_ready_work", checked: "queue" } }]
   const inputs = inputsOf([ready("d", "t/b")])
-  const first = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later, ackCommand: ["node", "run.mjs"], ackFlags: ["--state", paths.state], identity: ids.mini })
+  const first = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, inputs, now: later, ackCommand: ["node", "run.mjs"], ackFlags: ["--state", paths.state], identity: ids.mini })
   assert.equal(first.wakes.length, 1, "multiple findings fold into one bounded wake")
   const wake = first.wakes[0]
   assert.equal(wake.session, "owner-session-1234")
@@ -603,7 +576,7 @@ test("2046: pollKeepers emits one bounded acknowledged wake covering missed wake
   assert.deepEqual(wake.done, ["node", "run.mjs", "keepers", "ack", "--wake", wake.id, "--state", paths.state])
 
   // Unacknowledged delivery retries with the same wake id.
-  const unacked = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later + 60_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  const unacked = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, inputs, now: later + 60_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
   assert.equal(unacked.wakes.length, 1)
   assert.equal(unacked.wakes[0].id, wake.id)
 
@@ -611,7 +584,7 @@ test("2046: pollKeepers emits one bounded acknowledged wake covering missed wake
   const failedAck = ackKeepers({ paths, wake: wake.id, error: "app offline", now: later + 65_000 })
   assert.equal(failedAck.changed, true)
   assert.match(failedAck.reason, /stays offered/)
-  const retry = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later + 120_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  const retry = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, inputs, now: later + 120_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
   assert.equal(retry.wakes[0].id, wake.id)
   assert.equal(retry.errors.length, 1)
   assert.match(retry.errors[0].error, /app offline/)
@@ -622,20 +595,20 @@ test("2046: pollKeepers emits one bounded acknowledged wake covering missed wake
   // Acknowledged delivery quiets unchanged findings.
   const okAck = ackKeepers({ paths, wake: wake.id, now: later + 130_000 })
   assert.equal(okAck.changed, true)
-  const quiet = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, leases: [], inputs, now: later + 180_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  const quiet = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings, inputs, now: later + 180_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
   assert.deepEqual(quiet.wakes, [])
   assert.ok(quiet.status.some((line) => line.startsWith("already delivered to owner-se")))
 
   // A new finding triggers a fresh wake with a new id.
-  const more = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [...endings, wait("t/c", -5, "Ari", -20)], leases: [], inputs, now: later + 240_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  const more = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [...endings, wait("t/c", -5, "Ari", -20)], inputs, now: later + 240_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
   assert.equal(more.wakes.length, 1)
   assert.notEqual(more.wakes[0].id, wake.id)
 
   // Clearing findings resets delivered state so a later recurrence wakes again.
   assert.equal(publish({ repo: path.join(root, "b"), host: "devbox", now: later + 300_000, identity: ids.devbox }), true)
-  const cleared = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [], leases: [], inputs: inputsOf([]), now: later + 300_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  const cleared = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [], inputs: inputsOf([]), now: later + 300_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
   assert.deepEqual(cleared.wakes, [])
-  const recur = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [wait("t/a", -10, "CI", -30)], leases: [], inputs: inputsOf([]), now: later + 360_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
+  const recur = await pollKeepers({ paths, config, heartbeatDir: hbDir, endings: [wait("t/a", -10, "CI", -30)], inputs: inputsOf([]), now: later + 360_000, ackCommand: ["node", "run.mjs"], identity: ids.mini })
   assert.equal(recur.wakes.length, 1)
 })
 
@@ -645,16 +618,16 @@ test("2046: pollKeepers bounds huge finding lists, reports missing owner session
   mkdirSync(path.dirname(paths.state), { recursive: true })
   writeFileSync(paths.state, "[]")
   const many = Array.from({ length: 23 }, (_, i) => wait(`t/c${i}`, -5, "Ari", -20))
-  const noSession = await pollKeepers({ paths, config: { host: null, repo: null, peers: [] }, heartbeatDir: path.join(root, "hb"), endings: many, leases: [], now: NOW, ackCommand: ["node", "run.mjs"] })
+  const noSession = await pollKeepers({ paths, config: { host: null, repo: null, peers: [] }, heartbeatDir: path.join(root, "hb"), endings: many, now: NOW, ackCommand: ["node", "run.mjs"] })
   assert.deepEqual(noSession.wakes, [])
   assert.ok(noSession.status.some((line) => line.includes("no owner session is set")))
 
-  const bounded = await pollKeepers({ paths, config: { host: null, repo: null, session: "sess-1", peers: [] }, heartbeatDir: path.join(root, "hb"), endings: many, leases: [], now: NOW, ackCommand: ["node", "run.mjs"] })
+  const bounded = await pollKeepers({ paths, config: { host: null, repo: null, session: "sess-1", peers: [] }, heartbeatDir: path.join(root, "hb"), endings: many, now: NOW, ackCommand: ["node", "run.mjs"] })
   assert.equal(bounded.wakes.length, 1)
   assert.equal(bounded.wakes[0].name, "keeper findings")
   assert.match(bounded.wakes[0].message, /\.\.\. and 3 more; run drains keepers check/)
 
-  const single = await pollKeepers({ paths, config: { host: "mini", repo: null, session: "sess-1", peers: [] }, heartbeatDir: path.join(root, "hb"), endings: [wait("t/only", -5, "Ari", -20)], leases: [], now: NOW, ackCommand: ["node", "run.mjs"], identity: newId() })
+  const single = await pollKeepers({ paths, config: { host: "mini", repo: null, session: "sess-1", peers: [] }, heartbeatDir: path.join(root, "hb"), endings: [wait("t/only", -5, "Ari", -20)], now: NOW, ackCommand: ["node", "run.mjs"], identity: newId() })
   assert.match(single.wakes[0].message, /1 finding on mini need attention/)
 
   const cfgFile = path.join(root, "keepers.json")

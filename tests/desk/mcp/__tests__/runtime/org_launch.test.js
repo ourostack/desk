@@ -8,7 +8,7 @@ import { defaultLaunchMission, runLaunch, validateLaunchMission } from "../../..
 import { defaultOrgLaunchMission, isOrgMissionSpec, parseOrgCriticReport, validateOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
 import { drainsScript, makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos } from "./_org_launch_helpers.js"
 
-test("happy path adopts preexisting verified leader, launches missing roles with inter-role handoff + blind org critic, and cold-resumes via CLI with zero workers/observers/lease mutations", async () => {
+test("happy path adopts preexisting verified leader, launches missing roles with inter-role handoff + blind org critic, and cold-resumes via CLI with zero workers/observers", async () => {
   const spec = defaultOrgLaunchMission()
   const seeded = seedPreexistingLeaderRepos(spec)
   const cli = makeOrgMockCli()
@@ -20,7 +20,6 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(res.action, "executed_verified")
   assert.equal(res.workersSpawned, 2)
   assert.equal(res.observersSpawned, 3)
-  assert.equal(res.leasesMutated, 2)
   assert.deepEqual(res.missingSeats, [])
   assert.equal(res.progress.verifiedRequired, 3)
   assert.equal(res.progress.totalRequired, 3)
@@ -40,7 +39,7 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(byRole["parser-builder"].failureDomain, null)
   assert.equal(byRole["parser-builder"].executionHost, "local-runner-01")
   assert.equal(byRole["parser-builder"].executionFailureDomain, null)
-  assert.equal(byRole["parser-builder"].executionLocality, "local_single_host")
+  assert.equal(byRole["parser-builder"].executionLocality, "launcher_host")
   assert.equal(byRole["report-publisher"].seatStatus, "launched")
   assert.equal(byRole["report-publisher"].plannedHost, "host-compute-b")
   assert.equal(byRole["report-publisher"].plannedFailureDomain, "domain-b")
@@ -48,7 +47,7 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(byRole["report-publisher"].failureDomain, null)
   assert.equal(byRole["report-publisher"].executionHost, "local-runner-01")
   assert.equal(byRole["report-publisher"].executionFailureDomain, null)
-  assert.equal(byRole["report-publisher"].executionLocality, "local_single_host")
+  assert.equal(byRole["report-publisher"].executionLocality, "launcher_host")
   assert.equal(byRole["org-critic"].seatStatus, "launched")
   assert.equal(byRole["org-critic"].plannedHost, "host-audit-c")
   assert.equal(byRole["org-critic"].plannedFailureDomain, "domain-c")
@@ -56,14 +55,14 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(byRole["org-critic"].failureDomain, null)
   assert.equal(byRole["org-critic"].executionHost, "local-runner-01")
   assert.equal(byRole["org-critic"].executionFailureDomain, null)
-  assert.equal(byRole["org-critic"].executionLocality, "local_single_host")
+  assert.equal(byRole["org-critic"].executionLocality, "launcher_host")
   assert.equal(res.critic.plannedHost, "host-audit-c")
   assert.equal(res.critic.plannedFailureDomain, "domain-c")
   assert.equal(res.critic.host, "local-runner-01")
   assert.equal(res.critic.failureDomain, null)
   assert.equal(res.critic.executionHost, "local-runner-01")
   assert.equal(res.critic.executionFailureDomain, null)
-  assert.equal(res.critic.executionLocality, "local_single_host")
+  assert.equal(res.critic.executionLocality, "launcher_host")
   assert.equal(res.critic.verified, true)
   assert.equal(res.critic.handsOff, true)
   assert.equal(res.critic.persistedRecord, true)
@@ -77,7 +76,7 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(umbrellaParsed.data.org.kind, "org-mission")
   assert.equal(umbrellaParsed.data.org.org_fingerprint, res.critic.orgFingerprint)
   assert.match(umbrellaRaw, /\| Planned Host \(Domain\) \| Execution Host \(Locality\) \|/u)
-  assert.match(umbrellaRaw, /\| parser-builder \| worker \| catalog\/parser-builder \| launched \| [^|]+ \| host-compute-a \(domain-a\) \| local-runner-01 \(local_single_host\) \|/u)
+  assert.match(umbrellaRaw, /\| parser-builder \| worker \| catalog\/parser-builder \| launched \| [^|]+ \| host-compute-a \(domain-a\) \| local-runner-01 \(launcher_host\) \|/u)
 
   const pubRaw = runGit(seeded.deskBare, ["show", "main:catalog/report-publisher/task.md"], { bare: true })
   const pubParsed = parseFrontmatterLite(pubRaw, { strict: true })
@@ -85,7 +84,7 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.deepEqual(pubParsed.data.org.authority, ["repo:synthetic/catalog", "role:publish"])
   assert.deepEqual(pubParsed.data.org.depends_on, ["parser-builder"])
   assert.equal(pubParsed.data.org.execution_host, "local-runner-01")
-  assert.equal(pubParsed.data.org.execution_locality, "local_single_host")
+  assert.equal(pubParsed.data.org.execution_locality, "launcher_host")
   assert.equal(pubParsed.data.evidence.ref, res.target.headCommit)
   // Monotonic audit timestamps across sequential roles -> umbrella org critic (Defect #3 regression).
   const parserRaw = runGit(seeded.deskBare, ["show", "main:catalog/parser-builder/task.md"], { bare: true })
@@ -112,24 +111,23 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(resumed.action, "resumed_verified")
   assert.equal(resumed.workersSpawned, 0)
   assert.equal(resumed.observersSpawned, 0)
-  assert.equal(resumed.leasesMutated, 0)
   assert.equal(resumed.critic.reusedRecord, true)
   const resumedByRole = Object.fromEntries(resumed.orgChart.map((r) => [r.role, r]))
   assert.equal(resumedByRole["schema-lead"].seatStatus, "adopted")
   assert.equal(resumedByRole["parser-builder"].seatStatus, "resumed_verified")
   assert.equal(resumedByRole["parser-builder"].executionHost, "local-runner-01")
-  assert.equal(resumedByRole["parser-builder"].executionLocality, "local_single_host")
+  assert.equal(resumedByRole["parser-builder"].executionLocality, "launcher_host")
   assert.equal(resumedByRole["report-publisher"].seatStatus, "resumed_verified")
   assert.equal(resumedByRole["report-publisher"].executionHost, "local-runner-01")
-  assert.equal(resumedByRole["report-publisher"].executionLocality, "local_single_host")
+  assert.equal(resumedByRole["report-publisher"].executionLocality, "launcher_host")
   assert.equal(resumedByRole["org-critic"].seatStatus, "resumed_verified")
   assert.equal(resumedByRole["org-critic"].plannedHost, "host-audit-c")
   assert.equal(resumedByRole["org-critic"].host, "local-runner-01")
   assert.equal(resumedByRole["org-critic"].executionHost, "local-runner-01")
-  assert.equal(resumedByRole["org-critic"].executionLocality, "local_single_host")
+  assert.equal(resumedByRole["org-critic"].executionLocality, "launcher_host")
   assert.equal(resumed.critic.host, "local-runner-01")
   assert.equal(resumed.critic.executionHost, "local-runner-01")
-  assert.equal(resumed.critic.executionLocality, "local_single_host")
+  assert.equal(resumed.critic.executionLocality, "launcher_host")
 
   // Host A -> Host B cold reuse via runLaunch: explicitly pass a DIFFERENT reader hostId and verify BOTH orgChart critic
   // and critic summary retain original executor "local-runner-01" (NEVER crediting cold reader "cold-reader-host-02"!).
@@ -139,7 +137,7 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(resumedHostB.critic.reusedRecord, true)
   assert.equal(resumedHostB.critic.host, "local-runner-01")
   assert.equal(resumedHostB.critic.executionHost, "local-runner-01")
-  assert.equal(resumedHostB.critic.executionLocality, "local_single_host")
+  assert.equal(resumedHostB.critic.executionLocality, "launcher_host")
   assert.equal(resumedHostB.orgChart.find((s) => s.role === "org-critic").host, "local-runner-01")
   assert.equal(resumedHostB.orgChart.find((s) => s.role === "org-critic").executionHost, "local-runner-01")
 
@@ -175,7 +173,6 @@ test("happy path adopts preexisting verified leader, launches missing roles with
   assert.equal(recrit.ok, true)
   assert.equal(recrit.workersSpawned, 0)
   assert.equal(recrit.observersSpawned, 1)
-  assert.equal(recrit.leasesMutated, 0)
   assert.equal(recrit.critic.reusedRecord, false)
   assert.notEqual(recrit.critic.orgFingerprint, res.critic.orgFingerprint)
 })
@@ -193,7 +190,6 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.equal(r1.action, "partial_progress_missing_seats")
   assert.equal(r1.workersSpawned, 1)
   assert.equal(r1.observersSpawned, 1)
-  assert.equal(r1.leasesMutated, 1)
   assert.equal(r1.missingSeats.length, 1)
   assert.equal(r1.missingSeats[0].role, "report-publisher")
   assert.match(r1.missingSeats[0].reason, /^missing_capabilities:/u)
@@ -208,12 +204,11 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.equal(r2.action, "executed_verified")
   assert.equal(r2.workersSpawned, 1)
   assert.equal(r2.observersSpawned, 2)
-  assert.equal(r2.leasesMutated, 1)
   assert.deepEqual(r2.missingSeats, [])
   assert.equal(r2.orgChart.find((s) => s.role === "parser-builder").seatStatus, "resumed_verified")
   assert.equal(r2.orgChart.find((s) => s.role === "report-publisher").seatStatus, "launched")
 
-  // allowPartialProgress: false aborts before taking any lease or spawning any worker when a required executable or critic seat is missing.
+  // allowPartialProgress: false aborts before spawning any worker when a required executable or critic seat is missing.
   const strictSpec = defaultOrgLaunchMission()
   strictSpec.judgment.allowPartialProgress = false
   strictSpec.resources.find((r) => r.id === "host-compute-b").available = false
@@ -224,7 +219,6 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.equal(rStrict.action, "held_missing_required_seats")
   assert.equal(rStrict.workersSpawned, 0)
   assert.equal(rStrict.observersSpawned, 0)
-  assert.equal(rStrict.leasesMutated, 0)
   assert.ok(rStrict.missingSeats.some((m) => m.role === "report-publisher"))
   assert.ok(rStrict.missingSeats.some((m) => m.role === "org-critic"))
 
@@ -270,27 +264,26 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.equal(rDist.ok, false)
   assert.equal(rDist.missingSeats.find((m) => m.role === "org-critic").reason, "no_distinct_critic_failure_domain")
 
-  // Mandatory physical failure-domain separation (requireDistinctCriticFailureDomain: true) with distinct declared labels
-  // ("domain-a", "domain-b", "domain-c") CANNOT be certified by local single-host execution from labels alone -> fails closed!
+  // With requireDistinctCriticFailureDomain this host runs the roles and leaves the critic to a host that ran none of them.
   const distinctPhysical = defaultOrgLaunchMission()
   distinctPhysical.judgment.requireDistinctCriticFailureDomain = true
   distinctPhysical.judgment.allowPartialProgress = false
   const seededPhys = seedPreexistingLeaderRepos(distinctPhysical)
   const rPhysStrict = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", now: NOW, env, pluginRoot })
   assert.equal(rPhysStrict.ok, false)
-  assert.equal(rPhysStrict.action, "held_missing_required_seats")
-  assert.equal(rPhysStrict.workersSpawned, 0)
-  assert.equal(rPhysStrict.observersSpawned, 0)
-  assert.equal(rPhysStrict.missingSeats.find((m) => m.role === "org-critic").reason, "cannot_certify_distinct_physical_failure_domain_locally")
-  assert.equal(rPhysStrict.critic.executionLocality, null)
+  assert.equal(rPhysStrict.action, "held_critic_needs_another_host")
+  assert.match(rPhysStrict.holdReason, /^critic_needs_a_host_that_ran_no_role:/u)
+  assert.ok(rPhysStrict.workersSpawned > 0)
+  assert.equal(rPhysStrict.critic.executionHost, null)
 
-  distinctPhysical.judgment.allowPartialProgress = true
-  const rPhysPartial = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", now: NOW, env, pluginRoot })
-  assert.equal(rPhysPartial.ok, false)
-  assert.equal(rPhysPartial.action, "partial_progress_missing_seats")
-  assert.equal(rPhysPartial.missingSeats.find((m) => m.role === "org-critic").reason, "cannot_certify_distinct_physical_failure_domain_locally")
-  assert.equal(rPhysPartial.critic.skipped, true)
-  assert.equal(rPhysPartial.critic.executionHost, null)
+  const rPhysAgain = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", now: NOW + 1000, env, pluginRoot })
+  assert.equal(rPhysAgain.action, "held_critic_needs_another_host")
+  assert.equal(rPhysAgain.workersSpawned + rPhysAgain.observersSpawned, 0)
+
+  const rPhysOther = await runLaunch({ mission: distinctPhysical, desk: seededPhys.deskBare, repo: seededPhys.repoBare, host: "copilot", hostId: "another-host", now: NOW + 2000, env, pluginRoot })
+  assert.equal(rPhysOther.ok, true)
+  assert.equal(rPhysOther.workersSpawned, 0)
+  assert.equal(rPhysOther.critic.executionHost, "another-host")
 
   const capSpec = defaultOrgLaunchMission()
   capSpec.judgment.maxRolesPerHost = 1
@@ -328,7 +321,7 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.equal(rOpt.missingSeats[0].required, false)
   // Critic preferred distinct failure domain (domain-c over domain-a, lexicographic host-audit-c over host-audit-d) for planned placement.
   assert.equal(rOpt.critic.plannedHost, "host-audit-c")
-  assert.equal(rOpt.critic.executionLocality, "local_single_host")
+  assert.equal(rOpt.critic.executionLocality, "launcher_host")
   // Parser-builder preferred least-loaded host-compute-a2 (load 0) over host-compute-a (load 1 from adopted schema-lead) for planned placement.
   assert.equal(rOpt.orgChart.find((s) => s.role === "parser-builder").plannedHost, "host-compute-a2")
 
@@ -345,7 +338,7 @@ test("incremental missing-seat handoff across runs, allowPartialProgress: false,
   assert.deepEqual(readdirSync(privateTmp), [])
 })
 
-test("concurrent unmodified cold starts elect strictly one writer via Git CAS and halt competing roles with zero duplicate workers", async () => {
+test("two hosts that reconcile one organization together publish each seat once and the next run has nothing left to do", async () => {
   const spec = defaultOrgLaunchMission()
   spec.roles = [
     {
@@ -358,7 +351,7 @@ test("concurrent unmodified cold starts elect strictly one writer via Git CAS an
       ...spec.roles.find((r) => r.id === "report-publisher"),
       id: "role-b",
       card: "catalog/role-b",
-      dependsOn: [], // Parallel root to prove CAS loss halts remaining roles in the loser!
+      dependsOn: [],
       verify: {
         command: ["node", "-e", "const fs=require('node:fs'); if(!fs.existsSync('reports/résumé-conformité.md')) process.exit(1)"],
         expectedFiles: ["reports/résumé-conformité.md"],
@@ -369,7 +362,7 @@ test("concurrent unmodified cold starts elect strictly one writer via Git CAS an
       dependsOn: ["role-a", "role-b"],
     },
   ]
-  // Pre-seed desk & repo cleanly first so both callers race on role-a's CAS lease simultaneously.
+  // Pre-seed desk & repo cleanly first so both callers start together.
   const ws = path.join(scratch("org-race-"), "ws")
   const seedCli = makeOrgMockCli()
   const seedEnv = makeIsolatedEnv(seedCli)
@@ -379,7 +372,6 @@ test("concurrent unmodified cold starts elect strictly one writer via Git CAS an
   for (const r of seedOnlySpec.resources) r.available = false
   const seeded = await runLaunch({ mission: seedOnlySpec, workspace: ws, host: "copilot", now: NOW, env: seedEnv, pluginRoot })
   assert.equal(seeded.workersSpawned, 0)
-  assert.equal(seeded.leasesMutated, 0)
 
   const cli = makeOrgMockCli({ delayMs: 250 })
   const env = makeIsolatedEnv(cli)
@@ -387,15 +379,14 @@ test("concurrent unmodified cold starts elect strictly one writer via Git CAS an
     runLaunch({ mission: spec, desk: path.join(ws, "desk.git"), repo: path.join(ws, "repo.git"), host: "copilot", now: NOW, env, pluginRoot }),
     runLaunch({ mission: spec, desk: path.join(ws, "desk.git"), repo: path.join(ws, "repo.git"), host: "copilot", now: NOW, env, pluginRoot }),
   ])
-  const results = [a, b]
-  const winner = results.find((r) => r.ok)
-  const loser = results.find((r) => !r.ok)
-  assert.ok(winner, "one concurrent caller must win")
-  assert.ok(loser, "the competing caller must fail closed")
-  assert.equal(winner.workersSpawned, 2)
-  assert.equal(loser.workersSpawned, 0)
-  assert.equal(loser.leasesMutated, 0)
-  assert.equal(loser.orgChart.find((s) => s.role === "role-a").seatStatus, "held")
+  const seat = (run, id) => run.orgChart.find((s) => s.role === id)
+  for (const id of ["role-a", "role-b"]) {
+    const launched = [a, b].filter((run) => seat(run, id).seatStatus === "launched")
+    assert.equal(launched.length, 1, `${id}: ${[a, b].map((run) => `${seat(run, id).seatStatus} ${seat(run, id).holdReason}`).join("; ")}`)
+  }
+  const after = await runLaunch({ mission: spec, desk: path.join(ws, "desk.git"), repo: path.join(ws, "repo.git"), host: "copilot", now: NOW, env, pluginRoot })
+  assert.equal(after.ok, true)
+  assert.equal(after.workersSpawned, 0)
 })
 
 test("validateOrgLaunchMission and parseOrgCriticReport reject every invalid schema, cycle, overlap, shortcut, and ungrounded citation", async () => {
@@ -609,12 +600,13 @@ test("execution-honesty regressions: spaced/piped hostId cold reuse, legacy/malf
   assert.equal(rCrossLeg.orgChart.find((s) => s.role === "schema-lead").executionHost, "unknown")
   assert.equal(rCrossLeg.orgChart.find((s) => s.role === "schema-lead").executionLocality, "unknown")
 
-  // 5. allowPartialProgress: false + requireDistinctCriticFailureDomain: true + adopted leader lacking observer log aborts BEFORE spawning observer or mutating desk.git!
+  // 5. allowPartialProgress: false + a required seat no host can take aborts BEFORE spawning observer or mutating desk.git, even with an adopted leader lacking an observer log!
   const sPreAbort = seedPreexistingLeaderRepos(spec, { includeObserverLog: false })
   const deskHeadBefore = runGit(sPreAbort.deskBare, ["rev-parse", "refs/heads/main"], { bare: true })
   const preAbortSpec = defaultOrgLaunchMission()
   preAbortSpec.judgment.allowPartialProgress = false
   preAbortSpec.judgment.requireDistinctCriticFailureDomain = true
+  preAbortSpec.resources.find((r) => r.id === "host-audit-c").failureDomain = "domain-a"
   const rPreAbort = await runLaunch({ mission: preAbortSpec, desk: sPreAbort.deskBare, repo: sPreAbort.repoBare, host: "copilot", now: NOW, env, pluginRoot })
   assert.equal(rPreAbort.ok, false)
   assert.equal(rPreAbort.action, "held_missing_required_seats")
@@ -622,7 +614,7 @@ test("execution-honesty regressions: spaced/piped hostId cold reuse, legacy/malf
   assert.equal(rPreAbort.workersSpawned, 0)
   assert.equal(runGit(sPreAbort.deskBare, ["rev-parse", "refs/heads/main"], { bare: true }), deskHeadBefore)
 
-  // 6. allowPartialProgress: false + Phase 3b adoption observer rejection halts independent root roles with 0 workers & 0 leases mutated!
+  // 6. allowPartialProgress: false + Phase 3b adoption observer rejection halts independent root roles with 0 workers!
   const sPostAbort = seedPreexistingLeaderRepos(spec, { includeObserverLog: false })
   const postAbortSpec = defaultOrgLaunchMission()
   postAbortSpec.judgment.allowPartialProgress = false
@@ -639,6 +631,5 @@ test("execution-honesty regressions: spaced/piped hostId cold reuse, legacy/malf
   assert.equal(rPostAbort.ok, false)
   assert.equal(rPostAbort.action, "held_missing_required_seats")
   assert.equal(rPostAbort.workersSpawned, 0)
-  assert.equal(rPostAbort.leasesMutated, 0)
 })
 

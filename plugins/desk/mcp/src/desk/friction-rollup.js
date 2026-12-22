@@ -8,7 +8,7 @@ import { promises as fs, constants as fsConstants } from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { MAX_CARD_FILES, holdLock, isClaimLive, readCards, updateCardsBatch } from "./improvement-cards.js"
+import { MAX_CARD_FILES, holdLock, readCards, updateCardsBatch } from "./improvement-cards.js"
 import { DEFAULT_DRAIN_THRESHOLDS, readDrainConfig } from "./improvement-authority.js"
 import { OWNED_TOOLS, ownedToolFor } from "../factory/tool-issue-file.js"
 import { ghRunner } from "../factory/flush.js"
@@ -576,7 +576,7 @@ export function clusterOpenFriction({
           card_key: card.key,
           plugin: card.plugin,
           title: card.title,
-          live_claim: card.state === "claimed" && isClaimLive(card, nowMs),
+          claimed: card.state === "claimed",
           merged_pr_url: verdict.merged_pr_url,
           resolved_urls: verdict.resolved_urls,
           recommended_action: "reconcile_closed",
@@ -775,7 +775,6 @@ export function clusterOpenFriction({
       .filter((item) => item.entry !== null)
       .map((item) => ({ path: item.entry.path, index: item.entry.index, hash: item.entry.hash, title: item.entry.title }))
     const hasAndon = bucket.items.some((item) => item.isAndon)
-    const hasLiveClaim = bucket.items.some((item) => item.card?.state === "claimed" && isClaimLive(item.card, nowMs))
     const meetsThreshold = hasAndon
       || bucket.items.length >= effectiveThresholds.min_cluster_size
       || oldestAgeHours >= effectiveThresholds.max_age_hours
@@ -788,7 +787,7 @@ export function clusterOpenFriction({
       newest_at: new Date(newestMs).toISOString(),
       oldest_age_hours: oldestAgeHours,
       has_andon: hasAndon,
-      has_live_claim: hasLiveClaim,
+      claimed: bucket.items.some((item) => item.card?.state === "claimed"),
       card_keys: cardKeys,
       friction_refs: frictionRefs,
       linked_issues: linkedIssues,
@@ -1100,17 +1099,13 @@ export async function rollupFriction({
   let applied = null
   if (apply && reconcile) {
     const cardEntries = clustered.already_resolved
-      .filter((item) => item.kind === "card" && !item.live_claim)
+      .filter((item) => item.kind === "card")
       .map((item) => ({
         key: item.card_key,
         patch: item.merged_pr_url
           ? { state: "shipped", countermeasure: item.merged_pr_url }
           : { state: "closed_unverified", close_reason: "reconciled" },
       }))
-    const skippedLiveClaims = clustered.already_resolved
-      .filter((item) => item.kind === "card" && item.live_claim)
-      .map((item) => item.card_key)
-
     const shippedCards = []
     const closedCards = []
     const cardRelPaths = []
@@ -1131,7 +1126,7 @@ export async function rollupFriction({
     }
 
     const entryTargets = clustered.already_resolved
-      .filter((item) => item.kind === "entry" && !(item.card_key && skippedLiveClaims.includes(item.card_key)))
+      .filter((item) => item.kind === "entry")
       .map((item) => ({ path: item.path, index: item.index, hash: item.hash, resolved_urls: item.resolved_urls, merged_pr_url: item.merged_pr_url, settled_card: item.settled_card ?? null }))
 
     let archivedEntries = 0
@@ -1172,7 +1167,6 @@ export async function rollupFriction({
     applied = {
       shipped_cards: shippedCards,
       closed_cards: closedCards,
-      skipped_live_claims: skippedLiveClaims,
       archived_entries: archivedEntries,
       commit: commitOutcome,
     }

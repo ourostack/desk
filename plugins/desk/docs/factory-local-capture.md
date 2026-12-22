@@ -433,7 +433,7 @@ An improvement card is one Markdown file on the desk, in `_meta/improvement/` (u
 
 ### What an agent does with a card
 
-Three tools carry the work (all in the [MCP README](../mcp/README.md)). `improvement_open` opens a card for a finding, finds it already open or reopens a closed one. `improvement_next` claims the oldest open card, or one whose claim ran out, and answers with the card, a claim id and the authority below; it refuses in a noninteractive or headless session. `improvement_update` lets the holder of the claim ship the card with its countermeasure pull request, release it back to `open`, or close it as `wont_fix`, `duplicate` or `not_reproducible`. Nothing else is patched by hand: the loop sets the shipped version, the check results and every other close.
+Three tools carry the work (all in the [MCP README](../mcp/README.md)). `improvement_open` opens a card for a finding, finds it already open or reopens a closed one. `improvement_next` claims the oldest open card, or when none is open the one taken longest ago (naming who took it), and answers with the card, a claim id and the authority below; it refuses in a noninteractive or headless session. `improvement_update` lets the holder of the claim ship the card with its countermeasure pull request, release it back to `open`, or close it as `wont_fix`, `duplicate` or `not_reproducible`. Nothing else is patched by hand: the loop sets the shipped version, the check results and every other close.
 
 A card is backlog, not authority to expand an ordinary user task into tooling maintenance. Within an authorized maintenance scope, an agent may take a card without another approval round, provided it does not duplicate an existing repair owner. It decides the fix, writes tests, uses the normal contribution path, merges only where the task and repository permit, and calls `improvement_update`. Rulings live in the countermeasure pull request, which the card links. True human gates remain money, user-only credentials or accounts, and irreversible destructive actions. [`desk:curator`](../skills/curator/SKILL.md) holds the procedure. Startup reports counts and ages; it does not assign a repair child or PR to the foreground task.
 
@@ -459,7 +459,7 @@ The plugin starts the evaluator itself only on a subscription sign-in. Under per
 ### Bounds
 
 - At most 30 evaluator runs a day per machine, less the ledger's unused triage windows (see [Shared launch ledger](#shared-launch-ledger)), a safety ceiling rather than a pace; one job at most once a day, and at most three times in a row without an accepted answer (an accepted run starts the count again).
-- 1 live claim per machine and no daily cap; a claim lasts 4 hours, then the card is open again.
+- No cap on claims. A claim notes who took a card and when; open cards are offered first, then the card claimed longest ago, with that note.
 - The 72-hour freshness rule: a reading older than 72 hours decides nothing, and a step that last succeeded more than 72 hours ago, or failed three times in a row, is stale.
 - Two age alarms: the oldest open card is older than 7 days (`loop_alarm:improvement_age`), or a card has been in verification for more than 21 days (`loop_alarm:improvement_stuck`). Loop alarm cards are not counted in either age.
 - Verify checks a card at most once every 23 hours and at most 25 cards a run.

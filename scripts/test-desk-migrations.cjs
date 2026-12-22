@@ -987,7 +987,7 @@ test("the tidy migration started from a project repository stages nothing there 
     assert.equal(gitIn(project, "status", "--porcelain"), "?? untracked-work.py\n", "the project's untracked file is still untracked");
     assert.match(migrate.stdout, /a bare `git add -A` or a folder\/pattern add, or by deleting `\.git\/index\.lock`/u);
     assert.match(migrate.stdout, /ends it with the trailer `Desk-Tidy: true`/u);
-    assert.match(migrate.stdout, /run: node '[^']+tidy-status\.js' --defer '<one-line reason>' --root '[^']+' --claim '[0-9a-f-]+'/u, "the commands the steps name are still filled in");
+    assert.match(migrate.stdout, /run: node '[^']+tidy-status\.js' --defer '<one-line reason>' --root '[^']+'/u, "the commands the steps name are still filled in");
   });
 });
 
@@ -1093,7 +1093,7 @@ test("tidy Migrate prints the findings and the steps, changes nothing, and never
     assert.match(migrate.stdout, /^ {2}track_catch_all: inbox \(handle track-[0-9a-f]{10}\) — /mu);
     assert.match(migrate.stdout, /^ {2}name_credential_like: normal-track\/<redacted segment> \(handle task-[0-9a-f]{10}\) — .*rename with task_update \(handle, to_slug\)/mu);
     assert.ok(!migrate.stdout.includes(CARD_SECRET.slice(0, 6)), "no part of a credential-like name is printed");
-    assert.match(migrate.stdout, new RegExp(`with: node '${tidy.env.DESK_PLUGIN_ROOT}/mcp/scripts/tidy-status\\.js' --write-record --claim '[0-9a-f-]{36}'\\n`, "u"));
+    assert.match(migrate.stdout, new RegExp(`with: node '${tidy.env.DESK_PLUGIN_ROOT}/mcp/scripts/tidy-status\\.js' --write-record\\n`, "u"));
     assert.equal(snapshot(tidy.desk), before, "Migrate itself changes nothing; the agent does the tidy");
     assert.equal(gitIn(tidy.desk, "status", "--porcelain"), "");
 
@@ -1101,7 +1101,7 @@ test("tidy Migrate prints the findings and the steps, changes nothing, and never
     // step 7's own checks, so recording with nothing staged must refuse.
     fixMissingScope(tidy);
     // Step 7 records the tidy; Detect then stays quiet even though findings remain.
-    const recordCommand = /with: (node '[^']+' --write-record --claim '[^']+')\n/u.exec(migrate.stdout)[1];
+    const recordCommand = /with: (node '[^']+' --write-record)\n/u.exec(migrate.stdout)[1];
     const record = tidy.run(recordCommand);
     assert.equal(record.status, 0, record.stderr);
     const written = json(path.join(tidy.desk, "_meta", "organization.json"));
@@ -1116,7 +1116,7 @@ test("tidy Migrate prints the findings and the steps, changes nothing, and never
     assert.ok(!/desks\/alice/u.test(migrate.stdout), "a peer's desk never appears in the tidy");
     fixMissingScope(tidy);
     // Run in the same environment, the printed command records bob's own desk.
-    const recordCommand = /with: (node '[^']+' --write-record --claim '[^']+')\n/u.exec(migrate.stdout)[1];
+    const recordCommand = /with: (node '[^']+' --write-record)\n/u.exec(migrate.stdout)[1];
     assert.equal(tidy.run(recordCommand).status, 0);
     assert.ok(fs.existsSync(path.join(tidy.desk, "desks", "bob", "_meta", "organization.json")));
     assert.equal(fs.existsSync(path.join(tidy.desk, "desks", "alice", "_meta", "organization.json")), false);
@@ -1129,7 +1129,7 @@ test("tidy Migrate works on the desk_status desk, and says one line instead when
     const agree = tidy.run(blocks.Migrate, { DESK_TOOLS_ROOT: tidy.desk });
     assert.equal(agree.status, 0, agree.stderr);
     assert.match(agree.stdout, new RegExp(`^Desk tools: ${tidy.desk}\\nThis script: ${tidy.desk}\\n`, "u"));
-    assert.match(agree.stdout, new RegExp(`with: node '[^']+' --write-record --root '${tidy.desk}' --claim '[0-9a-f-]{36}'\\n`, "u"));
+    assert.match(agree.stdout, new RegExp(`with: node '[^']+' --write-record --root '${tidy.desk}'\\n`, "u"));
 
     const other = path.join(tidy.root, "other-desk");
     fs.mkdirSync(other);
@@ -1260,13 +1260,8 @@ test("startup hooks tell the agent to tidy now, with the exact command, when the
     assert.ok(run.stdout.length > 10_000, `the report is large (${run.stdout.length} characters)`);
     assert.match(run.stdout, /^Organization findings in it: \d+$/mu);
     assert.match(run.stdout, /^Steps, in order:$/mu);
-    assert.match(run.stdout, /--write-record --root '[^']+' --claim '[0-9a-f-]{36}'/u);
+    assert.match(run.stdout, /--write-record --root '[^']+'/u);
     assert.match(run.stdout, /\nAnnounce line, filled in with this run's own counts and commit link:\nI tidied up my desk a bit: /u);
-    // That run holds the tidy's claim, so the next session start names the hold instead of a second tidy.
-    for (const [host, context] of Object.entries(startupContexts(tidy.desk, path.join(tidy.root, "home")))) {
-      assert.ok(!context.includes(PENDING_TIDY_LINE), `${host}: a second session is not told to tidy`);
-      assert.match(context, /^Desk migrations: 02-tidy-desk is on hold because another session has been tidying this desk since /mu, host);
-    }
   });
 });
 
@@ -1294,7 +1289,7 @@ test("the tidy command runs from an agent's shell with no DESK or CLAUDE_PROJECT
     assert.doesNotMatch(run.stdout, /found no desk/u);
     assert.match(run.stdout, /^This script: /mu);
     assert.match(run.stdout, /^Steps, in order:$/mu);
-    assert.match(run.stdout, /--write-record --root '[^']+' --claim '[0-9a-f-]{36}'/u);
+    assert.match(run.stdout, /--write-record --root '[^']+'/u);
   });
 });
 

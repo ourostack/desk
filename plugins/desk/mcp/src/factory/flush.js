@@ -204,6 +204,7 @@ import {
 import { refreshAndon } from "./andon-watch.js"
 import { carriedAccountFault } from "./flush-health.js"
 import { CHECK_UNAVAILABLE, captureOnBranch, judge, namesRecord, planCapture, prepareCaptureContext, saveCheckUnavailable, saveDropped, saveForgotten, saveInvalid, saveNotReady, saveRefused, saveSent, saveSettled, sentRecord, storeAcceptsCapture } from "./capture-flush.js"
+import { clearAbandonedLock } from "./process-lock.js"
 import { isTriagePath } from "./triage-schema.js"
 import { validateLabelsBytes } from "./label-schema.js"
 import { labelBinding, releaseReboundLabels, withdrawLabels } from "./label-binding.js"
@@ -211,7 +212,6 @@ import { keyedJobId, serializePublished, toPublished, toPublishedLabels } from "
 import { validatePublishedBytes } from "./published-schema.js"
 import { isFactsPath, labelsPathParts } from "./pipeline/validate-pr.js"
 import { PATTERNS, isPlainObject } from "./schema.js"
-import { EXACT, sameFile } from "../util/file-identity.js"
 import { derivedStoreOf, deskRootOf, isFolder, sessionPlace, sessionRoute } from "./session-route.js"
 import { deskVersion } from "../package-metadata.js"
 import {
@@ -375,13 +375,7 @@ async function acquireLock(root) {
       return { file, token }
     } catch (error) {
       if (error.code !== "EEXIST") throw error
-      // Staleness comes from the file's own time, never its content.
-      const stat = await fsp.stat(file, EXACT).catch(() => null)
-      if (stat !== null && Date.now() - Number(stat.mtimeMs) <= LOCK_STALE_MS) return null
-      // Another flush may have replaced the stale lock since it was read: remove only the same file.
-      const again = await fsp.stat(file, EXACT).catch(() => null)
-      if (stat !== null && (again === null || !sameFile(again, stat) || again.mtimeNs !== stat.mtimeNs)) return null
-      await fsp.unlink(file).catch(() => {})
+      if (!(await clearAbandonedLock(file, { maxAgeMs: LOCK_STALE_MS }))) return null
     }
   }
   return null
