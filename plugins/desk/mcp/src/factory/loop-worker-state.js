@@ -106,8 +106,8 @@ export async function ownerState({ pid, start }, { alive = processAlive, startOf
 }
 
 /**
- * The process ids of the other workers seen running now. The record of one that ended is removed; an `unknown` one stays, for a reader that can
- * tell, and `onUnknownOwner` hears of it.
+ * The process ids of the other workers seen running now. The record of one that ended is removed. `onUnknownOwner` hears of an
+ * `unknown` one, whose record stays for a reader that can tell, unless it names no start time: nobody ever could, so it is said once and removed.
  */
 export async function runningWorkers(root, { onUnknownOwner, ...seams } = {}) {
   const dir = path.join(root, "workers")
@@ -123,10 +123,11 @@ export async function runningWorkers(root, { onUnknownOwner, ...seams } = {}) {
     const pid = Number(name)
     if (pid === process.pid) continue
     const file = path.join(dir, name)
-    const state = await ownerState({ pid, start: await fsp.readFile(file, "utf8").catch(() => "") }, seams)
+    const start = await fsp.readFile(file, "utf8").catch(() => "")
+    const state = await ownerState({ pid, start }, seams)
     if (state === "running") running.push(pid)
-    else if (state === "unknown") onUnknownOwner?.()
-    else await fsp.rm(file, { force: true })
+    if (state === "unknown") onUnknownOwner?.()
+    if (state === "ended" || start === "") await fsp.rm(file, { force: true })
   }
   return running
 }
