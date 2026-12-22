@@ -32,6 +32,24 @@ test("progress needs a card", async () => {
   assert.notEqual((await setup().run(["progress"])).code, 0)
 })
 
+test("R4: stalled poll keeps its fallback in preview and when unrelated keeper config is broken", async () => {
+  const { home, run } = setup()
+  const config = { peers: [], reconcile: { mode: "observe", routes: [["unused-host"]] } }
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const result = await run(["stalled", "poll"])
+  assert.equal(result.code, 0)
+  assert.match(result.text, /stalled nudges:/u)
+  assert.doesNotMatch(result.text, /wake:/u)
+  config.reconcile.routes = []
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const invalid = await run(["keepers", "check"])
+  assert.notEqual(invalid.code, 0)
+  assert.match(invalid.text, /reconcile.routes/u)
+  const fallback = await run(["stalled", "poll"])
+  assert.equal(fallback.code, 0)
+  assert.match(fallback.text, /stalled nudges:/u)
+})
+
 test("keepers check runs from keepers.json and refuses a config it cannot read", async () => {
   const { home, run } = setup()
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [{ host: "mini" }] }))
