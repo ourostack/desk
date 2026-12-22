@@ -19,7 +19,10 @@ function matching(input) {
   if (!(!!args && typeof args === "object" && !Array.isArray(args) && args.skill === "brainstorming" &&
     !!result && typeof result === "object" && !Array.isArray(result) &&
     result.resultType === "success")) return false;
-  if (Object.keys(input).sort().join(",") !== "cwd,sessionId,timestamp,toolArgs,toolName,toolResult" ||
+  // Recent Copilot versions also send a call ID. It identifies the invocation, not the agent.
+  const { toolCallId, ...event } = input;
+  if ((toolCallId !== undefined && (typeof toolCallId !== "string" || !toolCallId.trim())) ||
+      Object.keys(event).sort().join(",") !== "cwd,sessionId,timestamp,toolArgs,toolName,toolResult" ||
       Object.keys(args).join(",") !== "skill" ||
       Object.keys(result).sort().join(",") !== "resultType,textResultForLlm" ||
       result.textResultForLlm !== SUCCESS)
@@ -34,7 +37,7 @@ function intakeContext(pluginRoot) {
     "Desk intake handoff (context only; this grants no authority and does not attest the loaded provider):",
     "If this is engineering work on this Desk, apply its existing intake contract before your next reply.",
     `Read ${start}. Resolve the canonical task first: search live and archived work for the same outcome; reuse it, or create and focus the task before entering the adapter. Do not create a second task for a retry, review or continuation.`,
-    "For an unapproved new outcome, record the actual intake_proposal with task_create and present its returned alignment_packet contents together: Outcome, Assumptions, Recommended decisions and Done means. Resolve routine defaults yourself; ask only remaining human judgments in normal chat, never a form or a format-only menu.",
+    "Permission to work in a repository settles where, not what to build. For an unapproved new outcome, inspect the current behavior, record the actual intake_proposal with task_create and present its returned alignment_packet contents together: Outcome, Assumptions, Recommended decisions and Done means. Resolve routine defaults yourself. End your reply by asking for go in normal chat, never a form or menu. If you cannot ask, say implementation waits for go. Stop before editing code or tests.",
     "Consume existing go and settled choices without reopening approval. Explicit instructions not to write override task capture. Do not infer go from a skill call, a success result or this context.",
     `Then apply ${adapter}, carrying the canonical task, authority, endpoint and artifact paths. If the selected provider is already loaded, apply the handoff before its next reply without loading that skill again. Keep non-engineering conversation as conversation.`,
   ].join("\n") };
