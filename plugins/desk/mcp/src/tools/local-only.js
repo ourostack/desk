@@ -128,24 +128,32 @@ export async function recordLocalOnlyOnCards({ cards, deskRoot, spawnGit = spawn
   return recorded
 }
 
-/** The path form two entries share when they are the same recorded clone. */
+/** The exact entry on the card, including the spelling of its path. */
 export const repoKey = (entry) => `${String(entry?.name ?? "").trim()}\u0000${String(entry?.local_path ?? "").trim()}`
 
-/**
- * Throws when `repos` (a task_update's new list) sets or changes `local_only` against `prior` (the card's list before the
- * call): an entry may carry `local_only: true` only if a prior entry for the same clone (same name and `local_path`)
- * carried it, and only Desk writes it.
- */
-export function assertLocalOnlyUnchanged(repos, prior) {
-  if (!Array.isArray(repos)) return
-  const recorded = new Set((Array.isArray(prior) ? prior : []).filter((entry) => entry !== null && typeof entry === "object" && entry.local_only === true).map(repoKey))
-  for (const entry of repos) {
-    if (entry === null || typeof entry !== "object" || entry.local_only === undefined) continue
-    if (entry.local_only !== true || !recorded.has(repoKey(entry))) {
-      throw Object.assign(new Error(
-        "task_update: Leave `local_only` out of the entry, or copy it unchanged: `local_only` on a repos entry is written by Desk itself (when `task_create` or boot first sees the clone with no remote and the entry has no `url`), " +
-          "so a call cannot set or change it. Leave it out of the entry, or copy it unchanged from the card's current entry."), { code: "task_update_local_only_on_a_repos" })
-    }
+export function resolvedRepoKey(entry, context) {
+  if (typeof entry?.name !== "string" || entry.name.trim() === "" || typeof entry.local_path !== "string" || entry.local_path.trim() === "") return null
+  return repoKey({ name: entry.name, local_path: resolveLocalPath(entry.local_path.trim(), context) })
+}
+
+/** A repair can keep Desk's decision for the same named clone, never make a new one. */
+export function withLocalOnlyPreserved(repos, prior, context) {
+  // A duplicate makes the prior decision ambiguous. A URL on any spelling of the replacement rules it out too.
+  const recorded = new Map()
+  for (const entry of Array.isArray(prior) ? prior : []) {
+    const key = resolvedRepoKey(entry, context)
+    if (key !== null) recorded.set(key, !recorded.has(key) && entry.local_only === true && !hasUrl(entry))
   }
+  for (const entry of repos) {
+    if (entry && hasUrl(entry)) recorded.delete(resolvedRepoKey(entry, context))
+  }
+  return repos.map((entry) => {
+    const keep = recorded.get(resolvedRepoKey(entry, context)) && qualifies(entry, context)
+    if (entry?.local_only !== undefined && (entry.local_only !== true || !keep)) {
+      throw Object.assign(new Error(
+        "task_update: Check that `name` matches the card and `local_path` points to the same clone, then retry without `local_only`. Only Desk sets it. Desk keeps it when it can verify the same clone still has no remote and the entry has no `url`."), { code: "task_update_local_only_on_a_repos" })
+    }
+    return keep ? { ...entry, local_only: true } : entry
+  })
 }
 

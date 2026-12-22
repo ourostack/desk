@@ -10,7 +10,7 @@ import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { assertCodeRepoEvidence } from "../../../../../plugins/desk/mcp/src/tools/done-evidence.js"
-import { assertLocalOnlyUnchanged, isLocalOnlyClone, recordLocalOnlyOnCards, repoKey, withLocalOnlyRecorded } from "../../../../../plugins/desk/mcp/src/tools/local-only.js"
+import { isLocalOnlyClone, recordLocalOnlyOnCards, repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "../../../../../plugins/desk/mcp/src/tools/local-only.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { mkTempDeskRoot, readFront } from "./_helpers.js"
 
@@ -44,7 +44,7 @@ const entry = (clone, extra = {}) => ({ name: "greenhouse", local_path: clone, m
 
 async function cardWith(repos, root) {
   root ??= await mkTempDeskRoot()
-  await task_create({ deskRoot: root, input: { track: "t", slug: "ship-it", title: "T", status: "processing", repos } })
+  await task_create({ deskRoot: root, input: { track: "t", slug: "ship-it", title: "T", status: "processing", repos }, schedulePush: () => {} })
   return root
 }
 
@@ -52,6 +52,10 @@ const done = (root, evidence, frontmatter = {}) =>
   task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { status: "done", ...frontmatter }, evidence } })
 
 const cardRepos = async (root) => (await readFront(path.join(root, "t", "ship-it", "task.md"))).data.repos
+const replaceRepos = (deskRoot, repos, env) =>
+  task_update({ deskRoot, env, input: { track: "t", slug: "ship-it", frontmatter: { repos } }, schedulePush: () => {} })
+
+const localOnlyRefusal = { code: "task_update_local_only_on_a_repos" }
 
 // A pause so a commit made after the card sorts strictly after its `created` even at one-second resolution.
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1100))
@@ -85,11 +89,88 @@ test("a commit made after the task was created, in the recorded local-only clone
   assert.equal((await readFront(path.join(root, "t", "ship-it", "task.md"))).data.evidence.ref, sha)
 })
 
+for (const [spelling, copy] of [["relative", false], ["absolute", false], ["absolute", true]]) {
+  test(`a local commit closes the task after a missing-mode repair (${spelling} path, local_only ${copy ? "copied" : "omitted"})`, async () => {
+    const clone = await makeRepo()
+    const root = await mkTempDeskRoot()
+    const relative = path.relative(root, clone)
+    await cardWith([{ name: "greenhouse", local_path: relative }], root)
+    const repair = entry(spelling === "relative" ? relative : clone, copy ? { local_only: true } : {})
+    assert.equal((await replaceRepos(root, [repair])).status, "updated")
+    const sha = await commit(clone, "after-repair")
+    assert.equal((await done(root, { kind: "commit", ref: sha })).status, "updated")
+    const { data } = await readFront(path.join(root, "t", "ship-it", "task.md"))
+    assert.deepEqual(data.repos, [{ ...repair, local_only: true }])
+    assert.equal(data.status, "done")
+    assert.equal(data.evidence.ref, sha)
+  })
+}
+
+test("a repair resolves ~ against the call's HOME and a URL for that same clone blocks local evidence", async () => {
+  const clone = await makeRepo()
+  const root = await cardWith([entry(clone)])
+  const env = { HOME: path.dirname(clone) }
+  await replaceRepos(root, [entry("~/clone")], env)
+  assert.equal((await cardRepos(root))[0].local_only, true)
+  const published = entry(clone, { url: "https://github.com/acme/widgets.git" })
+  const sha = await commit(clone, "after-repair")
+  await assert.rejects(task_update({
+    deskRoot: root, env,
+    input: { track: "t", slug: "ship-it", frontmatter: { status: "done", repos: [published] }, evidence: { kind: "commit", ref: sha } },
+  }), { code: "done_evidence_commit_exists_in_but_no" })
+  await replaceRepos(root, [published], env)
+  assert.equal((await cardRepos(root))[0].local_only, undefined)
+})
+
+test("a repair cannot inherit a local_only claim absent from the committed card", async () => {
+  const clone = await makeRepo()
+  const root = await makeRepo()
+  git(clone, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+  await cardWith([entry(clone)], root)
+  git(clone, "remote", "remove", "origin")
+  const file = path.join(root, "t", "ship-it", "task.md")
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("mode: local", "local_only: true"))
+  await assert.rejects(replaceRepos(root, [entry(clone, { local_only: true })]), localOnlyRefusal)
+  await replaceRepos(root, [entry(clone)])
+  assert.equal((await cardRepos(root))[0].local_only, undefined)
+})
+
+test("a repair cannot transfer local_only to a different name, clone or published repo", async () => {
+  const clone = await makeRepo()
+  const other = await makeRepo()
+  const root = await cardWith([entry(clone)])
+  for (const replacement of [entry(other), entry(clone, { name: "renamed" }), entry(clone, { url: "https://github.com/acme/widgets.git" })]) {
+    await assert.rejects(replaceRepos(root, [{ ...replacement, local_only: true }]), localOnlyRefusal)
+  }
+  await replaceRepos(root, [entry(other)])
+  const sha = await commit(other, "other")
+  await assert.rejects(done(root, { kind: "commit", ref: sha }), { code: "done_evidence_commit_exists_in_but_no" })
+})
+
+test("a conflicting URL on another spelling of the clone prevents a repair from keeping local_only", async () => {
+  const clone = await makeRepo()
+  const root = await mkTempDeskRoot()
+  const published = entry(path.relative(root, clone), { url: "https://github.com/acme/widgets.git" })
+  await cardWith([entry(clone), published], root)
+  await replaceRepos(root, [entry(clone)])
+  assert.equal((await cardRepos(root))[0].local_only, undefined)
+})
+
+test("a repair cannot copy local_only when the recorded clone no longer resolves", async () => {
+  const clone = await makeRepo()
+  const root = await cardWith([entry(clone)])
+  await fs.rename(clone, `${clone}-moved`)
+  await assert.rejects(replaceRepos(root, [entry(clone, { local_only: true })]), localOnlyRefusal)
+  await replaceRepos(root, [entry(clone)])
+  assert.equal((await cardRepos(root))[0].local_only, undefined)
+})
+
 test("bypass 1: removing the remote from a clone does not make it local-only", async () => {
   const clone = await makeRepo()
   git(clone, "remote", "add", "origin", "https://github.com/acme/widgets.git")
   const root = await cardWith([entry(clone)])
   git(clone, "remote", "remove", "origin")
+  await replaceRepos(root, [entry(clone)])
   await tick()
   const sha = await commit(clone, "after")
   await assert.rejects(done(root, { kind: "commit", ref: sha }), /greenhouse has no remote, but it does not qualify as a local-only repo.*leave the task at `validating` and tell the operator the commit sha/s)
@@ -102,6 +183,8 @@ test("a recorded local-only clone that later gains a remote needs the commit pus
   await tick()
   const sha = await commit(clone, "after")
   await assert.rejects(done(root, { kind: "commit", ref: sha }), /no remote-tracking branch contains it/)
+  await replaceRepos(root, [entry(clone)])
+  assert.equal((await cardRepos(root))[0].local_only, undefined)
 })
 
 test("bypass 2: a commit that predates the task is refused even in a recorded local-only clone", async () => {
@@ -122,8 +205,8 @@ test("bypass 3: a repo added in the done call, even a fresh git init, earns no e
   const sha = await commit(fresh, "x")
   await assert.rejects(done(root, { kind: "commit", ref: sha }, { repos: [{ name: "fresh", local_path: fresh, mode: "local" }] }), /no local clone|does not resolve|exists in fresh/)
   // Claiming the mark in the call is refused outright, whatever the clone looks like.
-  await assert.rejects(done(root, { kind: "commit", ref: sha }, { repos: [{ name: "fresh", local_path: fresh, mode: "local", local_only: true }] }), /`local_only` on a repos entry is written by Desk itself/)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { repos: [{ name: "widgets", local_path: path.join(clone, "missing"), mode: "local", local_only: true }] } } }), /written by Desk itself/)
+  await assert.rejects(done(root, { kind: "commit", ref: sha }, { repos: [{ name: "fresh", local_path: fresh, mode: "local", local_only: true }] }), localOnlyRefusal)
+  await assert.rejects(replaceRepos(root, [{ name: "widgets", local_path: path.join(clone, "missing"), mode: "local", local_only: true }]), localOnlyRefusal)
 })
 
 test("bypass 3b: a clone created after the card, at a path the card recorded, is not recorded as local-only", async () => {
@@ -203,7 +286,7 @@ test("an entry with a url never qualifies, even if a card carries the mark", asy
   await assert.rejects(done(root, { kind: "commit", ref: sha }), /not pushed|no remote-tracking branch/)
   // A url added to the entry in the done call disqualifies the recorded entry too.
   const second = await cardWith([entry(clone)], await mkTempDeskRoot())
-  await assert.rejects(done(second, { kind: "commit", ref: sha }, { repos: [entry(clone, { local_only: true, url: "https://github.com/acme/widgets.git" })] }), /written by Desk itself|not pushed|no remote-tracking/)
+  await assert.rejects(done(second, { kind: "commit", ref: sha }, { repos: [entry(clone, { local_only: true, url: "https://github.com/acme/widgets.git" })] }), localOnlyRefusal)
   await fs.writeFile(path.join(second, "t", "ship-it", "task.md"), raw.replace("local_only: true", "local_only: true\n    url: x"))
 })
 
@@ -211,12 +294,12 @@ test("task_update refuses to set or change local_only, and copies of the recorde
   const clone = await makeRepo()
   const root = await cardWith([entry(clone)])
   const recorded = (await cardRepos(root))[0]
-  await task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { repos: [recorded] } } })
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { repos: [{ ...recorded, local_path: "/elsewhere" }] } } }), /written by Desk itself/)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { repos: [{ ...recorded, local_only: false }] } } }), /written by Desk itself/)
-  assertLocalOnlyUnchanged(undefined, [])
-  assertLocalOnlyUnchanged([null, "x", { name: "y" }], undefined)
-  assert.throws(() => assertLocalOnlyUnchanged([{ name: "n", local_only: true }], "not a list"), /written by Desk itself/)
+  await replaceRepos(root, [recorded])
+  await assert.rejects(replaceRepos(root, [{ ...recorded, local_path: "/elsewhere" }]), localOnlyRefusal)
+  await assert.rejects(replaceRepos(root, [{ ...recorded, local_only: false }]), localOnlyRefusal)
+  const incomplete = [null, "x", { name: "y" }, { name: " ", local_path: clone }, { name: "z", local_path: " " }]
+  assert.deepEqual(withLocalOnlyPreserved(incomplete, incomplete, { deskRoot: root }), incomplete)
+  assert.throws(() => withLocalOnlyPreserved([recorded], undefined, { deskRoot: root }), localOnlyRefusal)
   assert.equal(repoKey(undefined), "\u0000")
 })
 

@@ -40,7 +40,7 @@ import { objectInput } from "../util/object-input.js"
 import { reportLink } from "./factory-context.js"
 import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
 import { checkDelivery } from "./delivery-gate.js"
-import { assertLocalOnlyUnchanged, repoKey, withLocalOnlyRecorded } from "./local-only.js"
+import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-only.js"
 import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
@@ -1219,8 +1219,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     })
   }
   const existing = await readMarkdown(filePath)
-  assertLocalOnlyUnchanged(frontmatter?.repos, existing.data.repos)
+  const committed = readCommittedCard(filePath, spawnGit)
   const oursFrontmatter = { ...seen.data, ...(frontmatter ?? {}) }
+  if (Array.isArray(frontmatter?.repos)) {
+    const prior = committed.onGit ? committed.data?.repos : existing.data.repos
+    oursFrontmatter.repos = withLocalOnlyPreserved(frontmatter.repos, prior, { spawnGit, homeDir: env.HOME, deskRoot })
+  }
   const mergeOutcome = mergeFrontmatterThreeWay({
     base: seen.data,
     ours: oursFrontmatter,
@@ -1263,7 +1267,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason, at: merged.updated }))]
   }
   // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` cannot skip the done checks (#2680).
-  const committed = readCommittedCard(filePath, spawnGit)
   const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
   if (merged.status === "done" && uncommittedDoneOnDisk && frontmatter?.status !== "done") {
     const revertHint = committed.state === "present" && LIFECYCLE_STATES.includes(committed.status)
