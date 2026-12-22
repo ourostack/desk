@@ -7,7 +7,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { readdirSync, readFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { localMember } from "../desk/crew-member.js"
@@ -19,7 +19,8 @@ import { confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicati
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
-import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
+import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, syncStatusPath, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
+import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 
 const STUCK_AFTER_MS = 10 * 60 * 1000
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
@@ -84,10 +85,21 @@ export function savesFor({ root, env, now }) {
   return { record: (receipt) => recordUnmerged({ root, env, receipt, at: now() }), clear: (receipt) => clearUnmerged({ root, env, url: receipt.url }) }
 }
 
+// A sync status writer can replace its entire snapshot after a lock timeout. Keep mandatory
+// pre-push evidence in an exclusive per-head file that those writers never replace.
+const linkedRecord = (root, env, head) => `${syncStatusPath({ root, env })}.${head}.checkout`
+
 // Settling a PR can remove it from unmerged_saves before its checkout has caught up.
 export function rememberCheckout({ root, env, publication, checkout }) {
   if (!publication || !checkout.branch) return false
   try {
+    if (publication.kind === "linked") {
+      const file = linkedRecord(root, env, publication.head)
+      assertNotRealStateUnderTest(path.dirname(file), { env })
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      writeFileSync(file, JSON.stringify({ ...publication, checkout }), { flag: "wx", mode: 0o600, flush: true })
+      return true
+    }
     return updateSyncStatus(root, env, (current) => ({
       checkout_recoveries: { ...current.checkout_recoveries, [publication.head]: { ...publication, checkout } },
     })) !== null
@@ -95,11 +107,19 @@ export function rememberCheckout({ root, env, publication, checkout }) {
 }
 
 export function recordedPublication({ root, env, head }) {
+  if (!OBJECT_ID.test(head)) return null
+  const linked = readCheckedObject(linkedRecord(root, env, head))
+  if (linked.state !== "none") {
+    const save = linked.value
+    return save?.kind === "linked" && save.head === head && save.branch === save.checkout?.branch &&
+      OBJECT_ID.test(save.parent) && OBJECT_ID.test(save.baseHead) ? save : null
+  }
   const save = readSyncStatus({ root, env })?.checkout_recoveries?.[head]
-  return OBJECT_ID.test(head) && save?.head === head && save.branch === `desk/publish/${head}` ? save : null
+  return save?.head === head && save.branch === `desk/publish/${head}` ? save : null
 }
 
 export function clearCheckout({ root, env, save }) {
+  if (save.kind === "linked") return unlinkSync(linkedRecord(root, env, save.head))
   updateSyncStatus(root, env, (current) => {
     const { [save.head]: removed, ...remaining } = current.checkout_recoveries
     return { checkout_recoveries: remaining, [KEY]: entries(current).filter((item) => item.url !== save.url) }

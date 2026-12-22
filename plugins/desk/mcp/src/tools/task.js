@@ -980,7 +980,9 @@ function archivePendingAnswer(path, publication, routeAround, commit = null) {
       ? { status: commit.status, reason: commit.reason, ...(commit.landed ? { landed: commit.landed } : {}) }
       : { status: publication.status === "unknown" ? "unknown" : "failed", reason: publication.reason },
     route_around: routeAround,
-    next_action: "Keep the archived folder intact and do not repeat the directory move or the commit blind. Follow route_around, which reads back before anything changes, then reconcile the same track and slug with task_archive. Do not create a replacement task or claim publication.",
+    next_action: routeAround.publication
+      ? "Keep the staged archive intact. Follow route_around.steps to verify the publication. Do not repeat the move or commit."
+      : "Keep the archived folder intact and do not repeat the directory move or the commit blind. Follow route_around, which reads back before anything changes, then reconcile the same track and slug with task_archive. Do not create a replacement task or claim publication.",
   }
 }
 

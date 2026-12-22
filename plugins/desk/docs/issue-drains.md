@@ -74,6 +74,8 @@ Every answer's `x-ratelimit-*` headers are kept per account. When an account has
 
 If a drain's `session` is archived or gone, Desk passes the old session's verified model, reasoning effort and context tier to `shepherd create`. The first kickoff line is `Succeeds: <old id>`. Desk keeps the new ID in the drain's state and holds wakes until its first reply matches. Missing evidence or a fallback appears in `status`. Restore access to the usage records or point `session` in the config at a verified replacement. A failed start is retried after ten minutes. Desk does not start another session while checking a reply.
 
+If the old session resumed but stopped before recording more usage, Desk keeps its last confirmation only when the settings before and after each resume match the root conversation's model, reasoning effort and context tier. A change, missing setting or conflict requires fresh root usage, even if a later resume switches back.
+
 `gh auth token` is read up to three times, so a timeout or a busy keyring is retried; only gh's own "no oauth token" says to sign in.
 
 Polls and acks may overlap; nothing locks. `state.json` keeps one entry per repository, and a poll saves its answer to an entry only if nobody wrote that entry while it read GitHub. An entry that did change (a delivery was acknowledged, or another poll finished first) keeps what it says, and the next poll looks at it again. The schedules, stalled and relays polls save the same way, and a relay fires a dispatch only if no other poll has written its entry since.
