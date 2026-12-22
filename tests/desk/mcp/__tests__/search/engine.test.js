@@ -4,6 +4,8 @@ import { EventEmitter } from "node:events"
 import { existsSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
+import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
+import { closeDb, indexDbPath, openDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { createSearchEngine, SEARCH_WORDING } from "../../../../../plugins/desk/mcp/src/search/engine.js"
 import { loadEmbedder } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { mkTempDeskRoot, writeFile } from "../tools/_search_helpers.js"
@@ -430,4 +432,62 @@ test("closing a search engine aborts an in-flight model download and does not re
   const afterClose = await late.semantic({ kind: "recall", topic: "car" })
   assert.equal(afterClose.search_mode, "exact_words")
   assert.equal(calls, 1, "a closed engine must never start a new model load")
+})
+
+test("sessions on a desk share one index file: a later one rereads only what changed since, and starting together is harmless", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP, "garden/task-c/task.md": GARDEN })
+  const quiet = { semantic: "unsupported", watch: () => ({ close() {} }) }
+  const paths = async (engine, query) => (await engine.lexical({ query })).results.map((result) => result.path)
+
+  const together = Array.from({ length: 4 }, () => engineFor(t, deskRoot, quiet))
+  for (const found of await Promise.all(together.map((engine) => paths(engine, "soup")))) assert.deepEqual(found, ["food/task-b/task.md"])
+  const db = openDb(deskRoot)
+  t.after(() => closeDb(db))
+  assert.equal(db.prepare("SELECT COUNT(*) FROM docs").pluck().get(), 3)
+  assert.equal(db.prepare("SELECT COUNT(*) FROM chunks").pluck().get(), db.prepare("SELECT COUNT(DISTINCT doc_id || '/' || chunk_index) FROM chunks").pluck().get())
+
+  await writeFile(deskRoot, "food/task-b/task.md", SOUP.replace(/soup/giu, "goulash"))
+  await fs.rm(path.join(deskRoot, "garden/task-c/task.md"))
+  const read = []
+  const originalReadFile = fs.readFile
+  t.mock.method(fs, "readFile", function (file, ...args) {
+    if (String(file).endsWith("task.md")) read.push(path.relative(deskRoot, file))
+    return originalReadFile.call(this, file, ...args)
+  })
+  const later = engineFor(t, deskRoot, quiet)
+  assert.deepEqual(await paths(later, "goulash"), ["food/task-b/task.md"])
+  assert.deepEqual(read, [path.join("food", "task-b", "task.md")], "only the changed file is read")
+  assert.equal(db.prepare("SELECT COUNT(*) FROM docs").pluck().get(), 2, "the deleted file left the index")
+  assert.deepEqual(await paths(together[0], "goulash"), ["food/task-b/task.md"], "a session already running answers from the same index")
+})
+
+test("a damaged index file is built again from the desk's files, before a session opens it or while it is in use", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const stateDir = path.join(deskRoot, ".state")
+  await fs.mkdir(stateDir, { recursive: true })
+  await fs.writeFile(indexDbPath(stateDir), "not a database, but long enough to be read as one".repeat(100))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const soup = async () => (await engine.lexical({ query: "soup" })).results.map((result) => result.path)
+  assert.deepEqual(await soup(), ["food/task-b/task.md"])
+
+  const prepare = Database.prototype.prepare
+  let damaged = true
+  t.mock.method(Database.prototype, "prepare", function (sql, ...args) {
+    if (damaged && this.name === indexDbPath(stateDir)) {
+      damaged = false
+      throw Object.assign(new Error("database disk image is malformed"), { code: "SQLITE_CORRUPT" })
+    }
+    return prepare.call(this, sql, ...args)
+  })
+  assert.deepEqual(await soup(), ["food/task-b/task.md"], "answered from the files")
+  assert.equal(engine.searchStatus().index_error, "SQLITE_CORRUPT")
+  assert.deepEqual(await soup(), ["food/task-b/task.md"], "answered from the index built again")
+  assert.equal(engine.searchStatus().state, "exact_words_only")
+})
+
+test("a session that cannot write the desk's state folder keeps its own index in memory", async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  await fs.mkdir(indexDbPath(path.join(deskRoot, ".state")), { recursive: true })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  assert.deepEqual((await engine.lexical({ query: "soup" })).results.map((result) => result.path), ["food/task-b/task.md"])
 })
