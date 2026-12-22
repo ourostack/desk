@@ -7,21 +7,19 @@
 //
 // The order is route, evaluate, mirror, reconcile, verify, measure. Findings are routed first, so the later steps read current cards.
 // The evaluator step starts at most one run (`maxRuns: 1`). An evaluation continuation an earlier Desk's triage step left in the status
-// (`status.loop.evaluation_continuation`) is consumed under the lock before the evaluator step is asked whether it is due
+// (`status.loop.evaluation_continuation`) is consumed before the evaluator step is asked whether it is due
 // (`consumeEvaluationContinuation`): a consumed token makes the evaluator due; a refused one changes nothing.
 //
 // Safe and detached:
-//   - One worker at a time per machine, under one lock file in the factory state folder (`process-lock.js`: the
-//     worker's process id, start time, a random token and the child ids it started, which `onChild` and
-//     `onChildExit` of the evaluator step keep). A second worker answers `busy`. A lock is taken over only when
-//     its recorded process is not alive or it is older than 6 hours. Nothing is ever matched by name or signalled.
+//   - A worker that finds another one running on this machine answers `busy` (`startWorker`), because the queue is the machine's. Nothing
+//     is held: should two ever run at once, each job is still claimed by one of them. Nothing is ever matched by name or signalled.
 //   - A fixed time budget: no step starts after `LOOP_BUDGET_MS` (20 minutes); the evaluator step gets a deadline
 //     that leaves `LATER_STEPS_RESERVE_MS` for the later steps; and the process ends itself at the budget plus
 //     `CEILING_GRACE_MS` if a step hangs. The evaluator's facts scan is left out of that budget: the step asks
 //     `extendDeadline(scanMs)` once its scan ends, and the worker grants the scan's time (at most
 //     `MAX_SCAN_ALLOWANCE_MS` in all), moves the budget, and with it the later steps' reserve, and the ceiling by
 //     the grant, tells its launcher (`hooks/loop-start.cjs`, over the message channel it opened, only while it is
-//     open) so the hard stop moves too, and rewrites its lock so the end-of-turn kick still reads it as running.
+//     open) so the hard stop moves too.
 //     A scan that ends before the first ceiling (21 minutes after the start) therefore never leaves less than one
 //     run's time; a longer scan is still ended by that ceiling or the launcher's 22-minute hard stop, as before.
 //   - A headless factory session (`DESK_FACTORY_HEADLESS`) starts nothing and writes nothing. `DESK_FACTORY_LOOP`
@@ -48,16 +46,15 @@ import { isHeadlessFactorySession } from "./headless-flag.js"
 import { runMeasureStep } from "./loop-health.js"
 import { dueStep, recordStep } from "./loop-status.js"
 import { runMirrorStep } from "./mirror-step.js"
-import { listStatusAside, recordWorker } from "./loop-worker-state.js"
+import { listStatusAside, processAlive, recordWorker, startWorker } from "./loop-worker-state.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
-import { processAlive, releaseLock, takeLock, touchLock, trackChild } from "./process-lock.js"
 import { runReconcileStep } from "./reconcile-step.js"
 import { runRouteIssuesStep } from "./route-issues.js"
 import { runRouteLocalStep } from "./route-local.js"
 import { isOwnDesk } from "./route-desk.js"
 import { runEvaluatorStep } from "./evaluator-step.js"
 import { contextEvaluationDue } from "./context-run.js"
-import { LOOP_LOCK_NAME, evaluateDue, kickLoop, newestRequestAt } from "./evaluate-kick.js"
+import { evaluateDue, kickLoop, newestRequestAt } from "./evaluate-kick.js"
 import { consumeEvaluationContinuation } from "./headless-ledger.js"
 import { runVerifyStep } from "./improvement-verify.js"
 import { compareVersions, isVersion } from "./pipeline/versions.js"
@@ -69,10 +66,8 @@ export const LOOP_BUDGET_MS = 20 * 60 * 1000
 export const LATER_STEPS_RESERVE_MS = 3 * 60 * 1000
 // The process ends itself this long after the budget if a step is still running.
 const CEILING_GRACE_MS = 60 * 1000
-// The most facts-scan time the worker leaves out of its budget, in all. With the budget and the grace it keeps a worker well inside the
-// lock's 6-hour outer age (`LOCK_OUTER_AGE_MS`), so no second worker ever takes over a live one. `hooks/loop-start.cjs` holds the same number.
+// The most facts-scan time the worker leaves out of its budget, in all. `hooks/loop-start.cjs` holds the same number.
 export const MAX_SCAN_ALLOWANCE_MS = 5 * 60 * 60 * 1000
-const LOCK_NAME = LOOP_LOCK_NAME
 const CODE = /^[a-z0-9][a-z0-9_:-]{0,63}$/u
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -127,7 +122,7 @@ async function routeStep(env, ctx, impls) {
 // The pending evaluation continuation an earlier Desk's triage step left (`status.loop.evaluation_continuation`), or null.
 const pendingContinuation = (status) => (isObject(status?.loop) && isObject(status.loop.evaluation_continuation) ? status.loop.evaluation_continuation : null)
 
-// Consumes a pending continuation under this worker's lock and removes it from the status, whatever the ledger answers: a token is
+// Consumes a pending continuation and removes it from the status, whatever the ledger answers: a token is
 // offered once. Answers whether it was consumed.
 async function consumeContinuation(env, ctx, status, impls) {
   const token = pendingContinuation(status)
@@ -153,7 +148,7 @@ const STEPS = Object.freeze([
       const consumed = await consumeContinuation(env, ctx, status, impls)
       return consumed || evaluateDue(status, now, { newWorkAt }) || await contextEvaluationDue(env, status, now)
     },
-    run: (env, ctx, impls) => impls.evaluate(env, { pluginVersion: ctx.pluginVersion, now: ctx.now, deadline: ctx.agentDeadline(), deskRoot: ctx.deskRoot, maxRuns: 1, onChild: ctx.onChild, onChildExit: ctx.onChildExit, extendDeadline: ctx.extendDeadline }),
+    run: (env, ctx, impls) => impls.evaluate(env, { pluginVersion: ctx.pluginVersion, now: ctx.now, deadline: ctx.agentDeadline(), deskRoot: ctx.deskRoot, maxRuns: 1, extendDeadline: ctx.extendDeadline }),
   },
   { name: "mirror", run: (env, ctx, impls) => impls.mirror(env, { deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, now: ctx.now }) },
   { name: "reconcile", run: (env, ctx, impls) => impls.reconcile(env, { now: ctx.now, desks: [ctx.deskRoot], personPrefix: ctx.personPrefix }) },
@@ -194,8 +189,8 @@ export async function runLoopWorker(env, {
   if (root === null) return answer("no_factory_state")
   // A desk that has not opted in stays silent: nothing is recorded, so no health line or card follows from it.
   if (!hasContributingStore(env)) return answer("no_consenting_store")
-  const lock = await takeLock(root, { name: LOCK_NAME, alive, clock, record: { children: [] } })
-  if (lock === null) return ended(answer("busy"))
+  const stop = await startWorker(root, { alive })
+  if (stop === null) return ended(answer("busy"))
 
   const started = clock()
   let ceiling = setTimeout(() => exit(0), ceilingMs)
@@ -203,9 +198,6 @@ export async function runLoopWorker(env, {
   const functions = { ...DEFAULT_IMPLS, ...impls }
   // The facts-scan time granted so far: the budget, the evaluator's limit and the ceiling all move by it.
   let extension = 0
-  // Child ids go into the lock file one write at a time, in the order they were reported.
-  let pending = Promise.resolve()
-  const track = (pid, on) => { pending = pending.then(() => trackChild(lock, pid, on)) }
   const extendDeadline = async (scanMs) => {
     const asked = typeof scanMs === "number" && !Number.isNaN(scanMs) ? Math.floor(scanMs) : 0
     const granted = Math.min(Math.max(0, asked), MAX_SCAN_ALLOWANCE_MS - extension)
@@ -215,10 +207,6 @@ export async function runLoopWorker(env, {
     ceiling = setTimeout(() => exit(0), Math.max(0, started + ceilingMs + extension - clock()))
     ceiling.unref()
     notify({ desk_loop_extend_ms: extension })
-    // The kick reads a lock younger than its 22 minutes as a live worker (`KICK_LOCK_AGE_MS`); what is left of this worker after the scan
-    // is shorter than that, so a lock rewritten now keeps the kick from starting a second worker that would only record `busy`.
-    pending = pending.then(() => touchLock(lock))
-    await pending
     return granted
   }
   const ctx = {
@@ -226,8 +214,6 @@ export async function runLoopWorker(env, {
     ownDesk: ownDesk(env, deskRoot),
     // The agent steps' deadline: the budget, moved by any facts-scan time granted so far, less the later steps' reserve.
     agentDeadline: () => new Date(started + budgetMs + extension - LATER_STEPS_RESERVE_MS),
-    onChild: (pid) => track(pid, true),
-    onChildExit: (pid) => track(pid, false),
     extendDeadline,
   }
   const outcome = answer("completed")
@@ -276,10 +262,9 @@ export async function runLoopWorker(env, {
     await ended(outcome)
   } finally {
     clearTimeout(ceiling)
-    await pending
-    await releaseLock(lock)
+    await stop()
   }
-  // A worker whose evaluator step accepted a job's labels (`evaluator.accepted_last_step`) starts the next one once its lock is free, so the queue drains back to back. The kick starts
+  // A worker whose evaluator step accepted a job's labels (`evaluator.accepted_last_step`) starts the next one once it has said it is done, so the queue drains back to back. The kick starts
   // one only while a job the runner can run today is left within the day's ceiling (`evaluateDue`); a kick that fails changes nothing here.
   if (outcome.steps.evaluate === "ran" && (await swallow(async () => (await readStatusImpl(env))?.evaluator?.accepted_last_step > 0)) === true) await swallow(() => functions.kick(env, { scope: { deskRoot, personPrefix } }))
   else if (outcome.steps.evaluate === "context_ran" && (await swallow(async () => {

@@ -5,7 +5,6 @@ import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import { isCredentialLike } from "../desk/naming.js"
 import { readInspectionGit } from "./git-inspection.js"
 import { readProcessStart } from "../readiness/process-start.js"
-import { withWorkspaceClaim } from "./workspace-claim.js"
 import { nativeGitPath, foldPath, samePath, insidePath } from "./native-path.js"
 export { nativeGitPath, foldPath, samePath, insidePath }
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -13,6 +12,8 @@ import { dispositionRecord } from "./workspace-evidence.js"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { EXACT, matchesRecordedFile, sameFile } from "../util/file-identity.js"
 
+// The receipt that releases a worktree.
+const RELEASE = "desk-closeout.json"
 const RECENT_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_BYTES = 64 * 1024
 const SHA = /^[0-9a-f]{40,64}$/u
@@ -379,7 +380,7 @@ async function candidate(item, inventory, options) {
   for (const marker of ["index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"]) {
     if (!await absent(path.join(admin, marker))) throw new Error("git operation in progress")
   }
-  const receiptPath = path.join(admin, "desk-closeout.json")
+  const receiptPath = path.join(admin, RELEASE)
   let raw, record
   try { raw = await smallFile(receiptPath); record = JSON.parse(raw) } catch { throw new Error("exact ownership receipt missing or unreadable") }
   const info = await fs.stat(cwd, EXACT)
@@ -422,19 +423,23 @@ async function candidate(item, inventory, options) {
   return { record, raw, receiptPath, merged }
 }
 
+/**
+ * Takes a release back. The owner deletes the receipt and a repair renames it, so exactly one of them gets it: this fails once a repair has.
+ */
 export async function revokeWorkspaceRelease(resource) {
-  return withWorkspaceClaim(resource, async (assertHeld) => {
-    const admin = nativeGitPath(await mustGit(gitDefault, resource.worktree, ["rev-parse", "--absolute-git-dir"]))
-    const file = path.join(admin, "desk-closeout.json")
+  const admin = nativeGitPath(await mustGit(gitDefault, resource.worktree, ["rev-parse", "--absolute-git-dir"]))
+  const file = path.join(admin, RELEASE)
+  try {
     const record = JSON.parse(await smallFile(file))
     for (const key of ["repository", "worktree", "branch", "owner"]) {
       if (!(["repository", "worktree"].includes(key) ? samePath(String(record[key]), String(resource[key])) : record[key] === resource[key])) throw Object.assign(new Error("release revocation ownership mismatch"), { code: "workspace_tidy_release_revocation_ownership_mismatch" })
     }
-    await assertHeld()
     await fs.unlink(file)
-    if (!await absent(file)) throw Object.assign(new Error("release revocation absence unverified"), { code: "workspace_tidy_release_revocation_absence_unverified" })
-    return { revoked: true, ...resource }
-  })
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error
+    throw Object.assign(new Error("Leave this worktree alone and make a new one: its release is gone, taken by a cleanup or already revoked"), { code: "workspace_tidy_release_gone" })
+  }
+  return { revoked: true, ...resource }
 }
 
 export async function repairWorkspace({ deskRoot: boundRoot, git = gitDefault, processStart = readProcessStart, signal = process.kill, onDisposition = async () => {}, ...inspection } = {}) {
@@ -452,43 +457,46 @@ export async function repairWorkspace({ deskRoot: boundRoot, git = gitDefault, p
     try {
       const options = { deskRoot, git, processStart, signal }
       const first = await candidate(item, inventory, options)
-      await withWorkspaceClaim(first.record, async (assertHeld) => {
-        // Re-read registration, receipt, identity, status and writer evidence at
-        // the deletion boundary. No force, reset, prune or writer termination.
-        const fresh = parseWorktrees(await mustGit(git, item.repository, ["worktree", "list", "--porcelain", "-z"]), item.repository)
-        const current = fresh.find((entry) => entry.path === item.path)
-        if (!current) throw new Error("worktree registration changed")
-        const checked = await candidate(current, inventory, options)
-        if (first.raw !== checked.raw) throw new Error("ownership changed during repair")
-        await assertHeld()
-        if (await smallFile(checked.receiptPath) !== checked.raw) throw Object.assign(new Error("release revoked or changed during repair"), { code: "workspace_tidy_release_revoked_or_changed_during" })
+      // Re-read registration, receipt, identity, status and writer evidence at
+      // the deletion boundary. No force, reset, prune or writer termination.
+      const fresh = parseWorktrees(await mustGit(git, item.repository, ["worktree", "list", "--porcelain", "-z"]), item.repository)
+      const current = fresh.find((entry) => entry.path === item.path)
+      if (!current) throw new Error("worktree registration changed")
+      const checked = await candidate(current, inventory, options)
+      if (first.raw !== checked.raw) throw new Error("ownership changed during repair")
+      // Taking the release settles it with an owner who revokes it and with another repair. A repair that dies here leaves the worktree to its owner.
+      const taken = `${checked.receiptPath}.taken`
+      const changed = () => Object.assign(new Error("release revoked or changed during repair"), { code: "workspace_tidy_release_revoked_or_changed_during" })
+      await fs.rename(checked.receiptPath, taken).catch(() => { throw changed() })
+      try {
+        if (await smallFile(taken) !== checked.raw) throw changed()
         await onDisposition(dispositionRecord(checked.record, "cleanup_pending"))
         const removed = await git(item.repository, ["worktree", "remove", "--", item.path])
         if (!removed.ok) throw new Error("worktree removal refused")
-        const listing = await mustGit(git, item.repository, ["worktree", "list", "--porcelain", "-z"])
-        if (!await absent(item.path) || parseWorktrees(listing, item.repository).some((entry) => entry.path === item.path)) throw new Error("worktree absence unverified")
-        await assertHeld()
-        const entry = { path: item.path, branch: checked.record.branch, owner: checked.record.owner, branchRemoved: false }
-        result.removed.push(entry)
-        resource = `${checked.record.repository}:${entry.branch}`
-        // The claim coordinates reacquisition; Git's expected-old-value delete
-        // also rejects an uncoordinated ref update atomically. No unmerged refs.
-        const head = await git(item.repository, ["rev-parse", "--verify", "--quiet", checked.record.branch])
-        if (head.code === 1) {
-          entry.branchRemoved = true
-        } else if (checked.merged && head.ok && head.stdout === checked.record.head) {
-          const registrations = parseWorktrees(await mustGit(git, item.repository, ["worktree", "list", "--porcelain", "-z"]), item.repository)
-          if (!registrations.some((entry) => entry.branch === checked.record.branch)) {
-            await assertHeld()
-            await git(item.repository, ["update-ref", "--no-deref", "-d", checked.record.branch, checked.record.head])
-          }
-          const exists = await git(item.repository, ["show-ref", "--verify", "--quiet", checked.record.branch])
-          entry.branchRemoved = exists.code === 1
+      } catch (error) {
+        // Nothing was removed: the release goes back under the name it had, for its owner or the next repair.
+        await fs.rename(taken, checked.receiptPath).catch(() => {})
+        throw error
+      }
+      const listing = await mustGit(git, item.repository, ["worktree", "list", "--porcelain", "-z"])
+      if (!await absent(item.path) || parseWorktrees(listing, item.repository).some((entry) => entry.path === item.path)) throw new Error("worktree absence unverified")
+      const entry = { path: item.path, branch: checked.record.branch, owner: checked.record.owner, branchRemoved: false }
+      result.removed.push(entry)
+      resource = `${checked.record.repository}:${entry.branch}`
+      // Git's expected-old-value delete rejects a ref anyone has moved since. No unmerged refs.
+      const head = await git(item.repository, ["rev-parse", "--verify", "--quiet", checked.record.branch])
+      if (head.code === 1) {
+        entry.branchRemoved = true
+      } else if (checked.merged && head.ok && head.stdout === checked.record.head) {
+        const registrations = parseWorktrees(await mustGit(git, item.repository, ["worktree", "list", "--porcelain", "-z"]), item.repository)
+        if (!registrations.some((entry) => entry.branch === checked.record.branch)) {
+          await git(item.repository, ["update-ref", "--no-deref", "-d", checked.record.branch, checked.record.head])
         }
-        if (!entry.branchRemoved) result.left.push({ path: resource, reason: "branch retained; owner must reconcile" })
-        await onDisposition(dispositionRecord(checked.record, "removed", entry.branchRemoved))
-        await assertHeld()
-      })
+        const exists = await git(item.repository, ["show-ref", "--verify", "--quiet", checked.record.branch])
+        entry.branchRemoved = exists.code === 1
+      }
+      if (!entry.branchRemoved) result.left.push({ path: resource, reason: "branch retained; owner must reconcile" })
+      await onDisposition(dispositionRecord(checked.record, "removed", entry.branchRemoved))
     } catch (error) {
       result.left.push({ path: resource, reason: cleanLine(error.message) })
     }

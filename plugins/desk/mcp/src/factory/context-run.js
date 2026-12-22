@@ -16,7 +16,6 @@ import {
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { checkRequestedLaunchState, finishAgentLaunch, reserveAgentLaunch, witnessedEvaluationQuota } from "./headless-ledger.js"
 import { dueStep } from "./loop-status.js"
-import { EVALUATOR_LOCK_NAME, releaseLock, takeLock, trackChild } from "./process-lock.js"
 import { PATTERNS } from "./schema.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
@@ -139,7 +138,10 @@ export async function runTaskContextStep(env, options = {}) {
   return runContextStep(env, options, null)
 }
 
-/** Explicit requested work owns one generation/review pair; automatic callers never receive this allowance. */
+/**
+ * Explicit requested work owns one generation/review pair; automatic callers never receive this allowance. A job's phase is claimed in the
+ * job's own state (`updateTaskContextState` below), so of two runs that want the same phase one runs it and the other finds nothing due.
+ */
 export async function runRequestedTaskContext(env, options = {}) {
   const { store, job } = options
   if (typeof store !== "string" || !PATTERNS.prRepo.test(store) || typeof job !== "string" || !PATTERNS.jobId.test(job))
@@ -148,19 +150,10 @@ export async function runRequestedTaskContext(env, options = {}) {
   const clock = options.clock ?? Date.now
   const deadline = options.deadline ?? clock() + 2 * HEADLESS_TIMEOUT_MS + 120000
   if (!Number.isFinite(new Date(deadline).getTime())) throw Object.assign(new TypeError("runRequestedTaskContext: Pass a valid deadline"), { code: "context_run_runrequestedtaskcontext_pass_a_valid_deadline" })
-  const root = await factoryStateRoot(env, { create: false })
-  if (root === null) return idle("no_factory_state", false)
-  const lock = await takeLock(root, { name: EVALUATOR_LOCK_NAME, record: { children: [], requested: { store, job } } })
-  if (lock === null) return idle("busy", false)
+  if (await factoryStateRoot(env, { create: false }) === null) return idle("no_factory_state", false)
   const slots = new Set(["candidate", "privacy"])
   const phases = []
   const reservations = []
-  let pendingChildren = Promise.resolve()
-  const track = (pid, started, notify) => {
-    pendingChildren = pendingChildren.then(() => trackChild(lock, pid, started))
-    notify?.(pid)
-    return pendingChildren
-  }
   const budget = () => ({ allocated: 2, consumed: 2 - slots.size, remaining: slots.size })
   const cost = () => phases.length > 0 && phases.every(value => Number.isFinite(value.cost_usd) && value.cost_usd >= 0)
     ? phases.reduce((sum, value) => sum + value.cost_usd, 0) : null
@@ -188,11 +181,7 @@ export async function runRequestedTaskContext(env, options = {}) {
     let ready = false
     for (let turn = 0; turn < 2; turn += 1) {
       policy.phase = null
-      output = await runContextStep(env, {
-        ...options, deadline,
-        onChild: pid => track(pid, true, options.onChild),
-        onChildExit: pid => track(pid, false, options.onChildExit),
-      }, policy)
+      output = await runContextStep(env, { ...options, deadline }, policy)
       phases.push({ phase: policy.phase, ...output })
       ready = policy.phase === "privacy" && output.ok && output.accepted === 1
       await persist(ready ? "context_requested" : output.result, ready)
@@ -206,9 +195,6 @@ export async function runRequestedTaskContext(env, options = {}) {
   } catch (error) {
     await persist("error")
     throw error
-  } finally {
-    await pendingChildren
-    await releaseLock(lock)
   }
 }
 

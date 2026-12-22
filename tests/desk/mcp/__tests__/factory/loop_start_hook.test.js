@@ -208,7 +208,7 @@ test("the loop worker line says when the loop did not run normally, in a code-on
   assert.equal(await record("completed", at(1)), "")
   assert.equal(await record("no_desk", at(1)), "")
   assert.equal(await record("disabled", at(1)), "", "a record of an off switch that is on again says nothing")
-  assert.equal(await record("busy", at(7)), "Factory loop: has not run for 7 hours because another worker holds the lock")
+  assert.equal(await record("busy", at(7)), "Factory loop: has not run for 7 hours because another worker is running")
   assert.match(await record("status_reset", at(0)), /status file was damaged and was set aside/)
   assert.match(await record("status_unavailable", at(0)), /status file was damaged and was set aside/)
   assert.match(await record("budget_spent", at(0)), /whole time budget/)

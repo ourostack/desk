@@ -12,7 +12,6 @@ import { TIDY_GIT_TIMEOUT_MS } from "../../../../../plugins/desk/mcp/src/runtime
 import { serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { pathToFileURL } from "node:url"
 import { dispositionRecord, mergeTidyEvidence } from "../../../../../plugins/desk/mcp/src/runtime/workspace-evidence.js"
-import { withWorkspaceClaim } from "../../../../../plugins/desk/mcp/src/runtime/workspace-claim.js"
 import { acknowledgeRepair, readReport, reportPath, runBootChecks, runRepair } from "../../../../../plugins/desk/hooks/lib/boot-checks.cjs"
 import { different } from "../_file_identity.js"
 import { fixture, git, moduleUrl, readStartWithRetry, squashFixture, tidy, tidyInspectionGit, worktree } from "./_workspace_tidy_fixture.js"

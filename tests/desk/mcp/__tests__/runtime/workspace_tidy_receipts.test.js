@@ -13,7 +13,6 @@ import { TIDY_GIT_TIMEOUT_MS } from "../../../../../plugins/desk/mcp/src/runtime
 import { serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { pathToFileURL } from "node:url"
 import { dispositionRecord, mergeTidyEvidence } from "../../../../../plugins/desk/mcp/src/runtime/workspace-evidence.js"
-import { withWorkspaceClaim } from "../../../../../plugins/desk/mcp/src/runtime/workspace-claim.js"
 import { acknowledgeRepair, readReport, reportPath, runBootChecks, runRepair } from "../../../../../plugins/desk/hooks/lib/boot-checks.cjs"
 import { different } from "../_file_identity.js"
 import { fixture, git, moduleUrl, squashFixture, tidy, tidyInspectionGit, worktree } from "./_workspace_tidy_fixture.js"
@@ -69,25 +68,29 @@ test("R6 real canonical serializer supports nested paths and long folded tilde p
   }
 })
 
-test("R2 exclusive cleanup claim refuses compliant revocation and consumer reacquisition", async () => {
-  assert.equal(typeof tidy.revokeWorkspaceRelease, "function")
+test("R2 of a cleanup and an owner taking the release back, whoever is first gets it", async () => {
   const f = await fixture()
   const w = await worktree(f)
-  let statusCount = 0
-  let revoked = false
-  const run = async (cwd, args) => {
+  let looks = 0
+  const revokeLate = async (cwd, args) => {
     const result = await tidyInspectionGit(cwd, args)
-    if (args[0] === "status" && ++statusCount === 2) {
-      await assert.rejects(tidy.revokeWorkspaceRelease({
-        repository: w.record.repository, worktree: w.directory, branch: w.record.branch, owner: w.record.owner,
-      }), /claimed/)
-      revoked = true
-    }
+    // After the cleanup's last look at the release.
+    if (args[0] === "status" && ++looks === 2) await tidy.revokeWorkspaceRelease(w.record)
     return result
   }
-  const result = await tidy.repairWorkspace({ deskRoot: f.desk, git: run })
-  assert.equal(revoked, true)
-  assert.equal(result.removed.length, 1, JSON.stringify({ left: result.left, issues: result.issues }))
+  const revoked = await tidy.repairWorkspace({ deskRoot: f.desk, git: revokeLate })
+  assert.match(revoked.left[0].reason, /release revoked/)
+  assert.ok((await fs.stat(w.directory)).isDirectory())
+  await assert.rejects(tidy.revokeWorkspaceRelease(w.record), { code: "workspace_tidy_release_gone" })
+  await w.save()
+  let refused = 0
+  const cleaned = await tidy.repairWorkspace({ deskRoot: f.desk, onDisposition: async (entry) => {
+    if (entry.state !== "cleanup_pending") return
+    await assert.rejects(tidy.revokeWorkspaceRelease(w.record), { code: "workspace_tidy_release_gone" })
+    refused += 1
+  } })
+  assert.equal(refused, 1)
+  assert.equal(cleaned.removed.length, 1, JSON.stringify({ left: cleaned.left, issues: cleaned.issues }))
 })
 
 test("R2 revoked release before cleanup preserves a live reacquired consumer", async () => {
@@ -278,10 +281,6 @@ test("R8 a desk bound through a symlink alias is the same desk: task lookup, rep
     return line
   }
   assert.match(await boots(), /Last repair: Tidied 1 stale worktrees/, "the next boot through the alias finds the repair's report")
-  await fs.writeFile(`${file}.lock`, "another-owner")
-  assert.match(await boots(), /repair lock/, "and the lock the repair holds")
-  assert.deepEqual(await runRepair(alias), { busy: true, lock: `${file}.lock` })
-  await fs.unlink(`${file}.lock`)
 
   // A report written before roots were canonical names the alias; it still belongs to this desk.
   await fs.writeFile(file, JSON.stringify({ ...persisted, root: alias }))
@@ -353,6 +352,7 @@ test("R3 cleanup requires persisted pending evidence before destructive removal"
   assert.deepEqual(states, ["cleanup_pending"])
   assert.equal(result.removed.length, 0, JSON.stringify({ left: result.left, issues: result.issues }))
   assert.match(result.left[0].reason, /evidence store/)
+  assert.ok((await fs.stat(w.receipt)).isFile(), "the release goes back")
   assert.ok((await fs.stat(w.directory)).isDirectory())
 })
 
@@ -367,7 +367,7 @@ test("R2 legacy receipts and mismatched revocation owners remain report-only", a
   assert.match(result.left[0].reason, /ownership/)
 })
 
-test("R2 late changed receipt and failed revocation absence are explicit refusals", async (t) => {
+test("R2 a receipt changed late is an explicit refusal", async () => {
   const f = await fixture()
   const w = await worktree(f)
   let count = 0
@@ -382,10 +382,6 @@ test("R2 late changed receipt and failed revocation absence are explicit refusal
   const result = await tidy.repairWorkspace({ deskRoot: f.desk, git: run })
   assert.equal(result.removed.length, 0, JSON.stringify({ left: result.left, issues: result.issues }))
   assert.match(result.left[0].reason, /release.*changed/)
-  const unlink = fs.unlink.bind(fs)
-  const mock = t.mock.method(fs, "unlink", (file) => file === w.receipt ? Promise.resolve() : unlink(file))
-  await assert.rejects(tidy.revokeWorkspaceRelease(w.record), /absence unverified/)
-  mock.mock.restore()
 })
 
 test("R6 canonical nested paths alone work and malformed repository indentation leaves that card's repositories uninspected", async () => {
@@ -411,8 +407,6 @@ test("R6 canonical nested paths alone work and malformed repository indentation 
 test("F1-I01 near-boundary history accepts safe cleanup, remains readable, acknowledges and resumes", async (t) => {
   const f = await fixture()
   const w = await worktree(f)
-  await fs.unlink(w.receipt)
-  await withWorkspaceClaim(w.record, () => w.save())
   const limit = 1_048_576
   const historical = []
   const historyReport = () => ({ ...mergeTidyEvidence({ resources: historical }), root: f.desk, updated: new Date().toISOString() })
@@ -508,4 +502,31 @@ test("Windows paths from Git match the same folder spelled natively or in anothe
   assert.equal(insidePath("/r/w", "/r/w/t", "linux"), true)
   assert.equal(insidePath("/r/w", "/r/wx", "linux"), false)
   assert.equal(tidy.parseWorktrees("worktree C:/a/b\0HEAD x\0branch refs/heads/t\0\0", "r").length, 1)
+})
+
+test("an acknowledgement made while a repair runs is still there when the repair is done", async () => {
+  const f = await fixture()
+  const first = await worktree(f, "first")
+  await runRepair(f.desk)
+  const file = reportPath(f.desk, git(f.desk, "rev-parse", "--absolute-git-dir"))
+  const [done] = (await readReport(file)).resources
+  assert.equal(done.path, first.directory)
+  const second = await worktree(f, "second")
+  // The repair reads the task card after it has looked at the report.
+  const open = fs.open.bind(fs)
+  let acknowledged = null
+  fs.open = async (target, ...rest) => {
+    if (acknowledged === null && target === f.card) {
+      acknowledged = acknowledgeRepair(f.desk, { id: done.id, digest: done.digest, canonicalEvidence: "task.md#resources" })
+      await acknowledged
+    }
+    return open(target, ...rest)
+  }
+  try {
+    await runRepair(f.desk)
+  } finally {
+    fs.open = open
+  }
+  assert.notEqual(acknowledged, null)
+  assert.deepEqual((await readReport(file)).resources.map((entry) => entry.path), [second.directory])
 })

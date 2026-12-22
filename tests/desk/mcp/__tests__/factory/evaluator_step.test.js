@@ -9,7 +9,6 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { osEnv } from "../_os_env.js"
-import { NO_FILE_SYMLINKS } from "../_platform.js"
 
 import { runEvaluatorStep } from "../../../../../plugins/desk/mcp/src/factory/evaluator-step.js"
 import { runLoopWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker.js"
@@ -334,82 +333,42 @@ test("cost stays null unless a run reports a number, and reported costs add up e
   assert.equal(evaluator.headless.cost_unreported_runs, 0)
 }))
 
-test("two concurrent steps: the second returns busy and runs nothing, and the lock is released afterwards", () => scratch(async (env, base) => {
+test("two steps at once run each job once, and both runs stay in the day's counts", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
-  let release
-  const gate = new Promise((resolve) => { release = resolve })
-  let entered
-  const inside = new Promise((resolve) => { entered = resolve })
-  const slow = seams({ runHeadless: fakeRunner(async () => { entered(); await gate; return { state: "ran", cost_usd: null } }) })
-  const first = step(env, slow)
-  await inside
-  const second = seams()
-  assert.deepEqual(await step(env, second), { ok: true, result: "busy" })
-  assert.equal(second.runHeadless.calls.length, 0)
-  assert.equal(second.probes.length, 0)
-  release()
-  assert.deepEqual(await first, { ok: true, result: "ran" })
-  const root = await factoryStateRoot(env)
-  assert.deepEqual((await fs.readdir(path.join(root, "locks"))).filter((name) => name.includes("evaluator-step")), [])
-  assert.equal((await step(env, seams())).result, "no_jobs_waiting")
+  await seedJob(env, base, 2)
+  const jobs = []
+  const inner = seams()
+  const first = seams({
+    maxRuns: 1,
+    runHeadless: fakeRunner(async (call) => {
+      jobs.push(call.job.job)
+      // The other step sweeps the same two jobs while this one runs.
+      assert.deepEqual(await step(env, inner), { ok: true, result: "ran" })
+      return { state: "ran", cost_usd: 0.1 }
+    }),
+  })
+  assert.deepEqual(await step(env, first), { ok: true, result: "ran" })
+  jobs.push(...inner.runHeadless.calls.map((call) => call.job.job))
+  assert.equal(jobs.length, 2)
+  assert.equal(new Set(jobs).size, 2, "no job ran twice")
+  const status = await readStatus(env)
+  assert.equal(status.evaluator.headless.jobs, 2)
+  assert.deepEqual(Object.keys(status.loop.evaluate.attempts).sort(), [...jobs].sort())
 }))
 
-const HOURS = 60 * 60 * 1000
-const age = async (file, ms) => { const when = new Date(Date.now() - ms); await fs.utimes(file, when, when) }
-const DEAD = 424242
-
-test("a lock is taken over only when its process is gone, when nobody named themselves in it within 30 seconds, or when it is older than the outer age", () => scratch(async (env) => {
-  await setConsent(env, { store: STORE, contribute: true })
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(path.join(root, "locks"), { recursive: true })
-  const lock = path.join(root, "locks", "evaluator-step.running")
-  const gone = (pid) => pid !== DEAD
-  const seen = []
-  await fs.writeFile(lock, JSON.stringify({ pid: process.pid, token: "x" }))
-  assert.deepEqual(await step(env, seams({ processAlive: (pid) => { seen.push(pid); return true } })), { ok: true, result: "busy" })
-  assert.deepEqual(seen, [process.pid], "the recorded process id is probed")
-  await age(lock, 5 * HOURS)
-  assert.deepEqual(await step(env, seams({ processAlive: () => true })), { ok: true, result: "busy" }, "age alone, even hours, does not take over a live lock")
-
-  for (const text of ["{}", "not json", JSON.stringify({ pid: "12", token: "x" })]) {
-    await fs.writeFile(lock, text)
-    assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "busy" }, "a holder that has only just created its lock has time to name itself")
-    await age(lock, 31_000)
-    assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "no_jobs_waiting" }, "a lock nobody named themselves in was left by a crash")
-  }
-  await fs.writeFile(lock, JSON.stringify({ pid: process.pid, token: "x" }))
-  await age(lock, 7 * HOURS)
-  assert.deepEqual(await step(env, seams({ processAlive: () => true })), { ok: true, result: "no_jobs_waiting" }, "past the outer age the lock is taken over")
-
-  await fs.writeFile(lock, JSON.stringify({ pid: DEAD, token: "x" }))
-  assert.deepEqual(await step(env, seams({ processAlive: gone })), { ok: true, result: "no_jobs_waiting" }, "a lock whose process is gone is taken over at once")
-  await assert.rejects(fs.stat(lock))
+test("a job another step claims after this one read the status is passed over before anything is launched", () => scratch(async (env, base) => {
+  await seedJob(env, base, 1)
+  const inner = seams()
+  // The probe comes after the sweep and before the claim.
+  const late = seams({ probeSignIn: async () => { await step(env, inner); return { state: "subscription" } } })
+  assert.deepEqual(await step(env, late), { ok: true, result: "none_could_run" })
+  assert.equal(inner.runHeadless.calls.length, 1)
+  assert.equal(late.runHeadless.calls.length, 0)
+  const { headless } = await evaluatorOf(env)
+  assert.equal(headless.jobs, 1)
+  assert.equal(headless.deferred_jobs, 1)
 }))
 
-// A dangling symbolic link stands in for a lock whose age cannot be read.
-test("a lock whose age cannot be read is respected", { skip: NO_FILE_SYMLINKS }, () => scratch(async (env) => {
-  await setConsent(env, { store: STORE, contribute: true })
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(path.join(root, "locks"), { recursive: true })
-  const lock = path.join(root, "locks", "evaluator-step.running")
-  await fs.symlink(path.join(root, "nowhere"), lock)
-  assert.deepEqual(await step(env, seams({ processAlive: (pid) => pid !== DEAD })), { ok: true, result: "busy" }, "a lock whose age cannot be read is respected")
-}))
-
-test("the default liveness probe sees this process as alive, a finished one as gone, and a process it may not signal as alive", { skip: process.platform === "win32" }, () => scratch(async (env) => {
-  await setConsent(env, { store: STORE, contribute: true })
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(path.join(root, "locks"), { recursive: true })
-  const lock = path.join(root, "locks", "evaluator-step.running")
-  const { spawnSync } = await import("node:child_process")
-  const finished = spawnSync(process.execPath, ["-e", ""]).pid
-  await fs.writeFile(lock, JSON.stringify({ pid: process.pid }))
-  assert.equal((await step(env, seams())).result, "busy")
-  await fs.writeFile(lock, JSON.stringify({ pid: 1 }))
-  assert.equal((await step(env, seams())).result, "busy", "process 1 exists whether or not it may be signalled")
-  await fs.writeFile(lock, JSON.stringify({ pid: finished }))
-  assert.equal((await step(env, seams())).result, "no_jobs_waiting")
-}))
 
 test("DESK_FACTORY_HEADLESS_EVALUATOR=0 records disabled and runs nothing, but still counts expired requests", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
@@ -589,7 +548,7 @@ test("the defaults reach the real runner, which finds no agent CLI on an empty p
   assert.equal((await evaluatorOf(env)).headless.state, "no_agent_cli")
 }))
 
-test("a failure inside the step is recorded as a failed step with a code, the lock is released and nothing is echoed", () => scratch(async (env, base) => {
+test("a failure inside the step is recorded as a failed step with a code and nothing is echoed", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   const options = seams({ runHeadless: async () => { throw new Error("SENTINEL-boom /secret/path") } })
   assert.deepEqual(await step(env, options), { ok: false, result: "step_error" })
@@ -597,7 +556,7 @@ test("a failure inside the step is recorded as a failed step with a code, the lo
   assert.equal(record.last_result, "step_error")
   assert.equal(record.failures, 1)
   assert.equal(JSON.stringify(await readStatus(env)).includes("SENTINEL"), false)
-  assert.equal((await step(env, seams({ now: DAY0 + DAY }))).result, "ran", "the lock was released")
+  assert.equal((await step(env, seams({ now: DAY0 + DAY }))).result, "ran", "the next day's step runs it")
 }))
 
 test("a step with no factory state creates nothing", () => scratch(async (env, base) => {
@@ -660,19 +619,6 @@ test("the runner is told the folder of each session log the briefs name", () => 
   await step(env, options)
   assert.deepEqual(options.runHeadless.calls[0].logDirs, [path.dirname(log)])
   assert.equal(path.basename(options.runHeadless.calls[0].evaluationDir), job)
-}))
-
-test("a lock folder that cannot be written to is an error, not a busy answer", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => scratch(async (env) => {
-  await setConsent(env, { store: STORE, contribute: true })
-  const root = await factoryStateRoot(env)
-  const locks = path.join(root, "locks")
-  await fs.mkdir(locks, { recursive: true })
-  await fs.chmod(locks, 0o500)
-  try {
-    await assert.rejects(step(env, seams()), (error) => error.code === "EACCES")
-  } finally {
-    await fs.chmod(locks, 0o700)
-  }
 }))
 
 // ---------------------------------------------------------------------------
@@ -816,7 +762,7 @@ test("a step that crosses UTC midnight starts the new day's count; no day starts
   assert.equal(evaluator.headless.cost_usd, 0.1)
 }))
 
-test("a step never starts a run that could end after its own limit, below the lock's stale age", () => scratch(async (env, base) => {
+test("a step never starts a run that could end after its own limit", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   await seedJob(env, base, 2)
   let clock = 5000
@@ -824,77 +770,6 @@ test("a step never starts a run that could end after its own limit, below the lo
   assert.deepEqual(await step(env, options), { ok: true, result: "ran" })
   assert.equal(options.runHeadless.calls.length, 1, "12 minutes in, a 15-minute run would end after the 25-minute limit")
   assert.equal((await evaluatorOf(env)).headless.deferred_jobs, 1)
-}))
-
-test("two steps taking over one stale lock: exactly one wins", () => scratch(async (env, base) => {
-  await seedJob(env, base, 1)
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(path.join(root, "locks"), { recursive: true })
-  const lock = path.join(root, "locks", "evaluator-step.running")
-  await fs.writeFile(lock, JSON.stringify({ pid: DEAD }))
-  let release
-  const gate = new Promise((resolve) => { release = resolve })
-  const slow = () => seams({ processAlive: (pid) => pid !== DEAD, runHeadless: fakeRunner(async () => { await gate; return { state: "ran", cost_usd: null } }) })
-  const a = step(env, slow())
-  const b = step(env, slow())
-  const early = await Promise.race([a, b])
-  assert.deepEqual(early, { ok: true, result: "busy" })
-  release()
-  const results = await Promise.all([a, b])
-  assert.deepEqual(results.map((result) => result.result).sort(), ["busy", "ran"])
-  assert.deepEqual((await fs.readdir(path.join(root, "locks"))).filter((name) => name.includes("evaluator-step")), [])
-}))
-
-test("a takeover guard that is held is respected, and one left behind long ago is cleared for the next step", () => scratch(async (env) => {
-  await setConsent(env, { store: STORE, contribute: true })
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(path.join(root, "locks"), { recursive: true })
-  const lock = path.join(root, "locks", "evaluator-step.running")
-  const guard = `${lock}.takeover`
-  const old = new Date(Date.now() - 31 * 60 * 1000)
-  await fs.writeFile(lock, "{}")
-  await age(lock, 7 * HOURS)
-  await fs.writeFile(guard, "{}")
-  assert.deepEqual(await step(env, seams()), { ok: true, result: "busy" })
-  await fs.utimes(guard, old, old)
-  assert.deepEqual(await step(env, seams()), { ok: true, result: "busy" }, "the abandoned guard is cleared, the takeover waits for the next step")
-  await assert.rejects(fs.stat(guard))
-  assert.deepEqual(await step(env, seams()), { ok: true, result: "no_jobs_waiting" })
-}))
-
-test("a lock that is fresh again once the takeover guard is held is left alone", () => scratch(async (env) => {
-  await setConsent(env, { store: STORE, contribute: true })
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(path.join(root, "locks"), { recursive: true })
-  const lock = path.join(root, "locks", "evaluator-step.running")
-  await fs.writeFile(lock, "{}")
-  await age(lock, 7 * HOURS)
-  // The lock's age is read twice (before and under the guard); the second read finds it fresh.
-  const realStat = fs.stat
-  let reads = 0
-  fs.stat = async (file, ...rest) => {
-    const stat = await realStat(file, ...rest)
-    if (String(file) === lock && (reads += 1) === 2) return { ...stat, mtimeMs: Date.now() }
-    return stat
-  }
-  try {
-    assert.deepEqual(await step(env, seams()), { ok: true, result: "busy" })
-  } finally {
-    fs.stat = realStat
-  }
-  assert.equal((await fs.stat(lock)).isFile(), true)
-}))
-
-test("a step releases only a lock that is still its own", () => scratch(async (env, base) => {
-  const root = await factoryStateRoot(env)
-  const lock = path.join(root, "locks", "evaluator-step.running")
-  for (const [index, content] of [JSON.stringify({ token: "someone-else" }), "not json"].entries()) {
-    await seedJob(env, base, index + 1)
-    const options = seams({ now: DAY0 + index * DAY, runHeadless: fakeRunner(async () => { await fs.writeFile(lock, content); return { state: "ran", cost_usd: null } }) })
-    await step(env, options)
-    assert.equal(await fs.readFile(lock, "utf8"), content, "another owner's lock is not removed")
-    await fs.rm(lock)
-  }
 }))
 
 for (const [value, disabled] of [["0", true], [" 0 ", true], ["false", true], ["FALSE", true], ["", true], ["off", true], ["maybe", true], ["1", false], [" 1 ", false], ["true", false], ["TRUE", false], ["on", false], ["yes", false]]) {

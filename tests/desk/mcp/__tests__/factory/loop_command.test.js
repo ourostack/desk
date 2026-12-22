@@ -1,4 +1,4 @@
-// The loop worker: the ordered steps, the one-at-a-time lock, the time budget, the switches and the printed line.
+// The loop worker: the ordered steps, one worker at a time, the time budget, the switches and the printed line.
 // Every step is a fake that records its call; nothing starts a real agent CLI, a real network call or a process,
 // and every test uses a throwaway HOME and state folder.
 
@@ -15,8 +15,7 @@ import { main, runLoopCommand, SUPPORTED_COMMANDS } from "../../../../../plugins
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
 import { conditionOf, observeConditions } from "../../../../../plugins/desk/mcp/src/factory/loop-conditions.js"
 import { runMeasureStep } from "../../../../../plugins/desk/mcp/src/factory/loop-health.js"
-import { LOCK_OUTER_AGE_MS, takeLock } from "../../../../../plugins/desk/mcp/src/factory/process-lock.js"
-import { readWorker, WORKER_STATE_FILE } from "../../../../../plugins/desk/mcp/src/factory/loop-worker-state.js"
+import { readWorker, WORKER_STATE_FILE, processAlive, runningWorkers, startWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker-state.js"
 import { factoryStateRoot, readStatus, requestEvaluation, setConsent, updateStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { removeTree, removeTreeSync } from "../_remove_tree.js"
 
@@ -38,7 +37,7 @@ async function scratch(run, { consent = true } = {}) {
   }
 }
 
-// A clock on the real time, so a lock file's real modification time and the fake clock agree.
+// A clock that starts at the real time.
 function fakeClock() {
   const clock = { now: Date.now() }
   clock.read = () => clock.now
@@ -89,7 +88,6 @@ test("the steps run in exactly this order, each with the desk, the person and a 
   assert.equal(by.evaluate.maxRuns, 1, "one worker generation starts at most one evaluation")
   assert.ok(by.evaluate.deadline.getTime() <= clock.now - 0 + LOOP_BUDGET_MS - LATER_STEPS_RESERVE_MS, "the evaluator's deadline leaves room for the later steps")
   assert.ok(by.evaluate.deadline.getTime() > clock.now, "and is in the future")
-  assert.equal(typeof by.evaluate.onChild, "function")
   for (const key of ["routeIssues", "routeLocal", "mirror", "verify", "measure"]) {
     assert.equal(by[key].deskRoot, ctx.desk)
     assert.equal(by[key].personPrefix, "desks/ari")
@@ -207,18 +205,50 @@ test("steps inside their minimum gap are skipped, leave last_ran_at as it was an
   assert.equal(status.loop.steps.route.runs, 1)
 }))
 
-test("a second worker finds the lock and answers busy without running anything, even when its clock jumps forward", () => scratch(async (ctx) => {
-  const clock = fakeClock()
-  const root = await factoryStateRoot(ctx.env)
-  const held = await takeLock(root, { name: "loop-worker.running", record: { children: [] } })
+// Another worker's record, for a process that is alive: the one that started this test.
+async function otherWorker(root, start = "") {
+  const file = path.join(root, "workers", String(process.ppid))
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, start)
+  return file
+}
+
+test("a worker that finds another one running answers busy without running anything, and leaves its record alone", () => scratch(async (ctx) => {
+  const other = await otherWorker(await factoryStateRoot(ctx.env))
   const log = []
-  for (const jump of [0, 30 * MINUTE, 2 * 60 * MINUTE, 5 * 60 * MINUTE]) {
-    clock.now = Date.now() + jump
-    assert.deepEqual(await run(ctx, log, { clock: clock.read, alive: () => true }), { result: "busy", ran: 0, skipped: 0, failed: 0, steps: {} })
-  }
+  assert.deepEqual(await run(ctx, log, {}), { result: "busy", ran: 0, skipped: 0, failed: 0, steps: {} })
   assert.deepEqual(log, [])
-  assert.equal(JSON.parse(await fs.readFile(held.file, "utf8")).token, held.token, "the holder's lock is untouched")
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)])
 }))
+
+test("a worker whose process has ended, or whose process id now belongs to another process, stops nobody and its record is removed", () => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const other = await otherWorker(root)
+  assert.deepEqual(await runningWorkers(root, { alive: () => false }), [])
+  await assert.rejects(fs.stat(other), { code: "ENOENT" })
+  await otherWorker(root, "a start time of an earlier process")
+  assert.deepEqual(await runningWorkers(root), [process.ppid], "the kick, which reads no start times, leaves it")
+  assert.equal((await run(ctx, [], {})).result, "completed")
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [], "neither record is left")
+}))
+
+test("a worker that sees another one start with it steps back", () => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  // This process's own start time is read between the first look and the record.
+  const startOf = async (pid) => { if (pid === process.pid) await otherWorker(root); return null }
+  assert.equal(await startWorker(root, { startOf }), null)
+  assert.deepEqual(await fs.readdir(path.join(root, "workers")), [String(process.ppid)])
+}))
+
+test("the liveness probe answers for this process, for a gone one and for one that may not be signalled", (t) => {
+  assert.equal(processAlive(process.pid), true)
+  t.mock.method(process, "kill", (pid, signal) => {
+    assert.equal(signal, 0, "only the existence probe is ever sent")
+    throw Object.assign(new Error("x"), { code: pid === 1 ? "EPERM" : "ESRCH" })
+  })
+  assert.equal(processAlive(1), true)
+  assert.equal(processAlive(2), false)
+})
 
 test("a worker an older Desk started claims nothing while a newer release is on the machine, and records why", () => scratch(async (ctx) => {
   const copy = path.join(ctx.base, ".cache", "ouroboros-skills", "desk", "release-copies")
@@ -232,7 +262,7 @@ test("a worker an older Desk started claims nothing while a newer release is on 
   assert.deepEqual(log, [])
   assert.equal((await readStatus(ctx.env)).loop.worker.result, "stale_release")
   const root = await factoryStateRoot(ctx.env)
-  await assert.rejects(fs.access(path.join(root, "locks", "loop-worker.running")), "no lock was taken")
+  await assert.rejects(fs.access(path.join(root, "workers")), "it never said it was running")
   // The newest release itself, and one newer than the copies, run as before.
   assert.equal((await runLoopWorker(env, { deskRoot: ctx.desk, pluginVersion: "3.2.400", impls: fakes([]) })).result, "completed")
   assert.equal((await runLoopWorker(env, { deskRoot: ctx.desk, pluginVersion: "3.2.401", impls: fakes([]) })).result, "completed")
@@ -251,41 +281,14 @@ test("the newest release is looked up from HOME when no cache folder is set, and
   assert.ok(["completed", "stale_release"].includes((await runLoopWorker(bare, { deskRoot: ctx.desk, pluginVersion: "99999.0.0", impls: fakes([]) })).result))
 }))
 
-test("a lock whose process is gone, or that is older than the outer age, is taken over; the worker's own lock is released at the end", () => scratch(async (ctx) => {
+test("a worker whose evaluator step labeled a job kicks the next one once it has said it is done; other results and a failing kick start nothing more", () => scratch(async (ctx) => {
   const root = await factoryStateRoot(ctx.env)
-  const lockFile = path.join(root, "locks", "loop-worker.running")
-  await takeLock(root, { name: "loop-worker.running" })
-  const log = []
-  assert.equal((await run(ctx, log, { alive: () => false })).result, "completed", "a dead holder is replaced at once")
-  await assert.rejects(fs.stat(lockFile), "the worker removed its lock")
-  await takeLock(root, { name: "loop-worker.running" })
-  const clock = fakeClock()
-  clock.now += 7 * 60 * 60 * 1000
-  assert.equal((await run(ctx, [], { clock: clock.read, alive: () => true })).result, "completed", "past the outer age a live-looking holder is replaced")
-  await assert.rejects(fs.stat(lockFile))
-}))
-
-test("the worker does not remove a lock that now belongs to someone else", () => scratch(async (ctx) => {
-  const root = await factoryStateRoot(ctx.env)
-  const lockFile = path.join(root, "locks", "loop-worker.running")
-  const impls = fakes([])
-  impls.mirror = async (env, options) => {
-    await fs.writeFile(lockFile, JSON.stringify({ pid: process.pid, token: "another-worker", children: [] }))
-    return { ok: true, result: "done" }
-  }
-  await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls })
-  assert.equal(JSON.parse(await fs.readFile(lockFile, "utf8")).token, "another-worker")
-}))
-
-test("a worker whose evaluator step labeled a job kicks the next one once its lock is free; other results and a failing kick start nothing more", () => scratch(async (ctx) => {
-  const root = await factoryStateRoot(ctx.env)
-  const lockFile = path.join(root, "locks", "loop-worker.running")
   const ran = fakes([], { over: { evaluate: { result: { ok: true, result: "ran" } } } })
-  let lockAtKick = null
+  let runningAtKick = null
   let blindReads = 0
   ran.kick = async (env) => {
     assert.equal(env, ctx.env)
-    lockAtKick = await fs.stat(lockFile).then(() => "held", () => "free")
+    runningAtKick = await runningWorkers(root)
     return { kicked: true, reason: "due" }
   }
   await updateStatus(ctx.env, (current) => ({ ...current, evaluator: { accepted_last_step: 1 } }))
@@ -322,46 +325,6 @@ test("inside the gap, the evaluator step runs again while the queue drains, and 
   await recordStep(ctx.env, "evaluate", { ok: true, result: "ran", now: new Date(now) })
   await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: fakes(drained), clock: () => now + 60 * 1000 })
   assert.equal(names(drained).includes("evaluate"), false)
-}))
-
-test("the child ids the evaluator step reports are listed in the lock while they run and removed when they exit, and nothing is signalled", () => scratch(async (ctx) => {
-  const root = await factoryStateRoot(ctx.env)
-  const lockFile = path.join(root, "locks", "loop-worker.running")
-  const seen = []
-  const impls = fakes([])
-  const kill = process.kill
-  const signals = []
-  process.kill = (...args) => { signals.push(args); return true }
-  try {
-    impls.evaluate = async (env, { onChild, onChildExit, now }) => {
-      // The worker queues each lock write without waiting for it, so the test waits until the write has landed (#1140).
-      const lockWith = async (children) => {
-        const until = Date.now() + 10000
-        for (;;) {
-          const record = JSON.parse(await fs.readFile(lockFile, "utf8"))
-          if (JSON.stringify(record.children) === JSON.stringify(children) || Date.now() > until) return record
-          await new Promise((resolve) => setTimeout(resolve, 20))
-        }
-      }
-      onChild(4321)
-      onChild(4322)
-      seen.push(await lockWith([4321, 4322]))
-      onChildExit(4321)
-      seen.push(await lockWith([4322]))
-      onChild(4323)
-      await recordStep(env, "evaluate", { ok: true, result: "ran", now })
-      return { ok: true, result: "ran" }
-    }
-    await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls })
-  } finally {
-    process.kill = kill
-  }
-  assert.equal(seen[0].pid, process.pid)
-  assert.ok(Number.isFinite(Date.parse(seen[0].started_at)))
-  assert.deepEqual(seen[0].children, [4321, 4322])
-  assert.deepEqual(seen[1].children, [4322])
-  assert.deepEqual(signals, [], "the worker sends no signal at all")
-  await assert.rejects(fs.stat(lockFile), "a child still listed when the step ends goes with the lock")
 }))
 
 test("the worker stops starting steps once the 20-minute budget is spent, and says so", () => scratch(async (ctx) => {
@@ -413,16 +376,16 @@ test("every outcome is recorded as loop.worker { at, result, since } and since k
   assert.equal(second.since, first.since)
   assert.equal(second.at, new Date(clock.now).toISOString())
   const root = await factoryStateRoot(ctx.env)
-  const held = await takeLock(root, { name: "loop-worker.running", record: { children: [] } })
+  const other = await otherWorker(root)
   clock.advance(MINUTE)
-  assert.equal((await run(ctx, [], { clock: clock.read, alive: () => true })).result, "busy")
+  assert.equal((await run(ctx, [], { clock: clock.read })).result, "busy")
   const busy = (await readStatus(ctx.env)).loop.worker
   assert.equal(busy.result, "busy")
   assert.equal(busy.since, new Date(clock.now).toISOString(), "a different result starts a new since")
   clock.advance(2 * 60 * MINUTE)
-  assert.equal((await run(ctx, [], { clock: clock.read, alive: () => true })).result, "busy")
-  assert.equal((await readStatus(ctx.env)).loop.worker.since, busy.since, "a lock held for hours shows its age")
-  await fs.rm(held.file)
+  assert.equal((await run(ctx, [], { clock: clock.read })).result, "busy")
+  assert.equal((await readStatus(ctx.env)).loop.worker.since, busy.since, "a worker busy for hours shows its age")
+  await fs.rm(other)
   await run(ctx, [], {})
   assert.equal((await readStatus(ctx.env)).loop.worker.result, "completed")
   const impls = fakes([])
@@ -434,7 +397,7 @@ test("every outcome is recorded as loop.worker { at, result, since } and since k
   assert.equal((await readStatus(ctx.env)).loop.worker.result, "status_unavailable")
 }))
 
-test("when the status cannot be written the same three fields go to a small file beside the lock, and readers take the newer of the two", () => scratch(async (ctx) => {
+test("when the status cannot be written the same three fields go to a small file, and readers take the newer of the two", () => scratch(async (ctx) => {
   const root = await factoryStateRoot(ctx.env)
   const broken = async () => { throw new Error("cannot write") }
   await runLoopWorker({ ...ctx.env, DESK_FACTORY_LOOP: "off" }, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: fakes([]), updateStatusImpl: broken })
@@ -514,7 +477,7 @@ test("an unreadable status stops the worker before any step runs that would not 
   assert.equal(outcome.result, "status_unavailable")
   assert.deepEqual(log, [])
   assert.equal(outcome.steps.evaluate, "not_started")
-  await assert.rejects(fs.stat(path.join(await factoryStateRoot(ctx.env), "locks", "loop-worker.running")), "the lock is released")
+  assert.deepEqual(await runningWorkers(await factoryStateRoot(ctx.env)), [], "it has said it is done")
 }))
 
 test("the evaluator's facts scan is left out of its run window: the budget, the later steps' reserve and the ceiling all move by the time it took", () => scratch(async (ctx) => {
@@ -555,7 +518,6 @@ test("the worker grants a scan at most MAX_SCAN_ALLOWANCE_MS in all, and nothing
   await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls, exit: () => {}, notify: (message) => notes.push(message) })
   assert.deepEqual(grants, [0, 0, 0, 1000, MAX_SCAN_ALLOWANCE_MS - 1000])
   assert.deepEqual(notes, [{ desk_loop_extend_ms: 1000 }, { desk_loop_extend_ms: MAX_SCAN_ALLOWANCE_MS }])
-  assert.ok(MAX_SCAN_ALLOWANCE_MS + LOOP_BUDGET_MS + 2 * MINUTE < LOCK_OUTER_AGE_MS, "a worker never outlives the lock's outer age, so no second worker takes over a live one")
 }))
 
 test("the default notice is sent only on a live channel, with a callback, so a closed channel never raises an error event", () => {
@@ -582,24 +544,6 @@ test("the default notice is sent only on a live channel, with a callback, so a c
     }
   }
 })
-
-test("a grant refreshes the worker's lock, so the end-of-turn kick still reads a worker that lives past 22 minutes as running", () => scratch(async (ctx) => {
-  const impls = fakes([])
-  const inner = impls.evaluate
-  const lockFile = path.join(await factoryStateRoot(ctx.env), "locks", "loop-worker.running")
-  let before
-  let after
-  impls.evaluate = async (env, options) => {
-    const old = new Date(Date.now() - 30 * MINUTE)
-    await fs.utimes(lockFile, old, old)
-    before = (await fs.stat(lockFile)).mtimeMs
-    assert.equal(await options.extendDeadline(1000), 1000)
-    after = (await fs.stat(lockFile)).mtimeMs
-    return inner(env, options)
-  }
-  await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls, exit: () => {}, notify: () => {} })
-  assert.ok(after - before > 25 * MINUTE, "the lock was rewritten when the time was granted")
-}))
 
 // The ceiling is armed when the worker starts, on real time. These two tests arm it far away and move the worker's clock
 // to 1 s before it when the evaluator asks for time, so the steps before the evaluator, however slow the machine, never
@@ -699,7 +643,7 @@ test("requests that cannot be read make nothing due early", () => scratch(async 
   assert.equal(outcome.steps.evaluate, "skipped")
 }))
 
-test("a continuation an earlier Desk left is consumed under the lock and removed, and only a consumed one makes the evaluator due", () => scratch(async (ctx) => {
+test("a continuation an earlier Desk left is consumed and removed, and only a consumed one makes the evaluator due", () => scratch(async (ctx) => {
   const clock = fakeClock()
   for (const [state, ran] of [["consumed", true], ["unknown_token", false]]) {
     await fs.rm(path.join(await factoryStateRoot(ctx.env), "status.json"), { force: true })

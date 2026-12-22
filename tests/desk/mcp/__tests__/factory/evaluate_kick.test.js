@@ -5,14 +5,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, promises as fs, utimesSync } from "node:fs"
+import { mkdtempSync, promises as fs } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
 
 import {
-  KICK_LOCK_AGE_MS,
-  LOOP_LOCK_NAME,
   LOOP_START_SCRIPT,
   evaluateDue,
   evaluationKickDue,
@@ -23,7 +21,7 @@ import {
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
 import { MAX_HEADLESS_JOBS_PER_DAY } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
 import { factoryStateRoot, requestEvaluation, updateStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
-import { removeTree, removeTreeSync } from "../_remove_tree.js"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const MINUTE = 60 * 1000
 const JOB = "ab".repeat(16)
@@ -54,8 +52,6 @@ test("the launcher the kick starts is the session-start hook's own", async () =>
   assert.equal(path.basename(LOOP_START_SCRIPT), "loop-start.cjs")
   assert.equal(path.basename(path.dirname(LOOP_START_SCRIPT)), "hooks")
   await fs.access(LOOP_START_SCRIPT)
-  assert.equal(LOOP_LOCK_NAME, "loop-worker.running")
-  assert.equal(KICK_LOCK_AGE_MS, 22 * MINUTE)
 })
 
 test("nothing is due in a headless session, with the loop off, without factory state or with no request waiting", () => scratch(async (env, base) => {
@@ -114,44 +110,26 @@ test("evaluateDue drains after a run that labeled a job, within the day's ceilin
   assert.equal(evaluateDue({ loop: { steps: { evaluate: { last_ran_at: new Date(long).toISOString(), last_result: "ran" } } }, evaluator: { ready_now: -1, headless: "x" } }, new Date(now), { kick: true }), false)
 })
 
-test("a loop worker that holds its lock and is younger than its hard stop is left alone; an older lock is the worker's own takeover", () => scratch(async (env, base) => {
+test("a loop worker that is running is left alone, and one that crashed holds nothing up", () => scratch(async (env, base) => {
   await requestEvaluation(env, { job: JOB, deskRoot: path.join(base, "desk") })
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(path.join(root, "locks"), { recursive: true })
-  const lock = path.join(root, "locks", LOOP_LOCK_NAME)
-  await fs.writeFile(lock, "{}")
+  const workers = path.join(await factoryStateRoot(env), "workers")
+  await fs.mkdir(workers)
+  assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })
+  await fs.writeFile(path.join(workers, String(process.pid)), "")
   assert.deepEqual(await evaluationKickDue(env), { due: false, reason: "worker_running" })
-  await fs.writeFile(lock, JSON.stringify({ pid: process.pid }))
-  assert.deepEqual(await evaluationKickDue(env), { due: false, reason: "worker_running" })
-  const { pid: ended } = spawnSync(process.execPath, ["-e", ""])
-  await fs.writeFile(lock, JSON.stringify({ pid: ended }))
-  assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" }, "a worker that crashed holds nothing up")
-  await fs.writeFile(lock, "{}")
-  const old = (Date.now() - KICK_LOCK_AGE_MS - MINUTE) / 1000
-  utimesSync(lock, old, old)
+  await fs.rm(path.join(workers, String(process.pid)))
+  await fs.writeFile(path.join(workers, String(spawnSync(process.execPath, ["-e", ""]).pid)), "")
   assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })
 }))
 
-test("anything that cannot be read starts nothing", () => scratch(async (env, base) => {
+test("anything that cannot be read starts nothing", (t) => scratch(async (env, base) => {
   await requestEvaluation(env, { job: JOB, deskRoot: path.join(base, "desk") })
   assert.deepEqual(await evaluationKickDue(env, { readStatusImpl: async () => { throw new Error("SENTINEL") } }), { due: false, reason: "unreadable" })
-  const root = await factoryStateRoot(env)
-  await removeTree(path.join(root, "locks"))
-  await fs.writeFile(path.join(root, "locks"), "not a folder")
-  assert.deepEqual(await evaluationKickDue(env), { due: false, reason: "unreadable" })
+  const readdir = fs.readdir
+  t.mock.method(fs, "readdir", (folder, ...rest) => path.basename(String(folder)) === "workers" ? Promise.reject(Object.assign(new Error("x"), { code: "EACCES" })) : readdir(folder, ...rest))
   const spawn = fakeSpawn()
   assert.deepEqual(await kickLoop(env, { spawn }), { kicked: false, reason: "unreadable" })
-  assert.equal(spawn.calls.length, 0, "an invalid lock directory must not start a worker")
-}))
-
-test("a missing lock directory or missing worker lock still permits a due kick", () => scratch(async (env, base) => {
-  await requestEvaluation(env, { job: JOB, deskRoot: path.join(base, "desk") })
-  const root = await factoryStateRoot(env)
-  const locks = path.join(root, "locks")
-  await removeTree(locks)
-  assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" }, "a genuinely absent directory is not malformed")
-  await fs.mkdir(locks)
-  assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" }, "a real directory without a worker lock permits the kick")
+  assert.equal(spawn.calls.length, 0)
 }))
 
 test("kickLoop starts the launcher detached with this environment only when due, and a spawn that throws is spawn_failed", () => scratch(async (env, base) => {
