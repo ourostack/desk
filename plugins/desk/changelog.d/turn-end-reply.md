@@ -1,0 +1,1 @@
+When Copilot asks for a missing turn closure, Desk now tells the agent to keep the answer and any open question in the final reply. The hook also waits for the full correction to reach Copilot before exiting, so a partial message no longer makes Copilot skip the correction.

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { promises as fs, mkdtempSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { spawn, execFileSync } from "node:child_process"
+import { spawn, spawnSync, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
@@ -147,6 +147,7 @@ for (const host of ["copilot", "claude"]) {
     const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Working on it, more soon." }))
     assert.equal(r.status, "correction")
     assert.match(r.output.reason, /\[DESK_TURN_END_GATE\]/u)
+    if (host === "copilot") assert.doesNotMatch(r.output.reason, /desk-plugin\/keep-moving|processing|Working on it, more soon/u)
     assert.match(r.output.reason, /never add an Ending: line/iu)
     for (const kind of ['"done"', '"waiting"', '"blocked"', '"no_ready_work"']) assert.ok(r.output.reason.includes(`kind: ${kind}`), kind)
   }))
@@ -453,6 +454,23 @@ for (const host of ["copilot", "claude"]) {
     assert.ok(r.ms < 2500, `${r.ms} ms`)
   }))
 }
+
+test("Copilot gets a complete correction or a diagnostic if the output pipe stalls or fails", () => scratch(async ctx => {
+  const f = await fixture(ctx, "copilot", { reply: "The trial finished. Should we extend it?" })
+  const code = `
+    const mode = process.argv[1]
+    const stdout = { write(chunk, callback) {
+      if (mode === "stall") return
+      if (mode === "fail") return setImmediate(callback, new Error("broken pipe"))
+      setImmediate(() => process.stdout.write(chunk, callback))
+    } }
+    require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}).main(["node", "x", "copilot"], process.stdin, { stdout, stderr: process.stderr, env: process.env }, mode === "stall" ? 1500 : 60000)
+  `
+  const run = mode => spawnSync(process.execPath, ["-e", code, mode], { env: f.env, input: JSON.stringify(f.payload), encoding: "utf8", timeout: 10000 })
+  assert.deepEqual(JSON.parse(run("flush").stdout), (await checkTurnEnd(f)).output)
+  assert.match(run("stall").stderr, /unverified: deadline/u)
+  assert.match(run("fail").stderr, /unverified: output_unavailable/u)
+}))
 
 test("a turn-end hook that outlives its deadline exits 0 with an unverified diagnostic and no block", async () => {
   const code = `require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}).main(["node","x","copilot"], process.stdin, undefined, 20)`

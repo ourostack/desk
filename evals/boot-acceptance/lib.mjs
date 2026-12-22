@@ -273,23 +273,24 @@ export function writeFixtureFiles(root) {
  * runs, so one run's push can never be seen by another run's clone), and
  * pushes. Returns { deskRoot, originDir }.
  */
-export function materializeFixture(workDir) {
+export function materializeFixture(workDir, env = process.env) {
   const deskRoot = path.join(workDir, "desk")
   const originDir = path.join(workDir, "origin.git")
   mkdirSync(deskRoot, { recursive: true })
   writeFixtureFiles(deskRoot)
 
-  sh("git", ["init", "-q", "-b", "main"], { cwd: deskRoot })
-  sh("git", ["-C", deskRoot, "config", "user.email", "operator@example.com"])
-  sh("git", ["-C", deskRoot, "config", "user.name", "Desk Operator"])
-  sh("git", ["-C", deskRoot, "config", "commit.gpgsign", "false"])
-  sh("git", ["-C", deskRoot, "add", "-A"])
-  sh("git", ["-C", deskRoot, "commit", "-q", "-m", "Set up the desk"])
+  const git = (...args) => sh("git", args, { cwd: deskRoot, env })
+  git("init", "-q", "-b", "main")
+  git("config", "user.email", "operator@example.com")
+  git("config", "user.name", "Desk Operator")
+  git("config", "commit.gpgsign", "false")
+  git("add", "-A")
+  git("commit", "-q", "-m", "Set up the desk")
 
   mkdirSync(originDir, { recursive: true })
-  sh("git", ["init", "-q", "--bare", "-b", "main", originDir])
-  sh("git", ["-C", deskRoot, "remote", "add", "origin", originDir])
-  sh("git", ["-C", deskRoot, "push", "-q", "-u", "origin", "main"])
+  git("init", "-q", "--bare", "-b", "main", originDir)
+  git("remote", "add", "origin", originDir)
+  git("push", "-q", "-u", "origin", "main")
 
   return { deskRoot, originDir }
 }
