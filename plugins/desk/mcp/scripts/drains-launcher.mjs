@@ -163,8 +163,8 @@ function pruneCopies(dir, current, runner) {
 function latestCopy({ dir, url, git, now, runner }) {
   const current = currentCopy(dir)
   if (current) {
-    const age = now() - statSync(path.join(dir, "last-fetch")).mtimeMs
-    if (age >= 0 && age < FRESH_MS) return current
+    // Windows can stamp a file a moment ahead of the clock.
+    if (Math.abs(now() - statSync(path.join(dir, "last-fetch")).mtimeMs) < FRESH_MS) return current
   }
   try {
     const copy = publishRelease({ dir, url, git })

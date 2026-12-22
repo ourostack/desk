@@ -661,7 +661,7 @@ const FLAGS = {
   detect: { type: "boolean", description: "Exit 0 when the tidy is needed and not held, 1 otherwise; print `held: <reason>` when it is held." },
   report: { type: "boolean", description: "Print the report and exit 0 when the tidy can run now; otherwise print the one line to say instead and exit 1." },
   "write-record": { type: "boolean", description: "Write _meta/organization.json in this session's own desk once step 7's own checks pass, then release any hold." },
-  defer: { type: "string", placeholder: "<reason>", description: "Hold the tidy until the desk's latest commit or its uncommitted paths change." },
+  defer: { type: "string", placeholder: "<reason>", description: "A person said not now: hold the tidy until the desk's latest commit or its uncommitted paths change." },
   "refresh-identity": { type: "boolean", description: "Look the `gh` identity up and cache it (needs --root; Detect starts this in the background)." },
   root: { type: "string", description: "The Desk tools' own root, from desk_status." },
   person: { type: "string", description: "The Desk tools' own person, from desk_status." },

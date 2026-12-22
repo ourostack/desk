@@ -1958,7 +1958,7 @@ if (agent === "desk:worker") {
       if (cmd === "git" && args.includes("show") && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md"))) {
         return { status: 0, stdout: "---\n: [broken\n---\n", stderr: "" }
       }
-      if (cmd === "git" && args.includes("rev-parse") && args.includes("refs/heads/main") && args[0] === "--git-dir" && String(args[1]).endsWith("repo.git")) {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && String(args.at(-2)).endsWith("repo.git")) {
         return { status: 1, stdout: "", stderr: "" }
       }
       return spawnSync(cmd, args, opts)
@@ -1978,10 +1978,10 @@ if (agent === "desk:worker") {
     now: NOW,
     env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
     spawnSyncImpl: (cmd, args, opts) => {
-      if (cmd === "git" && (args.includes("show") || args.includes("rev-parse")) && args.some((a) => String(a).endsWith(":synthetic/ledger-summary/task.md")) && args[0] === "--git-dir") {
+      if (cmd === "git" && args.some((a) => String(a).startsWith("refs/remotes/origin/main:"))) {
         return { status: 1, stdout: "", stderr: "missing" }
       }
-      if (cmd === "git" && args.includes("rev-parse") && args.includes("refs/heads/main") && args[0] === "--git-dir" && String(args[1]).endsWith("desk.git")) {
+      if (cmd === "git" && args.at(-1) === "refs/remotes/origin/main") {
         return { status: 1, stdout: "", stderr: "" }
       }
       return spawnSync(cmd, args, opts)

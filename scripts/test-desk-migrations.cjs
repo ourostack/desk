@@ -1008,10 +1008,10 @@ test("the tidy migration tidies and announces: announce-and-proceed wording and 
   // Fix round 1: other sessions' work, loose files, judgment on merges, names in commits, the revert.
   assert.match(blocks.Migrate, /Leave alone every task and track that holds uncommitted changes[\s\S]{0,200}left alone in the announcement/u);
   assert.match(blocks.Migrate, /untracked loose file that is not ignored gets git add first, then git mv\. Leave ignored files where they are\./u);
-  assert.match(blocks.Migrate, /git diff --cached --name-status -- <tidy paths>[\s\S]{0,300}run the defer command above, and stop with one line[\s\S]{0,200}commit with desk_save \(tidy: true, message, and paths: <tidy paths> plus the record\) and nothing else\.[\s\S]{0,500}commits only those paths as they are staged, so any other staged work stays staged exactly as it was and is never committed with the tidy; it never unstages anyone else's work\./u);
-  // Review of the startup-hook change: stage only the tidy's own paths, write the record only after the checks, and defer instead of stopping silently.
+  assert.match(blocks.Migrate, /git diff --cached --name-status -- <tidy paths>[\s\S]{0,300}leave the tidy uncommitted and stop with one line[\s\S]{0,200}commit with desk_save \(tidy: true, message, and paths: <tidy paths> plus the record\) and nothing else\.[\s\S]{0,500}commits only those paths as they are staged, so any other staged work stays staged exactly as it was and is never committed with the tidy; it never unstages anyone else's work\./u);
+  // Review of the startup-hook change: stage only the tidy's own paths, write the record only after the checks, and say why instead of stopping silently. Only a person defers the tidy.
   assert.match(blocks.Migrate, /stage only what the tidy itself changed[\s\S]{0,400}never git add a folder, a pattern or -A\./u);
-  assert.match(blocks.Migrate, /If the tidy cannot finish in this session for any reason[\s\S]{0,200}run: \$defer/u);
+  assert.match(blocks.Migrate, /If the tidy cannot finish in this session[^\n]*say the reason in one line[^\n]*\n- Only if the human says not now, run: \$defer/u);
   assert.doesNotMatch(blocks.Migrate, /unstage it/u);
   // Fix round 4: the tidy stages as it goes, so its own earlier steps never read as another session's work.
   assert.match(blocks.Migrate, /Stage as you go[\s\S]{0,200}task_update, track_update and track_create stage what they write\. Right after any other change the tidy makes[\s\S]{0,120}git add exactly that path[.;]/u);
@@ -1062,7 +1062,8 @@ test("tidy Detect never fires for a non-Git desk, without the plugin root, or on
   // Crew: alice's desk is messy, bob's (this session's own) is clean.
   withTidyDesk({ crew: true, build: cleanDesk }, (tidy) => {
     assert.equal(tidy.run(blocks.Detect).status, 1, "a peer's mess is theirs");
-    assert.equal(tidy.run(blocks.Detect, { DESK_PERSON: "" }).status, 0, "with no person the tidy still fires, to say so in one line");
+    const nobody = tidy.run(blocks.Detect, { DESK_PERSON: "" });
+    assert.deepEqual([nobody.status, nobody.stdout], [1, "held: no person in this crew workspace's roster matches this session\n"], "with no person Detect itself says so in one line");
     assert.equal(tidy.run(blocks.Detect, { DESK_PERSON: "alice" }).status, 0, "alice's own session tidies alice's desk");
   });
 });
@@ -1282,8 +1283,7 @@ test("the tidy command runs from an agent's shell with no DESK or CLAUDE_PROJECT
     // Outside the desk, with nothing binding one, the same command still refuses.
     const elsewhere = spawnSync(process.execPath, [path.join(deskRoot, "mcp", "scripts", "migrations.js"), "run", TIDY_ID, "--tools-root", tidy.desk], { cwd: path.join(tidy.root, "home"), env, encoding: "utf8" });
     assert.match(elsewhere.stdout, /the tidy found no desk/u);
-    // That refusal held the tidy for a desk it could not see; standing in the desk resolves it, so the hold no longer
-    // matches and the tidy runs.
+    // The refusal recorded nothing, so standing in the desk is enough for the tidy to run.
     const run = spawnSync(process.execPath, [path.join(deskRoot, "mcp", "scripts", "migrations.js"), "run", TIDY_ID, "--tools-root", tidy.desk], { cwd: tidy.desk, env, encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
     assert.doesNotMatch(run.stdout, /found no desk/u);

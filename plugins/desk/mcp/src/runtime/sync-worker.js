@@ -466,19 +466,25 @@ export function updateSyncWarnings({ root, env }, change) {
     return null
   }
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  // The unreadable record stays in place (so readers still see it) until the replacement is installed; a copy keeps its bytes.
-  if (warningRecord(file).state === "unreadable") keepInvalidCopy(file)
   let next = null
+  let kept = false
   updateFileSync(file, (text) => {
-    const value = text === null ? null : jsonObject(text)
-    const read = warningRecord(file, text === null ? { state: "none" } : value === null ? { state: "unreadable" } : { state: "present", value })
+    const value = jsonObject(text)
+    const read = text === null ? warningRecord(file) : warningRecord(file, value === null ? { state: "unreadable" } : { state: "present", value })
     let current = { entries: [], overflow: 0, lost: false, token: randomUUID() }
     if (read.state === "present") current = read
     else if (read.state === "unreadable") current = { ...current, lost: true }
     next = change(current)
     // A record just set aside is never left as absence, even when the change itself had nothing to do.
     if (next === null && read.state === "unreadable") next = { ...current, token: randomUUID() }
-    return next === null ? null : `${JSON.stringify({ ...next, root })}\n`
+    if (next === null) return null
+    const record = `${JSON.stringify({ ...next, root })}\n`
+    // The unreadable record stays in place (so readers still see it) until the replacement is installed; a copy keeps its bytes.
+    if (read.state === "unreadable" && !kept) {
+      keepInvalidCopy(file)
+      kept = true
+    }
+    return record
   })
   return next
 }

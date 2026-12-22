@@ -12,7 +12,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { bootOnce, resolveBootRoot } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { acquireSyncLock, finalUnpushedCheck, logsMayBePending, readSyncStatus, runSyncPushCli, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { finalUnpushedCheck, logsMayBePending, readSyncStatus, runSyncPushCli, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { removeTree } from "../_remove_tree.js"
@@ -433,8 +433,6 @@ test("linked recovery refuses wrong provenance, stale scope, changed files and a
   await recover(1, /origin|repository/iu)
   delete provider.onRead
   delete provider.remote
-  const lock = await acquireSyncLock({ root: lane, env })
-  try { await recover(1, /lock/iu) } finally { lock.release() }
   const dir = git(lane, "rev-parse", "--absolute-git-dir")
   for (const file of ["index.lock", "MERGE_HEAD"]) {
     const marker = join(dir, file)

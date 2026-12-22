@@ -199,6 +199,7 @@
       "when": "After a runner hands over a scheduled prompt, to move the schedule's next run on or keep it due",
       "effect": "write",
       "errors": [
+        { "code": "missing-flag", "means": "--name or --wake was left out, so the schedule keeps its current state and stays due", "fix": "Run the done command from the wake exactly as schedule poll printed it" }
       ]
     },
     {
@@ -227,6 +228,7 @@
       "when": "After a runner delivers an idle-session nudge, to end that stretch's nudge or keep it offered on failure",
       "effect": "write",
       "errors": [
+        { "code": "missing-flag", "means": "--session or --wake was left out, so the nudge stays offered", "fix": "Run the done command stalled poll printed with that nudge" }
       ]
     },
     {
@@ -381,6 +383,7 @@
       "when": "After a runner delivers or fails to deliver a keeper wake, to mark unchanged findings delivered or keep the wake offered for retry",
       "effect": "write",
       "errors": [
+        { "code": "missing-flag", "means": "--wake was left out, so the keeper wake stays offered for retry", "fix": "Pass the wake id keepers poll printed, as its done command does" }
       ]
     },
     {
