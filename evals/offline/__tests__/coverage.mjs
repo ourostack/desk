@@ -21,6 +21,6 @@ const result = spawnSync(process.execPath, [
   "--test", `--test-concurrency=${Math.max(1, Math.min(4, availableParallelism() - 1))}`, path.join(repository, "evals/offline/__tests__/*.test.mjs"), path.join(repository, "scripts/test-skill-evals.cjs"),
 ], {
   cwd: packageRoot, stdio: "inherit",
-  env: { ...process.env, OFFLINE_COVERAGE_PACKAGE_ROOT: packageRoot, NODE_PATH: [path.join(packageRoot, "node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter), TMPDIR: temporary },
+  env: { ...process.env, NODE_PATH: [path.join(packageRoot, "node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter), TMPDIR: temporary },
 });
 process.exitCode = result.status ?? 1;

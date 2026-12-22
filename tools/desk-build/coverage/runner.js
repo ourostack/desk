@@ -20,6 +20,7 @@ import {
   evaluateCoverageReport,
   isOfflineEvaluationScope,
 } from "./gate.js"
+import { assignShards, loadDurations } from "../../../.github/scripts/suite-shards.mjs"
 import { removeWithRetry } from "../../../plugins/desk/mcp/src/util/remove-retry.js"
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -71,7 +72,7 @@ export function runCoverageCommand(options = {}) {
         request,
         requiredFiles,
         coverageIncludeFiles,
-        weights: readShardWeights(paths.shardWeightsPath),
+        weights: loadDurations(paths.shardWeightsPath),
         reportDirectory: tmp,
         fsOps,
         spawn,
@@ -253,26 +254,6 @@ function walkTestFiles(dir) {
   return out
 }
 
-/**
- * Split the test files into `total` shards of similar expected duration: the longest file first, each onto the shard with the least expected time so far.
- * Weights only balance the shards. Every file lands in exactly one shard whatever the weights say, and a file without a recorded weight counts as `default_seconds`.
- */
-export function partitionCoverageTestFiles({ files, total, weights = {} }) {
-  const weightOf = (file) => weights.file_seconds?.[file] ?? weights.default_seconds ?? 1
-  const shards = Array.from({ length: total }, () => ({ load: 0, files: [] }))
-  const ordered = [...files].sort((left, right) => weightOf(right) - weightOf(left) || (left < right ? -1 : 1))
-  for (const file of ordered) {
-    const target = shards.reduce((lightest, shard) => (shard.load < lightest.load ? shard : lightest))
-    target.files.push(file)
-    target.load += weightOf(file)
-  }
-  return shards.map((shard) => shard.files.sort())
-}
-
-function readShardWeights(weightsPath) {
-  return weightsPath && existsSync(weightsPath) ? JSON.parse(readFileSync(weightsPath, "utf8")) : {}
-}
-
 /** The manifest schema each shard writes next to its raw coverage. */
 export const COVERAGE_SHARD_SCHEMA_VERSION = 1
 
@@ -284,11 +265,7 @@ function runCoverageShard({ repoRoot, request, requiredFiles, coverageIncludeFil
   }
   mkdirSync(output, { recursive: true })
   const offline = resolveOfflineEvaluationScope({ repoRoot, requiredFiles: coverageIncludeFiles })
-  const testFiles = partitionCoverageTestFiles({
-    files: collectCoverageTestFiles({ repoRoot, offline }),
-    total: request.total,
-    weights,
-  })[request.index - 1]
+  const { files: testFiles } = assignShards(collectCoverageTestFiles({ repoRoot, offline }), request.total, weights)[request.index - 1]
   const rawDirectory = path.join(output, "raw")
   const started = Date.now()
   let status = 0
@@ -466,7 +443,9 @@ function writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory
     reporter: ["json-summary", "json", "text"],
     reportDir: reportDirectory,
     tempDir: rawDirectory,
-    cache: false,
+    // Every process a test starts loads the changed .cjs files too; the first one instruments each file and the rest read that copy (loader.js does the same for ES modules).
+    cache: true,
+    cacheDir: reportDirectory,
     checkCoverage: false,
     // A shard only records raw coverage; the merge step reports the combined result once.
     ...(silent ? { silent: true } : {}),
@@ -524,7 +503,6 @@ function runInstrumentedTests({
       // Ordinary Node descendants do not inherit the parent's execArgv.
       NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${registrationUrl}`.trim(),
       NODE_PATH: [path.join(defaultMcpRoot, "node_modules"), env.NODE_PATH].filter(Boolean).join(path.delimiter),
-      ...(offline.registrationPath ? { OFFLINE_COVERAGE_PACKAGE_ROOT: defaultMcpRoot } : {}),
       DESK_COVERAGE_RUNNER_CHILD: "1",
       // The reporter owns this file; a second destination stream would truncate or retain an old inode.
       DESK_COVERAGE_TIMINGS_PATH: timingsPath ?? "",

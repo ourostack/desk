@@ -1,6 +1,6 @@
-// Splits the Desk unit test files over the Windows shards by how long each file takes, so the shards finish at about the same time.
-// The file list itself still comes only from suite-files.mjs; this module only decides which shard runs which file.
-// The weights are a checked-in table (suite-durations.json) of seconds per file measured in CI. A file the table does not list (a new test file) gets the table's default weight, so a stale table makes a plan less even but never drops or duplicates a file.
+// Splits the Desk unit test files over the Windows shards, and over the Linux coverage shards, by how long each file takes, so the shards finish at about the same time.
+// The caller finds the files (suite-files.mjs, or collectCoverageTestFiles for coverage); this module only decides which shard runs which file.
+// The weights are a checked-in table (suite-durations.json, or coverage-shards.json for coverage) of seconds per file measured in CI. A file the table does not list (a new test file) gets the table's default weight, so a stale table makes a plan less even but never drops or duplicates a file.
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
