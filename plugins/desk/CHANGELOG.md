@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1406 — 2026-12-22
+
+Desk now recognizes Copilot’s tool call ID when brainstorming starts. It reminds the agent to ask for agreement before changing code or tests, even in a repository you’ve approved for contributions. Work you’ve already approved can proceed without another request.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1405 — 2026-12-22
 
 Each friction entry is now a file of its own, so two sessions noting friction at the same moment, on one computer or on two, never write to the same file or meet a merge conflict in it. `friction_add` writes to `_meta/_friction/`, or to the track's `_friction/` folder, and names the file by its date, its title and a hash of its text.

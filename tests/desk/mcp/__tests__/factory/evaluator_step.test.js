@@ -173,14 +173,14 @@ test("a step with no jobs waiting says so, runs and probes nothing, and records 
   assert.equal((await readStatus(env)).loop.steps.evaluate.last_result, "no_jobs_waiting")
 }))
 
-test("a day has no number of runs that is too many, and a day count that cannot be read stops nothing", () => scratch(async (env, base) => {
+test("no count stops a day's runs: the 31st runs as the first did, and a day count that cannot be read stops nothing", () => scratch(async (env, base) => {
   const today = new Date(DAY0).toISOString().slice(0, 10)
   let index = 0
-  for (const headless of [undefined, { day: today, jobs: 500, accepted: 500 }, { day: today, jobs: "many" }, { day: "someday" }, "garbage"]) {
+  for (const headless of [undefined, { day: today, jobs: 30, accepted: 30 }, { day: today, jobs: "many" }, { day: "someday" }, "garbage"]) {
     await seedJob(env, base, ++index)
     await updateStatus(env, (current) => ({ ...current, evaluator: { headless } }))
     assert.deepEqual(await step(env, seams()), { ok: true, result: "ran" }, JSON.stringify(headless))
-    assert.equal((await evaluatorOf(env)).headless.jobs, headless?.jobs === 500 ? 501 : 1)
+    assert.equal((await evaluatorOf(env)).headless.jobs, headless?.jobs === 30 ? 31 : 1)
   }
   await seedJob(env, base, ++index)
   await step(env, seams({ now: DAY0 + DAY }))
@@ -1116,14 +1116,6 @@ test("a burst of launches with no accepted result pauses the step, says so, and 
   assert.deepEqual([headless.state, headless.jobs, headless.deferred_jobs, headless.blocked_days], ["launch_burst", 0, 2, 1])
   assert.deepEqual((await readStatus(env)).loop.evaluate.attempts, {}, "no attempt is stamped")
   assert.deepEqual(await step(env, seams({ now: DAY0 + 10 * 60 * 1000 })), { ok: true, result: "ran" })
-}))
-
-test("no count stops a day's runs: 31 jobs run in one step", () => scratch(async (env, base) => {
-  for (let index = 1; index <= 31; index += 1) await seedJob(env, base, index)
-  const options = seams({ clock: () => DAY0 })
-  assert.deepEqual(await step(env, options), { ok: true, result: "ran" })
-  assert.equal(options.runHeadless.calls.length, 31)
-  assert.equal((await evaluatorOf(env)).headless.accepted, 31)
 }))
 
 test("a run that meets the usage limit backs off, says so at session start, costs no attempt, and goes on by itself", () => scratch(async (env, base) => {

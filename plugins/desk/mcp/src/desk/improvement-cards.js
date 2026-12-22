@@ -384,7 +384,7 @@ async function folderState(folder) {
 
 // Reads the folder: the valid cards, how many of each kind were skipped, and the names of the files to set aside.
 async function scan(deskRoot, personPrefix, limit) {
-  const empty = { cards: [], unreadable: false, truncated: false, skipped: {}, bad: [], set_aside_total: 0, unreadable_files: 0 }
+  const empty = { cards: [], unreadable: false, truncated: false, not_read: 0, skipped: {}, bad: [], set_aside_total: 0, unreadable_files: 0 }
   const meta = locationFolder(deskRoot, personPrefix)
   if (meta === null) return { ...empty, unreadable: true }
   const folder = path.join(meta, "improvement")
@@ -398,7 +398,7 @@ async function scan(deskRoot, personPrefix, limit) {
   }
   const aside = names === null ? null : await setAsideCount(folder)
   if (aside === null) return { ...empty, unreadable: true }
-  const result = { ...empty, truncated: names.length > limit, set_aside_total: aside }
+  const result = { ...empty, truncated: names.length > limit, not_read: Math.max(0, names.length - limit), set_aside_total: aside }
   const skip = (kind, name) => {
     result.skipped[kind] = (result.skipped[kind] ?? 0) + 1
     if (kind !== "foreign" && kind !== "unreadable") result.bad.push(name)
@@ -425,17 +425,17 @@ async function setAsideCount(folder) {
 }
 
 /**
- * `readCards({ deskRoot, personPrefix, limit = 200 }) -> { cards, unreadable, truncated, skipped, set_aside_total, unreadable_files }`. Read-only.
+ * `readCards({ deskRoot, personPrefix, limit = 200 }) -> { cards, unreadable, truncated, not_read, skipped, set_aside_total, unreadable_files }`. Read-only.
  * Bounded: regular files only, no-follow, at most 16 KiB each, at most `limit` files in name order
- * (`truncated` says more existed). A file that fails is counted in `skipped` by kind (`symlink`,
+ * (`truncated` says more existed, `not_read` how many). A file that fails is counted in `skipped` by kind (`symlink`,
  * `not_regular`, `too_large`, `unreadable`, `unparseable`, `invalid`, `misnamed`, `foreign`) and never
  * returned. `set_aside_total` is how many files sit in `invalid/` (never read), and `unreadable_files` how many
  * card files could not be read and were left in place: durable state from which the measure step opens
  * `loop_alarm:cards_invalid`. An `invalid` entry that is not a folder makes the whole read `unreadable`.
  */
 export async function readCards({ deskRoot, personPrefix, limit = MAX_FILES }) {
-  const { cards, unreadable, truncated, skipped, set_aside_total: setAsideTotal, unreadable_files: unreadableFiles } = await scan(deskRoot, personPrefix, limit)
-  return { cards, unreadable, truncated, skipped, set_aside_total: setAsideTotal, unreadable_files: unreadableFiles }
+  const { cards, unreadable, truncated, not_read: notRead, skipped, set_aside_total: setAsideTotal, unreadable_files: unreadableFiles } = await scan(deskRoot, personPrefix, limit)
+  return { cards, unreadable, truncated, not_read: notRead, skipped, set_aside_total: setAsideTotal, unreadable_files: unreadableFiles }
 }
 
 // Runs `work({ folder, cards, truncated })` after moving every bad card file aside. The result of `work` gains `set_aside` (a

@@ -30,6 +30,7 @@ import {
 import {
   cardKey,
   openImprovement,
+  MAX_CARD_FILES,
   readCards,
   updateCardsBatch,
 } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
@@ -755,6 +756,33 @@ test("reconcile apply never clobbers a dirty friction file and generic token clu
   assert.equal(extRollup.ready_clusters[0].count, 3)
 })
 
+test("a scan past its file limit says how many files it did not read, in every folder, and never passes for a full count", async () => {
+  const deskRoot = await mkTempRoot("desk-scan-limit-")
+  for (const track of ["t1", "t2"]) {
+    await fs.mkdir(path.join(deskRoot, track, "_friction"), { recursive: true })
+    for (const name of ["a", "b"]) await fs.writeFile(path.join(deskRoot, track, "_friction", `${name}.md`), `## 2026-12-09 — ${track} ${name}\n**Status**: open.\n`, "utf8")
+  }
+  // The older shared log takes one of the two places.
+  const cut = await rollupFriction({ deskRoot, now: NOW, maxFiles: 2 })
+  assert.deepEqual([cut.truncated, cut.files_not_read, cut.totals.total_open], [true, 3, 1])
+  assert.match(cut.summary, /3 friction file\(s\) past the limit of 2 were not read, so every count here is too low/)
+  const backlog = await frictionBacklogSummary({ deskRoot, now: NOW, maxFiles: 2 })
+  assert.deepEqual([backlog.truncated, backlog.files_not_read], [true, 3])
+  const full = await rollupFriction({ deskRoot, now: NOW })
+  assert.deepEqual([full.truncated, full.files_not_read, full.warnings, full.totals.total_open], [undefined, undefined, undefined, 4])
+})
+
+test("a scan past the improvement card limit says how many cards it did not read", async () => {
+  const deskRoot = await mkTempRoot("desk-card-limit-")
+  const cards = path.join(deskRoot, "_meta", "improvement")
+  await fs.mkdir(cards, { recursive: true })
+  await Promise.all(Array.from({ length: MAX_CARD_FILES + 2 }, (_, index) => fs.writeFile(path.join(cards, `${index}.txt`), "")))
+  const cut = await rollupFriction({ deskRoot, now: NOW })
+  assert.deepEqual([cut.truncated, cut.files_not_read, cut.cards_not_read], [true, 0, 2])
+  assert.match(cut.summary, /2 improvement card file\(s\) past the limit of 2000 were not read/)
+  assert.equal((await frictionBacklogSummary({ deskRoot, now: NOW })).cards_not_read, 2)
+})
+
 test("coverage edge cases: authority config fallbacks, friction_rollup input validation, and updateCardsBatch invariants", async () => {
   const { deskRoot, git } = await mkGitDesk("desk-edges-")
   const env = await mkMachineEnv("desk-edges-m1-")
@@ -1011,6 +1039,7 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   }
   const truncatedScan = await scanOpenFriction({ deskRoot: scanRoot, maxFiles: 2, maxFileBytes: 100 })
   assert.equal(truncatedScan.truncated, true)
+  assert.equal(truncatedScan.files_not_read, 2)
   const sizeScan = await scanOpenFriction({ deskRoot: scanRoot, maxFiles: 10, maxFileBytes: 100 })
   assert.ok(sizeScan.skipped.not_regular >= 1)
   assert.ok(sizeScan.skipped.too_large >= 1)
@@ -1268,7 +1297,7 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   assert.equal(archTwo.archived_count, 2)
 
   // 5. rollupFriction & frictionBacklogSummary truncated: true flags via maxFiles
-  assert.equal((await rollupFriction({ deskRoot: multiArch, maxFiles: 1, now: NOW })).scan_truncated, true)
+  assert.equal((await rollupFriction({ deskRoot: multiArch, maxFiles: 1, now: NOW })).truncated, true)
   assert.equal((await frictionBacklogSummary({ deskRoot: multiArch, maxFiles: 1, now: NOW })).truncated, true)
 
   // 6. tools/improvement.js remaining branches: default env/input on improvement_next, batch ship with 0 skipped & bad countermeasure (no result.key) with & without archive_friction
