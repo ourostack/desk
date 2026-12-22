@@ -7,7 +7,7 @@ import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/t
 import {
   prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure,
 } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
-import { archiveFixture,git } from "./_archive_state_helpers.js"
+import { archiveFixture,commitOutside,git } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
 
@@ -164,7 +164,13 @@ for (const [name,mutate,message] of [
   ["new payload",f => fs.writeFile(path.join(f.source,"new.txt"),"outside\n"),/source changed/u],
   ["changed payload",f => fs.writeFile(f.file,"outside\n"),/source changed/u],
   ["appearing destination",f => fs.mkdir(f.destination),/other archive path appeared/u],
-  ["changed HEAD",async f => { git(f.root,"commit","--allow-empty","-q","-m","outside HEAD") },/HEAD changed/u],
+  ["a commit to the task folder",async f => { commitOutside(f,"t/mode-proof/companion.txt") },/HEAD changed/u],
+  ["a commit to the archive folder",async f => { commitOutside(f,"t/_archive/mode-proof/task.md") },/HEAD changed/u],
+  ["a switched branch",async f => { git(f.root,"checkout","-q","-b","other") },/HEAD changed/u],
+  ["a commit made by an unfinished cherry-pick",async f => {
+    commitOutside(f)
+    await fs.writeFile(path.join(f.root,".git","CHERRY_PICK_HEAD"),`${f.head}\n`)
+  },/HEAD changed/u],
   ["changed mode policy",async f => { git(f.root,"config","core.filemode","false") },/mode\/type policy changed/u],
   ["changed link policy",async f => { git(f.root,"config","core.symlinks","false") },/mode\/type policy changed/u],
 ]) test(`at-use fence refuses ${name}`,async () => {
@@ -175,6 +181,45 @@ for (const [name,mutate,message] of [
   assert.equal(git(f.root,"ls-files","-s"),index)
   assert.ok(await fs.stat(f.source))
 })
+
+test("a commit on a detached HEAD is refused before the move",async () => {
+  const f = await archiveFixture()
+  git(f.root,"checkout","-q","--detach")
+  const state = await prepare(f)
+  commitOutside(f)
+  await assert.rejects(state.atUse(),/HEAD changed/u)
+  assert.ok(await fs.stat(f.source))
+})
+
+test("a branch Git cannot name after preflight is refused before the move",async () => {
+  const f = await archiveFixture()
+  let armed = false
+  const state = await prepare(f,{spawnGit:(command,args,options) => armed && args.includes("symbolic-ref")
+    ? { status:null,stdout:null,stderr:null,error:new Error("CONTROLLED_SPAWN_FAILURE") }
+    : spawnSync(command,args,options)})
+  armed = true
+  await assert.rejects(state.atUse(),/HEAD changed/u)
+  assert.ok(await fs.stat(f.source))
+})
+
+for (const when of ["while it is checked","after it is rewritten"])
+  test(`a commit to a file whose links the archive rewrites is never reverted when it lands ${when}`,async () => {
+    const f = await archiveFixture(), key = "t/linked.md", file = path.join(f.root,key)
+    await fs.writeFile(file,"old link\n")
+    git(f.root,"add","--",key)
+    git(f.root,"commit","-q","-m","linked")
+    let armed = when === "while it is checked"
+    const state = await prepare(f,{spawnGit:(command,args,options) => {
+      const answer = spawnSync(command,args,options)
+      if (armed && args.includes("--others") && args.at(-1) === key) { armed = false; commitOutside(f,key) }
+      return answer
+    }})
+    await move(f,state)
+    assert.equal(await state.relinkInbound(file,"old link\n","new link\n"),null)
+    if (when === "after it is rewritten") commitOutside(f,key)
+    await assert.rejects(state.publish("archive"),/HEAD changed/u)
+    assert.equal(git(f.root,"show",`HEAD:${key}`),"old link\noutside")
+  })
 
 test("replaced destination ancestry is detected before the move",async () => {
   const f = await archiveFixture(), state = await prepare(f), parent = path.dirname(f.destination)
