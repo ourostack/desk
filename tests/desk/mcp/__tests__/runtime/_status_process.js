@@ -104,18 +104,14 @@ handle.session.callTool = async (request) => {
     cpuMs: (user + system) / 1000, activeMs: active, idleMs: idle }
   return { ...result, _meta: { ...result._meta, dispatch } }
 }
-await finishStatusFixture({
+const childrenAtClose = await finishStatusFixture({
+  children,
   close: () => handle.closed,
   publish: diagnostics.enabled ? () => new Promise((resolve, reject) => {
     process.send({ type: "diagnostics", trace: diagnostics.snapshot() }, (error) => error ? reject(error) : resolve())
   }) : null,
 })
-// A successfully closed session cannot leave status readers.
-if (children.size !== 0) {
-  process.stderr.write(`status qualification leaked ${children.size} owned children\n`)
-  process.exitCode = 1
-}
 if (process.connected) {
-  process.send({ type: "closed", children: children.size,
+  process.send({ type: "closed", children: childrenAtClose,
     inspected: JSON.parse(readFileSync(marker, "utf8")).pid, maxReaders }, () => process.disconnect())
 }

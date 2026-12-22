@@ -152,6 +152,21 @@ test("unfinished requests remain explicit rather than inventing response measure
   assert.equal(record.metrics, null)
 })
 
+test("a reader that exits during diagnostic publication still fails the shutdown check", async () => {
+  const children = new Set(["on-time", "late"])
+  const receipts = []
+  await assert.rejects(finishStatusFixture({
+    children,
+    close: async () => { children.delete("on-time") },
+    publish: async () => {
+      children.delete("late")
+      receipts.push("trace")
+    },
+  }), /status qualification leaked 1 owned/u)
+  assert.deepEqual(receipts, ["trace"])
+  assert.equal(children.size, 0)
+})
+
 test("a diagnostics write failure does not replace a prior shutdown or assertion failure", async () => {
   const root = await mkTempRoot("status-publication-errors-")
   let assertion

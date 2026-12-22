@@ -3,12 +3,19 @@ import { performance } from "node:perf_hooks"
 
 const limitations = "Interval measurements, not request-only CPU: process CPU includes worker/background threads; main-thread CPU and event-loop active/idle include unrelated callbacks. Overlapping stages cannot be summed. Active time does not distinguish synchronous blocking from descheduling. Unsupported metrics are null."
 
-export async function finishStatusFixture({ close, publish }) {
+export async function finishStatusFixture({ close, publish, children }) {
   const errors = []
-  try { await close() } catch (error) { errors.push(error) }
+  let childrenAtClose
+  try {
+    await close()
+    // Waiting for diagnostic IPC first would give a leaked reader time to exit.
+    childrenAtClose = children?.size
+    if (childrenAtClose) throw new Error(`status qualification leaked ${childrenAtClose} owned children`)
+  } catch (error) { errors.push(error) }
   try { if (publish) await publish() } catch (error) { errors.push(error) }
   if (errors.length === 1) throw errors[0]
   if (errors.length > 1) throw new AggregateError(errors, errors.map(error => error.message).join("; and "))
+  return childrenAtClose
 }
 
 export function createStatusDiagnostics({ enabled = false, metrics = {
