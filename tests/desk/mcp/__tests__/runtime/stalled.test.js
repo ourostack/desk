@@ -181,6 +181,7 @@ test("a focused card removed between the candidate and keeper reads cannot issue
   const focus = createFocusHolder()
   focus.set({ track: "tooling", slug: "ship-it" })
   let removed = false
+  let inspections = 0
   const env = { ...w.env, get XDG_STATE_HOME() {
     if (!removed) {
       unlinkSync(path.join(w.desk, "tooling", "ship-it", "task.md"))
@@ -189,13 +190,14 @@ test("a focused card removed between the candidate and keeper reads cannot issue
     return w.env.XDG_STATE_HOME
   } }
   const lead = createStaleCardLead({ env, focus, context: { root: { root: w.desk }, person: null }, now: () => NOW,
-    reconcileImpl: () => assert.fail("the card disappeared before host inspection"),
+    reconcileImpl: () => { inspections += 1; assert.fail("the card disappeared before host inspection") },
   })
   assert.equal(lead.lead(), null)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(removed, true)
   assert.equal(lead.lead(), null)
   await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(inspections, 0)
 })
 
 test("R3/R4: real scanner/controller holds survive both legacy recovery filters", async () => {
