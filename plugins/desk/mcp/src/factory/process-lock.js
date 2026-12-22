@@ -104,13 +104,19 @@ export async function takeLock(root, { name, alive = processAlive, clock = Date.
 /**
  * `clearAbandonedLock(file, { maxAgeMs, alive }) -> boolean`: removes a lock file whose recorded process is gone, at once, so a crash never makes
  * the next caller wait. `maxAgeMs` also clears an older lock, which covers a recycled process id. The lock is moved aside first, and put back
- * when it turns out to be another waiter's new one.
+ * when it turns out to be another waiter's new one. A lock that is there but cannot be looked at throws, so nobody waits on it for good.
  */
 export async function clearAbandonedLock(file, { maxAgeMs = Infinity, alive = processAlive } = {}) {
   const aside = `${file}.${randomBytes(6).toString("hex")}.stale`
   const identity = (stat) => `${stat.dev}:${stat.ino}:${stat.mtimeNs}`
+  let judged
   try {
-    const judged = await fsp.stat(file, { bigint: true })
+    judged = await fsp.stat(file, { bigint: true })
+  } catch (error) {
+    if (error.code === "ENOENT") return false
+    throw error
+  }
+  try {
     const age = Date.now() - Number(judged.mtimeMs)
     let pid = null
     try { pid = JSON.parse(await fsp.readFile(file, "utf8")).pid } catch { /* not named yet */ }
