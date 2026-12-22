@@ -168,9 +168,42 @@ export const killTree = (pid, extraPids = [], options = {}) => {
   }
 }
 
+// execFile puts the entire command before stderr. Read the refusal before clipping it, but never copy command text, paths or account IDs into the report.
+const aclReasons = [
+  ["Use a path that is not a reparse point", "acl_reparse_point"],
+  ["Use a path that is a directory", "acl_wrong_kind"],
+  ["Use a path that is a file", "acl_wrong_kind"],
+  ["Use a path you own, not one owned by another user", "acl_foreign_owner"],
+  ["Check the owner of the path, which was not applied", "acl_owner_not_applied"],
+  ["Check the access rules, because inherited ones still apply", "acl_inherited_rules"],
+  ["Check the access rules, because exactly one was expected", "acl_rule_count"],
+  ["Check the access rule, because it grants another identity", "acl_rule_identity"],
+  ["Check the access rule, because it is not an Allow rule", "acl_rule_not_allow"],
+  ["Check the access rule, because it does not grant FullControl", "acl_rule_rights"],
+  ["Check the access rule, because it carries the wrong inheritance flags", "acl_rule_inheritance"],
+]
+
+function factoryAclDiagnostic(body) {
+  const message = /^[ \t]*(?:Error: )?desk_factory: Windows ACL protection failed: ([^\r\n]*)/mu.exec(body)
+  if (!message) return null
+  const refusal = message[1].trim()
+  const reason = aclReasons.find(([text]) => refusal.startsWith(text))
+  const target = /[\\/]factory[\\/](?:(consent\.json|status\.json|jobs-index\.json|visibility\.json)|markers[\\/][^\\/]+\.json)(\.[a-f0-9-]{36}\.tmp[\\/][a-f0-9-]{36})?$/u.exec(refusal)
+  const file = target ? `${target[2] ? "staged " : ""}${target[1] ?? "marker"}` : "factory state"
+  const detail = reason ? `${reason[0]} (${reason[1]})` : "unknown reason (details withheld)"
+  const frames = []
+  for (const frame of body.slice(message.index).matchAll(/(?:windows-acl|outbox)\.js:\d{1,5}:\d{1,4}\b/gu)) {
+    frames.push(frame[0])
+    if (frames.length === 3) break
+  }
+  return { error: `desk_factory: Windows ACL protection failed for ${file}: ${detail}`, stack: frames.join(" | "), factoryAcl: true }
+}
+
 // One compact record per failed test: its name, the assertion or error text and the first stack frames.
 export const failures = (output) => [...output.matchAll(/^\s*not ok \d+ - ([^\n]+?)(?: # [^\n]*)?\n([\s\S]*?)(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].map((m) => {
   const body = m[2]
+  const diagnostic = factoryAclDiagnostic(body)
+  if (diagnostic) return { name: m[1], ...diagnostic }
   const error = /^\s*error: ([\s\S]*?)^\s*code:/m.exec(body)?.[1]?.trim() ?? ""
   const frames = (/^\s*stack: \|-\n([\s\S]*?)^\s*\.\.\./m.exec(body)?.[1] ?? "").split("\n").map((l) => l.trim().replace(/file:\/\/\/[A-Z]:\/a\/desk\/desk\//g, "")).filter(Boolean)
   // The first frames show where it failed; the first frames in the test files show what the test was doing.
@@ -202,17 +235,21 @@ export const runChild = ({ command, args, cwd, env, timeoutMs, relativeFile, set
     const failed = [...output.matchAll(/^\s*not ok \d+ - (.+?)(?: # .*)?$/gm)].map((m) => m[1])
     const count = (key) => Number(new RegExp(`^# ${key} (\\d+)`, "m").exec(output)?.[1] ?? 0)
     const failedRun = code !== 0 || timedOut
+    const reports = failures(output)
+    // The raw excerpts would otherwise include the same private stderr a second time.
+    const refusals = reports.filter((f) => f.factoryAcl)
+    const excerpts = refusals.length ? refusals.slice(0, 3).map((f) => f.error).join("\n") : output
     resolve({
       file: relativeFile,
       exitCode: code,
       ...(signal ? { signal } : {}),
       timedOut, ms: Date.now() - started,
       pass: count("pass"), fail: count("fail"), skipped: count("skipped"), failedTests: [...new Set(failed)],
-      failures: failures(output),
-      stuck, tail: timedOut ? output.slice(-2500) : "",
+      failures: reports,
+      stuck, tail: timedOut ? excerpts.slice(-2500) : "",
       // A file that exits non-zero with no failing assertion (a native abort) leaves its reason only in the raw output.
-      outputTail: code !== 0 && !timedOut ? output.slice(-4000) : "",
-      firstFailures: !failedRun ? "" : [...output.matchAll(/^\s*not ok \d+ - [\s\S]*?(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].slice(0, 3).map((m) => m[0].slice(0, 1500)).join("\n----\n") || output.slice(-1500),
+      outputTail: code !== 0 && !timedOut ? excerpts.slice(-4000) : "",
+      firstFailures: !failedRun ? "" : [...excerpts.matchAll(/^\s*not ok \d+ - [\s\S]*?(?=^\s*(?:# Subtest|ok \d+|not ok \d+|1\.\.))/gm)].slice(0, 3).map((m) => m[0].slice(0, 1500)).join("\n----\n") || excerpts.slice(-1500),
     })
   }
   child.stdout?.on("data", (chunk) => { if (!settled) output += chunk })
@@ -321,7 +358,7 @@ async function main() {
     if (repeat > 1) console.log(`        ${result.file}: ${runs.filter((r) => !failedRun(r)).length} of ${repeat} runs passed`)
     console.log(`${result.timedOut ? "TIMEOUT" : result.exitCode === 0 ? "ok     " : "FAIL   "} ${result.file} pass=${result.pass} fail=${result.fail} ${result.ms}ms`)
     // The failure itself goes in the log too: a full rerun replaces the run's artifacts, and with them the earlier attempt's results.json.
-    for (const f of result.failures) console.log(`        not ok: ${f.name}\n          ${f.error.replace(/\s+/gu, " ").slice(0, 800)}\n          at ${f.stack}`)
+    for (const f of result.failures) console.log(`        not ok: ${f.name}\n          ${f.error.replace(/\s+/gu, " ").slice(0, 800)}${f.stack ? `\n          at ${f.stack}` : ""}`)
     if (result.exitCode !== 0 && !result.timedOut && result.failures.length === 0 && result.outputTail) {
       console.log(`        abrupt exit (code=${result.exitCode}${result.signal ? ` signal=${result.signal}` : ""}): ${result.outputTail.replace(/\s+/gu, " ").slice(-600)}`)
     }
@@ -342,6 +379,8 @@ async function main() {
     "",
   ]
   if (timeouts.length > 0) lines.push(`Timed out: ${timeouts.map((r) => `\`${r.file}\``).join(", ")}`, "")
+  const refusals = new Set(results.flatMap((r) => r.failures.filter((f) => f.factoryAcl).map((f) => f.error)))
+  for (const refusal of refusals) lines.push(`- ${refusal}`)
   fs.writeFileSync(out.replace(/\.json$/u, "") + "-summary.md", lines.join("\n") + "\n")
   // The job result is the gate: any failing file, timeout or failed test makes it red. The results and summary are written first so a red job still shows what failed.
   process.exit(bad.length > 0 || timeouts.length > 0 || sum("fail") > 0 || progressFailures > 0 ? 1 : 0)
