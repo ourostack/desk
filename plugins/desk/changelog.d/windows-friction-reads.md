@@ -1,1 +1,0 @@
-On Windows, adding notes to one track's friction file at the same moment, or archiving friction entries at the same moment, no longer stops with `EPERM`. Each read of a friction file now closes before another call can replace the file, as reads of lessons and improvement cards already do.
