@@ -218,6 +218,46 @@ test("Claude Code PreToolUse hook covers plans and project memory drafts and sta
   )
 })
 
+test("a write to an agent's own notes asks whether the lesson is for every agent, and decides nothing about the write", async () => {
+  const { env, claude, copilot, desk } = await machine({ focus: true })
+  const psyche = path.join(desk, "a.ouro", "psyche")
+  const memory = path.join(claude, "projects", "demo", "memory")
+  const claudeWrite = (file_path, cwd = desk, new_string = "- a lesson") => invoke(env, { session_id: "claude-1", cwd, tool_name: "Edit", tool_input: { file_path, new_string } }, undefined, "hooks/claude-durable-files.cjs")
+  const asks = /apply to every agent\?.*pull request.*pointer.*Not sure yet\?/u
+
+  for (const [file, cwd] of [
+    [path.join(psyche, "TACIT.md")],
+    ["TACIT.md", psyche],
+    [path.join(desk, "LESSONS.md")],
+    [path.join(desk, "desks", "alex", "LESSONS.md")],
+  ]) {
+    const { hookSpecificOutput } = claudeWrite(file, cwd)
+    assert.match(hookSpecificOutput.additionalContext, asks, file)
+    // "allow" would skip the person's own edit approval.
+    assert.equal(hookSpecificOutput.permissionDecision, undefined, file)
+  }
+  for (const [file, cwd] of [[path.join(memory, "topics", "feedback.md")], ["MEMORY.md", memory]]) {
+    assert.match(claudeWrite(file, cwd).hookSpecificOutput.additionalContext, asks, file)
+  }
+
+  // Copilot: a Windows path, and apply_patch as the raw text it really sends.
+  const copilotCall = (toolName, toolArgs) => invoke(env, { sessionId: SESSION, cwd: desk, toolName, toolArgs })
+  const patch = `*** Begin Patch\n*** Update File: ${path.join(psyche, "TACIT.md")}\n@@\n+- a lesson\n*** End Patch\n`
+  for (const out of [copilotCall("edit", { path: "C:\\bundles\\a.ouro\\psyche\\TACIT.md" }), copilotCall("apply_patch", patch)]) {
+    assert.match(out.additionalContext, asks)
+    assert.equal(out.permissionDecision, undefined)
+  }
+
+  // Quiet: a secret, a product's own files, the diary, and text that only mentions the notes. A plan gets its note without the question.
+  assert.deepEqual(claudeWrite(path.join(desk, "LESSONS.md"), desk, "password: hunter2hunter2"), {})
+  const product = path.join(path.dirname(desk), "product")
+  for (const file of ["docs/LESSONS.md", "course/lessons.md", "projects/x/memory/a.md"]) assert.deepEqual(claudeWrite(path.join(product, file), product), {}, file)
+  assert.deepEqual(claudeWrite(path.join(desk, "a.md"), desk, "psyche/TACIT.md"), {})
+  assert.deepEqual(claudeWrite(path.join(desk, "a.ouro", "desk", "_record", "diary", "2026-12-22.md")), {})
+  assert.doesNotMatch(claudeWrite(path.join(claude, "plans", "design.md")).hookSpecificOutput.additionalContext, /every agent/u)
+  assert.doesNotMatch(invoke(env, call(copilot, "create", ["files", "inventory.md"])).additionalContext, /every agent/u)
+})
+
 test("Codex session draft files and Windows-style session paths are handled cleanly", async () => {
   const { env, codex } = await machine({ focus: true })
   const codexHit = invoke(env, {
@@ -266,6 +306,8 @@ test("sensitive payloads trigger an explicit never-auto-publish warning without 
   }))
   assert.equal(draftOut.permissionDecision, "allow")
   assert.match(draftOut.additionalContext, /Never auto-publish secrets, credentials, raw private transcripts or customer data/u)
+  assert.match(draftOut.additionalContext, /Write only non-sensitive files in the focused task's desk folder: /u)
+  assert.doesNotMatch(draftOut.additionalContext, /write it in/u)
 
   const claudeSensitive = invoke(env, {
     session_id: "claude-1",

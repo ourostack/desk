@@ -1,0 +1,1 @@
+On Windows, `task_archive` now accepts a valid first reply that arrives during the helper’s shutdown grace period. If the helper stays silent, Desk verifies that it stopped and its pipes closed before starting another helper. A blocked retry now says why it stopped.

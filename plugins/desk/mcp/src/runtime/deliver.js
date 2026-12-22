@@ -22,7 +22,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
@@ -526,7 +526,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(git, onto, commits.at(-1), unread)
-  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE: date })
+  const wt = (args, timeout, env) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE: date, ...env })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -536,6 +536,16 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
   if (populated.status !== 0) return { error: populated.stderr }
+  const pick = (...args) => {
+    const once = () => wt(["cherry-pick", ...args], CHECKOUT_TIMEOUT_MS, { LC_ALL: "C" })
+    const result = once()
+    if (result.status !== 128) return result
+    // Try once more only when Git named this private index lock and it has already gone.
+    const lock = /Unable to create '(.+[\\/]index\.lock)': File exists\b/u.exec(result.stderr)
+    const indexLock = path.resolve(path.dirname(patternFile), "..", "index.lock")
+    return lock && path.resolve(lock[1]) === indexLock && !existsSync(indexLock) ? once() : result
+  }
+  const pickFailure = (result) => ({ error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(result) }) })
   const replayed = []
   const skipped = []
   for (const commit of commits) {
@@ -551,19 +561,24 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
       }
       archivedSlug = /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1]
     }
-    if (wt(["cherry-pick", "--allow-empty-message", commit], CHECKOUT_TIMEOUT_MS).status === 0) {
+    const picked = pick("--allow-empty-message", commit)
+    if (picked.status === 0) {
       replayed.push(commit)
       continue
     }
+    // Git exits 1 for a conflict or an empty pick. A fatal error must not turn into a skipped commit.
+    if (picked.status !== 1) return pickFailure(picked)
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
     const unresolved = conflicted.filter((file) => !resolveConflict({ git: wt, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
-      if (wt(["cherry-pick", empty ? "--skip" : "--continue"], CHECKOUT_TIMEOUT_MS).status === 0) {
+      const finished = pick(empty ? "--skip" : "--continue")
+      if (finished.status === 0) {
         replayed.push(commit)
         continue
       }
+      if (finished.status !== 1) return pickFailure(finished)
     }
     wt(["cherry-pick", "--abort"])
     skipped.push({ commit, paths: unresolved })
@@ -1277,7 +1292,6 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
     let fastForward = false
     let built
-    let candidateCommits = []
     let attributionBase = onto
     const remoteModifiedEntries = []
     let remoteQuarantineConflicts = []
@@ -1314,20 +1328,21 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       if (replayCommits.length > 0) {
         usedWorktree = true
         built = replay({ git, spawnGit, paths, onto: seededBase, commits: replayCommits, prefix, unread })
-        if (built.error !== undefined) return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
       } else {
         built = { head: seededBase, replayed: [], skipped: [] }
       }
-      candidateCommits = built.replayed
     } else {
       fastForward = git(["merge-base", "--is-ancestor", onto, head]).status === 0
       usedWorktree = !fastForward
       built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix, unread })
-      if (built.error !== undefined) return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
-      candidateCommits = built.replayed
     }
 
     const cleanup = () => { if (usedWorktree) removeWorktree(git, paths) }
+    if (built.error !== undefined) {
+      cleanup()
+      return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
+    }
+    const candidateCommits = built.replayed
 
     // A built head Git could not read back (the call was cut off) is no commit to push: nothing is published from it, and the next push retries.
     if (!OBJECT_ID.test(built.head)) {

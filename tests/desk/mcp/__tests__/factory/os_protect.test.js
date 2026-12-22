@@ -296,6 +296,11 @@ test("ACL observation excludes missing, linked and non-regular paths without rep
   })
 })
 
+test("a file replaced while it is checked has no link at all and is not taken for a hard link", async (t) => {
+  t.mock.method(fs, "lstat", async () => ({ mode: 0o600, nlink: 0, isFile: () => true, isSymbolicLink: () => false }))
+  await protectLeafFile("/state/status.json", "linux", NAMING)
+})
+
 test("a failed native ACL batch propagates and cannot make a later leaf look verified", async (t) => {
   await scratch(async (base) => {
     const file = path.join(base, "leaf.json")

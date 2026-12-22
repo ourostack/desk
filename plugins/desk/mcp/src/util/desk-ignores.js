@@ -1,5 +1,5 @@
-// Keeps out of every desk's Git what Desk writes but never commits: the `.state/` folder (the search index, readiness fences)
-// and the screenshots and recordings agents save in `evidence/` folders, which made most of a desk's size. A card links to
+// Keeps out of every desk's Git what Desk writes but never commits: the `.state/` folder (the search index, readiness fences),
+// the folders a half-made write leaves, and the screenshots and recordings agents save in `evidence/` folders, which made most of a desk's size. A card links to
 // that media on the machine that captured it. Desk adds the patterns to the repository's own `info/exclude`, which every
 // worktree shares and nothing commits, so no desk file changes, an older or hand-made desk is covered too, and media
 // already in Git stays tracked.
@@ -12,7 +12,11 @@ const EVIDENCE_NOTE = "# Desk: screenshots and recordings in evidence/ folders s
 // `.MOV` and `.PNG` from a phone too: Git matches case-sensitively where the file system is.
 function anyCase(ext) { return [...ext].map((c) => `[${c}${c.toUpperCase()}]`).join("") }
 // Each pattern with a path it covers, so a desk that already ignores it (its `.gitignore`, a global ignore) is left alone.
+const HEX = "[0-9a-f]"
 const RULES = [[".state/", ".state/desk-index.sqlite"],
+  // What a writer killed halfway through leaves beside the file (`update-file.js`).
+  [`*.after-${HEX.repeat(32)}/`, `friction.md.after-${"0".repeat(32)}/x`],
+  [`*.${[8, 4, 4, 4, 12].map((n) => HEX.repeat(n)).join("-")}.tmp/`, "friction.md.00000000-0000-0000-0000-000000000000.tmp/x"],
   ...["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm"].map((ext) => [`**/evidence/**/*.${anyCase(ext)}`, `t/evidence/x.${ext}`])]
 const handled = new Set()
 

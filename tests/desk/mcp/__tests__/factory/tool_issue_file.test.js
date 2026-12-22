@@ -127,6 +127,19 @@ test("a pull request carrying the marker is not the issue", () => scratch(async 
   assert.equal(created(calls).length, 1)
 }))
 
+test("an issue that cannot be checked for a duplicate, or not closed as one, is still filed", () => scratch(async ({ env }) => {
+  const marker = `<!-- desk-tool-issue: ${toolIssueFingerprint("shepherd", TITLE)} -->`
+  const older = { number: 7, html_url: "https://github.com/ourostack/shepherd/issues/7", title: "t", body: marker, labels: [], state: "open", pull_request: null }
+  const issues = []
+  const { runner } = fakeGh({ repo: "ourostack/shepherd", issues })
+  const racing = async (args, options) => {
+    const answer = await runner(args, options)
+    if (args[2] === "POST") issues.push(older)
+    return answer
+  }
+  assert.equal((await fileToolIssue(env, { tool: "shepherd", title: TITLE, body: BODY, runner: racing })).url, "https://github.com/ourostack/shepherd/issues/404")
+}))
+
 test("a refused create comes back as its code with paste-ready text; an unexpected error still throws", () => scratch(async ({ env }) => {
   const { runner } = fakeGh({ repo: "ourostack/shepherd" })
   const refusing = async (args, options) => (args[2] === "POST" ? { code: 1, stdout: "", stderr: "HTTP 403: forbidden\n" } : runner(args, options))

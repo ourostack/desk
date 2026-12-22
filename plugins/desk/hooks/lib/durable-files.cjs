@@ -6,8 +6,10 @@
 // proposals and pause state written only there are lost. Scratch calculations and host metadata stay quiet; durable
 // writes are never blocked (permissionDecision: "allow") and receive one concise note pointing to the shared desk first,
 // while honoring explicit no-write, keeping sensitive content outside Git, and distinguishing local pending from verified
-// publication on main. Fail-open: any problem leaves the call as it was.
+// publication on main. A write to the agent's own notes asks whether the lesson is for every agent.
+// Fail-open: any problem leaves the call as it was.
 
+const { existsSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -19,6 +21,8 @@ const COPILOT_TOP_MD = /^[^/]+\/[^/]+\.(?:md|markdown)$/iu;
 const CLAUDE_PLANS = /^plans\/.+$/u;
 const CLAUDE_PROJECT_MEMORY = /^projects\/[^/]+\/memory\/.+$/u;
 const CLAUDE_PROJECT_MD = /^projects\/[^/]+\/[^/]+\.(?:md|markdown)$/iu;
+// An Ouro agent's own lessons, wherever its bundle is. Its diary is mostly status, so it is left out.
+const BUNDLE_NOTES = /\/psyche\/TACIT\.md$/u;
 const SQL_TOOL = /(?:^|[^a-z_])sql$/iu;
 const PATCH_TOOL = /(?:^|[^a-z_])apply_patch$/iu;
 const PATCH_FILE_HEADER = /^\*\*\* (?:Add File|Update File|Move to):\s*(.+?)\s*$/gmu;
@@ -185,6 +189,20 @@ function durablePaths(args, { toolName = "", cwd = "", env = process.env, homeDi
     }
   }
   return found;
+}
+
+/** Whether the write's target (never its text) is where an agent keeps its own lessons: its bundle, a desk's lesson shelf or Claude Code's memory. */
+function writesAgentNotes({ file_path, path: file, patch, input }, { toolName, cwd, env, homeDir }) {
+  return candidateFilePaths({ file_path, file, patch, input }, toolName).some((raw) => {
+    const ops = pathOps(raw);
+    const target = ops.resolve(cwd, raw);
+    if (BUNDLE_NOTES.test(target.replace(/\\/gu, "/"))) return true;
+    const dir = ops.dirname(target);
+    // A desk's root has _meta/; a teammate's shelf is two folders below it. A product's own LESSONS.md has neither.
+    if (ops.basename(target) === "LESSONS.md") return [dir, ops.resolve(dir, "..", "..")].some((root) => existsSync(ops.join(root, "_meta")));
+    const memory = relativeUnder(env.CLAUDE_CONFIG_DIR || ops.join(homeDir, ".claude"), target, "", ops);
+    return memory !== null && CLAUDE_PROJECT_MEMORY.test(memory.rel) && MARKDOWN_EXT.test(memory.rel);
+  });
 }
 
 /** Strips SQL line and block comments while preserving single-quoted, double-quoted, backtick and bracketed strings. */
@@ -485,47 +503,34 @@ const BOUNDARIES =
 const SENSITIVE_BOUNDARIES =
   "Never auto-publish secrets, credentials, raw private transcripts or customer data to Git or the shared desk; keep sensitive values outside Git and record only a non-sensitive summary and pointer. Skip desk writes if the operator explicitly forbade writing, and treat desk_pushed: false or queued commits as local pending until verified on main.";
 
-function fileNoteFor(files, folder, { host = "copilot", sensitive = false } = {}) {
-  const ops = pathOps(files[0]);
-  const name = ops.basename(files[0]);
-  if (sensitive) {
-    if (folder !== null) {
-      return `Desk: ${name} is in a local host session folder and appears to carry sensitive content. ${SENSITIVE_BOUNDARIES} Write non-sensitive shared files in the focused task's desk folder instead: ${folder}`;
-    }
-    if (host === "claude") {
-      return `Desk: ${name} is in a local host session folder and appears to carry sensitive content. ${SENSITIVE_BOUNDARIES} Write non-sensitive shared files in the focused task's desk folder (task_update log or desk_save), or run start-task first (task_create with focus: true) if no task is focused.`;
-    }
-    return `Desk: ${name} is in a local host session folder and appears to carry sensitive content. ${SENSITIVE_BOUNDARIES} No task is focused: run start-task first (task_create with focus: true) if non-sensitive durable notes are allowed.`;
-  }
-  if (folder !== null) {
-    return `Desk: ${name} is in the host's session folder, which vanishes with the session and which nobody else can find. Record durable decisions, changing preferences, scope, acceptance criteria, proposals and pause state on the shared desk first (task_update log or desk_save) before any local mirror. ${BOUNDARIES} If it is for anyone else to read, write it in the focused task's desk folder instead: ${folder}`;
-  }
-  if (host === "claude") {
-    return `Desk: ${name} is in the host's session folder, which vanishes with the session and which nobody else can find. Record durable decisions, changing preferences, scope, acceptance criteria, proposals and pause state on the shared desk first (task_update log or desk_save) before any local mirror, or run start-task first (task_create with focus: true) if no task is focused. ${BOUNDARIES}`;
-  }
-  return `Desk: ${name} is in the host's session folder, which vanishes with the session and which nobody else can find. No task is focused: run start-task first (task_create with focus: true), then record durable decisions, changing preferences, scope, acceptance criteria, proposals and pause state on the shared desk before any local mirror. ${BOUNDARIES}`;
+const EVERY_AGENT =
+  "Desk: if this is a lesson, does it apply to every agent? Then offer it to all of them: open a pull request, without private details, in the repository that owns the behaviour (desk for how agents work, ouroboros for the harness) and leave only a pointer here. Not sure yet? Keep it here with the date you'll decide. lesson-capture has the route.";
+
+/** One note for a durable write into host storage: what is wrong with the place, the rule, then where to write instead. */
+function noteFor(place, folder, { host, sensitive, sql }) {
+  const rule = sensitive
+    ? `It appears to carry sensitive content. ${SENSITIVE_BOUNDARIES}`
+    : `${sql ? "Scratch calculations stay fine in SQL; record" : "Record"} durable decisions, changing preferences, scope, acceptance criteria, proposals and pause state on the shared desk first (task_update log or desk_save) before any local mirror. ${BOUNDARIES}`;
+  const start = `${host === "claude" ? "If no task is focused" : "No task is focused"}: run start-task first (task_create with focus: true)`;
+  const where = folder === null
+    ? `${start}${sensitive ? ", and record only a non-sensitive summary (task_update log or desk_save)" : ""}.`
+    : sensitive ? `Write only non-sensitive files in the focused task's desk folder: ${folder}`
+    : sql ? `Focused task desk folder: ${folder}` : `If it is for anyone else to read, write it in the focused task's desk folder instead: ${folder}`;
+  return `Desk: ${place}. ${rule} ${where}`;
 }
 
-function sqlNoteFor(tables, folder, { host = "copilot", sensitive = false } = {}) {
+function fileNoteFor(files, folder, options) {
+  return noteFor(`${pathOps(files[0]).basename(files[0])} is in the host's session folder, which vanishes with the session and which nobody else can find`, folder, options);
+}
+
+function sqlNoteFor(tables, folder, options) {
   const label = tables.slice(0, 3).join(", ") + (tables.length > 3 ? ` (+${tables.length - 3} more)` : "");
-  if (sensitive) {
-    if (folder !== null) {
-      return `Desk: session SQL (${label}) is local to this session and appears to carry sensitive content. ${SENSITIVE_BOUNDARIES} Focused task desk folder: ${folder}`;
-    }
-    if (host === "claude") {
-      return `Desk: session SQL (${label}) is local to this session and appears to carry sensitive content. ${SENSITIVE_BOUNDARIES} Put non-sensitive durable summaries on the focused task's desk card (task_update log or desk_save), or run start-task first (task_create with focus: true).`;
-    }
-    return `Desk: session SQL (${label}) is local to this session and appears to carry sensitive content. ${SENSITIVE_BOUNDARIES} No task is focused: run start-task first (task_create with focus: true) if non-sensitive durable notes are allowed.`;
-  }
-  const sharedRule =
-    "Scratch calculations stay fine in SQL; record durable decisions, changing preferences, scope, acceptance criteria, proposals and pause state on the shared desk first (task_update log or desk_save) before any local mirror.";
-  if (folder !== null) {
-    return `Desk: session SQL (${label}) is local to this session and vanishes when it ends, so another session cannot recover decisions stored only there. ${sharedRule} ${BOUNDARIES} Focused task desk folder: ${folder}`;
-  }
-  if (host === "claude") {
-    return `Desk: session SQL (${label}) is local to this session and vanishes when it ends, so another session cannot recover decisions stored only there. ${sharedRule} Run start-task first (task_create with focus: true) if no task is focused. ${BOUNDARIES}`;
-  }
-  return `Desk: session SQL (${label}) is local to this session and vanishes when it ends, so another session cannot recover decisions stored only there. ${sharedRule} No task is focused: run start-task first (task_create with focus: true), then record durable guidance via task_update or desk_save. ${BOUNDARIES}`;
+  return noteFor(`session SQL (${label}) is local to this session and vanishes when it ends, so another session cannot recover decisions stored only there`, folder, { ...options, sql: true });
+}
+
+/** Context alone, with no permission decision, so the person's own edit approval still applies. */
+function formatContext(host, additionalContext) {
+  return host === "claude" ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } } : { additionalContext };
 }
 
 function formatAllow(host, additionalContext) {
@@ -548,7 +553,8 @@ async function decide(payload, options = {}) {
     const host = options.host ?? (typeof payload.tool_name === "string" ? "claude" : "copilot");
     const toolName = typeof payload.tool_name === "string" ? payload.tool_name : (typeof payload.toolName === "string" ? payload.toolName : "");
     let args = host === "claude" ? (payload.tool_input ?? payload.toolArgs) : (payload.toolArgs ?? payload.tool_input);
-    if (typeof args === "string") args = JSON.parse(args);
+    // Copilot sends apply_patch its patch as plain text, not JSON.
+    if (typeof args === "string") args = PATCH_TOOL.test(toolName) && args.startsWith("*** Begin Patch") ? { patch: args } : JSON.parse(args);
     if (!isRecord(args)) return {};
     const env = options.env ?? process.env;
     const homeDir = options.homeDir ?? os.homedir();
@@ -556,28 +562,26 @@ async function decide(payload, options = {}) {
     const sessionId = payload.sessionId ?? payload.session_id;
 
     const sensitive = looksSensitive(args);
+    const folderFor = async () => {
+      if (host === "claude") return null;
+      try {
+        return await focusedFolder({ sessionId, cwd, env, homeDir });
+      } catch {
+        return null; // no readable focus reads as no task
+      }
+    };
 
     if (SQL_TOOL.test(toolName)) {
       const tables = durableSqlTargets(args);
       if (tables.length === 0) return {};
-      let folder = null;
-      if (host !== "claude") {
-        try {
-          folder = await focusedFolder({ sessionId, cwd, env, homeDir });
-        } catch { /* no readable focus reads as no task */ }
-      }
-      return formatAllow(host, sqlNoteFor(tables, folder, { host, sensitive }));
+      return formatAllow(host, sqlNoteFor(tables, await folderFor(), { host, sensitive }));
     }
 
+    const asks = !sensitive && writesAgentNotes(args, { toolName, cwd, env, homeDir });
     const files = durablePaths(args, { toolName, cwd, env, homeDir });
-    if (files.length === 0) return {};
-    let folder = null;
-    if (host !== "claude") {
-      try {
-        folder = await focusedFolder({ sessionId, cwd, env, homeDir });
-      } catch { /* no readable focus reads as no task */ }
-    }
-    return formatAllow(host, fileNoteFor(files, folder, { host, sensitive }));
+    if (files.length === 0) return asks ? formatContext(host, EVERY_AGENT) : {};
+    const note = fileNoteFor(files, await folderFor(), { host, sensitive });
+    return formatAllow(host, asks ? `${note} ${EVERY_AGENT}` : note);
   } catch {
     return {};
   }

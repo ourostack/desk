@@ -1,11 +1,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, writeFileSync, promises as fs } from "node:fs"
+import fsSync, { existsSync, writeFileSync, promises as fs } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { factoryStateRoot, gitBlobSha, listMarkers, markDelivered, markRetracting, readJobsIndex, setJobsForFile, readStatus, setConsent, writeMarker, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { updateStatus, factoryStateRoot, gitBlobSha, listMarkers, markDelivered, markRetracting, readJobsIndex, setJobsForFile, readStatus, setConsent, writeMarker, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { LIMITS, validateLocalFacts } from "../../../../../plugins/desk/mcp/src/factory/schema.js"
 import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
 import { deliver, formatReturn, sign } from "../../../../../plugins/desk/mcp/src/factory/outcome.js"
@@ -347,12 +348,24 @@ test("work in a card's listed repository binds through the real reader, and only
   assert.equal(validateLocalFacts(JSON.parse(bytes)).ok, true)
 }))
 
-test("concurrent derivation serializes one session instead of overwriting fresher facts", () => scratch(async (ctx) => {
+test("two derivations of one session at once leave facts that go with their receipt", () => scratch(async (ctx) => {
   const { deriveMarker } = await runner()
   const marker = await session(ctx)
   await setConsent(ctx.env, { store: STORE, contribute: true })
   const results = await Promise.all([deriveMarker(ctx.env, marker), deriveMarker(ctx.env, marker)])
-  assert.deepEqual(results.map((r) => r.result).sort(), ["skipped", "written"])
+  for (const { result } of results) assert.ok(["skipped", "written"].includes(result), result)
+  // The next one derives again only if the receipt is not the one those facts came with, and then nothing is left to do.
+  await deriveMarker(ctx.env, marker)
+  assert.equal((await deriveMarker(ctx.env, marker)).result, "skipped")
+  const facts = path.join(await factoryStateRoot(ctx.env), "outbox/ourostack__factory", `${marker.host}-${ID}.json`)
+  await fs.appendFile(facts, " ")
+  assert.equal((await deriveMarker(ctx.env, marker)).result, "written", "facts another run wrote do not go with this receipt")
+  // A receipt from before facts were named in it still counts.
+  await updateStatus(ctx.env, (status) => {
+    for (const receipt of Object.values(status.derivations)) delete receipt.facts
+    return status
+  })
+  assert.equal((await deriveMarker(ctx.env, marker)).result, "skipped")
 }))
 
 test("routing snapshot survives plugin cleanup, desk declaration wins, and warnings never enter facts", () => scratch(async (ctx) => {
@@ -431,17 +444,20 @@ test("revoking consent during derivation prevents the facts write", (t) => scrat
   const marker = await session(ctx)
   await setConsent(ctx.env, { store: STORE, contribute: true })
   const consentFile = path.join(await factoryStateRoot(ctx.env), "consent.json")
-  const read = fs.readFile
+  const read = fsSync.readFileSync
   let reads = 0
-  t.mock.method(fs, "readFile", async (file, ...args) => {
+  t.mock.method(fsSync, "readFileSync", (file, ...args) => {
     if (file === consentFile && ++reads === 2) {
-      const value = JSON.parse(await read(file, "utf8"))
+      const value = JSON.parse(read(file, "utf8"))
       value.stores[STORE].contribute = false
-      await fs.writeFile(file, JSON.stringify(value))
+      fsSync.writeFileSync(file, JSON.stringify(value))
     }
     return read(file, ...args)
   })
-  assert.equal((await deriveMarker(ctx.env, marker)).result, "not_opted_in")
+  syncBuiltinESMExports()
+  try {
+    assert.equal((await deriveMarker(ctx.env, marker)).result, "not_opted_in")
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports() }
 }))
 
 test("quiet wait refuses a marker invalidated while the detached process was waiting", (t) => scratch(async (ctx) => {

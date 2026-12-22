@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import {
   chmodSync,
   existsSync,
@@ -19,6 +19,7 @@ import {
 } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { promisify } from "node:util"
 
 import {
   allOutboxNames,
@@ -41,6 +42,7 @@ import {
   requestFinalize,
   setConsent,
   setJobsForFile,
+  updateMarker,
   updateStatus,
   updateTriageOutbox,
   rebuildJobsIndex,
@@ -48,8 +50,6 @@ import {
   writeMarker,
   writeStatus,
   writeVisibilityCache,
-  withDerivationLock,
-  withNamedLock,
   ownDeskVersion,
 } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { fakeRealPath } from "../_fake_real_root.js"
@@ -61,7 +61,7 @@ const nativeMac = { skip: process.platform !== "darwin" }
 
 // Every best-effort cleanup unlink in outbox.js ends `.catch(() => {})`: the
 // target might already be gone (another process's own cleanup, or a
-// stale-lock race), and that must never surface as an error. Exercising the
+// racing sweep), and that must never surface as an error. Exercising the
 // swallow itself (not just the surrounding function) means making that
 // specific unlink genuinely fail: this pre-removes `targetFile` for real the
 // moment code under test tries to unlink it, so the real `fs.unlink` call
@@ -69,16 +69,9 @@ const nativeMac = { skip: process.platform !== "darwin" }
 // safe to call more than once, since every call after the first also finds
 // it already gone.
 async function withFailingUnlink(t, targetFile, run) {
-  return withFailingUnlinkMatching(t, (target) => target === targetFile, run)
-}
-
-// Same as `withFailingUnlink`, but for a target whose exact path can't be
-// known ahead of time (a randomly-named temp file): `matches(target)` picks
-// which calls to force-fail.
-async function withFailingUnlinkMatching(t, matches, run) {
   const original = fs.unlink.bind(fs)
   const mocked = t.mock.method(fs, "unlink", async (target, ...rest) => {
-    if (matches(target)) await original(target).catch(() => {})
+    if (target === targetFile) await original(target).catch(() => {})
     return original(target, ...rest)
   })
   try {
@@ -373,58 +366,6 @@ test("marker readers apply Windows protection to the directory and each leaf bef
   const protectedPaths = calls.flat().map((entry) => entry.path)
   assert.equal(protectedPaths.filter((p) => p === path.dirname(file)).length, 2)
   assert.equal(protectedPaths.filter((p) => p === file).length, 2)
-}))
-
-test("derivation locks serialize concurrent callers with default options and release their files", () => scratch(async (env) => {
-  let active = 0, maximum = 0
-  const body = async (root) => {
-    assert.equal(path.basename(root), "factory")
-    active += 1
-    maximum = Math.max(maximum, active)
-    await new Promise((resolve) => setTimeout(resolve, 15))
-    active -= 1
-  }
-  const name = "claude-code-3b0c1f5e-8a1d-4c2e-9f3a-1b2c3d4e5f60.json"
-  await Promise.all([withDerivationLock(env, name, body), withDerivationLock(env, name, body, {})])
-  assert.equal(maximum, 1)
-  assert.deepEqual(await fs.readdir(path.join(await factoryStateRoot(env), "deriving")), [])
-}))
-
-test("withNamedLock serializes concurrent callers under one name, leaves no lock file behind, and returns the body's own value", () => scratch(async (env) => {
-  let active = 0, maximum = 0
-  const body = async () => {
-    active += 1
-    maximum = Math.max(maximum, active)
-    await new Promise((resolve) => setTimeout(resolve, 15))
-    active -= 1
-    return "done"
-  }
-  const [a, b] = await Promise.all([withNamedLock(env, "desk-problem-desk-sync", body), withNamedLock(env, "desk-problem-desk-sync", body)])
-  assert.equal(maximum, 1)
-  assert.deepEqual([a, b], ["done", "done"])
-  assert.deepEqual(await fs.readdir(path.join(await factoryStateRoot(env), "locks")), [])
-}))
-
-test("withNamedLock refuses a name that isn't a safe path segment", () => scratch(async (env) => {
-  await assert.rejects(withNamedLock(env, "not/safe", async () => {}), TypeError)
-  await assert.rejects(withNamedLock(env, "", async () => {}), TypeError)
-  await assert.rejects(withNamedLock(env, "Upper-Case", async () => {}), TypeError)
-}))
-
-test("two differently named locks never block each other", () => scratch(async (env) => {
-  let concurrent = 0, maximum = 0
-  let bothInside
-  const overlapped = new Promise((resolve) => { bothInside = resolve })
-  // Each lock first protects its own folder, which can take about a second on Windows, so a fixed short sleep would let one body finish before the other starts. Each body waits (bounded) until both are inside.
-  const body = async () => {
-    concurrent += 1
-    maximum = Math.max(maximum, concurrent)
-    if (concurrent === 2) bothInside()
-    await Promise.race([overlapped, new Promise((resolve) => setTimeout(resolve, 20000))])
-    concurrent -= 1
-  }
-  await Promise.all([withNamedLock(env, "lock-a", body), withNamedLock(env, "lock-b", body)])
-  assert.equal(maximum, 2)
 }))
 
 test("an outbox listing error cannot be reported as an empty pending queue", () => scratch(async (env) => {
@@ -958,6 +899,27 @@ test("writeStatus rejects a non-object patch", () => scratch(async (env) => {
   await assert.rejects(() => writeStatus(env, []), TypeError)
 }))
 
+test("processes changing the status, the consents and one marker at once keep every change", () => scratch(async (env) => {
+  const marker = validMarker()
+  await writeMarker(env, marker)
+  const name = `${marker.host}-${marker.session_id}.json`
+  const module = new URL("../../../../../plugins/desk/mcp/src/factory/outbox.js", import.meta.url).href
+  const script = `const { setConsent, updateMarker, updateStatus } = await import(${JSON.stringify(module)})
+const me = process.argv[1]
+for (let round = 0; round < 5; round += 1) {
+  await updateStatus(process.env, (status) => ({ ...status, seen: [...new Set([...(status.seen ?? []), me + round])] }))
+  await setConsent(process.env, { store: "owner/" + me + round, contribute: true })
+  await updateMarker(process.env, ${JSON.stringify(name)}, (current) => ({ ...current, plugins: [...current.plugins.filter((plugin) => plugin.name !== me + round), { name: me + round, version: "1.0.0" }] }))
+}`
+  const writers = ["a", "b", "c", "d"]
+  await Promise.all(writers.map((me) => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, me], { env })))
+  const expected = writers.flatMap((me) => [0, 1, 2, 3, 4].map((round) => `${me}${round}`))
+  assert.deepEqual((await readStatus(env)).seen.sort(), expected)
+  assert.deepEqual(Object.keys((await readConsent(env)).stores).sort(), expected.map((each) => `owner/${each}`))
+  const kept = (await readMarker(env, path.join(await factoryStateRoot(env), "markers", name))).plugins.map((plugin) => plugin.name)
+  assert.deepEqual(expected.filter((each) => !kept.includes(each)), [])
+}))
+
 test("updateStatus keeps unrelated top-level keys and serializes concurrent mutations", () => scratch(async (env) => {
   await writeStatus(env, { note: "kept", derivations: { a: { route: STORE } } })
   await Promise.all([1, 2, 3, 4].map((n) => updateStatus(env, (current) => ({ ...current, count: (current.count ?? 0) + n }))))
@@ -1030,25 +992,6 @@ test("16 concurrent first callers all return the identical machine secret", () =
   for (const result of results) assert.deepEqual(result, results[0])
 }))
 
-const isMachineSecretTmp = (target) => path.basename(target).startsWith(".tmp-machine-secret-")
-
-test("creating the machine secret tolerates its own temp file already being gone after a successful link", (t) => scratch(async (env) => {
-  await withFailingUnlinkMatching(t, isMachineSecretTmp, async () => {
-    const secret = await readMachineSecret(env)
-    assert.equal(secret.length, 32)
-  })
-}))
-
-test("losing the machine-secret creation race tolerates the loser's own temp file already being gone", (t) => scratch(async (env) => {
-  // Two callers race from a cold start: neither sees an existing secret, so
-  // both reach `createMachineSecret` and attempt `link`; exactly one loses
-  // with EEXIST and takes the cleanup path this test targets.
-  await withFailingUnlinkMatching(t, isMachineSecretTmp, async () => {
-    const [first, second] = await Promise.all([readMachineSecret(env), readMachineSecret(env)])
-    assert.deepEqual(first, second)
-  })
-}))
-
 test("a truncated machine-secret is rotated: moved aside, replaced, and status.json records secret_rotated", () => scratch(async (env) => {
   const root = await factoryStateRoot(env)
   const file = path.join(root, "machine-secret")
@@ -1074,87 +1017,6 @@ test("16 concurrent reads of a corrupt secret all succeed and produce exactly on
   assert.equal(siblings.length, 1, "exactly one rotation, not one per racing reader")
 }))
 
-test("a crash-leftover .tmp-machine-secret-* still linked to the real secret (nlink 2) is cleaned up and the secret is still read, not refused", () => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const file = path.join(root, "machine-secret")
-  const secret = await readMachineSecret(env)
-  const leftover = path.join(root, ".tmp-machine-secret-99999-leftover0")
-  await fs.link(file, leftover)
-  assert.equal((await fs.stat(file)).nlink, 2)
-  const readBack = await readMachineSecret(env)
-  assert.deepEqual(readBack, secret)
-  assert.equal(readdirSync(root).includes(path.basename(leftover)), false)
-  assert.equal((await fs.stat(file)).nlink, 1)
-}))
-
-test("cleaning up an orphaned secret link tolerates the unlink itself failing (already gone, or a transient error)", (t) => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const file = path.join(root, "machine-secret")
-  await readMachineSecret(env)
-  const leftover = path.join(root, ".tmp-machine-secret-88888-leftover1")
-  await fs.link(file, leftover)
-  const original = fs.unlink.bind(fs)
-  const mocked = t.mock.method(fs, "unlink", async (target, ...rest) => {
-    if (target === leftover) throw Object.assign(new Error("denied"), { code: "EACCES" })
-    return original(target, ...rest)
-  })
-  try {
-    // The cleanup attempt fails, so the leftover link is still there and the
-    // secret is still, correctly, refused as hard-linked — the tolerance is
-    // that this throws the ordinary refusal, not the unlink's own error.
-    await assert.rejects(() => readMachineSecret(env), /is hard-linked/u)
-  } finally {
-    mocked.mock.restore()
-  }
-}))
-
-test("the locked secret resolver recreates the secret if it vanished entirely by the time the lock was acquired", (t) => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const file = path.join(root, "machine-secret")
-  await fs.writeFile(file, Buffer.alloc(5), { mode: 0o600 })
-  const original = fs.lstat.bind(fs)
-  let armed = false
-  const mocked = t.mock.method(fs, "lstat", async (target, ...rest) => {
-    // Let the fast (unlocked) path run its course on the real, corrupt file
-    // so it falls through to the locked slow path as usual; only the first
-    // lstat taken *inside* `withLock`'s body (armed just before acquiring
-    // it) reports the file as gone — and actually removes it first, so the
-    // state `createMachineSecret`'s own `link` sees afterward is consistent
-    // with that answer, rather than racing its own recreation against a
-    // file this same call claimed didn't exist.
-    if (target === file && armed) {
-      armed = false
-      await fs.unlink(file).catch(() => {})
-      throw Object.assign(new Error("gone"), { code: "ENOENT" })
-    }
-    return original(target, ...rest)
-  })
-  const originalOpen = fs.open.bind(fs)
-  const armMocked = t.mock.method(fs, "open", async (target, ...rest) => {
-    if (target === `${file}.lock`) armed = true
-    return originalOpen(target, ...rest)
-  })
-  try {
-    const secret = await readMachineSecret(env)
-    assert.equal(secret.length, 32)
-  } finally {
-    mocked.mock.restore()
-    armMocked.mock.restore()
-  }
-}))
-
-test("cleaning up an orphaned secret link never removes an unrelated .tmp-machine-secret-* (a different in-flight creation)", (t) => scratch(async (env, base) => {
-  await readMachineSecret(env)
-  const root = await factoryStateRoot(env)
-  const file = path.join(root, "machine-secret")
-  const decoy = path.join(base, "decoy-link-3")
-  await fs.link(file, decoy)
-  const unrelated = path.join(root, ".tmp-machine-secret-77777-unrelated0")
-  await fs.writeFile(unrelated, "someone else's in-flight creation", { mode: 0o600 })
-  await assert.rejects(() => readMachineSecret(env), /is hard-linked/u)
-  assert.equal(readdirSync(root).includes(path.basename(unrelated)), true)
-}))
-
 test("readMachineSecret is never printed by this module", () => scratch(async (env) => {
   const logs = []
   const originalLog = console.log
@@ -1172,16 +1034,15 @@ test("readMachineSecret is never printed by this module", () => scratch(async (e
   }
 }))
 
-test("readMachineSecret propagates an unexpected failure linking the secret into place, rather than swallowing it", (t) => scratch(async (env) => {
-  const failure = Object.assign(new Error("disk full"), { code: "ENOSPC" })
-  const mocked = t.mock.method(fs, "link", async () => {
-    throw failure
-  })
-  try {
-    await assert.rejects(() => readMachineSecret(env), (error) => error === failure)
-  } finally {
-    mocked.mock.restore()
-  }
+test("a second link an older Desk left on the machine secret is cleared by the next write, and the secret reads again", () => scratch(async (env) => {
+  const secret = await readMachineSecret(env)
+  const root = await factoryStateRoot(env)
+  const leftover = path.join(root, ".tmp-machine-secret-99999-leftover0")
+  await fs.link(path.join(root, "machine-secret"), leftover)
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  await fs.utimes(leftover, old, old)
+  await updateStatus(env, (current) => current.noted ? current : { ...current, noted: true })
+  assert.deepEqual(await readMachineSecret(env), secret)
 }))
 
 test("readMachineSecret refuses a persistently hard-linked machine-secret (not just a transient self-created one)", () => scratch(async (env, base) => {
@@ -1191,24 +1052,6 @@ test("readMachineSecret refuses a persistently hard-linked machine-secret (not j
   const decoy = path.join(base, "decoy-link")
   await fs.link(file, decoy)
   await assert.rejects(() => readMachineSecret(env), /is hard-linked/u)
-}))
-
-test("the orphaned-secret-link cleanup tolerates a failure listing the root directory, rather than crashing", (t) => scratch(async (env, base) => {
-  await readMachineSecret(env)
-  const root = await factoryStateRoot(env)
-  const file = path.join(root, "machine-secret")
-  const decoy = path.join(base, "decoy-link-2")
-  await fs.link(file, decoy)
-  const failure = Object.assign(new Error("denied"), { code: "EACCES" })
-  const mocked = t.mock.method(fs, "readdir", async (target) => {
-    if (target === root) throw failure
-    throw new Error("unexpected readdir")
-  })
-  try {
-    await assert.rejects(() => readMachineSecret(env), /is hard-linked/u)
-  } finally {
-    mocked.mock.restore()
-  }
 }))
 
 test("readMachineSecret refuses a symlinked machine-secret", () => scratch(async (env) => {
@@ -1259,158 +1102,6 @@ test("clearFinalize surfaces an unexpected failure removing the request, rather 
   await assert.rejects(() => clearFinalize(env, JOB), (error) => error.code !== "ENOENT")
 }))
 
-test("withLock propagates an unexpected failure creating the lock file itself", (t) => scratch(async (env) => {
-  const failure = Object.assign(new Error("disk failure"), { code: "EIO" })
-  const mocked = t.mock.method(fs, "open", async () => {
-    throw failure
-  })
-  try {
-    await assert.rejects(() => setConsent(env, { store: STORE, contribute: true }), (error) => error === failure)
-  } finally {
-    mocked.mock.restore()
-  }
-}))
-
-test("on Windows, a waiter queued behind a held lock gets a fresh pending-delete wait after each time it sees the lock held, and a refusal that lasts is still surfaced", (t) => scratch(async (plain, base) => {
-  const env = fakeWindowsEnv(plain, base)
-  const options = { platform: "win32", runner: fakeWindowsRunner([]) }
-  const original = fs.open
-  // The lock is held for 20 s of the (mocked) clock, then released by its holder; the waiter's last open meets a delete that is still pending.
-  const realNow = Date.now
-  let clock = realNow()
-  const ticking = t.mock.method(Date, "now", () => (clock += 1000))
-  const script = ["EEXIST", ...Array(18).fill("EEXIST"), "EPERM", "EBUSY", "EACCES"]
-  let step = 0
-  const refusing = t.mock.method(fs, "open", async (...args) => {
-    if (!String(args[0]).endsWith(".lock") || step >= script.length) return original.apply(fs, args)
-    throw Object.assign(new Error("scripted"), { code: script[step++] })
-  })
-  const stat = t.mock.method(fs, "stat", async (...args) => (String(args[0]).endsWith(".lock") ? { mtimeMs: clock } : original.apply(fs, args)))
-  try {
-    await setConsent(env, { store: STORE, contribute: true }, options)
-    assert.equal(step, script.length, "every scripted refusal was waited out; 20 s in all, past the 5 s bound that now applies to a run of refusals")
-  } finally {
-    stat.mock.restore()
-    refusing.mock.restore()
-    ticking.mock.restore()
-  }
-  // A run of refusals that lasts past the bound is surfaced, whatever came before it, and the other codes are contention too.
-  for (const code of ["EBUSY", "EACCES"]) {
-    const failure = Object.assign(new Error(`${code} for good`), { code })
-    const lasting = t.mock.method(fs, "open", async (...args) => {
-      if (String(args[0]).endsWith(".lock")) throw failure
-      return original.apply(fs, args)
-    })
-    let jump = realNow()
-    const jumping = t.mock.method(Date, "now", () => (jump += 3000))
-    try {
-      await assert.rejects(() => setConsent(env, { store: STORE, contribute: false }, options), (error) => error === failure)
-    } finally {
-      jumping.mock.restore()
-      lasting.mock.restore()
-    }
-  }
-  // Off Windows the same codes are not contention.
-  const failure = Object.assign(new Error("denied"), { code: "EBUSY" })
-  const off = t.mock.method(fs, "open", async (...args) => {
-    if (String(args[0]).endsWith(".lock")) throw failure
-    return original.apply(fs, args)
-  })
-  try {
-    // The platform is named, not read from the host: on a Windows runner the default would be win32 and the refusal would be waited out.
-    await assert.rejects(() => withNamedLock(plain, "off-windows", async () => {}, { platform: "linux" }), (error) => error === failure)
-    assert.equal(off.mock.callCount(), 1)
-  } finally {
-    off.mock.restore()
-  }
-}))
-
-test("on Windows, refusals separated by a sighting of the held lock are timed apart: 3 s, the lock seen held, 3 s more is not a 6 s refusal", (t) => scratch(async (plain, base) => {
-  const env = fakeWindowsEnv(plain, base)
-  const options = { platform: "win32", runner: fakeWindowsRunner([]) }
-  const original = fs.open
-  // The clock moves 1 s with every open of the lock file and at no other time, so the timing is exact.
-  const realNow = Date.now
-  let clock = realNow()
-  const script = ["EPERM", "EPERM", "EPERM", "EEXIST", "EPERM", "EPERM", "EPERM"]
-  let step = 0
-  const clockFrozen = t.mock.method(Date, "now", () => clock)
-  const refusing = t.mock.method(fs, "open", async (...args) => {
-    if (!String(args[0]).endsWith(".lock")) return original.apply(fs, args)
-    clock += 1000
-    if (step >= script.length) return original.apply(fs, args)
-    throw Object.assign(new Error("scripted"), { code: script[step++] })
-  })
-  const stat = t.mock.method(fs, "stat", async (...args) => (String(args[0]).endsWith(".lock") ? { mtimeMs: clock } : original.apply(fs, args)))
-  try {
-    await setConsent(env, { store: STORE, contribute: true }, options)
-    assert.equal(step, script.length)
-  } finally {
-    stat.mock.restore()
-    refusing.mock.restore()
-    clockFrozen.mock.restore()
-  }
-}))
-
-test("a stale lock that cannot be removed is waited on between tries, not retried in a tight loop", (t) => scratch(async (env) => {
-  const original = { open: fs.open, stat: fs.stat, rename: fs.rename }
-  let step = 0
-  const refusing = t.mock.method(fs, "open", async (...args) => {
-    if (!String(args[0]).endsWith(".lock") || step >= 3) return original.open.apply(fs, args)
-    step += 1
-    throw Object.assign(new Error("exists"), { code: "EEXIST" })
-  })
-  const stat = t.mock.method(fs, "stat", async (...args) => (String(args[0]).endsWith(".lock") ? { dev: 1n, ino: 1n, mtimeMs: 0n, mtimeNs: 0n } : original.stat.apply(fs, args)))
-  const rename = t.mock.method(fs, "rename", async (...args) => {
-    if (String(args[0]).endsWith(".lock")) throw Object.assign(new Error("held open"), { code: "EPERM" })
-    return original.rename.apply(fs, args)
-  })
-  try {
-    const started = performance.now()
-    await setConsent(env, { store: STORE, contribute: true })
-    assert.equal(rename.mock.calls.filter((call) => String(call.arguments[0]).endsWith(".lock")).length, 3, "three refused removals, each followed by another try")
-    // Three waits of 15 ms; timers may fire a millisecond early, and a tight loop would finish in far less.
-    assert.ok(performance.now() - started >= 30, "the loop waited between tries")
-  } finally {
-    rename.mock.restore()
-    stat.mock.restore()
-    refusing.mock.restore()
-  }
-}))
-
-test("on Windows, a lock file whose deletion is still pending is waited for, and a refusal that lasts is surfaced", (t) => scratch(async (plain, base) => {
-  const env = fakeWindowsEnv(plain, base)
-  const options = { platform: "win32", runner: fakeWindowsRunner([]) }
-  const original = fs.open
-  let refusals = 2
-  const transient = t.mock.method(fs, "open", async (...args) => {
-    if (refusals > 0 && String(args[0]).endsWith(".lock")) {
-      refusals -= 1
-      throw Object.assign(new Error("pending delete"), { code: refusals === 1 ? "EPERM" : "EACCES" })
-    }
-    return original.apply(fs, args)
-  })
-  await setConsent(env, { store: STORE, contribute: true }, options)
-  assert.equal(refusals, 0)
-  transient.mock.restore()
-  const failure = Object.assign(new Error("denied for good"), { code: "EPERM" })
-  const lasting = t.mock.method(fs, "open", async (...args) => {
-    if (String(args[0]).endsWith(".lock")) throw failure
-    return original.apply(fs, args)
-  })
-  // The wait is bounded by time (about 5 s), so a clock that jumps 3 s per reading reaches the bound after a few tries.
-  const realNow = Date.now
-  let clock = realNow()
-  const jumping = t.mock.method(Date, "now", () => (clock += 3000))
-  try {
-    await assert.rejects(() => setConsent(env, { store: STORE, contribute: false }, options), (error) => error === failure)
-    assert.ok(lasting.mock.callCount() >= 2)
-  } finally {
-    jumping.mock.restore()
-    lasting.mock.restore()
-  }
-}))
-
 test("on Windows, a rename onto a file another process has open is waited for, so the write lands; a refusal that lasts, or any other failure, is surfaced", (t) => scratch(async (plain, base) => {
   const env = fakeWindowsEnv(plain, base)
   const options = { platform: "win32", runner: fakeWindowsRunner([]) }
@@ -1419,37 +1110,37 @@ test("on Windows, a rename onto a file another process has open is waited for, s
   const refuse = (codes) => {
     let calls = 0
     return { count: () => calls, mock: t.mock.method(fs, "rename", async (...args) => {
-      if (!String(args[1]).endsWith("status.json")) return original.apply(fs, args)
+      if (!String(args[1]).endsWith(`${JOB}.json`)) return original.apply(fs, args)
       const code = codes[calls++]
       if (code === undefined) return original.apply(fs, args)
       throw Object.assign(new Error(`busy ${code}`), { code })
     }) }
   }
-  // Another process reads status.json at the moment of the rename: three refusals in a row, then the reader lets go.
+  // Another process reads the request at the moment of the rename: three refusals in a row, then the reader lets go.
   const transient = refuse(["EPERM", "EACCES", "EBUSY"])
-  await writeStatus(env, { derivations: { a: { store: STORE } } }, options)
+  await requestFinalize(env, { job: JOB, deskRoot: "/tmp/desk" }, options)
   assert.equal(transient.count(), 4, "three refusals and the rename that went through")
   transient.mock.mock.restore()
-  assert.equal((await readStatus(env, options)).derivations.a.store, STORE, "the write landed once the file was free")
-  assert.deepEqual(readdirSync(root).filter((name) => name.includes(".tmp-")), [], "no temporary file is left behind")
+  assert.equal((await listFinalizeRequests(env, options))[0].job, JOB, "the write landed once the file was free")
+  assert.deepEqual(readdirSync(path.join(root, "finalize")).filter((name) => name.includes(".tmp-")), [], "no temporary file is left behind")
 
   // Refused for good: the wait is bounded by time (about 5 s), so a clock that jumps 3 s per reading reaches the bound after a few tries.
   const failure = Object.assign(new Error("denied for good"), { code: "EPERM" })
   const lasting = t.mock.method(fs, "rename", async (...args) => {
-    if (String(args[1]).endsWith("status.json")) throw failure
+    if (String(args[1]).endsWith(`${JOB}.json`)) throw failure
     return original.apply(fs, args)
   })
   const realNow = Date.now
   let clock = realNow()
   const jumping = t.mock.method(Date, "now", () => (clock += 3000))
   try {
-    await assert.rejects(() => writeStatus(env, { derivations: { b: { store: STORE } } }, options), (error) => error === failure)
+    await assert.rejects(() => requestFinalize(env, { job: JOB, deskRoot: "/tmp/desk" }, options), (error) => error === failure)
     assert.ok(lasting.mock.callCount() >= 2)
-    assert.deepEqual(readdirSync(root).filter((name) => name.includes(".tmp-")), [], "a refused write leaves no temporary file")
+    assert.deepEqual(readdirSync(path.join(root, "finalize")).filter((name) => name.includes(".tmp-")), [], "a refused write leaves no temporary file")
     // A cleanup that fails too still surfaces the refusal, not its own error.
     const removing = t.mock.method(fs, "rm", async () => { throw new Error("cannot remove") })
     try {
-      await assert.rejects(() => writeStatus(env, { derivations: { b: { store: STORE } } }, options), (error) => error === failure)
+      await assert.rejects(() => requestFinalize(env, { job: JOB, deskRoot: "/tmp/desk" }, options), (error) => error === failure)
     } finally {
       removing.mock.restore()
     }
@@ -1462,7 +1153,7 @@ test("on Windows, a rename onto a file another process has open is waited for, s
   for (const [platform, code] of [["win32", "EIO"], ["linux", "EPERM"]]) {
     const single = refuse([code, code])
     try {
-      await assert.rejects(() => writeStatus(platform === "win32" ? env : plain, { derivations: { c: { store: STORE } } }, platform === "win32" ? options : { platform }), (error) => error.code === code)
+      await assert.rejects(() => requestFinalize(platform === "win32" ? env : plain, { job: JOB, deskRoot: "/tmp/desk" }, platform === "win32" ? options : { platform }), (error) => error.code === code)
       assert.equal(single.count(), 1, `${platform} ${code}`)
     } finally {
       single.mock.mock.restore()
@@ -1615,77 +1306,6 @@ test("a read error leaves the stamp unwritten", { skip: process.getuid?.() === 0
 }))
 
 // ---------------------------------------------------------------------------
-// Locking: stale-lock recovery.
-// ---------------------------------------------------------------------------
-
-test("a stale lock file (older than 10 minutes) is recovered rather than waited on forever", () => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const lockFile = path.join(root, "consent.json.lock")
-  await fs.writeFile(lockFile, JSON.stringify({ pid: 999999, started_at: "2000-01-01T00:00:00.000Z" }), { mode: 0o600 })
-  // Staleness is judged from the lock file's own filesystem mtime, never
-  // from its content (see withLock's comment for why): back-date it for
-  // real so this test exercises the actual staleness check.
-  const old = new Date(Date.now() - 20 * 60 * 1000)
-  await fs.utimes(lockFile, old, old)
-  const result = await setConsent(env, { store: STORE, contribute: true })
-  assert.equal(result.stores[STORE].contribute, true)
-}))
-
-test("a lock file holding unparseable content is still judged by its mtime, not its content", () => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  await fs.mkdir(root, { recursive: true })
-  const lockFile = path.join(root, "consent.json.lock")
-  await fs.writeFile(lockFile, "not json", { mode: 0o600 })
-  const old = new Date(Date.now() - 20 * 60 * 1000)
-  await fs.utimes(lockFile, old, old)
-  const result = await setConsent(env, { store: STORE, contribute: true })
-  assert.equal(result.stores[STORE].contribute, true)
-}))
-
-test("removing a stale lock tolerates it already being gone (another waiter won the same race)", (t) => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const lockFile = path.join(root, "consent.json.lock")
-  await fs.writeFile(lockFile, "held", { mode: 0o600 })
-  const old = new Date(Date.now() - 20 * 60 * 1000)
-  await fs.utimes(lockFile, old, old)
-  await withFailingUnlink(t, lockFile, async () => {
-    const result = await setConsent(env, { store: STORE, contribute: true })
-    assert.equal(result.stores[STORE].contribute, true)
-  })
-}))
-
-test("releasing a held lock tolerates it already being gone by the time the write finishes", (t) => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const lockFile = path.join(root, "consent.json.lock")
-  await withFailingUnlink(t, lockFile, async () => {
-    const result = await setConsent(env, { store: STORE, contribute: true })
-    assert.equal(result.stores[STORE].contribute, true)
-  })
-}))
-
-test("a lock file that vanishes between a waiter's failed open and its own staleness check is retried immediately, not treated as a real stale lock", (t) => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const lockFile = path.join(root, "consent.json.lock")
-  await fs.writeFile(lockFile, "held", { mode: 0o600 })
-  const originalStat = fs.stat.bind(fs)
-  let firstCall = true
-  const mocked = t.mock.method(fs, "stat", async (target, ...rest) => {
-    if (firstCall && target === lockFile) {
-      firstCall = false
-      await fs.unlink(lockFile).catch(() => {})
-      throw Object.assign(new Error("gone"), { code: "ENOENT" })
-    }
-    return originalStat(target, ...rest)
-  })
-  try {
-    const result = await setConsent(env, { store: STORE, contribute: true })
-    assert.equal(result.stores[STORE].contribute, true)
-  } finally {
-    mocked.mock.restore()
-  }
-}))
-
-// ---------------------------------------------------------------------------
 // Stale temp-file cleanup.
 // ---------------------------------------------------------------------------
 
@@ -1736,21 +1356,6 @@ test("the stale-temp-file sweep tolerates one entry vanishing mid-sweep (another
   }
   const remaining = readdirSync(root)
   assert.equal(remaining.includes(path.basename(stale)), false)
-}))
-
-test("withLock propagates an unexpected failure checking a held lock's staleness, rather than swallowing it", (t) => scratch(async (env) => {
-  const root = await factoryStateRoot(env)
-  const lockFile = path.join(root, "consent.json.lock")
-  await fs.writeFile(lockFile, "held", { mode: 0o600 })
-  const failure = Object.assign(new Error("denied"), { code: "EACCES" })
-  const mocked = t.mock.method(fs, "stat", async () => {
-    throw failure
-  })
-  try {
-    await assert.rejects(() => setConsent(env, { store: STORE, contribute: true }), (error) => error === failure)
-  } finally {
-    mocked.mock.restore()
-  }
 }))
 
 test("allOutboxNames lists every store's facts names across the outbox, the retracted copies and the quarantine, names only", () => scratch(async (env, base) => {

@@ -5,9 +5,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtempSync, promises as fs } from "node:fs"
+import { execFile } from "node:child_process"
+import { appendFileSync, mkdtempSync, promises as fs, renameSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { promisify } from "node:util"
 import { osEnv } from "../_os_env.js"
 import { NO_FILE_SYMLINKS } from "../_platform.js"
 
@@ -123,6 +125,13 @@ test("requested admission refuses retained or incomplete witnesses rather than r
   }
 })
 
+test("requested admission is not held up by a change another process has under way", () => scratch(async (env) => {
+  await reserve(env, "evaluate", at(0, 1))
+  await faulty("guard_written").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2), legacyEvaluator: LEGACY })
+  assert.equal((await mark(env)).phase, "pending")
+  assert.deepEqual(await checkRequestedLaunchState(env, { now: at(0, 3) }), { state: "ok" })
+}))
+
 test("requested admission refuses a reset status and an inconsistent acknowledged pair", () => scratch(async (env, root) => {
   await forge(env, root, {})
   const guard = JSON.parse(await fs.readFile(path.join(root, GUARD_FILE), "utf8"))
@@ -176,6 +185,12 @@ function faulty(point, { always = false, ...seams } = {}) {
     },
   })
 }
+
+// What an older Desk's crash leaves: a pending mark with no target beside it, so nobody can finish its change.
+const forgetTarget = (env) => updateStatus(env, (current) => {
+  const { agent_launch_target: _gone, ...loop } = current.loop
+  return { ...current, loop }
+})
 
 // ---------------------------------------------------------------------------
 
@@ -537,8 +552,8 @@ test("a guard restored alone, or a pair that disagrees with the mark, blocks", (
 
 test("higher_guard_recovery_retains_clock_highwater", () => scratch(async (env, root) => {
   await reserveMany(env, "evaluate", at(0, 9), 3)
-  // A reservation at 11:00 crashes after its guard was renamed and flushed, before its ledger.
-  assert.deepEqual(await faulty("guard_synced").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 11), legacyEvaluator: LEGACY }), { state: "write_failed" })
+  // A reservation at 11:00 crashes after its guard was written, before its ledger.
+  assert.deepEqual(await faulty("guard_written").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 11), legacyEvaluator: LEGACY }), { state: "write_failed" })
   const guard = JSON.parse(await fs.readFile(path.join(root, GUARD_FILE), "utf8"))
   assert.equal(guard.last_clock_ms, at(0, 11))
   assert.equal((await ledgerOf(root)).last_clock_ms, at(0, 9))
@@ -546,68 +561,61 @@ test("higher_guard_recovery_retains_clock_highwater", () => scratch(async (env, 
   assert.deepEqual(await reserve(env, "evaluate", at(0, 10, 30)), { state: "clock_regressed" })
   assert.equal((await mark(env)).max_clock_ms, at(0, 11))
   assert.equal((await mark(env)).phase, "pending")
-  // At 11:30 the day is sealed as spent in a new witnessed revision; nothing launches and nothing is refunded.
-  assert.equal((await reserve(env, "evaluate", at(0, 11, 30))).state, "quota_exhausted")
-  const sealed = await ledgerOf(root)
-  assert.equal(sealed.spent, 30)
-  assert.equal(sealed.last_clock_ms, at(0, 11, 30))
-  assert.equal(sealed.evaluate.launched, 3, "the unknown launch is not credited to a kind, and not counted as zero spend")
+  // At 11:30 the interrupted change is finished, so its launch stays counted, and the day goes on.
+  assert.equal((await reserve(env, "evaluate", at(0, 11, 30))).state, "reserved")
+  const ledger = await ledgerOf(root)
+  assert.equal(ledger.spent, 5)
+  assert.equal(ledger.last_clock_ms, at(0, 11, 30))
   assert.equal((await mark(env)).phase, "acknowledged")
   assert.equal((await reserve(env, "evaluate", at(1, 0, 1))).state, "reserved", "a strictly later UTC day starts again")
 }))
 
-test("interruption at every transaction point: no refund, and recovery or a sealed day", async (t) => {
+test("interruption at every transaction point: no refund, and the next call finishes the change", async (t) => {
   // What the next call sees after a crash at each point, with 2 launches already spent today.
-  const expected = {
-    before_witness_pending: { next: "reserved", spent: 3 },
-    after_witness_pending: { next: "quota_exhausted", spent: 30 },
-    guard_temp_written: { next: "quota_exhausted", spent: 30 },
-    guard_renamed: { next: "quota_exhausted", spent: 30 },
-    guard_synced: { next: "quota_exhausted", spent: 30 },
-    ledger_temp_written: { next: "quota_exhausted", spent: 30 },
-    ledger_renamed: { next: "reserved", spent: 4 },
-    ledger_synced: { next: "reserved", spent: 4 },
-    before_witness_acknowledged: { next: "reserved", spent: 4 },
-    after_witness_acknowledged: { next: "reserved", spent: 4 },
-  }
+  // From the pending mark on, that call finishes the interrupted change: its launch stays counted, whether or not anything ran.
+  const expected = { before_witness_pending: 3, after_witness_pending: 4, guard_written: 4, ledger_written: 4, after_witness_acknowledged: 4 }
   assert.deepEqual(Object.keys(expected), FAULT_POINTS)
   for (const point of FAULT_POINTS) {
     await t.test(point, () => scratch(async (env, root) => {
       await reserveMany(env, "evaluate", at(0, 9), 2)
       const crashed = await faulty(point).reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
       assert.deepEqual(crashed, { state: "write_failed" }, "a crashed reservation never answers reserved, so nothing is launched")
-      assert.equal((await reserve(env, "evaluate", at(0, 10, 1))).state, expected[point].next)
-      assert.equal((await ledgerOf(root)).spent, expected[point].spent)
+      assert.equal((await reserve(env, "evaluate", at(0, 10, 1))).state, "reserved")
+      assert.equal((await ledgerOf(root)).spent, expected[point])
       const witness = await mark(env)
       assert.equal(witness.phase, "acknowledged")
-      assert.equal(witness.spent_at_max_day, expected[point].spent)
+      assert.equal(witness.spent_at_max_day, expected[point])
+      assert.equal((await readStatus(env)).loop.agent_launch_target, undefined, "a finished change leaves no target behind")
       // Whatever happened, the next UTC day is a normal one.
       assert.equal((await reserve(env, "evaluate", at(1, 0, 5))).state, "reserved")
     }))
   }
 
-  await t.test("a crash in the very first transaction seals that day", async () => {
-    for (const point of ["after_witness_pending", "guard_synced"]) {
+  await t.test("an older Desk's crash in the very first transaction seals that day", async () => {
+    for (const point of ["after_witness_pending", "guard_written"]) {
       await scratch(async (env, root) => {
         assert.deepEqual(await faulty(point).reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 9), legacyEvaluator: LEGACY }), { state: "write_failed" })
+        await forgetTarget(env)
         assert.equal((await reserve(env, "evaluate", at(0, 9, 1))).state, "quota_exhausted")
         assert.equal((await ledgerOf(root)).spent, 30)
       })
     }
   })
 
-  await t.test("a crash while recovering is recovered again", () => scratch(async (env, root) => {
+  await t.test("an older Desk's crash seals the day, and a crash while sealing is finished", () => scratch(async (env, root) => {
     await reserveMany(env, "evaluate", at(0, 9), 2)
-    await faulty("guard_synced").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
+    await faulty("guard_written").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
+    await forgetTarget(env)
     // The recovery's own transaction stops after its guard: the guard is now two revisions ahead of the ledger.
-    assert.deepEqual(await faulty("guard_synced").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10, 1) }), { state: "write_failed" })
+    assert.deepEqual(await faulty("guard_written").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10, 1) }), { state: "write_failed" })
     assert.equal((await reserve(env, "evaluate", at(0, 10, 2))).state, "quota_exhausted")
     assert.equal((await ledgerOf(root)).spent, 30)
   }))
 
-  await t.test("a triage reservation that stops after its guard seals the day and keeps its triage clock", () => scratch(async (env, root) => {
+  await t.test("an older Desk's triage reservation that stopped after its guard seals the day and keeps its triage clock", () => scratch(async (env, root) => {
     assert.equal((await reserve(env, "triage", at(0, 1))).state, "reserved")
-    await faulty("guard_synced").reserveAgentLaunch(env, { kind: "triage", now: at(0, 7), legacyEvaluator: LEGACY })
+    await faulty("guard_written").reserveAgentLaunch(env, { kind: "triage", now: at(0, 7), legacyEvaluator: LEGACY })
+    await forgetTarget(env)
     assert.equal((await reserve(env, "evaluate", at(0, 8))).state, "quota_exhausted")
     const ledger = await ledgerOf(root)
     assert.equal(ledger.last_triage_at, new Date(at(0, 7)).toISOString(), "the crashed launch's time is witnessed, so its gap holds")
@@ -617,10 +625,12 @@ test("interruption at every transaction point: no refund, and recovery or a seal
 
   await t.test("a later-day recovery that itself stops leaves an older-day guard that is still recovered", () => scratch(async (env, root) => {
     await reserveMany(env, "evaluate", at(0, 9), 2)
-    await faulty("guard_synced").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
+    await faulty("guard_written").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
+    await forgetTarget(env)
     // On the next day the recovery's own transaction stops after its pending mark: the guard is from the day before.
     assert.deepEqual(await faulty("after_witness_pending").reserveAgentLaunch(env, { kind: "evaluate", now: at(1, 1) }), { state: "write_failed" })
     assert.equal((await mark(env)).max_day, dayText(1))
+    await forgetTarget(env)
     assert.equal((await reserve(env, "evaluate", at(1, 2))).state, "quota_exhausted", "the pending day is sealed in turn")
     assert.equal((await ledgerOf(root)).day, dayText(1))
   }))
@@ -629,7 +639,8 @@ test("interruption at every transaction point: no refund, and recovery or a seal
     await reserve(env, "evaluate", at(0, 8))
     const basis = { ...evaluationContinuationBasis({}), ready_now: 1 }
     const { token } = await createEvaluationContinuation(env, { generation: "g-1", expectedEvaluation: basis, now: at(0, 9) })
-    await faulty("guard_synced").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
+    await faulty("guard_written").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
+    await forgetTarget(env)
     assert.equal((await reserve(env, "evaluate", at(1, 2))).state, "reserved")
     const ledger = await ledgerOf(root)
     assert.equal(ledger.spent, 1)
@@ -650,13 +661,13 @@ test("interruption at every transaction point: no refund, and recovery or a seal
       },
     })
     assert.deepEqual(await ledger.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10) }), { state: "write_failed" })
-    assert.equal((await reserve(env, "evaluate", at(0, 10, 1))).state, "quota_exhausted")
-    assert.equal((await ledgerOf(root)).spent, 30)
+    assert.equal((await reserve(env, "evaluate", at(0, 10, 1))).state, "reserved")
+    assert.equal((await ledgerOf(root)).spent, 4, "the launch it could not confirm stays counted")
   }))
 
   await t.test("a guard ahead of what the pending mark witnessed blocks", () => scratch(async (env, root) => {
     await reserveMany(env, "evaluate", at(0, 9), 2)
-    await faulty("guard_synced").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
+    await faulty("guard_written").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 10), legacyEvaluator: LEGACY })
     const guard = JSON.parse(await fs.readFile(path.join(root, GUARD_FILE), "utf8"))
     await fs.writeFile(path.join(root, GUARD_FILE), `${JSON.stringify({ ...guard, spent: guard.spent + 1 })}\n`)
     assert.deepEqual(await reserve(env, "evaluate", at(0, 11)), { state: "inconsistent" })
@@ -705,7 +716,7 @@ test("consume_crash_old_token_never_replays", async (t) => {
   }))
 
   await t.test("a crash while consuming burns the token rather than replays it", async () => {
-    for (const point of ["after_witness_pending", "guard_synced", "ledger_synced"]) {
+    for (const point of ["after_witness_pending", "guard_written", "ledger_written"]) {
       await scratch(async (env) => {
         await reserve(env, "evaluate", at(0, 9))
         const { token } = await createEvaluationContinuation(env, { generation: "gen-1", expectedEvaluation: basis, now: at(0, 9) })
@@ -862,84 +873,43 @@ test("the basis and quota readers", () => {
   assert.deepEqual(quotaFor({ ...rolled, spent: 30 }, "evaluate", at(0, 1)), { state: "quota_exhausted", remaining: 0 })
 })
 
-test("file writes on Windows wait out a busy rename and skip the folder flush", () => scratch(async (env, root) => {
-  let refusals = 0
-  const ledger = createHeadlessLedger({
-    platform: "win32",
-    rename: async (from, to) => {
-      if (refusals < 2) {
-        refusals += 1
-        throw Object.assign(new Error("busy"), { code: "EBUSY" })
-      }
-      return fs.rename(from, to)
-    },
-  })
-  assert.equal((await ledger.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 1), legacyEvaluator: LEGACY })).state, "reserved")
-  assert.equal(refusals, 2)
+test("on Windows the folder flush is skipped", () => scratch(async (env, root) => {
+  assert.equal((await createHeadlessLedger({ platform: "win32" }).reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 1), legacyEvaluator: LEGACY })).state, "reserved")
   assert.equal((await ledgerOf(root)).spent, 1)
 }))
 
 test("a rename that fails for good, or a readback that differs, launches nothing", async (t) => {
   await t.test("a refused rename leaves no temporary file and answers write_failed", () => scratch(async (env, root) => {
     await reserve(env, "evaluate", at(0, 1))
-    const refused = createHeadlessLedger({ rename: async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }) } })
+    const refused = createHeadlessLedger({ rename: () => { throw Object.assign(new Error("denied"), { code: "EROFS" }) } })
     assert.deepEqual(await refused.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) }), { state: "write_failed" })
-    assert.deepEqual((await fs.readdir(root)).filter((name) => name.startsWith(".tmp-")), [])
+    assert.deepEqual((await fs.readdir(root)).filter((name) => name.startsWith("agent-launch-")).sort(), [GUARD_FILE, LEDGER_FILE])
   }))
 
-  await t.test("a Windows refusal that outlasts the wait fails", () => scratch(async (env) => {
-    const refused = createHeadlessLedger({ platform: "win32", rename: async () => { throw Object.assign(new Error("busy"), { code: "EPERM" }) } })
-    assert.deepEqual(await refused.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2), legacyEvaluator: LEGACY }), { state: "write_failed" })
-  }))
-
-  await t.test("a file that reads back other bytes fails", () => scratch(async (env) => {
+  await t.test("a file that reads back other bytes launches nothing", () => scratch(async (env) => {
     await reserve(env, "evaluate", at(0, 1))
-    const changed = createHeadlessLedger({ rename: async (from, to) => { await fs.rename(from, to); await fs.appendFile(to, " ") } })
-    assert.deepEqual(await changed.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) }), { state: "write_failed" })
+    const changed = createHeadlessLedger({ rename: (from, to) => { renameSync(from, to); if (to.endsWith(".json")) appendFileSync(to, " ") } })
+    assert.deepEqual(await changed.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) }), { state: "readback_mismatch" })
   }))
 
-  await t.test("a status mark that reads back otherwise fails", async () => {
-    // Reads in order: the witnesses, the pending readback, the acknowledged readback.
-    for (const [failing, loop] of [[2, {}], [3, "damaged"]]) {
-      await scratch(async (env) => {
-        await reserve(env, "evaluate", at(0, 1))
-        let reads = 0
-        const blind = createHeadlessLedger({ readStatus: async (...args) => { reads += 1; const status = await readStatus(...args); return reads === failing ? { ...status, loop } : status } })
-        assert.deepEqual(await blind.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) }), { state: "write_failed" })
-      })
-    }
-  })
-
-  await t.test("a status mark changed by someone else mid-transaction fails", () => scratch(async (env) => {
+  await t.test("a mark that moves while the three witnesses are read is read again", () => scratch(async (env, root) => {
     await reserve(env, "evaluate", at(0, 1))
-    const racing = createHeadlessLedger({
-      fault: async (point) => {
-        if (point === "before_witness_pending") await updateStatus(env, (current) => ({ ...current, loop: { ...current.loop, agent_launch_highwater: { ...current.loop.agent_launch_highwater, max_clock_ms: at(0, 1, 30) } } }))
-      },
-    })
-    assert.deepEqual(await racing.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) }), { state: "write_failed" })
-  }))
-
-  await t.test("a lock broken between settling and committing never answers more reservations than the ledger spent", () => scratch(async (env, root) => {
-    const answers = [(await reserve(env, "evaluate", at(0, 1))).state]
     let reads = 0
-    const racing = createHeadlessLedger({
-      readStatus: async (...args) => {
-        reads += 1
-        // The status read right before this transaction's commit (after settling): another process breaks the stale lock and reserves.
-        if (reads === 2) {
-          await fs.rm(path.join(root, "locks", "agent-launch-ledger.lock"), { force: true })
-          answers.push((await reserve(env, "evaluate", at(0, 2))).state)
-        }
-        return readStatus(...args)
-      },
-    })
-    const mine = await racing.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2), legacyEvaluator: LEGACY })
-    answers.push(mine.state)
-    assert.equal(mine.state, "write_failed", "this transaction's status write sees the other writer and fails")
-    const reserved = answers.filter((state) => state === "reserved").length
-    // The other process found this one's pending mark and sealed the day: more spent than launched, never fewer.
-    assert.ok((await ledgerOf(root)).spent >= reserved, `${reserved} reserved answers, ${(await ledgerOf(root)).spent} spent`)
+    const moving = createHeadlessLedger({ readStatus: async (...args) => { reads += 1; const status = await readStatus(...args); return reads === 1 ? { ...status, loop: {} } : status } })
+    assert.equal((await moving.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) })).state, "reserved")
+    assert.equal((await ledgerOf(root)).spent, 2)
+  }))
+
+  await t.test("a mark that cannot be acknowledged launches nothing, and the next call finishes the change", () => scratch(async (env, root) => {
+    await reserve(env, "evaluate", at(0, 1))
+    let writes = 0
+    const failing = createHeadlessLedger({ updateStatus: async (...args) => {
+      if (++writes === 2) throw new Error("synthetic write failure")
+      return updateStatus(...args)
+    } })
+    assert.deepEqual(await failing.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) }), { state: "write_failed" })
+    assert.equal((await reserve(env, "evaluate", at(0, 3))).state, "reserved")
+    assert.equal((await ledgerOf(root)).spent, 3)
   }))
 
   await t.test("a final readback that disagrees answers readback_mismatch", () => scratch(async (env, root) => {
@@ -963,6 +933,48 @@ test("a rename that fails for good, or a readback that differs, launches nothing
     assert.deepEqual(await asideMidway.reserveAgentLaunch(env, { kind: "evaluate", now: today }), { state: "readback_mismatch" })
   }))
 })
+
+test("a reservation another process makes at any point of this one is counted, and so is this one", async (t) => {
+  for (const point of FAULT_POINTS) {
+    await t.test(point, () => scratch(async (env, root) => {
+      await reserve(env, "evaluate", at(0, 1))
+      let other = null
+      const racing = createHeadlessLedger({
+        fault: async (name) => {
+          if (name === point && other === null) other = (await reserve(env, "evaluate", at(0, 2))).state
+        },
+      })
+      assert.equal((await racing.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) })).state, "reserved")
+      assert.equal(other, "reserved")
+      assert.equal((await ledgerOf(root)).spent, 3)
+      assert.equal((await mark(env)).phase, "acknowledged")
+    }))
+  }
+})
+
+test("a reservation still counts when another process has a newer change pending by the time it is read back", () => scratch(async (env, root) => {
+  await reserve(env, "evaluate", at(0, 1))
+  // The newer change was made on top of this one, so finding it means this one landed.
+  const followed = createHeadlessLedger({
+    fault: async (point) => {
+      if (point === "after_witness_acknowledged") await faulty("after_witness_pending").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) })
+    },
+  })
+  assert.equal((await followed.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) })).state, "reserved")
+  assert.equal((await mark(env)).phase, "pending")
+  assert.equal((await reserve(env, "evaluate", at(0, 3))).state, "reserved")
+  assert.equal((await ledgerOf(root)).spent, 4, "the first, this one, the one left pending and the last")
+}))
+
+test("processes reserving at once are each counted exactly once", () => scratch(async (env, root) => {
+  await reserve(env, "evaluate", at(0, 1))
+  const module = new URL("../../../../../plugins/desk/mcp/src/factory/headless-ledger.js", import.meta.url).href
+  const script = `const { reserveAgentLaunch } = await import(${JSON.stringify(module)})
+for (let round = 0; round < 5; round += 1) console.log((await reserveAgentLaunch(process.env, { kind: "evaluate", now: ${at(0, 2)} })).state)`
+  const runs = await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env })))
+  assert.deepEqual(runs.flatMap(({ stdout }) => stdout.trim().split("\n")), Array(20).fill("reserved"))
+  assert.equal((await ledgerOf(root)).spent, 21)
+}))
 
 test("a triage qualification reserves and finishes both launches together", () => scratch(async (env, root) => {
   const pair = await reserve(env, "triage", at(0, 9), { launches: 2 })
