@@ -5,7 +5,7 @@
 // runners that start together each find or make the same one and none waits for another. If GitHub cannot be reached the last published copy runs;
 // with no copy yet, the newest `plugins/desk@release` entry in
 // Agency's plugin cache (`~/.local/agency/plugins/cache/cache_index.json`) or the last path that worked runs. One line is logged
-// to stderr and to resolve.log whenever the fetch or the cache resolution fails, as `<time> <code>: <sentence>` with the code
+// to stderr and to resolve.log for a failed clone, a fallback to a previous copy or a cache resolution failure. Its code is
 // `fetch-failed` or `release-unresolved`; with nothing to run it then exits 1.
 // This file must stay standalone: the installed copy has no neighbours to import.
 import { spawnSync } from "node:child_process"
@@ -70,17 +70,25 @@ const GIT_REASON = /(?:^|: )(Permission denied|No such file or directory|No spac
 
 function gitFailure(args, { status, stderr, error }) {
   const lines = String(stderr ?? "").split(/[\r\n]+/u).map((line) => line.trim())
+  const command = args[0] === "-C" ? args[2] : args[0]
+  const failure = Number.isInteger(status) ? `git ${command} exited ${status}` : `git ${command} failed`
+  if (lines.some((text) => /^(?:git: )?'remote-https' is not a git command\b/u.test(text))) {
+    return `${failure}: Git cannot find git-remote-https; check GIT_EXEC_PATH`
+  }
   const line = lines.find((text) => /^(?:fatal|error):/iu.test(text)) ?? lines.find((text) => text && !/^(?:warning|hint):/iu.test(text)) ?? error?.message ?? ""
   const reason = [GIT_PROBLEM.exec(line)?.[0], GIT_REASON.exec(line)?.[1]].filter(Boolean).join(": ")
-  const command = args[0] === "-C" ? args[2] : args[0]
   if (command !== "clone" && (reason || !line)) return reason || "git failed"
-  const failure = Number.isInteger(status) ? `git ${command} exited ${status}` : `git ${command} failed`
   return [failure, reason].filter(Boolean).join(": ")
 }
 
+class CloneFailure extends Error {}
+
 function gitOut(git, args, timeout) {
   const result = git(args, timeout)
-  if (result.status !== 0) throw new Error(gitFailure(args, result))
+  if (result.status !== 0) {
+    const Failure = args[0] === "clone" ? CloneFailure : Error
+    throw new Failure(gitFailure(args, result))
+  }
   return String(result.stdout).trim()
 }
 
@@ -195,7 +203,7 @@ function latestCopy({ dir, url, git, now, runner }) {
     if (copy.stamped) pruneCopies(dir, copy.release, runner)
     return copy
   } catch (error) {
-    if (current) return { ...current, fetchError: error.message }
+    if (current) return { ...current, fetchError: error }
     throw error
   }
 }
@@ -229,15 +237,17 @@ function runRelease({ argv, env, home, spawn, git, stderr, execPath, now, dir, r
     copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git, now, runner })
     fetchError = copy?.fetchError
   } catch (error) {
-    fetchError = error.message
+    fetchError = error
   }
   let release = copy?.release
   let script
   if (copy && existsSync(copy.script)) {
     script = copy.script
-    if (fetchError) complain("fetch-failed", `could not fetch the released Desk (${fetchError}); using the copy from ${release.slice(0, 8)}`)
+    if (fetchError) complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the copy from ${release.slice(0, 8)}`)
   } else {
     release = null
+    const cloneFailed = fetchError instanceof CloneFailure
+    let cacheError
     try {
       script = released(cache)
       if (!existsSync(lastGood) || readFileSync(lastGood, "utf8").trim() !== script) {
@@ -245,9 +255,17 @@ function runRelease({ argv, env, home, spawn, git, stderr, execPath, now, dir, r
         writeFileSync(lastGood, `${script}\n`)
       }
     } catch (error) {
+      cacheError = error
       script = existsSync(lastGood) ? readFileSync(lastGood, "utf8").trim() : null
-      complain("release-unresolved", `could not resolve the released Desk (${fetchError ? `${fetchError}; ` : ""}${error.message}); ${script ? `using the last good path ${script}` : "no last good path"}`)
-      if (!script || !existsSync(script)) return 1
+    }
+    if (cacheError) {
+      const available = script && existsSync(script)
+      const reason = cloneFailed ? "Agency cache unavailable" : cacheError.message
+      const fallback = cloneFailed ? "using the last good script" : `using the last good path ${script}`
+      complain("release-unresolved", `could not resolve the released Desk (${fetchError ? `${fetchError.message}; ` : ""}${reason}); ${available ? fallback : "no last good path"}`)
+      if (!available) return 1
+    } else if (cloneFailed) {
+      complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the Agency cache`)
     }
   }
   return spawn(execPath, [script, ...argv], { stdio: "inherit", windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } }).status ?? 1

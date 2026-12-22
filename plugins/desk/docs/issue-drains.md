@@ -15,7 +15,9 @@ The `drains.js` poll and status commands refresh `drains/run.mjs` in the state f
 
 The launcher asks at most once a minute which commit `ourostack/desk`'s `release` branch is at. A commit it does not have yet is cloned (shallow, only `plugins/desk`) into a folder of its own and renamed to `releases/<commit>/`, so runners that find a new release together each make a whole copy and the first rename wins. Even with a local source, each clone gets its own Git objects. Runners execute that copy with `DESK_DRAINS_RELEASE` set to its commit, and nothing changes it afterwards. A copy a running launcher uses is kept; a later release removes the others.
 
-If the fetch fails, the last copy runs and one line goes to stderr and `resolve.log`. For a failed clone, the line gives Git's exit status and any recognised cause, leaving out paths, credentials and unrelated warnings. With no usable copy yet, the launcher falls back to the newest `plugins/desk@release` entry in Agency's plugin cache (`~/.local/agency/plugins/cache/cache_index.json`, then `entries/<dir_name>/mcp/scripts/drains.js`), then to the last path that worked (`last-good-script`); with none of them it exits 1. `drains.js` needs `git` on the runner's PATH for its own release cache.
+If the fetch fails and the launcher has a usable copy, it runs that copy and reports its commit to stderr and `resolve.log`. With no usable copy, it tries the newest `plugins/desk@release` entry in Agency's plugin cache (`~/.local/agency/plugins/cache/cache_index.json`, then `entries/<dir_name>/mcp/scripts/drains.js`), then the last path that worked (`last-good-script`); with none of them it exits 1.
+
+When `git clone` fails, one line in stderr and `resolve.log` gives Git's exit status when available, any recognised cause and the fallback. The clone diagnostic leaves out paths, credentials and unrelated warnings. If Git cannot find `git-remote-https` even after trying its other helper directories, check `GIT_EXEC_PATH`. `drains.js` needs `git` on the runner's PATH for its own release cache.
 
 ## Config and state
 
