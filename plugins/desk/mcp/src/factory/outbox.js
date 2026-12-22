@@ -462,8 +462,8 @@ async function updateProtected(root, file, change, { platform, env, runner }) {
   await ensureDirChain(path.dirname(file), root, platform, windowsBatch)
   await sweepStaleTmp(path.dirname(file))
   const options = { mode: OWNER_FILE_MODE, newestWins: true }
-  // A writer can replace status.json between setting its ACL and checking it. Give each candidate its own verified ACL before any writer can publish it.
-  const written = platform === "win32" && file === path.join(root, "status.json")
+  // A writer can replace shared JSON between setting its ACL and checking it. Give each candidate its own verified ACL before any writer can publish it.
+  const written = platform === "win32" && file.endsWith(".json")
     ? await updateFileProtected(file, change, staged => protectWindowsPaths(
       [{ path: staged, kind: "file", created: true }], { env, runner, label: NAMING.label, memoize: false },
     ), options)

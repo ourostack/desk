@@ -936,7 +936,7 @@ test("updateStatus returns the written value", () => scratch(async (env) => {
   assert.deepEqual(await readStatus(env), next)
 }))
 
-test("a Windows status change is private before another writer can build on it", () => scratch(async (env, base) => {
+test("shared Windows records are private before another writer can build on them", () => scratch(async (env, base) => {
   const winEnv = fakeWindowsEnv(env, base)
   const protect = fakeWindowsRunner([])
   const options = { platform: "win32", runner: protect }
@@ -961,6 +961,10 @@ test("a Windows status change is private before another writer can build on it",
   await assert.rejects(updateStatus(winEnv, status => ({ ...status, count: 3 }), { ...options, runner: refuse }), refusal)
   assert.equal((await readStatus(winEnv, options)).count, 2)
   assert.deepEqual(await fs.readdir(root), ["status.json"])
+
+  const marker = validMarker()
+  await assert.rejects(updateMarker(winEnv, `${marker.host}-${marker.session_id}.json`, () => marker, { ...options, runner: refuse }), refusal)
+  assert.deepEqual(await fs.readdir(path.join(root, "markers")), [])
 }))
 
 test("updateStatus refuses a mutation without a last_flush object and writes nothing", () => scratch(async (env) => {
