@@ -18,6 +18,7 @@ import { HEADLESS_TIMEOUT_MS } from "../../../../../plugins/desk/mcp/src/factory
 import { BURST_LAUNCHES, LAUNCHES_FILE, QUOTA_WAIT_MS, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
 import { labelsBootCheck, labelsLine, loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { factoryStateRoot, listEvaluationRequests, readStatus, requestEvaluation, setConsent, updateStatus, writeLocalFacts, writeLocalLabels, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { indexJob } from "./_index_helper.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -635,25 +636,47 @@ test("a step crashes after claiming a job: the next step runs that job the same 
 test("a claim is taken over only from a step seen to have ended, and a job that keeps crashing is still given up", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
   const old = Date.now() - 25 * HOURS
-  for (const [claim, now, runs] of [
+  for (const [claim, now, runs, alive = true] of [
     [{}, "then", 0],
     [{}, "later", 1],
     [{}, null, 0],
     [{ start: null }, "then", 0],
-    [{ at: old }, null, 1],
-    [{ at: "damaged" }, null, 1],
+    // No claim ends by its age: with no start time to compare, it stands until its process is gone.
+    [{ at: old }, null, 0],
+    [{ at: old }, null, 1, false],
     [{ at: old }, "then", 0],
-    [{ host: "another-machine" }, "later", 0],
-    [{ host: "another-machine", at: old }, "then", 1],
     [{ attempts: 3 }, "later", 0],
   ]) {
     await claimedElsewhere(env, job, claim)
-    const next = seams({ alive: () => true, startOf: async () => now, runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null })), reserveAgentLaunch: async () => ({ state: "reserved", token: { id: "x", job } }) })
+    const next = seams({ alive: () => alive, startOf: async () => now, runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null })), reserveAgentLaunch: async () => ({ state: "reserved", token: { id: "x", job } }) })
     await step(env, next)
     assert.equal(next.runHeadless.calls.length, runs, JSON.stringify([claim, now]))
     const entry = (await readStatus(env)).loop.evaluate.attempts[job]
     if (runs === 0) assert.equal(entry.run.step, "other-step", "a claim that stands is left as it was")
     else assert.deepEqual(entry, { attempts: 2 })
+  }
+}))
+
+test("a claim written under another hostname is judged by its process here: a live writer keeps it, and a dead one does not", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  // This process's parent is a real live process, read the way Desk reads one.
+  const writer = { host: "renamed.local", pid: process.ppid, start: await readProcessStart(process.ppid) }
+  await claimedElsewhere(env, job, writer)
+  const live = seams()
+  assert.deepEqual(await step(env, live), { ok: true, result: "none_could_run" })
+  assert.equal(live.runHeadless.calls.length, 0)
+  const dead = seams({ alive: () => false })
+  assert.deepEqual(await step(env, dead), { ok: true, result: "ran" }, "taken over at once")
+  assert.equal(dead.runHeadless.calls.length, 1)
+}))
+
+test("a claim in a state folder copied from another machine has ended, whatever process has its id here", () => scratch(async (env, base) => {
+  for (const [index, now] of [[1, null], [2, "started here"]]) {
+    const job = await seedJob(env, base, index)
+    await claimedElsewhere(env, job, { host: "old-mac", start: "started there" })
+    const next = seams({ alive: () => now !== null, startOf: async () => now })
+    assert.deepEqual(await step(env, next), { ok: true, result: "ran" })
+    assert.deepEqual(next.runHeadless.calls.map((call) => call.job.job), [job])
   }
 }))
 
