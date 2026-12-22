@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// Stand-in: see recovery-drill.
+"use strict";
+
+require("./recovery-drill");
