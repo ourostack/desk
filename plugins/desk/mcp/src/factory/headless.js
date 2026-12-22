@@ -29,8 +29,6 @@ import { deskPluginRoot } from "../package-metadata.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
 
 export const HEADLESS_BUDGET_USD = 1
-/** A safety ceiling against a runaway, not a pace: the loop drains its queue back to back and stops here for the UTC day. */
-export const MAX_HEADLESS_JOBS_PER_DAY = 30
 export const HEADLESS_TIMEOUT_MS = 900000
 
 const PROBE_TIMEOUT_MS = 15000
@@ -459,6 +457,19 @@ export async function qualifyHeadlessSource({
   return details !== null && effectiveContextSource(details, pluginVersion) ? { state: "qualified" } : refused
 }
 
+// The subscription has no room now: the CLI ends the run as an error with HTTP status 429, or with its own limit message ("You've hit your session
+// limit"). Only the message's shape is looked at; nothing of it leaves this module.
+const quotaReached = (output) => output.is_error === true && (output.api_error_status === 429 || (typeof output.result === "string" && /^You.ve hit your [^\n]*limit/u.test(output.result)))
+
+// The CLI ended the run with an error and used no tokens: no model turn happened, as with no network, a refused sign-in or a service that is down. Its own
+// numbers say so, never the message. `num_turns` alone does not: the CLI reports 1 for a request that never got through.
+const TOKENS = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+const noModelTurn = ({ num_turns: turns, usage }) => turns === 0 || (typeof usage?.output_tokens === "number" && TOKENS.every((name) => !usage[name]))
+
+const UNREACHED = new Set(["work_dir_missing", "callback_failed", "spawn_error", "no_model_turn"])
+/** Whether this `runHeadless` answer is a failure in which the model never worked: the machine or the service failed, not the work. */
+export const neverReachedModel = (run) => run.state === "failed" && UNREACHED.has(run.detail)
+
 const result = (state, cost_usd = null, detail = null) => ({ state, cost_usd, detail })
 
 /**
@@ -466,7 +477,7 @@ const result = (state, cost_usd = null, detail = null) => ({ state, cost_usd, de
  * cli, signIn, exists, dirExists, timeoutMs, onChild, onChildExit }) ->
  * Promise<{ state, cost_usd, detail }>`. `job.host` is required; a missing or
  * unsupported host is `unsupported_host`. `state` is one of `ran`,
- * `no_agent_cli`, `no_credentials`, `timeout`, `budget_exceeded`, `failed`,
+ * `no_agent_cli`, `no_credentials`, `timeout`, `budget_exceeded`, `quota_reached`, `failed`,
  * `unsupported_host`, `disabled_would_bill`, `sign_in_unknown`,
  * `headless_session`. `workDir` is the scratch working folder and must exist
  * (`failed` with detail `work_dir_missing` otherwise). `signIn` is an optional
@@ -554,8 +565,11 @@ export async function runHeadless({
   if (typeof output.subtype === "string" && output.subtype.includes("budget")) {
     return result("budget_exceeded", cost)
   }
+  if (quotaReached(output)) {
+    return result("quota_reached", cost)
+  }
   if (output.is_error === true) {
-    return result("failed", cost, "agent_error")
+    return result("failed", cost, noModelTurn(output) ? "no_model_turn" : "agent_error")
   }
   if (run.code !== 0) {
     return result("failed", cost, "exit_nonzero")

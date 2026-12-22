@@ -40,7 +40,7 @@
 //     lifts by itself if the session binds the job again;
 //   - `oldest_days`: whole days since the oldest counted request was made
 //     (the first 200 are read), or null when there is none to read;
-//   - `evaluator`: `{ state, expired_total, gave_up, lag_minutes,
+//   - `evaluator`: `{ state, expired_total, gave_up, given_back, lag_minutes,
 //     unsupported_jobs, gave_up_jobs }` from
 //     `status.json`'s `evaluator` record, each null when it is not recorded
 //     (never 0), or null when there is no record. `lag_minutes` is the age, in
@@ -50,7 +50,9 @@
 //     the future or older than 72 hours. `unsupported_jobs` and `gave_up_jobs`
 //     are the first 8 characters of the job IDs the lag leaves out (a session
 //     on a host the runner does not support, or the attempt limit reached),
-//     from the same fresh lag record, and empty otherwise.
+//     from the same fresh lag record, and empty otherwise. `given_back` lists
+//     `{ job, count, reason }` for the jobs whose attempts were given back
+//     since their last accepted answer, the job ID cut the same way.
 //
 // The lines come from stored numbers only and never tell the agent to start
 // the evaluator: the plugin runs it. `labelsLine(summary, { cardOpen })` is the
@@ -111,6 +113,7 @@ import { readSmallText } from "./marker.js"
 import { expandHome } from "./os-protect.js"
 import { createRequire } from "node:module"
 import { readWorker } from "./loop-worker-state.js"
+import { BURST_LAUNCHES, quotaHeldUntil } from "./launch-guard.js"
 import { isPlainObject } from "./schema.js"
 import { resolveStore } from "./store-route.js"
 import { normalizeTimestamp } from "./time.js"
@@ -249,11 +252,9 @@ export function hasContributingStore(env = process.env) {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_REQUEST_READS = 200
-const EVALUATOR_STATES = new Set(["idle", "ran", "no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown", "budget_exhausted", "disabled", "unsupported_host", "no_time_for_a_run"])
+const EVALUATOR_STATES = new Set(["idle", "ran", "no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown", "quota_reached", "launch_burst", "disabled", "unsupported_host", "no_time_for_a_run"])
 // The states in which a card opens after two blocked days (the evaluator step's blocked states that a person can change).
 const CARD_STATES = new Set(["no_agent_cli", "no_credentials", "unsupported_host", "sign_in_unknown"])
-// The shared launch ledger's refusals that do not clear with the next UTC day (`headless-ledger.js`), named in the evaluator line.
-const LEDGER_BLOCKS = new Set(["rollback_detected", "ledger_missing", "inconsistent", "epoch_mismatch", "clock_regressed", "status_rollback", "ledger_unreadable", "witness_missing", "witness_invalid", "legacy_future_dated"])
 
 const days = (n) => `${n} ${n === 1 ? "day" : "days"}`
 // The label lag target the `label_lag` alarm uses (`loop-health.js` `LABEL_LAG_ALARM_MINUTES`), said in the evaluator line.
@@ -270,6 +271,11 @@ export function labelsLine({ count, oldest_days: oldest = null, evaluator = null
   const waits = `${count} finished ${count === 1 ? "job waits" : "jobs wait"}`
   const named = (list) => (list?.length > 0 ? ` (${list.join(", ")})` : "")
   const gaveUp = evaluator?.gave_up > 0 ? [`${evaluator.gave_up} ${evaluator.gave_up === 1 ? "has" : "have"} been tried three times without an accepted result${named(evaluator.gave_up_jobs)}`] : []
+  if (evaluator?.given_back?.length > 0) {
+    const shown = evaluator.given_back.slice(0, 3).map(({ job, count: times, reason }) => `${job} ${times === 1 ? "once" : `${times} times`}, last ${reason}`)
+    const more = evaluator.given_back.length - shown.length
+    gaveUp.push(`attempts were given back and the job is still tried (${shown.join("; ")}${more > 0 ? `; and ${more} more` : ""})`)
+  }
   const unsupported = evaluator?.unsupported_jobs?.length > 0 ? [`${evaluator.unsupported_jobs.length} ${evaluator.unsupported_jobs.length === 1 ? "has a session" : "have sessions"} the plugin cannot label on this machine (a Copilot or Codex host)${named(evaluator.unsupported_jobs)}`] : []
   const expired = evaluator?.expired_total > 0 ? [`${evaluator.expired_total} evaluation ${evaluator.expired_total === 1 ? "request expired and is" : "requests expired and are"} counted`] : []
   if (state === "disabled_would_bill") return ["Factory evaluator: does not run because this sign-in would be billed per token, and nothing is spent", `${waits}${age}`, ...gaveUp, ...unsupported, ...expired].join("; ")
@@ -278,9 +284,8 @@ export function labelsLine({ count, oldest_days: oldest = null, evaluator = null
   }
   const waiting = `${count} finished ${count === 1 ? "job waits" : "jobs wait"} for labels${age}`
   if (state === "disabled") return ["Factory evaluator: switched off on this machine", waiting, ...gaveUp, ...unsupported, ...expired].join("; ")
-  const last = state === null ? "no result recorded yet" : state === "unrecognized" ? "last result not recognised by this version" : state === "no_time_for_a_run" ? "last result no_time_for_a_run (no run could finish before the loop's time limit)" : `last result ${state}`
-  const ledger = evaluator?.ledger_block ? [`the shared launch ledger blocks every launch (${evaluator.ledger_block}); see "Repairing a blocked launch ledger" in the factory docs`] : []
-  return [`Factory evaluator: ${waiting}`, `the plugin labels them in the background, ${last}`, ...ledger, ...gaveUp, ...unsupported, ...expired].join("; ")
+  const last = state === null ? "no result recorded yet" : state === "unrecognized" ? "last result not recognised by this version" : state === "no_time_for_a_run" ? "last result no_time_for_a_run (no run could finish before the loop's time limit)" : state === "launch_burst" ? `last result launch_burst (${BURST_LAUNCHES} launches within ten minutes brought no accepted result, so it paused; it goes on by itself, and one that keeps pausing has a fault to find in the last runs)` : `last result ${state}`
+  return [`Factory evaluator: ${waiting}`, `the plugin labels them in the background, ${last}`, ...gaveUp, ...unsupported, ...expired].join("; ")
 }
 
 /** The agent line for `count` finished jobs whose waste labels are quarantined; `cardOpen` is true, false, or null when the cards could not be read. */
@@ -371,20 +376,25 @@ const HOUR_MS = 60 * 60 * 1000
 const { isLoopEnabled } = createRequire(import.meta.url)("./loop-switch.cjs")
 
 /**
- * `loopWorkerLine({ env, now })`: one status line when the loop worker's last recorded result is not a normal run, else `""`. It reads
- * `status.json`'s `loop.worker` and the small file beside the lock; both hold a code and two times. No card is involved.
+ * `loopWorkerLine({ env, now })`: one status line when the loop worker's last recorded result is not a normal run or its launches wait or do not reach the model, else `""`. It reads
+ * `status.json`'s `loop.worker`, the small file beside it, and the launches held for the subscription's usage limit. No card is involved.
  */
 export function loopWorkerLine({ env = process.env, now = Date.now() } = {}) {
   // The switch is read here, not from the record: a loop that is off launches nothing, so no worker is left to record it.
   if (!isLoopEnabled(env)) return "Factory loop: switched off on this machine (DESK_FACTORY_LOOP)"
   const dir = factoryStateDir(env)
-  const worker = readWorker(readState(path.join(dir, "status.json"), {}), dir)
-  if (worker === null) return ""
+  const heldUntil = quotaHeldUntil(dir, now)
+  const status = readState(path.join(dir, "status.json"), {})
+  const back = status?.context_evaluation?.given_back
+  const unreached = isGivenBack(back) ? `Factory loop: ${back.count} task-context ${back.count === 1 ? "run" : "runs"} since the last accepted one never reached the model, last ${back.reason}; the work cost no attempt and is still tried` : ""
+  const held = heldUntil === null ? unreached : `Factory loop: starts no agent until ${new Date(heldUntil).toISOString().slice(11, 16)}Z because this subscription's usage limit was reached; the work waits and goes on by itself`
+  const worker = readWorker(status, dir)
+  if (worker === null) return held
   if (worker.result === "busy") return `Factory loop: has not run for ${Math.max(0, Math.floor((now - Date.parse(worker.since)) / HOUR_MS))} hours because another worker is running`
-  if (worker.result === "status_reset" || worker.result === "status_unavailable") return "Factory loop: stopped because its status file was damaged and was set aside; the evaluator rests for the rest of that UTC day"
+  if (worker.result === "status_reset" || worker.result === "status_unavailable") return "Factory loop: stopped because its status file was damaged and was set aside; the next run goes on with a new one"
   if (worker.result === "stale_worker_removed") return "Factory loop: runs again; it had waited on the record of a worker that ended over a day ago, which is now removed"
   if (worker.result === "budget_spent") return "Factory loop: the last run used its whole time budget before every step started"
-  return ""
+  return held
 }
 
 export function labelsBootCheck({ env = process.env, now = Date.now() } = {}) {
@@ -428,7 +438,9 @@ export function labelsBootCheck({ env = process.env, now = Date.now() } = {}) {
   return { count: waiting.length, quarantined: quarantined.size, oldest_days: oldest === null ? null : wholeDays(oldest, now), evaluator: evaluatorRecord(dir, now) }
 }
 
-/** `status.json`'s `evaluator` record as `{ state, expired_total, gave_up, ledger_block }`, each null when it is not recorded as a plausible value; null with no record. */
+const isGivenBack = (value) => Number.isSafeInteger(value?.count) && value.count > 0 && /^[a-z_]{1,40}$/u.test(value.reason)
+
+/** `status.json`'s `evaluator` record as `{ state, expired_total, gave_up, given_back }`, each null when it is not recorded as a plausible value; null with no record. */
 function evaluatorRecord(dir, now) {
   const record = readState(path.join(dir, "status.json"), {})?.evaluator
   if (!isPlainObject(record)) return null
@@ -438,8 +450,9 @@ function evaluatorRecord(dir, now) {
   const state = EVALUATOR_STATES.has(recorded) ? recorded : typeof recorded === "string" ? "unrecognized" : null
   const lag = lagMinutes(record.lag, now)
   const names = (list) => (lag !== null && Array.isArray(list) ? list.filter((job) => typeof job === "string" && /^[0-9a-f]{32}$/u.test(job)).map((job) => job.slice(0, 8)) : [])
-  const ledgerBlock = state === "budget_exhausted" && LEDGER_BLOCKS.has(record.headless.ledger) ? record.headless.ledger : null
-  return { state, expired_total: count(record.expired_total), gave_up: count(record.gave_up), ledger_block: ledgerBlock, lag_minutes: lag, unsupported_jobs: names(record.lag?.unsupported_jobs), gave_up_jobs: names(record.lag?.gave_up_jobs) }
+  const givenBack = (Array.isArray(record.given_back) ? record.given_back : []).filter((entry) => /^[0-9a-f]{32}$/u.test(entry?.job) && isGivenBack(entry))
+    .map(({ job, count: times, reason }) => ({ job: job.slice(0, 8), count: times, reason }))
+  return { state, expired_total: count(record.expired_total), gave_up: count(record.gave_up), given_back: givenBack, lag_minutes: lag, unsupported_jobs: names(record.lag?.unsupported_jobs), gave_up_jobs: names(record.lag?.gave_up_jobs) }
 }
 
 // The lag record's age of the oldest unlabeled finished job, in whole minutes; 0 with none recorded; null when it says nothing about now.

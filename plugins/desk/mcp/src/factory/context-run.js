@@ -11,11 +11,12 @@ import {
   taskContextPath, updateStatus, updateTaskContextState,
 } from "./outbox.js"
 import {
-  HEADLESS_TIMEOUT_MS, MAX_HEADLESS_JOBS_PER_DAY, billingVariableBlocks, findAgentCli, probeSignIn, qualifyHeadlessSource, runHeadless,
+  HEADLESS_TIMEOUT_MS, billingVariableBlocks, findAgentCli, neverReachedModel, probeSignIn, qualifyHeadlessSource, runHeadless,
 } from "./headless.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
-import { checkRequestedLaunchState, finishAgentLaunch, reserveAgentLaunch, witnessedEvaluationQuota } from "./headless-ledger.js"
+import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { dueStep } from "./loop-status.js"
+import { CLAIM_SEAMS, asStep, claimEnded, claimIn } from "./run-claim.js"
 import { PATTERNS } from "./schema.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
@@ -27,26 +28,33 @@ const runFailure = (code, thing, probably, fix) => new Error(deskFailure({
 const MAX_BATCH = 8
 const DAY = 24 * 3600 * 1000
 const ON = new Set(["1", "true", "on", "yes"])
-const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10)
 const idle = (result, ok = true) => ({ ok, result, launched: false, accepted: 0, refused: 0 })
 const sourceVersionMatches = (work, version) => work.source.evaluator.plugin_version === version
 
-function due(work, now) {
+function due(work) {
   const attempts = work.state.attempts?.[work.phase]
-  const last = work.state.last_attempts?.[work.phase]
-  return Number.isSafeInteger(attempts) && attempts < 3 &&
-    (last === undefined || (typeof last === "string" && isoDay(Date.parse(last)) < isoDay(now)))
+  return Number.isSafeInteger(attempts) && attempts < 3
 }
 
-async function runnableContextWork(env, status, now, requested = false) {
+// Whether no step runs this work now; `ended` is the step whose claim on it was seen to have ended.
+async function unclaimed(work, seams) {
+  const claim = claimIn(work.state.run)
+  if (claim === null) return { ...work, ended: null }
+  return await claimEnded(claim, seams) ? { ...work, ended: claim.step } : null
+}
+
+async function runnableContextWork(env, status, now, { requested = false, seams = { ...CLAIM_SEAMS, clock: Date.now } } = {}) {
   const stores = Object.entries((await readConsent(env)).stores).filter(([, value]) => value.contribute === true).map(([store]) => store).sort()
   const jobs = []
   for (const store of stores) {
     const readiness = status.context_publication?.[store]
     const checked = Date.parse(readiness?.checked_at)
     if (readiness?.ready !== true || !Number.isFinite(checked) || checked - now > 300000 || now - checked > 3 * DAY) continue
-    for (const work of await listContextWork(env, { store })) if (due(work, now) &&
-      (requested || work.source.private_evidence.every(entry => entry.conversation === undefined))) jobs.push({ ...work, store })
+    for (const work of await listContextWork(env, { store })) if (due(work) &&
+      (requested || work.source.private_evidence.every(entry => entry.conversation === undefined))) {
+      const free = await unclaimed(work, seams)
+      if (free !== null) jobs.push({ ...free, store })
+    }
   }
   return jobs
 }
@@ -62,9 +70,6 @@ export async function contextEvaluationDue(env, status, now) {
     context.accepted > 0 && context.refused === 0 && Date.parse(context.at) >= Date.parse(record.last_ran_at)
   const labeled = record?.last_result === "ran" && status?.evaluator?.accepted_last_step > 0
   if (!accepted && !labeled && !dueStep(status, "evaluate", at)) return false
-  const headless = status?.evaluator?.headless
-  if (headless?.day >= isoDay(at) && headless.jobs >= MAX_HEADLESS_JOBS_PER_DAY) return false
-  if (["quota_exhausted", "window_protected", "clock_regressed"].includes(witnessedEvaluationQuota(status, at))) return false
   const version = deskVersion(env)
   return version !== null && (await runnableContextWork(env, status, at)).some((work) => sourceVersionMatches(work, version))
 }
@@ -133,9 +138,9 @@ async function unchangedRunFiles(files) {
   return true
 }
 
-/** One existing-ledger launch, one phase, at most eight jobs. Labels retain priority in the caller. */
+/** One launch, one phase, at most eight jobs. Labels retain priority in the caller. */
 export async function runTaskContextStep(env, options = {}) {
-  return runContextStep(env, options, null)
+  return contextStep(env, options, null)
 }
 
 /**
@@ -181,7 +186,7 @@ export async function runRequestedTaskContext(env, options = {}) {
     let ready = false
     for (let turn = 0; turn < 2; turn += 1) {
       policy.phase = null
-      output = await runContextStep(env, { ...options, deadline }, policy)
+      output = await contextStep(env, { ...options, deadline }, policy)
       phases.push({ phase: policy.phase, ...output })
       ready = policy.phase === "privacy" && output.ok && output.accepted === 1
       await persist(ready ? "context_requested" : output.result, ready)
@@ -198,7 +203,12 @@ export async function runRequestedTaskContext(env, options = {}) {
   }
 }
 
-async function runContextStep(env, options, requestPolicy) {
+async function contextStep(env, options, requestPolicy) {
+  const seams = { ...CLAIM_SEAMS, clock: Date.now, ...options }
+  return asStep(seams, (claimNow) => runContextStep(env, options, requestPolicy, { seams, claimNow }))
+}
+
+async function runContextStep(env, options, requestPolicy, { seams, claimNow }) {
   const impl = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, reserveAgentLaunch, finishAgentLaunch, clock: Date.now, ...options }
   if (isHeadlessFactorySession(env)) return idle("headless_session", false)
   if (env.DESK_FACTORY_HEADLESS_EVALUATOR !== undefined && !ON.has(env.DESK_FACTORY_HEADLESS_EVALUATOR.trim().toLowerCase())) return idle("disabled")
@@ -206,7 +216,7 @@ async function runContextStep(env, options, requestPolicy) {
   const deadline = new Date(options.deadline).getTime()
   if (!Number.isFinite(now) || !Number.isFinite(deadline)) throw Object.assign(new TypeError("runTaskContextStep: Pass a valid now and deadline"), { code: "context_run_runtaskcontextstep_pass_a_valid_now" })
   const status = await readStatus(env)
-  const waiting = (await runnableContextWork(env, status, now, requestPolicy !== null)).filter(work => requestPolicy === null ||
+  const waiting = (await runnableContextWork(env, status, now, { requested: requestPolicy !== null, seams })).filter(work => requestPolicy === null ||
     work.store.toLowerCase() === requestPolicy.store.toLowerCase() && work.job === requestPolicy.job)
   if (waiting.length === 0) return idle("no_context_waiting")
   const version = deskVersion(env)
@@ -218,9 +228,6 @@ async function runContextStep(env, options, requestPolicy) {
   jobs.sort((left, right) => Number(right.phase === "privacy") - Number(left.phase === "privacy") || left.job.localeCompare(right.job))
   const selected = jobs.filter((work) => work.phase === jobs[0].phase).slice(0, MAX_BATCH)
   if (impl.clock() + HEADLESS_TIMEOUT_MS > deadline) return idle("no_time_for_a_run", false)
-  const quota = witnessedEvaluationQuota(status, now)
-  if (quota === "clock_regressed" || requestPolicy !== null && quota === "witness_invalid" ||
-      requestPolicy === null && ["quota_exhausted", "window_protected"].includes(quota)) return idle("budget_exhausted")
   if (billingVariableBlocks(env)) return idle("disabled_would_bill", false)
   const cli = impl.findAgentCli({ env })
   if (cli === null) return idle("no_agent_cli", false)
@@ -253,32 +260,28 @@ async function runContextStep(env, options, requestPolicy) {
   }
   if (!await qualify(sourceOptions)) return idle("context_source_unqualified", false)
   if (impl.clock() + HEADLESS_TIMEOUT_MS > deadline) return idle("no_time_for_a_run", false)
-  if (requestPolicy !== null) {
-    const safety = await checkRequestedLaunchState(env, { now })
-    if (safety.state !== "ok") return idle(safety.state, false)
-  }
   const phase = selected[0].phase
   const reservation = requestPolicy === null
-    ? await impl.reserveAgentLaunch(env, { kind: "evaluate", generation: null, now, legacyEvaluator: status.evaluator })
+    ? await impl.reserveAgentLaunch(env, { now })
     : await requestPolicy.reserve(phase)
-  if (reservation.state !== "reserved") return idle("budget_exhausted")
+  if (reservation.state !== "reserved") return idle(reservation.state)
   const briefs = []
   const logDirs = new Set(selectedDirs)
   const runFiles = new Map()
   let run
   let requested = false
   let sourceQualified = true
+  const claim = await claimNow()
   try {
     for (const work of selected) {
       const token = randomBytes(8).toString("hex")
       const claimed = await updateTaskContextState(env, work.store, work.job, (state) => {
-        if (state.basis !== work.basis || state.phase !== phase || !due({ ...work, state }, now)) return state
+        if (state.basis !== work.basis || state.phase !== phase || !due({ ...work, state }) || ![null, work.ended].includes(claimIn(state.run)?.step ?? null)) return state
         return {
-          ...state, attempts: { ...state.attempts, [phase]: state.attempts[phase] + 1 },
-          last_attempts: { ...state.last_attempts, [phase]: new Date(now).toISOString() }, run: token,
+          ...state, attempts: { ...state.attempts, [phase]: state.attempts[phase] + 1 }, run: claim,
         }
       })
-      if (claimed.run !== token) continue
+      if (claimIn(claimed.run)?.step !== claim.step) continue
       const outputName = `${token}.${phase}.json`
       const input = structuredClone(work.source)
       const outline = await evidenceOutline(env, work)
@@ -339,10 +342,11 @@ async function runContextStep(env, options, requestPolicy) {
       }
     }
   } finally {
-    const finished = { token: reservation.token, state: run?.state === "ran" ? "ran" : !requested ? "not_started" : "failed", now: impl.clock() }
-    if (requestPolicy === null) await impl.finishAgentLaunch(env, finished)
-    else await requestPolicy.finish(finished)
+    if (requestPolicy !== null) await requestPolicy.finish({ token: reservation.token, state: run?.state === "ran" ? "ran" : !requested ? "not_started" : "failed" })
+    else if (!requested) await impl.finishAgentLaunch(env, { token: reservation.token })
   }
+  const quota = run.state === "quota_reached"
+  if (quota && requestPolicy === null) await impl.finishAgentLaunch(env, { token: reservation.token, quotaAt: impl.clock() })
   let accepted = 0
   let refused = 0
   if (run.state === "ran" && sourceQualified) {
@@ -355,9 +359,17 @@ async function runContextStep(env, options, requestPolicy) {
       else refused += 1
     }
   } else refused = briefs.length
+  // The outcome is in: the claim goes. The usage limit, or a failure before the model worked, ended the run, not the work: that attempt is taken back.
+  const unreached = neverReachedModel(run)
+  for (const work of briefs) {
+    await updateTaskContextState(env, work.store, work.job, (state) => claimIn(state.run)?.step !== claim.step ? state : {
+      ...state, run: null, ...(quota || unreached ? { attempts: work.state.attempts } : {}),
+    })
+  }
+  if (requestPolicy === null && requested && !quota) await impl.finishAgentLaunch(env, { token: reservation.token, ...(accepted > 0 ? { accepted: true } : { endedAt: impl.clock() }) })
   const output = {
-    ok: sourceQualified && run.state === "ran" && refused === 0,
-    result: !sourceQualified ? "context_source_unqualified" : run.state === "ran" ? "context_ran" : run.state,
+    ok: quota || sourceQualified && run.state === "ran" && refused === 0,
+    result: !quota && !sourceQualified ? "context_source_unqualified" : run.state === "ran" ? "context_ran" : run.state,
     launched: requested, accepted, refused,
   }
   if (requestPolicy !== null) output.cost_usd = Number.isFinite(run.cost_usd) && run.cost_usd >= 0 ? run.cost_usd : null
@@ -366,6 +378,10 @@ async function runContextStep(env, options, requestPolicy) {
     context_evaluation: {
       at: new Date(impl.clock()).toISOString(), phase, result: output.result, accepted, refused,
       cost_usd: Number.isFinite(run.cost_usd) && run.cost_usd >= 0 ? run.cost_usd : null,
+      // Runs since the last accepted one that never reached the model, and why the last did not: session start says it. It holds nothing.
+      given_back: accepted > 0 ? null
+        : unreached ? { count: (current.context_evaluation?.given_back?.count ?? 0) + 1, reason: run.detail }
+          : current.context_evaluation?.given_back ?? null,
     },
   }))
   return output

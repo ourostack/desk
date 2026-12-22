@@ -138,7 +138,7 @@ test("the record has exactly the contract's keys, every number is a Count, and a
   assert.deepEqual(keysOf(loop.unsigned_deliveries), ["count", "oldest_age_days"])
   assert.deepEqual(keysOf(loop.alarms), ["andon_open", "desk_problems_open", "loop_alarms_open", "store_build_failing"])
   assert.deepEqual(keysOf(loop.evaluator), ["expired_total", "gave_up", "headless", "label_lag_alarm_minutes", "label_lag_minutes", "labels_quarantined", "oldest_wait_days", "unlabeled_finished", "unlabeled_unsupported", "waiting"])
-  assert.deepEqual(keysOf(loop.evaluator.headless), ["accepted_today", "cap_per_day", "cost_usd_today", "jobs_today", "rejected_today", "state"])
+  assert.deepEqual(keysOf(loop.evaluator.headless), ["accepted_today", "cost_usd_today", "jobs_today", "rejected_today", "state"])
   assert.deepEqual(keysOf(loop.reconcile), ["desks", "last_ran_at", "mismatches", "report_link_unavailable", "store_side", "window_days"])
   assert.deepEqual(keysOf(loop.steps), [...STEPS].sort())
   assert.deepEqual(keysOf(loop.steps.route), ["expected_interval_hours", "failures", "last_ok_at", "last_ran_at", "last_result", "runs", "stale"])
@@ -411,7 +411,7 @@ test("headless_blocked opens only after 2 consecutive blocked days and only for 
     await setStatus(ctx, evaluator({}, { state, blocked_days: 5 }))
     assert.deepEqual((await measure(ctx)).spy.calls[0].present, ["headless_blocked"], state)
   }
-  for (const state of ["disabled_would_bill", "disabled", "budget_exhausted", "idle", "ran"]) {
+  for (const state of ["disabled_would_bill", "disabled", "quota_reached", "launch_burst", "idle", "ran"]) {
     await setStatus(ctx, evaluator({}, { state, blocked_days: 9 }))
     assert.deepEqual((await measure(ctx)).spy.calls[0].present, [], state)
     assert.equal((await readStatus(ctx.env)).loop.health.evaluator.headless.state, state)
@@ -421,7 +421,7 @@ test("headless_blocked opens only after 2 consecutive blocked days and only for 
 test("the headless block: today's numbers count only for today's UTC day, and cost is measured only when no run went unreported", () => scratch(async (ctx) => {
   await setStatus(ctx, evaluator())
   let hl = (await build(ctx)).evaluator.headless
-  assert.deepEqual(hl, { state: "ran", jobs_today: M(2), cap_per_day: M(30), accepted_today: M(1), rejected_today: M(1), cost_usd_today: M(0.5) })
+  assert.deepEqual(hl, { state: "ran", jobs_today: M(2), accepted_today: M(1), rejected_today: M(1), cost_usd_today: M(0.5) })
   await setStatus(ctx, evaluator({}, { day: "2026-10-04" }))
   hl = (await build(ctx)).evaluator.headless
   assert.deepEqual([hl.jobs_today, hl.accepted_today, hl.rejected_today, hl.cost_usd_today], [M(0), M(0), M(0), M(0)])
@@ -450,7 +450,7 @@ test("no evaluator record: every evaluator number is not_recorded and the state 
   assert.deepEqual(summary, {
     waiting: U("not_recorded"), oldest_wait_days: U("not_recorded"), expired_total: U("not_recorded"), labels_quarantined: U("not_recorded"), gave_up: U("not_recorded"),
     label_lag_minutes: U("not_recorded"), unlabeled_finished: U("not_recorded"), unlabeled_unsupported: U("not_recorded"), label_lag_alarm_minutes: M(60),
-    headless: { state: "unavailable", jobs_today: U("not_recorded"), cap_per_day: M(30), accepted_today: U("not_recorded"), rejected_today: U("not_recorded"), cost_usd_today: U("not_recorded") },
+    headless: { state: "unavailable", jobs_today: U("not_recorded"), accepted_today: U("not_recorded"), rejected_today: U("not_recorded"), cost_usd_today: U("not_recorded") },
   })
   await setStatus(ctx, { evaluator: "x" })
   assert.equal((await build(ctx)).evaluator.headless.state, "unavailable")
@@ -745,8 +745,8 @@ test("on a machine whose evaluator cannot run, the lag is shown but raises no la
     assert.deepEqual(loop.evaluator.label_lag_minutes, M(600), state)
     assert.deepEqual(loopAlarms(loop).filter((alarm) => alarm.name === "label_lag"), [], state)
   }
-  await setStatus(ctx, evaluator({ lag: { at: TIME, unlabeled_jobs: 1, oldest_finished_at: MINUTES_AGO(600) } }, { state: "budget_exhausted" }))
-  assert.equal(loopAlarms(await build(ctx)).some((alarm) => alarm.name === "label_lag"), true, "a spent ceiling still raises it")
+  await setStatus(ctx, evaluator({ lag: { at: TIME, unlabeled_jobs: 1, oldest_finished_at: MINUTES_AGO(600) } }, { state: "launch_burst" }))
+  assert.equal(loopAlarms(await build(ctx)).some((alarm) => alarm.name === "label_lag"), true, "a held burst still raises it")
 }))
 
 test("a lag over an hour raises loop_alarm:label_lag, an hour exactly does not, and an unreadable lag is neither raised nor cleared", () => scratch(async (ctx) => {

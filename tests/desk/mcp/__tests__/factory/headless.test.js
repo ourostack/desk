@@ -15,13 +15,12 @@ import {
   HEADLESS_ARGV,
   HEADLESS_BUDGET_USD,
   HEADLESS_TIMEOUT_MS,
-  MAX_HEADLESS_JOBS_PER_DAY,
   CHILD_ENV_ALLOW,
   childEnvironment,
   billingVariableBlocks,
   findAgentCli,
   hostSupported,
-  probeSignIn,
+  neverReachedModel, probeSignIn,
   resolveLaunch,
   runHeadless,
 } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
@@ -95,7 +94,6 @@ const baseOpts = (over = {}) => ({
 
 test("constants are the named values", () => {
   assert.equal(HEADLESS_BUDGET_USD, 1)
-  assert.equal(MAX_HEADLESS_JOBS_PER_DAY, 30)
   assert.equal(HEADLESS_TIMEOUT_MS, 900000)
   assert.equal(CHILD_ENV_ALLOW.prefixes.includes("LC_"), true)
   assert.equal(CHILD_ENV_ALLOW.names.includes("CLAUDE_CONFIG_DIR"), true)
@@ -648,6 +646,36 @@ test("the budget subtype is detected whether or not is_error is set", async () =
   assert.deepEqual(out, { state: "budget_exceeded", cost_usd: 1.01, detail: null })
   const bare = await runHeadless(baseOpts({ spawn: fakeSpawn(status({ subtype: "error_max_budget_usd" })) }))
   assert.equal(bare.state, "budget_exceeded")
+})
+
+test("a run the subscription's usage limit ended is quota_reached, by its status or its message, and keeps the cost", async () => {
+  const limited = [
+    { is_error: true, subtype: "success", api_error_status: 429, result: "Request rejected (429)", total_cost_usd: 0.1 },
+    { is_error: true, subtype: "success", result: "You've hit your session limit \u00b7 resets 3:45pm", total_cost_usd: 0.1 },
+    { is_error: true, subtype: "success", api_error_status: null, result: "You\u2019ve hit your weekly limit", total_cost_usd: 0.1 },
+  ]
+  for (const output of limited) assert.deepEqual(await runHeadless(baseOpts({ spawn: fakeSpawn(status(output, 1)) })), { state: "quota_reached", cost_usd: 0.1, detail: null })
+  const others = [{ is_error: true, api_error_status: 500 }, { is_error: true, result: "The task mentions a rate limit" }]
+  for (const output of others) assert.equal((await runHeadless(baseOpts({ spawn: fakeSpawn(status(output, 1)) }))).detail, "agent_error")
+  const answered = await runHeadless(baseOpts({ spawn: fakeSpawn(status({ ...okRun, result: "You've hit your session limit" })) }))
+  assert.equal(answered.state, "ran", "an answer that only says so is an answer")
+})
+
+test("an error with no model turn is told apart by the CLI's own numbers", async () => {
+  const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const detail = async (output) => (await runHeadless(baseOpts({ spawn: fakeSpawn(status({ is_error: true, subtype: "success", ...output }, 1)) }))).detail
+  // As Claude Code 2.1.355 answers with no network, and with a sign-in the service refuses.
+  assert.equal(await detail({ num_turns: 1, api_error_status: null, usage }), "no_model_turn")
+  assert.equal(await detail({ num_turns: 1, api_error_status: 401, usage }), "no_model_turn")
+  assert.equal(await detail({ num_turns: 0 }), "no_model_turn")
+  assert.equal(await detail({ num_turns: 4, usage: { ...usage, output_tokens: 12 } }), "agent_error", "the model worked before the error")
+  assert.equal(await detail({ num_turns: 1, usage: { ...usage, input_tokens: 9 } }), "agent_error")
+  assert.equal(await detail({ num_turns: 1 }), "agent_error", "with no usage reported nothing is known")
+})
+
+test("only a failure before the model worked is one that never reached it", () => {
+  for (const detail of ["work_dir_missing", "callback_failed", "spawn_error", "no_model_turn"]) assert.equal(neverReachedModel({ state: "failed", detail }), true)
+  for (const run of [{ state: "failed", detail: "agent_error" }, { state: "failed", detail: "output_unparsable" }, { state: "timeout", detail: null }, { state: "ran", detail: null }]) assert.equal(neverReachedModel(run), false)
 })
 
 test("ran only on a positive success; every other shape is failed with a stable detail", async () => {

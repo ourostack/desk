@@ -60,7 +60,6 @@ function fakes(log, { clock, over = {} } = {}) {
     return over[key]?.result ?? { ok: true, result: "done" }
   }
   const impls = {
-    consumeContinuation: async () => ({ state: "unknown_token" }),
     evaluate: selfRecording("evaluate"), routeIssues: collector("routeIssues"), routeLocal: collector("routeLocal"),
     mirror: selfRecording("mirror"), reconcile: selfRecording("reconcile"), verify: selfRecording("verify"), measure: selfRecording("measure"),
     // The kick that drains the queue never starts a process in a test.
@@ -347,7 +346,7 @@ test("inside the gap, the evaluator step runs again while the queue drains, and 
   const now = Date.now()
   const log = []
   await recordStep(ctx.env, "evaluate", { ok: true, result: "ran", now: new Date(now - 60 * 1000) })
-  await updateStatus(ctx.env, (current) => ({ ...current, evaluator: { ready_now: 1, ready_later: 0, accepted_last_step: 1, headless: { day: new Date(now).toISOString().slice(0, 10), jobs: 1 } } }))
+  await updateStatus(ctx.env, (current) => ({ ...current, evaluator: { ready_now: 1, accepted_last_step: 1, headless: { day: new Date(now).toISOString().slice(0, 10), jobs: 1 } } }))
   await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: fakes(log), clock: () => now })
   assert.equal(names(log).includes("evaluate"), true)
   const drained = []
@@ -392,7 +391,7 @@ test("a damaged status file moved aside by the real reader stops the run, runs n
   assert.deepEqual(log, [])
   assert.ok(Object.values(outcome.steps).every((code) => code === "not_started"))
   assert.equal((await readStatus(ctx.env)).loop.worker.result, "status_reset")
-  assert.equal((await run(ctx, log)).result, "completed", "the evaluator itself rests for the day (see loop_status_reset.test.js); the worker does not stop twice")
+  assert.equal((await run(ctx, log)).result, "completed", "the next run goes on; the worker does not stop twice")
 }))
 
 test("every outcome is recorded as loop.worker { at, result, since } and since keeps the start of a repeated result", () => scratch(async (ctx) => {
@@ -671,33 +670,6 @@ test("requests that cannot be read make nothing due early", () => scratch(async 
   const log = []
   const outcome = await run(ctx, log, { clock: clock.read })
   assert.equal(outcome.steps.evaluate, "skipped")
-}))
-
-test("a continuation an earlier Desk left is consumed and removed, and only a consumed one makes the evaluator due", () => scratch(async (ctx) => {
-  const clock = fakeClock()
-  for (const [state, ran] of [["consumed", true], ["unknown_token", false]]) {
-    await fs.rm(path.join(await factoryStateRoot(ctx.env), "status.json"), { force: true })
-    await recordStep(ctx.env, "evaluate", { ok: true, result: "done", now: new Date(clock.now - MINUTE) })
-    const token = { serial: 1 }
-    await updateStatus(ctx.env, (current) => ({ ...current, loop: { ...current.loop, evaluation_continuation: token } }))
-    const log = []
-    const offered = []
-    const impls = fakes(log)
-    impls.consumeContinuation = async (env, options) => { offered.push(options.token); return { state } }
-    const outcome = await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", clock: clock.read, impls })
-    assert.deepEqual(offered, [token], state)
-    assert.equal(outcome.steps.evaluate, ran ? "done" : "skipped", state)
-    assert.equal((await readStatus(ctx.env)).loop.evaluation_continuation, undefined, "a token is offered once")
-  }
-  // A different token that took its place meanwhile is not this worker's to remove.
-  await updateStatus(ctx.env, (current) => ({ ...current, loop: { ...current.loop, evaluation_continuation: { serial: 1 } } }))
-  const impls = fakes([])
-  impls.consumeContinuation = async (env) => {
-    await updateStatus(env, (current) => ({ ...current, loop: { ...current.loop, evaluation_continuation: { serial: 2 } } }))
-    return { state: "unknown_token" }
-  }
-  await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", clock: clock.read, impls })
-  assert.deepEqual((await readStatus(ctx.env)).loop.evaluation_continuation, { serial: 2 })
 }))
 
 test("a desk that has not opted in records nothing for the loop worker", async () => {

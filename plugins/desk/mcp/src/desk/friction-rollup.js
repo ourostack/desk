@@ -381,6 +381,7 @@ export async function scanOpenFriction({
     unreadable,
     truncated: cardsRead.truncated || filesNotRead > 0,
     files_not_read: filesNotRead,
+    cards_not_read: cardsRead.not_read,
     skipped,
     too_large_files: tooLargeFiles,
   }
@@ -1005,9 +1006,12 @@ export async function rollupFriction({
   if (scanned.files_not_read > 0) {
     warnings.push(`${scanned.files_not_read} friction file(s) past the limit of ${maxFiles} were not read, so every count here is too low; archive resolved entries, then call friction_rollup again.`)
   }
+  if (scanned.cards_not_read > 0) {
+    warnings.push(`${scanned.cards_not_read} improvement card file(s) past the limit of ${MAX_CARD_FILES} were not read, so a cluster shown here may already have a card; archive finished cards, then call friction_rollup again.`)
+  }
   const warningFields = {
     ...(warnings.length > 0 ? { warnings, skipped: scanned.skipped } : {}),
-    ...(scanned.truncated ? { truncated: true, files_not_read: scanned.files_not_read } : {}),
+    ...(scanned.truncated ? { truncated: true, files_not_read: scanned.files_not_read, cards_not_read: scanned.cards_not_read } : {}),
   }
 
   let reconciledStates = null
@@ -1190,6 +1194,6 @@ export async function frictionBacklogSummary({ deskRoot, personPrefix = "", now 
     open_entries: clustered.totals.open_entries,
     clusters_ready: clustered.totals.clusters_ready,
     drain_due: clustered.drain_due,
-    ...(scanned.truncated ? { truncated: true, files_not_read: scanned.files_not_read } : {}),
+    ...(scanned.truncated ? { truncated: true, files_not_read: scanned.files_not_read, cards_not_read: scanned.cards_not_read } : {}),
   }
 }

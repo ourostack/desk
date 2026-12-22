@@ -14,10 +14,11 @@ import { runEvaluatorStep } from "../../../../../plugins/desk/mcp/src/factory/ev
 import { runLoopWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker.js"
 import { evaluateDue } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { STOP_FACTS_BINDING_VERSION } from "../../../../../plugins/desk/mcp/src/factory/evaluate-run.js"
-import { HEADLESS_TIMEOUT_MS, MAX_HEADLESS_JOBS_PER_DAY } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
-import { LEDGER_FILE, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/headless-ledger.js"
-import { labelsBootCheck } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
+import { HEADLESS_TIMEOUT_MS } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
+import { BURST_LAUNCHES, LAUNCHES_FILE, QUOTA_WAIT_MS, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
+import { labelsBootCheck, labelsLine, loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { factoryStateRoot, listEvaluationRequests, readStatus, requestEvaluation, setConsent, updateStatus, writeLocalFacts, writeLocalLabels, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { indexJob } from "./_index_helper.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -45,17 +46,9 @@ async function scratch(run) {
 const hex = (index) => `${String(index).padStart(2, "0")}${"ab".repeat(15)}`
 const sessionId = (index) => `3b0c1f5e-8a1d-4c2e-9f3a-${String(index).padStart(12, "0")}`
 
-// The evaluator record a machine that ran the evaluator step before the shared launch ledger leaves behind: from an earlier UTC day, so
-// the ledger's first migration starts today at zero. Without it the migration has no evidence and counts today as spent.
-const LEGACY_EVALUATOR = { headless: { state: "idle", day: "2000-01-01", jobs: 0 } }
-async function seedLegacy(env) {
-  await updateStatus(env, (current) => (current.evaluator === undefined ? { ...current, evaluator: structuredClone(LEGACY_EVALUATOR) } : current))
-}
-
 // A finished job with one session on `host`; its evaluation request is recorded.
 async function seedJob(env, base, index, { host = "claude-code", hosts = [host] } = {}) {
   await setConsent(env, { store: STORE, contribute: true })
-  await seedLegacy(env)
   const job = hex(index)
   for (const [offset, sessionHost] of hosts.entries()) {
     const facts = structuredClone(LOCAL)
@@ -142,9 +135,9 @@ test("a ready job runs the headless runner once, its answer is accepted and the 
   assert.deepEqual(evaluator, {
     expired_total: 0,
     gave_up: 0,
+    given_back: [],
     waiting: 0,
     ready_now: 0,
-    ready_later: 0,
     accepted_last_step: 1,
     scan_ms: evaluator.scan_ms,
     headless: {
@@ -159,7 +152,6 @@ test("a ready job runs the headless runner once, its answer is accepted and the 
       deferred_jobs: 0,
       deferred_reason: null,
       blocked_days: 0,
-      ledger: null,
     },
     lag: { at: new Date(DAY0).toISOString(), unlabeled_jobs: 0, oldest_finished_at: null, unsupported_jobs: [], gave_up_jobs: [] },
   })
@@ -182,39 +174,18 @@ test("a step with no jobs waiting says so, runs and probes nothing, and records 
   assert.equal((await readStatus(env)).loop.steps.evaluate.last_result, "no_jobs_waiting")
 }))
 
-test("the job past the shared ceiling is not run and the state is budget_exhausted; the next day it runs", () => scratch(async (env, base) => {
-  // 27 jobs already ran today (a step records its counts after every job), and two more are waiting. At noon the two windows still ahead
-  // hold one triage opportunity each, so evaluation may reach 28 of the day's 30 shared launches.
-  await seedJob(env, base, 1)
-  await seedJob(env, base, 2)
+test("no count stops a day's runs: the 31st runs as the first did, and a day count that cannot be read stops nothing", () => scratch(async (env, base) => {
   const today = new Date(DAY0).toISOString().slice(0, 10)
-  await updateStatus(env, (current) => ({ ...current, evaluator: { headless: { day: today, jobs: MAX_HEADLESS_JOBS_PER_DAY - 3, accepted: MAX_HEADLESS_JOBS_PER_DAY - 3 } } }))
-  const options = seams()
-  assert.deepEqual(await step(env, options), { ok: true, result: "budget_exhausted" })
-  assert.equal(options.runHeadless.calls.length, 1, "one more job fits under the cap")
-  let evaluator = await evaluatorOf(env)
-  assert.equal(evaluator.headless.state, "budget_exhausted")
-  assert.equal(evaluator.headless.ledger, "window_protected")
-  assert.equal(evaluator.headless.jobs, MAX_HEADLESS_JOBS_PER_DAY - 2)
-  assert.equal(evaluator.headless.accepted, MAX_HEADLESS_JOBS_PER_DAY - 2)
-  assert.equal(evaluator.waiting, 1)
-  assert.equal(evaluator.headless.deferred_jobs, 1)
-  assert.equal(evaluator.headless.deferred_reason, null, "a spent cap is its own state, not a lack of time")
-  assert.equal(evaluator.headless.blocked_days, 1)
-  assert.equal(options.probes.length, 1, "the sign-in is probed once per step")
-
-  const again = seams()
-  assert.deepEqual(await step(env, again), { ok: true, result: "budget_exhausted" })
-  assert.equal(again.runHeadless.calls.length, 0, "the seventh job is not run")
-  assert.equal(again.probes.length, 0)
-
-  const next = seams({ now: DAY0 + DAY })
-  assert.deepEqual(await step(env, next), { ok: true, result: "ran" })
-  assert.equal(next.runHeadless.calls.length, 1)
-  evaluator = await evaluatorOf(env)
-  assert.equal(evaluator.headless.jobs, 1, "a new UTC day starts the counts again")
-  assert.equal(evaluator.headless.accepted, 1)
-  assert.equal(evaluator.waiting, 0)
+  let index = 0
+  for (const headless of [undefined, { day: today, jobs: 30, accepted: 30 }, { day: today, jobs: "many" }, { day: "someday" }, "garbage"]) {
+    await seedJob(env, base, ++index)
+    await updateStatus(env, (current) => ({ ...current, evaluator: { headless } }))
+    assert.deepEqual(await step(env, seams()), { ok: true, result: "ran" }, JSON.stringify(headless))
+    assert.equal((await evaluatorOf(env)).headless.jobs, headless?.jobs === 30 ? 31 : 1)
+  }
+  await seedJob(env, base, ++index)
+  await step(env, seams({ now: DAY0 + DAY }))
+  assert.equal((await evaluatorOf(env)).headless.jobs, 1, "a new UTC day starts the counts again")
 }))
 
 for (const state of ["no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown"]) {
@@ -249,7 +220,7 @@ test("a blocked day counts once however often the step runs, counts again the ne
   assert.equal(evaluator.headless.blocked_days, 0)
 }))
 
-test("a rejected answer is counted, retried the next day, and after 3 attempts the job is given up and no longer run", () => scratch(async (env, base) => {
+test("a rejected answer is counted, retried the same day, and after 3 attempts the job is given up and no longer run", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   const nothing = () => seams({ runHeadless: fakeRunner(() => ({ state: "ran", cost_usd: 0.1 }), { write: false }) })
   let options = { ...nothing(), now: DAY0 }
@@ -260,17 +231,8 @@ test("a rejected answer is counted, retried the next day, and after 3 attempts t
   assert.equal(evaluator.waiting, 1)
   assert.equal(evaluator.gave_up, 0)
 
-  options = { ...nothing(), now: DAY0 + 1000 }
-  assert.deepEqual(await step(env, options), { ok: true, result: "none_could_run" }, "not retried the same day")
-  assert.equal(options.runHeadless.calls.length, 0)
-  evaluator = await evaluatorOf(env)
-  assert.equal(evaluator.headless.state, "idle")
-  assert.equal(evaluator.headless.deferred_jobs, 1)
-  assert.equal(evaluator.headless.deferred_reason, null, "a job already tried today waits by rule, not for lack of time")
-  assert.equal(evaluator.waiting, 1)
-
-  for (const day of [1, 2]) {
-    options = { ...nothing(), now: DAY0 + day * DAY }
+  for (const hour of [1, 2]) {
+    options = { ...nothing(), now: DAY0 + hour * HOURS }
     assert.equal((await step(env, options)).result, "ran")
     assert.equal(options.runHeadless.calls.length, 1)
   }
@@ -282,6 +244,7 @@ test("a rejected answer is counted, retried the next day, and after 3 attempts t
   evaluator = await evaluatorOf(env)
   assert.equal(evaluator.gave_up, 1)
   assert.equal(evaluator.waiting, 1)
+  assert.equal(evaluator.headless.state, "idle")
   assert.equal(evaluator.headless.jobs, 0)
 }))
 
@@ -354,10 +317,10 @@ test("two steps at once run each job once, and both runs stay in the day's count
   assert.equal(new Set(jobs).size, 2, "no job ran twice")
   const status = await readStatus(env)
   assert.equal(status.evaluator.headless.jobs, 2)
-  assert.deepEqual(Object.keys(status.loop.evaluate.attempts).sort(), [...jobs].sort())
+  assert.deepEqual(status.loop.evaluate.attempts, {}, "both are labeled and their requests cleared")
 }))
 
-test("a job another step claims after this one read the status is passed over before anything is launched", () => scratch(async (env, base) => {
+test("a job another step labeled after this one read the status is passed over before anything is launched", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   const inner = seams()
   // The probe comes after the sweep and before the claim.
@@ -368,6 +331,7 @@ test("a job another step claims after this one read the status is passed over be
   const { headless } = await evaluatorOf(env)
   assert.equal(headless.jobs, 1)
   assert.equal(headless.deferred_jobs, 1)
+  assert.deepEqual(await launches(env), [])
 }))
 
 
@@ -383,8 +347,6 @@ test("DESK_FACTORY_HEADLESS_EVALUATOR=0 records disabled and runs nothing, but s
   assert.equal(evaluator.expired_total, 1)
 
   await seedJob(env, base, 2)
-  // The disabled step dated its record 31 days ahead; the shared ledger would refuse to migrate from a record dated after its clock.
-  await setEvaluator(env, structuredClone(LEGACY_EVALUATOR))
   const live = seams({ now: DAY0 + DAY })
   await step({ ...env, DESK_FACTORY_HEADLESS_EVALUATOR: "1" }, live)
   assert.equal(live.runHeadless.calls.length, 1, "any other value leaves the evaluator on")
@@ -581,7 +543,7 @@ test("the status record holds only codes, counts and the cost number; per-job bo
   assert.deepEqual(strings.filter((text) => text.includes("/") || /[0-9a-f]{32}/u.test(text)), [])
   assert.equal(JSON.stringify(status.evaluator).includes(jobs[0]), false, "no job ID in the evaluator object")
   assert.deepEqual(Object.keys(status.loop.evaluate.attempts).sort(), [...jobs].sort())
-  assert.deepEqual(status.loop.evaluate.attempts[jobs[0]], { attempts: 1, last_day: new Date(DAY0).toISOString().slice(0, 10) })
+  assert.deepEqual(status.loop.evaluate.attempts[jobs[0]], { attempts: 1 })
 
   // A job whose request is gone drops out of the bookkeeping.
   const root = await factoryStateRoot(env)
@@ -628,8 +590,7 @@ test("the runner is told the folder of each session log the briefs name", () => 
 
 const TODAY = new Date(DAY0).toISOString().slice(0, 10)
 const dayOf = (offsetDays) => new Date(DAY0 + offsetDays * DAY).toISOString().slice(0, 10)
-// With no evaluator given, the legacy record from an earlier day stands in, so the shared ledger's migration has its evidence.
-const setEvaluator = (env, evaluator, loop) => updateStatus(env, (current) => ({ ...current, evaluator: evaluator ?? structuredClone(LEGACY_EVALUATOR), ...(loop === undefined ? {} : { loop: { ...(current.loop ?? {}), ...loop } }) }))
+const setEvaluator = (env, evaluator, loop) => updateStatus(env, (current) => ({ ...current, evaluator, ...(loop === undefined ? {} : { loop: { ...(current.loop ?? {}), ...loop } }) }))
 
 test("a run is counted as started before it starts: the day's count and the attempt are saved first", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
@@ -640,19 +601,83 @@ test("a run is counted as started before it starts: the day's count and the atte
     return { state: "ran", cost_usd: 0.4 }
   }) })
   await step(env, options)
-  assert.deepEqual(seen, { jobs: 1, attempts: { attempts: 1, last_day: TODAY }, cost: null })
+  assert.equal(typeof seen.attempts.run.step, "string")
+  delete seen.attempts.run
+  assert.deepEqual(seen, { jobs: 1, attempts: { attempts: 1 }, cost: null })
   assert.equal((await evaluatorOf(env)).headless.cost_usd, 0.4)
 }))
 
-test("a runner that throws still leaves the run counted, so the next step does not run the job again that day", () => scratch(async (env, base) => {
+test("a runner that throws leaves its attempt counted and the job free, so the next step runs it the same day", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   const first = seams({ runHeadless: async () => { throw new Error("boom") } })
   assert.deepEqual(await step(env, first), { ok: false, result: "step_error" })
   const evaluator = await evaluatorOf(env)
   assert.equal(evaluator.headless.jobs, 1)
   const second = seams()
-  assert.deepEqual(await step(env, second), { ok: true, result: "none_could_run" })
-  assert.equal(second.runHeadless.calls.length, 0)
+  assert.deepEqual(await step(env, second), { ok: true, result: "ran" })
+  assert.equal(second.runHeadless.calls.length, 1)
+  assert.equal((await evaluatorOf(env)).headless.jobs, 2)
+}))
+
+// A job another process's step claimed and never finished, as a killed worker leaves it.
+async function claimedElsewhere(env, job, { host = os.hostname(), pid = 4242, start = "then", at = Date.now(), attempts = 1 } = {}) {
+  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step: "other-step", host, pid, start, at } } } } } }))
+}
+
+test("a step crashes after claiming a job: the next step runs that job the same day", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  await claimedElsewhere(env, job)
+  const next = seams({ alive: () => false })
+  assert.deepEqual(await step(env, next), { ok: true, result: "ran" })
+  assert.equal(next.runHeadless.calls.length, 1)
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts, {}, "labeled, and no claim is left")
+}))
+
+test("a claim is taken over only from a step seen to have ended, and a job that keeps crashing is still given up", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  const old = Date.now() - 25 * HOURS
+  for (const [claim, now, runs, alive = true] of [
+    [{}, "then", 0],
+    [{}, "later", 1],
+    [{}, null, 0],
+    [{ start: null }, "then", 0],
+    // No claim ends by its age: with no start time to compare, it stands until its process is gone.
+    [{ at: old }, null, 0],
+    [{ at: old }, null, 1, false],
+    [{ at: old }, "then", 0],
+    [{ attempts: 3 }, "later", 0],
+  ]) {
+    await claimedElsewhere(env, job, claim)
+    const next = seams({ alive: () => alive, startOf: async () => now, runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null })), reserveAgentLaunch: async () => ({ state: "reserved", token: { id: "x", job } }) })
+    await step(env, next)
+    assert.equal(next.runHeadless.calls.length, runs, JSON.stringify([claim, now]))
+    const entry = (await readStatus(env)).loop.evaluate.attempts[job]
+    if (runs === 0) assert.equal(entry.run.step, "other-step", "a claim that stands is left as it was")
+    else assert.deepEqual(entry, { attempts: 2 })
+  }
+}))
+
+test("a claim written under another hostname is judged by its process here: a live writer keeps it, and a dead one does not", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  // This process's parent is a real live process, read the way Desk reads one.
+  const writer = { host: "renamed.local", pid: process.ppid, start: await readProcessStart(process.ppid) }
+  await claimedElsewhere(env, job, writer)
+  const live = seams()
+  assert.deepEqual(await step(env, live), { ok: true, result: "none_could_run" })
+  assert.equal(live.runHeadless.calls.length, 0)
+  const dead = seams({ alive: () => false })
+  assert.deepEqual(await step(env, dead), { ok: true, result: "ran" }, "taken over at once")
+  assert.equal(dead.runHeadless.calls.length, 1)
+}))
+
+test("a claim in a state folder copied from another machine has ended, whatever process has its id here", () => scratch(async (env, base) => {
+  for (const [index, now] of [[1, null], [2, "started here"]]) {
+    const job = await seedJob(env, base, index)
+    await claimedElsewhere(env, job, { host: "old-mac", start: "started there" })
+    const next = seams({ alive: () => now !== null, startOf: async () => now })
+    assert.deepEqual(await step(env, next), { ok: true, result: "ran" })
+    assert.deepEqual(next.runHeadless.calls.map((call) => call.job.job), [job])
+  }
 }))
 
 test("a run that never started (a blocked answer) is taken back out of the counts", () => scratch(async (env, base) => {
@@ -665,25 +690,6 @@ test("a run that never started (a blocked answer) is taken back out of the count
   assert.deepEqual(Object.values((await readStatus(env)).loop.evaluate.attempts).map((entry) => entry.attempts), [1], "only the job that ran keeps an attempt")
 }))
 
-test("a damaged day count means the day is spent; with no record at all the shared ledger has no evidence and spends the day too", () => scratch(async (env, base) => {
-  await seedJob(env, base, 1)
-  for (const headless of [{ day: TODAY, jobs: "many" }, { day: TODAY, jobs: -1 }, { day: TODAY }, { day: "someday", jobs: 0 }, {}, "garbage", 7]) {
-    await setEvaluator(env, { headless })
-    const options = seams()
-    assert.deepEqual(await step(env, options), { ok: true, result: "budget_exhausted" }, JSON.stringify(headless))
-    assert.equal(options.runHeadless.calls.length, 0)
-    const evaluator = await evaluatorOf(env)
-    assert.equal(evaluator.headless.jobs, MAX_HEADLESS_JOBS_PER_DAY)
-    assert.equal(evaluator.headless.day, TODAY)
-  }
-  await updateStatus(env, ({ evaluator, ...rest }) => rest)
-  const fresh = seams()
-  assert.equal((await step(env, fresh)).result, "budget_exhausted", "no record at all is no evidence: the ledger's first day starts spent")
-  assert.equal(fresh.runHeadless.calls.length, 0)
-  assert.equal((await evaluatorOf(env)).headless.ledger, "quota_exhausted")
-  assert.equal((await step(env, seams({ now: DAY0 + DAY }))).result, "ran", "the next UTC day is a normal one")
-}))
-
 test("a stored day that is earlier is a new day even when its counts are damaged", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   await setEvaluator(env, { headless: { day: dayOf(-1), jobs: "many" } })
@@ -691,30 +697,19 @@ test("a stored day that is earlier is a new day even when its counts are damaged
   assert.equal((await evaluatorOf(env)).headless.jobs, 1)
 }))
 
-test("a clock that moves backwards never gives the day a fresh budget", () => scratch(async (env, base) => {
+test("a clock set back starts no day's counts again", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
-  await seedJob(env, base, 2)
-  await setEvaluator(env, { headless: { day: dayOf(1), jobs: MAX_HEADLESS_JOBS_PER_DAY, accepted: 0, rejected: 0 } })
-  const spent = seams()
-  assert.deepEqual(await step(env, spent), { ok: true, result: "budget_exhausted" })
-  assert.equal(spent.runHeadless.calls.length, 0)
-  assert.equal((await evaluatorOf(env)).headless.day, dayOf(1), "the stored later day stands")
-
-  // Room in the evaluator's own later-day count is not room in the shared ledger: a record dated after the clock blocks its migration.
-  await setEvaluator(env, { headless: { day: dayOf(1), jobs: 2, accepted: 2, rejected: 0 } })
-  const room = seams()
-  assert.deepEqual(await step(env, room), { ok: true, result: "budget_exhausted" })
-  assert.equal(room.runHeadless.calls.length, 0)
-  const evaluator = await evaluatorOf(env)
-  assert.equal(evaluator.headless.ledger, "legacy_future_dated")
-  assert.equal(evaluator.headless.jobs, 2)
-  assert.equal(evaluator.headless.day, dayOf(1))
+  await step(env, seams({ now: DAY0 + DAY, runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null }), { write: false }) }))
+  const back = seams()
+  assert.deepEqual(await step(env, back), { ok: true, result: "ran" })
+  const { headless } = await evaluatorOf(env)
+  assert.deepEqual([headless.day, headless.jobs], [dayOf(1), 2], "the stored later day stands")
 }))
 
 test("damaged attempt bookkeeping fails closed: a damaged entry is a job at its limit", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
   const other = await seedJob(env, base, 2)
-  for (const attempts of [{ [job]: "bad", [other]: { attempts: 0, last_day: dayOf(-1) } }, { [job]: { attempts: "two", last_day: dayOf(-1) } }, { [job]: { attempts: -1, last_day: dayOf(-1) } }]) {
+  for (const attempts of [{ [job]: "bad", [other]: { attempts: 0 } }, { [job]: { attempts: "two" } }, { [job]: { attempts: -1 } }]) {
     await setEvaluator(env, undefined, { evaluate: { attempts } })
     const options = seams()
     await step(env, options)
@@ -730,25 +725,18 @@ test("damaged attempt bookkeeping fails closed: a damaged entry is a job at its 
   assert.equal((await evaluatorOf(env)).gave_up, 1)
 }))
 
-test("an attempt dated today, later than today or unreadable keeps the job from running today", () => scratch(async (env, base) => {
+test("a job an earlier Desk dated today runs today", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
-  for (const last_day of [dayOf(1), "never", 5, null]) {
-    await setEvaluator(env, undefined, { evaluate: { attempts: { [job]: { attempts: 1, last_day } } } })
-    const options = seams()
-    assert.deepEqual(await step(env, options), { ok: true, result: "none_could_run" }, String(last_day))
-    assert.equal(options.runHeadless.calls.length, 0)
-  }
-  await setEvaluator(env, undefined, { evaluate: { attempts: { [job]: { attempts: 1, last_day: dayOf(-1) } } } })
+  await setEvaluator(env, undefined, { evaluate: { attempts: { [job]: { attempts: 1, last_day: TODAY } } } })
   assert.equal((await step(env, seams())).result, "ran")
 }))
 
-test("a step that crosses UTC midnight starts the new day's count; no day starts more than the cap", () => scratch(async (env, base) => {
+test("a step that crosses UTC midnight starts the new day's count", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   await seedJob(env, base, 2)
   const nextMidnight = Math.floor(DAY0 / DAY) * DAY + DAY
   let clock = 0
-  // 28 ran today: at 23:59 the last window is still triage's, so one evaluation fits before midnight.
-  await setEvaluator(env, { headless: { day: TODAY, jobs: MAX_HEADLESS_JOBS_PER_DAY - 2, accepted: 0, rejected: 0 } })
+  await setEvaluator(env, { headless: { day: TODAY, jobs: 28, accepted: 0, rejected: 0 } })
   const options = seams({
     now: nextMidnight - 60 * 1000,
     clock: () => clock,
@@ -785,7 +773,7 @@ for (const [value, disabled] of [["0", true], [" 0 ", true], ["false", true], ["
 
 test("a blocked answer restores the job's earlier attempts exactly", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
-  const earlier = { attempts: 1, last_day: dayOf(-1) }
+  const earlier = { attempts: 1 }
   await setEvaluator(env, undefined, { evaluate: { attempts: { [job]: earlier } } })
   await step(env, seams({ runHeadless: fakeRunner(() => ({ state: "no_credentials", cost_usd: null })) }))
   assert.deepEqual((await readStatus(env)).loop.evaluate.attempts, { [job]: earlier })
@@ -1006,7 +994,7 @@ test("the step records how long its facts scan took, so the shrinking start wind
   assert.equal((await evaluatorOf(env)).scan_ms, 4000)
 }))
 
-test("a finished job whose share keeps growing in a session that stays open is labeled again at most once a UTC day", () => scratch(async (env, base) => {
+test("a finished job whose share keeps growing in a session that stays open is labeled again each time it grew, and not when it did not", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
   const name = `claude-code-${sessionId(10)}.json`
   const grown = async (minutes) => {
@@ -1023,16 +1011,12 @@ test("a finished job whose share keeps growing in a session that stays open is l
   const options = (day) => seams({ now: DAY0 + day * DAY, deskRoot: path.join(base, "desk"), runHeadless: fakeRunner((call) => { runs.push(day); return { state: "ran", cost_usd: 0.1 } }) })
   await step(env, options(0))
   assert.deepEqual(runs, [0], "labeled at its finish")
-  // The session runs on and is derived again twice the same day: the job's share grew, so it needs labels again, but it already ran today.
+  // The session runs on and is derived again the same day: the job's share grew, so it needs labels again.
   await grown(10)
-  await step(env, { ...options(0), now: DAY0 + 2 * 3600 * 1000 })
-  await grown(20)
-  await step(env, { ...options(0), now: DAY0 + 4 * 3600 * 1000 })
-  assert.deepEqual(runs, [0])
-  await step(env, options(1))
-  assert.deepEqual(runs, [0, 1], "once the next day")
-  await step(env, { ...options(1), now: DAY0 + DAY + 3600 * 1000 })
-  assert.deepEqual(runs, [0, 1], "and not again that day: its evidence has not changed")
+  await step(env, { ...options(0), now: DAY0 + 2 * HOURS })
+  assert.deepEqual(runs, [0, 0], "again the same day")
+  for (const hour of [3, 4]) await step(env, { ...options(0), now: DAY0 + hour * HOURS })
+  assert.deepEqual(runs, [0, 0], "its evidence has not changed, so accepted labels never bring it back")
   assert.equal((await evaluatorOf(env)).gave_up, 0)
   assert.ok(name)
 }))
@@ -1045,9 +1029,9 @@ test("a job whose unlabeled session the runner cannot label is named apart and n
   assert.deepEqual(options.runHeadless.calls.map((call) => call.job.job), [mixed])
   const evaluator = await evaluatorOf(env)
   assert.deepEqual(evaluator.lag, { at: new Date(DAY0).toISOString(), unlabeled_jobs: 0, oldest_finished_at: null, unsupported_jobs: [mixed, copilot], gave_up_jobs: [] })
-  assert.deepEqual([evaluator.waiting, evaluator.ready_now, evaluator.ready_later], [2, 0, 0], "both wait, and neither can run here")
-  // The accepted run starts the job's attempts again, keeping today's date.
-  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[mixed], { attempts: 0, last_day: new Date(DAY0).toISOString().slice(0, 10) })
+  assert.deepEqual([evaluator.waiting, evaluator.ready_now], [2, 0], "both wait, and neither can run here")
+  // The accepted run starts the job's attempts again.
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[mixed], { attempts: 0 })
 }))
 
 test("a job at the attempt limit is named apart and never holds the lag, and an accepted run starts the count again", () => scratch(async (env, base) => {
@@ -1055,12 +1039,12 @@ test("a job at the attempt limit is named apart and never holds the lag, and an 
   const failing = seams({ runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null }), { write: false }) })
   for (const day of [0, 1]) await step(env, { ...failing, now: DAY0 + day * DAY })
   let evaluator = await evaluatorOf(env)
-  assert.deepEqual([evaluator.lag.unlabeled_jobs, evaluator.ready_now, evaluator.ready_later], [1, 0, 1], "tried today, so it runs again tomorrow")
+  assert.deepEqual([evaluator.lag.unlabeled_jobs, evaluator.ready_now], [1, 1], "a failed job is still ready")
   await step(env, { ...failing, now: DAY0 + 2 * DAY })
   evaluator = await evaluatorOf(env)
   assert.equal(evaluator.gave_up, 1)
   assert.deepEqual(evaluator.lag, { at: new Date(DAY0 + 2 * DAY).toISOString(), unlabeled_jobs: 0, oldest_finished_at: null, unsupported_jobs: [], gave_up_jobs: [job] })
-  assert.deepEqual([evaluator.ready_now, evaluator.ready_later], [0, 0])
+  assert.equal(evaluator.ready_now, 0)
 
   // A second job fails twice, then is accepted: its count starts again, so it never reaches the limit.
   const other = await seedJob(env, base, 2, { hosts: ["claude-code", "copilot-cli"] })
@@ -1076,7 +1060,7 @@ test("a job left for want of time still counts as ready now", () => scratch(asyn
   const options = seams({ deadline: Date.now() })
   assert.deepEqual(await step(env, options), { ok: false, result: "no_time_for_a_run" })
   const evaluator = await evaluatorOf(env)
-  assert.deepEqual([evaluator.waiting, evaluator.ready_now, evaluator.ready_later], [1, 1, 0])
+  assert.deepEqual([evaluator.waiting, evaluator.ready_now], [1, 1])
   assert.equal(evaluator.headless.deferred_reason, "no_time_for_a_run")
 }))
 
@@ -1088,13 +1072,11 @@ test("a job labeled in the step leaves the lag; a step with nothing waiting reco
 }))
 
 // ---------------------------------------------------------------------------
-// The shared launch ledger (`headless-ledger.js`).
+// The runaway guard (`launch-guard.js`).
 
-const sharedLedger = async (env) => JSON.parse(await fs.readFile(path.join(await factoryStateRoot(env), LEDGER_FILE), "utf8"))
-// The evaluator's own record without the per-step fields that change with every step.
-const evaluatorCounters = (evaluator) => ({ gave_up: evaluator.gave_up, waiting: evaluator.waiting, ready_now: evaluator.ready_now, ready_later: evaluator.ready_later, headless: { state: evaluator.headless.state, day: evaluator.headless.day, jobs: evaluator.headless.jobs, accepted: evaluator.headless.accepted, rejected: evaluator.headless.rejected, cost_usd: evaluator.headless.cost_usd } })
+const launches = async (env) => JSON.parse(await fs.readFile(path.join(await factoryStateRoot(env), LAUNCHES_FILE), "utf8"))
 
-test("maxRuns bounds the launches one step reserves; the automatic worker's 1 leaves the rest for the next step", () => scratch(async (env, base) => {
+test("maxRuns bounds the launches one step makes; the automatic worker's 1 leaves the rest for the next step", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   await seedJob(env, base, 2)
   const one = seams({ maxRuns: 1 })
@@ -1104,7 +1086,6 @@ test("maxRuns bounds the launches one step reserves; the automatic worker's 1 le
   assert.equal(evaluator.headless.deferred_jobs, 1)
   assert.equal(evaluator.headless.deferred_reason, null, "a run limit is not a lack of time")
   assert.equal(evaluator.ready_now, 1, "the next step can run it")
-  assert.equal((await sharedLedger(env)).evaluate.launched, 1)
   // Without maxRuns the standalone step keeps its old behavior.
   await seedJob(env, base, 3)
   const all = seams({ now: DAY0 + 1000 })
@@ -1112,95 +1093,128 @@ test("maxRuns bounds the launches one step reserves; the automatic worker's 1 le
   assert.equal(all.runHeadless.calls.length, 2)
 }))
 
-test("every run is reserved in the shared ledger and its outcome recorded; a run that never started stays spent there", () => scratch(async (env, base) => {
+test("only a launch that brought no accepted result stays written down", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   await seedJob(env, base, 2)
-  const options = seams({ runHeadless: fakeRunner((_call, count) => ({ state: count === 1 ? "timeout" : "ran", cost_usd: null })) })
-  await step(env, options)
-  let ledger = await sharedLedger(env)
-  assert.equal(ledger.spent, 2)
-  assert.deepEqual([ledger.evaluate.launched, ledger.evaluate.ran, ledger.evaluate.failed, ledger.evaluate.not_started], [2, 1, 1, 0])
+  const ran = []
+  await step(env, seams({ runHeadless: fakeRunner((call, count) => { ran.push(call.job.job); return { state: count === 1 ? "timeout" : "ran", cost_usd: null } }) }))
+  assert.deepEqual((await launches(env)).map(({ job, ended }) => [job, Number.isFinite(ended)]), [[ran[0], true]], "the accepted one is forgotten")
   await seedJob(env, base, 3)
-  await step(env, seams({ now: DAY0 + 1000, runHeadless: fakeRunner(() => ({ state: "no_credentials", cost_usd: null })) }))
-  ledger = await sharedLedger(env)
-  assert.equal(ledger.spent, 3, "the shared launch is never given back")
-  assert.equal(ledger.evaluate.not_started, 1)
-  assert.equal((await evaluatorOf(env)).headless.jobs, 2, "the evaluator's own count takes the run back, as before")
+  await step(env, seams({ now: DAY0 + HOURS, runHeadless: fakeRunner(() => ({ state: "no_credentials", cost_usd: null })) }))
+  assert.equal((await launches(env)).length, 1, "a run that never started counts nowhere")
 }))
 
-test("a failure to record an outcome changes nothing in the step", () => scratch(async (env, base) => {
+test("a launch the guard cannot forget changes nothing in the step", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   const options = seams({ finishAgentLaunch: async () => { throw new Error("lost") } })
   assert.deepEqual(await step(env, options), { ok: true, result: "ran" })
   assert.equal((await evaluatorOf(env)).headless.accepted, 1)
-  assert.equal((await sharedLedger(env)).evaluate.ran, 0, "outcome evidence unknown, never assumed")
+  assert.equal((await launches(env)).length, 1)
 }))
 
-test("a ledger that refuses or blocks stops the step as budget_exhausted with the ledger's code, before any run", () => scratch(async (env, base) => {
-  await seedJob(env, base, 1)
-  const refusing = seams({ reserveAgentLaunch: async () => ({ state: "rollback_detected" }) })
-  assert.deepEqual(await step(env, refusing), { ok: true, result: "budget_exhausted" })
-  assert.equal(refusing.runHeadless.calls.length, 0)
-  const evaluator = await evaluatorOf(env)
-  assert.equal(evaluator.headless.ledger, "rollback_detected")
-  assert.equal(evaluator.headless.jobs, 0)
-  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts, {}, "no attempt is stamped")
-  // A witnessed spent day is refused before the sign-in probe.
-  const spentMark = { schema: "desk.factory.agent-launch-highwater/1", epoch: "ab".repeat(16), max_revision: 9, max_acknowledged_revision: 9, max_day: new Date(DAY0).toISOString().slice(0, 10), spent_at_max_day: 30, max_clock_ms: DAY0 - 1000, windows: [0, 0, 0, 0], last_triage_at: null, max_issued_serial: 0, consumed_through: 0, target_sha256: "0".repeat(64), phase: "acknowledged" }
-  await updateStatus(env, (current) => ({ ...current, loop: { ...current.loop, agent_launch_highwater: spentMark } }))
-  const witnessed = seams()
-  assert.deepEqual(await step(env, witnessed), { ok: true, result: "budget_exhausted" })
-  assert.equal(witnessed.probes.length, 0)
-  assert.equal((await evaluatorOf(env)).headless.ledger, "quota_exhausted")
-}))
-
-test("a damaged status mark beside a surviving ledger seals that day through the real step, and the next day runs", () => scratch(async (env, base) => {
+test("a burst of launches with no accepted result pauses the step, says so, and ends by itself", () => scratch(async (env, base) => {
   await seedJob(env, base, 1)
   await seedJob(env, base, 2)
-  assert.deepEqual(await step(env, seams({ maxRuns: 1 })), { ok: true, result: "ran" })
-  await updateStatus(env, (current) => ({ ...current, loop: { ...current.loop, agent_launch_highwater: { ...current.loop.agent_launch_highwater, phase: "bogus" } } }))
-  assert.equal(evaluateDue(await readStatus(env), DAY0 + HOURS, { kick: true }), true, "the kick leaves a damaged mark to the step")
-  const sealed = seams({ maxRuns: 1, now: DAY0 + HOURS })
-  assert.deepEqual(await step(env, sealed), { ok: true, result: "budget_exhausted" })
-  assert.equal(sealed.runHeadless.calls.length, 0)
-  assert.equal((await evaluatorOf(env)).headless.ledger, "witness_reset_sealed")
-  assert.equal((await readStatus(env)).loop.agent_launch_highwater.phase, "acknowledged", "the mark is written again from the ledger")
-  assert.equal(evaluateDue(await readStatus(env), DAY0 + 2 * HOURS, { kick: true }), false, "the sealed day kicks nothing")
-  const again = seams({ maxRuns: 1, now: DAY0 + 2 * HOURS })
-  assert.deepEqual(await step(env, again), { ok: true, result: "budget_exhausted" })
-  assert.equal(again.probes.length, 0, "the sealed day stops before the probe")
-  const next = seams({ maxRuns: 1, now: DAY0 + DAY })
-  assert.deepEqual(await step(env, next), { ok: true, result: "ran" })
-  assert.equal(next.runHeadless.calls.length, 1)
+  for (let index = 0; index < BURST_LAUNCHES; index += 1) {
+    const { token } = await reserveAgentLaunch(env, { now: DAY0 - 1000 })
+    await finishAgentLaunch(env, { token, endedAt: DAY0 - 1000 })
+  }
+  const held = seams()
+  assert.deepEqual(await step(env, held), { ok: true, result: "launch_burst" })
+  assert.equal(held.runHeadless.calls.length, 0)
+  const { headless } = await evaluatorOf(env)
+  assert.deepEqual([headless.state, headless.jobs, headless.deferred_jobs, headless.blocked_days], ["launch_burst", 0, 2, 1])
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts, {}, "no attempt is stamped")
+  assert.deepEqual(await step(env, seams({ now: DAY0 + 10 * 60 * 1000 })), { ok: true, result: "ran" })
 }))
 
-test("triage-only reservations leave the evaluator's counters and failure cooldown as they were", () => scratch(async (env, base) => {
+test("a run that meets the usage limit backs off, says so at session start, costs no attempt, and goes on by itself", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
-  // A genuine failure today: the job was attempted and must wait for tomorrow whatever triage does.
-  await step(env, seams({ runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null }), { write: false }) }))
-  const before = await readStatus(env)
-  assert.equal(before.loop.evaluate.attempts[job].attempts, 1)
-  assert.equal((await reserveAgentLaunch(env, { kind: "triage", now: DAY0 + 1000 })).state, "reserved")
-  assert.equal((await reserveAgentLaunch(env, { kind: "triage", now: DAY0 + 7 * 60 * 60 * 1000 })).state, "reserved")
-  const after = await readStatus(env)
-  assert.deepEqual(evaluatorCounters(after.evaluator), evaluatorCounters(before.evaluator), "triage launches are not evaluation launches")
-  assert.deepEqual(after.loop.evaluate, before.loop.evaluate)
-  assert.deepEqual(after.loop.steps.evaluate, before.loop.steps.evaluate, "no evaluation step stamped")
-  assert.equal(evaluateDue(after, DAY0 + 1000), false, "the failure's own gap still holds")
-  const again = seams({ now: DAY0 + 2 * 60 * 60 * 1000 })
-  assert.deepEqual(await step(env, again), { ok: true, result: "none_could_run" }, "attempted today: it waits for tomorrow")
-  assert.equal(again.runHeadless.calls.length, 0)
-  assert.equal((await sharedLedger(env)).spent, 3)
-  assert.equal((await sharedLedger(env)).triage.launched, 2)
+  await seedJob(env, base, 2)
+  const limited = seams({ clock: () => DAY0, runHeadless: fakeRunner(() => ({ state: "quota_reached", cost_usd: 0 })) })
+  assert.deepEqual(await step(env, limited), { ok: true, result: "quota_reached" })
+  assert.equal(limited.runHeadless.calls.length, 1, "the second job is not tried into the same limit")
+  const { headless } = await evaluatorOf(env)
+  assert.deepEqual([headless.state, headless.jobs, headless.deferred_jobs], ["quota_reached", 0, 2])
+  assert.equal((await readStatus(env)).loop.evaluate.attempts[job], undefined)
+  assert.equal(loopWorkerLine({ env, now: DAY0 }), "Factory loop: starts no agent until 12:30Z because this subscription's usage limit was reached; the work waits and goes on by itself")
+  const waiting = seams({ now: DAY0 + QUOTA_WAIT_MS - 1000, clock: () => DAY0 })
+  assert.deepEqual(await step(env, waiting), { ok: true, result: "quota_reached" })
+  assert.equal(waiting.runHeadless.calls.length, 0)
+  const after = seams({ now: DAY0 + QUOTA_WAIT_MS, clock: () => DAY0 })
+  assert.deepEqual(await step(env, after), { ok: true, result: "ran" })
+  assert.equal(after.runHeadless.calls.length, 2)
+  assert.equal(loopWorkerLine({ env, now: DAY0 + QUOTA_WAIT_MS }), "")
 }))
 
-test("a crash between the reservation and the run's record keeps the launch spent and the attempt counted", () => scratch(async (env, base) => {
+test("an environment that would bill per token still starts nothing, through the real runner", () => scratch(async (env, base) => {
+  await seedJob(env, base, 1)
+  const options = seams({ runHeadless: undefined, findAgentCli: () => process.execPath })
+  delete options.runHeadless
+  assert.deepEqual(await step({ ...env, ANTHROPIC_API_KEY: "synthetic" }, options), { ok: false, result: "disabled_would_bill" })
+  assert.equal(options.probes.length, 0)
+  assert.deepEqual(await launches(env), [])
+}))
+
+test("a job that keeps failing while its attempts are lost is held by name and keeps its attempts, and other jobs run on", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  const failing = () => fakeRunner(() => ({ state: "failed", cost_usd: null }), { write: false })
+  for (let run = 0; run < 3; run += 1) {
+    assert.equal((await step(env, seams({ now: DAY0 + run * HOURS, runHeadless: failing() }))).result, "ran")
+    await updateStatus(env, ({ evaluator, loop, ...rest }) => rest)
+  }
+  const other = await seedJob(env, base, 2)
+  const held = seams({ now: DAY0 + 3 * HOURS })
+  assert.deepEqual(await step(env, held), { ok: true, result: "ran" })
+  assert.deepEqual(held.runHeadless.calls.map((call) => call.job.job), [other])
+  const evaluator = await evaluatorOf(env)
+  assert.deepEqual([evaluator.gave_up, evaluator.given_back], [0, [{ job, count: 1, reason: "job_repeating" }]])
+  assert.equal(evaluator.headless.jobs, 1)
+  assert.equal((await readStatus(env)).loop.evaluate.attempts[job].attempts, 0)
+  assert.deepEqual(await step(env, seams({ now: DAY0 + DAY + HOURS / 2 })), { ok: true, result: "ran" }, "it runs again once its launches are a day old")
+  assert.deepEqual((await evaluatorOf(env)).given_back, [])
+}))
+
+test("an outage gives no job up: runs that never reach the model cost no attempt, go after other jobs, and are said until one is accepted", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  const line = () => labelsLine(labelsBootCheck({ env, now: DAY0 }))
+  const down = (detail) => fakeRunner(() => ({ state: "failed", cost_usd: 0, detail }), { write: false })
+  for (const [hour, detail] of ["no_model_turn", "spawn_error", "work_dir_missing", "callback_failed", "no_model_turn"].entries()) {
+    const options = seams({ now: DAY0 + hour * HOURS, runHeadless: down(detail) })
+    assert.deepEqual(await step(env, options), { ok: true, result: "none_could_run" })
+    assert.equal(options.runHeadless.calls.length, 1, "tried again each time")
+    const { given_back: back, gave_up: gaveUp, ready_now: ready, headless } = await evaluatorOf(env)
+    assert.deepEqual([back, gaveUp, ready, headless.jobs], [[{ job, count: hour + 1, reason: detail }], 0, 1, 0])
+    assert.equal((await readStatus(env)).loop.evaluate.attempts[job].attempts, 0)
+  }
+  assert.match(line(), new RegExp(`${job.slice(0, 8)} 5 times, last no_model_turn`, "u"))
+  const later = await seedJob(env, base, 2)
+  const one = seams({ now: DAY0 + 5 * HOURS, maxRuns: 1 })
+  await step(env, one)
+  assert.deepEqual(one.runHeadless.calls.map((call) => call.job.job), [later])
+  await step(env, seams({ now: DAY0 + 6 * HOURS, runHeadless: fakeRunner(() => ({ state: "ran", cost_usd: null }), { write: false }) }))
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[job], { attempts: 1, given_back: { count: 5, reason: "no_model_turn" } }, "a run the model answered counts as before")
+  await step(env, seams({ now: DAY0 + 7 * HOURS }))
+  assert.deepEqual((await evaluatorOf(env)).given_back, [])
+  assert.doesNotMatch(line(), /given back/u)
+}))
+
+test("an accepted run starts the count of attempts given back again while its job still waits", () => scratch(async (env, base) => {
+  const mixed = await seedJob(env, base, 1, { hosts: ["claude-code", "copilot-cli"] })
+  await step(env, seams({ runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: 0, detail: "no_model_turn" }), { write: false }) }))
+  assert.equal((await evaluatorOf(env)).given_back.length, 1)
+  await step(env, seams({ now: DAY0 + HOURS }))
+  const { given_back: back, waiting } = await evaluatorOf(env)
+  assert.deepEqual([back, waiting], [[], 1])
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[mixed], { attempts: 0 })
+}))
+
+test("a crash during a run leaves its launch and its attempt counted", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
   assert.deepEqual(await step(env, seams({ runHeadless: async () => { throw new Error("killed") } })), { ok: false, result: "step_error" })
-  assert.equal((await sharedLedger(env)).spent, 1)
-  assert.equal((await sharedLedger(env)).evaluate.ran + (await sharedLedger(env)).evaluate.failed, 0, "the outcome is unknown, not a success and not zero spend")
+  assert.equal((await launches(env)).length, 1)
   assert.equal((await readStatus(env)).loop.evaluate.attempts[job].attempts, 1)
   const again = seams({ now: DAY0 + 1000 })
   await step(env, again)
-  assert.equal(again.runHeadless.calls.length, 0, "no replay the same day")
+  assert.equal(again.runHeadless.calls.length, 1, "a crash holds the job no longer than it lasted")
 }))
