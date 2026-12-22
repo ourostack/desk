@@ -28,7 +28,7 @@ import { recordToolCommit } from "./tool-commits.js"
 const GIT_TIMEOUT_MS = 10_000
 // A commit gets one retry with this long after a first attempt the clock cut off; an index commit qualifies again at most this many times inside its one budget.
 export const COMMIT_RETRY_TIMEOUT_MS = 60_000
-const QUALIFY_AGAIN = 3
+export const QUALIFY_AGAIN = 3
 const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT" // the same name `desk/card-commit-guard.js` exports; card_commit_guard.test.js checks they match
 
 /**
@@ -383,10 +383,12 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     const now = headOf(root, step)
     if (now === null || now === before) break
     const theirs = treeEntries(root, now, relPaths, step)
-    const overtaken = !sameEntries(theirs, before === "" ? [] : treeEntries(root, before, relPaths, step))
+    const overtaken = theirs === null || !sameEntries(theirs, before === "" ? [] : treeEntries(root, before, relPaths, step))
+    const inHead = sameEntries(theirs, expected)
+    // A repair must still compare against the last safe parent. Naming the winning commit would let the repair overwrite it.
+    if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     before = now
-    if (sameEntries(theirs, expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-    if (overtaken) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
+    if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
     answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
   }
   if (answer.state === "finished") {

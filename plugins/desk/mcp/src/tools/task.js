@@ -988,7 +988,7 @@ function archivePendingAnswer(path, publication, routeAround, commit = null) {
     route_around: routeAround,
     next_action: routeAround.publication
       ? "Keep the staged archive intact. Follow route_around.steps to verify the publication. Do not repeat the move or commit."
-      : "Keep the archived folder intact and do not repeat the directory move or the commit blind. Follow route_around, which reads back before anything changes, then reconcile the same track and slug with task_archive. Do not create a replacement task or claim publication.",
+      : "Keep the archived folder intact and do not repeat the directory move or the commit blind. Follow route_around.steps. Only retry task_archive for the same track and slug if the checks allow it.",
   }
 }
 
@@ -1812,7 +1812,6 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   // Links into and out of the task are planned before anything moves; a failed plan is reported in `links`, never blocks the archive.
   const linkWork = relocated ? null : await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit })
   const linkPlan = linkWork ? linkWork.plan : null
-  const linkState = linkWork ? linkWork.state : null
   if (linkWork) trackPlan = linkWork.trackPlan
   let prepared, moveSession, sessionClosed = false
   const closeSession = async () => {
@@ -1951,6 +1950,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
+    const linkState = linkWork ? linkWork.state : prepared.stagedLinks
     const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null
     if (links) result.links = links
     const answer = published ? { status: result.status, desk_note: result.desk_note, ...result } : result

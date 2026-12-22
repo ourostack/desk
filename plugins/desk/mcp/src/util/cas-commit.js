@@ -240,6 +240,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
           : `does not hold ${commitId.slice(0, 12)}`
       return { state: "unknown", reason: `the branch update ${update} and ${ref} ${branchSays}; read back before anything else`, commit: commitId }
     }
+    if (now === head) return held(`nothing was committed: Git refused to update ${branch} (${moved.stderr}); check the branch and run the read-back again`)
     return held(`nothing was committed: ${branch} moved after it was qualified, so the compare-and-swap refused to overwrite it (${moved.stderr}); the other writer's commit stands`, { moved: true })
   } finally {
     rmSync(dir, { recursive: true, force: true })

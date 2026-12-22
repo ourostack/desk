@@ -107,7 +107,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
       : `Desk cannot tell whether its commit of the card ${card} landed. Never repeat it blind: read where the recorded change stands first; commit it once only if the read says ready, otherwise stop and report.`,
     steps: [
       { step: `Read back where the recorded change stands. ${READS_ONLY} Exit 0: HEAD already holds exactly it, go straight to publishing. Exit 3 (ready): go on. ${STOP}`, argv: check },
-      { step: `Only if step 1 exited 3 (ready): commit exactly the recorded change, once. The change comes from Desk's record named by ${captureId}; the command line only names that record and repeats its paths and message, which the command checks. The repository's commit hooks run through Git with Desk's own commit marker, so the card guard lets this one commit through; a hand commit of a card is still refused. The branch moves by one compare-and-swap against the HEAD step 1 qualified. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.`, argv: finish },
+      { step: `Only if step 1 exited 3 (ready): commit exactly the recorded change, once. The change comes from Desk's record named by ${captureId}; the command checks its paths and message. Git runs the repository's hooks with Desk's marker for this commit so the card guard can admit it. If an unrelated commit wins the race, Desk checks again automatically before moving the branch. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.`, argv: finish },
       publish,
       { step: `Read whether these paths hold anything newer than the change just committed. ${READS_ONLY} Exit 0: nothing newer, and the save is complete. Exit 1: the working tree holds later bytes this route did not commit; they are not delivered. If they are this session's own edits, save them with a Desk write of the same paths (task_update for the card, desk_save for other files). If they may be another session's, leave them and report them. Never fold them into this recorded change.`, argv: newer },
     ],
@@ -126,9 +126,23 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * it, never a nested `root`, because the push worker's lock and delivery state are keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
-export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null }) {
+export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null }) {
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
+  if (archiveRetry) {
+    const { head, branch, log, track, slug, paths: move } = archiveRetry
+    // A tree comparison alone cannot distinguish two branches at the same commit. Check just the saved log so the read stays bounded.
+    const checkLog = finishArgv(root, [log], message, { branch, before: head, expected: capture.expected.filter(line => line.endsWith(`\t${log}`)) })
+    return {
+      summary: "Another commit saved the matching archived log. Keep the move staged and let task_archive recheck it.",
+      steps: [
+        { step: `Check for changes to the move, then verify the checkout is still on ${branch}. The second check confirms only the saved log. If either check fails or exits nonzero, stop and preserve the files.`, argv: [["git", "-C", root, "diff", "--quiet", head, "HEAD", "--", ...move], checkLog] },
+        { step: `Only if both checks exit 0, run task_archive on ${branch} with the same track and slug. If it still reports archive_pending, stop and report its reason.`, tool: "task_archive", arguments: { track, slug } },
+      ],
+      committed_locally_when: { argv: ["git", "-C", root, "diff", "--cached", "--quiet", "HEAD", "--", ...move], expect: "task_archive reports archived or already_archived and the staged move now matches HEAD (exit 0)" },
+      published_when,
+    }
+  }
   if (capture && card !== null) return captureId === null ? cardRoute({ root, paths, message, readback, card, capture }) : recordedCardRoute({ root, paths, message, readback, card, captureId, deskRoot })
   if (capture && tooLongForArgv(capture)) {
     captureId = recordCapture({ root, paths, message, capture })
@@ -138,7 +152,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     const argvFor = (commit) => captureId === null ? finishArgv(root, paths, message, capture, commit) : recordedArgv(root, paths, message, captureId, commit)
     const check = argvFor(false)
     const newer = [["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...paths]]
-    const finish = [{ step: "Only if step 1 exited 3 (ready): commit exactly the captured change, once. It builds the commit from a private index, runs the repository's commit hooks through Git, and moves the branch by one compare-and-swap against the HEAD step 1 qualified, so a branch another writer moved is refused, never overwritten; the shared index and the working tree are not written. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.", argv: argvFor(true) }]
+    const finish = [{ step: "Only if step 1 exited 3 (ready): commit exactly the captured change, once. Git runs the repository's hooks on a private index. If an unrelated commit wins the race, Desk checks again automatically before moving the branch. The shared index and working tree stay untouched. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.", argv: argvFor(true) }]
     return {
       summary: readback === "absent"
         ? "Desk's commit did not land. Finish exactly the change Desk captured: read where it stands, commit it once only if the read says ready, publish, then read back the remote."
@@ -201,7 +215,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
     status: readback === "absent" ? "failed" : "unknown",
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
-    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId }),
+    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry }),
   }
 }
 

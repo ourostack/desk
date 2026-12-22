@@ -3,10 +3,13 @@
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { rewriteForMove } from "../util/archive-links.js"
+import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites } from "../util/citations.js"
 
-const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache"])
+const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktrees"])
+const MAX_EXAMPLES = 5
+const MAX_FIELD = 512
 const posixPath = (file) => file.split(path.sep).join("/")
 const deskPath = (root, file) => posixPath(path.relative(root, file))
 const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}/`)
@@ -40,8 +43,37 @@ function gitHasOutsideEdits(root, rel, spawnGit) {
   })
 }
 
+function noteMiss(state, entry) {
+  state.not_rewritten_count++
+  if (state.not_rewritten.length < MAX_EXAMPLES) state.not_rewritten.push(entry)
+}
+
+// After an interruption the original inbound plan is gone. Report possible link edits in the stage without taking another writer's changes.
+export function stagedArchiveLinks({ physicalRoot, head, scope, spawnGit }, slug) {
+  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const name = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const changed = git(spawnGit, physicalRoot, [
+    "diff", "--cached", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=M", "--name-only", "-z",
+    `-G(^|[/("<])${name}(/|[?#)">[:space:]]|$)`, head, "--", "*.md", "_shared/*.json", "pages/*.json",
+    ...scope.map(key => `:(exclude,top,literal)${key}`),
+    ...[...SKIP_DIRS].map(dir => `:(exclude,glob)**/${dir}/**`),
+  ])
+  if (!changed.ok) noteMiss(state, { file: ".", reason: `Git could not check staged links: ${changed.stderr}. Run git diff --cached to check for unfinished link updates.` })
+  else for (const file of changed.stdout.split("\0").filter(Boolean))
+    noteMiss(state, { file, reason: `The recovered move leaves this file's staged changes in place. Run git diff --cached to check its links to ${slug} before publishing them.` })
+  return state
+}
+
 function noteUnresolved(state, file, unresolved) {
-  for (const miss of unresolved) state.not_rewritten.push({ file, destination: miss.destination, reason: miss.reason })
+  for (const miss of unresolved) noteMiss(state, { file, destination: miss.destination, reason: miss.reason })
+}
+
+// A single Markdown destination or Git error can be longer than the host's whole reply limit.
+function example(entry, display) {
+  const fields = { ...entry, file: display(entry.file) }
+  for (const [key, value] of Object.entries(fields))
+    if (value?.length > MAX_FIELD) fields[key] = `${value.slice(0, MAX_FIELD)}…`
+  return fields
 }
 
 /** The `links` field of an archive result, with paths as `display(rel)` names them; null when nothing was found. */
@@ -49,13 +81,14 @@ export function linksReport(state, display) {
   if (!state.rewritten.length && !state.not_rewritten.length) return null
   return {
     rewritten: state.rewritten.map(display),
-    not_rewritten: state.not_rewritten.map((entry) => ({ ...entry, file: display(entry.file) })),
+    not_rewritten_count: state.not_rewritten_count,
+    not_rewritten: state.not_rewritten.map((entry) => example(entry, display)),
   }
 }
 
 /* istanbul ignore next -- defensive: the desk cannot be listed (an unreadable folder); the archive goes ahead and the report says so. */
 function planFailed(state, label, error, trackPlan) {
-  state.not_rewritten.push({ file: label, reason: `links were not checked: ${error.message}` })
+  noteMiss(state, { file: label, reason: `links were not checked: ${error.message}` })
   return { plan: null, state, trackPlan }
 }
 
@@ -68,7 +101,7 @@ async function composeTrackLinks({ plan, trackPlan, trackFile, trackRel, trackTe
   noteUnresolved(state, trackRel, linked.unresolved)
   if (linked.rewritten === 0) return trackPlan
   if (gitHasOutsideEdits(effectiveRoot, trackRel, spawnGit)) {
-    state.not_rewritten.push({ file: trackRel, reason: "the track card has unstaged, staged or untracked changes, so another session may be editing it; its links were left as they were" })
+    noteMiss(state, { file: trackRel, reason: "the track card has unstaged, staged or untracked changes, so another session may be editing it; its links were left as they were" })
     return trackPlan
   }
   state.rewritten.push(trackRel)
@@ -82,7 +115,7 @@ async function composeTrackLinks({ plan, trackPlan, trackFile, trackRel, trackTe
  * reason is in `state`. Returns `{ plan, state, trackPlan }`.
  */
 export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit }) {
-  const state = { rewritten: [], not_rewritten: [] }
+  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
   try {
     const sourcePrefix = deskPath(effectiveRoot, srcDir)
     const destinationPrefix = deskPath(effectiveRoot, archiveDir)
@@ -101,7 +134,7 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
         if (!buffer.toString("utf8").includes(slug)) continue
         const text = utf8Text(buffer)
         if (text === null) {
-          state.not_rewritten.push({ file: rel, reason: NOT_UTF8 })
+          noteMiss(state, { file: rel, reason: NOT_UTF8 })
           continue
         }
         if (rel === trackRel) {
@@ -112,8 +145,7 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
         if (linked.rewritten === 0 && linked.unresolved.length === 0) continue
         plan.inbound.push({ file, rel, before: buffer, after: linked.text, rewritten: linked.rewritten, unresolved: linked.unresolved })
       } catch (error) {
-        /* istanbul ignore next -- defensive: a file listed a moment ago cannot be read; the report names it and the archive goes ahead. */
-        state.not_rewritten.push({ file: rel, reason: error.message })
+        noteMiss(state, { file: rel, reason: error.message })
       }
     }
     for (const cited of await planCitationRewrites({ root: effectiveRoot, pairs: [[sourcePrefix, destinationPrefix]] }))
@@ -140,7 +172,7 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
     try {
       const text = utf8Text(await fs.readFile(file))
       if (text === null) {
-        state.not_rewritten.push({ file: rel, reason: NOT_UTF8 })
+        noteMiss(state, { file: rel, reason: NOT_UTF8 })
         continue
       }
       const linked = rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix })
@@ -152,7 +184,7 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
       noteChange(file)
     } catch (error) {
       /* istanbul ignore next -- defensive: a file of the moved folder that cannot be read or written; the report names it and the archive is already moved. */
-      state.not_rewritten.push({ file: rel, reason: error.message })
+      noteMiss(state, { file: rel, reason: error.message })
     }
   }
   for (const candidate of plan.inbound) {
@@ -168,7 +200,7 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
     if (reason === null) {
       state.rewritten.push(candidate.rel)
       noteChange(candidate.file)
-    } else state.not_rewritten.push({ file: candidate.rel, reason: `its links were not rewritten: ${reason}` })
+    } else noteMiss(state, { file: candidate.rel, reason: `its links were not rewritten: ${reason}` })
   }
 }
 

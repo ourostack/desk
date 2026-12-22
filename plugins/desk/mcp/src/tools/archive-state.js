@@ -11,6 +11,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
+import { stagedArchiveLinks } from "./archive-links.js"
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spawnSync
 function runGit(root, args, spawnGit, options = {}) {
@@ -188,9 +189,12 @@ function assertGitState(git) {
       gitBoolean(git.root, "core.symlinks", git.spawnGit) !== git.symlinks)
     throw Object.assign(new Error("task_archive: Run it again: Git mode/type policy changed after preflight"), { code: "task_archive_git_mode_type_policy_changed" })
 }
-function indexMatches(entries, expected) {
-  return entries !== null && entries.length === expected.size && entries.every((entry) =>
+function entriesAgree(entries, expected) {
+  return entries.every((entry) =>
     entry.stage === "0" && expected.get(entry.path)?.sha === entry.sha && expected.get(entry.path)?.mode === entry.mode)
+}
+function indexMatches(entries, expected) {
+  return entries !== null && entries.length === expected.size && entriesAgree(entries, expected)
 }
 // Every failure here carries `route_around` (#561, #623). A failure that found bytes Desk did not admit gets reads only: the
 // archive's admitted entries are not what the paths hold, so nothing can tell this archive's change from another session's
@@ -212,7 +216,7 @@ function admittedRoute(git, paths, expected, message) {
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every
 // entry in `expected` goes in as admitted. No `git add` runs, so a tracked file a .gitignore pattern matches moves like any other.
 // `files` can be tens of thousands, too many for a command line, so Git is given the paths that hold them (`git.scope`) instead.
-function publishExpected(git, files, expected, message) {
+async function publishExpected(git, files, expected, message, move) {
   assertGitState(git)
   const paths = git.scope
   const none = "0".repeat([...expected.values()][0].sha.length)
@@ -243,7 +247,29 @@ function publishExpected(git, files, expected, message) {
     return undefined
   }
   const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+  if (committed.overtaken && move && !committed.landed) {
+    const retry = await matchingLogRetry(git, move)
+    if (retry) committed.archiveRetry = retry
+  }
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
+}
+
+// A log-only winner can leave the exact move staged. Use the retry's own checks before recommending it; never relax the hand finish.
+async function matchingLogRetry(git, move) {
+  try {
+    const { root, spawnGit, head } = git
+    const current = headSha(git)
+    const log = `${gitPath(git, move.archiveDir)}/log.md`
+    if (readGit(root, ["rev-list", "-1", "--parents", current], spawnGit).trim() !== `${current} ${head}` ||
+        readGit(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", head, current], spawnGit) !== `${log}\0` ||
+        operationAnswer(spawnGit, root)) return null
+    const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
+    await retry.atUse()
+    if (retry.git.head !== current || retry.git.branch !== git.branch) return null
+    return { head: current, branch: git.branch, log, paths: retry.git.scope, track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
+  } catch {
+    return null
+  }
 }
 async function ancestry(boundary, destination) {
   const physical = await fs.realpath(boundary)
@@ -302,8 +328,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     if (relocated && entries.length === 0 && baseline.size > 0) {
       destinationIndex = new Map([...baseline].map(([file, entry]) =>
         [`${destination}${file.slice(source.length)}`, entry]))
-      if (headEntries(git, archiveDir).length ||
-          !indexMatches(indexEntries(git.root, [destination], spawnGit), destinationIndex))
+      if (!stagedDestinationMatches())
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted staged move does not exactly match the source HEAD; preserve the index and archive before retrying"), { code: "task_archive_the_interrupted_staged_move_does" })
       stagedRelocation = true
     } else destinationVacant(git, archiveDir)
@@ -402,10 +427,14 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     if (!indexMatches(indexEntries(git.root, [gitPath(git, srcDir)], spawnGit), sourceIndex))
       throw Object.assign(new Error("task_archive: Run it again: source index changed after preflight; outside staged bytes were retained"), { code: "task_archive_source_index_changed_after_preflight" })
   }
+  // Another writer can commit part of the move (such as log.md). HEAD may hold a matching subset, but the stage must hold the entire move.
+  function stagedDestinationMatches() {
+    return entriesAgree(headEntries(git, archiveDir), destinationIndex) &&
+      indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex)
+  }
   function assertDestinationIndex() {
     if (!stagedRelocation) return destinationVacant(git, archiveDir)
-    if (headEntries(git, archiveDir).length ||
-        !indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex))
+    if (!stagedDestinationMatches())
       throw Object.assign(new Error("task_archive: Run it again: interrupted destination index changed after preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_destination_index_changed_after" })
     if (track && !indexMatches(indexEntries(git.root, [gitPath(git, track.file)], spawnGit),
       new Map([[trackEntry.path, trackEntry]])))
@@ -413,6 +442,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   }
   return {
     git, snapshot, fence, trackPlan,
+    stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
     async atUse() {
       await fence.assert()
       await assertTrack()
@@ -489,7 +519,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       for (const [key, entry] of inbound) expected.set(key, { sha: cleanHash(git, entry.file, Buffer.from(entry.after)), mode: entry.mode })
       if (track) expected.set(gitPath(git, track.file),
         { sha: cleanHash(git, track.file, Buffer.from(track.after)), mode: gitMode({ kind: "file", mode: track.mode }, trackEntry, git) })
-      return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message)
+      return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message,
+        relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug })
     },
   }
 }
