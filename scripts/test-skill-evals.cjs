@@ -339,6 +339,8 @@ try {
     assert.equal(piped.status, 0, piped.stderr);
     assert.match(piped.stdout, /Recorded evals\/receipts\/fixture\.json/u);
     assert.equal(requireEvidence(dir).suites, 1, "no baseline means a receipt is required, and the piped one satisfies it");
+    const recorded = JSON.parse(fs.readFileSync(path.join(dir, "evals", "receipts", "fixture.json"), "utf8"));
+    assert.equal(Object.hasOwn(recorded.run, "reasoningEffort"), false, "record must not invent an effort for a past run");
 
     assert.throws(() => recordReceipt("source.txt", "-", dir), /not an eval suite/u);
     fs.writeFileSync(path.join(dir, "list.json"), "[]");
@@ -1031,11 +1033,19 @@ try {
       const harness = path.join(fixture.dir, "fake-harness.cjs");
       fs.writeFileSync(harness, fakeHarness);
       const log = path.join(fixture.dir, "calls.jsonl");
-      const run = (args, env = {}) => spawnSync(process.execPath, [cli, "run", ...args], { cwd: fixture.dir, encoding: "utf8", env: { ...process.env, FAKE_LOG: log, ...env } });
+      const run = (args, env = {}) => spawnSync(process.execPath, [cli, "run", ...args], { cwd: fixture.dir, encoding: "utf8", env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: log, ...env } });
       const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
       return { ...fixture, harness, run, calls, receiptFile: path.join(fixture.dir, "evals", "receipts", "fixture.json"), receipt: () => JSON.parse(fs.readFileSync(path.join(fixture.dir, "evals", "receipts", "fixture.json"), "utf8")) };
     };
     const fake = ["--harness", "fake-harness.cjs"];
+
+    function assertEffort(calls, expected) {
+      assert.deepEqual(calls.map(({ role }) => role), ["subject", "judge"]);
+      for (const { role, args } of calls) {
+        const levels = args.flatMap((arg, index) => arg === "--reasoning-effort" ? [args[index + 1]] : []);
+        assert.deepEqual(levels, [expected], `${role} must receive one explicit reasoning effort`);
+      }
+    }
 
     {
       const { dir, harness, run, calls, receipt: written } = runFixture();
@@ -1048,7 +1058,9 @@ try {
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /fixture: 2\/2 check\(s\) passed across 1 case\(s\)/u);
       assert.match(result.stdout, /Recorded evals\/receipts\/fixture\.json/u);
+      assertEffort(calls(), "medium");
       const receipt = written();
+      assert.equal(receipt.run.reasoningEffort, "medium");
       assert.equal(receipt.run.judge, "independent");
       assert.equal(receipt.run.subjectModel, "sub");
       assert.equal(receipt.run.judgeModel, "jud");
@@ -1079,12 +1091,14 @@ try {
     }
 
     {
-      const { dir, run, receipt: written, receiptFile } = runFixture();
+      const { dir, run, calls, receipt: written, receiptFile } = runFixture();
       const verify = () => spawnSync(process.execPath, [cli, "verify", "evals/receipts/fixture.json", dir], { encoding: "utf8" });
-      const result = run(["fixture", ...fake, "--subject-model", "m1", "--judge-model", "m1", "--self-judge"], { FAKE_VERSION: "GitHub Copilot CLI 9.9.9." });
+      const result = run(["fixture", ...fake, "--subject-model", "m1", "--judge-model", "m1", "--self-judge", "--reasoning-effort", "high"], { FAKE_VERSION: "GitHub Copilot CLI 9.9.9." });
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /SELF-JUDGED/u);
+      assertEffort(calls(), "high");
       const receipt = written();
+      assert.equal(receipt.run.reasoningEffort, "high");
       assert.equal(receipt.run.judge, "self-judged");
       assert.match(receipt.run.model, /self-judged/u);
       assert.match(receipt.run.actor, /^headless GitHub Copilot CLI harness: .*self-judged/u);
@@ -1093,12 +1107,16 @@ try {
         [(value) => { value.judge = "independent"; }, /disagrees with its subject and judge models/u],
         [(value) => { value.judge = "sure"; }, /must be "independent" or "self-judged"/u],
         [(value) => { delete value.subjectModel; }, /run\.subjectModel must be a non-empty string/u],
+        [(value) => { value.reasoningEffort = "turbo"; }, /run\.reasoningEffort/u],
       ]) {
         const tampered = JSON.parse(JSON.stringify(receipt));
         mutate(tampered.run);
         fs.writeFileSync(receiptFile, JSON.stringify(tampered));
         assert.match(verify().stderr, message);
       }
+      delete receipt.run.reasoningEffort;
+      fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+      assert.match(verify().stdout, /SELF-JUDGED/u, "older receipts with no effort still verify");
     }
 
     {
@@ -1163,7 +1181,7 @@ try {
       {
         const { dir, suite, run, calls } = runFixture(secondCase);
         const keep = path.join(dir, "kept-raw");
-        const result = run(["fixture", ...fake, "--case", "case-1", "--subject-model", "sub", "--judge-model", "jud", "--keep", keep], { FAKE_MODE: "rich", FAKE_VERSION: "Fake Harness 1.2.3." });
+        const result = run(["fixture", ...fake, "--case", "case-1", "--subject-model", "sub", "--judge-model", "jud", "--reasoning-effort", "low", "--keep", keep], { FAKE_MODE: "rich", FAKE_VERSION: "Fake Harness 1.2.3." });
         assert.equal(result.status, 0, result.stderr);
         const names = entries(keep);
         assert.equal(names.filter((name) => name.endsWith(".json")).length, 1, "top-level JSON is only the judged case");
@@ -1186,7 +1204,7 @@ try {
         ].map(line).join(""), "retained stdout equals the emitted string exactly");
         assert.equal(stderr, "synthetic stderr\n\n");
         const meta = JSON.parse(read(path.join(rawDir, "run.json")));
-        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectExitCode", "subjectModel", "subjectTimedOut", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
+        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "reasoningEffort", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectExitCode", "subjectModel", "subjectTimedOut", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
         assert.equal(meta.stdoutSha256, sha(stdout));
         assert.equal(meta.stderrSha256, sha(stderr));
         assert.equal(meta.attemptId, base);
@@ -1194,6 +1212,7 @@ try {
         assert.equal(meta.caseId, "case-1");
         assert.equal(meta.subjectModel, "sub");
         assert.equal(meta.judgeModel, "jud");
+        assert.equal(meta.reasoningEffort, "low");
         assert.equal(meta.runtimeRevision, "Fake Harness 1.2.3");
         assert.equal(meta.subjectExitCode, 0);
         assert.equal(meta.subjectTimedOut, false);
@@ -1202,7 +1221,7 @@ try {
         assert.equal(meta.runnerFingerprint, sha(fs.readFileSync(path.join(root, "scripts", "skill-evals-run.cjs"), "utf8")));
         assert.equal(meta.suiteFingerprint, contractFingerprint(suite), "the fingerprint is of the full suite, not the --case selection");
         assert.ok(Date.parse(meta.startedAt) <= Date.parse(meta.completedAt));
-        assert.equal(calls().length, 2, "retention adds no model calls");
+        assertEffort(calls(), "low");
         if (posix) {
           assert.equal(fs.statSync(rawDir).mode & 0o777, 0o700);
           for (const file of entries(rawDir)) assert.equal(fs.statSync(path.join(rawDir, file)).mode & 0o777, 0o600, file);
@@ -1446,14 +1465,18 @@ try {
         [["fixture", "--bogus"], /unknown option --bogus/u],
         [["fixture", "--judge-model"], /--judge-model needs a value/u],
         [["fixture", "--judge-model", "--dry-run"], /--judge-model needs a value/u],
+        [["fixture", "--reasoning-effort"], /--reasoning-effort needs a value/u],
+        [["fixture", "--reasoning-effort", "turbo"], /--reasoning-effort must be .*medium/u],
+        [["fixture", "--reasoning-effort", "low", "--reasoning-effort", "high"], /--reasoning-effort was given twice/u],
         [["fixture", "--concurrency", "0"], /--concurrency must be a positive whole number/u],
         [["fixture", "--timeout-seconds", "soon"], /--timeout-seconds must be a positive whole number/u],
         [["nothing"], /not an eval suite: nothing/u],
       ]) {
-        const { run } = runFixture();
-        const result = run(args);
+        const { run, calls } = runFixture();
+        const result = run([...fake, ...args]);
         assert.equal(result.status, 1, args.join(" "));
         assert.match(result.stderr, message, args.join(" "));
+        assert.deepEqual(calls(), [], "invalid options must not launch a subject or judge");
       }
     }
 

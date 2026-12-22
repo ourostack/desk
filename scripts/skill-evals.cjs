@@ -21,6 +21,11 @@ function fail(message) {
   throw new Error(message);
 }
 
+function validateReasoningEffort(value, label) {
+  const levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+  if (!levels.includes(value)) fail(`${label} must be one of: ${levels.join(", ")}`);
+}
+
 function unique(values, label) {
   const seen = new Set();
   for (const value of values) {
@@ -568,6 +573,7 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const field of ["actor", "model", "runtimeRevision"]) {
     if (!hasText(receipt.run[field])) fail(`result receipt run.${field} must be a non-empty string`);
   }
+  if (receipt.run.reasoningEffort !== undefined) validateReasoningEffort(receipt.run.reasoningEffort, "result receipt run.reasoningEffort");
   const timestamps = ["startedAt", "completedAt"].map((field) => utcTimestamp(receipt.run[field], field));
   if (timestamps[1] < timestamps[0]) fail("result receipt run.completedAt must be at or after run.startedAt");
   // `run` writes these; a hand-made receipt may omit them, but one that names a judge must say honestly whether it was independent.
@@ -695,7 +701,7 @@ async function main(args) {
   }
   if (command === "run") {
     const { runCommand } = require("./skill-evals-run.cjs");
-    return runCommand(args.slice(1), { validateRepo, contractFingerprint, recordResult, readJson, fail });
+    return runCommand(args.slice(1), { validateRepo, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
   }
   if (command === "record") {
     if (!first || second !== "--result" || !extra || args.length !== 4) fail("usage: node scripts/skill-evals.cjs record <suite-file> --result <harness-result.json|->");
