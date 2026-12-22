@@ -435,15 +435,19 @@ test("closing a search engine aborts an in-flight model download and does not re
   assert.equal(calls, 1, "a closed engine must never start a new model load")
 })
 
-test("the answering thread neither switches the search index to WAL nor performs its final checkpoint", async (t) => {
+test("the answering thread opens a WAL index with its schema in place and leaves the final checkpoint to the worker", async (t) => {
   const deskRoot = await desk({ "food/task-b/task.md": SOUP })
   const file = indexDbPath(path.join(deskRoot, ".state"))
   const wal = `${file}-wal`
   const observed = {}
+  let schemaAtOpen
   const pragma = Database.prototype.pragma
   const close = Database.prototype.close
   t.mock.method(Database.prototype, "pragma", function (sql) {
-    if (this.name === file && observed.mode === undefined) observed.mode = this.prepare("PRAGMA journal_mode").pluck().get()
+    if (this.name === file && observed.mode === undefined) {
+      observed.mode = this.prepare("PRAGMA journal_mode").pluck().get()
+      schemaAtOpen = this.prepare("PRAGMA schema_version").pluck().get()
+    }
     return pragma.call(this, sql)
   })
   t.mock.method(Database.prototype, "close", function () {
@@ -461,6 +465,7 @@ test("the answering thread neither switches the search index to WAL nor performs
   assert.deepEqual(completed, [false, false], "both shutdowns must wait for the final connection")
   const reopened = new Database(file, { readonly: true })
   try {
+    assert.equal(schemaAtOpen, reopened.prepare("PRAGMA schema_version").pluck().get(), "the answering thread had to create the search schema")
     assert.equal(reopened.prepare("SELECT path FROM docs").pluck().get(), "food/task-b/task.md")
   } finally {
     reopened.close()
