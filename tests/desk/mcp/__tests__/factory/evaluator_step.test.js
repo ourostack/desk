@@ -30,6 +30,7 @@ const pick = ({ count, quarantined }) => ({ count, quarantined })
 const VERSION = LABELS.evaluator.plugin_version
 const DAY = 24 * 60 * 60 * 1000
 const DAY0 = Math.floor(Date.now() / DAY) * DAY + 12 * 60 * 60 * 1000
+const HOURS = 60 * 60 * 1000
 
 async function scratch(run) {
   const base = await fs.realpath(mkdtempSync(path.join(os.tmpdir(), "desk-evaluator-step-")))

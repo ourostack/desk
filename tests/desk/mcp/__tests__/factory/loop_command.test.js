@@ -293,7 +293,7 @@ test("a worker whose evaluator step labeled a job kicks the next one once it has
   }
   await updateStatus(ctx.env, (current) => ({ ...current, evaluator: { accepted_last_step: 1 } }))
   await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: ran })
-  assert.equal(lockAtKick, "free")
+  assert.deepEqual(runningAtKick, [])
   // A step whose runs all labeled nothing (timed out, over budget, failed or rejected) kicks nothing.
   await updateStatus(ctx.env, (current) => ({ ...current, evaluator: { accepted_last_step: 0 } }))
   const unlabeled = fakes([], { over: { evaluate: { result: { ok: true, result: "ran" } } } })
