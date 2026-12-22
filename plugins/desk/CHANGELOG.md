@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1393 — 2026-12-22
+
+**Drain runners that start together on Windows no longer report a false `fetch-failed`.** Windows refuses to replace `last-fetch` while another runner is replacing it. That runner writes the same answer, so the launcher now runs the new release quietly, and leaves older copies for a later start to remove.
+
+**A new search index no longer shows up in `git status`.** The first session on a desk could create the index in `.state/` moments before Desk told Git to ignore that folder. Desk now creates it afterwards.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1392 — 2026-12-22
 
 **Each session's Desk servers use about 70% less memory.** On a desk of 4,000 documents, the three Desk processes of a new session settle at about 190 MB instead of 730 MB. Until now every session read the whole desk into its own search index in memory. The exact-word index is now one file per desk, `.state/desk-index-<version>.sqlite`, that all sessions share: a session reads only the files that changed since the index last saw them, so search is also ready sooner after a start. Nothing owns or locks the index between writes, any session can build or update it, and a damaged or deleted one is built again from the desk's files ([how search works](mcp/README.md)). The server also no longer loads Node's TypeScript compiler to start, and it returns short-lived memory sooner. The search files of desk worktrees that no longer exist are now removed.
