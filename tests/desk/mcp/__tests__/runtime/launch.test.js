@@ -1978,7 +1978,7 @@ if (agent === "desk:worker") {
     now: NOW,
     env: cleanEnv({ DESK_COPILOT_CLI: wrongCli }),
     spawnSyncImpl: (cmd, args, opts) => {
-      if (cmd === "git" && args.some((a) => String(a).startsWith("refs/remotes/origin/main:"))) {
+      if (cmd === "git" && args.includes("show") && args.some((a) => String(a).startsWith("refs/remotes/origin/main:"))) {
         return { status: 1, stdout: "", stderr: "missing" }
       }
       if (cmd === "git" && args.at(-1) === "refs/remotes/origin/main") {

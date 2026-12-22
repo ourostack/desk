@@ -587,7 +587,7 @@ function stopReason(status, spawnGit) {
     return { reason: "the Desk tools' person does not match this session's identity", line: `I left my desk untidied: the Desk tools name ${status.person} as this session's person, but I couldn't resolve this session's identity to a person in the crew registry.` }
   }
   if (status.mismatch) {
-    return { reason: "the Desk tools and the tidy resolve different desks", line: `I left my desk untidied: the Desk tools use ${describe(status.root, status.person)}, but the tidy found ${describe(status.resolved.root, status.resolved.person)}.` }
+    return { reason: status.resolved.root === null ? "the tidy found no desk from this folder" : "the Desk tools and the tidy resolve different desks", line: `I left my desk untidied: the Desk tools use ${describe(status.root, status.person)}, but the tidy found ${describe(status.resolved.root, status.resolved.person)}.` }
   }
   if (!status.applicable) return { line: `I left my desk untidied: ${status.reason}.` }
   const problem = tidySafetyProblem(status.root, { spawnGit })
