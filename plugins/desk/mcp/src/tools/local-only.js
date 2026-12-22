@@ -13,6 +13,7 @@
 import { existsSync, realpathSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { spawnSync } from "node:child_process"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths, commitBranchRefusal } from "../util/git-stage.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
@@ -128,24 +129,43 @@ export async function recordLocalOnlyOnCards({ cards, deskRoot, spawnGit = spawn
   return recorded
 }
 
-/** The path form two entries share when they are the same recorded clone. */
+/** The exact entry on the card, including the spelling of its path. */
 export const repoKey = (entry) => `${String(entry?.name ?? "").trim()}\u0000${String(entry?.local_path ?? "").trim()}`
 
-/**
- * Throws when `repos` (a task_update's new list) sets or changes `local_only` against `prior` (the card's list before the
- * call): an entry may carry `local_only: true` only if a prior entry for the same clone (same name and `local_path`)
- * carried it, and only Desk writes it.
- */
-export function assertLocalOnlyUnchanged(repos, prior) {
-  if (!Array.isArray(repos)) return
-  const recorded = new Set((Array.isArray(prior) ? prior : []).filter((entry) => entry !== null && typeof entry === "object" && entry.local_only === true).map(repoKey))
-  for (const entry of repos) {
-    if (entry === null || typeof entry !== "object" || entry.local_only === undefined) continue
-    if (entry.local_only !== true || !recorded.has(repoKey(entry))) {
-      throw Object.assign(new Error(
-        "task_update: Leave `local_only` out of the entry, or copy it unchanged: `local_only` on a repos entry is written by Desk itself (when `task_create` or boot first sees the clone with no remote and the entry has no `url`), " +
-          "so a call cannot set or change it. Leave it out of the entry, or copy it unchanged from the card's current entry."), { code: "task_update_local_only_on_a_repos" })
-    }
+export function repoIdentity(entry, context) {
+  if (typeof entry?.name !== "string" || entry.name.trim() === "" || typeof entry.local_path !== "string" || entry.local_path.trim() === "") return null
+  const dir = real(resolveLocalPath(entry.local_path.trim(), context))
+  if (dir === null) return { key: `unavailable:${repoKey(entry)}`, available: false }
+  return { key: `clone:${entry.name.trim()}\u0000${dir}`, available: true }
+}
+
+/** A repair can keep Desk's decision for the same named clone, never make a new one. */
+export function withLocalOnlyPreserved(repos, prior, context) {
+  const recorded = new Map()
+  for (const entry of Array.isArray(prior) ? prior : []) {
+    const id = repoIdentity(entry, context)
+    if (id === null) continue
+    // A second entry for the same clone makes the prior decision ambiguous.
+    recorded.set(id.key, !recorded.has(id.key) && entry.local_only === true && !hasUrl(entry) ? entry : null)
   }
+  const used = new Set()
+  return repos.map((entry) => {
+    const id = repoIdentity(entry, context)
+    const before = recorded.get(id?.key)
+    if (before) {
+      if (used.has(id.key)) {
+        throw Object.assign(new Error(
+          `task_update: Keep one entry for ${entry.name} in \`frontmatter.repos\` and retry. Two paths point to the same local-only clone.`), { code: "task_update_duplicate_local_only_repo" })
+      }
+      used.add(id.key)
+    }
+    // A sibling clone may be on another machine. Without a real path, only an unchanged entry can keep its mark.
+    const keep = before && (id.available ? qualifies(entry, context) : isDeepStrictEqual({ ...entry, local_only: true }, before))
+    if (entry?.local_only !== undefined && (entry.local_only !== true || !keep)) {
+      throw Object.assign(new Error(
+        "task_update: Check that `name` matches the card and `local_path` points to the same clone, then retry without `local_only`. Only Desk sets it. Desk keeps it when it can verify the same clone still has no remote and the entry has no `url`."), { code: "task_update_local_only_on_a_repos" })
+    }
+    return keep ? { ...entry, local_only: true } : entry
+  })
 }
 

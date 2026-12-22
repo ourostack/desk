@@ -1,0 +1,1 @@
+Fixing a missing `mode` with `task_update` now keeps `local_only: true` for the same named clone, even if you omit the flag or change a relative path to an absolute one. You can still close the task with a local commit.
