@@ -44,7 +44,7 @@ import { isHeadlessFactorySession } from "./headless-flag.js"
 import { runMeasureStep } from "./loop-health.js"
 import { dueStep, recordStep } from "./loop-status.js"
 import { runMirrorStep } from "./mirror-step.js"
-import { listStatusAside, processAlive, recordWorker, startWorker } from "./loop-worker-state.js"
+import { listStatusAside, processAlive, recordWorker, removeEmptyRecord, startWorker } from "./loop-worker-state.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
 import { runReconcileStep } from "./reconcile-step.js"
 import { runRouteIssuesStep } from "./route-issues.js"
@@ -166,7 +166,11 @@ export async function runLoopWorker(env, {
   // A desk that has not opted in stays silent: nothing is recorded, so no health line or card follows from it.
   if (!hasContributingStore(env)) return answer("no_consenting_store")
   let unknownOwner = false
-  const onUnknownOwner = () => { unknownOwner = true }
+  const emptyRecords = new Set()
+  const onUnknownOwner = (emptyRecord) => {
+    unknownOwner = true
+    if (emptyRecord !== undefined) emptyRecords.add(emptyRecord)
+  }
   const stop = await startWorker(root, { alive, onUnknownOwner })
   if (stop === null) return ended(answer("busy"))
 
@@ -238,8 +242,11 @@ export async function runLoopWorker(env, {
       outcome.steps[step.name] = read.result
     }
     if (stopped !== null) outcome.result = stopped
-    // Session start tells the person that this run went on beside a process it could not identify.
-    await ended(unknownOwner && stopped === null ? { ...outcome, result: "owner_unknown" } : outcome)
+    // Session start tells the person that this run went on beside a process it could not identify. A run that has something else to say leaves the
+    // empty records, so that the next one says it.
+    const sayUnknown = unknownOwner && stopped === null
+    await ended(sayUnknown ? { ...outcome, result: "owner_unknown" } : outcome)
+    if (sayUnknown) for (const file of emptyRecords) await removeEmptyRecord(file)
   } finally {
     clearTimeout(ceiling)
     await stop()
