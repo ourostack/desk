@@ -154,11 +154,11 @@ At end-of-loop (convergence reached, findings drained, or operator interrupt), w
 
 ### Final-candidate expensive gates
 
-Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Intermediate pushes still need the smallest targeted proof that covers their changes.
+Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Intermediate pushes still need the smallest targeted build, test and formatter proof that covers their changes.
 
 Run each expensive gate after the last source, configuration, or dependency mutation against the exact candidate SHA and before final delivery. Record the SHA, command, and retained artifact or report. If that SHA or any relevant input changes, invalidate the proof and rerun the gate.
 
-CI may still run the expensive gate on earlier pushes, and any failure remains actionable.
+This defers redundant local execution; it is not waived validation. CI may still run the expensive gate on earlier pushes, and any failure remains actionable.
 
 ### Attribute failures after they happen
 
