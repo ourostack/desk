@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1394 — 2026-12-22
+
+On Windows, saving several personal lessons at once could fail because one call still had `LESSONS.md` open when another tried to replace it. Desk now closes each read before another call can write.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1393 — 2026-12-22
 
 **Drain runners that start together on Windows no longer report a false `fetch-failed`.** Windows refuses to replace `last-fetch` while another runner is replacing it. That runner writes the same answer, so the launcher now runs the new release quietly, and leaves older copies for a later start to remove.
