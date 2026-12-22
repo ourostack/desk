@@ -338,7 +338,7 @@ test("a missing or invalid clock is a programming error", async () => {
 
 test("readCards returns the empty shape for a desk with no cards and flags an unreadable folder", async () => {
   const where = await desk()
-  const empty = { cards: [], unreadable: false, truncated: false, skipped: {}, set_aside_total: 0, unreadable_files: 0 }
+  const empty = { cards: [], unreadable: false, truncated: false, not_read: 0, skipped: {}, set_aside_total: 0, unreadable_files: 0 }
   assert.deepEqual(await readCards(where), empty)
   await fs.mkdir(path.join(where.deskRoot, "_meta"), { recursive: true })
   await fs.writeFile(path.join(where.deskRoot, "_meta", "improvement"), "a file, not a folder")

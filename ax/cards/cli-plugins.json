@@ -527,10 +527,8 @@
       "effect": "write",
       "errors": [
         { "code": "usage", "means": "--store is not owner/repo or --job is not a 32-hex public job id.", "fix": "Pass --store <owner/repo> and the job's 32 lowercase hex id." },
-        { "code": "busy", "means": "Another evaluator or context run holds the evaluator lock.", "fix": "Wait for that run to finish and request the context again." },
         { "code": "no-factory-state", "means": "This machine has no factory state folder, so there is no job to explain.", "fix": "Record consent and let sessions be derived before requesting context." },
-        { "code": "headless-session", "means": "The command ran inside a headless factory session, which starts nothing.", "fix": "Run context-request from an ordinary operator session." },
-        { "code": "budget-exhausted", "means": "The headless run quota or this request's two run slots are used up.", "fix": "Request the context again after the quota window resets." }
+        { "code": "headless-session", "means": "The command ran inside a headless factory session, which starts nothing.", "fix": "Run context-request from an ordinary operator session." }
       ]
     },
     {
