@@ -81,7 +81,8 @@ async function damagedStore(from) {
   return { stateDir, hashes, file }
 }
 
-test("damage found after opening starts one fresh file, which every session with the store open moves to", async () => {
+// Windows refuses to move a file another session has open; the next test covers what happens then.
+test("damage found after opening starts one fresh file, which every session with the store open moves to", { skip: process.platform === "win32" }, async () => {
   const { stateDir, hashes, file } = await damagedStore(0.05)
   const stores = [7, 8].map((time) => openVectorStore(stateDir, "model-a", { now: () => time }))
   for (const store of stores) for (const hash of hashes) store.vectors.has(hash)
@@ -91,17 +92,25 @@ test("damage found after opening starts one fresh file, which every session with
   assert.deepEqual([7, 8].map((time) => existsSync(`${file}.corrupt-${time}`)), [true, false])
 })
 
-test("a damaged file that cannot be moved aside keeps serving the vectors that are still readable", async (t) => {
+test("a damaged file that cannot be moved aside keeps serving the vectors that are still readable, and a later save replaces it", async (t) => {
   const { stateDir, hashes, file } = await damagedStore(0.9)
   const store = openVectorStore(stateDir, "model-a", { now: () => 7 })
   t.mock.method(fs, "renameSync", () => { throw Object.assign(new Error("the file is open"), { code: "EBUSY" }) })
   syncBuiltinESMExports()
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const allowMoves = () => { t.mock.restoreAll(); syncBuiltinESMExports() }
+  t.after(allowMoves)
   const read = () => hashes.filter((hash) => store.vectors.get(hash) !== undefined).length
   const first = read()
   assert.ok(first > 0 && first < 400, `expected some readable vectors, got ${first}`)
   assert.equal(read(), first)
+  assert.throws(() => store.save([["hash-new", new Float32Array([1, 0])]]), { code: "SQLITE_CORRUPT" })
+  assert.equal(read(), first)
   assert.equal(existsSync(`${file}.corrupt-7`), false)
+
+  allowMoves()
+  store.save([["hash-new", new Float32Array([1, 0])]])
+  assert.deepEqual([...store.vectors.get("hash-new")], [1, 0])
+  assert.equal(existsSync(`${file}.corrupt-7`), true)
   store.close()
 })
 

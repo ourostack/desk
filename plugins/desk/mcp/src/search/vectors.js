@@ -71,7 +71,7 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
         try {
           moveAside()
         } catch {
-          // Windows keeps a file other sessions have open: this session goes on with the vectors it can still read.
+          // Windows refuses while another session has the file open: this one goes on with the vectors it can still read, and tries again at its next save.
           immovable = true
         }
       }
@@ -111,6 +111,7 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
     },
     /** Saves `[textHash, Float32Array]` pairs directly to SQLite. */
     save(entries) {
+      immovable = false
       repairing(() => db.transaction(() => {
         for (const [hash, vector] of entries) statements.insert.run(model, hash, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength))
       })())
