@@ -1,0 +1,1 @@
+Stop prompting unattended coordinators to create a recurring automation merely because they have parallel lanes. Preserve existing scheduled jobs, event-driven author ownership and confirmed terminal cleanup.
