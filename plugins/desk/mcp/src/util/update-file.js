@@ -79,15 +79,18 @@ function* swap(file, seen, text, mode, rename) {
       throw existsSync(to) ? Object.assign(error, { code: "EEXIST" }) : error
     }
   }
+  let claiming = false
   mkdirSync(mine)
   try {
     writeFileSync(path.join(mine, id), text, { flush: true, mode: ifThere(() => statSync(file).mode, mode) })
     yield path.join(mine, id)
+    claiming = true
     renameWithRetry(mine, next, { rename: claim })
   } catch (error) {
     ifThere(() => unlinkSync(path.join(mine, id)))
     removeEmpty(mine)
-    if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error
+    // Only the claim can find the place taken: the same code from anything before it is that step's own failure.
+    if (!claiming || (error.code !== "EEXIST" && error.code !== "ENOTEMPTY")) throw error
     finish(next, file, seen, rename)
     removeEmpty(next)
     return false
