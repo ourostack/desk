@@ -940,6 +940,20 @@ test("a reservation another process makes at any point of this one is counted, a
   }
 })
 
+test("a reservation still counts when another process has a newer change pending by the time it is read back", () => scratch(async (env, root) => {
+  await reserve(env, "evaluate", at(0, 1))
+  // The newer change was made on top of this one, so finding it means this one landed.
+  const followed = createHeadlessLedger({
+    fault: async (point) => {
+      if (point === "after_witness_acknowledged") await faulty("after_witness_pending").reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) })
+    },
+  })
+  assert.equal((await followed.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) })).state, "reserved")
+  assert.equal((await mark(env)).phase, "pending")
+  assert.equal((await reserve(env, "evaluate", at(0, 3))).state, "reserved")
+  assert.equal((await ledgerOf(root)).spent, 4, "the first, this one, the one left pending and the last")
+}))
+
 test("processes reserving at once are each counted exactly once", () => scratch(async (env, root) => {
   await reserve(env, "evaluate", at(0, 1))
   const module = new URL("../../../../../plugins/desk/mcp/src/factory/headless-ledger.js", import.meta.url).href

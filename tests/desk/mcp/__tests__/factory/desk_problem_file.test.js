@@ -587,6 +587,7 @@ test("a deadline spent entirely by a successful account selection is caught by f
 
 test("two filings of the same new problem at once leave one open issue: the newer one is closed as its duplicate", () => scratch(async ({ env }) => {
   const issues = []
+  const comments = []
   const both = Promise.withResolvers()
   const fingerprint = fingerprintOf("desk-sync", "concurrent failure")
   const runner = async (args, options = {}) => {
@@ -598,6 +599,7 @@ test("two filings of the same new problem at once leave one open issue: the newe
       const route = args[7]
       if (route === `repos/${STORE}`) return { code: 0, stdout: JSON.stringify(PUSH), stderr: "" }
       if (route.startsWith(`repos/${STORE}/issues?`)) return { code: 0, stdout: JSON.stringify(issues), stderr: "" }
+      if (method === "POST" && /\/comments$/u.test(route)) comments.push([route, JSON.parse(options.input).body])
       if (/\/comments(\?|$)/u.test(route)) return { code: 0, stdout: method === "GET" ? "[]" : "{\"id\":1}", stderr: "" }
       if (method === "POST" && route === `repos/${STORE}/issues`) {
         const number = issues.length + 1
@@ -622,6 +624,7 @@ test("two filings of the same new problem at once leave one open issue: the newe
   assert.deepEqual([a.result, b.result].sort(), ["filed", "known"])
   assert.equal(a.url, b.url, "both answer with the issue that stays")
   assert.deepEqual(issues.map(({ state, state_reason }) => [state, state_reason]), [["open", undefined], ["closed", "duplicate"]])
+  assert.deepEqual(comments, [[`repos/${STORE}/issues/2/comments`, "Duplicate of #1"]])
   assert.equal((await readStatus(env)).desk_problem_filed[STORE].length, 1, "the closed duplicate does not count toward the day's cap")
 }))
 

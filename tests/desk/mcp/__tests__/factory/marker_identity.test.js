@@ -4,7 +4,7 @@ import childProcess from "node:child_process"
 import fsSync, { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { deriveFile, deriveMarker, sweep } from "../../../../../plugins/desk/mcp/src/factory/derive-run.js"
-import { factoryStateRoot, listMarkers, readMarker, setConsent, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { factoryStateRoot, listMarkers, readMarker, setConsent, updateMarker, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { END, ID, STORE, json, recent, scratch, session } from "./_session_helpers.js"
 
 const NEWER = "2026-09-26T09:02:00.000Z"
@@ -160,8 +160,8 @@ test("I1 sweep's locked read is authoritative even when the enumerated marker ha
   assert.notEqual((await deriveMarker(ctx.env, stale, { requireStored: true })).result, "written", "a vanished marker cannot fall back to stale input")
 }))
 
-/** Runs `change` between the first read of `file` and whatever inspects it next. */
-function afterFirstRead(t, file, change) {
+/** Runs `change` between the first read of `file` and whatever inspects it next, or at the inspection `at` that finishes the read. */
+function afterFirstRead(t, file, change, at = 4) {
   const read = fsSync.readSync
   const lstat = fs.lstat
   const state = { changed: false }
@@ -173,7 +173,7 @@ function afterFirstRead(t, file, change) {
   })
   t.mock.method(fs, "lstat", async (target, ...args) => {
     // Three inspections of the file finish a read; the fourth belongs to the next one.
-    if (complete && target === file && !state.changed && ++checks === 4) {
+    if (complete && target === file && !state.changed && ++checks === at) {
       state.changed = true
       await change()
     }
@@ -229,6 +229,25 @@ test("I1 a different physical marker directory cannot inherit the protected dire
       fsSync.renameSync(old, dir)
     }
   }
+}))
+
+test("a marker another capture replaces while it is being checked is read again, and is never taken for an unreadable one", (t) => scratch(async (ctx) => {
+  const marker = await session(ctx)
+  await writeMarker(ctx.env, marker)
+  const name = `${marker.host}-${ID}.json`
+  const file = path.join(await factoryStateRoot(ctx.env), "markers", name)
+  const newer = { ...marker, ended_at: NEWER, end_reason: "complete" }
+  const state = afterFirstRead(t, file, async () => {
+    await json(`${file}.new`, newer)
+    await fs.rename(`${file}.new`, file)
+  }, 1)
+  let seen
+  await updateMarker(ctx.env, name, (current) => {
+    seen = current
+    return null
+  })
+  assert.equal(state.changed, true)
+  assert.deepEqual(seen, newer)
 }))
 
 test("I1 file-based derivation cannot prefer its earlier copy over the current protected marker", (t) => scratch(async (ctx) => {
