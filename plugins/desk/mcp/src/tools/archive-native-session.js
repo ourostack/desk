@@ -563,7 +563,11 @@ async function openArchiveHandleAttempt({ source, destination }, {
       }
       if (!receipt.close) {
         state.forced = true
-        try { receipt.terminationRequested = child.kill() } catch { receipt.terminationRequested = false }
+        receipt.terminationRequested = true
+        try { if (child.kill() !== true) receipt.terminationRequested = false }
+        catch { receipt.terminationRequested = false }
+        // If termination failed, a waking helper must see EOF instead of holding its baseline forever.
+        if (stalled) child.stdin.destroy()
         try { await bounded(closed, 2000, "native retirement unconfirmed") } catch { /* Remains uncertain. */ }
       }
       detachListeners()
@@ -694,7 +698,10 @@ async function openArchiveHandleAttempt({ source, destination }, {
       { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: childEnv }) } catch { throw problem("spawn unavailable") }
     receipt.childPid = child.pid ?? null
     const onSpawn = () => { spawned = true; event("native_spawn") }
-    const onError = () => issue("spawn_error")
+    const onError = () => {
+      if (state.forced) receipt.terminationRequested = false
+      else issue("spawn_error")
+    }
     const onStdinError = () => issue("stdin_error")
     const onStdoutError = () => issue("stdout_error")
     const onStderrError = () => issue("stderr_error")
@@ -813,7 +820,7 @@ export async function openArchiveHandleSession({ source, destination }, dependen
       attempt: 1, readinessMs: CAPTURE_READINESS_MS, stallProbeMs: CAPTURE_STALL_PROBE_MS, sessionStartNs,
     })
   } catch (error) {
-    if (error.details?.readinessMs !== CAPTURE_STALL_PROBE_MS) throw error
+    if (error.details?.phase !== "awaiting_first_output" || error.details.readinessMs !== CAPTURE_STALL_PROBE_MS) throw error
     // A kill request alone proves neither process exit nor drainage of inherited pipes.
     const { exit, close, stdoutBytes, protocolIssues, terminationRequested } = error.handleReceipt
     const terminated = status => status.signal === "SIGTERM" && status.code === null

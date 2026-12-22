@@ -29,6 +29,7 @@ function fakeNative(options = {}) {
   const child = new EventEmitter()
   child.pid = 42
   child.stdin = new EventEmitter()
+  child.stdin.destroy = () => { child.stdin.destroyed = true }
   child.stdout = new EventEmitter()
   child.stderr = new EventEmitter()
   const writes = [], stages = []
@@ -1071,6 +1072,30 @@ test("production transport synthetic: pins Windows PowerShell PSModulePath, reso
   }
 })
 
+// Advance to one deadline per turn so a busy runner cannot fire the outer timeout before the grace timer.
+function openWithDeadlines(dependencies) {
+  const timers = new Set()
+  let now = 0
+  function advance() {
+    if (!timers.size) return
+    const next = [...timers].sort((a, b) => a.at - b.at)[0]
+    timers.delete(next)
+    now = next.at
+    next.callback()
+    setImmediate(advance)
+  }
+  setImmediate(advance)
+  return openArchiveHandleSession(pair, {
+    ...dependencies,
+    setTimeout(callback, ms) {
+      const timer = { callback, at: now + ms }
+      timers.add(timer)
+      return timer
+    },
+    clearTimeout(timer) { timers.delete(timer) },
+  })
+}
+
 for (const scenario of [
   { name: "awaiting_spawn", emitSpawn: false, writeResult: "none", partial: false, exitBeforeTimeout: null },
   { name: "awaiting_write_accept", emitSpawn: true, writeResult: "error", partial: false, exitBeforeTimeout: null },
@@ -1094,7 +1119,7 @@ for (const scenario of [
       }
       return child
     }
-    await assert.rejects(openArchiveHandleSession(pair, f.dependencies), error => {
+    await assert.rejects(openWithDeadlines(f.dependencies), error => {
       assert.equal(error.code, "ARCHIVE_NATIVE_MOVE")
       assert.match(error.message, new RegExp(`capture readiness timeout \\(phase=${scenario.name},`, "u"))
       assert.equal(Object.isFrozen(error.details), true)
@@ -1221,7 +1246,7 @@ test("production transport synthetic: retries once and succeeds when attempt 1 s
       return second.dependencies.spawn(executable, argv, settings)
     },
   }
-  const session = await openArchiveHandleSession(pair, dependencies)
+  const session = await openWithDeadlines(dependencies)
   assert.equal(spawns, 2)
   assert.equal(firstClosedBeforeSecondSpawn, true)
   assert.deepEqual(first.writes, [JSON.stringify(pair) + "\n"], "no second write to the stalled pipe")
@@ -1236,7 +1261,7 @@ test("production transport synthetic: retries once and succeeds when attempt 1 s
 })
 
 test("production transport synthetic: never retries a silent capture stall when attempt 1 fails to retire, already exited, or hits protocol issues", async () => {
-  for (const mode of ["unretired", "exited_no_close", "close_stderr", "close_only", "exit_only", "late_output", "kill_failed", "natural_exit", "wrong_close"]) {
+  for (const mode of ["kill_error", "kill_failed", "kill_throws", "unretired", "exited_no_close", "close_stderr", "close_only", "exit_only", "late_output", "natural_exit", "wrong_close"]) {
     let spawns = 0
     const f = fakeNative({
       holdKill: mode === "unretired",
@@ -1248,6 +1273,11 @@ test("production transport synthetic: never retries a silent capture stall when 
     if (mode === "close_only") f.child.kill = () => f.child.emit("close", null, "SIGTERM")
     if (mode === "exit_only") f.child.kill = () => f.child.emit("exit", null, "SIGTERM")
     if (mode === "kill_failed") f.child.kill = () => false
+    if (mode === "kill_throws") f.child.kill = () => { throw new Error("PRIVATE_KILL") }
+    if (mode === "kill_error") f.child.kill = () => {
+      f.child.emit("error", Object.assign(new Error("PRIVATE_KILL"), { code: "EPERM" }))
+      return false
+    }
     if (mode === "natural_exit" || mode === "wrong_close") f.child.kill = () => {
       f.child.emit("exit", null, mode === "natural_exit" ? null : "SIGTERM")
       f.child.emit("close", 0, null)
@@ -1263,7 +1293,7 @@ test("production transport synthetic: never retries a silent capture stall when 
       spawns += 1
       return baseSpawn(executable, argv, settings)
     }
-    await assert.rejects(openArchiveHandleSession(pair, f.dependencies), error => {
+    await assert.rejects(openWithDeadlines(f.dependencies), error => {
       assert.equal(error.details.phase, "awaiting_first_output")
       assert.equal(error.details.attempts, 1)
       if (["unretired", "close_only", "exit_only"].includes(mode)) {
@@ -1277,8 +1307,10 @@ test("production transport synthetic: never retries a silent capture stall when 
       } else if (mode === "late_output") {
         assert.equal(error.handleReceipt.stdoutBytes, 1)
         assert.match(error.message, /retry=late_output/u)
-      } else if (mode === "kill_failed") {
+      } else if (mode.startsWith("kill_")) {
         assert.match(error.message, /retry=termination_failed/u)
+        assert.equal(error.handleReceipt.protocolIssues.includes("spawn_error"), false)
+        assert.equal(f.child.stdin.destroyed, true)
       } else if (mode === "natural_exit" || mode === "wrong_close") {
         assert.match(error.message, /retry=unexpected_exit/u)
       } else {
