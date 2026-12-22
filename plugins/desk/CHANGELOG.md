@@ -1,5 +1,37 @@
 # desk plugin — changelog
 
+## 3.2.1414 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1311, moved by Ouro Current.
+
+When GitHub returns an unreadable pull request or an incomplete page of changed files with HTTP 200, Desk reads it once more. If the second response is unreadable too, Desk keeps the card open even if the step was previously marked delivered. It reports the last response’s size when available without showing its contents. If GitHub is offline, previously delivered steps still count.
+
+Workers now use the remaining authorized option and explain why, without asking again about a choice you ruled out. If promised information is still missing after other work, they use the default you approved. When they really are blocked, they report what they checked and what they still need.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1413 — 2026-12-22
+
+Push workers that run at once on Windows no longer stop when two of them write the same Git object at the same moment ([#3043](https://github.com/ourostack/desk/issues/3043)). The workers replay the same commits into private worktrees that share one object store. On Windows, the worker that lost the race got `unable to write file … Permission denied` from `git cherry-pick`, even though the other worker's copy of that object landed complete. A replay step now runs again, up to five times, only when Git names an object in the repository's own store and that object is now there and readable. Any other write refusal still stops publication with the same `replay_failed` error. ([`mcp/src/runtime/deliver.js`](mcp/src/runtime/deliver.js))
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1412 — 2026-12-22
+
+The existing keeper poll can now reconcile authorized cards with primary lane activity, retry blocked work and request verified card/resource completion through a keyed host binding. A shared, helpable Git compare-and-swap journal keeps concurrent hosts on the same operation without locks or leases. Reconciliation, launches and restarts are off by default. There is no stock durable create-or-restart host binding yet; ordinary app or Shepherd creation must not be enabled as though it were idempotent.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1411 — 2026-12-22
+
+The first `task_update` after an idle restart can now append its log entry without a `desk_status` call and a retry. Writes wait for startup and check the destination again within the same 10 seconds, without repeating a full admission for an unchanged desk.
+
+Desk's MCP server now vendors Ouro UI v1.3.1309, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1310, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1410 — 2026-12-22
 
 [Preflight actions](skills/preflight-actions/SKILL.md) now says that a heads-up is not an ask: an agent that means to take itself, its host or a peer down on purpose, such as a reboot to test recovery, gets the operator's explicit yes first. One agent only announced such a reboot, came back with a new, near-empty login keychain and crash-looped for about 35 minutes.

@@ -32,6 +32,24 @@ test("progress needs a card", async () => {
   assert.notEqual((await setup().run(["progress"])).code, 0)
 })
 
+test("R4: stalled poll keeps its fallback in preview and when unrelated keeper config is broken", async () => {
+  const { home, run } = setup()
+  const config = { peers: [], reconcile: { mode: "observe", routes: [["unused-host"]] } }
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const result = await run(["stalled", "poll"])
+  assert.equal(result.code, 0)
+  assert.match(result.text, /stalled nudges:/u)
+  assert.doesNotMatch(result.text, /wake:/u)
+  config.reconcile.routes = []
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const invalid = await run(["keepers", "check"])
+  assert.notEqual(invalid.code, 0)
+  assert.match(invalid.text, /reconcile.routes/u)
+  const fallback = await run(["stalled", "poll"])
+  assert.equal(fallback.code, 0)
+  assert.match(fallback.text, /stalled nudges:/u)
+})
+
 test("keepers check runs from keepers.json and refuses a config it cannot read", async () => {
   const { home, run } = setup()
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "laptop", peers: [{ host: "mini" }] }))
@@ -64,6 +82,24 @@ test("keepers check reads config.desks: it flags unfinished work, says an unread
     assert.match(bad.text, /desks/u)
     assert.match(bad.text, /Repair keepers\.json/u)
   }
+})
+
+test("explicit off keeps legacy scanning; observe reports held cards without calling the host", async () => {
+  const { home, run } = setup()
+  const desk = scratch("kmcli-held-")
+  mkdirSync(path.join(desk, "work", "resting"), { recursive: true })
+  writeFileSync(path.join(desk, "work", "resting", "task.md"), "---\nstatus: paused\n---\n")
+  const config = { host: null, peers: [], desks: [desk], reconcile: { mode: "off" } }
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const disabled = await run(["keepers", "check"])
+  assert.equal(disabled.code, 0)
+  assert.doesNotMatch(disabled.text, /card reconciliation/u)
+  config.reconcile = { mode: "observe", routes: [["host-must-not-run-for-a-held-card"]] }
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const observed = await run(["keepers", "check"])
+  assert.equal(observed.code, 0)
+  assert.deepEqual(JSON.parse(observed.text).reconciliation.counts, { held: 1 })
+  assert.doesNotMatch(observed.text, /ENOENT|unattended_work/u)
 })
 
 // Issue #2063: a ledger path that is not a folder is an error for each consumer, never "no endings".

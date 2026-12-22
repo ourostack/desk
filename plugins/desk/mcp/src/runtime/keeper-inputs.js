@@ -2,6 +2,7 @@
 // enough to run from a bare launcher. Cards are the only durable record of unfinished work, so coverage is exactly the roots given; a root
 // that cannot be read is `unavailable`, never an empty one. Nothing here writes, and no card is judged from its age.
 import { closeSync, fstatSync, openSync, readSync, readdirSync } from "node:fs"
+import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { nextStepText } from "../desk/card-text.js"
 import { loadFrontmatterParser } from "../desk/organization.js"
@@ -32,7 +33,7 @@ const why = (error) => (error.code ? `${error.code}: ${error.message}` : error.m
 const visible = (name) => !name.startsWith("_") && !name.startsWith(".")
 
 /** The state of one open card's work: what is ready, or `unknown` with the reason it could not be judged. */
-function judge(raw, now) {
+function judge(raw, now, includeReconcile) {
   if (UNCLOSED_FRONTMATTER.test(raw.text)) return { status: "unknown", rest: null, work: "unknown", ready: [], partial: "its frontmatter is never closed, so the card is cut off or malformed" }
   let parsed
   try {
@@ -42,20 +43,24 @@ function judge(raw, now) {
   }
   const status = parsed.data.status ?? "unknown"
   const rest = cardRestReason({ data: parsed.data, content: parsed.content, archived: false }, now)
-  if (rest !== null) return { status, rest, work: "none", ready: [] }
+  if (includeReconcile && raw.truncated) return { status, rest, work: "unknown", ready: [], partial: `the card is longer than ${LIMIT / 1024} KiB, so reconciliation cannot bind its full revision` }
+  const reconcile = includeReconcile ? {
+    reconcile: { revision: createHash("sha256").update(raw.text).digest("hex"), nudge: parsed.data.nudge !== false && parsed.data.nudge !== "false" },
+  } : {}
+  if (rest !== null) return { status, rest, work: "none", ready: [], ...reconcile }
   if (raw.truncated) return { status, rest, work: "unknown", ready: [], partial: `the card is longer than ${LIMIT / 1024} KiB, so it was not judged` }
   const steps = readSteps(parsed.content)
   if (!steps.found) {
-    return { status, rest, work: nextStepText(parsed.content) === null ? "none" : "next_step", ready: [] }
+    return { status, rest, work: nextStepText(parsed.content) === null ? "none" : "next_step", ready: [], ...reconcile }
   }
   if (steps.reason) return { status, rest, work: "unknown", ready: [], partial: `its steps table cannot be read: ${steps.reason}` }
   const ready = readyOf(steps.rows)
   // A step marked in progress that nothing is ready behind was started and not finished; whether anyone still holds it is for the claim to say.
   const in_progress = steps.rows.filter((row) => row.state === "in progress").map((row) => row.id)
-  return { status, rest, work: ready.length > 0 ? "ready_steps" : in_progress.length > 0 ? "in_progress_steps" : "none", ready, in_progress }
+  return { status, rest, work: ready.length > 0 ? "ready_steps" : in_progress.length > 0 ? "in_progress_steps" : "none", ready, in_progress, ...reconcile }
 }
 
-function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
+function scanDesk({ source, base, desk, isRoot, readDir, readFile, now, problems, includeReconcile, files }) {
   const cards = []
   for (const track of readDir(base).filter(visible)) {
     if (isRoot && track === "desks") continue
@@ -68,6 +73,7 @@ function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
     }
     for (const slug of slugs) {
       const file = path.join(base, track, slug, "task.md")
+      if (files !== null && !files.has(path.resolve(file))) continue
       const id = `${track}/${slug}`
       let raw
       try {
@@ -78,8 +84,9 @@ function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
         cards.push({ desk, root: base, card: id, status: "unknown", rest: null, work: "unknown", ready: [], partial: `the card could not be read (${why(error)})` })
         continue
       }
-      const verdict = judge(raw, now)
+      const verdict = judge(raw, now, includeReconcile)
       if (verdict.partial) problems.push(`${file}: ${verdict.partial}`)
+      if (verdict.reconcile) Object.assign(verdict.reconcile, { source, relative: path.relative(source, file).split(path.sep).join("/") })
       cards.push({ desk, root: base, card: id, ...verdict })
     }
   }
@@ -90,15 +97,16 @@ function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
  * `{ inputs: "read" | "unconfigured", at, sources: [{ root, state: "ok" | "unavailable" | "partial", reason?, cards }], cards: [{ desk, card: "track/slug", root, status, rest, work: "none" | "ready_steps" | "in_progress_steps" | "next_step" | "unknown", ready, in_progress?, partial? }] }`
  * for each Desk root in `desks` and its `desks/<alias>/` subtrees. `readDir` and `readFile` are test seams; real callers never pass them.
  */
-export function readKeeperInputs({ desks, now, readDir = defaultReadDir, readFile = defaultReadFile }) {
+export function readKeeperInputs({ desks, now, readDir = defaultReadDir, readFile = defaultReadFile, includeReconcile = false, files }) {
   if (desks.length === 0) return { inputs: "unconfigured", at: now, sources: [], cards: [] }
+  const selected = files === undefined ? null : new Set([...files].map((file) => path.resolve(file)))
   const sources = []
   const cards = []
   for (const root of desks) {
     const problems = []
     const found = []
     try {
-      found.push(...scanDesk({ base: root, desk: path.basename(root), isRoot: true, readDir, readFile, now, problems }))
+      found.push(...scanDesk({ source: root, base: root, desk: path.basename(root), isRoot: true, readDir, readFile, now, problems, includeReconcile, files: selected }))
     } catch (error) {
       sources.push({ root, state: "unavailable", reason: why(error), cards: 0 })
       continue
@@ -111,7 +119,7 @@ export function readKeeperInputs({ desks, now, readDir = defaultReadDir, readFil
     }
     for (const alias of aliases) {
       try {
-        found.push(...scanDesk({ base: path.join(root, "desks", alias), desk: alias, isRoot: false, readDir, readFile, now, problems }))
+        found.push(...scanDesk({ source: root, base: path.join(root, "desks", alias), desk: alias, isRoot: false, readDir, readFile, now, problems, includeReconcile, files: selected }))
       } catch (error) {
         problems.push(`${path.join(root, "desks", alias)}: ${why(error)}`)
       }

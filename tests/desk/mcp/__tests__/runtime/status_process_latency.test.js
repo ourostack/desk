@@ -1,20 +1,24 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { fork, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamTransport } from "./_in_process_desk.js"
-import { finishStatusFixture } from "./_status_diagnostics.js"
+import { finishStatusFixture, statusProcessDiagnostic } from "./_status_diagnostics.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { indexDbPath } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
+import { keeperPaths } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
+import { createWorkJournal, runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
+import { reconcileWork } from "../../../../../plugins/desk/mcp/src/factory/work-reconcile.js"
 
 const phase = "rootStatus"
 for (const busyIndex of [false, true]) {
-test(`actual MCP and controller processes retain 200 ms status/list/ping caps through blocked ${phase} and late destination${busyIndex ? " with a busy search index" : ""}`, async (t) => {
+test(`actual MCP and controller processes retain 200 ms status/list/ping caps through blocked ${phase} and late destination${busyIndex ? " with a busy search index" : " with a slow, read-only card-reconcile binding"}`, async (t) => {
   const base = await mkTempRoot("status-process-")
   const home = path.join(base, "home")
   const a = path.join(home, "desk")
@@ -77,6 +81,71 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     XDG_RUNTIME_DIR: path.join(base, "runtime"),
     COPILOT_AGENT_SESSION_ID: `status-process-${process.pid}`,
   }
+  const hostMarker = path.join(base, "host-returned")
+  const hostCalls = path.join(base, "host-calls")
+  const bare = path.join(base, "origin.git")
+  let journalBefore
+  let fetchBefore
+  if (!busyIndex) {
+    for (const [cwd, args] of [[base, ["init", "--bare", bare]], [a, ["remote", "add", "origin", "https://example.invalid/fixture/desk.git"]]]) {
+      const result = spawnSync("git", args, { cwd, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stderr)
+    }
+    env.DESK_STATUS_FIXTURE_ORIGIN = bare
+    env.DESK_FACTORY_HEADLESS = "1"
+    env.DESK_READ_ONLY_CHILD = "1"
+    const file = path.join(a, "tooling", "ship-it", "task.md")
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, "---\nstatus: processing\nupdated: '2000-01-01T00:00:00Z'\n---\n**Next step:** finish the fixture.\n")
+    const card = { id: "example.invalid/fixture/desk#tooling/ship-it",
+      revision: createHash("sha256").update(readFileSync(file)).digest("hex"), status: "processing", nudge: true, rest: null }
+    const journal = createWorkJournal({ repo: a, card: card.id,
+      spawn: (command, args, options) => runWorkCommand(command, args.map((arg) => arg === "origin" ? bare : arg), options),
+    })
+    assert.equal((await reconcileWork({
+      ...journal, card, now: Date.now(), mode: "act",
+      inspect: async () => ({ observed_at: new Date().toISOString(), card, lanes: [{
+        id: "done-lane", card_revision: card.revision, phase: "done", writer: "stopped", open_work: false,
+        completion: { kind: "commit", ref: "a".repeat(40) },
+      }] }),
+      routes: [async (operation) => ({ state: "applied", key: operation.key })],
+    })).result, "awaiting_evidence")
+    for (const args of [["push", "--quiet", bare, "HEAD:refs/heads/main"], ["fetch", "--quiet", bare, "main"]]) {
+      const result = spawnSync("git", args, { cwd: a, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stderr)
+    }
+    fetchBefore = readFileSync(path.join(a, ".git", "FETCH_HEAD"), "utf8")
+    const refs = spawnSync("git", ["--git-dir", bare, "for-each-ref", "--format=%(refname) %(objectname)"], { encoding: "utf8" })
+    assert.equal(refs.status, 0, refs.stderr)
+    journalBefore = refs.stdout
+    env.COPILOT_HOME = path.join(home, ".copilot")
+    const history = path.join(env.COPILOT_HOME, "session-state", env.COPILOT_AGENT_SESSION_ID, "events.jsonl")
+    mkdirSync(path.dirname(history), { recursive: true })
+    writeFileSync(history, `${JSON.stringify({ type: "tool.execution_start", data: {
+      toolName: "desk-task_focus", toolCallId: "focus", arguments: { track: "tooling", slug: "ship-it" },
+    } })}\n${JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "focus", success: true } })}\n`)
+    const host = path.join(base, "host.mjs")
+    writeFileSync(host, `
+      import { appendFileSync, writeFileSync } from "node:fs";
+      let input = "";
+      for await (const chunk of process.stdin) input += chunk;
+      const request = JSON.parse(input);
+      appendFileSync(${JSON.stringify(hostCalls)}, request.method + "\\n");
+      setTimeout(() => {
+        console.log(JSON.stringify({protocol: request.protocol, card: request.card.id, idempotent: true, state: "observed",
+          observation: {observed_at: new Date().toISOString(), card: request.card, lanes: [{
+            id: "done-lane", card_revision: request.card.revision, phase: "done", writer: "stopped", open_work: false,
+            last_event_at: new Date(Date.now() - 1800000).toISOString(), completion: {kind: "commit", ref: "a".repeat(40)}
+          }]}}));
+        writeFileSync(${JSON.stringify(hostMarker)}, "returned");
+      }, 400);
+    `)
+    const keeper = keeperPaths({ env }).config
+    mkdirSync(path.dirname(keeper), { recursive: true })
+    writeFileSync(keeper, JSON.stringify({ peers: [], desks: [a], reconcile: {
+      mode: "act", launch: false, restart: false, routes: [[process.execPath, host]],
+    } }))
+  }
   for (const name of ["DESK", "DESK_ACTIVATION_CONFIG", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"]) delete env[name]
   assert.equal(recordCopilotSession({ sessionId: env.COPILOT_AGENT_SESSION_ID, folder: cwd, activationConfig: config, env }), true)
   const child = fork(fileURLToPath(new URL("./_status_process.js", import.meta.url)), [seam, marker, phase], {
@@ -95,9 +164,11 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     child.once("close", (code) => resolve(code))
   })
   const client = new Client({ name: "status-process-test", version: "1" })
+  const capMs = 200
   const statusTimes = []
   let destination = "A"
   let slowest
+  let leadSeen
   t.after(() => finishStatusFixture({
     close: async () => {
       await client.close()
@@ -109,7 +180,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
         inspectedPid: closedReport.inspected, maxReaders: closedReport.maxReaders, exitCode: 0 }))
     },
     publish: () => {
-      t.diagnostic(JSON.stringify({ slowest }))
+      t.diagnostic(JSON.stringify(statusProcessDiagnostic(slowest, trace, capMs)))
       if (process.env.DESK_STATUS_DIAGNOSTICS === "1" && process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT) {
         appendFileSync(process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT, `${JSON.stringify({ scenario: t.name, statusTimes, trace })}\n`)
       }
@@ -123,8 +194,10 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     statusTimes.push(sample)
     if (!slowest || sample.wallMs > slowest.wallMs) slowest = sample
     assert.ok(Number.isFinite(sample.dispatch?.cpuMs), "desk_status must return its MCP process timing")
-    assert.ok(sample.wallMs < 200, `actual process status exceeded cap: ${JSON.stringify(sample)}; ${stderr}`)
-    return JSON.parse(response.content[0].text)
+    assert.ok(sample.wallMs < capMs, `actual process status exceeded cap: ${JSON.stringify(sample)}; ${stderr}`)
+    const value = JSON.parse(response.content[0].text)
+    if (typeof value.nudge === "string") leadSeen = value.nudge
+    return value
   }
   const current = async (root, requireSeam = false) => {
     const deadline = Date.now() + 15000
@@ -154,13 +227,28 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   const inspection = JSON.parse(readFileSync(marker, "utf8"))
   assert.notEqual(inspection.pid, child.pid, "SQLite must run outside the MCP answering process")
   assert.equal(inspection.root, a)
+  if (!busyIndex) {
+    const deadline = Date.now() + 15000
+    while (!existsSync(hostMarker) || !leadSeen) {
+      assert.ok(Date.now() < deadline, `the real in-session reconciler never reached its configured host; ${stderr}`)
+      await status()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.match(leadSeen, /^Your focused card/u)
+    assert.deepEqual(readFileSync(hostCalls, "utf8").trim().split("\n"), ["inspect"], "desk_status cannot dispatch finish")
+    const journal = spawnSync("git", ["--git-dir", bare, "for-each-ref", "--format=%(refname) %(objectname)"], { encoding: "utf8" })
+    assert.equal(journal.status, 0, journal.stderr)
+    assert.equal(journal.stdout, journalBefore, "desk_status cannot change the existing shared journal")
+    assert.equal(readFileSync(path.join(a, ".git", "FETCH_HEAD"), "utf8"), fetchBefore, "desk_status must preserve the caller's FETCH_HEAD")
+    assert.equal((await client.listTools()).tools.find((tool) => tool.name === "desk_status").annotations.readOnlyHint, true)
+  }
   // Start a new blocked computation and qualify protocol control traffic on
   // another process, not on a stream with an in-process controller.
   await status()
   const controlStarted = Date.now()
   await Promise.all([client.ping(), client.listTools()])
   const controlMs = Date.now() - controlStarted
-  assert.ok(controlMs < 200, "actual process tools/list and ping exceeded cap")
+  assert.ok(controlMs < capMs, "actual process tools/list and ping exceeded cap")
   // Every desk_status call starts a short revalidation of the binding and answers without waiting for it. A call that
   // joins a revalidation which read the binding before it changed correctly reports A as current, so the change is made
   // only once no revalidation is in flight: then every later attempt reads the new binding.
@@ -199,7 +287,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     }
   })
   t.diagnostic(JSON.stringify({ phase, maxStatusMs: slowest.wallMs, statusCalls: statusTimes.length,
-    controlMs, capMs: 200, currentDestinationAfterReplacement: true,
+    controlMs, capMs, currentDestinationAfterReplacement: true,
     fields: ["state", "root.path", "write_scope.mode", "status_detail_from"] }))
 })
 }
