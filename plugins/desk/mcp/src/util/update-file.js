@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
-import { renameWithRetry } from "./rename-retry.js"
+import { renameWithRetry, retryBusy } from "./rename-retry.js"
 
-/** What `read` returns, or `otherwise` when its file or folder is not there. */
-function ifThere(read, otherwise) {
+/** What `run` returns, or `otherwise` when its file or folder is not there. */
+function ifThere(run, otherwise) {
   try {
-    return read()
+    return retryBusy(run)
   } catch (error) {
     if (error.code === "ENOENT") return otherwise
     throw error
@@ -58,7 +58,7 @@ function swap(file, seen, text, mode, rename) {
   }
   mkdirSync(mine)
   try {
-    writeFileSync(path.join(mine, id), text, { mode: statSync(file, { throwIfNoEntry: false })?.mode ?? mode })
+    writeFileSync(path.join(mine, id), text, { mode: ifThere(() => statSync(file).mode, mode) })
     renameWithRetry(mine, next, { rename: claim })
   } catch (error) {
     ifThere(() => unlinkSync(path.join(mine, id)))
@@ -91,7 +91,7 @@ function swap(file, seen, text, mode, rename) {
 export function updateFileSync(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
   let landed = null
   for (;;) {
-    const file = lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ? ifThere(() => realpathSync(target), target) : target
+    const file = ifThere(() => lstatSync(target).isSymbolicLink(), false) ? ifThere(() => realpathSync(target), target) : target
     const seen = readText(file)
     if (landed !== null && (newestWins || seen === landed)) return landed
     const text = change(seen)

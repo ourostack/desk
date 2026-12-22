@@ -519,8 +519,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(git, onto, commits.at(-1), unread)
-  const dated = date === undefined ? {} : { GIT_COMMITTER_DATE: date }
-  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, dated)
+  const wt = (args, timeout) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE: date })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -681,8 +680,8 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
 
 function commitTreeOn({ topGit, tree, parent, subject, source, unread }) {
   const date = sourceDate(topGit, parent, source, unread)
-  const dated = date === undefined ? {} : { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
-  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, dated)
+  // Node leaves an undefined variable out, so Git then uses the time now.
+  const created = topGit(["commit-tree", tree, "-p", parent, "-m", subject], undefined, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
   const sha = created.stdout.trim()
   return created.status === 0 && OBJECT_ID.test(sha) ? sha : null
 }

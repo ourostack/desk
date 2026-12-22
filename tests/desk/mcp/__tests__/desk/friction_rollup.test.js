@@ -10,6 +10,7 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -795,6 +796,8 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   assert.deepEqual(skipRun.skipped.map((s) => s.reason), ["already_closed_unverified"])
 
   // Curator updateCardsBatch validation guards
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", systemReconcile: true, entries: [null], now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "", keys: [], patch: { state: "shipped" }, now: NOW })).result, "invalid_source")
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "x", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_your_claim")
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: Array.from({ length: 55 }, (_, i) => cardKey("andon", `a/b#${i + 1}`)), patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_patch")
@@ -970,6 +973,7 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
 
   // 2. scanOpenFriction edge cases: invalid location, abort, symlink, dir named .md, oversized file, maxFiles truncation
   assert.equal((await scanOpenFriction({ deskRoot: "relative" })).unreadable, true)
+  assert.equal((await scanOpenFriction({ deskRoot: os.tmpdir(), personPrefix: "../elsewhere" })).unreadable, true)
   const controller = new AbortController()
   controller.abort()
   assert.equal((await scanOpenFriction({ deskRoot: await mkTempRoot("desk-abort-"), signal: controller.signal })).unreadable, true)
@@ -1390,6 +1394,20 @@ test("scans and reconciles >256 KiB _meta/friction.md by default and warns witho
   assert.match(warned.warnings[0], /_meta\/friction\.md/u)
   assert.match(warned.warnings[0], /1024 bytes/u)
   assert.match(warned.summary, /Warning:.*_meta\/friction\.md/u)
+})
+
+test("a friction file another session removes while its entries are archived stays removed, with the entries in the archive", async (t) => {
+  const deskRoot = await mkTempRoot("desk-friction-gone-")
+  await friction_add({ deskRoot, input: { body: "only note" }, schedulePush: () => {} })
+  const file = path.join(deskRoot, "_meta", "friction.md")
+  const targets = (await scanOpenFriction({ deskRoot, personPrefix: "" })).entries.map(({ path: from, hash }) => ({ path: from, hash }))
+  const mkdir = fs.mkdir
+  t.mock.method(fs, "mkdir", async (...args) => {
+    await fs.unlink(file)
+    return mkdir(...args)
+  })
+  assert.equal((await archiveFrictionEntries({ deskRoot, targets, statusTextFor: () => "landed", now: NOW, commit: false })).archived_count, 1)
+  assert.deepEqual(await fs.readdir(path.join(deskRoot, "_meta")), ["_archive"])
 })
 
 test("entries added while others are archived stay, and archiving the same entry twice at once keeps one copy of it", async () => {

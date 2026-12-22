@@ -29,6 +29,7 @@ import {
   readCards,
   claimNext,
   updateCard,
+  updateCardsBatch,
   machineKey,
 } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { RECONCILE_REASONS as SOURCE_REASONS } from "../../../../../plugins/desk/mcp/src/factory/reconcile-reasons.js"
@@ -591,24 +592,57 @@ if (result !== "updated") throw new Error(result)`
 
 test("a bad card file that another session repairs or moves aside meanwhile is left to it", async (t) => {
   const where = await desk()
-  const good = await open(where)
-  const text = await fs.readFile(good.file, "utf8")
-  const other = await open(where, { key: "andon:ourostack/factory#9" })
-  await fs.writeFile(good.file, "garbage")
-  await fs.writeFile(other.file, "garbage")
-  // Whoever moves the first one, the other session has by then rewritten or moved the second.
+  const keys = [1, 2, 3].map((n) => `andon:ourostack/factory#${n}`)
+  const files = []
+  for (const key of keys) files.push((await open(where, { key })).file)
+  files.sort()
+  const good = await fs.readFile(files[1], "utf8")
+  for (const file of files) await fs.writeFile(file, "garbage")
+  // While the first is moved aside, another session writes the second well again and moves the third.
   const rename = fs.rename
-  let first = true
-  t.mock.method(fs, "rename", async (from, to) => {
-    if (!first) return rename(from, to)
-    first = false
-    const second = from === good.file ? other.file : good.file
-    if (second === good.file) await fs.writeFile(good.file, text)
-    else await fs.unlink(second)
+  const mock = t.mock.method(fs, "rename", async (from, to) => {
+    if (from === files[0]) {
+      await fs.writeFile(files[1], good)
+      await fs.unlink(files[2])
+    }
     return rename(from, to)
   })
-  const result = await claim(where)
-  assert.equal(result.set_aside, 1)
+  assert.equal((await claim(where)).set_aside, 1)
+  assert.equal(await fs.readFile(files[1], "utf8"), good)
+  await fs.writeFile(files[0], "garbage")
+  mock.mock.mockImplementation(async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }) })
+  await assert.rejects(claim(where), { code: "EACCES" })
+})
+
+test("a card whose file stops being an ordinary one after the folder is read is left as it is", async (t) => {
+  const where = await desk()
+  const { file } = await open(where)
+  const lstat = fs.lstat
+  let looks = 0
+  t.mock.method(fs, "lstat", async (target, ...rest) => {
+    if (target === file && (looks += 1) === 2) {
+      await fs.unlink(file)
+      await fs.mkdir(file)
+    }
+    return lstat(target, ...rest)
+  })
+  assert.deepEqual(await updateCard({ ...where, key: ANDON, now: at(2), patch: { checks_run: 1 } }), { result: "too_many_cards" })
+})
+
+test("a card of a batch that is gone once the batch is being written is left out, and the rest is written", async (t) => {
+  const where = await desk()
+  const { file } = await open(where)
+  const sibling = "andon:ourostack/factory#2"
+  const { file: gone } = await open(where, { key: sibling, now: at(1, 13) })
+  const { claim_id: claimId } = await claim(where)
+  const patch = { state: "closed_unverified", close_reason: "duplicate" }
+  const lstat = fs.lstat
+  t.mock.method(fs, "lstat", async (target, ...rest) => {
+    if (target === gone && (await fs.readFile(file, "utf8")).includes("closed_unverified")) await fs.unlink(gone)
+    return lstat(target, ...rest)
+  })
+  const done = await updateCardsBatch({ ...where, leadKey: ANDON, claim_id: claimId, keys: [sibling], patch, now: at(2) })
+  assert.deepEqual([done.result, done.updated_keys, done.skipped], ["updated", [ANDON], [{ key: sibling, reason: "not_found" }]])
 })
 
 test("claimNext refuses a bad machine, a bad session and a bad location", async () => {

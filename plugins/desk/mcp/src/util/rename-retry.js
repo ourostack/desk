@@ -13,6 +13,17 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
+/** What the file call `run` returns, tried again as renameWithRetry tries a rename: a read or a removal is refused the same way. */
+export function retryBusy(run, { sleep = sleepSync, platform = process.platform } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return run()
+    } catch (error) {
+      sleep(retryWait(error, attempt, platform))
+    }
+  }
+}
+
 /**
  * renameWithRetry(source, destination, { rename, sleep, platform }) -> void
  *
@@ -20,15 +31,8 @@ function sleepSync(ms) {
  * or EBUSY. Only the rename is retried, only on Windows, and only on those codes; every other error, and the last transient one,
  * is thrown unchanged. The destination is never touched between attempts.
  */
-export function renameWithRetry(source, destination, { rename = renameSync, sleep = sleepSync, platform = process.platform } = {}) {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      rename(source, destination)
-      return
-    } catch (error) {
-      sleep(retryWait(error, attempt, platform))
-    }
-  }
+export function renameWithRetry(source, destination, { rename = renameSync, ...options } = {}) {
+  retryBusy(() => rename(source, destination), options)
 }
 
 /**

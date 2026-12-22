@@ -145,10 +145,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     if (changes.length === 0) return { ...outcome, git, committed: git && !hasUnstagedWork(path.dirname(file), [path.basename(file), SHELF_FILE], spawnGit), commit: undefined, held: [where, shelfWhere], heldNames: [path.basename(file), SHELF_FILE], line, message }
     for (const [changed, part] of changes) {
       // Made again from the file as it is now, so a lesson another session records at the same time stays.
-      updateFileSync(changed, (text) => {
-        const after = shelve({ agents: current, shelf: currentShelf, line, topic, [part]: text ?? "" })[part]
-        return after === text ? null : after
-      }, { mode: 0o666 })
+      updateFileSync(changed, (text) => shelve({ agents: current, shelf: currentShelf, line, topic, [part]: text ?? "" })[part], { mode: 0o666 })
     }
     const commit = stage ? stageAndCommitFiles(path.dirname(file), names, message, spawnGit, deskRoot) : undefined
     const changed = changes.map(([each]) => deskRelativePath(deskRoot, each))
