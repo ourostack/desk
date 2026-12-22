@@ -1,0 +1,1 @@
+The factory loop no longer waits without end on the record of a worker that has ended, when another process has since taken its process id and the record names no start time to tell them apart. Such a record counts for a day, longer than any worker runs. Then the next worker removes it and runs, and session start says that this happened.
