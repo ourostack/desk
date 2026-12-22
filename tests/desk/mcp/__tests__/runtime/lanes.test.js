@@ -279,7 +279,7 @@ test("the host process table pairs each process with its working folder and open
   const table = "  10     1   501  2048 /u/bin/claude --keep-open\n  11    10   501    16 /bin/bash -c x\n  12     1     0     8 /usr/sbin/root-daemon\n  13     1   501     8 /exited\n  99     1   501     8 node drains.js\nnot a row"
   const lsofCalls = []
   const run = async (file, args) => {
-    if (file === "lsof") { lsofCalls.push(args); return { ok: true, stdout: "p10\nfcwd\nn/w/repo-lane\nf5\nn/w/repo-lane/a.log\np11\nfcwd\nn/w\nnstray\np13" } }
+    if (file === "lsof") { lsofCalls.push(args); return { ok: true, stdout: "n/orphan\np10\nfcwd\nn/w/repo-lane\nf5\nn/w/repo-lane/a.log\np11\nfcwd\nn/w\nnstray\np13" } }
     return args[0] === "-o" ? { ok: false, stdout: "   13\n" } : { ok: true, stdout: table }
   }
   const mac = await listLaneProcesses({ platform: "darwin", uid: 501, run, self: 99 })
