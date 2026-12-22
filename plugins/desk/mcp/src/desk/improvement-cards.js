@@ -24,7 +24,7 @@
 // Any number of sessions may write at once: each change is made from the card as it is and swapped in only if the card has not
 // moved on, else made again (`updateFileSync`). A commit step must never stage its `<card file>.*` names beside a card.
 
-import { promises as fs, constants as fsConstants } from "node:fs"
+import { promises as fs, constants as fsConstants, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { PUBLIC_PLUGINS, isGeneric } from "../factory/kaizen-file.js"
@@ -351,7 +351,8 @@ async function inspect(file) {
   if (stat.size > MAX_FILE_BYTES) return { kind: "too_large" }
   let text
   try {
-    text = await fs.readFile(file, { encoding: "utf8", flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW })
+    // Close the reader in this turn. On Windows another claim's synchronous swap can otherwise block the event loop waiting for this handle to close.
+    text = readFileSync(file, { encoding: "utf8", flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW })
   } catch {
     return { kind: "unreadable" }
   }
