@@ -141,3 +141,28 @@ export function issuesClient({ runner, repo, token, timeoutMs = DEFAULT_TIMEOUT_
     },
   }
 }
+
+/** `issueWithMarker(client, { marker, label, state }) -> issue | undefined`: the oldest issue whose body carries `marker`. */
+export async function issueWithMarker(client, { marker, label, state }) {
+  const matches = (await client.listIssues({ label, state })).filter((issue) => !issue.pull_request && issue.body.includes(marker))
+  return matches.sort((left, right) => left.number - right.number)[0]
+}
+
+/**
+ * `fileOnce(client, issue, known) -> { result: "filed" | "known", url }`: creates `issue`, then looks again for `known` (see
+ * `issueWithMarker`). When another session filed the same failure at the same moment, the older issue stays and this one is closed as its duplicate.
+ */
+export async function fileOnce(client, issue, known) {
+  const { number, url } = await client.createIssue(issue)
+  try {
+    const first = await issueWithMarker(client, known)
+    if (first?.number < number) {
+      await client.createComment(number, `Duplicate of #${first.number}`)
+      await client.updateIssue(number, { state: "closed", state_reason: "duplicate" })
+      return { result: "known", url: first.url }
+    }
+  } catch {
+    // The issue is filed; a duplicate that stays open is only noise, and the next hit goes to the older one.
+  }
+  return { result: "filed", url }
+}

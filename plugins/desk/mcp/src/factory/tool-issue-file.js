@@ -16,8 +16,7 @@ import { createHash } from "node:crypto"
 
 import { chooseAccount, ghRunner } from "./flush.js"
 import { isGeneric, normalizeTitle } from "./kaizen-file.js"
-import { withNamedLock } from "./outbox.js"
-import { issuesClient } from "./store-issues.js"
+import { fileOnce, issueWithMarker, issuesClient } from "./store-issues.js"
 
 // Every tool owned in `ourostack`, by the name an agent knows it by, with the repo its issue drain reads.
 export const OWNED_TOOLS = Object.freeze({
@@ -67,16 +66,14 @@ export async function fileToolIssue(env, { tool, title, body, runner = ghRunner(
     const auth = await runner(["auth", "token", "--user", chosen.account])
     const token = auth.code === 0 ? String(auth.stdout ?? "").trim() : ""
     if (token === "") return { result: "not_filed", reason: "no_suitable_account", repo, body: pasteReady }
-    return await withNamedLock(env, `tool-issue-${tool}`, async () => {
-      const client = issuesClient({ runner, repo, token })
-      const existing = (await client.listIssues({ label: LABEL, state: "open" })).find((issue) => !issue.pull_request && issue.body.includes(marker))
-      if (existing !== undefined) {
-        await client.createComment(existing.number, `The same failure again:\n\n${body.trimEnd()}`)
-        return { result: "known", repo, url: existing.url }
-      }
-      const { url } = await client.createIssue({ title: title.trim(), body: text, labels: ["bug", LABEL] })
-      return { result: "filed", repo, url }
-    })
+    const client = issuesClient({ runner, repo, token })
+    const known = { marker, label: LABEL, state: "open" }
+    const existing = await issueWithMarker(client, known)
+    if (existing !== undefined) {
+      await client.createComment(existing.number, `The same failure again:\n\n${body.trimEnd()}`)
+      return { result: "known", repo, url: existing.url }
+    }
+    return { repo, ...await fileOnce(client, { title: title.trim(), body: text, labels: ["bug", LABEL] }, known) }
   } catch (error) {
     if (typeof error.code === "string") return { result: "not_filed", reason: error.code, repo, body: pasteReady }
     throw error

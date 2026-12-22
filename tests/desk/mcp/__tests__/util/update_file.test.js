@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import test from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
+import { ensureDeskIgnores } from "../../../../../plugins/desk/mcp/src/util/desk-ignores.js"
 import { updateFileSync } from "../../../../../plugins/desk/mcp/src/util/update-file.js"
 
 const MODULE = new URL("../../../../../plugins/desk/mcp/src/util/update-file.js", import.meta.url).href
@@ -71,6 +72,49 @@ test("a change whose writer died before moving it into place is finished by the 
   assert.deepEqual(readdirSync(dir), ["list"])
 })
 
+test("what a killed writer left beside a file goes with a later write in that folder once it is ten minutes old, and Git never sees it", async () => {
+  const { dir, file } = await setUp("now\n")
+  assert.equal(spawnSync("git", ["init", "-q", dir]).status, 0)
+  const module = JSON.stringify(MODULE)
+  // Killed before the claim, and after it when the file had already moved on.
+  for (const [seen, at] of [["", 1], ["before\n", 2]]) {
+    const script = `import fs from "node:fs"
+import { updateFileSync } from ${module}
+let moves = 0
+const rename = (from, to) => {
+  moves += 1
+  if (moves === ${at}) process.kill(process.pid, "SIGKILL")
+  fs.renameSync(from, to)
+  if (${at} === 2) fs.writeFileSync(${JSON.stringify(file)}, "now\\n")
+}
+${at} === 2 && fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(seen)})
+const kill = () => process.kill(process.pid, "SIGKILL")
+if (${at} === 2) fs.unlinkSync = kill
+updateFileSync(${JSON.stringify(file)}, (text) => text + "lost\\n", { rename })`
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script])
+    assert.notEqual(child.status, 0)
+  }
+  const left = () => readdirSync(dir).filter((name) => name.startsWith("list."))
+  assert.equal(left().length, 2)
+  assert.equal(ensureDeskIgnores(dir), true)
+  assert.equal(spawnSync("git", ["-C", dir, "status", "--porcelain", "-uall"], { encoding: "utf8" }).stdout, "?? list\n")
+
+  updateFileSync(path.join(dir, "other"), add("young"))
+  assert.equal(left().length, 2)
+  const old = new Date(Date.now() - 11 * 60 * 1000)
+  for (const name of left()) for (const each of [...readdirSync(path.join(dir, name)).map((entry) => path.join(dir, name, entry)), path.join(dir, name)]) utimesSync(each, old, old)
+  mkdirSync(path.join(dir, "notes.tmp"))
+  utimesSync(path.join(dir, "notes.tmp"), old, old)
+  // A change that is still young keeps the old folder it waits in.
+  const waiting = successor(path.join(dir, "third"), "")
+  mkdirSync(waiting)
+  writeFileSync(path.join(waiting, "young"), "")
+  utimesSync(waiting, old, old)
+  updateFileSync(path.join(dir, "other"), add("old"))
+  assert.deepEqual(readdirSync(dir).sort(), [".git", "list", "notes.tmp", "other", path.basename(waiting)])
+  assert.equal(readFileSync(file, "utf8"), "now\n")
+})
+
 test("a change is taken back and made again when the file changed before it was moved", async () => {
   const { dir, file } = await setUp("one\n")
   let changed = false
@@ -101,6 +145,26 @@ test("a change that is gone when the file is read again is made again, unless th
   const { file: record } = await setUp("one\n")
   assert.equal(updateFileSync(record, () => "mine\n", { rename: over(record), newestWins: true }), "mine\n")
   assert.equal(readFileSync(record, "utf8"), "theirs\n")
+})
+
+test("a writer that sleeps past ten minutes with its change cleared away never says it was written", async (t) => {
+  const { dir, file } = await setUp("now\n")
+  let clock = Date.now()
+  t.mock.method(Date, "now", () => clock)
+  // The laptop sleeps right after the change is claimed, and another writer in the folder clears it before this one wakes.
+  const sleepy = () => {
+    let moves = 0
+    return (from, to) => {
+      renameSync(from, to)
+      if (++moves > 1) return
+      clock += 11 * 60 * 1000
+      updateFileSync(path.join(dir, "other"), (text) => `${text ?? ""}x\n`)
+    }
+  }
+  assert.throws(() => updateFileSync(file, add("late"), { newestWins: true, rename: sleepy() }), { code: "change_expired" })
+  assert.equal(readFileSync(file, "utf8"), "now\n")
+  updateFileSync(file, add("late"), { rename: sleepy() })
+  assert.deepEqual(lines(file), ["late", "now"], "a change that is checked after writing is made again")
 })
 
 test("a change of null, or one the file already holds, writes nothing", async () => {

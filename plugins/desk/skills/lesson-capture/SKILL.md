@@ -16,7 +16,7 @@ designed for long-lived autonomous agents (ouroboros, personal agents) where the
 - i notice a pattern recurring across multiple recent tasks
 - an operator explicitly asks ("review your own work and capture lessons")
 
-do NOT invoke during in-flight work — wait until the iteration is committable. the shelf is for things that already happened.
+do NOT mine your paperwork during in-flight work: the shelf is for things that already happened. a lesson you're already writing down is different: follow "Output" for it now.
 
 ## What gets read back
 
@@ -43,7 +43,9 @@ when the job reported to a factory store, its job report there carries the evalu
 
 ## Output: lessons that take effect
 
-does this apply to every agent? then open a pull request in desk, ouroboros or the repository that owns the tool, and leave only a pointer in your own notes. another agent reviews it, and Ari can veto. the `desk` scope below is for when you can't open that pull request yourself. a default in code beats a written rule, because nobody has to remember it.
+does this apply to every agent? then open a pull request in desk, ouroboros or the repository that owns the tool, and leave only a pointer in your own notes. any agent can propose one. it merges once one other agent agrees and nobody objects with evidence. the operator, or the maintainer of the repository the pull request is in, can veto anything. a default in code beats a written rule, because nobody has to remember it. the `desk` scope below is for when you can't open that pull request yourself.
+
+not sure yet? try it in your own desk or bundle, with the date you'll decide written beside it. by then, propose it to everyone with what you saw, or drop it.
 
 caution is the thing that needs a reason: any limit on agents' own work (a cap on turns, messages or sessions, a lock, lease, hold, window or admission gate) states the concrete harm it prevents, with evidence, and another agent reviews it. without both, delete it (Ari, 2026-12-22: "all caution must be heavily justified and peer reviewed"). the human gates `using-desk` lists (a send in their voice, money, irreversible acts, their credentials) are not caution in this sense, and they stay. these are already gone from the code:
 
@@ -86,7 +88,7 @@ both end in the same place: a change where it is loaded — a check, a line in a
 
 ## What this skill does NOT do
 
-- it does not modify skill bodies directly. a desk lesson reaches a skill through its improvement card.
+- it does not modify skill bodies in place. a lesson reaches a skill through a pull request, yours or the one its improvement card asks for.
 - it does not log itself as friction. the lesson IS the output; friction-management handles operator-surfaced pain points separately.
 - it does not run on every task. lightweight tasks (one-commit fixes, mechanical rebases) typically have no lessons worth shelving. pick its moments.
 

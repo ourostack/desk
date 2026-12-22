@@ -34,7 +34,7 @@
 //
 // Rate limit: the same shape as `kaizen-file.js`'s `MAX_CARDS_PER_DAY`, a
 // `desk_problem_filed` counter recorded in the same `status.json`
-// (`outbox.js`'s `readStatus`/`writeStatus`), over cap is `held_cap`, never
+// (`outbox.js`'s `readStatus`/`updateStatus`), over cap is `held_cap`, never
 // an error, never a retry loop.
 //
 // `src/factory/**` imports only `node:` built-ins and other `src/factory/`
@@ -50,8 +50,8 @@ import { beginFiling, compareVersions, endFiling, recordKnownHit, recordLostHit 
 import { endLaunch } from "./filer-launch.js"
 import { chooseAccount, ghRunner } from "./flush.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
-import { readConsent, readStatus, withNamedLock, writeStatus } from "./outbox.js"
-import { issuesClient } from "./store-issues.js"
+import { readConsent, readStatus, updateStatus } from "./outbox.js"
+import { fileOnce, issueWithMarker, issuesClient } from "./store-issues.js"
 
 export const STORE = "ourostack/desk"
 export const LABEL = "desk-problem"
@@ -72,8 +72,8 @@ const RECURRENCE_LINES = {
   closed: /^- Came back after its fix: yes, hit after the issue was closed$/u,
 }
 
-async function recentFilings(env, now) {
-  const filed = (await readStatus(env)).desk_problem_filed ?? {}
+function recentFilings(status, now) {
+  const filed = status.desk_problem_filed ?? {}
   const times = Array.isArray(filed[STORE]) ? filed[STORE].filter((at) => typeof at === "string" && now - Date.parse(at) < DAY_MS) : []
   return { filed, times }
 }
@@ -187,11 +187,8 @@ async function selectAccount(env, { runner, now, deadlineMs }) {
  * (`mcp/scripts/file-desk-problem.js`, `runFileDeskProblemCli` below), started off a boot check's own
  * critical path for exactly this reason.
  *
- * The dedup check, the cap check and the creation itself run under a lock named for `mechanism`
- * (`outbox.js`'s `withNamedLock`) so two processes racing the same broken mechanism -- two sessions
- * starting at once, say -- can't both pass the dedup/cap check before either has created the issue and
- * file it twice; the fingerprint and the cap counter alone check-then-act outside a lock, which a
- * concurrent second caller can still slip through.
+ * Two sessions that meet the same new problem at once may both create an issue: each looks again after creating, and the newer one is
+ * closed as a duplicate (`fileOnce`).
  */
 export async function fileDeskProblem(env, options = {}) {
   const { now = Date.now, recordLost = recordLostHit, begin = beginFiling, end = endFiling } = options
@@ -239,32 +236,33 @@ async function attemptFiling(env, {
     const token = auth.code === 0 ? String(auth.stdout ?? "").trim() : ""
     if (token === "") return { result: "not_filed", reason: "no_suitable_account", body: pasteReady }
 
-    return await withNamedLock(env, `desk-problem-${mechanism}`, async () => {
-      const client = issuesClient({ runner, repo: STORE, token, timeoutMs: remaining() })
-      const marker = `${FINGERPRINT_PREFIX}${fingerprint} -->`
-      const existing = (await client.listIssues({ label: LABEL, state: "all" })).find((issue) => !issue.pull_request && issue.body.includes(marker))
-      if (existing !== undefined) {
-        // A known problem is hit again: count it, with the running Desk version, so a recurrence after the fix is visible.
-        // The count never changes the result; a failed write leaves one stable code on stderr.
-        const recorded = await Promise.resolve().then(() => recordKnown(env, existing.number, { version: runningVersion, now })).catch(() => ({ recorded: false, code: "record_failed" }))
-        const hitLost = !recorded.recorded && recorded.code !== "headless_session"
-        if (hitLost) process.stderr.write(`desk-problem: Run it again to record this hit: known_hit_not_recorded ${recorded.code}\n`)
-        // The public trace of the hit: one comment per account, which never changes the result either.
-        const noted = remaining() > 0
-          ? await recordRecurrence(env, { runner, token, timeoutMs: remaining(), number: existing.number, closed: existing.state === "closed", account: selected.account, host, version: runningVersion, now })
-          : { recorded: false, code: "deadline" }
-        if (!noted.recorded && noted.code !== "headless_session") process.stderr.write(`desk-problem: Run it again to add the recurrence comment: recurrence_comment_failed ${noted.code}\n`)
-        return { result: "known", url: existing.url, hitLost }
-      }
+    const client = issuesClient({ runner, repo: STORE, token, timeoutMs: remaining() })
+    const marker = `${FINGERPRINT_PREFIX}${fingerprint} -->`
+    const known = { marker, label: LABEL, state: "all" }
+    const existing = await issueWithMarker(client, known)
+    if (existing !== undefined) {
+      // A known problem is hit again: count it, with the running Desk version, so a recurrence after the fix is visible.
+      // The count never changes the result; a failed write leaves one stable code on stderr.
+      const recorded = await Promise.resolve().then(() => recordKnown(env, existing.number, { version: runningVersion, now })).catch(() => ({ recorded: false, code: "record_failed" }))
+      const hitLost = !recorded.recorded && recorded.code !== "headless_session"
+      if (hitLost) process.stderr.write(`desk-problem: Run it again to record this hit: known_hit_not_recorded ${recorded.code}\n`)
+      // The public trace of the hit: one comment per account, which never changes the result either.
+      const noted = remaining() > 0
+        ? await recordRecurrence(env, { runner, token, timeoutMs: remaining(), number: existing.number, closed: existing.state === "closed", account: selected.account, host, version: runningVersion, now })
+        : { recorded: false, code: "deadline" }
+      if (!noted.recorded && noted.code !== "headless_session") process.stderr.write(`desk-problem: Run it again to add the recurrence comment: recurrence_comment_failed ${noted.code}\n`)
+      return { result: "known", url: existing.url, hitLost }
+    }
 
-      const at = now()
-      const { filed, times } = await recentFilings(env, at)
-      if (times.length >= MAX_PROBLEMS_PER_DAY) return { result: "held_cap" }
+    const at = now()
+    if (recentFilings(await readStatus(env), at).times.length >= MAX_PROBLEMS_PER_DAY) return { result: "held_cap" }
 
-      const { url } = await client.createIssue({ title, body, labels: [LABEL, "bug"] })
-      await writeStatus(env, { desk_problem_filed: { ...filed, [STORE]: [...times, new Date(at).toISOString()] } })
-      return { result: "filed", url }
-    })
+    const outcome = await fileOnce(client, { title, body, labels: [LABEL, "bug"] }, known)
+    if (outcome.result === "filed") await updateStatus(env, (status) => {
+      const { filed, times } = recentFilings(status, at)
+      return { ...status, desk_problem_filed: { ...filed, [STORE]: [...times, new Date(at).toISOString()] } }
+    }).catch(({ code }) => process.stderr.write(`desk-problem: Check that Desk can write its status file, code="filing_not_counted" cause=${code}\n`))
+    return outcome
   } catch (error) {
     if (typeof error.code === "string") return { result: "not_filed", reason: error.code, body: pasteReady }
     throw error

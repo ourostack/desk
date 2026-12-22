@@ -16,7 +16,7 @@ import { crewWorkspace } from "../desk/crew-roster.js"
 import { createDeskReaders, readDeskRemote } from "./desk-repo.js"
 import { validMarker } from "./marker.js"
 import { outcomeSnapshot } from "./outcome.js"
-import { COPY_RETENTION_MS, factoryStateRoot, keepCopiesElsewhere, listMarkers, outboxCopies, pruneDeliveredCopy, pruneTombstones, retractionNames, readConsent, readLocalFacts, readMarker, jobsIndexRebuilt, rebuildJobsIndex, readStatus, recordRoutes, setJobsForFile, updateStatus, withDerivationLock, writeLocalFacts, writeStatus } from "./outbox.js"
+import { COPY_RETENTION_MS, factoryStateRoot, keepCopiesElsewhere, listMarkers, outboxCopies, pruneDeliveredCopy, pruneTombstones, retractionNames, readConsent, readLocalFacts, readMarker, jobsIndexRebuilt, rebuildJobsIndex, readStatus, recordRoutes, setJobsForFile, updateStatus, gitBlobSha, writeLocalFacts, writeStatus } from "./outbox.js"
 import { compareVersions, isVersion } from "./pipeline/versions.js"
 import { backfillPluginSources } from "./plugin-registry.js"
 import { githubRepoOfRemote } from "./desk-visibility.js"
@@ -174,7 +174,7 @@ function newerDeskRecorded(ownVersion, plugins) {
 // is stored: an error message can quote a path or session text, and `factory.js status` prints this record. The result handed back is unchanged
 // (`source_unreadable`, which the flush reads as "try again later"), so a failed write is retried and is also seen. The session log itself missing or not
 // a regular file is expected and benign, and is recorded nowhere; the same error on any other path is recorded. Every settled result clears the session's
-// record, and the status is read first so a result with no record to clear takes no lock and writes nothing. Recording never throws.
+// record, and the status is read first so a result with no record to clear writes nothing. Recording never throws.
 const FAILURES_KEPT = 20
 const FAILURE_CODE = /^[A-Za-z0-9_]{1,40}$/u
 const READ_ONLY_STEPS = new Set(["route", "source", "derive", "read_marker", "wait_quiet"])
@@ -212,11 +212,12 @@ export async function deriveMarker(env, marker, { claude = deriveClaudeSession, 
   const name = `${marker.host}-${marker.session_id}.json`
   const diag = { failed: false }
   try {
-    const outcome = await withDerivationLock(env, name, (root) => deriveUnlocked(env, marker, { claude, copilot, codex, quietMs, requireQuiet, requireStored, root, ownVersion, now, siblings, admit, diag }), { deskRoot: marker.desk_root })
+    const root = await factoryStateRoot(env, { deskRoot: marker.desk_root })
+    const outcome = await deriveInto(root, env, marker, { claude, copilot, codex, quietMs, requireQuiet, requireStored, ownVersion, now, siblings, admit, diag })
     if (!diag.failed && SETTLED.has(outcome.result)) await noteDerive(env, name, null)
     return outcome
   } catch (error) {
-    await noteDerive(env, name, { step: "lock", error }, diag)
+    await noteDerive(env, name, { step: "state", error }, diag)
     return { result: "source_unreadable", store: null }
   }
 }
@@ -244,15 +245,16 @@ async function newestMarker(env, root, marker, requireStored) {
   }
 }
 
-// `admit`, when given, runs inside the derivation lock before anything is read or written and answers a refusal reason or null, so a decision that
-// guards the write is made under the same lock as the write.
-async function deriveUnlocked(env, input, { claude, copilot, codex, quietMs, requireQuiet, requireStored, root, ownVersion, now, siblings, admit, diag }) {
+// `admit`, when given, runs before anything is read or written, and again right before the write, and answers a refusal reason or null.
+// Two processes may derive one session at once: each writes whole files, and the receipt names the facts it goes with, so a receipt beside
+// another run's facts is derived again.
+async function deriveInto(root, env, input, { claude, copilot, codex, quietMs, requireQuiet, requireStored, ownVersion, now, siblings, admit, diag }) {
   const logs = new Set([input.log_path])
   let store = null
   let step = "route"
   try {
     let marker = await newestMarker(env, root, input, requireStored)
-    // The stored mark is read under the lock: a proof mark written after the sweep listed this session still stops the derivation.
+    // The stored mark is read here: a proof mark written after the sweep listed this session still stops the derivation.
     if (marker.proof === true) return { result: "skipped", store }
     logs.add(marker.log_path)
     if (marker.desk_root === null) return { result: "held", store, reason: "no_desk_root" }
@@ -280,7 +282,7 @@ async function deriveUnlocked(env, input, { claude, copilot, codex, quietMs, req
       for (const copy of [destination, path.join(root, RETRACTED_COPIES, store.replace("/", "__"), name)]) {
         try {
           await sourceStamp(copy)
-          return { result: "skipped", store }
+          if (copy !== destination || receipt.facts === undefined || receipt.facts === gitBlobSha(await fs.readFile(copy))) return { result: "skipped", store }
         } catch {
           // A lost outbox file must be rebuilt even when the log is unchanged.
         }
@@ -336,7 +338,7 @@ async function deriveUnlocked(env, input, { claude, copilot, codex, quietMs, req
     // is not one), so a session whose marker is later pruned is placed on it (`session-route.js`).
     const checked = route.source === "default" && !marker.routing && marker.host !== "codex-cli" ? {} : { checked_route: store }
     step = "write_receipt"
-    await writeStatus(env, { derivations: { [name]: { store, ...checked, marker: hash, binding_version: BINDING_VERSION, desk_root: deskRoot, bound_by: boundBy, own_activity: ownActivity, focus_disagrees: disagrees, repo_unresolved: repoUnresolved, segments_capped_ms: segmentsCappedMs, ...(deskRepo === undefined ? {} : { desk_repo: deskRepo }), ...(receipt?.desk_unprotected === true ? { desk_unprotected: true } : {}), ...before } } })
+    await writeStatus(env, { derivations: { [name]: { store, ...checked, marker: hash, facts: written.sha, binding_version: BINDING_VERSION, desk_root: deskRoot, bound_by: boundBy, own_activity: ownActivity, focus_disagrees: disagrees, repo_unresolved: repoUnresolved, segments_capped_ms: segmentsCappedMs, ...(deskRepo === undefined ? {} : { desk_repo: deskRepo }), ...(receipt?.desk_unprotected === true ? { desk_unprotected: true } : {}), ...before } } })
     return { result: "written", store }
   } catch (error) {
     await noteDerive(env, `${input.host}-${input.session_id}.json`, { step, error, logs }, diag)
@@ -453,8 +455,8 @@ const zeroReasons = () => Object.fromEntries(ORPHAN_REASONS.map((reason) => [rea
  * orphans }`: Claude Code sessions with an outbox copy and no marker (it was pruned after 30 days) are derived again, from their transcript,
  * when all of these hold (spec section 4): the desk root is known (the receipt's `desk_root`, or the transcript's first `cwd` when that is
  * exactly a desk root); that desk's own `_meta/factory.json` declares the store whose outbox holds the copy (a desk that routes by default is
- * never rebuilt this way); no store holds a retraction record or a kept copy of the session (checked again inside the derivation lock and
- * right before the write); and the desk is not a crew desk. `end_reason` and `ended_at` come from the outbox copy. The session is derived as
+ * never rebuilt this way); no store holds a retraction record or a kept copy of the session (checked again when
+ * the derivation starts and right before the write); and the desk is not a crew desk. `end_reason` and `ended_at` come from the outbox copy. The session is derived as
  * a marker would be, so its receipt carries the same fields.
  *
  * Orphans are taken in name order starting after the `cursor` the last pass recorded, and wrapping, so a stuck orphan cannot keep a later one

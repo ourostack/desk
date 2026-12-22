@@ -238,7 +238,7 @@ export async function ensureOwnerOnlyDirectory(dir, platform, naming) {
 
 /**
  * Verifies an already-written leaf file: refuses a symlink, refuses a hard
- * link (`nlink !== 1`), refuses a non-regular file, repairs a drifted mode
+ * link (a file replaced at this moment has no link at all, which is fine), refuses a non-regular file, repairs a drifted mode
  * and clears a macOS extended ACL (skipped on Windows).
  */
 export async function protectLeafFile(file, platform, naming) {
@@ -249,7 +249,7 @@ export async function protectLeafFile(file, platform, naming) {
   if (!stat.isFile()) {
     throw refusal(naming, "os_protect_use_a_regular_file_instead", `${file} is not a regular file`, `use a regular file instead of ${file}`)
   }
-  if (stat.nlink !== 1) {
+  if (stat.nlink > 1) {
     throw refusal(naming, "os_protect_use_a_file_with_a", `${file} is hard-linked`, `use a file with a single link instead of ${file}`)
   }
   if (platform !== "win32") {
