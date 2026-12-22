@@ -2,6 +2,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { spawn } from "node:child_process"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
@@ -567,6 +568,25 @@ test("claims made at the same moment each see what the others did: one takes the
   for (let i = 0; i < 3; i += 1) await open(wide, { key: cardKey("reconcile_class", reason(i)), evidence: [], now: at(1) })
   const taken = await Promise.all([claim(wide), claim(wide), claim(wide)])
   assert.equal(new Set(taken.map((r) => r.card.key)).size, 3)
+})
+
+test("processes that change different fields of one card at once keep every change", async () => {
+  const where = await desk()
+  await open(where)
+  const patches = [{ kaizen_url: ISSUE_URL }, { countermeasure: PR_URL }, { plugin: "crew" }, { shipped_version: "1.2.3" }]
+  const script = `import { updateCard } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/desk/improvement-cards.js", import.meta.url).href)}
+const { start, ...input } = JSON.parse(process.argv[1])
+while (Date.now() < start);
+const { result } = await updateCard(input)
+if (result !== "updated") throw new Error(result)`
+  const start = Date.now() + 1500
+  const codes = await Promise.all(patches.map((patch) => new Promise((resolve) => {
+    const input = JSON.stringify({ start, deskRoot: where.deskRoot, personPrefix: "", key: ANDON, patch, now: iso(at(2)) })
+    spawn(process.execPath, ["--input-type=module", "-e", script, input], { stdio: ["ignore", "inherit", "inherit"] }).on("close", resolve)
+  })))
+  assert.deepEqual(codes, [0, 0, 0, 0])
+  const [card] = await read(where)
+  for (const patch of patches) assert.deepEqual({ ...card, ...patch }, card)
 })
 
 test("a bad card file that another session repairs or moves aside meanwhile is left to it", async (t) => {
