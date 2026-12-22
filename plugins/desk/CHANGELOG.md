@@ -1,5 +1,31 @@
 # desk plugin — changelog
 
+## 3.2.1394 — 2026-12-22
+
+On Windows, saving several personal lessons at once could fail because one call still had `LESSONS.md` open when another tried to replace it. Desk now closes each read before another call can write.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1393 — 2026-12-22
+
+**Drain runners that start together on Windows no longer report a false `fetch-failed`.** Windows refuses to replace `last-fetch` while another runner is replacing it. That runner writes the same answer, so the launcher now runs the new release quietly, and leaves older copies for a later start to remove.
+
+**A new search index no longer shows up in `git status`.** The first session on a desk could create the index in `.state/` moments before Desk told Git to ignore that folder. Desk now creates it afterwards.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1392 — 2026-12-22
+
+**Each session's Desk servers use about 70% less memory.** On a desk of 4,000 documents, the three Desk processes of a new session settle at about 190 MB instead of 730 MB. Until now every session read the whole desk into its own search index in memory. The exact-word index is now one file per desk, `.state/desk-index-<version>.sqlite`, that all sessions share: a session reads only the files that changed since the index last saw them, so search is also ready sooner after a start. Nothing owns or locks the index between writes, any session can build or update it, and a damaged or deleted one is built again from the desk's files ([how search works](mcp/README.md)). The server also no longer loads Node's TypeScript compiler to start, and it returns short-lived memory sooner. The search files of desk worktrees that no longer exist are now removed.
+
+Sessions that change the same improvement card, friction log, lesson file or `agency.toml` at once no longer wait for each other. Each change is made from the file as it is and swapped in only if nobody changed it meanwhile, so `lock_busy` and "another session is writing" are gone. A write is reported as done only once it is in the file.
+
+Lessons and notes recorded at the same moment are all committed: a commit no longer puts an older copy of a file over a newer one, and it waits a moment when Git is busy.
+
+A push worker that can't read when a save was made says so, because its branch may then be published twice. A rebuilt commit keeps the person saving as its author and committer. Desk looks again when GitHub is slow to list a pull request that another worker opened, and reports a lock file a crashed Git left behind.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1391 — 2026-12-22
 
 When a lesson applies to every agent, Desk now says so at the moment of writing: `lesson_add` and `lesson-capture` ask whether it does, and send it to a pull request in desk, ouroboros or the tool's own repository, which another agent reviews, with only a pointer left in the agent's own notes. `lesson-capture` also says that caution needs a reason: a limit on agents' own work, such as a cap, lock or hold, states the harm it prevents, with evidence, and another agent reviews it, or it is deleted. It names five that are already gone from the code. The `lesson_add` description now says personal lessons go to `LESSONS.md`, which is where they land.

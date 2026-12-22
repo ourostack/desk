@@ -8,7 +8,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
+import nativeFs, { promises as fs } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { lesson_add as lessonAdd } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
@@ -221,6 +222,33 @@ test("lesson_add personal keeps every lesson written at the same time", async ()
   const content = await fs.readFile(path.join(root, "LESSONS.md"), "utf8")
   for (const topic of ["One", "Two", "Three", "Four"]) assert.match(content, new RegExp(`\\*\\*${topic}\\.\\*\\*`, "u"))
   assert.deepEqual((await fs.readdir(root)).filter((name) => name.startsWith("LESSONS.md.")), [])
+})
+
+test("concurrent lessons can replace an existing shelf when Windows refuses to rename over an open reader", async (t) => {
+  const root = await mkTempDeskRoot()
+  const shelf = path.join(root, "LESSONS.md")
+  await lesson_add({ deskRoot: root, input: personal("One", "One rule.") })
+  const { readFile } = fs
+  const { renameSync } = nativeFs
+  const release = Promise.withResolvers()
+  let reading = false
+  // Keep one asynchronous reader open through the other writer's turn on the event loop.
+  t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file !== shelf || reading) return readFile(file, ...args)
+    reading = true
+    await release.promise
+    reading = false
+    return readFile(file, ...args)
+  })
+  t.mock.method(nativeFs, "renameSync", (from, to) => {
+    if (to === shelf && reading) throw Object.assign(new Error("shelf is open"), { code: "EPERM" })
+    return renameSync(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const writes = ["Two", "Three"].map((topic) => lesson_add({ deskRoot: root, input: personal(topic, `${topic} rule.`) }).finally(release.resolve))
+  for (const result of await Promise.allSettled(writes)) if (result.status === "rejected") throw result.reason
+  assert.deepEqual(lessonEntries(await readFile(shelf, "utf8")).map((entry) => entry.topic).sort(), ["One", "Three", "Two"])
 })
 
 test("lesson_add checks its input", async () => {
