@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1389 — 2026-12-22
+
+Desk can now verify a handoff after the old session resumed and stopped before recording more usage. Each resume must repeat the model, reasoning effort and context tier confirmed by the root conversation.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1388 — 2026-12-22
 
 Desk records a linked worktree’s publication before pushing. If `task_archive` loses confirmation, follow `route_around.steps` to verify the open or merged pull request without repeating the move. Recovery also works after a squash merge over unrelated changes. It stops if the published paths, checkout or staged files differ or another writer is active.

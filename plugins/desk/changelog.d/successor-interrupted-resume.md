@@ -1,1 +1,0 @@
-Desk can now verify a handoff after the old session resumed and stopped before recording more usage. Each resume must repeat the model, reasoning effort and context tier confirmed by the root conversation.
