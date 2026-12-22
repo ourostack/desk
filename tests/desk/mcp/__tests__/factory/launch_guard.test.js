@@ -66,6 +66,15 @@ test("a job launched again and again with no result is held for a day, others ar
   assert.equal(await state(env, "a", NOW + 2 * DAY), "reserved")
 }))
 
+test("a launch that never reached the model counts toward a burst, and not against its job", () => scratch(async (env) => {
+  for (let index = 0; index < BURST_LAUNCHES; index += 1) {
+    const { state: answer, token } = await reserveAgentLaunch(env, { job: "a", now: NOW })
+    assert.equal(answer, "reserved", "its job is never held for these")
+    await finishAgentLaunch(env, { token, endedAt: NOW, reached: false })
+  }
+  assert.equal(await state(env, "a", NOW + MINUTE), "launch_burst")
+}))
+
 test("a run that met the usage limit holds every launch for a while, counts as no launch, and says until when", () => scratch(async (env, file, written) => {
   const dir = path.dirname(file)
   assert.equal(quotaHeldUntil(dir, NOW), null, "with no record nothing is held")

@@ -20,7 +20,7 @@ import {
   billingVariableBlocks,
   findAgentCli,
   hostSupported,
-  probeSignIn,
+  neverReachedModel, probeSignIn,
   resolveLaunch,
   runHeadless,
 } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
@@ -659,6 +659,23 @@ test("a run the subscription's usage limit ended is quota_reached, by its status
   for (const output of others) assert.equal((await runHeadless(baseOpts({ spawn: fakeSpawn(status(output, 1)) }))).detail, "agent_error")
   const answered = await runHeadless(baseOpts({ spawn: fakeSpawn(status({ ...okRun, result: "You've hit your session limit" })) }))
   assert.equal(answered.state, "ran", "an answer that only says so is an answer")
+})
+
+test("an error with no model turn is told apart by the CLI's own numbers", async () => {
+  const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const detail = async (output) => (await runHeadless(baseOpts({ spawn: fakeSpawn(status({ is_error: true, subtype: "success", ...output }, 1)) }))).detail
+  // As Claude Code 2.1.355 answers with no network, and with a sign-in the service refuses.
+  assert.equal(await detail({ num_turns: 1, api_error_status: null, usage }), "no_model_turn")
+  assert.equal(await detail({ num_turns: 1, api_error_status: 401, usage }), "no_model_turn")
+  assert.equal(await detail({ num_turns: 0 }), "no_model_turn")
+  assert.equal(await detail({ num_turns: 4, usage: { ...usage, output_tokens: 12 } }), "agent_error", "the model worked before the error")
+  assert.equal(await detail({ num_turns: 1, usage: { ...usage, input_tokens: 9 } }), "agent_error")
+  assert.equal(await detail({ num_turns: 1 }), "agent_error", "with no usage reported nothing is known")
+})
+
+test("only a failure before the model worked is one that never reached it", () => {
+  for (const detail of ["work_dir_missing", "callback_failed", "spawn_error", "no_model_turn"]) assert.equal(neverReachedModel({ state: "failed", detail }), true)
+  for (const run of [{ state: "failed", detail: "agent_error" }, { state: "failed", detail: "output_unparsable" }, { state: "timeout", detail: null }, { state: "ran", detail: null }]) assert.equal(neverReachedModel(run), false)
 })
 
 test("ran only on a positive success; every other shape is failed with a stable detail", async () => {

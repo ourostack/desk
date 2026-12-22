@@ -391,7 +391,7 @@ test("a damaged status file moved aside by the real reader stops the run, runs n
   assert.deepEqual(log, [])
   assert.ok(Object.values(outcome.steps).every((code) => code === "not_started"))
   assert.equal((await readStatus(ctx.env)).loop.worker.result, "status_reset")
-  assert.equal((await run(ctx, log)).result, "completed", "the evaluator itself rests for the day (see loop_status_reset.test.js); the worker does not stop twice")
+  assert.equal((await run(ctx, log)).result, "completed", "the next run goes on; the worker does not stop twice")
 }))
 
 test("every outcome is recorded as loop.worker { at, result, since } and since keeps the start of a repeated result", () => scratch(async (ctx) => {

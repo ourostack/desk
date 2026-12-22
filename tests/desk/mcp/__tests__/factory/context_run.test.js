@@ -18,6 +18,8 @@ import { stableStringify } from "../../../../../plugins/desk/mcp/src/factory/pip
 import { runLoopWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker.js"
 import { evaluationKickDue, kickLoop } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
+import { hostname } from "node:os"
+import { loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { BURST_LAUNCHES, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
 import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
 import { DatabaseSync } from "node:sqlite"
@@ -1254,7 +1256,7 @@ test("a throwing context provider leaves its launch and attempt counted and the 
 test("a context step that crashed after claiming is taken over the same day, and a running one is not", async () => {
   const f = await fixture()
   const job = "1".padStart(32, "0")
-  const run = { step: "other-step", pid: 4242, start: "then", at: NOW }
+  const run = { step: "other-step", host: hostname(), pid: 4242, start: "then", at: NOW }
   await updateTaskContextState(f.env, STORE, job, (state) => ({ ...state, attempts: { candidate: 1, privacy: 0 }, run }))
   const running = { ...f.options, alive: () => true, startOf: async () => "then" }
   assert.equal((await runner.runTaskContextStep(f.env, running)).result, "no_context_waiting")
@@ -1279,6 +1281,23 @@ test("a context run that meets the usage limit costs no attempt, holds the next 
   assert.equal((await runner.runTaskContextStep(f.env, f.options)).result, "quota_reached")
   const later = NOW + 30 * 60 * 1000
   assert.equal((await runner.runTaskContextStep(f.env, { ...f.options, now: later, deadline: later + 3600000, clock: () => later })).result, "context_ran")
+})
+
+test("context runs that never reach the model cost no attempt however many there are, and session start says so until one is accepted", async () => {
+  const f = await fixture()
+  const line = () => loopWorkerLine({ env: f.env, now: NOW })
+  const down = { ...f.options, runHeadless: async () => ({ state: "failed", cost_usd: 0, detail: "no_model_turn" }) }
+  for (const said of ["1 task-context run since", "2 task-context runs since", "3 task-context runs since", "4 task-context runs since"]) {
+    const output = await runner.runTaskContextStep(f.env, down)
+    assert.deepEqual([output.ok, output.result, output.launched], [false, "failed", true])
+    assert.ok(line().includes(said), line())
+  }
+  const [work] = await listContextWork(f.env, { store: STORE })
+  assert.deepEqual([work.state.attempts, work.state.run], [{ candidate: 0, privacy: 0 }, null])
+  await runner.runTaskContextStep(f.env, { ...f.options, runHeadless: async () => ({ state: "failed", cost_usd: null, detail: "agent_error" }) })
+  assert.match(line(), /^Factory loop: 4 task-context runs .* last no_model_turn;/u)
+  assert.equal((await runner.runTaskContextStep(f.env, f.options)).result, "context_ran")
+  assert.equal(line(), "")
 })
 
 test("a context run that meets the usage limit takes back only its own attempt", async () => {

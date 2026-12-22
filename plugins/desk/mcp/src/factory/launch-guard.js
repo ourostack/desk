@@ -2,7 +2,8 @@
 // counted against anything, however many there are. It holds only what a fault would do:
 //
 //   job_repeating   the same job launched `REPEAT_LAUNCHES` times within a day with no accepted result, crashed launches included. The evaluator's own
-//                   attempt count stops such a job first; this one still holds after that count is lost with a damaged `status.json`.
+//                   attempt count stops such a job first; this one still holds after that count is lost with a damaged `status.json`. It passes by
+//                   itself as they age. A launch that never reached the model says nothing about its job, so it counts only toward a burst.
 //   launch_burst    `BURST_LAUNCHES` launches that ended within ten minutes with no accepted result, whatever their jobs. It passes by itself as they
 //                   age. A launch still running is not counted, so this never limits how many run side by side; nor is one that crashed before it ended.
 //   quota_reached   a run was told, less than `QUOTA_WAIT_MS` ago, that the subscription's usage limit is reached. The person's own sessions share
@@ -70,13 +71,14 @@ export async function reserveAgentLaunch(env, { job = null, now }) {
 }
 
 /**
- * `finishAgentLaunch(env, { token, accepted, endedAt, quotaAt })`: forgets a launch that never started, or, once its result is `accepted`, every
- * launch of its job. `endedAt` is when a run ended with no accepted result: it stays written down. `quotaAt` is when the run was told the usage limit
- * is reached: it then counts as no launch, and holds the next ones for a while.
+ * `finishAgentLaunch(env, { token, accepted, endedAt, reached, quotaAt })`: forgets a launch that never started, or, once its result is `accepted`, every
+ * launch of its job. `endedAt` is when a run ended with no accepted result: it stays written down, and with `reached` false
+ * (the model never worked) no longer as a launch of its job. `quotaAt` is when the run was told the usage limit is reached: it then counts as no
+ * launch, and holds the next ones for a while.
  */
-export async function finishAgentLaunch(env, { token, accepted = false, endedAt = null, quotaAt = null }) {
+export async function finishAgentLaunch(env, { token, accepted = false, endedAt = null, reached = true, quotaAt = null }) {
   await updateLaunches(env, (launches) => endedAt !== null
-    ? launches.map((launch) => (launch.id === token.id ? { ...launch, ended: endedAt } : launch))
+    ? launches.map((launch) => (launch.id === token.id ? { ...launch, job: reached ? launch.job : null, ended: endedAt } : launch))
     : [
         ...launches.filter(({ id, job }) => id !== token.id && !(accepted && token.job !== null && job === token.job)),
         ...(quotaAt === null ? [] : [{ id: token.id, job: null, at: quotaAt, quota: true }]),

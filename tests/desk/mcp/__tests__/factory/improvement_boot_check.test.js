@@ -43,14 +43,17 @@ test("labelsBootCheck adds the age of the oldest waiting request and the stored 
   // No status yet: the evaluator is not recorded, which is not the same as zero.
   assert.deepEqual(labelsBootCheck({ env, now: NOW }), { count: 2, quarantined: 0, oldest_days: 9, evaluator: null })
   await evaluatorStatus(env, running({ expired_total: 4, gave_up: 1, headless: { state: "ran" } }))
-  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: "ran", expired_total: 4, gave_up: 1, lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
+  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: "ran", expired_total: 4, gave_up: 1, given_back: [], lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
   // An absent number stays absent; an unknown state is not a state.
   await evaluatorStatus(env, { headless: { state: "tomorrow" }, gave_up: -1, expired_total: "many" })
-  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: "unrecognized", expired_total: null, gave_up: null, lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
+  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: "unrecognized", expired_total: null, gave_up: null, given_back: [], lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
   await evaluatorStatus(env, { gave_up: 1 })
-  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: null, expired_total: null, gave_up: 1, lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
+  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: null, expired_total: null, gave_up: 1, given_back: [], lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
   await evaluatorStatus(env, { headless: {}, gave_up: 1 })
-  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: null, expired_total: null, gave_up: 1, lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
+  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator, { state: null, expired_total: null, gave_up: 1, given_back: [], lag_minutes: null, unsupported_jobs: [], gave_up_jobs: [] })
+  const back = { job: JOB_A, count: 4, reason: "no_model_turn" }
+  await evaluatorStatus(env, { given_back: [back, null, { ...back, job: "x" }, { ...back, count: 0 }, { ...back, reason: "Not A Code" }] })
+  assert.deepEqual(labelsBootCheck({ env, now: NOW }).evaluator.given_back, [{ job: JOB_A.slice(0, 8), count: 4, reason: "no_model_turn" }], "damaged entries are left out")
   // A request file that does not parse does not give an age, and the rest still do.
   await fs.writeFile(file(JOB_B), "not json")
   assert.equal(labelsBootCheck({ env, now: NOW }).oldest_days, 3)
@@ -72,6 +75,9 @@ test("the evaluator line says the plugin does the work, and gives the last resul
     labelsLine({ ...base, evaluator: { state: "idle", expired_total: 2, gave_up: 2 } }),
     "Factory evaluator: 3 finished jobs wait for labels (oldest 5 days); the plugin labels them in the background, last result idle; 2 have been tried three times without an accepted result; 2 evaluation requests expired and are counted",
   )
+  const back = (...counts) => labelsLine({ ...base, evaluator: { state: "ran", given_back: counts.map((count, index) => ({ job: `job${index}`, count, reason: "no_model_turn" })) } })
+  assert.match(back(1), /; attempts were given back and the job is still tried \(job0 once, last no_model_turn\)$/u)
+  assert.match(back(4, 1, 1, 1, 1), /\(job0 4 times, last no_model_turn; job1 once, last no_model_turn; job2 once, last no_model_turn; and 2 more\)$/u)
   assert.match(labelsLine({ ...base, evaluator: { state: "ran", expired_total: 1, gave_up: 1 } }), /; 1 has been tried three times without an accepted result; 1 evaluation request expired and is counted$/u)
   assert.equal(labelsLine({ ...base, evaluator: { state: "unrecognized", expired_total: null, gave_up: null } }), "Factory evaluator: 3 finished jobs wait for labels (oldest 5 days); the plugin labels them in the background, last result not recognised by this version")
   assert.equal(labelsLine({ ...base, evaluator: { state: "disabled", expired_total: null, gave_up: null } }), "Factory evaluator: switched off on this machine; 3 finished jobs wait for labels (oldest 5 days)")

@@ -461,6 +461,15 @@ export async function qualifyHeadlessSource({
 // limit"). Only the message's shape is looked at; nothing of it leaves this module.
 const quotaReached = (output) => output.is_error === true && (output.api_error_status === 429 || (typeof output.result === "string" && /^You.ve hit your [^\n]*limit/u.test(output.result)))
 
+// The CLI ended the run with an error and used no tokens: no model turn happened, as with no network, a refused sign-in or a service that is down. Its own
+// numbers say so, never the message. `num_turns` alone does not: the CLI reports 1 for a request that never got through.
+const TOKENS = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+const noModelTurn = ({ num_turns: turns, usage }) => turns === 0 || (typeof usage?.output_tokens === "number" && TOKENS.every((name) => !usage[name]))
+
+const UNREACHED = new Set(["work_dir_missing", "callback_failed", "spawn_error", "no_model_turn"])
+/** Whether this `runHeadless` answer is a failure in which the model never worked: the machine or the service failed, not the work. */
+export const neverReachedModel = (run) => run.state === "failed" && UNREACHED.has(run.detail)
+
 const result = (state, cost_usd = null, detail = null) => ({ state, cost_usd, detail })
 
 /**
@@ -560,7 +569,7 @@ export async function runHeadless({
     return result("quota_reached", cost)
   }
   if (output.is_error === true) {
-    return result("failed", cost, "agent_error")
+    return result("failed", cost, noModelTurn(output) ? "no_model_turn" : "agent_error")
   }
   if (run.code !== 0) {
     return result("failed", cost, "exit_nonzero")

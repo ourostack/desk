@@ -11,7 +11,7 @@ import {
   taskContextPath, updateStatus, updateTaskContextState,
 } from "./outbox.js"
 import {
-  HEADLESS_TIMEOUT_MS, billingVariableBlocks, findAgentCli, probeSignIn, qualifyHeadlessSource, runHeadless,
+  HEADLESS_TIMEOUT_MS, billingVariableBlocks, findAgentCli, neverReachedModel, probeSignIn, qualifyHeadlessSource, runHeadless,
 } from "./headless.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
@@ -359,10 +359,11 @@ async function runContextStep(env, options, requestPolicy, { seams, claimNow }) 
       else refused += 1
     }
   } else refused = briefs.length
-  // The outcome is in: the claim goes. The usage limit ended the run, not the work: that attempt is taken back.
+  // The outcome is in: the claim goes. The usage limit, or a failure before the model worked, ended the run, not the work: that attempt is taken back.
+  const unreached = neverReachedModel(run)
   for (const work of briefs) {
     await updateTaskContextState(env, work.store, work.job, (state) => claimIn(state.run)?.step !== claim.step ? state : {
-      ...state, run: null, ...(quota ? { attempts: work.state.attempts } : {}),
+      ...state, run: null, ...(quota || unreached ? { attempts: work.state.attempts } : {}),
     })
   }
   if (requestPolicy === null && requested && !quota) await impl.finishAgentLaunch(env, { token: reservation.token, ...(accepted > 0 ? { accepted: true } : { endedAt: impl.clock() }) })
@@ -377,6 +378,10 @@ async function runContextStep(env, options, requestPolicy, { seams, claimNow }) 
     context_evaluation: {
       at: new Date(impl.clock()).toISOString(), phase, result: output.result, accepted, refused,
       cost_usd: Number.isFinite(run.cost_usd) && run.cost_usd >= 0 ? run.cost_usd : null,
+      // Runs since the last accepted one that never reached the model, and why the last did not: session start says it. It holds nothing.
+      given_back: accepted > 0 ? null
+        : unreached ? { count: (current.context_evaluation?.given_back?.count ?? 0) + 1, reason: run.detail }
+          : current.context_evaluation?.given_back ?? null,
     },
   }))
   return output

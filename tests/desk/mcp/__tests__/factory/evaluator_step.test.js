@@ -16,7 +16,7 @@ import { evaluateDue } from "../../../../../plugins/desk/mcp/src/factory/evaluat
 import { STOP_FACTS_BINDING_VERSION } from "../../../../../plugins/desk/mcp/src/factory/evaluate-run.js"
 import { HEADLESS_TIMEOUT_MS } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
 import { BURST_LAUNCHES, LAUNCHES_FILE, QUOTA_WAIT_MS, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
-import { labelsBootCheck, loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
+import { labelsBootCheck, labelsLine, loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { factoryStateRoot, listEvaluationRequests, readStatus, requestEvaluation, setConsent, updateStatus, writeLocalFacts, writeLocalLabels, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { indexJob } from "./_index_helper.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -134,6 +134,7 @@ test("a ready job runs the headless runner once, its answer is accepted and the 
   assert.deepEqual(evaluator, {
     expired_total: 0,
     gave_up: 0,
+    given_back: [],
     waiting: 0,
     ready_now: 0,
     accepted_last_step: 1,
@@ -618,8 +619,8 @@ test("a runner that throws leaves its attempt counted and the job free, so the n
 }))
 
 // A job another process's step claimed and never finished, as a killed worker leaves it.
-async function claimedElsewhere(env, job, { pid = 4242, start = "then", at = Date.now(), attempts = 1 } = {}) {
-  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step: "other-step", pid, start, at } } } } } }))
+async function claimedElsewhere(env, job, { host = os.hostname(), pid = 4242, start = "then", at = Date.now(), attempts = 1 } = {}) {
+  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step: "other-step", host, pid, start, at } } } } } }))
 }
 
 test("a step crashes after claiming a job: the next step runs that job the same day", () => scratch(async (env, base) => {
@@ -642,6 +643,8 @@ test("a claim is taken over only from a step seen to have ended, and a job that 
     [{ at: old }, null, 1],
     [{ at: "damaged" }, null, 1],
     [{ at: old }, "then", 0],
+    [{ host: "another-machine" }, "later", 0],
+    [{ host: "another-machine", at: old }, "then", 1],
     [{ attempts: 3 }, "later", 0],
   ]) {
     await claimedElsewhere(env, job, claim)
@@ -1130,7 +1133,7 @@ test("an environment that would bill per token still starts nothing, through the
   assert.deepEqual(await launches(env), [])
 }))
 
-test("a job that keeps failing while its attempts are lost is given up by name, and other jobs run on", () => scratch(async (env, base) => {
+test("a job that keeps failing while its attempts are lost is held by name and keeps its attempts, and other jobs run on", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
   const failing = () => fakeRunner(() => ({ state: "failed", cost_usd: null }), { write: false })
   for (let run = 0; run < 3; run += 1) {
@@ -1142,8 +1145,45 @@ test("a job that keeps failing while its attempts are lost is given up by name, 
   assert.deepEqual(await step(env, held), { ok: true, result: "ran" })
   assert.deepEqual(held.runHeadless.calls.map((call) => call.job.job), [other])
   const evaluator = await evaluatorOf(env)
-  assert.deepEqual(evaluator.lag.gave_up_jobs, [job], "session start names it")
+  assert.deepEqual([evaluator.gave_up, evaluator.given_back], [0, [{ job, count: 1, reason: "job_repeating" }]])
   assert.equal(evaluator.headless.jobs, 1)
+  assert.equal((await readStatus(env)).loop.evaluate.attempts[job].attempts, 0)
+  assert.deepEqual(await step(env, seams({ now: DAY0 + DAY + HOURS / 2 })), { ok: true, result: "ran" }, "it runs again once its launches are a day old")
+  assert.deepEqual((await evaluatorOf(env)).given_back, [])
+}))
+
+test("an outage gives no job up: runs that never reach the model cost no attempt, go after other jobs, and are said until one is accepted", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  const line = () => labelsLine(labelsBootCheck({ env, now: DAY0 }))
+  const down = (detail) => fakeRunner(() => ({ state: "failed", cost_usd: 0, detail }), { write: false })
+  for (const [hour, detail] of ["no_model_turn", "spawn_error", "work_dir_missing", "callback_failed", "no_model_turn"].entries()) {
+    const options = seams({ now: DAY0 + hour * HOURS, runHeadless: down(detail) })
+    assert.deepEqual(await step(env, options), { ok: true, result: "none_could_run" })
+    assert.equal(options.runHeadless.calls.length, 1, "tried again each time")
+    const { given_back: back, gave_up: gaveUp, ready_now: ready, headless } = await evaluatorOf(env)
+    assert.deepEqual([back, gaveUp, ready, headless.jobs], [[{ job, count: hour + 1, reason: detail }], 0, 1, 0])
+    assert.equal((await readStatus(env)).loop.evaluate.attempts[job].attempts, 0)
+  }
+  assert.match(line(), new RegExp(`${job.slice(0, 8)} 5 times, last no_model_turn`, "u"))
+  const later = await seedJob(env, base, 2)
+  const one = seams({ now: DAY0 + 5 * HOURS, maxRuns: 1 })
+  await step(env, one)
+  assert.deepEqual(one.runHeadless.calls.map((call) => call.job.job), [later])
+  await step(env, seams({ now: DAY0 + 6 * HOURS, runHeadless: fakeRunner(() => ({ state: "ran", cost_usd: null }), { write: false }) }))
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[job], { attempts: 1, given_back: { count: 5, reason: "no_model_turn" } }, "a run the model answered counts as before")
+  await step(env, seams({ now: DAY0 + 7 * HOURS }))
+  assert.deepEqual((await evaluatorOf(env)).given_back, [])
+  assert.doesNotMatch(line(), /given back/u)
+}))
+
+test("an accepted run starts the count of attempts given back again while its job still waits", () => scratch(async (env, base) => {
+  const mixed = await seedJob(env, base, 1, { hosts: ["claude-code", "copilot-cli"] })
+  await step(env, seams({ runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: 0, detail: "no_model_turn" }), { write: false }) }))
+  assert.equal((await evaluatorOf(env)).given_back.length, 1)
+  await step(env, seams({ now: DAY0 + HOURS }))
+  const { given_back: back, waiting } = await evaluatorOf(env)
+  assert.deepEqual([back, waiting], [[], 1])
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[mixed], { attempts: 0 })
 }))
 
 test("a crash during a run leaves its launch and its attempt counted", () => scratch(async (env, base) => {
