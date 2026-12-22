@@ -11,7 +11,7 @@ import { deskProblemFingerprint, normalizeErrorSignature } from "../../../../../
 import { FINGERPRINT_PREFIX } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import { LABEL, MAX_PROBLEMS_PER_DAY, STORE, fileDeskProblem, runFileDeskProblemCli } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-file.js"
 import { DROPPED_KEY, KNOWN_KEY, PENDING_KEY, knownHitsSince } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-known.js"
-import { readStatus, setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { factoryStateRoot, readStatus, setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { osEnv } from "../_os_env.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { LAUNCH_STAMP_DIR, MAX_LAUNCH_STAMPS, endLaunch, launchStampKey, pendingLaunchTimes } from "../../../../../plugins/desk/mcp/src/factory/filer-launch.js"
@@ -584,6 +584,23 @@ test("a deadline spent entirely by a successful account selection is caught by f
 }))
 
 // ── two sessions that meet the same new problem at once ─────────────────────────────────────────────
+
+test("an issue that is filed but cannot be counted toward the day is still reported as filed", () => scratch(async ({ env }) => {
+  const gh = fakeGh(ONE_ACCOUNT)
+  const status = path.join(await factoryStateRoot(env), "status.json")
+  const runner = async (args, options) => {
+    const answer = await gh.runner(args, options)
+    // From the moment the issue exists, the status can no longer be written.
+    if (args[0] === "api" && args[2] === "POST") {
+      await fs.rm(status, { force: true })
+      await fs.mkdir(status)
+    }
+    return answer
+  }
+  const { value, lines } = await withStderr(() => fileDeskProblem(env, { mechanism: "desk-sync", rawText: "a new failure", runner, end: async () => {} }))
+  assert.deepEqual(value, { result: "filed", url: `https://github.com/${STORE}/issues/42` })
+  assert.deepEqual(lines, ["desk-problem: The issue is filed, but today's count is not: filing_not_counted\n"])
+}))
 
 test("two filings of the same new problem at once leave one open issue: the newer one is closed as its duplicate", () => scratch(async ({ env }) => {
   const issues = []
