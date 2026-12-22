@@ -41,6 +41,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { formatDeskProblem } from "./index-drift.js"
@@ -612,8 +613,9 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
       const detail = scrubGitFailureDetail({ command: "git rev-list", ...pending.failure })
       const held = statusBefore
-      // Keep the cause already recorded (and its retry class); only a desk with no block yet learns that the list was unreadable.
-      if (held?.blocked === true) {
+      // Keep a prior block, except for this worker's own deferred timeout report.
+      const retryingOwnRead = retryPendingRead.at !== null && held?.reason === "pending_unreadable" && held.at === retryPendingRead.at
+      if (held?.blocked === true && !retryingOwnRead) {
         // The earlier count no longer describes the checkout, so it is marked unknown rather than kept as a definite number.
         try {
           updateSyncStatus(root, env, {
@@ -626,7 +628,6 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return recordBlocked({
         root, env, spawnGit, fileProblem, pushedAt,
         reason: "pending_unreadable",
-        paths: [],
         error: detail,
         unpushed: null,
         fixAttempt: pendingUnreadableFixAttempt({ round, retried: pending.failure.retried }),
@@ -735,7 +736,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const breachReceipt = recordedPublication?.slo_exceeded === true ? recordedPublication : settledPublication
     settledPublication = null
     // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
-    updateSyncStatus(root, env, (current) => ({
+    const deliveryPatch = (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
       publication: recordedPublication,
@@ -744,7 +745,9 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
         ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
         : {}),
-    }))
+    })
+    const unreadable = outcome.reason === "pending_unreadable"
+    if (!unreadable) updateSyncStatus(root, env, deliveryPatch)
     if (outcome.state === "partial") {
       // If another commit arrived locally while we were publishing, run one more round to deliver it too before stopping.
       const headNow = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
@@ -787,12 +790,9 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (clearedQuarantine ? [] : fallbackBlocking)
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
-    // After both local reads time out, let the worker back off and fetch again. Keep the count unknown
-    // throughout; report the original failure if the worker has no attempts left.
-    const reason = outcome.pendingReadTimedOut && retryPendingRead ? "deadline" : outcome.reason
     return recordBlocked({
       root, env, spawnGit, fileProblem, pushedAt,
-      reason: outcome.state === "failed" ? reason : "conflict",
+      reason: outcome.state === "failed" ? outcome.reason : "conflict",
       paths,
       blocking,
       error: outcome.error ?? null,
@@ -801,10 +801,14 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
       quarantine: effectiveQuarantine,
-      ...(outcome.state === "failed" && outcome.reason === "pending_unreadable" ? { unpushed: null } : {}),
+      ...(unreadable ? {
+        unpushed: null,
+        checkpoint: { before: quarantine, patch: deliveryPatch },
+        retryPendingRead: outcome.pendingReadTimedOut ? retryPendingRead : undefined,
+      } : {}),
       fixAttempt: outcome.state === "failed" && outcome.reason === "replay_failed"
         ? "fetched upstream and attempted to replay local commits onto upstream in a private worktree; push did not run"
-        : outcome.state === "failed" && outcome.reason === "pending_unreadable"
+        : unreadable
           ? postDeliverPendingUnreadableFixAttempt(outcome)
           : "attempted delivery against upstream",
     })
@@ -818,17 +822,27 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 
 function recordBlocked({
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null,
-  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt,
+  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt, retryPendingRead, checkpoint,
 }) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const count = unpushed !== undefined ? unpushed : (undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null)
-  updateSyncStatus(root, env, {
-    blocked: true, reason, paths, blocking, partial_delivery: partialDelivery,
-    last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
-    unpushed: count, error, error_detail: errorDetail, at: new Date().toISOString(),
-    ...(quarantine !== undefined ? { quarantine } : {}),
-    ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
+  const at = new Date().toISOString()
+  updateSyncStatus(root, env, (current) => {
+    const failure = { blocked: true, reason, unpushed: count, error, error_detail: errorDetail, at }
+    // Record a confirmed promotion with the failure only if no worker advanced the checkpoint during the read.
+    if (paths === undefined || (checkpoint && !isDeepStrictEqual(current.quarantine ?? null, checkpoint.before))) return failure
+    return {
+      ...checkpoint?.patch(current), ...failure, paths, blocking, partial_delivery: partialDelivery,
+      last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+      ...(quarantine !== undefined ? { quarantine } : {}),
+      ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
+    }
   })
+  // Only the retry loop sees "deadline". A restart still sees the unreadable list and its scrubbed cause.
+  if (retryPendingRead?.available) {
+    retryPendingRead.at = at
+    return { result: "blocked", reason: "deadline", unpushed: null }
+  }
   if (!NOT_A_DESK_DEFECT.has(reason)) {
     const detail = scrubPublicGitText(text(errorDetail) ?? text(error) ?? "")
     const problemReason = detail !== "" ? `${reason}: ${detail}` : reason
@@ -893,8 +907,10 @@ export async function runPushWorker(options) {
   const env = options.env ?? process.env
   const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS
   const sleep = (options.clock ?? REAL_CLOCK).sleep
+  const retryPendingRead = { at: null }
   for (let attempt = 0; ; attempt += 1) {
-    const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length })
+    retryPendingRead.available = attempt < delays.length
+    const result = await pushRounds({ ...options, retryPendingRead })
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     if (result?.result !== "blocked") return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
