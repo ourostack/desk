@@ -69,7 +69,7 @@ async function idleRestart(h) {
 }
 
 const harbor = { track: "ops", slug: "harbor-lights" }
-const update = (session, task = harbor) => session.call("task_update", { ...task, status: "paused", pause_reason: { operator_words: "Pause for now." } })
+const update = (session, task = harbor) => session.call("task_update", { ...task, status: "paused", pause_reason: { operator_words: { quote: "Pause for now.", timestamp: "2026-04-15T09:12:00Z" } } })
 
 test("task_update wakes the idle child and appends each log entry once without a status call", async (t) => {
   const h = await open()

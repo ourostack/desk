@@ -1677,16 +1677,16 @@ export async function bootOnce({
     notes = null
   }
 
+  const cardOwner = member?.crew === false ? null : member?.person ?? ""
   let tasks = null
   try {
-    tasks = await activeTasksFn(root.path)
+    tasks = await activeTasksFn(root.path, { pauseOwner: cardOwner })
   } catch (error) {
     degraded.push(`active_tasks: ${error.message}`)
   }
 
   let cards = []
   let cardValidationResult = []
-  const cardOwner = member?.crew === false ? null : member?.person ?? ""
   try {
     cards = walkFn(root.path)
     cardValidationResult = cardValidation(root.path, () => cards, { nested: nestedCards, owner: cardOwner, spawnGit })

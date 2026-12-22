@@ -145,18 +145,21 @@ test("task_create refuses an unexplained pause before creating or focusing a car
   const root = await mkTempDeskRoot()
   const input = { track: "ops", slug: "publish-guide", title: "Publish the guide", status: "paused", focus: true }
   const statusContext = { focus: { set() { assert.fail("focused a refused card") } } }
+  const request = (quote, timestamp = "2026-04-15T09:12:00Z") => ({ operator_words: { quote, timestamp } })
   for (const pause_reason of [
-    undefined, {}, { operator_words: "  " }, { operator_words: "we’ll get there eventually" },
-    { operator_words: "Don't pause, keep going." }, { blocker: {} }, { blocker: { url: "not a URL" } },
-    { operator_words: "Can you pause this video?" }, { operator_words: "Don't put this on hold" },
-    { operator_words: "Hold off on launching; keep going on the guide" },
+    undefined, {}, "bad JSON", { operator_words: "Pause this." }, { operator_words: { quote: "Pause this." } },
+    request("  "), request("we’ll get there eventually"), request("we will get there eventually"),
+    request("Don't pause, keep going."), { blocker: {} }, { blocker: { url: "not a URL" } },
+    request("Can you pause this video?"), request("Don't put this on hold"),
+    request("Hold off on launching; keep going on the guide"),
+    ...[null, 123, "", "2026-04-15", "2026-04-15T09:12:00", "2026-02-29T01:00:00Z", "2026-04-15T24:00:00Z", "2026-04-15T09:12:00-00:00", "2026-04-15T09:12:00+24:00"].map((timestamp) => request("Pause this.", timestamp)),
     { blocker: { explanation: "I'll wait" } }, { blocker: { error: "we'll get there eventually" } },
-    { operator_words: "Pause this.", blocker: { error: "Permission denied" } },
+    { ...request("Pause this."), blocker: { error: "Permission denied" } },
   ]) {
-    await assert.rejects(task_create({ deskRoot: root, input: { ...input, pause_reason }, statusContext }), /pause_reason.*operator_words.*blocker/u)
+    await assert.rejects(task_create({ deskRoot: root, input: { ...input, pause_reason }, statusContext }), /pause_reason.*"operator_words".*"quote".*"timestamp".*Z".*"blocker".*"id"/u)
     assert.equal(await exists(path.join(root, "ops", "publish-guide")), false)
   }
-  await assert.rejects(task_create({ deskRoot: root, input: { ...input, status: "processing", pause_reason: { operator_words: "Pause." } } }), /Omit `pause_reason`/u)
+  await assert.rejects(task_create({ deskRoot: root, input: { ...input, status: "processing", pause_reason: request("Pause.") } }), /Omit `pause_reason`/u)
 })
 
 test("task_create refuses a status report dressed up as an error or a nonexistent step", async () => {
@@ -177,7 +180,7 @@ test("task_create accepts optional runtime fields and passes them through", asyn
       slug: "reminder-x",
       title: "Reminder",
       status: "paused",
-      pause_reason: { operator_words: "Pause this reminder until Friday." },
+      pause_reason: { operator_words: { quote: "Pause this reminder until Friday.", timestamp: "2024-02-29T15:00:00.321-07:00" } },
       category: "reminder",
       cadence: "30m",
       requester: "ari",
@@ -188,7 +191,7 @@ test("task_create accepts optional runtime fields and passes them through", asyn
   const filePath = path.join(root, "infra", "reminder-x", "task.md")
   const { data, content } = await readFront(filePath)
   assert.equal(data.status, "paused")
-  assert.deepEqual(data.pause_reason, { operator_words: "Pause this reminder until Friday." })
+  assert.deepEqual(data.pause_reason, { operator_words: { quote: "Pause this reminder until Friday.", timestamp: "2024-02-29T15:00:00.321-07:00" } })
   assert.equal(data.category, "reminder")
   assert.equal(data.cadence, "30m")
   assert.equal(data.requester, "ari")
@@ -494,7 +497,7 @@ test("task_create records the furthest state a new card starts at, and drafting 
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "starts-processing", title: "T", status: "processing" } })
   assert.equal((await readFront(path.join(root, "t", "starts-processing", "task.md"))).data.flow.reached, "processing")
-  await task_create({ deskRoot: root, input: { track: "t", slug: "starts-paused", title: "T", status: "paused", pause_reason: { operator_words: "Hold off for now." } } })
+  await task_create({ deskRoot: root, input: { track: "t", slug: "starts-paused", title: "T", status: "paused", pause_reason: { operator_words: { quote: "Hold off for now.", timestamp: "2026-04-15T09:12:00Z" } } } })
   assert.equal((await readFront(path.join(root, "t", "starts-paused", "task.md"))).data.flow.reached, "drafting")
 })
 

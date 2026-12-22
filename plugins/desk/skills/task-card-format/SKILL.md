@@ -9,9 +9,9 @@ description: Schema for a task's `task.md` card. Use when creating, reading or u
 
 A blocked task's card records why in a `## Blocker` (or `## Waiting on`) section or a `Blocker:` line; boot prints that reason beside the task, and falls back to the card's `**Next step:**` paragraph. Boot prints both whole, never cut.
 
-To pause work, pass `status: "paused"` and a top-level `pause_reason` to `task_create` or `task_update`. Quote the operator’s actual request, for example `{"operator_words":"Pause this until Friday."}`, or supply one verified blocker, for example `{"blocker":{"id":"BUILD-417"}}`. Desk checks that a `step` exists on the card and remains unfinished. For an external blocker, verify the `error`, `url` or `id` yourself before recording it. Leave secrets out. “Later” or “eventually” alone does not ask you to pause. Keep working on the next authorized step.
+To pause work, pass `status: "paused"` and a top-level `pause_reason` to `task_create` or `task_update`. Quote the operator’s exact request with its original message time, for example `{"operator_words":{"quote":"Pause this until Friday.","timestamp":"2026-04-15T09:12:00Z"}}`, or supply one verified blocker, for example `{"blocker":{"id":"BUILD-417"}}`. Give seconds and `Z` or a UTC offset. Never substitute the time you updated the card. Desk checks that a `step` exists on the card and remains unfinished. Verify an external `error`, `url` or `id` yourself. Leave secrets out. “Later” or “eventually” alone does not ask you to pause. Keep working on the next authorized step.
 
-`desk_ready` with `include_paused: true` shows the reason from the card. To add a note during a pause, omit `status`. Resuming clears the reason.
+Session start and `desk_ready` with `include_paused: true` show your recorded reason. Older quotes may have no recorded time. To add a note during a pause, omit `status`. Resuming clears the reason.
 
 ## Template
 

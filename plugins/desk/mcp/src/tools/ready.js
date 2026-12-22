@@ -128,7 +128,7 @@ function validateInput(values) {
 export async function desk_ready({ deskRoot, input = {}, person = null, env = process.env }) {
   const { track: trackFilter, limit, includePaused } = validateInput(input)
 
-  const listing = await activeTasks(deskRoot, { env, includePauseReason: includePaused })
+  const listing = await activeTasks(deskRoot, { env, pauseOwner: includePaused ? person : undefined })
   const allActive = []
   for (const trackEntry of listing.tracks) {
     if (person !== null && trackEntry.desk !== undefined && trackEntry.desk !== person) continue

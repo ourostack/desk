@@ -14,6 +14,17 @@ function line(value) {
   return typeof value === "string" && !/[\r\n\0]/u.test(value) ? value.trim() : ""
 }
 
+export const PAUSE_EXAMPLES = '{"operator_words":{"quote":"Pause this while I review.","timestamp":"2026-04-15T09:12:00Z"}} or {"blocker":{"id":"BUILD-417"}}'
+
+function operatorRequest(value) {
+  if (!line(value?.quote) || Object.keys(value).length !== 2 || typeof value.timestamp !== "string") return false
+  const { timestamp } = value
+  // Date.parse alone silently rolls February 30 into March and treats an absent offset as local time.
+  const match = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(timestamp)
+  if (!match || timestamp.endsWith("-00:00") || !Number.isFinite(Date.parse(timestamp))) return false
+  return new Date(match[1]).toISOString().startsWith(match[1])
+}
+
 function blockerEvidence(kind, text) {
   if (!text || /^(?:later|eventually|waiting|blocked|unknown|none|tbd|n\/a|error|pending)[.!]?$/iu.test(text)) return false
   switch (kind) {
@@ -32,7 +43,7 @@ export function checkPauseStep(tool, pause, body) {
   if (!step) return
   const row = readSteps(body).rows?.find((candidate) => candidate.id === step)
   if (!row || SETTLED.includes(row.state)) {
-    throw Object.assign(new Error(`${tool}: Pass an unfinished step from this card in \`pause_reason.blocker.step\` or cite the external blocker’s ID or URL. The step is absent or finished. Nothing was written.`), { code: "task_pause_step_unavailable" })
+    throw Object.assign(new Error(`${tool}: Pass an unfinished step from this card in \`pause_reason.blocker.step\` or cite the external blocker’s ID or URL. The step is absent or finished. Nothing was written. Examples: ${PAUSE_EXAMPLES}.`), { code: "task_pause_step_unavailable" })
   }
 }
 
@@ -40,7 +51,7 @@ export function checkPauseStep(tool, pause, body) {
 export function checkCommittedPause(data, committed) {
   if (data.status === "paused" && committed.onGit &&
       (committed.status !== "paused" || !isDeepStrictEqual(committed.data.pause_reason, data.pause_reason))) {
-    throw Object.assign(new Error("task_update: Check the uncommitted pause on the card. Restore the committed pause state or use task_update with `status: \"paused\"` and a fresh `pause_reason` before moving it. Nothing was written."), { code: "task_update_uncommitted_pause" })
+    throw Object.assign(new Error(`task_update: Check the uncommitted pause on the card. Restore the committed pause state or use task_update with \`status: "paused"\` and a fresh \`pause_reason\` before moving it. Nothing was written. Examples: ${PAUSE_EXAMPLES}.`), { code: "task_update_uncommitted_pause" })
   }
 }
 
@@ -49,22 +60,26 @@ export function pauseReason(tool, status, input) {
     if (input !== undefined) throw Object.assign(new Error(`${tool}: Omit \`pause_reason\` unless setting \`status\` to \`paused\`. Nothing was written.`), { code: "task_pause_reason_without_pause" })
     return undefined
   }
-  const reason = objectInput(input, { tool, field: "pause_reason", example: '{"operator_words":"<the exact request to pause>"}' })
+  const reason = objectInput(input, { tool, field: "pause_reason", example: PAUSE_EXAMPLES })
   const key = singleKey(reason)
-  if (key === "operator_words") {
-    const words = line(reason.operator_words)
-    if (classifyPauseIntent(words.replace(/^["“']|["”']$/gu, "")) === "pause") return { operator_words: words }
+  if (key === "operator_words" && operatorRequest(reason.operator_words)) {
+    const { quote, timestamp } = reason.operator_words
+    if (classifyPauseIntent(quote.trim().replace(/^["“']|["”']$/gu, "")) === "pause") return { operator_words: { quote, timestamp } }
   }
   if (key === "blocker") {
     const kind = singleKey(reason.blocker)
     const text = line(reason.blocker?.[kind])
     if (blockerEvidence(kind, text)) return { blocker: { [kind]: text } }
   }
-  throw Object.assign(new Error(`${tool}: Pass a fresh \`pause_reason\` with \`operator_words\` quoting an explicit request to pause or \`blocker\` with one verified \`error\`, \`url\`, \`step\` or \`id\`. Nothing was written. Without either, omit the pause and keep working.`), { code: "task_pause_reason_required" })
+  throw Object.assign(new Error(`${tool}: Pass a fresh \`pause_reason\` with the exact request to pause and the original message time (Z or UTC offset), or a verified blocker’s error, URL, unfinished step or ID. Examples: ${PAUSE_EXAMPLES}. Without either, omit the pause and keep working. Nothing was written.`), { code: "task_pause_reason_required" })
 }
 
 export function shownPauseReason(reason) {
-  if (singleKey(reason) === "operator_words" && line(reason.operator_words)) return { operator_words: redactCredentialLikeText(reason.operator_words) }
+  if (singleKey(reason) === "operator_words") {
+    const words = reason.operator_words
+    if (line(words)) return { operator_words: { quote: redactCredentialLikeText(words), timestamp: null } }
+    if (operatorRequest(words)) return { operator_words: { quote: redactCredentialLikeText(words.quote), timestamp: words.timestamp } }
+  }
   if (singleKey(reason) === "blocker") {
     const kind = singleKey(reason.blocker)
     if (["error", "url", "step", "id"].includes(kind) && line(reason.blocker[kind])) return { blocker: { [kind]: redactCredentialLikeText(reason.blocker[kind]) } }

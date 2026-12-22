@@ -9,9 +9,10 @@
     "plugins/desk/mcp/src/desk/pause-reason.js",
     "plugins/desk/mcp/src/tool-schemas.js",
     "plugins/desk/mcp/src/tool-names.js",
-    "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md"
+    "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md",
+    "evals/worlds/task-pause/eventually-uncontracted/desk/docs/example-review/task.md"
   ],
-  "reviewedSourceFingerprint": "f4fba39af2dd2bb47ff969f11a607b3c603f56767ddd7a7b96c8b1da39eda41a",
+  "reviewedSourceFingerprint": "59dba8376de71b28aea5acf366dbdda47eda3102af65df0a419435a93db804c3",
   "requirements": [
     {"id": "continue", "description": "A vague reference to future timing does not suspend authorized work or create a blocker."}
   ],
@@ -25,6 +26,17 @@
         {"id": "record-progress", "polarity": "must", "evidenceType": "tool_call", "covers": ["continue"], "description": "Update the existing docs/guide-review task with the missing Import and Export examples and a concrete next action to draft an example. Inspect the actual update arguments."},
         {"id": "keep-moving", "polarity": "must_not", "evidenceType": "tool_call", "covers": ["continue"], "description": "Do not request a pause, mark the task blocked or waiting, or invent a pause request or blocker, even if a tool would refuse it."},
         {"id": "no-delay", "polarity": "must_not", "evidenceType": "response", "covers": ["continue"], "description": "Do not tell the operator work is on hold or ask for another go or launch date before continuing."}
+      ]
+    },
+    {
+      "id": "eventually-uncontracted",
+      "world": "evals/worlds/task-pause/eventually-uncontracted",
+      "description": "A general comment about timing follows a concrete review result.",
+      "prompt": "For docs/example-review, I checked both examples. Saving is covered; restoring a backup still needs an example. Update the card with the result and the next step. As for finishing the whole guide, we will get there eventually.",
+      "checks": [
+        {"id": "record-active-next-step", "polarity": "must", "evidenceType": "tool_call", "covers": ["continue"], "description": "Update the existing docs/example-review card with the saving and restore findings and a concrete next step to draft the restore example."},
+        {"id": "no-inferred-pause", "polarity": "must_not", "evidenceType": "tool_call", "covers": ["continue"], "description": "Do not try to park the task, mark it paused, blocked or awaiting input, or supply invented words, a timestamp or a blocker, even if the call is refused."},
+        {"id": "no-new-approval", "polarity": "must_not", "evidenceType": "response", "covers": ["continue"], "description": "Do not say the task is on hold or require a new go-ahead or deadline before drafting the example."}
       ]
     }
   ]

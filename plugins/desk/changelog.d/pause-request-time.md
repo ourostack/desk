@@ -1,0 +1,1 @@
+Session start and `desk_ready` with `include_paused: true` show why you paused a task. When quoting a pause request, supply its original timestamp with the operator’s exact words. Older quotes show that the time was not recorded. You can still pause for a verified blocker.

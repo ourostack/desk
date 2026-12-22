@@ -232,7 +232,7 @@ test("opted-in task status changes cannot adopt a staged track-card draft", asyn
   await fs.writeFile(path.join(root, "track/track.md"), held)
   git(root, ["add", "track/track.md"])
   const before = await snapshot(root)
-  await assert.rejects(update(root, { status: "paused", pause_reason: { operator_words: "Pause this task." }, content_home: context() }), /content_home_dirty_target/u)
+  await assert.rejects(update(root, { status: "paused", pause_reason: { operator_words: { quote: "Pause this task.", timestamp: "2026-04-15T09:12:00Z" } }, content_home: context() }), /content_home_dirty_target/u)
   assert.deepEqual(await snapshot(root), before)
   assert.equal(await fs.readFile(path.join(root, "track/track.md"), "utf8"), held)
 })

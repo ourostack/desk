@@ -80,7 +80,16 @@ const PAUSE_REASON = {
   maxProperties: 1,
   additionalProperties: false,
   properties: {
-    operator_words: text("Quote the operator's exact request to pause. “Later” or “eventually” alone is not a request."),
+    operator_words: {
+      type: "object",
+      description: "Use the operator's actual message. “Later” or “eventually” alone is not a request to pause.",
+      additionalProperties: false,
+      required: ["quote", "timestamp"],
+      properties: {
+        quote: text("Their exact words asking to pause this task."),
+        timestamp: { ...text("When they made the request, with seconds and Z or a UTC offset, e.g. 2026-04-15T09:12:00Z. Never substitute the card update time."), format: "date-time" },
+      },
+    },
     blocker: {
       type: "object",
       description: "Give one piece of evidence you verified. Omit secrets.",

@@ -25,6 +25,45 @@ async function desk(slugs) {
 }
 const boot = (root, taskQuery, extra = {}) => bootOnce({ env: { DESK: root }, cwd: root, homeDir: root, gh, jq, taskQuery, syncFn: async () => ({ state: "synced" }), factoryStatusFn: () => ({ store: null, source: "no_remote", consent: "held", stores: [], warnings: [] }), repoFn: () => ({ states: [], pending: [] }), ...extra })
 
+test("session start shows the source time of a pause, untimed legacy quotes and bounded blocker evidence", async () => {
+  const root = await desk(["guide", "legacy", "build"])
+  const reasons = {
+    guide: 'operator_words:\n    quote: "Pause this until abcdefghijklmnop123456 is ready."\n    timestamp: "2026-02-20T18:45:00-05:00"',
+    legacy: "operator_words: Pause this for now.",
+    build: `blocker:\n    url: https://example.org/${"a/".repeat(2000)}`,
+  }
+  for (const [slug, reason] of Object.entries(reasons)) {
+    const file = path.join(root, "ops", slug, "task.md")
+    await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^status: .+$/mu, `status: paused\npause_reason:\n  ${reason}`))
+  }
+  const result = await boot(root, null)
+  const text = formatBootText(result)
+  assert.doesNotMatch(JSON.stringify(result.active_tasks), /abcdefghijklmnop123456/u)
+  assert.match(text, /2026-02-20T18:45:00-05:00.*Pause this until <redacted segment> is ready\./u)
+  assert.match(text, /time not recorded.*Pause this for now\./u)
+  const line = text.split("\n").find((row) => row.includes("blocker url): https://example.org"))
+  assert.ok(line.length < 220 && line.includes("see card"), line)
+  const named = formatBootText(await boot(root, "guide"))
+  assert.match(named, /Pause this until <redacted segment> is ready\./u)
+  assert.doesNotMatch(named, /Pause this for now|example\.org/u)
+})
+
+test("boot keeps another Crew member’s pause out of the text and structured result", async () => {
+  const root = await desk([])
+  for (const alias of ["alex", "sam"]) {
+    const folder = path.join(root, "desks", alias, "docs", "review")
+    await fs.mkdir(folder, { recursive: true })
+    await fs.writeFile(path.join(folder, "task.md"), `---\nschema_version: 1\ntitle: Review\ntrack: docs\nstatus: paused\ncreated: '2026-01-01T00:00:00Z'\nupdated: '2026-01-02T00:00:00Z'\nrepos: []\npause_reason:\n  blocker:\n    id: ${alias}-42\n---\n`)
+  }
+  for (const person of ["alex", null]) {
+    const result = await boot(root, null, { memberFn: async () => ({ crew: true, person, source: "crew-roster", identity: person, problem: null }) })
+    const text = formatBootText(result)
+    assert.doesNotMatch(text + JSON.stringify(result.active_tasks), /sam-42/u)
+    assert.equal(text.includes("alex-42"), person === "alex")
+    assert.equal(JSON.stringify(result.active_tasks).includes("alex-42"), person === "alex")
+  }
+})
+
 test("with one task named, the text shows that task's block in full and one line for the rest; --json keeps every task", async () => {
   const root = await desk(["flash-valves", "relay-check", "soil-dashboard", "water-api"])
   const result = await boot(root, "flash-valves")

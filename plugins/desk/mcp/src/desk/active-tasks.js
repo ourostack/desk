@@ -365,14 +365,15 @@ async function scanDesk(deskRoot, scanRoot, desk, counts, includePauseReason) {
  * `handle`: the folder's stable handle (./handles.js), which task_update and
  * track_update take in place of a name, so a redacted folder can be renamed.
  * `redacted`: `{ names, titles }`, how many names and titles were hidden.
+ * `pauseOwner`: null for a personal desk, the resolved alias for Crew. Omit to leave out pause evidence.
  */
-export async function activeTasks(deskRoot, { env = process.env, includePauseReason = false } = {}) {
+export async function activeTasks(deskRoot, { env = process.env, pauseOwner } = {}) {
   const counts = { names: 0, titles: 0 }
-  const tracks = await scanDesk(deskRoot, deskRoot, null, counts, includePauseReason)
+  const tracks = await scanDesk(deskRoot, deskRoot, null, counts, pauseOwner === null)
   for (const alias of await listDirs(path.join(deskRoot, "desks"))) {
     const desk = redactName(alias)
     if (desk === REDACTED_SEGMENT) counts.names += 1
-    tracks.push(...await scanDesk(deskRoot, path.join(deskRoot, "desks", alias), desk, counts, includePauseReason))
+    tracks.push(...await scanDesk(deskRoot, path.join(deskRoot, "desks", alias), desk, counts, pauseOwner === alias))
   }
   tracks.sort((a, b) => byUpdatedDesc(a.tasks[0], b.tasks[0]))
   const live = tracks.flatMap((track) => track.tasks.map((task) => task.cleanup_due_count ?? 0)).filter((count) => count > 0)

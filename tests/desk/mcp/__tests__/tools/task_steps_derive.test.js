@@ -339,7 +339,7 @@ test("a step delivered during refresh cannot justify a pause", async () => {
 })
 
 test("a pause retry cannot overwrite a resume during step refresh", async () => {
-  const pause = { status: "paused", pause_reason: { operator_words: "Pause this." } }
+  const pause = { status: "paused", pause_reason: { operator_words: { quote: "Pause this.", timestamp: "2026-04-15T09:12:00Z" } } }
   const { root, file } = await newCard(`| a | — | widgets | pending | ${url(1)} |`, pause)
   const fake = github({ 1: {} })
   let resumed = false

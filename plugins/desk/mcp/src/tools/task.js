@@ -37,7 +37,7 @@ import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory
 import { jobId } from "../factory/binding.js"
 import { readDeskRemote, resolveJobIdentity } from "../factory/desk-repo.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES, invalidStatusMessage } from "../desk/lifecycle.js"
-import { checkCommittedPause, checkPauseStep, pauseReason, shownPauseReason } from "../desk/pause-reason.js"
+import { checkCommittedPause, checkPauseStep, PAUSE_EXAMPLES, pauseReason, shownPauseReason } from "../desk/pause-reason.js"
 import { objectInput } from "../util/object-input.js"
 import { reportLink } from "./factory-context.js"
 import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
@@ -1197,7 +1197,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (frontmatter && Object.hasOwn(frontmatter, "pause_reason")) {
-    throw Object.assign(new Error("task_update: Pass `pause_reason` at the top level with `status: \"paused\"`, not in `frontmatter`. Nothing was written."), { code: "task_update_pause_reason_in_frontmatter" })
+    throw Object.assign(new Error(`task_update: Pass \`pause_reason\` at the top level with \`status: "paused"\`, not in \`frontmatter\`. Examples: ${PAUSE_EXAMPLES}. Nothing was written.`), { code: "task_update_pause_reason_in_frontmatter" })
   }
   const pause = pauseReason("task_update", frontmatter?.status, values.pause_reason)
   if (pause) frontmatter = { ...frontmatter, pause_reason: pause }

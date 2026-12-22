@@ -75,9 +75,9 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 - `friction_add`, `friction_rollup`, `lesson_add`
 - `desk_save` — commit files written directly with Write/Edit rather than through a structured Desk tool; each path must resolve inside this session's write prefix (`desks/<alias>/` in a shared workspace), or the call is refused
 
-**Pausing work.** To set `status: "paused"` in `task_create` or `task_update`, pass a fresh top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
+**Pausing work.** To set `status: "paused"` in `task_create` or `task_update`, pass a fresh top-level `pause_reason`: `{"operator_words":{"quote":"Please pause this.","timestamp":"2026-04-15T09:12:00Z"}}` or `{"blocker":{"url":"https://example.org/build/42"}}`. Use the original message time with seconds and `Z` or a UTC offset. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 
-Desk checks a `step` against the card’s unfinished steps. It checks the form of `operator_words`, `error`, `url` and `id`. Quote the actual request and verify external evidence yourself. A move cannot commit an unrecorded pause, even with `allow_dirty: true`.
+Desk checks a `step` against the card’s unfinished steps. It checks the form of `operator_words`, `error`, `url` and `id`. Quote the actual request and verify external evidence yourself. Session start and `desk_ready` with `include_paused: true` show your recorded reason. Older quotes have `timestamp: null` when read. Resuming clears the reason. A move cannot commit an unrecorded pause, even with `allow_dirty: true`.
 
 **Working in a linked desk checkout.** Start the session in a clean feature worktree of the selected desk, including a folder inside a sparse checkout. Check `desk_status.root.path`. Desk verifies the worktree against Git’s registration. Leave `desk` out: it still selects a registered desk, never an arbitrary checkout path. A host project takes precedence over the process’s working directory.
 

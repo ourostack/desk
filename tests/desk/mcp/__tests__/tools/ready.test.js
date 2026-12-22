@@ -119,7 +119,7 @@ test("desk_ready ranks by blocking fanout, ready steps, status priority, and rec
 test("desk_ready shows redacted pause reasons only for paused tasks, including legacy cards with no reason", async () => {
   const root = await mkTempDeskRoot()
   const create = (slug, fields) => task_create({ deskRoot: root, input: { track: "docs", slug, title: slug, ...fields } })
-  const words = { operator_words: "Please pause this until Friday." }
+  const words = { operator_words: { quote: "Please pause this until Friday.", timestamp: "2026-04-15T09:12:00+02:00" } }
   const link = { blocker: { url: "https://example.org/build/42" } }
   await create("guide", { status: "paused", pause_reason: words })
   await create("index", { status: "processing" })
@@ -134,6 +134,9 @@ test("desk_ready shows redacted pause reasons only for paused tasks, including l
   await seedCard(root, "docs", "malformed", { status: "paused", pause_reason: { blocker: { hidden: "private notes" } } })
   await seedCard(root, "docs", "legacy", { status: "paused" })
   await task_update({ deskRoot: root, input: { track: "docs", slug: "legacy", note: "Saved a decision." } })
+  await seedCard(root, "docs", "untimed", { status: "paused", pause_reason: { operator_words: "Pause for now." } })
+  await task_update({ deskRoot: root, input: { track: "docs", slug: "untimed", note: "Still waiting." } })
+  await seedCard(root, "docs", "invalid-time", { status: "paused", pause_reason: { operator_words: { quote: "Pause here.", timestamp: "not a date" } } })
   await seedCard(root, "docs", "active", { status: "processing", pause_reason: words })
   const plain = await desk_ready({ deskRoot: root })
   assert.deepEqual(plain.ready.map((item) => item.slug), ["active"])
@@ -147,7 +150,23 @@ test("desk_ready shows redacted pause reasons only for paused tasks, including l
   assert.match(reasons.private.blocker.error, /<redacted segment>/u)
   assert.equal(reasons.malformed, undefined)
   assert.equal(reasons.legacy, undefined)
+  assert.deepEqual(reasons.untimed, { operator_words: { quote: "Pause for now.", timestamp: null } })
+  assert.equal(reasons["invalid-time"], undefined)
   assert.equal(reasons.active, undefined)
+})
+
+test("desk_ready limits pause evidence to the resolved member, even when listing the whole team", async () => {
+  const root = await mkTempDeskRoot()
+  for (const member of ["sam", "alex"]) {
+    await seedCard(root, `desks/${member}/docs`, "review", { status: "paused", pause_reason: { operator_words: { quote: `Pause this until ${member} reviews.`, timestamp: "2026-04-15T09:12:00Z" } } })
+  }
+  const input = { include_paused: true }
+  const own = await desk_ready({ deskRoot: root, input, person: "sam" })
+  assert.equal(own.ready[0].pause_reason.operator_words.quote, "Pause this until sam reviews.")
+  assert.equal(own.ready.length, 1)
+  const team = await desk_ready({ deskRoot: root, input })
+  assert.equal(team.ready.length, 2)
+  assert.ok(team.ready.every((task) => !Object.hasOwn(task, "pause_reason")))
 })
 
 test("desk_ready validates track, limit, and include_paused inputs", async () => {

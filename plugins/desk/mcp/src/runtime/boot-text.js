@@ -136,6 +136,15 @@ export function ceiling(text, limit = TEXT_CEILING) {
 const stepsBlocked = (task) => task.steps !== undefined && task.steps.ready.length === 0 && task.steps.moving === 0 && task.steps.blocked.length > 0
 const stepsLine = ({ delivered, total, ready }) => `  Steps: ${delivered} of ${total} delivered${ready.length > 0 ? `; ready: ${ready.join(", ")}` : ""}`
 
+function pauseLine({ operator_words: words, blocker }) {
+  const [label, detail] = words
+    ? [`operator, ${words.timestamp ?? "time not recorded"}`, words.quote]
+    : Object.entries(blocker)[0]
+  // A blocker can be a single long URL, which the normal word-boundary ceiling keeps whole.
+  const preview = detail.length > 140 ? `${detail.slice(0, 140)}… (see card)` : detail
+  return `  paused (${words ? label : `blocker ${label}`}): ${preview}`
+}
+
 function stepLines(task) {
   const next = typeof task.next_step === "string" && task.next_step !== "" ? task.next_step : null
   const blocker = typeof task.blocker === "string" && task.blocker !== "" ? task.blocker : null
@@ -145,7 +154,8 @@ function stepLines(task) {
     return [`  blocker: ${next === null ? "no blocker or next step recorded" : `no blocker recorded; next: ${ceiling(next)}`}`, ...steps]
   }
   const stuck = stepsBlocked(task) ? [`  blocker: ${ceiling(task.steps.blocked.map((step) => `${step.id}: ${step.reason}`).join("; "))}`] : []
-  return [...stuck, `  next: ${next === null ? (task.card_kb > 0 ? `no next step found in this ${task.card_kb} KB card` : NO_NEXT_STEP) : ceiling(next)}`, ...steps]
+  const pause = task.pause_reason ? [pauseLine(task.pause_reason)] : []
+  return [...pause, ...stuck, `  next: ${next === null ? (task.card_kb > 0 ? `no next step found in this ${task.card_kb} KB card` : NO_NEXT_STEP) : ceiling(next)}`, ...steps]
 }
 
 // What Desk's own access check found for the active account, in words that claim nothing the check did not show.
