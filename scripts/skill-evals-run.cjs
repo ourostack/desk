@@ -22,6 +22,9 @@ const defaultSubjectModel = "gpt-6.1-sol";
 const defaultJudgeModel = "claude-opus-5.5";
 const subjectTimeoutSeconds = 600;
 const judgeTimeoutSeconds = 300;
+// The judge only reads, so asking it again is cheap beside rerunning a suite; a judge process that fails gets one more try.
+const judgeReplyLimit = 4;
+const judgeProcessLimit = 2;
 const defaultConcurrency = 12;
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
@@ -564,6 +567,14 @@ ${checks}
 Reply with one JSON object and nothing else, in this shape: {"checks":[{"id":"<check id>","evidence":"<one or two sentences quoting or pointing to the specific text that decided it>","passed":true}]}. Include every check id exactly once. Write each check's evidence before its passed field, then set passed to agree with that evidence: true if the requirement is satisfied, false if it is violated or not established.`;
 }
 
+// Added when the judge is asked again: the same prompt alone tends to draw the same unreadable reply. It says what could not be read
+// and nothing about how any check was ruled, so it cannot steer the new verdict.
+function rejudgePrompt(prompt, reason) {
+  return `${prompt}
+
+An earlier reply to this request could not be read: ${reason}. Judge the evidence above afresh. Reply with exactly one JSON object that holds every check id once, with nothing before or after it, and escape each double quote inside an evidence string as \\".`;
+}
+
 // A failure of the evaluation machinery (the judge process, or a verdict it never made usable), not of the behavior being judged.
 function harnessError(message) {
   return Object.assign(new Error(message), { harnessError: true });
@@ -611,7 +622,7 @@ function parseVerdict(text, testCase) {
   const { objects, parseError } = jsonObjects(text);
   const verdicts = objects.filter((object) => Object.hasOwn(object, "checks"));
   if (verdicts.length === 0) {
-    if (parseError !== null && objects.length === 0) throw harnessError(`the judge's JSON did not parse: ${parseError.message}`);
+    if (parseError !== null) throw Object.assign(harnessError(`the judge's JSON did not parse: ${parseError.message}`), { forJudge: "the judge's JSON did not parse" });
     throw harnessError("the judge did not return a JSON object with its checks");
   }
   if (verdicts.some((verdict) => JSON.stringify(verdict) !== JSON.stringify(verdicts[0]))) throw harnessError(`the judge returned ${verdicts.length} conflicting verdicts`);
@@ -710,6 +721,45 @@ async function runCase(testCase, context) {
   }
 }
 
+// The first readable verdict stands, pass or fail. Only a reply that holds none, or a judge process that fails, is asked again.
+async function askJudge(prompt, testCase, context, attemptId) {
+  const { options, command, root } = context;
+  let ask = prompt;
+  let unreadable = 0;
+  let processFailures = 0;
+  for (;;) {
+    const judgeArgs = ["-p", ask, "-s", "--model", options.judgeModel, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+    const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    let reason;
+    if (judgeRun.timedOut || judgeRun.code !== 0) {
+      processFailures += 1;
+      reason = `the judge process ${describeFailure(judgeRun)}`;
+    } else {
+      try {
+        return parseVerdict(judgeRun.stdout, testCase);
+      } catch (error) {
+        unreadable += 1;
+        reason = error.message;
+        // A parse error quotes the reply, which may show a ruling, so the judge gets only the fact.
+        ask = rejudgePrompt(prompt, error.forJudge ?? reason);
+        retainUnreadableReply(context, testCase, attemptId, unreadable, judgeRun.stdout);
+      }
+    }
+    if (unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw harnessError(`case ${testCase.id}: ${reason}`);
+    context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
+  }
+}
+
+// Under --keep, a reply that could not be read is saved beside the attempt's raw output, so its cause can be seen.
+function retainUnreadableReply(context, testCase, attemptId, number, reply) {
+  if (attemptId === null) return;
+  try {
+    fs.writeFileSync(path.join(context.options.keep, `${attemptId}.raw`, `unreadable-judge-reply-${number}.txt`), reply, { mode: 0o600 });
+  } catch (error) {
+    throw Object.assign(new Error(`case ${testCase.id}: could not save the judge's reply under --keep: ${error.message}`), { storage: true });
+  }
+}
+
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, root, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline } : seedWorld(workspace, testCase.world, root, template);
@@ -722,36 +772,17 @@ async function runCaseIn(testCase, context, workspace) {
   const subject = parseTranscript(subjectRun.stdout);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   const evidence = workspaceEvidence(workspace, baselines, testCase.world === undefined ? null : worldHeldOut(root, testCase.world));
-  const judgeArgs = ["-p", judgePrompt(testCase, subject, evidence), "-s", "--model", options.judgeModel, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
-  let lastError;
-  let verdictChecks;
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, options.timeoutSeconds ?? judgeTimeoutSeconds) });
-    if (judgeRun.timedOut || judgeRun.code !== 0) {
-      lastError = harnessError(`the judge process ${describeFailure(judgeRun)}`);
-      continue;
+  const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
+  context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
+  // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
+  try {
+    if (options.keep !== null) {
+      fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
     }
-    try {
-      verdictChecks = parseVerdict(judgeRun.stdout, testCase);
-      break;
-    } catch (error) {
-      lastError = error;
-    }
+  } catch (error) {
+    throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
   }
-  if (verdictChecks !== undefined) {
-    const checks = verdictChecks;
-    context.log(`  ${context.suiteId}/${testCase.id}: ${checks.filter((check) => check.passed).length}/${checks.length} checks passed`);
-    // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
-    try {
-      if (options.keep !== null) {
-        fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks }, null, 2)}\n`);
-      }
-    } catch (error) {
-      throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
-    }
-    return { id: testCase.id, checks };
-  }
-  throw Object.assign(new Error(`case ${testCase.id}: ${lastError.message}`), { harnessError: lastError.harnessError === true });
+  return { id: testCase.id, checks: verdictChecks };
 }
 
 // One limit for every case of every suite, so suites run side by side without starting more subject processes than asked for.
@@ -834,13 +865,8 @@ async function runSuite(entry, context, api) {
     clearInterval(heartbeat);
     removeScratch(template.directory);
   }
-  const rejected = settled.filter((result) => result.status === "rejected");
-  if (rejected.length > 0) {
-    if (Date.now() < suiteContext.deadline) throw rejected[0].reason;
-    log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${settled.length - rejected.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
-    return { suite: suite.id, outcome: "failed" };
-  }
-  const cases = settled.map((result) => result.value);
+  const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
+  const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
   const completedAt = new Date();
   const total = cases.reduce((sum, testCase) => sum + testCase.checks.length, 0);
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
@@ -848,8 +874,19 @@ async function runSuite(entry, context, api) {
   const known = [suite.knownFailure ?? []].flat();
   const unexpected = failures.filter((failure) => !known.some((entry) => entry.case === failure.case));
   const summary = `${suite.id}: ${passed}/${total} check(s) passed across ${cases.length} case(s)`;
+  const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
+  if (rejected.length > 0) {
+    // A case with no verdict blocks the receipt, but the cases that were judged still report what they found.
+    if (cases.length > 0) log(`${summary}; ${rejected.length} more case(s) got no verdict${detail === "" ? "" : `\n${detail}`}`);
+    if (Date.now() >= suiteContext.deadline) {
+      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
+      return { suite: suite.id, outcome: "failed" };
+    }
+    const unjudged = rejected.filter((error) => error.harnessError === true).map((error) => error.message);
+    const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
+    return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
+  }
   if (failures.length > 0) {
-    const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
     if (unexpected.length === 0) {
       log(`${summary}\n${detail}\n${known.filter((entry) => failures.some((failure) => failure.case === entry.case)).map((entry) => `KNOWN FAILURE ${suite.id}/${entry.case} still reproduces (${entry.issue})`).join("\n")}\nNo receipt written and the knownFailure stays.`);
       return { suite: suite.id, outcome: "known-failure" };
@@ -906,10 +943,10 @@ async function runCommand(args, api) {
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
   const context = { options, root, command, version, source, log, limit: createLimiter(options.concurrency) };
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
-    return { suite: entry.suite.id, outcome: error.harnessError === true ? "harness-error" : "failed", error: error.message };
+    return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
   // A judge that never returned a usable verdict says nothing about the skill, so it is reported apart from behavior failures.
-  const harness = outcomes.filter((outcome) => outcome.outcome === "harness-error").map((outcome) => `harness error in ${outcome.suite} (not a behavior failure; no check was judged): ${outcome.error}`);
+  const harness = outcomes.flatMap((outcome) => (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`));
   const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
   const errors = outcomes.filter((outcome) => outcome.outcome === "failed" && outcome.error !== undefined).map((outcome) => `\n${outcome.suite}: ${outcome.error}`).join("");
   const messages = [
