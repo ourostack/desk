@@ -60,10 +60,7 @@ export async function rebuildIndex(deskRoot, opts = {}) {
     for (const file of files) {
       const row = known.get(file.path)
       if (opts.reread || !matches(row, file)) stale.push(file)
-      else if (isTombstoned(tombstones, row)) {
-        gone.push(file.path)
-        summary.docs_tombstoned += 1
-      } else {
+      else {
         summary.docs_skipped += 1
         // Dated by its modification time, for want of a commit then: Git may have one by now.
         if (!opts.changed && row.updated_at === new Date(row.mtime).toISOString()) undated.push({ ...row, frontmatter_updated: null })

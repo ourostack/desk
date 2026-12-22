@@ -105,7 +105,7 @@ export async function discover(deskRoot, { signal, strict = false } = {}) {
 }
 
 /** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */
-export async function listFiles(deskRoot, { signal, strict = false, changed = null } = {}) {
+export async function listFiles(deskRoot, { signal, strict, changed = null }) {
   throwIfAborted(signal)
   const rules = await loadExclusionRules({ deskRoot })
   let paths = []
@@ -126,7 +126,7 @@ export async function listFiles(deskRoot, { signal, strict = false, changed = nu
 }
 
 /** Reads and describes `files` from listFiles. A file that cannot be read is left out. */
-export async function describeFiles(deskRoot, files, { signal, strict = false } = {}) {
+export async function describeFiles(deskRoot, files, { signal, strict }) {
   const results = []
   for (const file of files) {
     const desc = await describeDoc(file, signal, strict)

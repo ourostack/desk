@@ -252,6 +252,8 @@ export function createSearchEngine(options) {
       otherPaths = new Set()
       fullScan = false
       try {
+        // An index that fails to open at once must not end this run before `refreshing` holds it: nothing would clear it again.
+        await null
         const scanAll = full || await movesFiles(others)
         const restoring = indexFailure !== null
         const generation = recoveryGeneration

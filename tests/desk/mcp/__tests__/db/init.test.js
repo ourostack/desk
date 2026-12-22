@@ -3,6 +3,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { execFileSync } from "node:child_process"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
 
@@ -104,4 +105,16 @@ test("closeDb is safe with no handle and on a handle already closed", async () =
   closeDb(db)
   closeDb(db)
   assert.equal(db.open, false)
+})
+
+test("Desk copies with different redaction ledgers, or none, use different index files", async () => {
+  const init = new URL("../../../../../plugins/desk/mcp/src/db/init.js", import.meta.url).href
+  const roots = [await tmpRoot(), await tmpRoot()]
+  await fs.mkdir(path.join(roots[1], "artifacts", "tombstones"), { recursive: true })
+  await fs.writeFile(path.join(roots[1], "artifacts", "tombstones", "tombstones.jsonl"), "{}\n")
+  const names = roots.map((root) => execFileSync(process.execPath, ["--input-type=module", "-e", `import { indexDbPath } from ${JSON.stringify(init)}; process.stdout.write(indexDbPath("state"))`], {
+    encoding: "utf8", env: { ...process.env, DESK_PLUGIN_ROOT: root },
+  }))
+  for (const name of names) assert.match(name, /desk-index-[0-9a-f]{12}\.sqlite$/u)
+  assert.notEqual(names[0], names[1])
 })

@@ -258,3 +258,15 @@ test("a file dated by its modification time takes its commit's time once Git has
   await rebuildIndex(root)
   assert.equal(updated(), "2020-01-02T03:04:05.000Z")
 })
+
+test("a document another session indexed after this one read the index is not read again", async (t) => {
+  const root = await mkRoot()
+  await w(root, "trackA/task-1/doing.md", "# Doing\n")
+  await rebuildIndex(root)
+  const db = openDb(root)
+  t.after(() => closeDb(db))
+  const prepare = db.prepare.bind(db)
+  db.prepare = (sql) => (sql.startsWith("SELECT path, hash, ") ? { all: () => [] } : prepare(sql))
+  const summary = await rebuildIndex(root, { db })
+  assert.deepEqual([summary.docs_indexed, summary.docs_skipped], [0, 1])
+})

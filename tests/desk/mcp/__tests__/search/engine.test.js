@@ -605,3 +605,22 @@ test("sections saved to a vectors file that is replaced during the pass are embe
   assert.equal(damage, false)
   assert.equal(engine.searchStatus().state, "ready")
 })
+
+test("an index that cannot be opened for now is answered from the files; a fault in Desk's own SQL is thrown", async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const exec = Database.prototype.exec
+  const busy = t.mock.method(Database.prototype, "exec", function (sql) {
+    if (sql.includes("CREATE TABLE") && this.name !== ":memory:") throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
+    return exec.call(this, sql)
+  })
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  assert.equal(engine.searchStatus().index_error, "SQLITE_BUSY")
+  busy.mock.restore()
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  assert.equal(engine.searchStatus().state, "exact_words_only")
+
+  const fault = Object.assign(new Error("no such column"), { code: "SQLITE_ERROR" })
+  t.mock.method(Database.prototype, "prepare", () => { throw fault })
+  assert.throws(() => engine.searchStatus(), fault)
+})
