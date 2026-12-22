@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { removeOldIndex, runCommand } from "../../../../../plugins/desk/mcp/src/search/old-index.js"
+import { removeGoneWorktreeSearch, removeOldIndex, runCommand } from "../../../../../plugins/desk/mcp/src/search/old-index.js"
 import { indexDbPath } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
@@ -66,4 +66,17 @@ test("another Desk version's index is removed unless a process has it open, and 
   const run = async (_command, args) => (args.some((arg) => arg.includes(inUse)) ? { status: 0, stdout: "4242\n" } : { status: 1, stdout: "" })
   assert.deepEqual(await removeOldIndex(stateDir, { platform: "darwin", run }), { removed: true, bytes: 2000 })
   assert.deepEqual(readdirSync(stateDir).sort(), [own, inUse].sort())
+})
+
+test("search files of a worktree that is gone are removed; a live worktree's and an unknown folder's are kept", async () => {
+  const stateDir = await mkTempRoot("desk-worktree-search-")
+  await removeGoneWorktreeSearch(stateDir)
+  mkdirSync(path.join(stateDir, "last-start"))
+  for (const [key, root] of [["gone", path.join(stateDir, "no-such-worktree")], ["live", stateDir], ["unknown", null]]) {
+    mkdirSync(path.join(stateDir, "search", key), { recursive: true })
+    writeFileSync(path.join(stateDir, "search", key, "desk-vectors.sqlite"), "x")
+    if (root !== null) writeFileSync(path.join(stateDir, "last-start", `${key}.json`), JSON.stringify({ root }))
+  }
+  await removeGoneWorktreeSearch(stateDir)
+  assert.deepEqual(readdirSync(path.join(stateDir, "search")).sort(), ["live", "unknown"])
 })

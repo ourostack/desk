@@ -12,7 +12,7 @@ import { deskPluginRoot } from "../package-metadata.js"
 import { enrichSearchRow, indexedSearch, indexedTimeline, loadTaskContext, makeSnippet, passesScope } from "../tools/search.js"
 import { loadEmbedder, MODEL } from "./embedder.js"
 import { openVectorStore } from "./vectors.js"
-import { removeOldIndex } from "./old-index.js"
+import { removeGoneWorktreeSearch, removeOldIndex } from "./old-index.js"
 import { directLexicalSearch } from "./direct-lexical.js"
 import { Worker } from "node:worker_threads"
 
@@ -115,8 +115,12 @@ export function createSearchEngine(options) {
   let db = null
   const store = semantic === "unsupported" ? null : openVectorStore(stateDir, MODEL.id)
   let oldIndex = { removed: false, bytes: 0 }
-  // removeOldIndex never rejects: every failure leaves the files for the next start.
-  const cleaning = Promise.resolve(cleanup(stateDir)).then((result) => { oldIndex = result })
+  // Neither rejects: every failure leaves the files for the next start.
+  const cleaning = Promise.all([
+    Promise.resolve(cleanup(stateDir)).then((result) => { oldIndex = result }),
+    // A worktree's search files live in `<deskStateDir>/search/<root key>`.
+    options.linkedWorktree ? removeGoneWorktreeSearch(path.resolve(stateDir, "../..")) : null,
+  ])
   let built = false
   let dirty = true
   let refreshing = null

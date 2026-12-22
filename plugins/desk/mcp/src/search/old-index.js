@@ -3,9 +3,11 @@
 // that no process has open: another version still running in a session keeps its file, or builds it again, and a later
 // start tries again.
 import { execFile } from "node:child_process"
-import { readdir, stat, unlink } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { readdir, readFile, rm, stat, unlink } from "node:fs/promises"
 import * as path from "node:path"
 import { indexDbPath } from "../db/init.js"
+import { LAST_START_ROOTS_DIR } from "../runtime/last-start.js"
 
 const INDEX_FILE = /^(desk-index(?:-[0-9a-f]{12})?\.sqlite)(?:\.corrupt-\d+)?(?:-wal|-shm)?$/u
 
@@ -50,4 +52,17 @@ export async function removeOldIndex(stateDir, { platform = process.platform, ru
     }
   }
   return { removed: bytes > 0, bytes }
+}
+
+/** A worktree of a desk keeps its search files in `<deskStateDir>/search/<root key>`. Removes the folders whose worktree, named by its last-start record, is gone. */
+export async function removeGoneWorktreeSearch(deskStateDir) {
+  const searchDir = path.join(deskStateDir, "search")
+  for (const key of await readdir(searchDir).catch(() => [])) {
+    try {
+      const { root } = JSON.parse(await readFile(path.join(deskStateDir, LAST_START_ROOTS_DIR, `${key}.json`), "utf8"))
+      if (typeof root === "string" && !existsSync(root)) await rm(path.join(searchDir, key), { recursive: true, force: true })
+    } catch {
+      // No record of whose folder it is, or a file still in use: left alone.
+    }
+  }
 }

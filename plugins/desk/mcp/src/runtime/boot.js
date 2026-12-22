@@ -53,8 +53,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
-import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
+import { axCli } from "./ax-cli.js"
 import { normalizeRemote } from "../factory/binding.js"
 import { ghRunner, chooseAccount, signedInAccounts } from "../factory/flush.js"
 import { PATTERNS } from "../factory/schema.js"
@@ -1841,6 +1840,7 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
   let quiet = false
   let full = null
   let refresh = null
+  const { defineCli, defineCommand, runCli } = axCli()
   const command = defineCommand({
     name: "boot",
     summary: "Run the session-start boot: migrations, host, prerequisites, workspace sync, active tasks, push accounts and open PRs.",
