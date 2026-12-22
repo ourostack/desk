@@ -85,7 +85,11 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   let stderr = ""
   child.stderr.on("data", (chunk) => { stderr += chunk })
   let closedReport
-  child.on("message", (message) => { if (message.type === "closed") closedReport = message })
+  let trace = null
+  child.on("message", (message) => {
+    if (message.type === "closed") closedReport = message
+    if (message.type === "diagnostics") trace = message.trace
+  })
   const exited = new Promise((resolve, reject) => {
     child.once("error", reject)
     child.once("close", (code) => resolve(code))
@@ -107,7 +111,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     publish: () => {
       t.diagnostic(JSON.stringify({ slowest }))
       if (process.env.DESK_STATUS_DIAGNOSTICS === "1" && process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT) {
-        appendFileSync(process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT, `${JSON.stringify({ scenario: t.name, statusTimes })}\n`)
+        appendFileSync(process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT, `${JSON.stringify({ scenario: t.name, statusTimes, trace })}\n`)
       }
     },
   }))
@@ -180,6 +184,20 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   assert.equal(second.root.path, b)
   assert.equal(second.write_scope.mode, "workspace")
   assert.notEqual(second.status_detail_from, first.status_detail_from)
+  if (process.env.DESK_STATUS_DIAGNOSTICS === "1") t.after(() => {
+    assert.ok(trace, "the answering MCP process must return its stage timings")
+    assert.deepEqual(trace.requests.map(({ requestId }) => requestId), statusTimes.slice(0, trace.requests.length).map(({ call }) => call))
+    assert.equal(trace.requests.length + trace.dropped.requests, statusTimes.length)
+    assert.equal(trace.dropped.unattributedStages, 0)
+    const inspection = trace.stages.find(({ stage }) => stage === "root_inspection")
+    if (inspection) assert.equal(statusTimes[inspection.requestId - 1]?.destination, "A")
+    if (trace.dropped.stages) t.diagnostic(JSON.stringify({ dropped: trace.dropped }))
+    else {
+      assert.ok(inspection, "the first root inspection must identify its initiating status call")
+      assert.ok(trace.stages.some(({ stage, synchronous }) => stage === "search_start" && synchronous))
+      assert.ok(trace.stages.some(({ stage, synchronous }) => stage === "index_pragma" && synchronous))
+    }
+  })
   t.diagnostic(JSON.stringify({ phase, maxStatusMs: slowest.wallMs, statusCalls: statusTimes.length,
     controlMs, capMs: 200, currentDestinationAfterReplacement: true,
     fields: ["state", "root.path", "write_scope.mode", "status_detail_from"] }))

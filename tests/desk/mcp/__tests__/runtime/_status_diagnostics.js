@@ -46,6 +46,26 @@ export function createStatusDiagnostics({ enabled = false, metrics = {
     entry.endMs = end.at
     entry.metrics = delta(start, end)
   }
+  const beginStage = (name, synchronous) => {
+    if (!enabled) return
+    const requestId = scope.getStore()
+    // Admission can block the answering thread without being started by any request.
+    if (requestId === null || (requestId === undefined && !synchronous)) {
+      dropped.stages++
+      if (requestId === undefined) dropped.unattributedStages++
+      else dropped.unrecordedRequestStages++
+      return
+    }
+    if (stages.length >= 2048) { dropped.stages++; return }
+    const start = sample()
+    const entry = { requestId: requestId ?? null, stage: name, ...(synchronous ? { synchronous } : {}),
+      startMs: start.at, endMs: null, metrics: null, outcome: "pending" }
+    stages.push(entry)
+    return (outcome) => {
+      entry.outcome = outcome
+      complete(entry, start)
+    }
+  }
   return {
     enabled,
     start(requestId) {
@@ -62,30 +82,30 @@ export function createStatusDiagnostics({ enabled = false, metrics = {
       return enabled ? scope.run(requests.has(requestId) ? requestId : null, operation) : operation()
     },
     stage(name, operation) {
-      if (!enabled) return operation()
-      const requestId = scope?.getStore()
-      if (requestId === undefined || requestId === null) {
-        dropped.stages++
-        if (requestId === undefined) dropped.unattributedStages++
-        else dropped.unrecordedRequestStages++
-        return operation()
-      }
-      if (stages.length >= 2048) { dropped.stages++; return operation() }
-      const start = sample()
-      const entry = { requestId, stage: name, startMs: start.at, endMs: null, metrics: null, outcome: "pending" }
-      stages.push(entry)
+      const finish = beginStage(name, false)
+      if (!finish) return operation()
       return (async () => {
         try {
           const value = await operation()
-          entry.outcome = "ok"
+          finish("ok")
           return value
         } catch (error) {
-          entry.outcome = "error"
+          finish("error")
           throw error
-        } finally {
-          complete(entry, start)
         }
       })()
+    },
+    stageSync(name, operation) {
+      const finish = beginStage(name, true)
+      if (!finish) return operation()
+      try {
+        const value = operation()
+        finish("ok")
+        return value
+      } catch (error) {
+        finish("error")
+        throw error
+      }
     },
     snapshot() {
       return { schemaVersion: 1, enabled, limitations, timeOrigin: "fixture-relative monotonic milliseconds",
