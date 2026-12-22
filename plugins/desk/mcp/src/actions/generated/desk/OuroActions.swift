@@ -569,7 +569,7 @@ public struct DeskReadyIntent: AppIntent {
     public var track: String?
     @Parameter(title: "Limit", description: "Maximum number of tasks to return (1-100, default 20).")
     public var limit: Int?
-    @Parameter(title: "Include paused", description: "Pass true to include paused tasks at the bottom of the queue.")
+    @Parameter(title: "Include paused", description: "Pass true to include paused tasks and each recorded `pause_reason`.")
     public var includePaused: Bool?
 
     public init() {}

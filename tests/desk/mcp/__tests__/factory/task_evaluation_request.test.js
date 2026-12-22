@@ -50,7 +50,8 @@ for (const status of ["drafting", "processing", "validating", "collaborating", "
   test(`task_update to ${status} queues no evaluation request and no finalize request`, () => scratch(async ({ desk, env }) => {
     await factoryStateRoot(env)
     await task_create({ deskRoot: desk, input: { track: "track", slug: "in-flight", title: "fixture" } })
-    const result = await task_update({ deskRoot: desk, env, input: { track: "track", slug: "in-flight", frontmatter: { status } } })
+    const pause = status === "paused" ? { pause_reason: { operator_words: "Pause this while I review." } } : {}
+    const result = await task_update({ deskRoot: desk, env, input: { track: "track", slug: "in-flight", frontmatter: { status }, ...pause } })
     assert.equal(result.status, "updated")
     assert.equal((await listEvaluationRequests(env)).length, 0, `${status} must not queue an evaluation request`)
     assert.equal((await listFinalizeRequests(env)).length, 0, `${status} is not terminal and must not queue a finalize request either`)

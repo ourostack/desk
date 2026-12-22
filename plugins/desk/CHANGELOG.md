@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1408 — 2026-12-22
+
+Fixing a missing `mode` with `task_update` now keeps `local_only: true` for the same named clone, even if you omit the flag or change a relative path to an absolute one. You can still close the task with a local commit.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1407 — 2026-12-22
 
 `friction_rollup` now says when a desk has more friction files than one scan reads (5,000). The summary gives the number it did not read, and the answer carries `truncated: true` and `files_not_read` (it was `scan_truncated`, with no number). `desk_status` carries the same two fields. A desk with too many improvement cards no longer has all but its first folder of friction left out.

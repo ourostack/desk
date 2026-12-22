@@ -14,6 +14,7 @@
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
+import { isDeepStrictEqual } from "node:util"
 import {
   nowIso,
   readMarkdown,
@@ -36,11 +37,12 @@ import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory
 import { jobId } from "../factory/binding.js"
 import { readDeskRemote, resolveJobIdentity } from "../factory/desk-repo.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES, invalidStatusMessage } from "../desk/lifecycle.js"
+import { checkCommittedPause, checkPauseStep, pauseReason, shownPauseReason } from "../desk/pause-reason.js"
 import { objectInput } from "../util/object-input.js"
 import { reportLink } from "./factory-context.js"
 import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
 import { checkDelivery } from "./delivery-gate.js"
-import { assertLocalOnlyUnchanged, repoKey, withLocalOnlyRecorded } from "./local-only.js"
+import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-only.js"
 import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
@@ -351,8 +353,8 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // OPTIONAL_RUNTIME_FIELDS is a field added here in the same diff.
 // __tests__/tool_schema_parity.test.js checks these against the tool's
 // declared schema in tool-schemas.js.
-export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
-export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
+export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "pause_reason", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
+export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
 export const TASK_ARCHIVE_FIELDS = ["track", "slug", "file", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
@@ -809,6 +811,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_create: Pass `focus` as true or false: `focus` must be true or false"), { code: "task_create_focus_must_be_true_or" })
   }
   refuseRecordKeys("task_create", values, values.frontmatter)
+  const pause = pauseReason("task_create", values.status, values.pause_reason)
   // A proposal is the worker's actual content, not manufactured agreement or
   // a second record. It remains in this card's ordinary Markdown body.
   let proposal
@@ -833,6 +836,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     body = [body.trimEnd(), section].filter(Boolean).join("\n\n")
   }
 
+  checkPauseStep("task_create", pause, body)
   const filePath = await resolveWriteTarget({
     deskRoot,
     person,
@@ -862,6 +866,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     schema_version: 1,
     title,
     status: values.status ?? "drafting",
+    ...(pause && { pause_reason: pause }),
     created: ts,
     updated: ts,
     track,
@@ -892,6 +897,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   }
   search?.noteChange(relPath(deskRoot, filePath))
   const result = { status: "created", path: relPath(deskRoot, filePath) }
+  if (pause) result.pause_reason = shownPauseReason(pause)
   const scratch = scratchPathWarning([body, values.title], "This card")
   if (scratch !== undefined) result.scratch_paths = scratch
   result.work_context = { status: data.status, planning_complete: data.planning_complete === true }
@@ -1190,6 +1196,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       `task_update: Check the track and slug, then try again: task does not exist at ${relPath(deskRoot, filePath)}`), { code: "task_update_task_does_not_exist_at" })
   }
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
+  if (frontmatter && Object.hasOwn(frontmatter, "pause_reason")) {
+    throw Object.assign(new Error("task_update: Pass `pause_reason` at the top level with `status: \"paused\"`, not in `frontmatter`. Nothing was written."), { code: "task_update_pause_reason_in_frontmatter" })
+  }
+  const pause = pauseReason("task_update", frontmatter?.status, values.pause_reason)
+  if (pause) frontmatter = { ...frontmatter, pause_reason: pause }
   if (hasRevisionExpectation) {
     assertExpectedRevision({
       tool: "task_update",
@@ -1219,8 +1230,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     })
   }
   const existing = await readMarkdown(filePath)
-  assertLocalOnlyUnchanged(frontmatter?.repos, existing.data.repos)
+  const committed = readCommittedCard(filePath, spawnGit)
   const oursFrontmatter = { ...seen.data, ...(frontmatter ?? {}) }
+  if (Array.isArray(frontmatter?.repos)) {
+    const prior = committed.onGit ? committed.data?.repos : existing.data.repos
+    oursFrontmatter.repos = withLocalOnlyPreserved(frontmatter.repos, prior, { spawnGit, homeDir: env.HOME, deskRoot })
+  }
   const mergeOutcome = mergeFrontmatterThreeWay({
     base: seen.data,
     ours: oursFrontmatter,
@@ -1232,6 +1247,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error(`task_update: Read ${relPath(deskRoot, filePath)} again and retry: concurrent edit conflicted on frontmatter field(s) ${names}, so nothing was written.`), { code: "task_update_frontmatter_conflict", conflicts: mergeOutcome.conflicts })
   }
   const merged = { ...mergeOutcome.merged }
+  if (pause && (merged.status !== "paused" || !isDeepStrictEqual(merged.pause_reason, pause))) {
+    throw Object.assign(new Error("task_update: Read the card again before pausing it. Another edit changed the status or pause reason. Nothing was written."), { code: "task_update_frontmatter_conflict" })
+  }
 
   // Preserve immutable fields even if the caller passed them.
   if (existing.data.schema_version !== undefined) {
@@ -1263,7 +1281,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason, at: merged.updated }))]
   }
   // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` cannot skip the done checks (#2680).
-  const committed = readCommittedCard(filePath, spawnGit)
   const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
   if (merged.status === "done" && uncommittedDoneOnDisk && frontmatter?.status !== "done") {
     const revertHint = committed.state === "present" && LIFECYCLE_STATES.includes(committed.status)
@@ -1278,11 +1295,15 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       fix: `call task_update with \`status: "done"\` and \`evidence\` to close it through Desk's checks, or pass ${revertHint} to restore its status before updating`,
     }))
   }
+  const uncommittedPause = existing.data.status === "paused" && committed.onGit && committed.status !== "paused"
+  if (!pause) checkCommittedPause(merged, committed)
+  if (merged.status !== "paused" && (existing.data.status === "paused" || committed.status === "paused")) delete merged.pause_reason
   const readers = committed.data?.live_readers
   if (frontmatter?.live_readers === undefined && (committed.state === "unreadable" || (readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)))) {
     throw Object.assign(new Error("task_update: Check the committed task.md. Its reader list is unreadable or differs from the working copy. Verify who still needs this path, then pass the full list in `frontmatter.live_readers`."), { code: "task_update_live_readers_changed" })
   }
-  const recordBaseline = uncommittedDoneOnDisk ? (committed.data ?? { ...existing.data, status: "drafting" }) : existing.data
+  const uncommittedStatus = uncommittedDoneOnDisk || uncommittedPause
+  const recordBaseline = uncommittedStatus ? (committed.data ?? { ...existing.data, status: "drafting" }) : existing.data
   // A backwards move without a reason is refused here, before anything is written or requested.
   const returnReason = checkReturnReason(recordBaseline, { to: merged.status, returnReason: values.return_reason })
   let delivered = null
@@ -1341,7 +1362,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
 
   // Every status change keeps the card's record (`flow`, and `returns` when work went backwards), not only a move to done.
-  const statusChanged = merged.status !== existing.data.status || uncommittedDoneOnDisk
+  const statusChanged = merged.status !== existing.data.status || uncommittedStatus
   if (statusChanged) {
     const kept = applyMove(recordBaseline, { to: merged.status, at: merged.updated, returnReason })
     Object.assign(merged, kept)
@@ -1368,6 +1389,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     newBody = `${newBody}${sep}${body_append}`
   }
 
+  checkPauseStep("task_update", pause, newBody)
   // task_update commits the card even when it already held uncommitted changes: the desk's pre-commit hook lets a card in only through Desk's tools and sends the agent here, so skipping the commit would leave the card with no way in. The answer says when the commit took such changes along.
   // The one exception is a card Git holds as a conflict: staging it would mark the conflict resolved and publish its markers.
   const onGit = isGitRepository(path.dirname(filePath), spawnGit)
@@ -1409,6 +1431,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A return asks the factory to re-derive the job's sessions, as a terminal move does; a return to a terminal status was asked for just above.
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
   const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
+  if (pause) result.pause_reason = shownPauseReason(merged.pause_reason)
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
@@ -1865,6 +1888,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       if (archiveBump) {
         const { updated } = archiveBump
         Object.assign(patchFields, { status: archiveBump.status, updated, ...archiveBump.record })
+        if (existing.data.status === "paused") patchFields.pause_reason = undefined
         if (archiveBump.status === "done") {
           patchFields.evidence = { ...archiveBump.evidence, recorded_at: updated }
           delivered = deliveryAnswer({ data: existing.data, slug, ref: archiveBump.evidence.ref })

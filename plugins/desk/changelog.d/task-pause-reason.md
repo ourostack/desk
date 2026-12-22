@@ -1,0 +1,1 @@
+`task_create` and `task_update` now require a `pause_reason` to pause work. Quote the operator’s request or give evidence of a blocker. “Eventually” alone leaves the task moving. Use `desk_ready` with `include_paused: true` to see why work stopped.

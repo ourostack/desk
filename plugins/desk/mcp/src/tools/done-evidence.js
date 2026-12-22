@@ -25,7 +25,7 @@ import { deskFailure } from "../runtime/desk-failure.js"
 import { spawnSync } from "node:child_process"
 import { resolveLocalPath } from "../util/paths.js"
 import { normalizeRemote } from "../factory/binding.js"
-import { isLocalOnlyClone, repoKey } from "./local-only.js"
+import { isLocalOnlyClone, repoIdentity, repoKey } from "./local-only.js"
 
 const GIT_TIMEOUT_MS = 5000
 const SHA_PREFIX = /^[0-9a-f]{7,40}/iu
@@ -170,13 +170,14 @@ function sameDirectory(a, b) {
 // The recorded entries whose clone Desk marked local-only: only entries that were on the card before this call (a repo
 // added in the done call earns nothing), with `local_only: true`, and no `url` anywhere (an entry that has a url never
 // qualifies, whichever list it is in).
-function exemptKeys(existingRepos, repos) {
-  const withUrl = new Set(repos.filter((repo) => repo.url).map((repo) => repoKey({ name: repo.name, local_path: repo.localPath })))
+function exemptKeys(existingRepos, repos, context) {
+  // A URL also disqualifies an alternate spelling of the path. Only the exact recorded entry can grant the exemption.
+  const withUrl = new Set(repos.filter((repo) => repo.url).map((repo) => repoIdentity({ name: repo.name, local_path: repo.localPath }, context)?.key))
   const keys = new Set()
   for (const entry of Array.isArray(existingRepos) ? existingRepos : []) {
     if (entry === null || typeof entry !== "object" || entry.local_only !== true) continue
-    const key = repoKey(entry)
-    if (!withUrl.has(key) && !(typeof entry.url === "string" && entry.url.trim() !== "")) keys.add(key)
+    const id = repoIdentity(entry, context)
+    if (id?.available && !withUrl.has(id.key) && !(typeof entry.url === "string" && entry.url.trim() !== "")) keys.add(repoKey(entry))
   }
   return keys
 }
@@ -197,7 +198,7 @@ function localOnlyRefusal({ spawnGit, dir, sha, created }) {
 }
 
 function checkCommit({ toolName, evidence, repos, deskRoot, spawnGit, homeDir, existingRepos, created }) {
-  const exempt = exemptKeys(existingRepos, repos)
+  const exempt = exemptKeys(existingRepos, repos, { homeDir, deskRoot })
   const ref = evidence.ref.trim()
   const isUrl = ref.startsWith("https://")
   if (isUrl && !matchesRepos(urlRepo(ref, "commit"), repoIdentities(repos, { spawnGit, homeDir, deskRoot }))) {
