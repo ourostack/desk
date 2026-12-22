@@ -163,7 +163,7 @@ test("the installed copy runs as a program: it finds the released script and pas
 })
 
 // A real git repository standing in for ourostack/desk: a `release` branch holding plugins/desk, committed on demand.
-function releaseRepo(root, { script = true } = {}) {
+function releaseRepo(root, { script = true, body = "" } = {}) {
   const repo = path.join(root, "desk-remote")
   mkdirSync(repo, { recursive: true })
   const git = (...args) => {
@@ -177,7 +177,7 @@ function releaseRepo(root, { script = true } = {}) {
   const commit = (version) => {
     mkdirSync(path.join(repo, "plugins", "desk", "mcp", "scripts"), { recursive: true })
     writeFileSync(path.join(repo, "plugins", "desk", "plugin.json"), JSON.stringify({ name: "desk", version }))
-    if (script) writeFileSync(path.join(repo, "plugins", "desk", "mcp", "scripts", "drains.js"), `// ${version}\n`)
+    if (script) writeFileSync(path.join(repo, "plugins", "desk", "mcp", "scripts", "drains.js"), `// ${version}\n${body}`)
     mkdirSync(path.join(repo, "other"), { recursive: true })
     writeFileSync(path.join(repo, "other", "file.txt"), `${++n}\n`)
     git("add", "-A")
@@ -213,7 +213,14 @@ test("fetches the release branch into its own copy, runs it, and fetches again o
   assert.deepEqual(verbs, ["ls-remote"])
   // A new release is a new copy.
   const second = commit("3.2.123")
-  r = go()
+  const source = path.join(repo, ".git", "objects", second.slice(0, 2), second.slice(2))
+  let links
+  r = go({ git: (args, ms) => {
+    const result = spawnSync("git", args, { encoding: "utf8", timeout: ms })
+    if (args[0] === "clone") links = fs.statSync(source).nlink
+    return result
+  } })
+  assert.equal(links, 1, "the staged copy must not share its commit object with the local source")
   assert.equal(readFileSync(r.calls[0][1][0], "utf8"), "// 3.2.123\n")
   assert.equal(existsSync(script), false, "the unused previous release is reclaimed")
   assert.deepEqual(seen, [first, first, second])
@@ -242,6 +249,7 @@ test("with no clone and no GitHub, the Agency cache is used and the line gives b
   const fails = [
     [(args) => { asked.push(args); return { status: 1, stderr: "fatal: unable to access\nmore\n" } }, "fatal: unable to access"],
     [() => ({ status: null, error: new Error("spawn git ENOENT") }), "spawn git ENOENT"],
+    [() => ({ status: null, error: new Error("spawnSync git ETIMEDOUT") }), "spawnSync git ETIMEDOUT"],
     [() => ({ status: 1, stderr: "\n", error: new Error("spawn git EACCES") }), "spawn git EACCES"],
     [() => ({ status: 1, stderr: "" }), "git failed"],
     [() => ({ status: 0, stdout: "" }), "the release branch was not found"],
@@ -293,6 +301,26 @@ test("a git that cannot find git-remote-https is retried with the helper directo
   assert.equal(makeGit(() => ({ status: 0 }), {}, () => true)([], 5).status, 0)
 })
 
+test("when no Git helper directory works, the launcher reports the missing HTTPS helper", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const { repo, commit } = releaseRepo(root)
+  const first = commit("3.2.122")
+  const cache = path.join(root, "none")
+  run(root, cache, { env: { DESK_DRAINS_RELEASE_URL: repo }, git: undefined })
+  let attempts = 0
+  const git = makeGit(() => {
+    attempts++
+    return { status: 128, stderr: "git: 'remote-https' is not a git command. See 'git --help'.\nfatal: private details\n" }
+  }, { PATH: "/private/bin" }, () => true)
+  const r = run(root, cache, { git })
+  assert.equal(attempts, 3)
+  assert.equal(r.calls[0][2].env.DESK_DRAINS_RELEASE, first)
+  assert.equal(r.err.length, 1)
+  assert.equal(readFileSync(r.log, "utf8"), r.err[0])
+  assert.match(r.err[0], /fetch-failed: .*git ls-remote exited 128: .*git-remote-https.*GIT_EXEC_PATH/u)
+  assert.doesNotMatch(r.err[0], /private/u)
+})
+
 test("within a minute of the last look the current copy runs with no git call", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
@@ -301,6 +329,28 @@ test("within a minute of the last look the current copy runs with no git call", 
   run(root, path.join(root, "none"), { env, git: undefined, now: () => new Date() })
   const again = run(root, path.join(root, "none"), { env, git: () => assert.fail("no git call expected"), now: () => new Date() })
   assert.deepEqual([again.status, again.err], [0, []])
+})
+
+test("a peer refreshing last-fetch cannot make an old copy look fresh", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const { repo, commit } = releaseRepo(root)
+  commit("3.2.122")
+  const cache = path.join(root, "none")
+  const options = { env: { DESK_DRAINS_RELEASE_URL: repo }, git: undefined }
+  const dir = path.dirname(run(root, cache, options).log)
+  const old = new Date(Date.now() - 120_000)
+  utimesSync(path.join(dir, "last-fetch"), old, old)
+  const second = commit("3.2.123")
+  let peer
+  const reader = run(root, cache, { ...options, now: () => {
+    peer ??= run(root, cache, options)
+    return new Date()
+  } })
+  for (const r of [peer, reader]) {
+    assert.deepEqual(r.err, [])
+    assert.equal(r.calls[0][2].env.DESK_DRAINS_RELEASE, second)
+    assert.equal(readFileSync(r.calls[0][1][0], "utf8"), "// 3.2.123\n")
+  }
 })
 
 test("a runner that may not replace last-fetch runs the new release quietly and removes no copy; any other failure is reported", async (t) => {
@@ -333,36 +383,122 @@ test("a runner that may not replace last-fetch runs the new release quietly and 
   assert.equal(releases().length, 1)
 })
 
-test("runners that find a new release together all run it, with no stray line and nothing left behind", async () => {
+test("a failed clone reports its error after warnings and keeps the previous release even if a peer published", async () => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
-  commit("3.2.122")
+  const first = commit("3.2.122")
+  const cache = path.join(root, "none")
+  const env = { DESK_DRAINS_RELEASE_URL: repo }
+  const start = () => run(root, cache, { env, git: undefined })
+  const dir = path.dirname(start().log)
+  const second = commit("3.2.123")
+  const git = (args, ms) => {
+    if (args[0] !== "clone") return spawnSync("git", args, { encoding: "utf8", timeout: ms })
+    assert.equal(start().calls[0][2].env.DESK_DRAINS_RELEASE, second)
+    mkdirSync(args.at(-1))
+    writeFileSync(path.join(args.at(-1), "partial"), "")
+    return { status: 128, stderr: "warning: --depth is ignored in local clones; use file:// instead.\r\nwarning: --filter is ignored\r\nfatal: hardlink different from source at 'C:/private/objects/file'\r\nhint: https://example.invalid/private\r\n" }
+  }
+  const r = run(root, cache, { env, git })
+  assert.equal(r.status, 0)
+  assert.equal(r.calls[0][2].env.DESK_DRAINS_RELEASE, first)
+  assert.equal(readFileSync(r.calls[0][1][0], "utf8"), "// 3.2.122\n")
+  assert.equal(readFileSync(path.join(dir, "last-fetch"), "utf8"), second)
+  assert.deepEqual(readdirSync(path.join(dir, "releases")).sort(), [first, second].sort())
+  assert.deepEqual(readdirSync(path.join(dir, "runners")), [])
+  assert.equal(r.err.length, 1)
+  assert.equal(readFileSync(r.log, "utf8"), r.err[0])
+  assert.match(r.err[0], /fetch-failed: .*git clone exited 128: fatal: hardlink different from source.*; using the copy from [a-f0-9]{8}\n$/u)
+  assert.doesNotMatch(r.err[0], /warning|private|example\.invalid/u)
+})
+
+test("the Git failure line names the cause without copying private paths, remotes or unrecognised text", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const cache = path.join(root, "none")
+  const { repo, commit } = releaseRepo(root)
+  const first = commit("3.2.122")
+  run(root, cache, { env: { DESK_DRAINS_RELEASE_URL: repo }, git: undefined })
+  const second = commit("3.2.123")
+  for (const [detail, reason] of [
+    ["error: failed to copy file to 'C:/private/file': Permission denied\nfatal: unable to checkout working tree", "error: failed to copy file: Permission denied"],
+    ["fatal: unable to access 'https://private@example.invalid/': Could not resolve host: example.invalid", "fatal: unable to access: Could not resolve host"],
+    [`fatal: ${"private".repeat(1000)}\r\nhint: token=private`, ""],
+  ]) {
+    const git = (args) => args[0] === "ls-remote" ? { status: 0, stdout: second } : { status: 128, stderr: `warning: private\r\n${detail}\n` }
+    const r = run(root, cache, { git })
+    assert.equal(r.calls[0][2].env.DESK_DRAINS_RELEASE, first)
+    assert.equal(r.err.length, 1)
+    assert.ok(r.err[0].endsWith(`(git clone exited 128${reason ? `: ${reason}` : ""}); using the copy from ${first.slice(0, 8)}\n`))
+    assert.ok(r.err[0].length < 240)
+    assert.doesNotMatch(r.err[0], /private|example\.invalid/u)
+  }
+})
+
+test("a failed first clone reports one safe line whether the Agency cache, a saved script or neither is available", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const absent = path.join(root, "private-cache")
+  const cache = cacheOf(root, [["private-entry", SPEC("release"), 1, true]])
+  const git = (args) => args[0] === "ls-remote"
+    ? { status: 0, stdout: "a".repeat(40) }
+    : { status: 128, stderr: "warning: private\nfatal: hardlink different from source at 'C:/private/file'\n" }
+  const none = run(root, absent, { git })
+  const cached = run(root, cache, { git })
+  const saved = run(root, absent, { git })
+  assert.deepEqual([none.status, cached.status, saved.status], [1, 0, 0])
+  assert.deepEqual(none.calls, [])
+  const script = path.join(cache, "entries", "private-entry", "mcp", "scripts", "drains.js")
+  for (const r of [cached, saved]) assert.deepEqual(r.calls[0][1], [script, "poll"])
+  for (const r of [none, cached, saved]) {
+    assert.equal(r.err.length, 1)
+    assert.match(r.err[0], /git clone exited 128: fatal: hardlink different from source/u)
+    assert.doesNotMatch(r.err[0], /private|[\\/]/u)
+  }
+  assert.match(none.err[0], /release-unresolved: .*no last good path/u)
+  assert.match(cached.err[0], /fetch-failed: .*using the Agency cache/u)
+  assert.match(saved.err[0], /release-unresolved: .*using the last good/u)
+  assert.equal(readFileSync(cached.log, "utf8"), [...none.err, ...cached.err, ...saved.err].join(""))
+})
+
+test("runners that find a new release together all run it, with no stray line and nothing left behind", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const body = `console.log(JSON.stringify([process.env.DESK_DRAINS_RELEASE, require("../../plugin.json").version]))\n`
+  const { repo, commit } = releaseRepo(root, { body })
+  const first = commit("3.2.122")
   const dir = path.join(root, "state", "ouroboros-skills", "desk", "drains")
-  launch({ argv: ["poll"], env: { XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo }, home: root, spawn: () => ({ status: 0 }), stderr: { write() {} }, execPath: "/node" })
+  const env = { ...process.env, XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo, AGENCY_PLUGIN_CACHE: path.join(root, "none") }
+  assert.equal(launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0 }) }), 0)
+  assert.equal(readFileSync(path.join(dir, "last-fetch"), "utf8"), first)
   const old = new Date(Date.now() - 120_000)
   utimesSync(path.join(dir, "last-fetch"), old, old)
   // The shared clone and lock of an earlier Desk go too.
   mkdirSync(path.join(dir, "desk-release"))
   mkdirSync(path.join(dir, "fetch.lock"))
-  commit("3.2.123")
-  const launcher = new URL("../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs", import.meta.url).href
-  const code = `import(${JSON.stringify(launcher)}).then(({ launch }) => { process.exitCode = launch({ argv: ["poll"], spawn: () => ({ status: 0 }), execPath: "/node" }) })`
-  const env = { ...process.env, XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo, AGENCY_PLUGIN_CACHE: path.join(root, "none") }
+  // Enough loose objects for one local clone to still be linking while a peer removes its staging metadata.
+  for (let j = 0; j < 200; ++j) writeFileSync(path.join(repo, "other", `${j}.txt`), `${j}\n`)
+  const second = commit("3.2.123")
+  const launcher = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs", import.meta.url))
   const runs = Array.from({ length: 8 }, () => new Promise((resolve) => {
     let err = ""
-    const child = spawnAsync(process.execPath, ["--input-type=module", "-e", code], { env, windowsHide: true })
+    let out = ""
+    const child = spawnAsync(process.execPath, [launcher, "poll"], { env, windowsHide: true })
     child.stderr.on("data", (d) => { err += d })
-    child.on("close", (status) => resolve({ status, err }))
+    child.stdout.on("data", (d) => { out += d })
+    child.on("close", (status) => resolve({ status, err, out }))
   }))
-  for (const { status, err } of await Promise.all(runs)) {
+  for (const { status, err, out } of await Promise.all(runs)) {
     assert.deepEqual([status, err], [0, ""])
+    assert.equal(out, `${JSON.stringify([second, "3.2.123"])}\n`)
   }
   const release = readFileSync(path.join(dir, "last-fetch"), "utf8")
-  assert.equal(readFileSync(path.join(dir, "releases", release, "plugins", "desk", "mcp", "scripts", "drains.js"), "utf8"), "// 3.2.123\n")
+  assert.equal(release, second)
+  assert.equal(readFileSync(path.join(dir, "releases", release, "plugins", "desk", "mcp", "scripts", "drains.js"), "utf8"), `// 3.2.123\n${body}`)
+  assert.equal(existsSync(path.join(dir, "releases", release, ".git")), false)
   assert.deepEqual(readdirSync(path.join(dir, "releases")).filter((name) => name.endsWith(".tmp")), [])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".tmp")), [])
+  assert.deepEqual(readdirSync(path.join(dir, "runners")), [])
   assert.equal(existsSync(path.join(dir, "resolve.log")), false)
   utimesSync(path.join(dir, "last-fetch"), old, old)
-  launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0 }), stderr: { write() {} }, execPath: "/node" })
+  assert.equal(launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0 }) }), 0)
   assert.deepEqual(readdirSync(dir).sort(), ["last-fetch", "releases", "runners"])
   assert.deepEqual(readdirSync(path.join(dir, "releases")), [release])
 })
