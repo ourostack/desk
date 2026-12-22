@@ -115,14 +115,42 @@ test("published policy is absent, valid, or explicitly refused before delivery",
   assert.deepEqual(publicationPolicy((args) => ({ status: 0, stdout: args[0] === "show" ? JSON.stringify(policy) : ".desk/publication.json" }), onto), policy)
 })
 
-test("two workers publishing one commit share its pull request: the one GitHub refuses a second for uses the first", () => {
+for (const state of ["OPEN", "MERGED"]) test(`two workers publishing one commit share its pull request, which the other opened first and left ${state}`, () => {
   const f = fixture({ create: true })
   const base = f.request.spawnGit
+  let opened = 0
+  let other = null
   f.request.spawnGit = (command, args, options) => {
-    const result = base(command, args, options)
-    return args[1] === "create" ? { status: 1, stderr: "a pull request for this branch already exists" } : result
+    if (args[1] !== "create") return base(command, args, options)
+    // Both saw no pull request. The other worker gets all the way through before this one asks for its own.
+    if (other === null) {
+      other = {}
+      other = publishPullRequest(f.request)
+      f.pr.state = state
+    }
+    if (opened === 1) return { status: 1, stderr: "a pull request for this branch already exists" }
+    opened += 1
+    return base(command, args, options)
   }
-  assert.equal(publishPullRequest(f.request).receipt.url, f.pr.url)
+  const mine = publishPullRequest(f.request)
+  assert.equal(opened, 1)
+  assert.equal(mine.receipt.url, other.receipt.url)
+  assert.equal(mine.head, other.head)
+})
+
+test("a pull request GitHub's list misses at first is looked for again, whichever worker opened it", () => {
+  for (const refused of [false, true]) {
+    const f = fixture()
+    const base = f.request.spawnGit
+    let lists = 0
+    f.request.spawnGit = (command, args, options) => {
+      if (args[1] === "list") { lists += 1; return lists < 4 ? { status: 0, stdout: "[]" } : base(command, args, options) }
+      if (args[1] === "create" && refused) return { status: 1, stderr: "a pull request for this branch already exists" }
+      return base(command, args, options)
+    }
+    assert.equal(publishPullRequest(f.request).receipt.url, f.pr.url)
+    assert.equal(lists, 4)
+  }
 })
 
 test("a gh quota refusal is reported as a quota wait, auth only when gh says so, and other failures name neither", () => {

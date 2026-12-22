@@ -118,6 +118,13 @@ test("friction_add appends with a separator on the second call", async () => {
   )
 })
 
+test("friction_add leaves an entry the file already holds alone, and still adds one whose words end another entry", async () => {
+  const root = await mkTempDeskRoot()
+  const file = path.join(root, "_meta", "friction.md")
+  for (const body of ["First.\n\nSlow.", "Second.\n\nSlow.", "First.\n\nSlow.", "Second.\n\nSlow.", "Slow."]) await friction_add({ deskRoot: root, input: { body } })
+  assert.deepEqual((await fs.readFile(file, "utf8")).split("\n---\n\n").map((entry) => entry.trim()), ["First.\n\nSlow.", "Second.\n\nSlow.", "Slow."])
+})
+
 test("friction_add normalizes trailing newlines and appends to a file without one", async () => {
   const root = await mkTempDeskRoot()
   const filePath = path.join(root, "_meta", "friction.md")

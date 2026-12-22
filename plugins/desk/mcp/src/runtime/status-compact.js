@@ -112,6 +112,9 @@ function notesFor(payload) {
     const count = sync.publication_slo_breaches > 1 ? `; ${sync.publication_slo_breaches} slow publications recorded` : ""
     notes.push(`Last workspace publication took ${seconds}s (over the ${sloSeconds}s SLO${checks}${count}).`)
   }
+  if (typeof sync?.publication?.date_unread === "string") {
+    notes.push(`${sync.publication.url} may repeat another pull request for the same saves: Git could not read the dates of the commits it was built from (${sync.publication.date_unread}). If both are open, close one.`)
+  }
   // The latest thing Desk repaired by itself in this session (at its start, the checkout switched back to the state branch, for example), in the repair log's own words: the agent was not there to see it.
   if (typeof payload.repair === "string") notes.push(payload.repair)
   if (typeof payload.root?.cwd_mismatch?.warning === "string") notes.push(payload.root.cwd_mismatch.warning)

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { ghEnvFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
@@ -20,6 +21,26 @@ const PASSING_CHECK_STATES = ["SUCCESS", "NEUTRAL", "SKIPPED"]
 const CLOCK = {
   now: Date.now,
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+}
+
+// How often to look, a second apart, for what another worker is just finishing: its fetch, or its pull request in GitHub's list.
+const LOOKS = 3
+const LOOK_MS = 1000
+
+/**
+ * Fetches the upstream branch. Git refuses a fetch while another worker's is moving the same branch; once that one's lock file is gone,
+ * what it fetched is here to read, so the fetch counts as done. A lock file that stays was left by a Git that crashed: the refusal stands.
+ */
+export function fetchUpstream({ git, upstream, timeout, clock = CLOCK }) {
+  const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], timeout)
+  const said = String(fetched.stderr ?? "")
+  if (fetched.status === 0 || !said.includes("cannot lock ref")) return fetched
+  const lockFile = /Unable to create '(.+?\.lock)'/u.exec(said)?.[1]
+  for (let look = 1; lockFile !== undefined && existsSync(lockFile); look += 1) {
+    if (look === LOOKS) return fetched
+    clock.sleep(LOOK_MS)
+  }
+  return { ...fetched, status: 0 }
 }
 
 // Each pass re-reads the PR and its checks over REST, a quota every agent on the login shares:
@@ -241,16 +262,18 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   }
   let pr = list()
   if (pr === undefined) {
+    let refused = null
     try {
       gh(["pr", "create", "--repo", repo.full, "--head", branch, "--base", base, "--title", "Publish workspace changes",
         "--body", `Workspace publication of ${head}. The published ${POLICY} defines the checks required before merging.`], false)
     } catch (error) {
-      // GitHub refuses a second pull request for a branch: another worker publishing the same commit opened it first.
-      if (list() === undefined) throw error
+      // GitHub refuses a second pull request for a branch: another worker publishing the same commit may have opened it first.
+      refused = error
     }
-    pr = list()
+    // GitHub's list can miss a pull request opened a moment ago.
+    for (let look = 1; (pr = list()) === undefined && look < LOOKS; look += 1) clock.sleep(LOOK_MS)
+    if (pr === undefined) throw refused ?? Object.assign(new Error("Run it again: The created publication PR could not be read back"), { code: "pr_publication_run_it_again_the_created" })
   }
-  if (pr === undefined) throw Object.assign(new Error("Run it again: The created publication PR could not be read back"), { code: "pr_publication_run_it_again_the_created" })
   const receipt = { url: pr.url, head, branch, base }
   if (pr.state !== "MERGED") track?.record(receipt)
   const view = () => gh(["pr", "view", String(pr.number), "--repo", repo.full, "--json", FIELDS])
@@ -346,7 +369,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
       }
       clock.sleep(Math.min(checkPollDelay(pass), deadline - clock.now()))
     }
-    const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], 60_000)
+    const fetched = fetchUpstream({ git, upstream, timeout: 60_000, clock })
     if (fetched.status !== 0) throw Object.assign(new Error("Run it again: The PR merge could not be fetched for verification"), { code: "pr_publication_run_it_again_the_pr" })
     const target = git(["rev-parse", upstream.tracking]).stdout.trim()
     if (git(["merge-base", "--is-ancestor", head, target]).status !== 0) throw Object.assign(new Error("Run it again once the upstream has caught up: The candidate is not reachable from the actual remote upstream"), { code: "pr_publication_run_it_again_once_the" })

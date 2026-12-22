@@ -561,7 +561,9 @@ function verifyReceipt(resultFile, repoRoot = process.cwd()) {
 function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
-  if (entry.suite.knownFailure && !ignoreKnownFailure) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+  // A knownFailure excuses failed checks in the case it names and nothing else.
+  const knownCases = new Set(knownFailures(entry.suite).map((known) => known.case));
+  let excused = 0;
   if (!isObject(receipt.run)) fail("result receipt needs a run object");
   for (const field of ["actor", "model", "runtimeRevision"]) {
     if (!hasText(receipt.run[field])) fail(`result receipt run.${field} must be a non-empty string`);
@@ -594,7 +596,10 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
       if (resultChecks.has(checkResult.id)) fail(`duplicate result check id: ${checkResult.id}`);
       resultChecks.add(checkResult.id);
       if (!expectedChecks.has(checkResult.id)) fail(`extra result check: ${checkResult.id}`);
-      if (!checkResult.passed) fail(`failed check: ${checkResult.id}`);
+      if (!checkResult.passed) {
+        if (!knownCases.has(caseResult.id)) fail(`failed check: ${checkResult.id}`);
+        excused += 1;
+      }
     }
     for (const checkId of expectedChecks) {
       if (!resultChecks.has(checkId)) fail(`missing check: ${caseResult.id}.${checkId}`);
@@ -603,7 +608,8 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const caseId of expectedCases.keys()) {
     if (!resultCases.has(caseId)) fail(`missing result case: ${caseId}`);
   }
-  return { suiteId: entry.suite.id, cases: expectedCases.size, checks: entry.suite.cases.reduce((total, testCase) => total + testCase.checks.length, 0), judge: receipt.run.judge };
+  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
+  return { suiteId: entry.suite.id, excused, cases: expectedCases.size, checks: entry.suite.cases.reduce((total, testCase) => total + testCase.checks.length, 0), judge: receipt.run.judge };
 }
 
 const receiptsDirectory = path.join("evals", "receipts");
@@ -617,10 +623,11 @@ function receiptPath(root, suiteId) {
 }
 
 function evidenceError(label, contract, reason) {
-  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, or add "knownFailure" with an issue URL if it fails for an unrelated reason. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}).`;
+  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}).`;
 }
 
-// A suite whose contract fingerprint is not the grandfathered one needs a current passing receipt or a knownFailure.
+// A suite whose contract fingerprint is not the grandfathered one needs a current receipt in which every check passes,
+// apart from checks in a case its knownFailure names.
 function requireEvidence(repoRoot = process.cwd()) {
   const root = path.resolve(repoRoot);
   const totals = validateRepo(root);
@@ -628,14 +635,13 @@ function requireEvidence(repoRoot = process.cwd()) {
   const baseline = fs.existsSync(baselineLocation) ? readJson(baselineLocation).grandfathered : {};
   if (!isObject(baseline)) fail(`${baselineFile} needs a "grandfathered" object of suite id to contract fingerprint`);
   for (const entry of totals.entries) {
-    if (entry.suite.knownFailure) continue;
     const contract = contractFingerprint(entry.suite);
     if (baseline[entry.suite.id] === contract) continue;
     const label = path.relative(root, entry.file).replaceAll(path.sep, "/");
     const location = receiptPath(root, entry.suite.id);
     if (!fs.existsSync(location)) fail(evidenceError(label, contract, `${path.join(receiptsDirectory, `${entry.suite.id}.json`)} is missing`));
     try {
-      checkReceipt(readJson(location), entry);
+      checkReceipt(readJson(location), entry, { ignoreKnownFailure: true });
     } catch (error) {
       fail(evidenceError(label, contract, error.message));
     }

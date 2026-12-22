@@ -48,7 +48,7 @@ export function savePolled(file, before, after, key) {
     const moved = Object.keys(now).filter((id) => !same(now[id], before[id]))
     saved = { states: { ...after, ...Object.fromEntries(moved.map((id) => [id, now[id]])) }, moved: new Set(moved) }
     return textOf(key ? { [key]: saved.states } : saved.states)
-  })
+  }, { newestWins: true })
   return saved
 }
 

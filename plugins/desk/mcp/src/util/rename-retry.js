@@ -13,22 +13,26 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
-/**
- * renameWithRetry(source, destination, { rename, sleep, platform }) -> void
- *
- * `renameSync`, plus up to ten attempts spread over about a second (1.1 s of waiting in all) when Windows refuses the rename with EPERM, EACCES
- * or EBUSY. Only the rename is retried, only on Windows, and only on those codes; every other error, and the last transient one,
- * is thrown unchanged. The destination is never touched between attempts.
- */
-export function renameWithRetry(source, destination, { rename = renameSync, sleep = sleepSync, platform = process.platform } = {}) {
+/** What the file call `run` returns, tried again as renameWithRetry tries a rename: a read or a removal is refused the same way. `attempts` is how often to try in all. */
+export function retryBusy(run, { sleep = sleepSync, platform = process.platform, attempts = ATTEMPTS } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      rename(source, destination)
-      return
+      return run()
     } catch (error) {
-      sleep(retryWait(error, attempt, platform))
+      sleep(retryWait(error, attempt, platform, attempts))
     }
   }
+}
+
+/**
+ * renameWithRetry(source, destination, { rename, sleep, platform, attempts }) -> void
+ *
+ * `renameSync`, plus up to ten attempts spread over about a second (1.1 s of waiting in all) when Windows refuses the rename with EPERM, EACCES
+ * or EBUSY; `attempts` asks for another number. Only the rename is retried, only on Windows, and only on those codes; every other error, and the last transient one,
+ * is thrown unchanged. The destination is never touched between attempts.
+ */
+export function renameWithRetry(source, destination, { rename = renameSync, ...options } = {}) {
+  retryBusy(() => rename(source, destination), options)
 }
 
 /**
@@ -67,7 +71,7 @@ export async function readFileWithRetryAsync(file, encoding, { readFile, sleep, 
 }
 
 // How long to wait before the next attempt; throws `error` when it is not one to retry.
-function retryWait(error, attempt, platform) {
-  if (platform !== "win32" || !isTransientError(error) || attempt >= ATTEMPTS) throw error
+function retryWait(error, attempt, platform, attempts = ATTEMPTS) {
+  if (platform !== "win32" || !isTransientError(error) || attempt >= attempts) throw error
   return Math.min(STEP_MS * attempt, CAP_MS)
 }

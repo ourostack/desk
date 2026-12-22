@@ -198,6 +198,8 @@ for (const prPolicy of [true, false]) {
     assert.match(bare(shared.origin, ["show", "main:desks/bob/track-b/good-task/task.md"]), /bob update/u)
     const refusedOnOrigin = spawnSync("git", [`--git-dir=${shared.origin}`, "cat-file", "-e", "main:desks/alice/tandem-design/headers-model/workbench.html"])
     assert.notEqual(refusedOnOrigin.status, 0, "refused path never reached origin/main")
+    // The commit Desk made to leave it out is by the person saving, so a remote that checks committer emails takes it.
+    assert.deepEqual([...new Set(bare(shared.origin, ["log", "--format=%an %ae %cn %ce", "main"]).trim().split("\n"))], ["Test test@example.com Test test@example.com"])
 
     // Exact original local commits & local bytes preserved untouched.
     assert.equal(git(shared.desk, ["rev-parse", "HEAD"]).trim(), localHeadBefore)

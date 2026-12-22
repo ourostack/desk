@@ -25,6 +25,7 @@ function fakeGit(opts = {}) {
     calls.push(rest)
     const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
     if (rest[0] === "rev-parse") return opts.repo === false ? { status: 128, stdout: "", stderr: "fatal" } : ok("true\n")
+    if (rest[0] === "diff" && rest.includes("--cached") && rest.includes("--quiet")) return { status: opts.addFails || opts.commitFails ? 1 : 0, stdout: "", stderr: "" }
     if (rest[0] === "diff" && rest.includes("--cached")) return ok((opts.staged ?? []).join("\0"))
     if (rest[0] === "diff") return opts.diffFails ? { status: 1, stdout: "", stderr: "x" } : ok((opts.dirty ?? []).join("\0"))
     if (rest[0] === "ls-files" && rest.includes("--others")) return ok((opts.untracked ?? []).join("\0"))
@@ -167,6 +168,20 @@ test("the friction helpers keep their old behaviour", () => {
   assert.deepEqual(notCommitted(stageAndCommitFile("/desk/_meta/friction.md", "m", fakeGit({ commitFails: true }).spawn)), { status: "failed", reason: "x" })
 })
 
+test("a change another call's commit took along counts as committed, even when this call could not stage it", async () => {
+  const deskRoot = await mkTempRoot("desk-commit-taken-")
+  const git = (...args) => { const r = spawnSync("git", ["-C", deskRoot, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout }
+  git("init", "-q"); git("config", "user.email", "t@example.com"); git("config", "user.name", "T")
+  const file = path.join(deskRoot, "list.md")
+  await fs.writeFile(file, "one\n")
+  git("add", "list.md"); git("commit", "-q", "-m", "theirs")
+  assert.equal(stageAndCommitFile(file, "mine", spawnSync), undefined)
+  const refused = (cmd, args, options) => (args.includes("add") ? { status: 1, stdout: "", stderr: "x" } : spawnSync(cmd, args, options))
+  assert.equal(stageAndCommitFile(file, "mine", refused), undefined)
+  await fs.writeFile(file, "one\ntwo\n")
+  assert.deepEqual(notCommitted(stageAndCommitFile(file, "mine", refused)), { status: "failed", reason: "x" })
+})
+
 test("on a real repository the card and a moved-aside file land in one commit and nothing else is staged", async () => {
   const deskRoot = await mkTempRoot("desk-commit-real-")
   const git = (...args) => { const r = spawnSync("git", ["-C", deskRoot, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout }
@@ -270,7 +285,7 @@ test("a background writer that finds the index lock held stages nothing and defe
   assert.equal((await asBackgroundWriter(() => run({ spawn: unknown, calls: git.calls }))).commit, "committed")
 })
 
-test("a lock-shaped commit failure is returned without redispatch for people and background writers", () => {
+test("a person's commit refused for the index lock is made again until the lock is let go, and a background writer's is not", () => {
   const lockError = { status: 128, stdout: "", stderr: "fatal: Unable to create '/desk/.git/index.lock': File exists.\n" }
   const script = (failures) => {
     let commits = 0
@@ -285,17 +300,16 @@ test("a lock-shaped commit failure is returned without redispatch for people and
     }
     return { spawn, commits: () => commits }
   }
+  const refused = { ok: false, stderr: lockError.stderr, readback: "absent", capture: { before: "a".repeat(40), branch: "main", expected: [] } }
   const person = script(2)
-  assert.deepEqual(commitPaths("/desk", ["a.md"], "m", person.spawn), { ok: false, stderr: lockError.stderr, readback: "absent", capture: { before: "a".repeat(40), branch: "main", expected: [] } })
-  assert.equal(person.commits(), 1)
-  const held = script(Infinity)
-  assert.deepEqual(commitPaths("/desk", ["a.md"], "m", held.spawn), { ok: false, stderr: lockError.stderr, readback: "absent", capture: { before: "a".repeat(40), branch: "main", expected: [] } })
-  assert.equal(held.commits(), 1)
+  assert.equal(commitPaths("/desk", ["a.md"], "m", person.spawn).ok, true)
+  assert.equal(person.commits(), 3)
+  assert.deepEqual(commitPaths("/desk", ["a.md"], "m", script(Infinity).spawn), refused, "a lock nobody lets go of is reported")
   const background = script(2)
   const before = process.env[YIELD_ENV]
   process.env[YIELD_ENV] = "1"
   try {
-    assert.equal(commitPaths("/desk", ["a.md"], "m", background.spawn).ok, false)
+    assert.deepEqual(commitPaths("/desk", ["a.md"], "m", background.spawn), refused)
   } finally {
     if (before === undefined) delete process.env[YIELD_ENV]
     else process.env[YIELD_ENV] = before

@@ -732,7 +732,6 @@
       "when": "In the 03-desk-release-channel migration, to move an agency.toml Desk entry pinned to main over to the release channel",
       "effect": "write",
       "errors": [
-        { "code": "busy", "means": "Another Desk session holds the agency.toml lock and is moving the entry now, so nothing changed.", "fix": "Leave it; the next session start checks agency.toml again." },
         { "code": "changed", "means": "agency.toml changed while this ran, so the rewrite was dropped and the file kept as it was.", "fix": "Run it again with --migrate, or let the next session start retry." }
       ]
     },

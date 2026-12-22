@@ -352,8 +352,8 @@ test("a card write that throws or is refused is counted and the step goes on", (
   const result = await run(ctx, { runner, writeCardCommitted: flaky })
   assert.equal(result.counts.card_write_failed, 1)
   assert.deepEqual(result.opened, [cardKey("andon", `${STORE}#2`)])
-  const refused = await run(ctx, { runner, writeCardCommitted: async () => ({ result: { result: "lock_busy" }, commit: "committed" }) })
-  assert.equal(refused.counts.lock_busy, 2)
+  const refused = await run(ctx, { runner, writeCardCommitted: async () => ({ result: { result: "unreadable_folder" }, commit: "committed" }) })
+  assert.equal(refused.counts.unreadable_folder, 2)
   const named = []
   await run(ctx, { runner, writeCardCommitted: async ({ message }) => { named.push(message({})); return { result: { result: "duplicate" }, commit: "no_change" } } })
   assert.deepEqual(named.slice(0, 1), ["improvement: route card"])

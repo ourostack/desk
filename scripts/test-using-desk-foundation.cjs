@@ -355,7 +355,7 @@ function main() {
     /the agent owns execution, verification and recovery within authority/iu,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /never hands the human a chore, sign-in or deploy/u,
-    /a human is never an agent's hands/u,
+    /Never settle early: try many different ways before a weaker fallback or an ask/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
     /Never improve one by shifting avoidable work onto the other/u,
@@ -371,7 +371,7 @@ function main() {
     "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.",
   ]);
   assert.match(section(skill, "Authority"), /Deploy, sign in and merge yourself \(`interaction-style` "Fix the tooling"\)/u);
-  assert.match(section(skill, "Authority"), /before reporting an auth, permission, fork\/PR or click blocker, exhaust host credentials and tools unread \(env tokens, git helpers, keyrings, daemons\), verify child claims and never paste expiring auth URLs/u);
+  assert.match(section(skill, "Authority"), /before asking them to act, every route \(tokens, profiles, auth flows, machines, peers, vault, KVM\) has failed; the ask carries the exact error only they can clear\. Verify child claims; never paste expiring auth URLs/u);
   assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
   assert.match(section(skill, "Authority"), /ship each small change live as you go \(`work-orchestration`\)/u);
@@ -434,7 +434,6 @@ function main() {
   ]);
   for (const phrase of [
     "Authority follows the human's verb and the surface's owner: investigate and review cover gathering evidence only; do, fix and ship cover surfaces you own or reach through their contribution path.",
-    "open side-route sign-ins (`az`, `open <url>`)",
   ]) {
     assert.ok(owned("interaction-style").includes(phrase), `interaction-style must carry the rule moved out of the foundation: ${phrase}`);
   }
@@ -507,10 +506,12 @@ function main() {
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
     "work around them with ordinary tools",
     "never past a safeguard or permission denial",
-    "Start no unrequested repair work",
+    "That same turn, unasked, start a lane to fix it for every agent, in code if possible",
+    "Any limit on agents' work needs evidence of harm prevented and another agent's review",
     "`desk-problem`",
-    "then file the tool's bug with evidence: `friction_add`",
-    "opens an issue on its repo for its drain",
+    "file it with evidence (`friction_add`)",
+    "unless someone has it",
+    "a child tells its parent",
     "others' agents file it and ping Ari",
   ]);
 

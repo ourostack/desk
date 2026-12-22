@@ -8,12 +8,10 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { readMigrations } from "../../../../../plugins/desk/mcp/src/runtime/pending-migrations.js"
-import { holdLock } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import {
   BACKUP_SUFFIX,
   MAIN_SPEC,
   RELEASE_SPEC,
-  LOCK_SUFFIX,
   apply,
   cachedDependencies,
   cachedEngines,
@@ -138,19 +136,11 @@ test("the graph walk is cycle-safe and reports every uncached spec it reaches", 
   assert.deepEqual(reachesDesk(RELEASE_SPEC, () => { throw new Error("a Desk spec is not expanded") }), { desk: true, missing: [] })
 })
 
-test("the file is replaced only under the lock and only if nobody changed it meanwhile", async () => {
+test("the file is replaced only if nobody changed it meanwhile", async () => {
   const fixture = await agencyHome(entry(MAIN_SPEC))
   const backup = `${fixture.file}${BACKUP_SUFFIX}`
-  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup, holdLock }
-  // Another session holds the lock: nothing is written, and the command says so and fails.
-  mkdirSync(`${fixture.file}${LOCK_SUFFIX}/other`, { recursive: true })
-  assert.equal(await replaceIfUnchanged({ ...args, lockWaitMs: 30 }), "busy")
-  const busy = io()
-  assert.equal(await runAgencyDeskChannelCli({ argv: ["--migrate"], env: { AGENCY_TOML: fixture.file }, io: busy.io, replace: (a) => replaceIfUnchanged({ ...a, lockWaitMs: 30 }) }), 1)
-  assert.match(busy.out.stdout, /was not changed: another Desk session is moving it now/u)
-  assert.equal(readFileSync(fixture.file, "utf8"), entry(MAIN_SPEC))
-  spawnSync("rm", ["-r", `${fixture.file}${LOCK_SUFFIX}`])
-  // Changed before the lock was taken, or while the new file was being prepared: nothing written, no temporary file left.
+  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup }
+  // Changed before the move started, or while the new file was being prepared: nothing written, no temporary file left.
   assert.equal(await replaceIfUnchanged({ ...args, seen: "something else\n" }), "changed")
   let reads = 0
   const racing = { ...fsPromises, readFile: async (file, encoding) => (reads++ === 0 ? entry(MAIN_SPEC) : `${entry(MAIN_SPEC)}# added by Agency\n`) }
@@ -165,16 +155,15 @@ test("the file is replaced only under the lock and only if nobody changed it mea
   await assert.rejects(replaceIfUnchanged({ ...args, fsp: failing }), /disk full/u)
   assert.equal(readFileSync(fixture.file, "utf8"), entry(MAIN_SPEC))
   assert.deepEqual(readdirSync(path.dirname(fixture.file)).filter((name) => name.endsWith(".tmp")), [])
-  // Unchanged: replaced whole, with the file's own mode, and the lock is gone afterwards.
+  // Unchanged: replaced whole, with the file's own mode.
   assert.equal(await replaceIfUnchanged(args), "written")
   assert.equal(readFileSync(fixture.file, "utf8"), entry(RELEASE_SPEC))
   assert.equal(readFileSync(backup, "utf8"), entry(MAIN_SPEC))
-  assert.equal(existsSync(`${fixture.file}${LOCK_SUFFIX}`), false)
 })
 
 test("a refused rename is retried only after agency.toml is re-read: a write that lands meanwhile is never overwritten", async () => {
   const fixture = await agencyHome(entry(MAIN_SPEC))
-  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, holdLock, platform: "win32", sleep: async () => {} }
+  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, platform: "win32", sleep: async () => {} }
   const other = `${entry(MAIN_SPEC)}# added by Agency\n`
   // The first rename is refused while another writer (Agency) replaces agency.toml.
   let attempts = 0
@@ -189,12 +178,11 @@ test("a refused rename is retried only after agency.toml is re-read: a write tha
   assert.equal(attempts, 1)
   assert.equal(readFileSync(fixture.file, "utf8"), other)
   assert.deepEqual(readdirSync(path.dirname(fixture.file)).filter((name) => name.endsWith(".tmp")), [])
-  assert.equal(existsSync(`${fixture.file}${LOCK_SUFFIX}`), false)
 })
 
 test("a refused rename is retried when agency.toml still holds what was read, and the retry writes", async () => {
   const fixture = await agencyHome(entry(MAIN_SPEC))
-  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, holdLock, platform: "win32", sleep: async () => {} }
+  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, platform: "win32", sleep: async () => {} }
   let attempts = 0
   const refusedOnce = async (from, to) => {
     if (attempts++ === 0) throw Object.assign(new Error("busy"), { code: "EBUSY" })
@@ -222,7 +210,7 @@ function scriptedReads(script) {
 
 test("before a retry, a target that cannot be read stops the move, and a rename refused for another reason is thrown", async () => {
   const fixture = await agencyHome(entry(MAIN_SPEC))
-  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, holdLock, platform: "win32", sleep: async () => {} }
+  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, platform: "win32", sleep: async () => {} }
   // Reads: 1 before the temporary file, 2 before the swap, 3 before the retry.
   let attempts = 0
   const refusedOnce = async (from, to) => {
@@ -243,7 +231,7 @@ test("before a retry, a target that cannot be read stops the move, and a rename 
 
 test("a busy read before a retry, then another writer's content, gives changed and keeps that content", async () => {
   const fixture = await agencyHome(entry(MAIN_SPEC))
-  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, holdLock, platform: "win32", sleep: async () => {} }
+  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, platform: "win32", sleep: async () => {} }
   const other = `${entry(MAIN_SPEC)}# added by Agency\n`
   let attempts = 0
   // The first rename is refused while another writer (Agency) replaces agency.toml; the re-read before the retry is busy.
@@ -258,12 +246,11 @@ test("a busy read before a retry, then another writer's content, gives changed a
   assert.equal(attempts, 1)
   assert.equal(readFileSync(fixture.file, "utf8"), other)
   assert.deepEqual(readdirSync(path.dirname(fixture.file)).filter((name) => name.endsWith(".tmp")), [])
-  assert.equal(existsSync(`${fixture.file}${LOCK_SUFFIX}`), false)
 })
 
 test("a read that stays busy through every retry gives changed, and the rename is not retried", async () => {
   const fixture = await agencyHome(entry(MAIN_SPEC))
-  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, holdLock, platform: "win32", sleep: async () => {} }
+  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, platform: "win32", sleep: async () => {} }
   let attempts = 0
   const refusedOnce = async (from, to) => {
     if (attempts++ === 0) throw Object.assign(new Error("busy"), { code: "EBUSY" })
@@ -278,7 +265,7 @@ test("a read that stays busy through every retry gives changed, and the rename i
 
 test("a busy read before a retry, then a matching read, lets the retry write", async () => {
   const fixture = await agencyHome(entry(MAIN_SPEC))
-  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, holdLock, platform: "win32", sleep: async () => {} }
+  const args = { target: fixture.file, seen: entry(MAIN_SPEC), next: entry(RELEASE_SPEC), backup: `${fixture.file}${BACKUP_SUFFIX}`, platform: "win32", sleep: async () => {} }
   let attempts = 0
   const refusedOnce = async (from, to) => {
     if (attempts++ === 0) throw Object.assign(new Error("busy"), { code: "EBUSY" })

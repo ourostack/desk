@@ -166,6 +166,8 @@ try {
     write(dir, suite, known);
     assert.equal(validateRepo(dir).suites, 1);
     assert.equal(contractFingerprint({ ...suite, knownFailure: known }), contractFingerprint(suite));
+    fs.mkdirSync(path.join(dir, "evals", "receipts"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "evals", "receipts", "fixture.json"), JSON.stringify(receipt(suite)));
     const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.match(run.stdout, /KNOWN FAILURE fixture\/case-1 \(observed 2026-11-13\): https:\/\/github\.com\/owner\/repo\/issues\/1/u);
     const passing = path.join(dir, "result.json");
@@ -370,7 +372,32 @@ try {
       knownFailure: { issue: "https://github.com/owner/repo/issues/1", case: "case-1", observed: "2026-11-13" },
     };
     fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(moved, null, 2)}\n`);
-    assert.equal(requireEvidence(dir).suites, 1, "a knownFailure with an issue stands in for a receipt");
+    assert.throws(() => requireEvidence(dir), /receipts\/fixture\.json is missing/u, "a knownFailure does not stand in for a receipt");
+    // The exemption covers the named case only: its failure is accepted, any other case's still fails validate.
+    moved.cases = [...suite.cases, { ...structuredClone(suite.cases[0]), id: "case-2" }];
+    moved.cases[1].checks.forEach((check) => { check.id = `second-${check.id}`; });
+    fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(moved, null, 2)}\n`);
+    const failing = (...caseIds) => {
+      const value = receipt(moved);
+      value.sourceFingerprint = moved.reviewedSourceFingerprint;
+      value.contractFingerprint = contractFingerprint(moved);
+      value.cases = moved.cases.map((testCase) => ({ id: testCase.id, checks: testCase.checks.map((check, index) => ({ id: check.id, passed: !(index === 0 && caseIds.includes(testCase.id)), evidence: "Seen." })) }));
+      fs.mkdirSync(path.join(dir, "evals", "receipts"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "evals", "receipts", "fixture.json"), JSON.stringify(value));
+    };
+    failing("case-1");
+    assert.equal(requireEvidence(dir).suites, 1, "the named case may fail");
+    assert.doesNotThrow(() => verifyReceipt("evals/receipts/fixture.json", dir));
+    failing("case-1", "case-2");
+    assert.throws(() => requireEvidence(dir), /failed check: second-/u, "a miss in another case still fails");
+    failing("case-2");
+    assert.throws(() => requireEvidence(dir), /failed check: second-/u);
+    failing();
+    assert.equal(requireEvidence(dir).suites, 1, "a lucky pass of a flaky case does not fail validate");
+    failing("case-1");
+    const { knownFailure: _cleared, ...cleared } = moved;
+    fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(cleared, null, 2)}\n`);
+    assert.throws(() => requireEvidence(dir), /failed check:/u, "clearing the annotation needs a passing receipt");
   }
 
   assert.equal(typeof revisionStatus, "function", "the shipped CLI must expose relevant-revision status routing");
@@ -1774,7 +1801,7 @@ try {
     }
 
     {
-      // knownFailure: the named case may keep failing; a pass writes the receipt and asks for the annotation to go.
+      // knownFailure: the named case may keep failing, and the receipt records it; a full pass asks for the annotation to go.
       const { dir, suite, run, receiptFile } = runFixture((value) => {
         value.knownFailure = { issue: "https://github.com/ourostack/desk/issues/1", case: "case-1", observed: "2026-11-13" };
         value.cases.push({ id: "case-2", description: "Second.", prompt: "Second prompt.", checks: [{ id: "c2-must", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Must." }, { id: "c2-must-not", polarity: "must_not", evidenceType: "response", covers: ["r2"], description: "Must not." }] });
@@ -1782,7 +1809,9 @@ try {
       const still = run(["fixture", ...fake], { FAKE_FAIL: "check-must" });
       assert.equal(still.status, 0, still.stderr);
       assert.match(still.stdout, /KNOWN FAILURE fixture\/case-1 still reproduces/u);
-      assert.equal(fs.existsSync(receiptFile), false);
+      assert.deepEqual(JSON.parse(fs.readFileSync(receiptFile, "utf8")).run.counts, { cases: { total: 2, passed: 1 }, checks: { total: 4, passed: 3 } });
+      assert.doesNotThrow(() => requireEvidence(dir));
+      fs.rmSync(receiptFile);
       const other = run(["fixture", ...fake], { FAKE_FAIL: "c2-must" });
       assert.equal(other.status, 1, "a failure outside the known case still fails the run");
       assert.equal(fs.existsSync(receiptFile), false);
