@@ -39,7 +39,7 @@ function* rootEvents(id, env, first) {
 }
 
 function sessionSetup(id, env = process.env, read = "latest") {
-  let verified = false, tier, effort, setup = null;
+  let verified = false, selected, setup = null;
   try {
     for (const { type, data } of rootEvents(id, env, read !== "latest")) {
       if (type === "session.start") verified = data.sessionId === id;
@@ -52,15 +52,22 @@ function sessionSetup(id, env = process.env, read = "latest") {
         const usage = data.usage;
         if (usage.interactionType && usage.interactionType !== "conversation-agent") continue;
         const model = usage.model;
-        const reasoning = usage.reasoningEffort ?? effort;
+        const reasoning = usage.reasoningEffort ?? selected.reasoning_effort;
+        const tier = selected.context_tier;
         setup = concreteModel(model)
           && ["default", "long_context"].includes(tier) && ["none", "low", "medium", "high", "xhigh", "max"].includes(reasoning)
           ? { model, reasoning_effort: reasoning, context_tier: tier } : null;
       } else {
         // The app records the default context as null or "none"; a tier left out entirely proves nothing.
-        tier = "contextTier" in data && (data.contextTier === null || data.contextTier === "none") ? "default" : data.contextTier;
-        effort = data.reasoningEffort;
-        setup = null;
+        const tier = "contextTier" in data && (data.contextTier === null || data.contextTier === "none") ? "default" : data.contextTier;
+        const next = {
+          model: type === "session.model_change" ? data.newModel : data.selectedModel,
+          reasoning_effort: data.reasoningEffort,
+          context_tier: tier,
+        };
+        // An interrupted resume preserves predecessor evidence only if both selections agree with root usage.
+        if (type !== "session.resume" || read !== "latest" || !setup || !matchesSetup(setup, selected) || !matchesSetup(setup, next)) setup = null;
+        selected = next;
       }
     }
     return read === "latest" ? setup : null;

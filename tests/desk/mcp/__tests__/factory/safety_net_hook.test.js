@@ -75,6 +75,15 @@ test("get_session verifies a detached successor from its own first reply, even w
   assert.match(await check(), /verified.*expected/i)
   await write("chosen", `Succeeds: ${ID}\nOperator model override: chosen`)
   assert.match(await check(), /verified.*chosen/i)
+  const profile = { selectedModel: "expected", reasoningEffort: "high", contextTier: "long_context" }
+  await fs.writeFile(path.join(dir, "events.jsonl"), [
+    { type: "session.start", data: { sessionId: WAKE_ID, ...profile } },
+    { type: "user.message", data: { content: `Succeeds: ${ID}` } },
+    reply("expected")[0],
+    { type: "session.resume", data: profile },
+    reply("expected")[1],
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  assert.match(await check(), /hold.*first root reply/i)
 }))
 
 test("parallel autopilot work never requests a per-coordinator automation", () => scratch(async ctx => {
