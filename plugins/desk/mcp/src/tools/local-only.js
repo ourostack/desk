@@ -13,6 +13,7 @@
 import { existsSync, realpathSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { spawnSync } from "node:child_process"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths, commitBranchRefusal } from "../util/git-stage.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
@@ -131,24 +132,35 @@ export async function recordLocalOnlyOnCards({ cards, deskRoot, spawnGit = spawn
 /** The exact entry on the card, including the spelling of its path. */
 export const repoKey = (entry) => `${String(entry?.name ?? "").trim()}\u0000${String(entry?.local_path ?? "").trim()}`
 
-export function resolvedRepoKey(entry, context) {
+export function repoIdentity(entry, context) {
   if (typeof entry?.name !== "string" || entry.name.trim() === "" || typeof entry.local_path !== "string" || entry.local_path.trim() === "") return null
-  return repoKey({ name: entry.name, local_path: resolveLocalPath(entry.local_path.trim(), context) })
+  const dir = real(resolveLocalPath(entry.local_path.trim(), context))
+  if (dir === null) return { key: `unavailable:${repoKey(entry)}`, available: false }
+  return { key: `clone:${entry.name.trim()}\u0000${dir}`, available: true }
 }
 
 /** A repair can keep Desk's decision for the same named clone, never make a new one. */
 export function withLocalOnlyPreserved(repos, prior, context) {
-  // A duplicate makes the prior decision ambiguous. A URL on any spelling of the replacement rules it out too.
   const recorded = new Map()
   for (const entry of Array.isArray(prior) ? prior : []) {
-    const key = resolvedRepoKey(entry, context)
-    if (key !== null) recorded.set(key, !recorded.has(key) && entry.local_only === true && !hasUrl(entry))
+    const id = repoIdentity(entry, context)
+    if (id === null) continue
+    // A second entry for the same clone makes the prior decision ambiguous.
+    recorded.set(id.key, !recorded.has(id.key) && entry.local_only === true && !hasUrl(entry) ? entry : null)
   }
-  for (const entry of repos) {
-    if (entry && hasUrl(entry)) recorded.delete(resolvedRepoKey(entry, context))
-  }
+  const used = new Set()
   return repos.map((entry) => {
-    const keep = recorded.get(resolvedRepoKey(entry, context)) && qualifies(entry, context)
+    const id = repoIdentity(entry, context)
+    const before = recorded.get(id?.key)
+    if (before) {
+      if (used.has(id.key)) {
+        throw Object.assign(new Error(
+          `task_update: Keep one entry for ${entry.name} in \`frontmatter.repos\` and retry. Two paths point to the same local-only clone.`), { code: "task_update_duplicate_local_only_repo" })
+      }
+      used.add(id.key)
+    }
+    // A sibling clone may be on another machine. Without a real path, only an unchanged entry can keep its mark.
+    const keep = before && (id.available ? qualifies(entry, context) : isDeepStrictEqual({ ...entry, local_only: true }, before))
     if (entry?.local_only !== undefined && (entry.local_only !== true || !keep)) {
       throw Object.assign(new Error(
         "task_update: Check that `name` matches the card and `local_path` points to the same clone, then retry without `local_only`. Only Desk sets it. Desk keeps it when it can verify the same clone still has no remote and the entry has no `url`."), { code: "task_update_local_only_on_a_repos" })

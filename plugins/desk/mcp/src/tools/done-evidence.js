@@ -25,7 +25,7 @@ import { deskFailure } from "../runtime/desk-failure.js"
 import { spawnSync } from "node:child_process"
 import { resolveLocalPath } from "../util/paths.js"
 import { normalizeRemote } from "../factory/binding.js"
-import { isLocalOnlyClone, repoKey, resolvedRepoKey } from "./local-only.js"
+import { isLocalOnlyClone, repoIdentity, repoKey } from "./local-only.js"
 
 const GIT_TIMEOUT_MS = 5000
 const SHA_PREFIX = /^[0-9a-f]{7,40}/iu
@@ -172,11 +172,12 @@ function sameDirectory(a, b) {
 // qualifies, whichever list it is in).
 function exemptKeys(existingRepos, repos, context) {
   // A URL also disqualifies an alternate spelling of the path. Only the exact recorded entry can grant the exemption.
-  const withUrl = new Set(repos.filter((repo) => repo.url).map((repo) => resolvedRepoKey({ name: repo.name, local_path: repo.localPath }, context)))
+  const withUrl = new Set(repos.filter((repo) => repo.url).map((repo) => repoIdentity({ name: repo.name, local_path: repo.localPath }, context)?.key))
   const keys = new Set()
   for (const entry of Array.isArray(existingRepos) ? existingRepos : []) {
     if (entry === null || typeof entry !== "object" || entry.local_only !== true) continue
-    if (!withUrl.has(resolvedRepoKey(entry, context)) && !(typeof entry.url === "string" && entry.url.trim() !== "")) keys.add(repoKey(entry))
+    const id = repoIdentity(entry, context)
+    if (id?.available && !withUrl.has(id.key) && !(typeof entry.url === "string" && entry.url.trim() !== "")) keys.add(repoKey(entry))
   }
   return keys
 }

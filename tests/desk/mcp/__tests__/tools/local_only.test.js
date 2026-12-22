@@ -122,6 +122,43 @@ test("a repair resolves ~ against the call's HOME and a URL for that same clone 
   assert.equal((await cardRepos(root))[0].local_only, undefined)
 })
 
+test("a repair recognizes the same clone through a directory link, including a conflicting URL", async () => {
+  const clone = await makeRepo()
+  const link = `${clone}-link`
+  await fs.symlink(clone, link, process.platform === "win32" ? "junction" : "dir")
+  const root = await cardWith([{ name: "greenhouse", local_path: link }])
+  const sha = await commit(clone, "through-link")
+  const published = entry(clone, { url: "https://github.com/acme/widgets.git" })
+  await assert.rejects(done(root, { kind: "commit", ref: sha }, { repos: [published] }), { code: "done_evidence_commit_exists_in_but_no" })
+  await replaceRepos(root, [entry(clone, { local_only: true })])
+  assert.equal((await done(root, { kind: "commit", ref: sha })).status, "updated")
+})
+
+test("a repair cannot give one local_only record to two entries for the same named clone", async () => {
+  const clone = await makeRepo()
+  const root = await cardWith([entry(clone)])
+  const before = await cardRepos(root)
+  const duplicate = entry(path.relative(root, clone))
+  await assert.rejects(replaceRepos(root, [entry(clone), duplicate]), { code: "task_update_duplicate_local_only_repo" })
+  assert.deepEqual(await cardRepos(root), before)
+  await replaceRepos(root, [duplicate])
+  assert.equal((await cardRepos(root))[0].local_only, true)
+})
+
+test("a repair leaves an unchanged, unavailable sibling's committed local_only mark intact", async () => {
+  const root = await makeRepo()
+  const clone = await makeRepo()
+  const other = await makeRepo()
+  const sibling = entry(other, { name: "sibling" })
+  await cardWith([{ name: "greenhouse", local_path: clone }, sibling], root)
+  await fs.rename(other, `${other}-moved`)
+  for (const replacement of [{ ...sibling, local_only: true }, sibling]) {
+    assert.equal((await replaceRepos(root, [entry(clone), replacement])).status, "updated")
+    assert.deepEqual(await cardRepos(root), [entry(clone, { local_only: true }), { ...sibling, local_only: true }])
+  }
+  await assert.rejects(replaceRepos(root, [entry(clone), { ...sibling, local_path: path.relative(root, other), local_only: true }]), localOnlyRefusal)
+})
+
 test("a repair cannot inherit a local_only claim absent from the committed card", async () => {
   const clone = await makeRepo()
   const root = await makeRepo()
@@ -158,7 +195,7 @@ test("a conflicting URL on another spelling of the clone prevents a repair from 
 
 test("a repair cannot copy local_only when the recorded clone no longer resolves", async () => {
   const clone = await makeRepo()
-  const root = await cardWith([entry(clone)])
+  const root = await cardWith([{ name: "greenhouse", local_path: clone }])
   await fs.rename(clone, `${clone}-moved`)
   await assert.rejects(replaceRepos(root, [entry(clone, { local_only: true })]), localOnlyRefusal)
   await replaceRepos(root, [entry(clone)])
