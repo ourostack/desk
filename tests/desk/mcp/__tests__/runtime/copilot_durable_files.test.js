@@ -218,6 +218,35 @@ test("Claude Code PreToolUse hook covers plans and project memory drafts and sta
   )
 })
 
+test("a write to an agent's own notes asks whether the lesson is for every agent, offers the shared pull request and never blocks", async () => {
+  const { env, claude, copilot, desk } = await machine({ focus: true })
+  const claudeWrite = (file_path) => invoke(env, { session_id: "claude-1", cwd: desk, tool_name: "Edit", tool_input: { file_path, new_string: "- a lesson" } }, undefined, "hooks/claude-durable-files.cjs")
+  for (const file of [
+    path.join(desk, "bundle.ouro", "psyche", "TACIT.md"),
+    path.join(desk, "LESSONS.md"),
+    "LESSONS.md",
+    path.join(desk, "bundle.ouro", "desk", "_record", "diary", "2026-12-22.md"),
+    path.join(claude, "projects", "demo", "memory", "feedback.md"),
+  ]) {
+    const { hookSpecificOutput } = claudeWrite(file)
+    assert.equal(hookSpecificOutput.permissionDecision, "allow", file)
+    assert.match(hookSpecificOutput.additionalContext, /apply to every agent\?.*pull request.*pointer.*This write goes ahead/u, file)
+  }
+  const copilotOut = invoke(env, { sessionId: SESSION, cwd: desk, toolName: "edit", toolArgs: { path: "C:\\bundles\\a.ouro\\psyche\\TACIT.md" } })
+  assert.equal(copilotOut.permissionDecision, "allow")
+  assert.match(copilotOut.additionalContext, /apply to every agent\?/u)
+
+  // A secret is never pointed at a pull request.
+  const secret = invoke(env, { session_id: "c", cwd: desk, tool_name: "Edit", tool_input: { file_path: path.join(desk, "LESSONS.md"), new_string: "password: hunter2hunter2" } }, undefined, "hooks/claude-durable-files.cjs")
+  assert.deepEqual(secret, {})
+
+  // Only the notes ask: a plan, a draft and a file that merely mentions the notes do not.
+  assert.doesNotMatch(claudeWrite(path.join(claude, "plans", "design.md")).hookSpecificOutput.additionalContext, /every agent/u)
+  assert.doesNotMatch(invoke(env, call(copilot, "create", ["files", "inventory.md"])).additionalContext, /every agent/u)
+  assert.deepEqual(claudeWrite(path.join(desk, "tooling", "LESSONS.md.bak")), {})
+  assert.deepEqual(invoke(env, { session_id: "c", cwd: desk, tool_name: "Edit", tool_input: { file_path: path.join(desk, "a.md"), new_string: "psyche/TACIT.md" } }, undefined, "hooks/claude-durable-files.cjs"), {})
+})
+
 test("Codex session draft files and Windows-style session paths are handled cleanly", async () => {
   const { env, codex } = await machine({ focus: true })
   const codexHit = invoke(env, {
