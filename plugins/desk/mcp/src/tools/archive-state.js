@@ -188,9 +188,12 @@ function assertGitState(git) {
       gitBoolean(git.root, "core.symlinks", git.spawnGit) !== git.symlinks)
     throw Object.assign(new Error("task_archive: Run it again: Git mode/type policy changed after preflight"), { code: "task_archive_git_mode_type_policy_changed" })
 }
-function indexMatches(entries, expected) {
-  return entries !== null && entries.length === expected.size && entries.every((entry) =>
+function entriesAgree(entries, expected) {
+  return entries.every((entry) =>
     entry.stage === "0" && expected.get(entry.path)?.sha === entry.sha && expected.get(entry.path)?.mode === entry.mode)
+}
+function indexMatches(entries, expected) {
+  return entries !== null && entries.length === expected.size && entriesAgree(entries, expected)
 }
 // Every failure here carries `route_around` (#561, #623). A failure that found bytes Desk did not admit gets reads only: the
 // archive's admitted entries are not what the paths hold, so nothing can tell this archive's change from another session's
@@ -302,8 +305,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     if (relocated && entries.length === 0 && baseline.size > 0) {
       destinationIndex = new Map([...baseline].map(([file, entry]) =>
         [`${destination}${file.slice(source.length)}`, entry]))
-      if (headEntries(git, archiveDir).length ||
-          !indexMatches(indexEntries(git.root, [destination], spawnGit), destinationIndex))
+      if (!stagedDestinationMatches())
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted staged move does not exactly match the source HEAD; preserve the index and archive before retrying"), { code: "task_archive_the_interrupted_staged_move_does" })
       stagedRelocation = true
     } else destinationVacant(git, archiveDir)
@@ -402,10 +404,14 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     if (!indexMatches(indexEntries(git.root, [gitPath(git, srcDir)], spawnGit), sourceIndex))
       throw Object.assign(new Error("task_archive: Run it again: source index changed after preflight; outside staged bytes were retained"), { code: "task_archive_source_index_changed_after_preflight" })
   }
+  // Another writer can commit part of the move (such as log.md). HEAD may hold a matching subset, but the stage must hold the entire move.
+  function stagedDestinationMatches() {
+    return entriesAgree(headEntries(git, archiveDir), destinationIndex) &&
+      indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex)
+  }
   function assertDestinationIndex() {
     if (!stagedRelocation) return destinationVacant(git, archiveDir)
-    if (headEntries(git, archiveDir).length ||
-        !indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex))
+    if (!stagedDestinationMatches())
       throw Object.assign(new Error("task_archive: Run it again: interrupted destination index changed after preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_destination_index_changed_after" })
     if (track && !indexMatches(indexEntries(git.root, [gitPath(git, track.file)], spawnGit),
       new Map([[trackEntry.path, trackEntry]])))

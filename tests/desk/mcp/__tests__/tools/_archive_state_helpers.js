@@ -11,7 +11,7 @@ export function git(root,...args) {
   return result.stdout.trimEnd()
 }
 // Another session's commit to `file`, made from its own index, so the fixture's index and working tree stay as they are.
-export function commitOutside({ root },file = "other/notes.md") {
+export function commitOutside({ root },file = "other/notes.md", { mode = "100644", sha } = {}) {
   const env = { ...process.env,GIT_INDEX_FILE:path.join(root,".git","outside-index") }
   const run = (args,input) => {
     const result = spawnSync("git",["-C",root,...args],{ encoding:"utf8",env,input })
@@ -19,9 +19,9 @@ export function commitOutside({ root },file = "other/notes.md") {
     return result.stdout.trim()
   }
   const held = spawnSync("git",["-C",root,"show",`HEAD:${file}`],{ encoding:"utf8" })
-  const blob = run(["hash-object","-w","--stdin"],`${held.status === 0 ? held.stdout : ""}outside\n`)
+  const blob = sha ?? run(["hash-object","-w","--stdin"],`${held.status === 0 ? held.stdout : ""}outside\n`)
   run(["read-tree","HEAD"])
-  run(["update-index","--add","--cacheinfo",`100644,${blob},${file}`])
+  run(["update-index","--add","--cacheinfo",`${mode},${blob},${file}`])
   run(["update-ref","HEAD",run(["commit-tree",run(["write-tree"]),"-p","HEAD","-m","outside"])])
 }
 export async function archiveFixture({ filemode = true, symlinks = true, mode = "100644", relocated = false } = {}) {

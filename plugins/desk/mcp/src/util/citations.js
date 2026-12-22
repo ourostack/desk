@@ -3,7 +3,7 @@
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 
-const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache"])
+const SKIP_DIRS = new Set(["node_modules", ".git", ".state", "_cache", "_worktrees"])
 const CITING_ROOTS = ["_shared", "pages"]
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 

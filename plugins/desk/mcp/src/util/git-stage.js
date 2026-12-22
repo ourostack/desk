@@ -28,7 +28,7 @@ import { recordToolCommit } from "./tool-commits.js"
 const GIT_TIMEOUT_MS = 10_000
 // A commit gets one retry with this long after a first attempt the clock cut off; an index commit qualifies again at most this many times inside its one budget.
 export const COMMIT_RETRY_TIMEOUT_MS = 60_000
-const QUALIFY_AGAIN = 3
+export const QUALIFY_AGAIN = 3
 const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT" // the same name `desk/card-commit-guard.js` exports; card_commit_guard.test.js checks they match
 
 /**

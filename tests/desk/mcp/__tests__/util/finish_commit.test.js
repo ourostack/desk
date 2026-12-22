@@ -271,7 +271,7 @@ function lateCommit(root) {
   spawnSync("git", ["-C", root, "commit", "-q", "-m", "late", "--", "late.md"], { env })
 }
 
-test("the branch moving after the checks and before the dispatch is held: nothing is committed", () => {
+test("an unrelated commit before the hooks makes the finish qualify the new parent", () => {
   const root = repo()
   writeFileSync(path.join(root, "notes.md"), "mine\n")
   const committed = capturedFailure(root, ["notes.md"], "save notes")
@@ -283,9 +283,10 @@ test("the branch moving after the checks and before the dispatch is held: nothin
     return spawnSync(cmd, args, opts)
   }
   const answer = finish(root, ["notes.md"], "save notes", committed, { commit: true, spawnGit: racing })
-  assert.equal(answer.state, "held", answer.reason)
-  assert.equal(commits.length, 0, "never dispatched")
-  assert.equal(git(root, ["log", "-1", "--format=%s"]).trim(), "late", "the other writer's commit stands")
+  assert.equal(answer.state, "finished", answer.reason)
+  assert.equal(commits.length, 0, "never uses a plain git commit")
+  assert.equal(git(root, ["log", "-1", "--format=%s", "HEAD^"]).trim(), "late", "the other writer's commit stands")
+  assert.equal(git(root, ["show", "HEAD:notes.md"]), "mine\n")
   assert.equal(git(root, ["show", "HEAD:late.md"]), "late\n")
 })
 
@@ -293,10 +294,13 @@ test("the branch moving after the checks and before the dispatch is held: nothin
 // qualified HEAD must never land on a HEAD another writer moved in that window: that would silently undo their commit. The
 // branch moves only by a compare-and-swap against the HEAD that was qualified, so the other writer's commit stands.
 const MUTATING = new Set(["commit", "hook", "commit-tree", "update-ref"])
-test("HEAD moving after the last read and before the commit is made never undoes the other commit: held, nothing moved", () => {
+test("a refused compare-and-swap finishes only the captured paths on the new parent", () => {
   const root = repo()
   writeFileSync(path.join(root, "notes.md"), "mine\n")
   const committed = capturedFailure(root, ["notes.md"], "save notes")
+  writeFileSync(path.join(root, "base.md"), "someone else's stage\n")
+  git(root, ["add", "base.md"])
+  writeFileSync(path.join(root, "notes.md"), "later edit\n")
   let moved = false
   const refs = []
   const racing = (cmd, args, opts) => {
@@ -309,10 +313,46 @@ test("HEAD moving after the last read and before the commit is made never undoes
   assert.ok(moved, "the race was injected")
   assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "--", "late.md"]).trim(), "late.md", "the other writer's file is still in HEAD")
   assert.equal(git(root, ["log", "--format=%H", "--diff-filter=D", "--", "late.md"]).trim(), "", "no commit on the branch deleted it")
-  assert.equal(head(root), late(), "the branch is exactly where the other writer left it")
-  assert.equal(answer.state, "held", answer.reason)
-  assert.match(answer.reason, /moved|nothing was committed/u)
-  assert.ok(refs.length <= 1, "at most one ref dispatch, never repeated")
+  assert.equal(answer.state, "finished", answer.reason)
+  assert.equal(git(root, ["rev-parse", "HEAD^"]).trim(), late())
+  assert.deepEqual(refs.map(args => args.at(-1)), [committed.capture.before, late()])
+  assert.equal(git(root, ["show", "HEAD:notes.md"]), "mine\n")
+  assert.equal(git(root, ["show", "HEAD:base.md"]), "base\n")
+  assert.equal(git(root, ["status", "--porcelain"]), "M  base.md\n M notes.md\n")
+})
+
+for (const change of ["same path", "changed index", "rewind", "restored branch", "unreadable ancestry", "timeout", "busy branch"]) test(`a racing finish leaves the other writer's work alone: ${change}`, () => {
+  const root = repo()
+  lateCommit(root)
+  writeFileSync(path.join(root, "notes.md"), "mine\n")
+  const committed = capturedFailure(root, ["notes.md"], "save notes")
+  let attempts = 0, theirs
+  const racing = (cmd, args, opts) => {
+    if (change === "unreadable ancestry" && args[2] === "merge-base") return { status: 128, stderr: "unreadable ancestry" }
+    if (change === "restored branch" && attempts && args[2] === "rev-parse" && args.at(-1) === "refs/heads/main") {
+      const seen = spawnSync(cmd, args, opts)
+      git(root, ["update-ref", "refs/heads/main", committed.capture.before])
+      theirs = snapshot(root, ["notes.md", "other.md"])
+      return seen
+    }
+    if (args[2] !== "update-ref") return spawnSync(cmd, args, opts)
+    assert.ok(++attempts <= 4, "qualification must be bounded")
+    if (change === "rewind") git(root, ["update-ref", "refs/heads/main", "HEAD^"])
+    else {
+      const file = change === "same path" ? "notes.md" : "other.md"
+      writeFileSync(path.join(root, file), `theirs ${attempts}\n`)
+      git(root, ["add", file])
+      git(root, ["commit", "-qm", "theirs", "--", file])
+      if (change === "changed index") git(root, ["restore", "--staged", "--", "notes.md"])
+    }
+    theirs = snapshot(root, ["notes.md", "other.md"])
+    if (change === "timeout") return { status: null, signal: "SIGTERM", error: new Error("cut off") }
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = finish(root, ["notes.md"], "save notes", committed, { commit: true, spawnGit: racing })
+  assert.equal(answer.state, ["same path", "timeout", "unreadable ancestry"].includes(change) ? "unknown" : "held", answer.reason)
+  assert.equal(attempts, change === "busy branch" ? 4 : 1)
+  assert.deepEqual(snapshot(root, ["notes.md", "other.md"]), theirs)
 })
 
 test("the checkout on another branch now is held: the tool's branch refusal is checked again", () => {
@@ -713,6 +753,20 @@ test("an unborn capture whose branch got another session's root commit at other 
   assert.equal(finish(root, ["notes.md"], "first notes", committed).state, "ready")
 })
 
+test("a finish that loses the first commit to another path builds on top of it", () => {
+  const { root } = unbornWithOrigin()
+  writeFileSync(path.join(root, "notes.md"), "first\n")
+  const committed = capturedFailure(root, ["notes.md"], "first notes")
+  const racing = (cmd, args, opts) => {
+    if (args[2] === "update-ref" && /^0+$/u.test(args.at(-1))) lateCommit(root)
+    return spawnSync(cmd, args, opts)
+  }
+  const done = finish(root, ["notes.md"], "first notes", committed, { commit: true, spawnGit: racing })
+  assert.equal(done.state, "finished", done.reason)
+  assert.equal(git(root, ["show", "HEAD^:late.md"]), "late\n")
+  assert.equal(git(root, ["show", "HEAD:notes.md"]), "first\n")
+})
+
 test("a branch rewound to before the capture, with these paths different there, is held", () => {
   const root = repo()
   writeFileSync(path.join(root, "notes.md"), "old\n")
@@ -828,7 +882,8 @@ test("a compare-and-swap Git refuses without a reason is held: the branch is whe
   const before = head(root)
   const answer = finish(root, ["notes.md"], "save notes", committed, { commit: true, spawnGit: answered("update-ref", { status: 1 }) })
   assert.equal(answer.state, "held", answer.reason)
-  assert.match(answer.reason, /refused to overwrite it \(Git exited with status 1 without stderr\)/u)
+  assert.match(answer.reason, /Git exited with status 1 without stderr/u)
+  assert.doesNotMatch(answer.reason, /moved after|other writer/u)
   assert.equal(head(root), before)
 })
 

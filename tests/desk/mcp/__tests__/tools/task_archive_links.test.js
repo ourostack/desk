@@ -280,6 +280,43 @@ test("task_archive leaves an inbound file whose link it cannot rewrite safely as
   assert.equal(await fs.readFile(path.join(root, "t", "zeta", "escaped.md"), "utf8"), before)
 })
 
+test("task_archive skips worktrees and keeps a pending reply small while counting every missed link and read error", async t => {
+  const root = await mkTempDeskRoot()
+  const outside = `[bad](../../../${"a".repeat(12000)})\n`
+  const stray = "[copy](../../t/book-flights/task.md)\n"
+  await buildDesk(root, { gitDesk: true, files: {
+    "t/book-flights/notes.md": outside + "[bad](../../../outside.md)\n".repeat(3611),
+    "t/alpha/brief.md": "[card](../book-flights/task.md)\n",
+    "t/beta/unreadable.md": "unreadable\n",
+    "_worktrees/copy/notes.md": stray,
+    "_shared/_worktrees/copy/record.json": '"t/book-flights/task.md"\n',
+  } })
+  const visited = []
+  const { readdir, readFile } = fs
+  t.mock.method(fs, "readdir", (dir, ...args) => {
+    if (path.basename(dir) === "_worktrees") visited.push(dir)
+    return readdir(dir, ...args)
+  })
+  t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file === path.join(root, "t/beta/unreadable.md")) throw new Error("read failed")
+    return readFile(file, ...args)
+  })
+  const result = await task_archive({
+    deskRoot: root, input: { track: "t", slug: "book-flights", evidence: DONE_EVIDENCE }, ...NO_PUSH,
+    spawnGit: (cmd, args, opts) => args[2] === "commit-tree" ? { status: 1, stderr: "refused" } : spawnSync(cmd, args, opts),
+  })
+  assert.equal(result.status, "archive_pending")
+  assert.ok(result.route_around)
+  assert.deepEqual(visited, [])
+  assert.deepEqual(result.links.rewritten, ["t/alpha/brief.md"])
+  assert.equal(result.links.not_rewritten_count, 3613)
+  assert.equal(result.links.not_rewritten.length, 5)
+  assert.deepEqual(result.links.not_rewritten[0], { file: "t/beta/unreadable.md", reason: "read failed" })
+  assert.ok(result.links.not_rewritten[1].destination.endsWith("…"))
+  assert.ok(JSON.stringify(result.links).length < 3000)
+  assert.equal(await readFile(path.join(root, "_worktrees/copy/notes.md"), "utf8"), stray)
+})
+
 test("task_archive leaves Markdown under _cache and node_modules alone, even when it links into the task", async () => {
   const root = await mkTempDeskRoot()
   await buildDesk(root, { gitDesk: false })

@@ -27,14 +27,15 @@
 // working tree are never written. Each hook, commit-tree and the branch update get their own 600 s bound (not one total), since
 // a slow hook is what left the commit unfinished; every read keeps 10 s. A hook before the commit cut off at its bound is
 // `unknown` with the branch unmoved; a commit-tree that fails is `held`; a branch update cut off is `unknown`, naming the
-// commit; a post-commit hook that fails, is cut off or moves HEAD is `unknown`, naming the commit. One dispatch, never repeated.
+// commit; a post-commit hook that fails, is cut off or moves HEAD is `unknown`, naming the commit. Only a proven refusal after
+// an unrelated branch advance can start a new qualification. An uncertain result is never retried.
 
 import { spawnSync } from "node:child_process"
 
-import { indexEntries, readBackCommit } from "./git-stage.js"
+import { indexEntries, QUALIFY_AGAIN, readBackCommit } from "./git-stage.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
-import { commitCaptured, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { commitCaptured, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
@@ -53,6 +54,27 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   if (!Array.isArray(paths) || paths.length === 0 || !Array.isArray(expected) || typeof before !== "string" || !branch || !message)
     return held("the route does not carry the captured change (paths, entries, HEAD, branch and message), so nothing can be checked")
   const wanted = [...expected].sort()
+  const capture = { root, paths, wanted, before, branch, message, spawnGit }
+  let checked = qualify(capture)
+  if (!commit || checked.state !== "ready") return checked
+  // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
+  for (let again = 0; ; again++) {
+    const { head } = checked
+    const answer = commitCaptured({ ...capture, head, env: recorded ? { ...env, [TOOL_COMMIT_ENV]: "1" } : env, toolCommit: recorded })
+    if (recorded && answer.state === "finished") recordToolCommit(root, env, answer.commit)
+    if (answer.state !== "held" || !answer.moved || again === QUALIFY_AGAIN) return answer
+    checked = qualify(capture)
+    if (checked.state !== "ready") return checked
+    if (checked.head === head) return answer
+    if (head) {
+      const advance = git(spawnGit, root, ["merge-base", "--is-ancestor", head, checked.head])
+      if (advance.status === 1) return held(`nothing was committed: ${branch} no longer descends from the checked commit; inspect its history before retrying`)
+      if (!advance.ok) return { state: "unknown", reason: `Git could not check the history of ${branch}: ${advance.stderr}; read back again before retrying` }
+    }
+  }
+}
+
+function qualify({ root, paths, wanted, before, branch, message, spawnGit }) {
   const operation = operationAnswer(spawnGit, root)
   if (operation) return operation
   const onBranch = readCurrentBranch(spawnGit, root)
@@ -77,11 +99,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   if (index.some((entry) => entry.stage !== "0")) return held("the index holds a merge conflict at these paths")
   const staged = index.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
   if (!same(staged, wanted)) return held("the shared index holds something other than the captured change at these paths (another session's staged work, or a later edit); it is left exactly as it is")
-  if (!commit) return { state: "ready", reason: "the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths", head }
-  // A recorded change (Desk's own record, see capture-record.js) is committed the way Desk's tool commits are: with the card guard's marker, for this commit only.
-  const answer = commitCaptured({ root, paths, wanted, head, branch, message, spawnGit, env: recorded ? { ...env, [TOOL_COMMIT_ENV]: "1" } : env, toolCommit: recorded })
-  if (recorded && answer.state === "finished") recordToolCommit(root, env, answer.commit)
-  return answer
+  return { state: "ready", reason: "the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths", head }
 }
 
 /** Exit codes the route's steps branch on: done is 0 (committed or finished), ready (read-only run, nothing changed), held, unknown, and 2 for bad usage. */
