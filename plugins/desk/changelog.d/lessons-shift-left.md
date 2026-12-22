@@ -3,3 +3,5 @@ When a lesson applies to every agent, Desk now says so at the moment of writing:
 An agent that notices a gap or a workaround in its own tools now starts a separate lane to fix it in that same turn, without being asked, unless someone already has it. This replaces the rule in `using-desk` and `desk-problem` that told it to start no repair work nobody requested.
 
 Before an agent asks a person to act, it now tries many different routes, such as another browser profile, a different auth flow, another machine, a peer's access, the vault or the KVM. The ask names every route tried and carries the exact error, which has to name something only that person can do. An agent that is only stuck sends its list to the coordinating agent instead.
+
+In the skill evals, a `knownFailure` now excuses only the case it names. It used to exempt its whole suite from `validate`, so a new failure in any other case went unseen. The run now writes a receipt that records the known failure, and `validate` holds every other case to a pass.
