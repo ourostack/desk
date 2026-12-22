@@ -38,7 +38,7 @@ Code analysis builds models of MECHANISM. Many mechanisms produce similar sympto
 
 6. **Only then go deep on code mechanism.** Use code analysis to confirm and explain the surviving hypothesis, not to discover it. Trace the code path from the entry point the evidence names instead of searching blind. When an approach is not working or is taking far too long, change lanes.
 
-7. **Report, ending with how to start the fix.** Give the cause, the evidence and what you left unchanged. If the fix isn't already authorized, make the last line `Say go and I'll <the fix, at file>.` Put it after "nothing was changed", not instead of it, and include it when the ask was investigation only: you still change nothing, and the person can start the fix with one word.
+7. **Report, ending with how to start the fix.** Give the cause, the evidence and what you left unchanged. If the evidence supports a fix that isn't already authorized, make the last line `Say go and I'll <the fix, at file>.` Put it after "nothing was changed", not instead of it, and include it when the ask was investigation only. If the evidence doesn't support a fix yet, name the observation that would settle the cause. A child agent reports the fix to its parent instead of asking.
 
 ### Prove the cause before changing behavior
 
