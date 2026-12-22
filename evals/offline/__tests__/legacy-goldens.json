@@ -40,7 +40,7 @@
       ],
       "status": 1,
       "stdoutBase64": "",
-      "stderrBase64": "c2tpbGwtZXZhbHM6IGV2YWxzL2ZpeHR1cmUuanNvbjogcmV2aWV3ZWRTb3VyY2VGaW5nZXJwcmludCBkb2VzIG5vdCBtYXRjaCBjdXJyZW50IHNvdXJjZXMK"
+      "stderrBase64": "c2tpbGwtZXZhbHM6IGV2YWxzL2ZpeHR1cmUuanNvbjogcmV2aWV3ZWRTb3VyY2VGaW5nZXJwcmludCBkb2VzIG5vdCBtYXRjaCBjdXJyZW50IHNvdXJjZXMuIFJldmlldyBpdHMgY2FzZXMgYWdhaW5zdCB0aGUgY2hhbmdlZCBzb3VyY2VzLCBzZXQgcmV2aWV3ZWRTb3VyY2VGaW5nZXJwcmludCB0byA3YjJiZGY2NmQ3MmE2NDJiNTM5ZjYyNmM3YmEyMGRhM2M2YmNlMThlMmZjNTFhNWE1ZmRjYzAyZTUwNzY5YmRlLCB0aGVuIHJ1biBgbm9kZSBzY3JpcHRzL3NraWxsLWV2YWxzLmNqcyBydW4gZXZhbHMvZml4dHVyZS5qc29uYCBmcm9tIHRoaXMgY2hlY2tvdXQgKGFueSBtYWNoaW5lIHdpdGggYSBzaWduZWQtaW4gYGNvcGlsb3RgKSBhbmQgY29tbWl0IHRoZSBzdWl0ZSB3aXRoIGl0cyByZWNlaXB0Lgo="
     },
     "validate-polarity": {
       "argv": [
@@ -155,7 +155,7 @@
       "argv": [],
       "status": 1,
       "stdoutBase64": "",
-      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBmaW5nZXJwcmludCA8c3VpdGUtZmlsZT4gW3JlcG9Sb290XSB8IHZlcmlmeSA8cmVzdWx0LWZpbGU+IFtyZXBvUm9vdF0gfCByZXZpc2lvbiAtLXJlcXVlc3QgPHJlcXVlc3QuanNvbj4gWy0tY29udHJvbHMgPHRydXN0ZWQtY29udHJvbHMuanNvbj5dIFstLXJlc3VsdCA8cHVibGlzaGVkLXN0YXR1cy5qc29uPl0K"
+      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBydW4gPHN1aXRlLWZpbGV8c3VpdGUtaWR8LS1jaGFuZ2VkPiB8IGZpbmdlcnByaW50IDxzdWl0ZS1maWxlPiBbcmVwb1Jvb3RdIHwgdmVyaWZ5IDxyZXN1bHQtZmlsZT4gW3JlcG9Sb290XSB8IHJldmlzaW9uIC0tcmVxdWVzdCA8cmVxdWVzdC5qc29uPiBbLS1jb250cm9scyA8dHJ1c3RlZC1jb250cm9scy5qc29uPl0gWy0tcmVzdWx0IDxwdWJsaXNoZWQtc3RhdHVzLmpzb24+XQo="
     },
     "unknown-command": {
       "argv": [
@@ -163,7 +163,7 @@
       ],
       "status": 1,
       "stdoutBase64": "",
-      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBmaW5nZXJwcmludCA8c3VpdGUtZmlsZT4gW3JlcG9Sb290XSB8IHZlcmlmeSA8cmVzdWx0LWZpbGU+IFtyZXBvUm9vdF0gfCByZXZpc2lvbiAtLXJlcXVlc3QgPHJlcXVlc3QuanNvbj4gWy0tY29udHJvbHMgPHRydXN0ZWQtY29udHJvbHMuanNvbj5dIFstLXJlc3VsdCA8cHVibGlzaGVkLXN0YXR1cy5qc29uPl0K"
+      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBydW4gPHN1aXRlLWZpbGV8c3VpdGUtaWR8LS1jaGFuZ2VkPiB8IGZpbmdlcnByaW50IDxzdWl0ZS1maWxlPiBbcmVwb1Jvb3RdIHwgdmVyaWZ5IDxyZXN1bHQtZmlsZT4gW3JlcG9Sb290XSB8IHJldmlzaW9uIC0tcmVxdWVzdCA8cmVxdWVzdC5qc29uPiBbLS1jb250cm9scyA8dHJ1c3RlZC1jb250cm9scy5qc29uPl0gWy0tcmVzdWx0IDxwdWJsaXNoZWQtc3RhdHVzLmpzb24+XQo="
     },
     "validate-extra": {
       "argv": [
@@ -173,7 +173,7 @@
       ],
       "status": 1,
       "stdoutBase64": "",
-      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBmaW5nZXJwcmludCA8c3VpdGUtZmlsZT4gW3JlcG9Sb290XSB8IHZlcmlmeSA8cmVzdWx0LWZpbGU+IFtyZXBvUm9vdF0gfCByZXZpc2lvbiAtLXJlcXVlc3QgPHJlcXVlc3QuanNvbj4gWy0tY29udHJvbHMgPHRydXN0ZWQtY29udHJvbHMuanNvbj5dIFstLXJlc3VsdCA8cHVibGlzaGVkLXN0YXR1cy5qc29uPl0K"
+      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBydW4gPHN1aXRlLWZpbGV8c3VpdGUtaWR8LS1jaGFuZ2VkPiB8IGZpbmdlcnByaW50IDxzdWl0ZS1maWxlPiBbcmVwb1Jvb3RdIHwgdmVyaWZ5IDxyZXN1bHQtZmlsZT4gW3JlcG9Sb290XSB8IHJldmlzaW9uIC0tcmVxdWVzdCA8cmVxdWVzdC5qc29uPiBbLS1jb250cm9scyA8dHJ1c3RlZC1jb250cm9scy5qc29uPl0gWy0tcmVzdWx0IDxwdWJsaXNoZWQtc3RhdHVzLmpzb24+XQo="
     },
     "fingerprint-missing": {
       "argv": [
@@ -181,7 +181,7 @@
       ],
       "status": 1,
       "stdoutBase64": "",
-      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBmaW5nZXJwcmludCA8c3VpdGUtZmlsZT4gW3JlcG9Sb290XSB8IHZlcmlmeSA8cmVzdWx0LWZpbGU+IFtyZXBvUm9vdF0gfCByZXZpc2lvbiAtLXJlcXVlc3QgPHJlcXVlc3QuanNvbj4gWy0tY29udHJvbHMgPHRydXN0ZWQtY29udHJvbHMuanNvbj5dIFstLXJlc3VsdCA8cHVibGlzaGVkLXN0YXR1cy5qc29uPl0K"
+      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBydW4gPHN1aXRlLWZpbGV8c3VpdGUtaWR8LS1jaGFuZ2VkPiB8IGZpbmdlcnByaW50IDxzdWl0ZS1maWxlPiBbcmVwb1Jvb3RdIHwgdmVyaWZ5IDxyZXN1bHQtZmlsZT4gW3JlcG9Sb290XSB8IHJldmlzaW9uIC0tcmVxdWVzdCA8cmVxdWVzdC5qc29uPiBbLS1jb250cm9scyA8dHJ1c3RlZC1jb250cm9scy5qc29uPl0gWy0tcmVzdWx0IDxwdWJsaXNoZWQtc3RhdHVzLmpzb24+XQo="
     },
     "verify-missing": {
       "argv": [
@@ -189,7 +189,7 @@
       ],
       "status": 1,
       "stdoutBase64": "",
-      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBmaW5nZXJwcmludCA8c3VpdGUtZmlsZT4gW3JlcG9Sb290XSB8IHZlcmlmeSA8cmVzdWx0LWZpbGU+IFtyZXBvUm9vdF0gfCByZXZpc2lvbiAtLXJlcXVlc3QgPHJlcXVlc3QuanNvbj4gWy0tY29udHJvbHMgPHRydXN0ZWQtY29udHJvbHMuanNvbj5dIFstLXJlc3VsdCA8cHVibGlzaGVkLXN0YXR1cy5qc29uPl0K"
+      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBydW4gPHN1aXRlLWZpbGV8c3VpdGUtaWR8LS1jaGFuZ2VkPiB8IGZpbmdlcnByaW50IDxzdWl0ZS1maWxlPiBbcmVwb1Jvb3RdIHwgdmVyaWZ5IDxyZXN1bHQtZmlsZT4gW3JlcG9Sb290XSB8IHJldmlzaW9uIC0tcmVxdWVzdCA8cmVxdWVzdC5qc29uPiBbLS1jb250cm9scyA8dHJ1c3RlZC1jb250cm9scy5qc29uPl0gWy0tcmVzdWx0IDxwdWJsaXNoZWQtc3RhdHVzLmpzb24+XQo="
     },
     "verify-extra": {
       "argv": [
@@ -200,7 +200,7 @@
       ],
       "status": 1,
       "stdoutBase64": "",
-      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBmaW5nZXJwcmludCA8c3VpdGUtZmlsZT4gW3JlcG9Sb290XSB8IHZlcmlmeSA8cmVzdWx0LWZpbGU+IFtyZXBvUm9vdF0gfCByZXZpc2lvbiAtLXJlcXVlc3QgPHJlcXVlc3QuanNvbj4gWy0tY29udHJvbHMgPHRydXN0ZWQtY29udHJvbHMuanNvbj5dIFstLXJlc3VsdCA8cHVibGlzaGVkLXN0YXR1cy5qc29uPl0K"
+      "stderrBase64": "c2tpbGwtZXZhbHM6IHVzYWdlOiBub2RlIHNjcmlwdHMvc2tpbGwtZXZhbHMuY2pzIHZhbGlkYXRlIFtyZXBvUm9vdF0gfCBydW4gPHN1aXRlLWZpbGV8c3VpdGUtaWR8LS1jaGFuZ2VkPiB8IGZpbmdlcnByaW50IDxzdWl0ZS1maWxlPiBbcmVwb1Jvb3RdIHwgdmVyaWZ5IDxyZXN1bHQtZmlsZT4gW3JlcG9Sb290XSB8IHJldmlzaW9uIC0tcmVxdWVzdCA8cmVxdWVzdC5qc29uPiBbLS1jb250cm9scyA8dHJ1c3RlZC1jb250cm9scy5qc29uPl0gWy0tcmVzdWx0IDxwdWJsaXNoZWQtc3RhdHVzLmpzb24+XQo="
     }
   }
 }
