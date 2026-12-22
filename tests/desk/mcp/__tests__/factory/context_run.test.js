@@ -1280,6 +1280,17 @@ test("a context run that meets the usage limit costs no attempt, holds the next 
   assert.equal((await runner.runTaskContextStep(f.env, { ...f.options, now: later, deadline: later + 3600000, clock: () => later })).result, "context_ran")
 })
 
+test("a context run that meets the usage limit takes back only its own attempt", async () => {
+  const f = await fixture()
+  const job = "1".padStart(32, "0")
+  await runner.runTaskContextStep(f.env, { ...f.options, runHeadless: async () => {
+    await updateTaskContextState(f.env, STORE, job, (state) => ({ ...state, run: "another-run" }))
+    return { state: "quota_reached", cost_usd: null }
+  } })
+  const [{ state }] = await listContextWork(f.env, { store: STORE })
+  assert.deepEqual([state.run, state.attempts.candidate], ["another-run", 1])
+})
+
 test("a requested context run that meets the usage limit can be asked for again", async () => {
   const f = await fixture()
   const request = { ...f.options, store: STORE, job: "1".padStart(32, "0") }
