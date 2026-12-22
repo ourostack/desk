@@ -1741,13 +1741,13 @@ test("preparation exhaustion before publication returns no unvalidated records",
   let elapsed = 0
   let consentReads = 0
   const plan = await withFsFault(t, {
-    readFile: (original, file, ...args) => {
+    readFileSync: (original, file, ...args) => {
       if (/[\\/]consent\.json$/u.test(String(file)) && ++consentReads === 2) elapsed = 2000
       return original(file, ...args)
     },
   }, () => queue.planContextPublication(f.env, {
     ...f.options, now: 1000, deadline: 2000, clock: () => elapsed,
-  }), fsNative.promises)
+  }))
   assert.equal(plan.deferred, true)
   assert.equal(plan.work, false)
   assert.deepEqual(plan.ready, [])
@@ -1858,14 +1858,15 @@ for (const code of ["context_preparation_deferred", "EIO"]) {
         original(from, to)
         if (String(to) === stateFile) installed = true
       },
-      readFileSync: (original, file, ...args) => {
+    }, () => withFsFault(t, {
+      readFile: (original, file, ...args) => {
         if (String(file) === stateFile && installed && !faulted) {
           faulted = true
           throw Object.assign(new Error(code), { code })
         }
         return original(file, ...args)
       },
-    }, () => queue.planContextPublication(f.env, { ...f.options, now: 1000 }))
+    }, () => queue.planContextPublication(f.env, { ...f.options, now: 1000 }), fsNative.promises))
     if (code === "EIO") await assert.rejects(run(), { code })
     else {
       const plan = await run()
@@ -1905,18 +1906,17 @@ for (const code of [null, "context_preparation_deferred", "synthetic_source_fail
     const stateFile = await taskContextPath(f.env, STORE, f.work.job, "state.json")
     let reads = 0
     let discoveryPasses = 0
-    const run = () => withFsFault(t, {
-      readFile: (original, file, ...args) => {
-        if (String(file) === stateFile && ++reads === 2 && code !== null) throw Object.assign(new Error(code), { code })
-        return original(file, ...args)
-      },
-    }, () => queue.planContextPublication(f.env, {
+    const secondRead = (original, file, ...args) => {
+      if (String(file) === stateFile && ++reads === 2 && code !== null) throw Object.assign(new Error(code), { code })
+      return original(file, ...args)
+    }
+    const run = () => withFsFault(t, { readFileSync: secondRead }, () => withFsFault(t, { readFile: secondRead }, () => queue.planContextPublication(f.env, {
       ...f.options, now: 1000,
       readRemote: () => {
         if (++discoveryPasses === 1) throw Object.assign(new Error("deferred first discovery"), { code: "context_preparation_deferred" })
         return null
       },
-    }), fsNative.promises)
+    }), fsNative.promises))
     if (code === "synthetic_source_failure") await assert.rejects(run(), { code })
     else {
       const plan = await run()

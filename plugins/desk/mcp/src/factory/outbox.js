@@ -1336,7 +1336,7 @@ export async function readMachineSecret(env, { platform = process.platform, runn
   const file = path.join(root, "machine-secret")
   if ((await lstatIfPresent(file, NAMING)) !== null) {
     await protectLeafFile(file, platform, NAMING)
-    const bytes = await fsp.readFile(file)
+    const bytes = readFileSync(file)
     if (bytes.length === SECRET_BYTES) return bytes
   }
   let damaged = null
@@ -1349,7 +1349,7 @@ export async function readMachineSecret(env, { platform = process.platform, runn
     await writeAtomic(root, kept, damaged, { platform, env, runner })
     await recordSecretRotated(root, env, platform, runner, kept)
   }
-  return fsp.readFile(file)
+  return readFileSync(file)
 }
 
 // ---------------------------------------------------------------------------
@@ -1541,7 +1541,7 @@ export async function listTaskContextJobs(env, store) {
 async function readProtectedBytes(file) {
   if ((await lstatIfPresent(file, NAMING)) === null) return null
   await protectLeafFile(file, process.platform, NAMING)
-  return readFileSync(file)
+  return fsp.readFile(file)
 }
 
 /**

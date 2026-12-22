@@ -600,7 +600,7 @@ test("an issue that is filed but cannot be counted toward the day is still repor
   const { value, lines } = await withStderr(() => fileDeskProblem(env, { mechanism: "desk-sync", rawText: "a new failure", runner, end: async () => {} }))
   assert.deepEqual(value, { result: "filed", url: `https://github.com/${STORE}/issues/42` })
   assert.equal(lines.length, 1)
-  assert.match(lines[0], /^desk-problem: Check that Desk can write its status file, .*: filing_not_counted \w+\n$/u)
+  assert.match(lines[0], /^desk-problem: Check that Desk can write its status file, code="filing_not_counted" cause=\w+\n$/u)
 }))
 
 test("two filings of the same new problem at once leave one open issue: the newer one is closed as its duplicate", () => scratch(async ({ env }) => {

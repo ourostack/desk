@@ -1,7 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, writeFileSync, promises as fs } from "node:fs"
+import fsSync, { existsSync, writeFileSync, promises as fs } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -434,17 +435,20 @@ test("revoking consent during derivation prevents the facts write", (t) => scrat
   const marker = await session(ctx)
   await setConsent(ctx.env, { store: STORE, contribute: true })
   const consentFile = path.join(await factoryStateRoot(ctx.env), "consent.json")
-  const read = fs.readFile
+  const read = fsSync.readFileSync
   let reads = 0
-  t.mock.method(fs, "readFile", async (file, ...args) => {
+  t.mock.method(fsSync, "readFileSync", (file, ...args) => {
     if (file === consentFile && ++reads === 2) {
-      const value = JSON.parse(await read(file, "utf8"))
+      const value = JSON.parse(read(file, "utf8"))
       value.stores[STORE].contribute = false
-      await fs.writeFile(file, JSON.stringify(value))
+      fsSync.writeFileSync(file, JSON.stringify(value))
     }
     return read(file, ...args)
   })
-  assert.equal((await deriveMarker(ctx.env, marker)).result, "not_opted_in")
+  syncBuiltinESMExports()
+  try {
+    assert.equal((await deriveMarker(ctx.env, marker)).result, "not_opted_in")
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports() }
 }))
 
 test("quiet wait refuses a marker invalidated while the detached process was waiting", (t) => scratch(async (ctx) => {

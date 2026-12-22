@@ -85,28 +85,20 @@ function Protect-Request($request) {
         Fail 'acl_foreign_owner' "Use a path you own, not one owned by another user ($owner): $target"
       }
     }
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($existing in @($acl.Access)) { [void]$acl.RemoveAccessRule($existing) }
     $inheritance = if ($isDirectory) {
       [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
     } else {
       [System.Security.AccessControl.InheritanceFlags]::None
     }
-    $full = [System.Security.AccessControl.FileSystemRights]::FullControl
-    # Writing an access list moves the change time that every other process checks to skip a folder it has verified, so writing a list
-    # that is already right makes them all come back and write it again.
-    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-    if ($reassigned -or -not $acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $self.Value -or
-        $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne $full -or $rules[0].InheritanceFlags -ne $inheritance -or
-        $rules[0].PropagationFlags -ne 'None') {
-      $acl.SetAccessRuleProtection($true, $false)
-      foreach ($existing in @($acl.Access)) { [void]$acl.RemoveAccessRule($existing) }
-      $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-        $self,
-        $full,
-        $inheritance,
-        [System.Security.AccessControl.PropagationFlags]::None,
-        [System.Security.AccessControl.AccessControlType]::Allow)))
-      $item.SetAccessControl($acl)
-    }
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+      $self,
+      [System.Security.AccessControl.FileSystemRights]::FullControl,
+      $inheritance,
+      [System.Security.AccessControl.PropagationFlags]::None,
+      [System.Security.AccessControl.AccessControlType]::Allow)))
+    $item.SetAccessControl($acl)
     $applied = Get-Acl -LiteralPath $target
     if ($applied.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $self) {
       Fail 'acl_owner_not_applied' "Check the owner of the path, which was not applied: $target"
@@ -124,6 +116,7 @@ function Protect-Request($request) {
     if ($rules[0].AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) {
       Fail 'acl_rule_not_allow' "Check the access rule, because it is not an Allow rule: $target"
     }
+    $full = [System.Security.AccessControl.FileSystemRights]::FullControl
     if (($rules[0].FileSystemRights -band $full) -ne $full) {
       Fail 'acl_rule_rights' "Check the access rule, because it does not grant FullControl: $target"
     }

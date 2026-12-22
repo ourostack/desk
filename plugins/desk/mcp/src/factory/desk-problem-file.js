@@ -261,7 +261,7 @@ async function attemptFiling(env, {
     if (outcome.result === "filed") await updateStatus(env, (status) => {
       const { filed, times } = recentFilings(status, at)
       return { ...status, desk_problem_filed: { ...filed, [STORE]: [...times, new Date(at).toISOString()] } }
-    }).catch((error) => process.stderr.write(`desk-problem: Check that Desk can write its status file, because this filing is missing from today's count: filing_not_counted ${error.code ?? "record_failed"}\n`))
+    }).catch(({ code }) => process.stderr.write(`desk-problem: Check that Desk can write its status file, code="filing_not_counted" cause=${code}\n`))
     return outcome
   } catch (error) {
     if (typeof error.code === "string") return { result: "not_filed", reason: error.code, body: pasteReady }

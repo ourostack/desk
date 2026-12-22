@@ -959,7 +959,9 @@ test("processes reserving at once are each counted exactly once", () => scratch(
   const module = new URL("../../../../../plugins/desk/mcp/src/factory/headless-ledger.js", import.meta.url).href
   const script = `const { reserveAgentLaunch } = await import(${JSON.stringify(module)})
 for (let round = 0; round < 5; round += 1) console.log((await reserveAgentLaunch(process.env, { kind: "evaluate", now: ${at(0, 2)} })).state)`
-  const runs = await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env })))
+  // The real PATH: Windows PowerShell, which protects the files, may not answer without one.
+  const childEnv = { ...env, PATH: process.env.PATH }
+  const runs = await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env: childEnv })))
   assert.deepEqual(runs.flatMap(({ stdout }) => stdout.trim().split("\n")), Array(20).fill("reserved"))
   assert.equal((await ledgerOf(root)).spent, 21)
 }))
