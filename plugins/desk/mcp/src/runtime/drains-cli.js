@@ -1,4 +1,4 @@
-// The `drains` command line: `poll`, `ack`, `status`, `why`, `schedule`, `stalled`, `relays`, `hooks` and `runtimes`, defined once with Ouro AX, which
+// The `drains` command line: `poll`, `ack`, `status`, `why`, `schedule`, `stalled`, `relays`, `hooks`, `runtimes` and `lanes`, defined once with Ouro AX, which
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
@@ -10,6 +10,7 @@ import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
 import { allStuckSaves, ownerWarningLines, stuckLine } from "./unmerged-saves.js"
 import { pollRelays, readRelayConfig, readRelayStates, relayPaths, relayStatusLines, relaysOfPull, whyRelay } from "./relays.js"
 import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines } from "./pluginless-runtimes.js"
+import { hostLanes, planLanes } from "./lanes.js"
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
 import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
@@ -84,7 +85,7 @@ const HOOK_PRESETS = ["standard", "svix", "resend", "clerk", "stripe", "github",
 const ACCOUNT = { type: "string", placeholder: "<login>", description: "The GitHub login whose token signs in; defaults to the one account hooks.json names, else the GitHub CLI's active account." }
 const SERVER = { type: "string", placeholder: "<https origin>", description: "The hooks receiver, when hooks.json has no \"server\" yet." }
 
-function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken }) {
+function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
   const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def, run })
@@ -117,6 +118,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
+      lanes: "Lanes (an agent session in its own worktree) that are delivered and may end, read from Git, GitHub and the desk; see docs/lanes.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
     },
     commands: [
@@ -247,12 +249,22 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         }
         return { status: pluginlessRuntimeLines(findPluginlessRuntimes(processes)) }
       }),
+      command("lanes plan", { ...READ, summary: "List each lane on this host that would end because its work is delivered, and each held lane with why and what to do; it only fetches, and ends or removes nothing.", flags: { desk: { type: "string", repeat: true, placeholder: "<desk path>", description: "A desk whose cards may prove a lane done; defaults to the desks keepers.json names." } }, examples: ["lanes plan", "lanes plan --desk ~/desk"] }, async (input) => {
+        let desks = input.desk
+        // An unreadable keepers.json leaves only pull requests as proof, which the status line below says.
+        if (!desks) try { desks = readKeeperConfig(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
+        const found = await lanes.listProcesses()
+        const { cards, problems } = await lanes.readCards(desks)
+        const plan = await planLanes({ ...found, git: lanes.git, gh: lanes.gh, cards, cardProblems: problems })
+        const brief = (lane) => ({ worktree: lane.worktree, agent: lane.agents[0] ?? null, rssMb: Math.round(lane.rssKb / 1024), why: lane.why, ...(lane.fix ? { fix: lane.fix } : {}) })
+        return withDesk({ status: [...plan.status, ...(desks.length ? [] : ["cards: no desk given here or in keepers.json, so only pull requests can prove a lane delivered; pass --desk <desk path> to let done cards count."])], end: plan.end.map(brief), hold: plan.hold.map(brief) }, { script, env })
+      }),
     ],
   })
 }
 
-export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken }) {
+export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }) }) {
   const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
   const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
-  return runCli(drainsCli({ script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+  return runCli(drainsCli({ script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }
