@@ -1,4 +1,4 @@
-// friction_rollup — scan open friction across `_meta/friction.md`, `<track>/_friction/*.md` (excluding `_archive/`)
+// friction_rollup — scan open friction across `_meta/_friction/*.md`, `<track>/_friction/*.md` (excluding `_archive/`), `_meta/friction.md`
 // and `_meta/improvement/*.md`, optionally reconcile linked GitHub issues/PRs via one batched GraphQL query per repo,
 // cluster remaining items by root cause, and optionally apply reconciliation or archive an entry-only cluster.
 

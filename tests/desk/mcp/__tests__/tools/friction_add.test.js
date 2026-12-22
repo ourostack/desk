@@ -1,4 +1,4 @@
-// friction_add — cross-cutting (no track) vs track-local; append semantics.
+// friction_add — cross-cutting (no track) vs track-local; one file per entry.
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
@@ -7,9 +7,8 @@ import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { friction_add as fileFriction } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
-import { mkTempDeskRoot, exists } from "./_helpers.js"
+import { mkTempDeskRoot, exists, readFriction } from "./_helpers.js"
 import { osEnv } from "../_os_env.js"
-import { callsAgainstOpenReader } from "../_open_reader.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { fingerprintOf, isGeneric } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
 import { cardFile, claimNext, readCards, updateCard } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
@@ -46,19 +45,15 @@ function lastCommitFiles(root) {
   return result.stdout.split("\n").filter(Boolean).sort()
 }
 
-test("friction_add (no track) writes to _meta/friction.md", async () => {
-  const root = await mkTempDeskRoot()
-  const result = await friction_add({
-    deskRoot: root,
-    input: { body: "## 2026-05-22 — onboarding hurts\n\nFoo." },
-  })
-  assert.equal(result.status, "added")
-  assert.equal(result.path, path.posix.join("_meta", "friction.md"))
+const CROSS_CUTTING = /^_meta\/_friction\/\d{4}-\d{2}-\d{2}-[^/]+\.[0-9a-f]{8}\.md$/u
 
-  const filePath = path.join(root, "_meta", "friction.md")
-  assert.ok(await exists(filePath))
-  const content = await fs.readFile(filePath, "utf8")
-  assert.match(content, /onboarding hurts/)
+test("friction_add (no track) writes the entry as a file of its own, named by its date, title and text", async () => {
+  const root = await mkTempDeskRoot()
+  const result = await friction_add({ deskRoot: root, input: { body: "## 2026-05-22 — onboarding hurts\n\nFoo.\n\n" } })
+  assert.equal(result.status, "added")
+  assert.match(result.path, CROSS_CUTTING)
+  assert.ok(result.path.startsWith(`_meta/_friction/${today()}-onboarding-hurts.`), result.path)
+  assert.equal(await fs.readFile(path.join(root, result.path), "utf8"), "## 2026-05-22 — onboarding hurts\n\nFoo.\n")
 })
 
 test("friction_add treats null, empty, undefined, and non-string track values as cross-cutting", async () => {
@@ -69,15 +64,12 @@ test("friction_add treats null, empty, undefined, and non-string track values as
       input: { track, body: `cross-cutting ${String(track)}` },
     })
 
-    assert.equal(result.path, path.posix.join("_meta", "friction.md"))
-    assert.match(
-      await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"),
-      /cross-cutting/,
-    )
+    assert.match(result.path, CROSS_CUTTING)
+    assert.match(await readFriction(root), /cross-cutting/)
   }
 })
 
-test("friction_add (with track) writes to <track>/_friction/<date>-<theme>.md", async () => {
+test("friction_add (with track) writes to <track>/_friction/, named by its theme", async () => {
   const root = await mkTempDeskRoot()
   const result = await friction_add({
     deskRoot: root,
@@ -88,75 +80,36 @@ test("friction_add (with track) writes to <track>/_friction/<date>-<theme>.md", 
     },
   })
   assert.equal(result.status, "added")
-  assert.match(result.path, /^europe-trip\/_friction\/\d{4}-\d{2}-\d{2}-visa-logistics\.md$/)
+  assert.match(result.path, /^europe-trip\/_friction\/\d{4}-\d{2}-\d{2}-visa-logistics\.[0-9a-f]{8}\.md$/)
 
   const filePath = path.join(root, result.path)
   const content = await fs.readFile(filePath, "utf8")
   assert.match(content, /Visa friction/)
 })
 
-test("friction_add appends with a separator on the second call", async () => {
+test("entries added at once are all kept, the same one twice is kept once, and older logs are never touched", async () => {
   const root = await mkTempDeskRoot()
-  await friction_add({
-    deskRoot: root,
-    input: { body: "first entry body" },
-  })
-  await friction_add({
-    deskRoot: root,
-    input: { body: "second entry body" },
-  })
-
-  const content = await fs.readFile(
-    path.join(root, "_meta", "friction.md"),
-    "utf8",
-  )
-  assert.match(content, /first entry body/)
-  assert.match(content, /second entry body/)
-  assert.match(content, /---/, "separator between entries")
-  assert.ok(
-    content.indexOf("first entry") < content.indexOf("second entry"),
-    "order preserved",
-  )
-})
-
-test("friction_add leaves an entry the file already holds alone, and still adds one whose words end another entry", async () => {
-  const root = await mkTempDeskRoot()
-  const file = path.join(root, "_meta", "friction.md")
-  for (const body of ["First.\n\nSlow.", "Second.\n\nSlow.", "First.\n\nSlow.", "Second.\n\nSlow.", "Slow."]) await friction_add({ deskRoot: root, input: { body } })
-  assert.deepEqual((await fs.readFile(file, "utf8")).split("\n---\n\n").map((entry) => entry.trim()), ["First.\n\nSlow.", "Second.\n\nSlow.", "Slow."])
-})
-
-test("friction_add normalizes trailing newlines and appends to a file without one", async () => {
-  const root = await mkTempDeskRoot()
-  const filePath = path.join(root, "_meta", "friction.md")
-  await fs.mkdir(path.dirname(filePath), { recursive: true })
-  await fs.writeFile(filePath, "existing entry without newline", "utf8")
-
-  await friction_add({
-    deskRoot: root,
-    input: { body: "new entry with newline\n" },
-  })
-
-  const content = await fs.readFile(filePath, "utf8")
-  assert.match(content, /existing entry without newline\n\n---\n\nnew entry with newline\n$/)
-})
-
-test("notes added to one track file at once are all kept when Windows refuses to replace a file that is open", async (t) => {
-  const root = await mkTempDeskRoot()
-  const add = (body) => friction_add({ deskRoot: root, input: { track: "t1", theme: "tools", body }, schedulePush: () => {} })
-  const file = path.join(root, (await add("first note")).path)
-  await callsAgainstOpenReader(t, file, ["second note", "third note"].map((body) => () => add(body)))
-  const text = await fs.readFile(file, "utf8")
+  const old = path.join(root, "_meta", "friction.md")
+  await fs.mkdir(path.dirname(old), { recursive: true })
+  await fs.writeFile(old, "An older entry.\n", "utf8")
+  const add = (body) => friction_add({ deskRoot: root, input: { theme: "tools", body } })
+  const results = await Promise.all(["first note", "second note", "first note", "third note\n"].map(add))
+  assert.equal(results[0].path, results[2].path)
+  assert.equal(new Set(results.map((result) => result.path)).size, 3)
+  const text = await readFriction(root)
   for (const note of ["first note", "second note", "third note"]) assert.equal(text.split(note).length, 2, note)
+  assert.equal(await fs.readFile(old, "utf8"), "An older entry.\n")
 })
 
-test("friction_add defaults theme to 'untitled' if missing", async () => {
+test("an entry's file name takes the theme, else the title, else the first line, cut short, else untitled", async () => {
   const root = await mkTempDeskRoot()
-  const result = await friction_add({
-    deskRoot: root,
-    input: { track: "t1", body: "Untitled friction" },
-  })
-  assert.match(result.path, /-untitled\.md$/)
+  const env = await stateEnv()
+  const named = async (input) => path.basename((await friction_add({ deskRoot: root, input, env })).path).slice("2026-01-01-".length).replace(/\.[0-9a-f]{8}\.md$/u, "")
+  assert.equal(await named({ theme: "Tools", about: "system", title: "A title", body: "x" }), "tools")
+  assert.equal(await named({ about: "system", title: "A title", body: "x" }), "a-title")
+  assert.equal(await named({ body: "\nThe first line.\nThe second." }), "the-first-line")
+  assert.equal(await named({ body: `${"word ".repeat(30)}` }), "word-word-word-word-word-word-word-word")
+  assert.equal(await named({ body: "!!!" }), "untitled")
 })
 
 test("friction_add requires a body", async () => {
@@ -208,13 +161,13 @@ test("friction_add about system records a kaizen candidate on the desk and files
     env,
   })
   const fp = await fingerprintOf(env, { plugin: "desk", frictionClass: "mcp_tool", title: "Shell tool calls fail often" })
-  assert.deepEqual(withoutCard(result), { status: "added", path: path.posix.join("_meta", "friction.md"), kaizen: "candidate", improvement: "opened", improvement_commit: "not_git" })
+  assert.deepEqual(withoutCard(result), { status: "added", path: result.path, kaizen: "candidate", improvement: "opened", improvement_commit: "not_git" })
   assert.equal(calls.length, 0)
-  const content = await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8")
+  const content = await readFriction(root)
   assert.equal(content, `Most tool failures are shell calls.\n\nSystem friction: "Shell tool calls fail often"; plugin \`desk\`, class \`mcp_tool\`, measure \`tool_failures\`, evidence jobs ${JOB}.\n\nImprovement card key: \`friction_candidate:${fp}\`.\n`)
   assert.equal(content.includes("curator"), false)
   await friction_add({ deskRoot: root, input: { about: "system", title: "Draft", body: "b", plugin: "superpowers", evidence_jobs: "not a list" }, fileCard, env: await stateEnv() })
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /"Draft"; plugin `superpowers`, class `other`, measure not chosen, evidence jobs none yet\.\n\nImprovement card key: `friction_candidate:[0-9a-f]{32}`\.\n$/u)
+  assert.match(await readFriction(root), /"Draft"; plugin `superpowers`, class `other`, measure not chosen, evidence jobs none yet\.\n\nImprovement card key: `friction_candidate:[0-9a-f]{32}`\.\n/u)
   assert.equal(calls.length, 0)
 })
 
@@ -224,23 +177,24 @@ test("friction_add with file_card files the card after the desk write is ready a
   const { calls, fileCard } = cardFiler({ result: "filed", store: "ourostack/factory", url: URL, visibility: "public" })
   const input = { about: "system", file_card: true, track: "t1", theme: "tools", title: "Shell tool calls fail often", body: "Most tool failures are shell calls.", plugin: "desk", friction_class: "mcp_tool", signal: "tool_failures", evidence_jobs: [JOB] }
   const result = await friction_add({ deskRoot: root, input, env, fileCard })
-  assert.match(result.path, /^t1\/_friction\/\d{4}-\d{2}-\d{2}-tools\.md$/u)
+  assert.match(result.path, /^t1\/_friction\/\d{4}-\d{2}-\d{2}-tools\.[0-9a-f]{8}\.md$/u)
   assert.deepEqual(withoutCard(result), { status: "filed", path: result.path, url: URL, kaizen: "filed", improvement: "opened", improvement_commit: "not_git" })
   assert.equal(calls[0].env, env)
   assert.deepEqual(calls[0].options, { deskRoot: root, title: "Shell tool calls fail often", body: "Most tool failures are shell calls.", plugin: "desk", frictionClass: "mcp_tool", signal: "tool_failures", evidenceJobs: [JOB] })
   assert.match(await fs.readFile(path.join(root, result.path), "utf8"), /Kaizen card for "Shell tool calls fail often": filed at https:\/\/github\.com\/ourostack\/factory\/issues\/12\n\nImprovement card key: `friction_candidate:[0-9a-f]{32}`\.\n$/u)
   const again = cardFiler({ result: "duplicate", store: "ourostack/factory", url: URL, visibility: "public" })
-  assert.deepEqual(withoutCard(await friction_add({ deskRoot: root, input, env, fileCard: again.fileCard })), { status: "filed", path: result.path, url: URL, kaizen: "duplicate", improvement: "duplicate", improvement_commit: "not_git" })
-  assert.match(await fs.readFile(path.join(root, result.path), "utf8"), /already open at https:\/\/github\.com\/ourostack\/factory\/issues\/12\n\nImprovement card key: `friction_candidate:[0-9a-f]{32}`\.\n$/u)
+  const second = await friction_add({ deskRoot: root, input, env, fileCard: again.fileCard })
+  assert.deepEqual(withoutCard(second), { status: "filed", path: second.path, url: URL, kaizen: "duplicate", improvement: "duplicate", improvement_commit: "not_git" })
+  assert.match(await fs.readFile(path.join(root, second.path), "utf8"), /already open at https:\/\/github\.com\/ourostack\/factory\/issues\/12\n\nImprovement card key: `friction_candidate:[0-9a-f]{32}`\.\n$/u)
 })
 
 test("friction_add with file_card keeps the candidate on the desk with the reason when the card is not filed", async () => {
   const root = await mkTempDeskRoot()
   const { calls, fileCard } = cardFiler({ result: "route_unknown" })
   const result = await friction_add({ deskRoot: root, input: { about: "system", file_card: true, title: "A generic title", body: "The friction." }, env: await stateEnv(), fileCard })
-  assert.deepEqual(withoutCard(result), { status: "added", path: path.posix.join("_meta", "friction.md"), kaizen: "route_unknown", improvement: "opened", improvement_commit: "not_git" })
+  assert.deepEqual(withoutCard(result), { status: "added", path: result.path, kaizen: "route_unknown", improvement: "opened", improvement_commit: "not_git" })
   assert.deepEqual(calls[0].options, { deskRoot: root, title: "A generic title", body: "The friction.", plugin: "desk", frictionClass: "other", signal: null, evidenceJobs: [] })
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /^Kaizen card for "A generic title": not filed \(route_unknown\); it stays a candidate\.\n\nImprovement card key: `friction_candidate:[0-9a-f]{32}`\.\n$/u)
+  assert.match(await readFriction(root), /^Kaizen card for "A generic title": not filed \(route_unknown\); it stays a candidate\.\n\nImprovement card key: `friction_candidate:[0-9a-f]{32}`\.\n$/u)
 })
 
 test("friction_add files nothing when the desk write target cannot be prepared", async () => {
@@ -254,7 +208,8 @@ test("friction_add files nothing when the desk write target cannot be prepared",
 test("friction_add about setup, or with no about, stays on the desk and files nothing", async () => {
   const root = await mkTempDeskRoot()
   const { calls, fileCard } = cardFiler({ result: "filed", url: URL })
-  assert.deepEqual(await friction_add({ deskRoot: root, input: { about: "setup", body: "Local setup." }, fileCard }), { status: "added", path: path.posix.join("_meta", "friction.md") })
+  const local = await friction_add({ deskRoot: root, input: { about: "setup", body: "Local setup." }, fileCard })
+  assert.deepEqual(local, { status: "added", path: local.path })
   assert.equal((await friction_add({ deskRoot: root, input: { body: "Also local.", file_card: false }, fileCard })).status, "added")
   assert.equal(calls.length, 0)
 })
@@ -269,7 +224,7 @@ test("friction_add rejects malformed system friction before writing anything", a
   await assert.rejects(() => friction_add({ deskRoot: root, input: { about: "system", title: "t", friction_class: "vibes", body: "x" } }), /friction_class/u)
   await assert.rejects(() => friction_add({ deskRoot: root, input: { about: "system", title: "t", file_card: "yes", body: "x" } }), /file_card/u)
   await assert.rejects(() => friction_add({ deskRoot: root, input: { file_card: true, body: "x" } }), /only for system/u)
-  assert.equal(await exists(path.join(root, "_meta", "friction.md")), false)
+  assert.equal(await exists(path.join(root, "_meta")), false)
 })
 
 test("friction_add with file_card uses the factory's filer by default, which files nothing without a known route", async () => {
@@ -293,7 +248,7 @@ test("friction_add stages and commits exactly the friction file it wrote", async
   assert.equal(result.commit, undefined, "no commit field on a normal, silent success")
   assert.equal(gitStatus(root), "")
   assert.equal(lastCommitMessage(root), "friction_add: desk-plugin")
-  assert.deepEqual(lastCommitFiles(root), [path.posix.join("_meta", "friction.md")])
+  assert.deepEqual(lastCommitFiles(root), [result.path])
 })
 
 test("friction_add names the commit after the given plugin for system friction", async () => {
@@ -329,7 +284,7 @@ test("friction_add commits only its own file, leaving another process's staged, 
   })
 
   assert.equal(result.commit, undefined, "friction_add's own commit succeeded")
-  assert.deepEqual(lastCommitFiles(root), [path.posix.join("_meta", "friction.md")])
+  assert.deepEqual(lastCommitFiles(root), [result.path])
   const status = gitStatus(root)
   assert.match(status, /^A  unrelated\.txt$/m, "the unrelated path is still staged, not swept into this commit")
 })
@@ -350,7 +305,7 @@ test("friction_add reports a commit failure without losing the write", async () 
     schedulePush,
   })
   assert.equal(result.status, "added", "the write itself is never lost to a commit failure")
-  assert.ok(await exists(path.join(root, "_meta", "friction.md")))
+  assert.ok(await exists(path.join(root, result.path)))
   assert.deepEqual(notCommitted(result.commit), { status: "failed", reason: "commit boom" })
   assert.equal(calls.length, 0, "schedulePush is never called when the commit fails")
 })
@@ -369,41 +324,19 @@ test("friction_add reports a staging failure without losing the write", async ()
   })
   assert.equal(result.status, "added", "the write itself is never lost to a staging failure")
   assert.deepEqual(notCommitted(result.commit), { status: "failed", reason: "add boom" }, "a stage failure is reported, not swallowed as a silent success")
-  assert.ok(await exists(path.join(root, "_meta", "friction.md")))
+  assert.ok(await exists(path.join(root, result.path)))
 })
 
-test("friction_add appends to an existing file and commits again", async () => {
+test("friction_add commits a second entry, and says nothing new when the same one is added again", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  await friction_add({ deskRoot: root, input: { body: "First entry." }, schedulePush: () => {} })
-  const result = await friction_add({ deskRoot: root, input: { body: "Second entry." }, schedulePush: () => {} })
-
-  assert.equal(result.commit, undefined)
+  const add = (body) => friction_add({ deskRoot: root, input: { body }, schedulePush: () => {} })
+  await add("First entry.")
+  const second = await add("Second entry.")
+  assert.equal(second.commit, undefined)
+  assert.deepEqual(lastCommitFiles(root), [second.path])
+  assert.deepEqual(await add("Second entry."), second)
   assert.equal(gitStatus(root), "")
-  const content = await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8")
-  assert.match(content, /First entry\.[\s\S]*Second entry\./)
-})
-
-test("friction_add skips staging and committing when the file held unstaged changes before the write", async () => {
-  const root = await mkTempDeskRoot()
-  initGit(root)
-  await friction_add({ deskRoot: root, input: { body: "First entry." }, schedulePush: () => {} })
-  const filePath = path.join(root, "_meta", "friction.md")
-
-  // Another session's unstaged edit to this same file, in place before
-  // friction_add appends.
-  await fs.appendFile(filePath, "\nanother session's note\n")
-
-  const calls = []
-  const schedulePush = (opts) => calls.push(opts)
-  const result = await friction_add({ deskRoot: root, input: { body: "Second entry." }, schedulePush })
-
-  assert.equal(result.status, "added", "the write always happens")
-  assert.equal(result.commit, undefined, "no commit attempted when the file was already dirty")
-  const content = await fs.readFile(filePath, "utf8")
-  assert.match(content, /Second entry\./)
-  assert.match(gitStatus(root), /_meta\/friction\.md/, "the file is left as an uncommitted change")
-  assert.equal(calls.length, 0, "schedulePush is never called when the commit is skipped")
 })
 
 test("friction_add skips staging and committing silently on a non-Git desk", async () => {
@@ -420,19 +353,6 @@ test("friction_add skips staging and committing silently on a non-Git desk", asy
   assert.equal(calls.length, 0, "schedulePush is never called on a non-Git desk")
 })
 
-test("friction_add retries with an underscore-prefixed slug when a same-named file has a different identity", async () => {
-  const root = await mkTempDeskRoot()
-  const date = today()
-  const collidingPath = path.join(root, "t1", "_friction", `${date}-tools.md`)
-  await fs.mkdir(path.dirname(collidingPath), { recursive: true })
-  await fs.writeFile(collidingPath, "An unrelated legacy file, no identity comment.\n", "utf8")
-
-  const result = await friction_add({ deskRoot: root, input: { track: "t1", theme: "tools", body: "New entry." } })
-
-  assert.equal(result.path, path.posix.join("t1", "_friction", `${date}-_tools.md`))
-  assert.match(await fs.readFile(path.join(root, result.path), "utf8"), /New entry\./)
-})
-
 test("friction_add stages and commits a track-local friction file", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
@@ -442,7 +362,7 @@ test("friction_add stages and commits a track-local friction file", async () => 
     schedulePush: () => {},
   })
   assert.equal(result.status, "added")
-  assert.match(result.path, /^t1\/_friction\/\d{4}-\d{2}-\d{2}-tools\.md$/u)
+  assert.match(result.path, /^t1\/_friction\/\d{4}-\d{2}-\d{2}-tools\.[0-9a-f]{8}\.md$/u)
   assert.equal(gitStatus(root), "")
   assert.deepEqual(lastCommitFiles(root), [result.path.split(path.sep).join("/")])
 })
@@ -513,7 +433,7 @@ test("a system friction call opens exactly one card keyed by the fingerprint, ho
   assert.equal(cards[0].key, `friction_candidate:${fingerprint}`)
   assert.equal(cards[0].source, "friction_candidate")
   assert.equal(cards[0].title, "System friction in the desk plugin moving tool_failures")
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), new RegExp(`Improvement card key: \`friction_candidate:${fingerprint}\`\\.`, "u"))
+  assert.match(await readFriction(root), new RegExp(`Improvement card key: \`friction_candidate:${fingerprint}\`\\.`, "u"))
   assert.deepEqual(cards[0].evidence, [`job:${JOB}`])
   assert.equal(cards[0].plugin, "desk")
   assert.equal(cards[0].signal, "tool_failures")
@@ -569,7 +489,7 @@ test("a title that carries a secret or a command line never reaches the card", a
     for (const word of ["hunter2", "Bearer", "git push", "/Users/", "password"]) assert.equal(raw.includes(word), false, word)
     assert.equal(card.title, "System friction in the desk plugin moving tool_failures")
   }
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /Private sentinel body/u)
+  assert.match(await readFriction(root), /Private sentinel body/u)
 })
 
 test("the library's other refusals come back as the improvement code", async () => {
@@ -588,7 +508,7 @@ test("a machine with no factory state still gets the friction entry, a stable co
   assert.equal(result.status, "added")
   assert.equal(result.kaizen, "candidate")
   assert.equal(result.improvement, "factory_state_unavailable")
-  const entry = await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8")
+  const entry = await readFriction(root)
   assert.match(entry, /System friction: /u)
   assert.equal(entry.includes("Improvement card key"), false)
   assert.equal(await exists(path.join(root, "_meta", "improvement")), false)
@@ -615,19 +535,6 @@ test("the card is its own committed write, after the friction entry, with a fixe
   assert.match(log[0], /^improvement: friction friction_candidate--[0-9a-f]{12}\.md$/u)
   assert.deepEqual(lastCommitFiles(root).map((f) => f.replace(/--[0-9a-f]{12}/u, "--KEY")), ["_meta/improvement/friction_candidate--KEY.md"])
   assert.equal(pushes.length, 2)
-})
-
-test("the friction entry keeps its own dirty rule while the card is still committed", async () => {
-  const root = await mkTempDeskRoot()
-  const env = await stateEnv()
-  initGit(root)
-  await fs.mkdir(path.join(root, "_meta"), { recursive: true })
-  await fs.writeFile(path.join(root, "_meta", "friction.md"), "old\n")
-  const result = await friction_add({ deskRoot: root, input: sysInput(), env, schedulePush: () => {} })
-  assert.equal(result.improvement, "opened")
-  const log = spawnSync("git", ["-C", root, "log", "--format=%s"], { encoding: "utf8" }).stdout.trim().split("\n")
-  assert.equal(log.length, 1)
-  assert.match(log[0], /^improvement: friction /u)
 })
 
 const ROUTE = { summary: "route", steps: [] }
@@ -663,7 +570,7 @@ test("a card write that throws never loses the friction entry", async () => {
   assert.equal(result.status, "added")
   assert.equal(result.improvement, "card_write_failed")
   assert.equal(JSON.stringify(result).includes("boom"), false)
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /System friction: /u)
+  assert.match(await readFriction(root), /System friction: /u)
 })
 
 test("a noninteractive session records the friction and opens the card the same way", async () => {
@@ -693,7 +600,7 @@ test("system friction about Desk, by default or as a desk-* part, files an issue
     assert.equal(result.repo, "ourostack/desk")
     assert.equal(result.improvement, "opened")
     assert.equal(calls[0].tool, plugin === "desk-web" ? "desk" : plugin ?? "desk")
-    assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), new RegExp(`Issue for "Screenshots paint over inputs" on ourostack/desk: filed at ${ISSUE}`, "u"))
+    assert.match(await readFriction(root), new RegExp(`Issue for "Screenshots paint over inputs" on ourostack/desk: filed at ${ISSUE}`, "u"))
   }
 })
 
@@ -702,9 +609,9 @@ test("a filing that fails is an error that names the fix, after the note is save
   const { fileIssue } = issueFiler({ result: "not_filed", reason: "no_suitable_account", repo: "ourostack/desk", body: "paste me" })
   await assert.rejects(
     fileFriction({ deskRoot: root, input: { about: "system", title: "Broken", body: "Evidence." }, env: await stateEnv(), fileIssue }),
-    (error) => error.code === "friction_add_issue_not_filed" && /sign in to GitHub/u.test(error.message) && /_meta\/friction\.md/u.test(error.message),
+    (error) => error.code === "friction_add_issue_not_filed" && /sign in to GitHub/u.test(error.message) && /_meta\/_friction\//u.test(error.message),
   )
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /not filed \(no_suitable_account\)/u)
+  assert.match(await readFriction(root), /not filed \(no_suitable_account\)/u)
 })
 
 test("a plugin Desk does not know says so and names the argument that files it", async () => {
@@ -746,7 +653,7 @@ test("home paths and an email address are rewritten, the report files, and the r
   assert.equal(calls[0].title, "Ask <email> or <email> about it")
   assert.equal(calls[0].body, "Sessions under <home>/.local/agency/plugins/sessions/a1 and <home>/x and <home>\\app and <home>/notes fail.")
   assert.equal(result.rewrote, "Rewrote 4 home paths as `<home>` and 2 email addresses as `<email>` before filing; the note on the desk keeps the original.")
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /\/Users\/someone\/\.local/u)
+  assert.match(await readFriction(root), /\/Users\/someone\/\.local/u)
 })
 
 test("a credential is still refused, even inside an email address, and the note stays on the desk", async () => {
@@ -758,7 +665,7 @@ test("a credential is still refused, even inside an email address, and the note 
       (error) => error.code === "friction_add_issue_not_filed" && /holds a credential/u.test(error.message) && !/home paths/u.test(error.message),
     )
     assert.equal(calls[0].body, body)
-    const note = await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8")
+    const note = await readFriction(root)
     assert.match(note, /not filed \(not_generic\); the text holds a credential/u)
     assert.doesNotMatch(note, /file it by hand/u)
     assert.equal(note.split(body).length, 2, "the refused body is written to the desk once")

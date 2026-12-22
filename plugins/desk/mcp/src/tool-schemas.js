@@ -251,7 +251,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
   }),
   friction_add: schema({
     track: text("Track for a track-local entry; omit for the cross-cutting log."),
-    theme: text("Short slug for a track-local entry's filename; defaults to untitled."),
+    theme: text("A few words that name the entry's file; defaults to the title, or the body's first line."),
     body: text("The entry body, without surrounding --- separators."),
     about: {
       type: "string",

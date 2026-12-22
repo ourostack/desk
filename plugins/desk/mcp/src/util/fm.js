@@ -37,10 +37,6 @@ function normalizeNfc(value) {
   return result
 }
 
-function filenameKey(value) {
-  return normalizeNfc(caseFold(normalizeNfc(String(value))))
-}
-
 /** Current UTC time in the canonical `YYYY-MM-DDTHH:MM:SSZ` shape. */
 export function nowIso() {
   // Trim milliseconds — the schema example uses second precision.
@@ -360,23 +356,6 @@ export async function pathExists(p) {
   } catch {
     return false
   }
-}
-
-/** Find the actual directory entry that is canonically case-equivalent to a path. */
-export async function findFilenameEquivalent(filePath, resolveCandidate) {
-  if (typeof resolveCandidate !== "function") {
-    throw Object.assign(new Error("Pass a confined candidate resolver: filename-equivalent lookup requires a confined candidate resolver"), { code: "fm_pass_a_confined_candidate_resolver" })
-  }
-  let names
-  try {
-    names = await fs.readdir(path.dirname(filePath))
-  } catch (error) {
-    if (error.code === "ENOENT") return null
-    throw error
-  }
-  const targetKey = filenameKey(path.basename(filePath))
-  const match = names.sort().find((name) => filenameKey(name) === targetKey)
-  return match ? resolveCandidate(match) : null
 }
 
 function retainUnicodeSlugParts(value) {

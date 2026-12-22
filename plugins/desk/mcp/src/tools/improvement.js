@@ -289,8 +289,6 @@ export async function improvement_update({ deskRoot, input, person = null, searc
       personPrefix: prefix,
       targets: matchingRefs,
       statusTextFor: () => statusLine,
-      archiveTheme: written.cards[0].plugin,
-      now,
       spawnGit,
       schedulePush,
       commit: true,

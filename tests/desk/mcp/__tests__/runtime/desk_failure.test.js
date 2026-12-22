@@ -12,7 +12,7 @@ import { doctorRuntime } from "../../../../../plugins/desk/mcp/src/tools/doctor.
 import { deskFailure } from "../../../../../plugins/desk/mcp/src/runtime/desk-failure.js"
 import { updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
-import { mkTempDeskRoot } from "../tools/_helpers.js"
+import { readFriction, mkTempDeskRoot } from "../tools/_helpers.js"
 import { osEnv } from "../_os_env.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -46,7 +46,7 @@ test("friction_add with an error_code records the failure's evidence on the desk
   const result = await friction_add({ deskRoot, input: { error_code: "desk_demo_failure" }, env })
   assert.equal(result.status, "added")
   assert.equal(result.kaizen, "candidate")
-  const entry = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
+  const entry = await readFriction(deskRoot)
   for (const part of ["Desk error `desk_demo_failure`", `Message: ${line}`, "Stack:\nError: desk_demo_failure\n    at ", "Desk version: ", "Host: ", `Desk path: ${deskRoot}`, '"blocked":true', '"reason":"auth_failed"']) {
     assert.ok(entry.includes(part), `the entry holds ${part}`)
   }
@@ -60,7 +60,7 @@ test("friction_add says so when this process holds no record of the code, and re
   const env = osEnv({ HOME: base, XDG_STATE_HOME: path.join(base, "state"), DESK_PLUGIN_ROOT: path.join(base, "no-plugin") })
   await factoryStateRoot(env)
   await friction_add({ deskRoot, input: { error_code: "desk_from_another_process", body: "The agent's own words." }, env })
-  const entry = await fs.readFile(path.join(deskRoot, "_meta", "friction.md"), "utf8")
+  const entry = await readFriction(deskRoot)
   assert.match(entry, /^The agent's own words\.\n\nDesk error `desk_from_another_process`: this process holds no record of it/u)
   assert.match(entry, /Desk version: unknown\n.*\nDesk path: .*\nRecent sync status: none recorded/u)
   await assert.rejects(friction_add({ deskRoot, input: { error_code: "desk_from_another_process", body: 7 }, env }), /`body` must be a string/u)

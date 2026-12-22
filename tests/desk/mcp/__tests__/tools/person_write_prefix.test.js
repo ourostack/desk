@@ -180,19 +180,19 @@ test("friction_add track-local person:ari → desks/ari/<track>/_friction/...", 
   assert.equal(segs[1], "ari")
   assert.equal(segs[2], "t")
   assert.equal(segs[3], "_friction")
-  assert.ok(segs[4].endsWith("slow-build.md"))
+  assert.ok(/-slow-build\.[0-9a-f]{8}\.md$/u.test(segs[4]))
   assert.ok(await exists(path.join(root, res.path)))
 })
 
-test("friction_add cross-cutting person:ari → desks/ari/_meta/friction.md", async () => {
+test("friction_add cross-cutting person:ari → desks/ari/_meta/_friction/", async () => {
   const root = await mkTempDeskRoot()
   const res = await friction_add({
     deskRoot: root,
     person: "ari",
     input: { body: "cross-cutting pain" },
   })
-  assert.equal(res.path, path.posix.join("desks", "ari", "_meta", "friction.md"))
-  assert.ok(await exists(path.join(root, "desks", "ari", "_meta", "friction.md")))
+  assert.match(res.path, /^desks\/ari\/_meta\/_friction\/[^/]+\.md$/u)
+  assert.ok(await exists(path.join(root, res.path)))
 })
 
 test("friction_add omission-compatible track values stay cross-cutting inside the person root", async () => {
@@ -203,18 +203,18 @@ test("friction_add omission-compatible track values stay cross-cutting inside th
       person: "ari",
       input: { track, body: "cross-cutting pain" },
     })
-    assert.equal(res.path, path.posix.join("desks", "ari", "_meta", "friction.md"))
+    assert.match(res.path, /^desks\/ari\/_meta\/_friction\/[^/]+\.md$/u)
     assert.ok(await exists(path.join(root, res.path)))
   }
 })
 
-test("friction_add cross-cutting person:null → byte-identical _meta/friction.md (OFF)", async () => {
+test("friction_add cross-cutting person:null → _meta/_friction/ (OFF)", async () => {
   const root = await mkTempDeskRoot()
   const res = await friction_add({
     deskRoot: root,
     input: { body: "cross-cutting pain" },
   })
-  assert.equal(res.path, path.posix.join("_meta", "friction.md"))
+  assert.match(res.path, /^_meta\/_friction\/[^/]+\.md$/u)
 })
 
 // ── lesson_add ────────────────────────────────────────────────────────────────
@@ -517,7 +517,7 @@ test("friction_add rejects an intermediate _meta symlink outside the person root
     }),
     containmentError(),
   )
-  assert.equal(await exists(path.join(outside, "friction.md")), false)
+  assert.deepEqual(await fs.readdir(outside), [])
 })
 
 test("lesson_add rejects a person root symlinked outside the desk", async () => {

@@ -305,7 +305,7 @@ async function sessionIn(top, { identity, member, env, memberFn }) {
 const TEMPLATE_FILES = {
   "AGENTS.md": "# {{alias}}'s desk\n\nThis is {{alias}}'s own desk in this Crew workspace. Agents working for {{alias}} read the root `AGENTS.md` first, then this file. Personal preferences and lessons for {{alias}}'s agents go here; a lesson for the whole team goes in the root `AGENTS.md`.\n",
   "README.md": "# {{alias}}\n\n{{alias}}'s working desk: tracks, tasks and notes. Everything here is {{alias}}'s own view unless it says otherwise.\n",
-  "_meta/friction.md": "# Friction\n\nWhat got in the way of {{alias}}'s agents, one dated entry each.\n",
+  "_meta/friction.md": "# Friction\n\nWhat got in the way of {{alias}}'s agents. Each entry is a file of its own in `_friction/`, beside this one.\n",
 }
 
 const HOME_README = {

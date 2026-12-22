@@ -8,7 +8,7 @@ import { OWNED_TOOLS, fileToolIssue, toolIssueFingerprint } from "../../../../..
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { osEnv } from "../_os_env.js"
 import { mkTempRoot } from "../_temp_roots.js"
-import { mkTempDeskRoot } from "../tools/_helpers.js"
+import { readFriction, mkTempDeskRoot } from "../tools/_helpers.js"
 
 async function scratch(run) {
   const base = await mkTempRoot("tool-issue-file-")
@@ -84,15 +84,15 @@ test("friction_add with an owned tool as plugin files the issue, opens no Desk c
   const fileIssue = async (env, options) => { seen.push(options); return { result: "filed", repo: "ourostack/m365crawl", url: "https://github.com/ourostack/m365crawl/issues/404" } }
   const result = await friction_add({ deskRoot: root, input: { about: "system", plugin: "m365crawl", title: TITLE, body: BODY }, fileIssue })
   assert.deepEqual(seen, [{ tool: "m365crawl", title: TITLE, body: BODY }])
-  assert.deepEqual(result, { status: "filed", path: "_meta/friction.md", url: "https://github.com/ourostack/m365crawl/issues/404", issue: "filed", issue_url: "https://github.com/ourostack/m365crawl/issues/404", repo: "ourostack/m365crawl" })
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /Issue for ".*" on ourostack\/m365crawl: filed at https:\/\/github\.com\/ourostack\/m365crawl\/issues\/404/u)
+  assert.deepEqual(result, { status: "filed", path: result.path, url: "https://github.com/ourostack/m365crawl/issues/404", issue: "filed", issue_url: "https://github.com/ourostack/m365crawl/issues/404", repo: "ourostack/m365crawl" })
+  assert.match(await readFriction(root), /Issue for ".*" on ourostack\/m365crawl: filed at https:\/\/github\.com\/ourostack\/m365crawl\/issues\/404/u)
 })
 
 test("friction_add keeps the paste-ready text on the desk when the issue could not be filed", async () => {
   const root = await mkTempDeskRoot()
   const fileIssue = async () => ({ result: "not_filed", reason: "no_suitable_account", repo: "ourostack/m365crawl", body: `${TITLE}\n\n${BODY}` })
   await assert.rejects(friction_add({ deskRoot: root, input: { about: "system", plugin: "m365crawl", title: TITLE, body: BODY }, fileIssue }), { code: "friction_add_issue_not_filed" })
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /not filed \(no_suitable_account\)[\s\S]*admits chats only/u)
+  assert.match(await readFriction(root), /not filed \(no_suitable_account\)[\s\S]*admits chats only/u)
 })
 
 test("invalid titles and bodies are refused before any account is asked", () => scratch(async ({ env }) => {
@@ -155,6 +155,6 @@ test("friction_add names the reason, repo and text of a filing result however mu
   const root = await mkTempDeskRoot()
   const run = (filed) => friction_add({ deskRoot: root, input: { about: "system", plugin: "m365crawl", title: TITLE, body: BODY }, fileIssue: async () => filed })
   await assert.rejects(run({ result: "no_suitable_account" }), /issue on m365crawl was not filed \(no_suitable_account\)/u)
-  assert.match(await fs.readFile(path.join(root, "_meta", "friction.md"), "utf8"), /on m365crawl: not filed \(no_suitable_account\)[\s\S]*admits chats only/u)
+  assert.match(await readFriction(root), /on m365crawl: not filed \(no_suitable_account\)[\s\S]*admits chats only/u)
   assert.equal((await run({ result: "known", repo: "ourostack/m365crawl", url: "https://github.com/ourostack/m365crawl/issues/1" })).issue, "known")
 })
