@@ -969,36 +969,37 @@ test("a reservation still counts when another process has a newer change pending
 test("processes reserving at once are each counted exactly once", () => scratch(async (env, root) => {
   const first = await reserve(env, "evaluate", at(0, 1))
   const module = new URL("../../../../../plugins/desk/mcp/src/factory/headless-ledger.js", import.meta.url).href
+  // Other jobs update the same status file while a reservation writes and acknowledges its mark.
   const script = `const module = ${JSON.stringify(module)}
-const { createHeadlessLedger } = await import(module)
-const { readStatus, updateStatus } = await import(new URL("./outbox.js", module))
-let cause
-const observe = (fn) => async (...args) => {
-  try { return await fn(...args) } catch (error) {
-    if (error instanceof Error) cause = [fn.name, error.code, error.syscall, error.message, error.stack.split("\\n")[1]]
-    throw error
-  }
-}
-const { reserveAgentLaunch } = createHeadlessLedger({ readStatus: observe(readStatus), updateStatus: observe(updateStatus) })
-const notes = (async () => {
+const { reserveAgentLaunch } = await import(module)
+const { updateStatus } = await import(new URL("./outbox.js", module))
+const worker = process.argv[1]
+async function recordProgress() {
   for (let i = 0; i < 50; i += 1) {
-    try {
-      await updateStatus(process.env, status => ({ ...status, [process.pid]: (status[process.pid] ?? 0) + 1 }))
-    } catch (error) { console.log(JSON.stringify({ note: error.message, code: error.code })) }
+    await updateStatus(process.env, status => ({ ...status, [worker]: (status[worker] ?? 0) + 1 }))
   }
-})()
-for (let round = 0; round < 5; round += 1) {
-  cause = undefined
-  const { state, token } = await reserveAgentLaunch(process.env, { kind: "evaluate", now: ${at(0, 2)} })
-  console.log(JSON.stringify({ state, revision: token?.revision, cause }))
 }
-await notes`
-  const runs = await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { env })))
-  const results = runs.flatMap(({ stdout }) => stdout.trim().split("\n").map(line => JSON.parse(line)))
-  assert.deepEqual(results.map(result => result.state), Array(20).fill("reserved"), JSON.stringify(results.filter(result => result.state !== "reserved")))
+async function reserve() {
+  for (let round = 0; round < 5; round += 1) {
+    const { state, token } = await reserveAgentLaunch(process.env, { kind: "evaluate", now: ${at(0, 2)} })
+    console.log(JSON.stringify({ state, revision: token?.revision }))
+  }
+}
+await Promise.all([recordProgress(), reserve()])`
+  const workers = ["a", "b", "c", "d"]
+  const runs = await Promise.allSettled(workers.map(worker => promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, worker], { env })))
+  const results = runs.flatMap(run => {
+    if (run.status === "rejected") throw run.reason
+    return run.value.stdout.trim().split("\n").map(line => JSON.parse(line))
+  })
+  assert.deepEqual(results.map(result => result.state), Array(20).fill("reserved"))
   assert.deepEqual(results.map(result => result.revision).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => first.token.revision + i + 1))
   assert.equal((await ledgerOf(root)).spent, 21)
-  assert.deepEqual(Object.entries(await readStatus(env)).filter(([key]) => /^\d+$/u.test(key)).map(([,count]) => count), [50, 50, 50, 50])
+  const status = await readStatus(env)
+  assert.deepEqual(workers.map(worker => status[worker]), [50, 50, 50, 50])
+  assert.equal(status.loop.agent_launch_highwater.phase, "acknowledged")
+  assert.equal(status.loop.agent_launch_highwater.spent_at_max_day, 21)
+  assert.deepEqual(await checkRequestedLaunchState(env, { now: at(0, 2) }), { state: "ok" })
 }))
 
 test("a triage qualification reserves and finishes both launches together", () => scratch(async (env, root) => {

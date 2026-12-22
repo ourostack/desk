@@ -76,7 +76,7 @@
 // stale (older than one hour) temp files swept on the next write to that
 // folder; every read-modify-write of a shared JSON file (`consent.json`,
 // `jobs-index.json`, `delivered/*.json`, `visibility.json`, `status.json`)
-// goes through `updateFileSync`: a writer that another one got ahead of
+// goes through the shared file swap: a writer that another one got ahead of
 // makes its change again on the newer text. A JSON state file that fails to parse, or parses to
 // the wrong shape, is moved aside and read as empty, and a corrupt
 // local-facts file is quarantined with reason `invalid`, rather than either
@@ -102,7 +102,7 @@ import {
 } from "./os-protect.js"
 import { EXACT, lstatExactIfPresent, sameFile } from "../util/file-identity.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
-import { readTextSync, updateFileSync } from "../util/update-file.js"
+import { readTextSync, updateFileProtected, updateFileSync } from "../util/update-file.js"
 import { freshVisibility } from "./desk-visibility.js"
 import { OWNER_SOURCE, REPO_SOURCE } from "./repo-name.js"
 import { assertWindowsAclAvailable, protectWindowsPaths } from "./windows-acl.js"
@@ -461,7 +461,13 @@ async function updateProtected(root, file, change, { platform, env, runner }) {
   const windowsBatch = []
   await ensureDirChain(path.dirname(file), root, platform, windowsBatch)
   await sweepStaleTmp(path.dirname(file))
-  const written = updateFileSync(file, change, { mode: OWNER_FILE_MODE, newestWins: true })
+  const options = { mode: OWNER_FILE_MODE, newestWins: true }
+  // A writer can replace status.json between setting its ACL and checking it. Give each candidate its own verified ACL before any writer can publish it.
+  const written = platform === "win32" && file === path.join(root, "status.json")
+    ? await updateFileProtected(file, change, staged => protectWindowsPaths(
+      [{ path: staged, kind: "file", created: true }], { env, runner, label: NAMING.label, memoize: false },
+    ), options)
+    : updateFileSync(file, change, options)
   if (written === null) return null
   await protectLeafFile(file, platform, NAMING)
   // What a swap puts in place is always a new file.

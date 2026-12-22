@@ -1,0 +1,1 @@
+On Windows, a background job could fail to reserve a launch when another job updated its status at the same time. Desk now checks that each new status file is private before sharing it with other jobs. The daily launch budget stays the same.

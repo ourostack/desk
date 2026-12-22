@@ -936,6 +936,33 @@ test("updateStatus returns the written value", () => scratch(async (env) => {
   assert.deepEqual(await readStatus(env), next)
 }))
 
+test("a Windows status change is private before another writer can build on it", () => scratch(async (env, base) => {
+  const winEnv = fakeWindowsEnv(env, base)
+  const protect = fakeWindowsRunner([])
+  const options = { platform: "win32", runner: protect }
+  const root = await factoryStateRoot(winEnv, options)
+  await updateStatus(winEnv, status => ({ ...status, count: 1 }), options)
+  let raced = false
+  const runner = async request => {
+    if (!raced && JSON.parse(request.payload).paths.some(entry => entry.kind === "file")) {
+      raced = true
+      await updateStatus(winEnv, status => ({ ...status, observed: status.count }), options)
+    }
+    return protect(request)
+  }
+  await updateStatus(winEnv, status => ({ ...status, count: status.count + 1 }), { ...options, runner })
+  assert.deepEqual(await readStatus(winEnv, options), { last_flush: {}, count: 2, observed: 1 })
+
+  const refusal = new Error("Windows could not protect this file")
+  const refuse = async request => {
+    if (JSON.parse(request.payload).paths.some(entry => entry.kind === "file")) throw refusal
+    return protect(request)
+  }
+  await assert.rejects(updateStatus(winEnv, status => ({ ...status, count: 3 }), { ...options, runner: refuse }), refusal)
+  assert.equal((await readStatus(winEnv, options)).count, 2)
+  assert.deepEqual(await fs.readdir(root), ["status.json"])
+}))
+
 test("updateStatus refuses a mutation without a last_flush object and writes nothing", () => scratch(async (env) => {
   await writeStatus(env, { note: "kept" })
   await assert.rejects(() => updateStatus(env, () => ({ note: "lost" })), /last_flush/)

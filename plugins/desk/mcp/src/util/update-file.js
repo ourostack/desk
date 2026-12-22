@@ -67,9 +67,10 @@ function finish(next, file, seen, rename) {
  * in it cannot be replaced. Whoever finds it there moves it into place, so a writer that dies leaves nothing to wait for, and one that comes
  * back late finds nothing left to move.
  */
-function swap(file, seen, text, mode, rename) {
+function* swap(file, seen, text, mode, rename) {
   const id = randomUUID()
   const mine = `${file}.${id}.tmp`
+  const staged = path.join(mine, id)
   const next = `${file}.after-${createHash("sha256").update(seen ?? "").digest("hex").slice(0, 32)}`
   // Windows answers EPERM both for a folder that is there and for one a scanner holds open: only the second is worth another try.
   const claim = (from, to) => {
@@ -80,13 +81,17 @@ function swap(file, seen, text, mode, rename) {
     }
   }
   mkdirSync(mine)
+  let claiming = false
   try {
-    writeFileSync(path.join(mine, id), text, { flush: true, mode: ifThere(() => statSync(file).mode, mode) })
+    writeFileSync(staged, text, { flush: true, mode: ifThere(() => statSync(file).mode, mode) })
+    // Once the folder has its shared name, any writer can publish this file.
+    yield staged
+    claiming = true
     renameWithRetry(mine, next, { rename: claim })
   } catch (error) {
-    ifThere(() => unlinkSync(path.join(mine, id)))
+    ifThere(() => unlinkSync(staged))
     removeEmpty(mine)
-    if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error
+    if (!claiming || (error.code !== "EEXIST" && error.code !== "ENOTEMPTY")) throw error
     finish(next, file, seen, rename)
     removeEmpty(next)
     return false
@@ -112,7 +117,29 @@ function swap(file, seen, text, mode, rename) {
  *
  * A symlink stays one, unless it leads nowhere, and a file keeps its permissions; a new file gets `mode`. `rename` is for tests.
  */
-export function updateFileSync(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
+export function updateFileSync(target, change, options) {
+  const steps = updates(target, change, options)
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+/** Like updateFileSync, but protect each candidate before another process can see it or finish the swap. */
+export async function updateFileProtected(target, change, protect, options) {
+  const steps = updates(target, change, options)
+  let step = steps.next()
+  while (!step.done) {
+    try {
+      await protect(step.value)
+    } catch (error) {
+      steps.throw(error)
+    }
+    step = steps.next()
+  }
+  return step.value
+}
+
+function* updates(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
   clearLeftovers(path.dirname(target))
   let landed = null
   let began
@@ -128,6 +155,6 @@ export function updateFileSync(target, change, { mode = 0o600, newestWins = fals
     const text = change(seen)
     if (text === null || text === seen) return landed ?? text
     began = Date.now()
-    if (swap(file, seen, text, mode, rename)) landed = text
+    if (yield* swap(file, seen, text, mode, rename)) landed = text
   }
 }
