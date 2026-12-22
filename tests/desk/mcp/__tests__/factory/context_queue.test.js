@@ -495,16 +495,16 @@ async function nextGeneration(f) {
   await writeFile(file, json(before))
   return { file, before, after }
 }
-async function atStateLock(t, f, replacement, body) {
+async function beforeStateSwap(t, f, replacement, body) {
   const file = await taskContextPath(f.env, STORE, f.work.job, "state.json")
   let changed = false
-  await withFsFault(t, { open: (original, target, ...args) => {
-    if (String(target) === `${file}.lock` && !changed) {
+  await withFsFault(t, { renameSync: (original, from, to) => {
+    if (String(to).startsWith(`${file}.after-`) && !changed) {
       changed = true
       fsNative.writeFileSync(file, json(replacement))
     }
-    return original(target, ...args)
-  } }, body, fsNative.promises)
+    return original(from, to)
+  } }, body)
   assert.equal(changed, true, "the concurrent state change must occur before the real atomic update")
 }
 
@@ -1570,7 +1570,7 @@ for (const phase of ["candidate", "privacy", "withheld"]) {
     const accepted = phase === "candidate" ? null : await acceptedCandidate(f)
     const changed = await nextGeneration(f)
     let result
-    await atStateLock(t, f, changed.after, async () => {
+    await beforeStateSwap(t, f, changed.after, async () => {
       result = phase === "candidate"
         ? await queue.acceptContextCandidate(f.env, { store: STORE, job: CONTEXT_JOB, basis: f.work.basis, bytes: json(proposed) })
         : await queue.acceptContextPrivacy(f.env, { store: STORE, job: CONTEXT_JOB, basis: f.work.basis,
@@ -1741,13 +1741,13 @@ test("preparation exhaustion before publication returns no unvalidated records",
   let elapsed = 0
   let consentReads = 0
   const plan = await withFsFault(t, {
-    readFile: (original, file, ...args) => {
+    readFileSync: (original, file, ...args) => {
       if (/[\\/]consent\.json$/u.test(String(file)) && ++consentReads === 2) elapsed = 2000
       return original(file, ...args)
     },
   }, () => queue.planContextPublication(f.env, {
     ...f.options, now: 1000, deadline: 2000, clock: () => elapsed,
-  }), fsNative.promises)
+  }))
   assert.equal(plan.deferred, true)
   assert.equal(plan.work, false)
   assert.deepEqual(plan.ready, [])
@@ -1820,11 +1820,11 @@ for (const first of ["prepare", "publish"]) test(`a refreshed publication state 
   let installedChecks = 0
   let discoveryPasses = 0
   const plan = await withFsFault(t, {
-    rename: async (original, from, to) => {
-      const result = await original(from, to)
+    renameSync: (original, from, to) => {
+      original(from, to)
       if (String(to) === stateFile) installed = true
-      return result
     },
+  }, () => withFsFault(t, {
     lstat: async (original, file, ...args) => {
       if (String(file) === stateFile && installed && !moved && ++installedChecks === 2) {
         moved = true
@@ -1838,7 +1838,7 @@ for (const first of ["prepare", "publish"]) test(`a refreshed publication state 
       if (++discoveryPasses === 1) throw Object.assign(new Error("deferred first discovery"), { code: "context_preparation_deferred" })
       return null
     },
-  }), fsNative.promises)
+  }), fsNative.promises))
   assert.equal(moved, true)
   assert.deepEqual(plan.ready, [])
 })
@@ -1854,11 +1854,11 @@ for (const code of ["context_preparation_deferred", "EIO"]) {
     let installed = false
     let faulted = false
     const run = () => withFsFault(t, {
-      rename: async (original, from, to) => {
-        const value = await original(from, to)
+      renameSync: (original, from, to) => {
+        original(from, to)
         if (String(to) === stateFile) installed = true
-        return value
       },
+    }, () => withFsFault(t, {
       readFile: (original, file, ...args) => {
         if (String(file) === stateFile && installed && !faulted) {
           faulted = true
@@ -1866,7 +1866,7 @@ for (const code of ["context_preparation_deferred", "EIO"]) {
         }
         return original(file, ...args)
       },
-    }, () => queue.planContextPublication(f.env, { ...f.options, now: 1000 }), fsNative.promises)
+    }, () => queue.planContextPublication(f.env, { ...f.options, now: 1000 }), fsNative.promises))
     if (code === "EIO") await assert.rejects(run(), { code })
     else {
       const plan = await run()
@@ -1906,18 +1906,17 @@ for (const code of [null, "context_preparation_deferred", "synthetic_source_fail
     const stateFile = await taskContextPath(f.env, STORE, f.work.job, "state.json")
     let reads = 0
     let discoveryPasses = 0
-    const run = () => withFsFault(t, {
-      readFile: (original, file, ...args) => {
-        if (String(file) === stateFile && ++reads === 2 && code !== null) throw Object.assign(new Error(code), { code })
-        return original(file, ...args)
-      },
-    }, () => queue.planContextPublication(f.env, {
+    const secondRead = (original, file, ...args) => {
+      if (String(file) === stateFile && ++reads === 2 && code !== null) throw Object.assign(new Error(code), { code })
+      return original(file, ...args)
+    }
+    const run = () => withFsFault(t, { readFileSync: secondRead }, () => withFsFault(t, { readFile: secondRead }, () => queue.planContextPublication(f.env, {
       ...f.options, now: 1000,
       readRemote: () => {
         if (++discoveryPasses === 1) throw Object.assign(new Error("deferred first discovery"), { code: "context_preparation_deferred" })
         return null
       },
-    }), fsNative.promises)
+    }), fsNative.promises))
     if (code === "synthetic_source_failure") await assert.rejects(run(), { code })
     else {
       const plan = await run()
@@ -2275,13 +2274,13 @@ test("prevalidated task groups cannot prepare new inputs after the prose policy 
   assert.deepEqual(await queue.listContextWork(f.env, { store: STORE }), [])
 })
 
-test("an atomic send cannot overwrite a different valid publication receipt written before it acquires the lock", async (t) => {
+test("an atomic send cannot overwrite a different valid publication receipt written before its own lands", async (t) => {
   const f = await reviewed()
   const before = await storedState(f)
   await queue.saveContextSent(f.env, STORE, [f.item], 102)
   const winner = await storedState(f)
   await writeFile(await taskContextPath(f.env, STORE, CONTEXT_JOB, "state.json"), json(before))
-  await atStateLock(t, f, winner, () => queue.saveContextSent(f.env, STORE, [f.item], 101))
+  await beforeStateSwap(t, f, winner, () => queue.saveContextSent(f.env, STORE, [f.item], 101))
   assert.deepEqual(await storedState(f), winner)
   const plan = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
   assert.deepEqual([...plan.prs], [102])
@@ -2295,7 +2294,7 @@ test("refusal accounting preserves a newer publication receipt and retries the s
   const winner = await storedState(f)
   await writeFile(await taskContextPath(f.env, STORE, CONTEXT_JOB, "state.json"), json(before))
   const plan = { refusedPrs: new Set([101]) }
-  await atStateLock(t, f, winner, () => assert.rejects(
+  await beforeStateSwap(t, f, winner, () => assert.rejects(
     queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000),
     /context_publication_changed/u,
   ))

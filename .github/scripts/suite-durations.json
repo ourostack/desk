@@ -183,7 +183,7 @@
   "factory/loop_status_reset.test.js": 3.6,
   "factory/marker.test.js": 0.7,
   "factory/marker_identity.test.js": 1.6,
-  "factory/marker_lock.test.js": 25.3,
+  "factory/marker_end.test.js": 25.3,
   "factory/mirror_step.test.js": 1.3,
   "factory/os_protect.test.js": 0.3,
   "factory/outbox.test.js": 21.3,
