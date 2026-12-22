@@ -539,3 +539,44 @@ test("damaged vectors leave the shared index alone: searches and recall answer b
   assert.equal(await inode(), before)
   assert.equal(engine.searchStatus().sections_ready, 0)
 })
+
+test("an index that fails while recall waits for the model, or during a refresh, is rebuilt before it is used", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/notes.md": "# Soup\n\nBarley soup.\n" })
+  assert.equal(spawnSync("git", ["init", "-q", deskRoot]).status, 0)
+  let release
+  const engine = engineFor(t, deskRoot, { modelWaitMs: 60_000, watch: () => ({ close() {} }), loadModel: () => new Promise((resolve) => { release = resolve }) })
+  await engine.lexical({ query: "soup" })
+  let onPrepare = () => {}
+  const prepare = Database.prototype.prepare
+  t.mock.method(Database.prototype, "prepare", function (sql, ...args) {
+    onPrepare(sql)
+    return prepare.call(this, sql, ...args)
+  })
+  const failOnce = (start) => (sql) => {
+    if (!sql.startsWith(start)) return
+    onPrepare = () => {}
+    throw Object.assign(new Error("database disk image is malformed"), { code: "SQLITE_CORRUPT" })
+  }
+
+  const recall = engine.semantic({ kind: "recall", topic: "soup" })
+  await until(() => release !== undefined)
+  onPrepare = failOnce("SELECT path, hash, ")
+  engine.noteChange("food/task-b/notes.md")
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  release(null)
+  assert.deepEqual((await recall).results.map((result) => result.path), ["food/task-b/notes.md"])
+
+  // Status finds the damage while a full refresh, its reading done, asks Git for dates.
+  let status
+  onPrepare = (sql) => {
+    if (sql.startsWith("DELETE FROM docs")) setImmediate(() => {
+      onPrepare = failOnce("SELECT COUNT(DISTINCT text_hash)")
+      status = engine.searchStatus()
+    })
+  }
+  engine.noteChange(".gitignore")
+  assert.equal((await engine.lexical({ query: "soup" })).results.length, 1)
+  assert.equal(status.state, "index_unavailable")
+  assert.notEqual(engine.searchStatus().state, "index_unavailable")
+  release(null)
+})

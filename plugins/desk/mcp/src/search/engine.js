@@ -290,6 +290,7 @@ export function createSearchEngine(options) {
   // Whether searches can go on from the files; the index is then read again in full.
   function noteFailure(error) {
     if (!recoverableIndexFailure(error)) return false
+    recoveryGeneration += 1
     indexFailure = error.code
     directFiles = false
     dirty = true
@@ -299,7 +300,7 @@ export function createSearchEngine(options) {
   }
 
   async function current() {
-    if (!built || dirty || watcherFailed || db === null) await refresh()
+    if (!built || dirty || watcherFailed || db === null || refreshing !== null) await refresh()
   }
 
   function ensureModel() {
@@ -387,7 +388,7 @@ export function createSearchEngine(options) {
   // Answers an exact-word request from the desk's files after the index failed with `error`.
   async function fromFiles(request, error) {
     if (!noteFailure(error)) throw error
-    const generation = ++recoveryGeneration
+    const generation = recoveryGeneration
     const result = await directLexicalSearch({ ...request, deskRoot }, { strict: true })
     if (generation === recoveryGeneration) directFiles = true
     return result
@@ -454,6 +455,8 @@ export function createSearchEngine(options) {
     const loading = modelWithin(modelWaitMs)
     await current()
     await loading
+    // The index may have changed or failed while the model loaded.
+    await current()
     embedInBackground()
     if (model === null) {
       return { topic, results: await exactWords(topic, scope, limit, effectiveNow), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
@@ -462,9 +465,9 @@ export function createSearchEngine(options) {
     // The rankings, fused by reciprocal rank: a document strong on meaning, on exact words and in its file name rises
     // above one strong on only one of them, and exact words also cover sections that have no vector yet.
     const pool = Math.max(limit * 5, 50)
+    const { pending, total } = sectionCounts()
     const rankings = [rankByMeaning(model.embed(topic), sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow)]
     const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit)
-    const { pending, total } = sectionCounts()
     if (pending === 0) return { topic, results, search_mode: "meaning" }
     return { topic, results, search_mode: "meaning_and_exact_words", note: SEARCH_WORDING.recallPreparing(pending, total) }
   }

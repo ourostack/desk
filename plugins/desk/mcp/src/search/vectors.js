@@ -2,7 +2,7 @@
 // unchanged text is never embedded again. Several sessions on one desk may write it at once; a vector for a text is the
 // same whoever writes it, so the first write wins.
 import Database from "../db/sqlite.js"
-import { existsSync, mkdirSync, renameSync } from "node:fs"
+import { existsSync, mkdirSync, renameSync, statSync } from "node:fs"
 import * as path from "node:path"
 
 export function vectorsDbPath(stateDir) {
@@ -29,55 +29,73 @@ function toFloat32(bytes) {
   return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
 }
 
-/** Opens the SQLite-backed store for `model` without eagerly loading all vectors into RAM. A damaged file is moved aside and a fresh store is started. */
+const damaged = (error) => /^SQLITE_(?:NOTADB|CORRUPT)/u.test(error.code)
+
+/** Opens the SQLite-backed store for `model` without eagerly loading all vectors into RAM. A damaged file, found now or by a later read or save, is moved aside and a fresh store is started. */
 export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
   mkdirSync(stateDir, { recursive: true })
   const file = vectorsDbPath(stateDir)
-  let db
-  try {
+  const fileId = () => statSync(file, { bigint: true, throwIfNoEntry: false })?.ino
+  let db, openedFile, statements
+
+  function open() {
     db = openDatabase(file)
-  } catch (error) {
-    if (error.code !== "SQLITE_NOTADB" && error.code !== "SQLITE_CORRUPT") throw error
+    openedFile = fileId()
+    statements = {
+      has: db.prepare("SELECT 1 FROM vectors WHERE model = ? AND text_hash = ?"),
+      get: db.prepare("SELECT embedding FROM vectors WHERE model = ? AND text_hash = ?"),
+      insert: db.prepare("INSERT OR IGNORE INTO vectors (model, text_hash, embedding) VALUES (?, ?, ?)"),
+    }
+  }
+
+  function startFresh() {
     const aside = `${file}.corrupt-${now()}`
     for (const suffix of ["", "-wal", "-shm"]) if (existsSync(file + suffix)) renameSync(file + suffix, aside + suffix)
-    db = openDatabase(file)
+    open()
   }
-  const hasStmt = db.prepare("SELECT 1 FROM vectors WHERE model = ? AND text_hash = ?")
-  const getStmt = db.prepare("SELECT embedding FROM vectors WHERE model = ? AND text_hash = ?")
-  const keysStmt = db.prepare("SELECT text_hash FROM vectors WHERE model = ?").pluck()
-  const countStmt = db.prepare("SELECT COUNT(*) FROM vectors WHERE model = ?").pluck()
-  const insert = db.prepare("INSERT OR IGNORE INTO vectors (model, text_hash, embedding) VALUES (?, ?, ?)")
-  const save = db.transaction((entries) => {
-    for (const [hash, vector] of entries) insert.run(model, hash, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength))
-  })
-  // A vector that cannot be read is one Desk does not have: exact words cover its section.
-  const read = (statement, hash) => {
+
+  function repairing(work) {
     try {
-      return statement.get(model, hash)
+      return work()
+    } catch (error) {
+      if (!damaged(error)) throw error
+      // Another session may have started a fresh file already.
+      const replaced = openedFile !== fileId()
+      db.close()
+      if (replaced) open()
+      else startFresh()
+      return work()
+    }
+  }
+
+  // A vector that cannot be read is one Desk does not have: exact words cover its section.
+  function read(name, hash) {
+    try {
+      return repairing(() => statements[name].get(model, hash))
     } catch {
       return undefined
     }
   }
-  const vectors = {
-    has(hash) {
-      return read(hasStmt, hash) !== undefined
-    },
-    get(hash) {
-      const row = read(getStmt, hash)
-      return row === undefined ? undefined : toFloat32(row.embedding)
-    },
-    keys() {
-      return keysStmt.iterate(model)
-    },
-    get size() {
-      return countStmt.get(model)
-    },
+
+  try {
+    open()
+  } catch (error) {
+    if (!damaged(error)) throw error
+    startFresh()
   }
   return {
-    vectors,
+    vectors: {
+      has: (hash) => read("has", hash) !== undefined,
+      get(hash) {
+        const row = read("get", hash)
+        return row === undefined ? undefined : toFloat32(row.embedding)
+      },
+    },
     /** Saves `[textHash, Float32Array]` pairs directly to SQLite. */
     save(entries) {
-      save(entries)
+      repairing(() => db.transaction(() => {
+        for (const [hash, vector] of entries) statements.insert.run(model, hash, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength))
+      })())
     },
     close() {
       db.close()
