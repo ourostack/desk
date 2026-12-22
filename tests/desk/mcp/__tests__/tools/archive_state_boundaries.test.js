@@ -191,6 +191,17 @@ test("a commit on a detached HEAD is refused before the move",async () => {
   assert.ok(await fs.stat(f.source))
 })
 
+test("a branch Git cannot name after preflight is refused before the move",async () => {
+  const f = await archiveFixture()
+  let armed = false
+  const state = await prepare(f,{spawnGit:(command,args,options) => armed && args.includes("symbolic-ref")
+    ? { status:null,stdout:null,stderr:null,error:new Error("CONTROLLED_SPAWN_FAILURE") }
+    : spawnSync(command,args,options)})
+  armed = true
+  await assert.rejects(state.atUse(),/HEAD changed/u)
+  assert.ok(await fs.stat(f.source))
+})
+
 for (const when of ["while it is checked","after it is rewritten"])
   test(`a commit to a file whose links the archive rewrites is never reverted when it lands ${when}`,async () => {
     const f = await archiveFixture(), key = "t/linked.md", file = path.join(f.root,key)
