@@ -347,6 +347,7 @@ const independentReview = read("plugins/desk/skills/independent-review/SKILL.md"
 test("standalone review admits the Superpowers reviewer without RoboRev and routes child implementers to their parent", () => {
   assert.match(independentReview, /main agent.*superpowers:requesting-code-review.*fresh subagent.*without RoboRev/iu)
   assert.match(independentReview, /child.*implement.*review brief.*authorized parent/iu)
+  assert.match(independentReview, /child.*reviewer.*review.*yourself.*do not delegate/iu)
 })
 
 test("independent-review requires a terminal exact-commit source=post_commit disposition from the same implementation owner", () => {

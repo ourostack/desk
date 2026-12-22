@@ -13,7 +13,7 @@ The reviewer uses the current candidate on its channel, the task branch as it st
 
 ## Arrange independent review
 
-If you're a child implementing the change, return the review brief and evidence to your authorized parent to arrange review.
+If you're a child implementing the change, return the review brief and evidence to your authorized parent to arrange review. If you're the child reviewer, review the change yourself and report your findings. Do not delegate the review again.
 
 As the main agent, honor any requirement for a specific reviewer or human approval. Otherwise, when delegation is authorized and the host supports it, use `superpowers:requesting-code-review` to dispatch a fresh subagent that didn't write the change. This reviewer is admitted without RoboRev. Wait for its report on the current candidate.
 
