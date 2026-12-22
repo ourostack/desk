@@ -10,12 +10,13 @@ test("a changed file is instrumented once for a whole coverage run, and any othe
   const cwd = await mkTempRoot("desk-coverage-loader-")
   const reportDir = path.join(cwd, "report")
   mkdirSync(reportDir)
+  writeFileSync(path.join(cwd, "changed.js"), "")
   const outer = process.env.NYC_CONFIG
   const from = process.cwd()
   t.after(() => { process.chdir(from); if (outer === undefined) delete process.env.NYC_CONFIG; else process.env.NYC_CONFIG = outer })
   // The coverage run's own folder, where Babel finds its plugins.
   process.chdir(fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url)))
-  process.env.NYC_CONFIG = JSON.stringify({ cwd, include: ["changed.js"], exclude: [], extension: [".js"], excludeNodeModules: true, reportDir })
+  process.env.NYC_CONFIG = JSON.stringify({ cwd, include: ["changed*.js"], exclude: [], extension: [".js"], excludeNodeModules: true, reportDir: "report" })
   const { load } = await import("../../../../../tools/desk-build/coverage/loader.js")
   const configured = process.env.NYC_CONFIG
   delete process.env.NYC_CONFIG

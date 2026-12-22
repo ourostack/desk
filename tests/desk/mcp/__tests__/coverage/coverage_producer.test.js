@@ -161,14 +161,13 @@ function runProducerFixture(t, { complete, includeUnexecuted = false, viaChild =
     // The maintained registration pair: the instrumentation hook plus the repository's own format hook, copied as is, which gives the source-pinned TypeScript leaves a format the hook will instrument and lets Node strip a leaf the change does not require.
     if (offlineRegistration) writeSource("evals/offline/__tests__/helpers/coverage-format.mjs", readFileSync(path.join(realRepoRoot, "evals/offline/__tests__/helpers/coverage-format.mjs"), "utf8"))
     if (offlineRegistration) writeSource("evals/offline/__tests__/helpers/register-coverage.mjs", [
-      'import { createRequire, register } from "node:module"',
+      'import { register } from "node:module"',
       'import path from "node:path"',
       'import { fileURLToPath, pathToFileURL } from "node:url"',
       'const repository = fileURLToPath(new URL("../../../../", import.meta.url))',
-      "const require = createRequire(path.join(process.env.OFFLINE_COVERAGE_PACKAGE_ROOT, \"package.json\"))",
       "const option = `--import=${import.meta.url}`",
       'if (!(process.env.NODE_OPTIONS || "").includes(option)) process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ""} ${option}`.trim()',
-      'register(pathToFileURL(require.resolve("@istanbuljs/esm-loader-hook")).href)',
+      `register(${JSON.stringify(pathToFileURL(path.join(realRepoRoot, "tools/desk-build/coverage/loader.js")).href)})`,
       'register(new URL("./coverage-format.mjs", import.meta.url), {',
       '  data: { urls: ["src/subject.ts"].map(filename => pathToFileURL(path.join(repository, "evals/offline/vendor/gauntlet", filename)).href) },',
       "})",

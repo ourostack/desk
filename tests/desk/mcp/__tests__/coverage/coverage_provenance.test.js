@@ -231,12 +231,12 @@ test("the offline registration helper leaves a migration Detect child uninstrume
   const dir = mkdtempSync(path.join(tmpdir(), "desk-offline-registration-"))
   t.after(() => removeTreeSync(dir))
   const detect = spawnSync(process.execPath, ["--input-type=module", "-e", "import(process.argv[1]).then(() => console.log(process.env.NODE_OPTIONS ?? \"\"))", helper, "--detect"], {
-    env: { PATH: process.env.PATH, OFFLINE_COVERAGE_PACKAGE_ROOT: mcpRoot, DESK_PLUGIN_ROOT: dir }, encoding: "utf8",
+    env: { PATH: process.env.PATH, DESK_PLUGIN_ROOT: dir }, encoding: "utf8",
   })
   assert.equal(detect.status, 0, detect.stderr)
   assert.doesNotMatch(detect.stdout, /register-coverage\.mjs/u, "a Detect child neither re-adds the helper to NODE_OPTIONS nor registers the hooks")
   const other = spawnSync(process.execPath, ["--input-type=module", "-e", "import(process.argv[1]).then(() => console.log(process.env.NODE_OPTIONS ?? \"\"))", helper], {
-    env: { PATH: process.env.PATH, OFFLINE_COVERAGE_PACKAGE_ROOT: mcpRoot, DESK_PLUGIN_ROOT: dir }, encoding: "utf8",
+    env: { PATH: process.env.PATH, DESK_PLUGIN_ROOT: dir }, encoding: "utf8",
   })
   assert.equal(other.status, 0, other.stderr)
   assert.match(other.stdout, /--import=\S*register-coverage\.mjs/u, "any other process is still instrumented")
@@ -260,13 +260,12 @@ test("the offline registration helper registers neither hook for a migration Det
   copy("tools/desk-build/coverage/detect-child.js")
   const recorder = name => `import { appendFileSync } from "node:fs"\nexport function initialize() { appendFileSync(${JSON.stringify(marker)}, "${name}\\n") }\n`
   put(`${helperDir}/coverage-format.mjs`, recorder("format"))
-  put("pkg/package.json", JSON.stringify({ name: "fake-package-root", type: "module" }))
-  put("pkg/node_modules/@istanbuljs/esm-loader-hook/package.json", JSON.stringify({ name: "@istanbuljs/esm-loader-hook", type: "module", exports: "./index.js" }))
-  put("pkg/node_modules/@istanbuljs/esm-loader-hook/index.js", recorder("instrumentation"))
+  put("tools/desk-build/package.json", JSON.stringify({ type: "module" }))
+  put("tools/desk-build/coverage/loader.js", recorder("instrumentation"))
   const registered = (argv) => {
     rmSync(marker, { force: true })
     const run = spawnSync(process.execPath, ["--import", pathToFileURL(helper).href, put("script.mjs", ""), ...argv], {
-      env: { PATH: process.env.PATH, OFFLINE_COVERAGE_PACKAGE_ROOT: path.join(dir, "pkg"), DESK_PLUGIN_ROOT: dir }, encoding: "utf8",
+      env: { PATH: process.env.PATH, DESK_PLUGIN_ROOT: dir }, encoding: "utf8",
     })
     assert.equal(run.status, 0, run.stderr)
     return existsSync(marker) ? readFileSync(marker, "utf8").split("\n").filter(Boolean).sort() : []

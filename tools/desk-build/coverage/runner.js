@@ -503,7 +503,6 @@ function runInstrumentedTests({
       // Ordinary Node descendants do not inherit the parent's execArgv.
       NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${registrationUrl}`.trim(),
       NODE_PATH: [path.join(defaultMcpRoot, "node_modules"), env.NODE_PATH].filter(Boolean).join(path.delimiter),
-      ...(offline.registrationPath ? { OFFLINE_COVERAGE_PACKAGE_ROOT: defaultMcpRoot } : {}),
       DESK_COVERAGE_RUNNER_CHILD: "1",
       // The reporter owns this file; a second destination stream would truncate or retain an old inode.
       DESK_COVERAGE_TIMINGS_PATH: timingsPath ?? "",
