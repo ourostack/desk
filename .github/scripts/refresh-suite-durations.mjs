@@ -48,11 +48,19 @@ function refresh({ workflow, artifacts, table, root }, { gh, repo, count, dryRun
   const name = path.basename(table)
   if (ids.length === 0) return { changed: false, summary: `${name}: no successful full main run of ${workflow} to measure; unchanged.` }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "suite-durations-"))
-  for (const id of ids) gh("run", "download", String(id), "--repo", repo, "--pattern", artifacts, "--dir", path.join(work, String(id)))
+  const measuredIds = ids.filter((id) => {
+    try {
+      gh("run", "download", String(id), "--repo", repo, "--pattern", artifacts, "--dir", path.join(work, String(id)))
+      return true
+    } catch (error) {
+      console.log(`::warning::${name}: skipped run ${id}, whose artifacts could not be downloaded (they may have expired): ${error.message}`)
+      return false
+    }
+  })
   const previous = JSON.parse(fs.readFileSync(table, "utf8"))
   const next = refreshTable([work], root, previous)
   const moved = movedFiles(previous, next)
-  const measured = `${name}: measured ${ids.length} runs (${ids.join(", ")})`
+  const measured = `${name}: measured ${measuredIds.length} runs (${measuredIds.join(", ")})`
   if (moved.length === 0) return { changed: false, summary: `${measured}; no file moved by ${MIN_SECONDS}s and ${MIN_FRACTION * 100}% or more, so it is unchanged.` }
   if (!dryRun) fs.writeFileSync(table, JSON.stringify(next, null, 1) + "\n")
   return { changed: true, summary: `${measured}; ${moved.length} files moved: ${moved.slice(0, 10).join(", ")}${moved.length > 10 ? ", ..." : ""}.` }

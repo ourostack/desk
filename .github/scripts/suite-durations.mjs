@@ -1,6 +1,6 @@
-// Keeps the shard duration table (suite-durations.json) honest.
+// Keeps the shard duration tables honest: suite-durations.json (the Windows suite, the default here) and tools/desk-build/config/coverage-shards.json, whose names are relative to the repository root.
 // Usage:
-//   node suite-durations.mjs refresh <folder>... [--tests-root <folder>] [--table <file>]   take the median of the per-file times in every results.json found under the folders into the table
+//   node suite-durations.mjs refresh <folder>... [--tests-root <folder>] [--table <file>]   take the median of the per-file times in every results.json or timings.json found under the folders into the table
 //   node suite-durations.mjs check [--tests-root <folder>] [--table <file>] [--strict]       fail on an entry that is not a positive number; --strict also fails for a test file the table lacks (an entry for a file that is gone only warns)
 // The folders are what `gh run download <run> -p "windows-standard-shard-*"` produces. Use several runs: the median ignores a single slow one.
 import fs from "node:fs"
@@ -66,6 +66,7 @@ export function refreshTable(folders, root = defaultTests, previous = { files: {
     const seen = samples.get(file)
     files[file] = seen ? Math.round(median(seen) * 10) / 10 : previous.files[file]
   }
+  if (Object.keys(files).length === 0) throw new Error(`none of the measured files exist under ${root}; pass the folder their names are relative to as --tests-root`)
   return {
     note: previous.note,
     generated: new Date().toISOString().slice(0, 10),
