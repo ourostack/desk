@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1396 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1301, moved by Ouro Current.
+
+Two improvement card claims made at the same moment on Windows no longer fail with `EPERM`. One claim could still be reading a card while another tried to replace it, and Windows refuses the rename while a reader has the file open. Each card read now closes before another claim starts its swap. The size and no-follow checks, the atomic swap and the retry policy are unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1395 — 2026-12-22
 
 `task_archive` now finishes on a desk other sessions are committing to. It used to stop with "HEAD changed after preflight" whenever any commit landed while it worked, so a big task folder on a busy desk might never archive, or could be left moved but not committed. It now carries on past a commit that left the archived task, its track card and the links it rewrites alone. It still refuses when a commit changed one of those or the desk switched branches.
