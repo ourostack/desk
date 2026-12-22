@@ -219,6 +219,7 @@ export async function resolveSuperpowersContext(input) {
       "Write down the exact path of everything you create when you create it. Delete only those paths, each by that exact path written out in full in the delete command, never through a shell variable or a command substitution; leave anything else in place and list it in your return.",
       "Respect cleanup restrictions even for throwaway files. If rm is forbidden or needs approval, leave the file in your scratch folder and report its path. Record each process you start and give it a deadline. Stop only your own process by exact PID after rechecking its identity. Never use pkill, killall or pattern kills. Verify exit or report cleanup_pending.",
       "on return list every created worktree and branch, its exact repository/path/ref, current state, owner and verified disposition in the mapped Resources record; close out only exact-owned safe resources through desk:git-hygiene",
+      "when you change something people or agents use (a screen, an email, a command, an MCP tool, an error), follow desk:work-orchestration \"Every seat\" and return the evidence of walking it for real; unit tests alone are not a walk",
       sessionRule(process.env),
       VISUAL_PROOF_RULE,
     ],
