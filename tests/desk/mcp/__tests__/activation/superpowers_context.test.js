@@ -99,6 +99,7 @@ test("Superpowers context prints exact paths without introducing a second progre
       "Write down the exact path of everything you create when you create it. Delete only those paths, each by that exact path written out in full in the delete command, never through a shell variable or a command substitution; leave anything else in place and list it in your return.",
       "Respect cleanup restrictions even for throwaway files. If rm is forbidden or needs approval, leave the file in your scratch folder and report its path. Record each process you start and give it a deadline. Stop only your own process by exact PID after rechecking its identity. Never use pkill, killall or pattern kills. Verify exit or report cleanup_pending.",
       "on return list every created worktree and branch, its exact repository/path/ref, current state, owner and verified disposition in the mapped Resources record; close out only exact-owned safe resources through desk:git-hygiene",
+      "when you change something people or agents use (a screen, an email, a command, an MCP tool, an error), follow desk:work-orchestration \"Every seat\" and return the evidence of walking it for real; unit tests alone are not a walk",
       sessionRule(process.env),
       "Capture visual proof as you go: whenever the work touches something a person sees (a screen, a setting before and after, an agent's reply, a refusal, an error, a result), save bounded screenshots, never secrets or private content, into your own folder `evidence/<brief name>/` beside your brief file, named after the brief file without its extension (or, when the brief is not a file, `evidence/<a short name for your assignment>/` in the task's desk folder), so children whose briefs share a folder never overwrite each other's files, and return an Evidence list beside Resources that names each file and what it shows, or says why nothing was visible. Capture the real running surface; never fabricate an HTML or SVG card, fake window chrome or a text-in-box slide, and say so when a real capture is not possible. For multi-surface or state-backed UI changes, drive privacy-safe synthetic events through the real engine and store path (a hand-authored projection mock cannot prove engine-to-view consistency), include a full-window or surrounding-context capture beside any detail crop, and pair captures with deterministic DOM assertions checking cross-surface agreement and clean human-facing copy. A brief's silence never waives this.",
     ],
@@ -560,7 +561,7 @@ test("a task path that is not exactly track and slug omits the Desk-Task rule an
     const { briefRules } = await resolve(moved)
     assert.equal(briefRules.some((rule) => rule.startsWith("Desk-Task:")), false, segments.join("/"))
     assert.equal(briefRules.some((rule) => rule.includes("task_focus")), false, segments.join("/"))
-    assert.equal(briefRules.length, 10)
+    assert.equal(briefRules.length, 11)
     assert.ok(briefRules.some((rule) => rule.includes("exact PID") && rule.includes("throwaway files")))
   }
 })
