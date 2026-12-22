@@ -147,6 +147,26 @@ test("a change that is gone when the file is read again is made again, unless th
   assert.equal(readFileSync(record, "utf8"), "theirs\n")
 })
 
+test("a writer that sleeps past ten minutes with its change cleared away never says it was written", async (t) => {
+  const { dir, file } = await setUp("now\n")
+  let clock = Date.now()
+  t.mock.method(Date, "now", () => clock)
+  // The laptop sleeps right after the change is claimed, and another writer in the folder clears it before this one wakes.
+  const sleepy = () => {
+    let moves = 0
+    return (from, to) => {
+      renameSync(from, to)
+      if (++moves > 1) return
+      clock += 11 * 60 * 1000
+      updateFileSync(path.join(dir, "other"), (text) => `${text ?? ""}x\n`)
+    }
+  }
+  assert.throws(() => updateFileSync(file, add("late"), { newestWins: true, rename: sleepy() }), { code: "change_expired" })
+  assert.equal(readFileSync(file, "utf8"), "now\n")
+  updateFileSync(file, add("late"), { rename: sleepy() })
+  assert.deepEqual(lines(file), ["late", "now"], "a change that is checked after writing is made again")
+})
+
 test("a change of null, or one the file already holds, writes nothing", async () => {
   const { file } = await setUp("one\n")
   const rename = () => assert.fail("nothing is written")
