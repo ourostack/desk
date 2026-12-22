@@ -149,6 +149,7 @@ test("task_create refuses an unexplained pause before creating or focusing a car
     undefined, {}, { operator_words: "  " }, { operator_words: "we’ll get there eventually" },
     { operator_words: "Don't pause, keep going." }, { blocker: {} }, { blocker: { url: "not a URL" } },
     { operator_words: "Can you pause this video?" }, { operator_words: "Don't put this on hold" },
+    { operator_words: "Hold off on launching; keep going on the guide" },
     { blocker: { explanation: "I'll wait" } }, { blocker: { error: "we'll get there eventually" } },
     { operator_words: "Pause this.", blocker: { error: "Permission denied" } },
   ]) {

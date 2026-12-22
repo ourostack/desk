@@ -508,6 +508,7 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { status: "paused", pause_reason: { operator_words: "we'll get there eventually" } },
     { status: "paused", pause_reason: { operator_words: "Don't put this on hold" } },
     { status: "paused", pause_reason: { operator_words: "Can you pause this video?" } },
+    { status: "paused", pause_reason: { operator_words: "Hold off on launching; keep going on the guide" } },
     { status: "paused", pause_reason: { blocker: "waiting" } },
     { status: "paused", pause_reason: { blocker: { error: " " } } },
     { status: "paused", pause_reason: { blocker: { id: "later" } } },
@@ -562,6 +563,9 @@ test("task_update preserves a pause through notes, clears it on resume and never
   assert.equal((await readFront(file)).data.pause_reason, undefined)
   await assert.rejects(update({ status: "paused" }), /pause_reason/u)
   assert.equal((await readFront(file)).data.status, "processing")
+  const request = { operator_words: "Pause this while I review" }
+  await update({ status: "paused", pause_reason: request })
+  assert.deepEqual((await readFront(file)).data.pause_reason, request)
 })
 
 test("task_update needs no delivery evidence for a transition to any status other than `done`, including `cancelled`", async () => {
