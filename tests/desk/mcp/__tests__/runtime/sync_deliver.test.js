@@ -1544,6 +1544,17 @@ test("#2187 / #2674: deliver fails closed as pending_unreadable with scrubbed ex
   assert.doesNotMatch(outcome.error, /alice|secret-desk/u)
 })
 
+test("a timed-out rev-list can exit zero with partial stdout; neither it nor a truncated id is a pending list (#2989)", async () => {
+  const { desk } = await mkShared()
+  await commit(desk, "tasks/a.md", "a\n", "a")
+  const first = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(desk, "tasks/b.md", "b\n", "b")
+  for (const [error, stdout] of [[{ code: "ETIMEDOUT" }, `${first}\n`], [null, `${first}\nabc`], [null, "abc\n"]]) {
+    const spawnGit = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 0, error, stdout, stderr: "" }))
+    assert.equal(undeliveredCommits({ root: desk, spawnGit }), null)
+  }
+})
+
 test("#2674: deliver compares against the fetched onto commit so detaching HEAD or switching branches during fetch still delivers without moving the new HEAD", async () => {
   for (const switchDuringFetch of [
     (desk) => git(desk, ["checkout", "-q", "--detach", "HEAD"]),

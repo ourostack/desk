@@ -589,7 +589,7 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
     : "fetched upstream, then failed to list remaining local commits before replay or push"
 }
 
-async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved }) {
+async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead }) {
   let pushedAt = null
   let deliveredCount = 0
   let deliveredPathsCount = 0
@@ -787,9 +787,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (clearedQuarantine ? [] : fallbackBlocking)
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
+    // After both local reads time out, let the worker back off and fetch again. Keep the count unknown
+    // throughout; report the original failure if the worker has no attempts left.
+    const reason = outcome.pendingReadTimedOut && retryPendingRead ? "deadline" : outcome.reason
     return recordBlocked({
       root, env, spawnGit, fileProblem, pushedAt,
-      reason: outcome.state === "failed" ? outcome.reason : "conflict",
+      reason: outcome.state === "failed" ? reason : "conflict",
       paths,
       blocking,
       error: outcome.error ?? null,
@@ -891,7 +894,7 @@ export async function runPushWorker(options) {
   const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS
   const sleep = (options.clock ?? REAL_CLOCK).sleep
   for (let attempt = 0; ; attempt += 1) {
-    const result = await pushRounds(options)
+    const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length })
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     if (result?.result !== "blocked") return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
@@ -929,7 +932,7 @@ async function pushRounds(options) {
 
 async function pushRound({
   root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, spawnGit = spawnSync, clock = REAL_CLOCK, fileProblem = queueDeskProblemFiling,
-  stderr = process.stderr, quietMs, maxWaitMs, publicationClock,
+  stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead,
 }) {
   try {
     assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
@@ -955,7 +958,7 @@ async function pushRound({
   const logs = commitWaitingLogs(root, spawnGit)
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }
-  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved: (head) => { observedHead = head } })
+  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, onHeadObserved: (head) => { observedHead = head } })
   return { result, logs, observedHead }
 }
 

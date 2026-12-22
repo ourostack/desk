@@ -887,6 +887,68 @@ test("pending_unreadable retains bounded scrubbed Git detail and truthfully repo
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).error, status.error)
 })
 
+test("after both post-fetch reads time out, the worker backs off and rechecks both tips before replay (#2989)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  const elsewhere = await mkClone(origin, "b", { trackMain: true })
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  const first = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  await writeAndCommit(cloneA, "second.md", "second\n", "second")
+  const files = []
+  let recovered = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!recovered && args.includes("--cherry-pick") && !args.at(-1).includes("@{u}")) {
+      return { status: null, signal: "SIGTERM", stdout: `${first}\n`, stderr: "", error: { code: "ETIMEDOUT" } }
+    }
+    if (args.includes("push") || args.includes("cherry-pick")) assert.ok(recovered, "no delivery from partial output")
+    return spawnSync(cmd, args, opts)
+  }
+  const clock = { sleep: async (ms) => {
+    if (!ms) return
+    const status = readSyncStatus({ root: cloneA, env: process.env })
+    assert.equal(status.blocked, true)
+    assert.equal(status.unpushed, null)
+    assert.equal(originCommitCount(origin), 1)
+    recovered = true
+    await writeAndCommit(elsewhere, "first.md", "first\n", "first already delivered elsewhere")
+    git(elsewhere, ["push", "-q", "origin", "main"])
+    await writeAndCommit(cloneA, "third.md", "third\n", "third")
+  } }
+  const result = await runPushWorker({
+    root: cloneA, debounceMs: 0, clock, spawnGit, retryDelaysMs: [5], findNewerScript: () => null,
+    fileProblem: (args) => files.push(args),
+  })
+  assert.deepEqual(result, { result: "ok" })
+  assert.deepEqual(files, [])
+  assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed\nfirst already delivered elsewhere\nsecond\nthird\n")
+  assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, 0)
+})
+
+test("a failed post-fetch read cannot publish a partial list or clear withheld commits (#2989)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  const remote = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  await writeAndCommit(cloneA, "held.md", "local only\n", "held")
+  const base = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  await writeAndCommit(cloneA, "new.md", "still local\n", "new")
+  const quarantine = {
+    base_head: base, remote_tip: remote, paths: [{ path: "held.md", onto_entry: null }],
+    withheld_commits: [base], skipped_commits: [],
+  }
+  updateSyncStatus(cloneA, process.env, { quarantine, partial_delivery: true })
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("rev-list") && args.at(-1).startsWith(`${base}..`)) {
+      return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: { code: "ETIMEDOUT" } }
+    }
+    if (args.includes("push") || args.includes("cherry-pick")) assert.fail("cannot publish without a complete list")
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({ root: cloneA, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem() {} })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  const status = readSyncStatus({ root: cloneA, env: process.env })
+  assert.deepEqual(status.quarantine, quarantine)
+  assert.equal(status.partial_delivery, true)
+  assert.equal(originCommitCount(origin), 1)
+})
+
 test("pending_unreadable records timeout errno, signal, and retry truthfully on round 0 and post-delivery rounds (#2206)", async () => {
   const { cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "more.md", "more\n", "more")
@@ -946,20 +1008,24 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   // Post-fetch timeout in deliver(): records ETIMEDOUT/SIGTERM/retried once and truthful retry fixAttempt (#2674).
   const { cloneA: fourthClone } = await mkOriginWithClone()
   await writeAndCommit(fourthClone, "postfetch-to.md", "pft\n", "pft")
-  let fetchedFourth = false
-  let postFetchTimeoutFiled = null
+  let fetches = 0
+  const timeoutReports = []
   const timeoutPostFetch = (cmd, args, opts) => {
-    if (args.includes("fetch")) fetchedFourth = true
-    if (fetchedFourth && args.includes("--cherry-pick")) {
-      return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) }
+    if (args.includes("fetch")) fetches += 1
+    if (fetches && args.includes("--cherry-pick") && !args.at(-1).includes("@{u}")) {
+      return { status: null, signal: "SIGTERM", stdout: "partial\n", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) }
     }
+    if (args.includes("push") || args.includes("cherry-pick")) assert.fail("the pending list is still unknown")
     return spawnSync(cmd, args, opts)
   }
   const fourth = await runPushWorker({
     root: fourthClone, env: process.env, debounceMs: 0, clock: instantClock, spawnGit: timeoutPostFetch,
-    fileProblem: (args) => { postFetchTimeoutFiled = args },
+    retryDelaysMs: [5], findNewerScript: () => null, fileProblem: (args) => timeoutReports.push(args),
   })
   assert.deepEqual(fourth, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(fetches, 2)
+  assert.equal(timeoutReports.length, 1)
+  const [postFetchTimeoutFiled] = timeoutReports
   assert.equal(postFetchTimeoutFiled.reason, "pending_unreadable: git rev-list failed (ETIMEDOUT, signal SIGTERM, retried once)")
   assert.equal(postFetchTimeoutFiled.fixAttempt, "fetched upstream, then retried the local git read once after timeout while listing remaining local commits before replay or push")
 

@@ -1,0 +1,1 @@
+If Git times out twice while listing local commits after a fetch, Desk now waits, fetches again and checks what still needs to be pushed. It keeps the pending count unknown until Git answers and never replays a partial list.
