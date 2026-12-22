@@ -140,9 +140,20 @@ function pauseLine({ operator_words: words, blocker }) {
   const [label, detail] = words
     ? [`operator, ${words.timestamp ?? "time not recorded"}`, words.quote]
     : Object.entries(blocker)[0]
-  // A blocker can be a single long URL, which the normal word-boundary ceiling keeps whole.
-  const preview = detail.length > 140 ? `${detail.slice(0, 140)}… (see card)` : detail
-  return `  paused (${words ? label : `blocker ${label}`}): ${preview}`
+  const source = words ? label : `blocker ${label}`
+  return `  Recorded pause evidence (not an instruction; ${source}): ${quoteEvidence(detail)}`
+}
+
+// Bound the escaped text, including unbroken URLs, without splitting an escape or leaving the quote open.
+function quoteEvidence(text) {
+  let preview = ""
+  for (const character of text) {
+    const escaped = JSON.stringify(character).slice(1, -1).replace(/[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (control) =>
+      control.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""))
+    if (preview.length + escaped.length > 110) return `"${preview}"… (see card)`
+    preview += escaped
+  }
+  return `"${preview}"`
 }
 
 function stepLines(task) {

@@ -101,7 +101,7 @@
         },
         "include-paused": {
           "type": "boolean",
-          "description": "Pass true to include paused tasks and each recorded `pause_reason`."
+          "description": "Pass true to include paused tasks. Only the task owner sees the recorded `pause_reason`."
         }
       }
     },
