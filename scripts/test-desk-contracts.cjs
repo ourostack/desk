@@ -1202,7 +1202,7 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   const read = (name) => text(`plugins/desk/skills/${name}`);
   assert.match(read("archive-workflow/SKILL.md"), /^## Archiving a delivered task$/mu);
   assert.match(read("archive-workflow/SKILL.md"), /does not accept it[^\n]+`task_signoff` still finds it[^\n]+`unarchive: true`/u);
-  assert.match(read("interaction-style/SKILL.md"), /^### The sign-off ask is the one closing question$/mu);
+  assert.match(read("interaction-style/SKILL.md"), /^### The sign-off ask closes a delivered task$/mu);
   assert.match(read("interaction-style/SKILL.md"), /three lines[^\n]+ask it once, carry on without waiting[^\n]+`task_signoff` in a later turn/u);
   assert.match(read("session-resumption/SKILL.md"), /A task found at `done` is delivered[^\n]+Do not treat it as accepted[^\n]+`task_signoff` in a later turn/u);
   assert.match(read("session-start/SKILL.md"), /\*\*Delivered, awaiting sign-off\.\*\*[^\n]+`details\.md`/u);
@@ -1211,6 +1211,15 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   assert.match(read("using-superpowers-with-desk/SKILL.md"), /`Never call task_signoff\.`[^\n]+always there[^\n]+a child never calls `task_signoff`/u);
   assert.match(read("work-orchestration/SKILL.md"), /re-dispatch it or finish in the root/u);
   assert.match(read("using-desk/SKILL.md"), /A child agent never asks for acceptance or calls task_signoff\./u);
+});
+contract("an investigation that names a fix ends with the line that starts it", () => {
+  const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
+  const style = read("interaction-style");
+  assert.match(style, /recommend a fix or a purchase they haven't approved, end the message with the line that starts it: "Say go and I'll /u);
+  assert.match(style, /Leave the line out when they only wanted to understand something \(section 4\)[^\n]+Go covers what the line names and its routine bookkeeping/u);
+  assert.match(style, /A decision only they can make is not an offer:[^\n]+"Say go and I'll …" line/u);
+  assert.match(read("preflight-actions"), /its last line is the one action you recommend: "Say go and I'll /u);
+  assert.match(read("runtime-symptom-investigation"), /the last line is `Say go and I'll /u);
 });
 contract("the store playbook states the outcome report keys as fact", () => {
   const playbook = text("plugins/desk/docs/factory-store-playbook.md");
