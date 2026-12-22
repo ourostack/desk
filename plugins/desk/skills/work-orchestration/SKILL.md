@@ -19,10 +19,10 @@ Think it through before you ask for go. Read the actual source material and writ
 
 ## Every seat
 
-Whenever you build or change something people or agents use (a screen, a site, an email, a command, an MCP tool, an error, a store listing), take it through these three steps without being asked. Do the first two before you build, in the plan you ask go on or in the brief; they add no approval of their own. Do the third once it runs, and put the evidence in the pull request or your reply. For a new app or site, also do the whole product pass below; for a change to one, follow the steps it touches: a new iPhone screen follows 7, a share or an invite 8 and 9.
+Whenever you build or change something people or agents use (a screen, a site, an email, a command, an MCP tool, an error, a store listing), take it through these three steps without being asked. Do the first two before you build, in the plan you ask go on or in the brief; they add no approval of their own. Do the third once it runs, and put the evidence in the pull request or your reply. For a new app or site, also do the whole product pass below; for a change to one, follow the steps it touches: a new iPhone screen follows 7, a share or an invite 9.
 
 1. **Sit in each seat** and see what it is like there. For people: whoever starts it; whoever receives it, with the product, without it and on another platform; someone embarrassed by it; a bad actor; someone using a screen reader or the largest text. For agents: the one calling it, one that misread it, and one on another harness. Write a line for each seat that changes something, and name the ones that change nothing.
-2. **Draft at least three versions** of the words on each surface, tool descriptions and errors included, and read them from each seat. Show the one you chose, with the reason.
+2. **Draft at least three versions** of each surface's main words, such as a subject line, a button, a tool description or its likeliest error, and read them from each seat. Show the one you chose, with the reason.
 3. **Walk it for real** and keep the evidence: a screenshot of each step on the real screen, the email as it arrives in a test inbox, or the transcript of a fresh agent doing a real job with the command or tool. Unit tests alone are not a walk. When there is nothing to run yet, have a fresh reader do the job from the words alone, and name the walk still owed.
 
 Size it to the change: a reworded line or a small fix needs a sentence or two, and code nobody meets needs none.
