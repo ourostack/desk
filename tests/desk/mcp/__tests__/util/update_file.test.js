@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import test from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -82,4 +82,20 @@ test("a file, or a change to it, that cannot be read, moved or taken back is an 
     writeFileSync(file, "one\n")
     assert.throws(() => updateFileSync(file, add("mine"), { link: (_from, to) => link(file, to) }), name)
   }
+})
+
+test("a symlink stays a symlink, a file keeps its permissions, and a new file gets the ones asked for", { skip: process.platform === "win32" && "Windows has no permission bits, and a symlink needs a privilege" }, async () => {
+  const dir = await mkTempRoot("desk-update-file-")
+  const [file, link, fresh, secret] = ["list", "link", "fresh", "secret"].map((name) => path.join(dir, name))
+  const mode = (name) => statSync(name).mode & 0o777
+  writeFileSync(file, "one\n")
+  chmodSync(file, 0o640)
+  symlinkSync(file, link)
+  assert.equal(updateFileSync(link, add("two"), { mode: 0o666 }), "one\ntwo\n")
+  assert.equal(lstatSync(link).isSymbolicLink(), true)
+  assert.equal(readFileSync(file, "utf8"), "one\ntwo\n")
+  assert.equal(mode(file), 0o640)
+  updateFileSync(fresh, add("one"), { mode: 0o644 })
+  updateFileSync(secret, add("one"))
+  assert.deepEqual([mode(fresh), mode(secret)], [0o644, 0o600])
 })

@@ -5,7 +5,6 @@ import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
-import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkTempRoot } from "../_temp_roots.js"
 import { LEGACY_REVISION, legacyCards } from "../_legacy_reader.js"
@@ -33,7 +32,6 @@ import {
 } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { RECONCILE_REASONS as SOURCE_REASONS } from "../../../../../plugins/desk/mcp/src/factory/reconcile-reasons.js"
 import { MEASURE_IDS as SOURCE_MEASURES } from "../../../../../plugins/desk/mcp/src/factory/pipeline/rollups.js"
-import { removeTree } from "../_remove_tree.js"
 
 const JOB = "0123456789abcdef0123456789abcdef"
 const FP = "fedcba9876543210fedcba9876543210"
@@ -558,47 +556,39 @@ test("two machines take different cards, and another machine's claim is named ra
   assert.equal(again.taken_before.machine, a.card.claim.machine)
 })
 
-test("simultaneous claimNext calls take turns, and only the first sees an untaken card", async () => {
+test("claims made at the same moment each see what the others did: one takes the untaken card, and with enough cards nobody shares", async () => {
   const where = await desk()
   await open(where)
-  // The wait is long so a slow machine still answers with claims instead of `lock_busy`.
-  const results = await Promise.all([claim(where, { lockWaitMs: 120000 }), claim(where, { lockWaitMs: 120000 }), claim(where, { lockWaitMs: 120000 })])
+  const results = await Promise.all([claim(where), claim(where), claim(where)])
   assert.ok(results.every((r) => r.result === "claimed"), JSON.stringify(results.map((r) => r.result)))
   assert.equal(results.filter((r) => r.taken_before === null).length, 1)
   assert.equal((await read(where))[0].claim_log.length, 3)
+  const wide = await desk()
+  for (let i = 0; i < 3; i += 1) await open(wide, { key: cardKey("reconcile_class", reason(i)), evidence: [], now: at(1) })
+  const taken = await Promise.all([claim(wide), claim(wide), claim(wide)])
+  assert.equal(new Set(taken.map((r) => r.card.key)).size, 3)
 })
 
-test("on Windows, a lock folder whose deletion is still pending is waited for, and a refusal that lasts is surfaced", async (t) => {
+test("a bad card file that another session repairs or moves aside meanwhile is left to it", async (t) => {
   const where = await desk()
-  await open(where)
-  const mkdir = fs.mkdir
-  let refusals = 2
-  const transient = t.mock.method(fs, "mkdir", async (target, ...rest) => {
-    if (refusals > 0 && String(target).endsWith(".improvement.lock")) {
-      refusals -= 1
-      throw Object.assign(new Error("pending delete"), { code: refusals === 1 ? "EPERM" : "EACCES" })
-    }
-    return mkdir(target, ...rest)
+  const good = await open(where)
+  const text = await fs.readFile(good.file, "utf8")
+  const other = await open(where, { key: "andon:ourostack/factory#9" })
+  await fs.writeFile(good.file, "garbage")
+  await fs.writeFile(other.file, "garbage")
+  // Whoever moves the first one, the other session has by then rewritten or moved the second.
+  const rename = fs.rename
+  let first = true
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (!first) return rename(from, to)
+    first = false
+    const second = from === good.file ? other.file : good.file
+    if (second === good.file) await fs.writeFile(good.file, text)
+    else await fs.unlink(second)
+    return rename(from, to)
   })
-  assert.equal((await claim(where, { lockHooks: { platform: "win32" } })).result, "claimed")
-  assert.equal(refusals, 0)
-  transient.mock.restore()
-  // Off Windows the same refusal is a real fault and is thrown at once.
-  const failure = Object.assign(new Error("denied"), { code: "EPERM" })
-  const denied = t.mock.method(fs, "mkdir", async (target, ...rest) => {
-    if (String(target).endsWith(".improvement.lock")) throw failure
-    return mkdir(target, ...rest)
-  })
-  await assert.rejects(() => claim(where, { lockHooks: process.platform === "win32" ? { platform: "linux" } : {} }), (error) => error === failure)
-  // A refusal that lasts is surfaced once the 5 s bound is spent (a clock that jumps 3 s per reading reaches it after a few tries).
-  let clock = Date.now()
-  const jumping = t.mock.method(Date, "now", () => (clock += 3000))
-  try {
-    await assert.rejects(() => claim(where, { lockHooks: { platform: "win32" } }), (error) => error === failure)
-  } finally {
-    jumping.mock.restore()
-    denied.mock.restore()
-  }
+  const result = await claim(where)
+  assert.equal(result.set_aside, 1)
 })
 
 test("claimNext refuses a bad machine, a bad session and a bad location", async () => {
@@ -707,24 +697,6 @@ test("a bad file at a key's own path is moved aside before openImprovement and u
   assert.equal(updated.set_aside, 1)
 })
 
-const lockOf = (where) => path.join(path.dirname(folderOf(where)), ".improvement.lock")
-const OLD = new Date(Date.now() - 3 * 60 * 1000)
-async function makeLock(lock, token, stale) {
-  await fs.mkdir(path.join(lock, token), { recursive: true })
-  if (stale) await fs.utimes(path.join(lock, token), OLD, OLD)
-}
-
-test("a lock whose process is gone is taken over at once, and one whose process runs is not", async () => {
-  const where = await desk()
-  await open(where)
-  const lock = lockOf(where)
-  await makeLock(lock, `${spawnSync(process.execPath, ["-e", ""]).pid}-abc`, false)
-  assert.equal((await claim(where, { lockWaitMs: 1000 })).result, "claimed")
-  await makeLock(lock, `${process.pid}-abc`, false)
-  assert.deepEqual(await claim(where, { lockWaitMs: 30 }), { result: "lock_busy" })
-  await removeTree(lock)
-})
-
 test("a claim this version writes blocks nobody on an older Desk either", async () => {
   const where = await desk()
   await open(where)
@@ -733,77 +705,6 @@ test("a claim this version writes blocks nobody on an older Desk either", async 
   const [seen] = (await legacy.module.readCards(where)).cards
   assert.equal(seen.claim.claim_id, mine.claim_id)
   assert.equal((await legacy.module.claimNext({ ...where, now: at(2) })).result, "claimed")
-})
-
-test("a stale lock older than two minutes is taken over, a fresh one makes the call wait and then give up as lock_busy", async () => {
-  const where = await desk()
-  await open(where)
-  const lock = lockOf(where)
-  await makeLock(lock, "old-token", true)
-  assert.equal((await claim(where)).result, "claimed")
-  await assert.rejects(() => fs.stat(lock))
-  await makeLock(lock, "fresh-token", false)
-  const started = Date.now()
-  assert.deepEqual(await updateCard({ ...where, key: ANDON, now: at(2), patch: { kaizen_url: ISSUE_URL }, lockWaitMs: 60 }), { result: "lock_busy" })
-  assert.ok(Date.now() - started < 1500)
-  assert.deepEqual(await claim(where, { lockWaitMs: 30 }), { result: "lock_busy" })
-  assert.equal((await open(where, { key: "andon:ourostack/factory#9", lockWaitMs: 30 })).result, "lock_busy")
-  assert.deepEqual(await fs.readdir(lock), ["fresh-token"])
-  // an empty lock directory older than two minutes (its creator died between the two steps) is stale too, a fresh empty one is not
-  await removeTree(lock)
-  await fs.mkdir(lock)
-  assert.deepEqual(await claim(where, { lockWaitMs: 30 }), { result: "lock_busy" })
-  await fs.utimes(lock, OLD, OLD)
-  assert.equal((await claim(where, { now: at(3) })).result, "claimed")
-  // a lock path that is not a directory never makes the caller spin past its wait
-  await fs.writeFile(lock, "not a directory")
-  assert.deepEqual(await claim(where, { lockWaitMs: 30 }), { result: "lock_busy" })
-  await fs.rm(lock)
-})
-
-test("the takeover interleaving cannot remove a lock that replaced the stale one", async () => {
-  const where = await desk()
-  await open(where)
-  const lock = lockOf(where)
-  // Waiter W saw the stale lock; before W acts, the lock is taken over and a live holder makes a fresh one.
-  await makeLock(lock, "old-token", true)
-  const replaced = await claim(where, {
-    lockWaitMs: 60,
-    lockHooks: { afterStale: async () => { await removeTree(lock); await makeLock(lock, "live-token", false) } },
-  })
-  assert.deepEqual(replaced, { result: "lock_busy" })
-  assert.deepEqual(await fs.readdir(lock), ["live-token"])
-  // the stale lock vanished on its own while the waiter looked: the waiter just takes the free lock
-  await removeTree(lock)
-  await makeLock(lock, "old-token", true)
-  const vanished = await claim(where, { lockHooks: { afterStale: async () => { await removeTree(lock) } } })
-  assert.equal(vanished.result, "claimed")
-  // the holder released between the waiter's listing and its look at the holder's token: the waiter reads no age and tries again
-  await makeLock(lock, "old-token", true)
-  let listed = 0
-  const released = await claim(where, { lockHooks: { afterList: async () => { listed += 1; await removeTree(lock) } } })
-  assert.equal(listed, 1)
-  assert.equal(released.result, "claimed")
-  // a creator whose lock directory is removed before it can make its token directory starts again
-  let fired = false
-  const retried = await claim(where, {
-    now: at(3),
-    lockHooks: { afterLockDir: async () => { if (!fired) { fired = true; await fs.rmdir(lock) } } },
-  })
-  assert.equal(fired, true)
-  assert.equal(retried.result, "claimed")
-})
-
-test("a holder whose lock was taken over does not remove the new holder's lock", async () => {
-  const where = await desk()
-  await open(where)
-  const lock = lockOf(where)
-  const result = await claim(where, { lockHooks: { beforeRelease: async () => { await removeTree(lock); await makeLock(lock, "someone-else", false) } } })
-  assert.equal(result.result, "claimed")
-  assert.deepEqual(await fs.readdir(lock), ["someone-else"])
-  await removeTree(lock)
-  assert.equal((await claim(where, { now: at(2, 13) })).result, "claimed")
-  await assert.rejects(() => fs.stat(lock))
 })
 
 async function shipped(where, key = ANDON) {
@@ -993,7 +894,7 @@ test("a card file or folder the process cannot read is counted and left in place
   await fs.mkdir(path.join(readOnly.deskRoot, "_meta"), { recursive: true })
   await fs.chmod(path.join(readOnly.deskRoot, "_meta"), 0o500)
   try {
-    await assert.rejects(() => claim(readOnly), { code: "EACCES" })
+    await assert.rejects(() => open(readOnly), { code: "EACCES" })
   } finally {
     await fs.chmod(path.join(readOnly.deskRoot, "_meta"), 0o700)
   }

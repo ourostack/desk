@@ -15,16 +15,14 @@
 //
 // Wrong states are impossible, not discouraged. A file that does not parse, breaks the shape, is
 // oversized, or is a link or directory is never read as a card and never guessed at: `readCards` counts
-// it, and the three writers (`claimNext`, `openImprovement`, `updateCard`) move it aside by rename into
-// `improvement/invalid/` under the lock before they act, so the loop heals itself and a set-aside
+// it, and the writers (`claimNext`, `openImprovement`, `updateCard`, `updateCardsBatch`) move it aside by rename into
+// `improvement/invalid/` before they act, so the loop heals itself and a set-aside
 // card's claim no longer counts (a bounded, visible gap). A file that cannot be read at all (a
-// permission fault) is left in place and counted, never moved, and does not block a claim. Files that
-// may appear beside the cards, and that a commit step must never stage: the directory
-// `_meta/.improvement.lock/` and `_meta/.improvement-<pid>-<hex>.tmp`.
+// permission fault) is left in place and counted, never moved, and does not block a claim.
 //
 // The file is YAML front matter in which every value is JSON (valid YAML) plus a fixed body.
-// Every write takes a lock file created with `wx` beside the card folder (a lock whose process
-// is gone is taken over) and writes a temp file that is renamed over the card.
+// Any number of sessions may write at once: each change is made from the card as it is and swapped in only if the card has not
+// moved on, else made again (`updateFileSync`). A commit step must never stage its `<card file>.*` names beside a card.
 
 import { promises as fs, constants as fsConstants } from "node:fs"
 import * as path from "node:path"
@@ -33,9 +31,9 @@ import { PUBLIC_PLUGINS, isGeneric } from "../factory/kaizen-file.js"
 import { SLUG_SOURCE } from "../factory/repo-name.js"
 import { PATTERNS } from "../factory/schema.js"
 import { readMachineSecret } from "../factory/outbox.js"
-import { processAlive } from "../factory/process-lock.js"
 import { RECONCILE_REASONS } from "../factory/reconcile-reasons.js"
 import { MEASURE_IDS } from "../factory/pipeline/rollups.js"
+import { updateFileSync } from "../util/update-file.js"
 
 export const SOURCES = Object.freeze(["andon", "friction_candidate", "reconcile_class", "desk_problem", "store_build", "evaluator", "loop_alarm", "flush_health"])
 export const STATES = Object.freeze(["open", "claimed", "shipped", "verifying", "closed_confirmed", "closed_unverified"])
@@ -72,13 +70,9 @@ const MAX_EVIDENCE = 10
 const MAX_CLAIM_LOG = 10
 const MAX_FILE_BYTES = 16 * 1024
 const MAX_FILES = 200
-const LOCK_NAME = ".improvement.lock"
 const MACHINE = /^[0-9a-f]{8,64}$/u
 const CODE = /^[a-z][a-z0-9_]{0,63}$/u
 const MEASURE_SHAPE = /^[a-z][a-z0-9_.]{0,63}$/u
-const LOCK_STALE_MS = 2 * 60 * 1000
-const LOCK_WAIT_MS = 5000
-const LOCK_POLL_MS = 10
 
 const FIELDS = [
   "schema", "key", "source", "title", "evidence", "opened_at", "last_opened_at", "state", "claim", "claim_log", "countermeasure", "plugin", "signal",
@@ -361,9 +355,20 @@ async function inspect(file) {
   } catch {
     return { kind: "unreadable" }
   }
+  return cardIn(text)
+}
+
+function cardIn(text) {
   const data = parse(text)
   if (data === null) return { kind: "unparseable" }
   return isCard(data) ? { card: data } : { kind: "invalid" }
+}
+
+// The same for the entry `name` of the card folder, which must also be named for its card.
+async function inspectEntry(folder, name) {
+  if (!FILE_NAME.test(name)) return { kind: "foreign" }
+  const found = await inspect(path.join(folder, name))
+  return found.card !== undefined && cardFileName(found.card.key) !== name ? { kind: "misnamed" } : found
 }
 
 // The card folder is missing (fine), a folder, or something else (unreadable).
@@ -398,13 +403,8 @@ async function scan(deskRoot, personPrefix, limit) {
     if (kind !== "foreign" && kind !== "unreadable") result.bad.push(name)
   }
   for (const name of names.slice(0, limit)) {
-    if (!FILE_NAME.test(name)) {
-      skip("foreign", name)
-      continue
-    }
-    const found = await inspect(path.join(folder, name))
+    const found = await inspectEntry(folder, name)
     if (found.card === undefined) skip(found.kind, name)
-    else if (cardFileName(found.card.key) !== name) skip("misnamed", name)
     else result.cards.push(found.card)
   }
   result.unreadable_files = result.skipped.unreadable ?? 0
@@ -437,108 +437,54 @@ export async function readCards({ deskRoot, personPrefix, limit = MAX_FILES }) {
   return { cards, unreadable, truncated, skipped, set_aside_total: setAsideTotal, unreadable_files: unreadableFiles }
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-// Takes the lock, a directory made with `mkdir` (atomic) that holds one empty directory named by the caller's unique token;
-// `false` when it is not free within `wait` ms. Every step touches only the caller's own token path or the lock directory
-// when empty, so no interleaving can remove a lock another caller holds: a caller owns the lock only if it made its token
-// directory, and the creator retries when its lock directory was removed between the two `mkdir` calls. A lock whose token
-// directory names a process that is gone, or is older than two minutes, is taken over by removing exactly that token directory (a second taker, or a
-// holder releasing at the same time, finds it gone and starts again).
-// Windows refuses to create a folder whose deletion is still pending (EPERM, sometimes EACCES), and a lock another caller has just released is such a folder for a moment, so it is contention for about this long, not a fault.
-const LOCK_PENDING_DELETE_MS = 5000
-async function acquire(lock, token, wait, hooks) {
-  const deadline = Date.now() + wait
-  const pendingDeadline = Date.now() + LOCK_PENDING_DELETE_MS
-  for (;;) {
-    try {
-      await fs.mkdir(lock)
-      await hooks.afterLockDir?.(lock)
-      await fs.mkdir(path.join(lock, token))
-      return true
-    } catch (error) {
-      if (error.code === "ENOENT") continue
-      if ((error.code === "EPERM" || error.code === "EACCES") && (hooks.platform ?? process.platform) === "win32" && Date.now() < pendingDeadline) {
-        await sleep(LOCK_POLL_MS)
-        continue
-      }
-      if (error.code !== "EEXIST") throw error
-    }
-    const children = await fs.readdir(lock).catch(() => null)
-    await hooks.afterList?.(lock)
-    const stat = children === null ? null : await fs.stat(children.length === 0 ? lock : path.join(lock, children[0])).catch(() => null)
-    const holder = Number(/^(\d+)-/u.exec(children?.[0] ?? "")?.[1])
-    if (stat !== null && (Date.now() - stat.mtimeMs > (children.length === 0 ? LOCK_PENDING_DELETE_MS : LOCK_STALE_MS) || (holder > 0 && !processAlive(holder)))) {
-      await hooks.afterStale?.(lock)
-      for (const child of children) await fs.rm(path.join(lock, child), { recursive: true, force: true })
-      await fs.rmdir(lock).catch(() => {})
-    } else if (Date.now() >= deadline) {
-      return false
-    } else {
-      await sleep(LOCK_POLL_MS)
-    }
-  }
-}
-
-// Runs `work({ folder, meta, cards, truncated })` under the lock, after moving every bad card file aside. The result of
-// `work` gains `set_aside` (a count) and `set_aside_files` (absolute paths, each moved file's old and new path, for the
-// caller to commit) only when something was moved. Other results: `invalid_location`, `unreadable_folder`, `lock_busy`.
-async function withLock({ deskRoot, personPrefix, lockWaitMs = LOCK_WAIT_MS, lockHooks = {} }, work) {
+// Runs `work({ folder, cards, truncated })` after moving every bad card file aside. The result of `work` gains `set_aside` (a
+// count) and `set_aside_files` (absolute paths, each moved file's old and new path, for the caller to commit) only when something
+// was moved. Other results: `invalid_location`, `unreadable_folder`.
+async function withCards({ deskRoot, personPrefix }, work) {
   const meta = locationFolder(deskRoot, personPrefix)
   if (meta === null) return { result: "invalid_location" }
   const folder = path.join(meta, "improvement")
-  if ((await folderState(folder)) === "unreadable") return { result: "unreadable_folder" }
-  await fs.mkdir(meta, { recursive: true })
-  return holdLock(path.join(meta, LOCK_NAME), { lockWaitMs, lockHooks }, async () => {
-    const scanned = await scan(deskRoot, personPrefix, MAX_CARD_FILES)
-    if (scanned.unreadable) return { result: "unreadable_folder" }
-    const files = []
-    for (const name of scanned.bad) {
-      const target = path.join(folder, SET_ASIDE_FOLDER, `${name}.${randomBytes(3).toString("hex")}`)
-      await fs.mkdir(path.dirname(target), { recursive: true })
+  const scanned = await scan(deskRoot, personPrefix, MAX_CARD_FILES)
+  if (scanned.unreadable) return { result: "unreadable_folder" }
+  const files = []
+  for (const name of scanned.bad) {
+    // Another session may have moved it aside, or written a good card there, since the scan.
+    if ((await inspectEntry(folder, name)).card !== undefined) continue
+    const target = path.join(folder, SET_ASIDE_FOLDER, `${name}.${randomBytes(3).toString("hex")}`)
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    try {
       await fs.rename(path.join(folder, name), target)
-      files.push(path.join(folder, name), target)
+    } catch (error) {
+      if (error.code === "ENOENT") continue
+      throw error
     }
-    const result = await work({ folder, meta, cards: scanned.cards, truncated: scanned.truncated })
-    return files.length === 0 ? result : { ...result, set_aside: files.length / 2, set_aside_files: files }
+    files.push(path.join(folder, name), target)
+  }
+  const result = await work({ folder, cards: scanned.cards, truncated: scanned.truncated })
+  return files.length === 0 ? result : { ...result, set_aside: files.length / 2, set_aside_files: files }
+}
+
+const UNCHANGEABLE = new Set(["symlink", "not_regular", "too_large", "unreadable"])
+
+// Changes the card `key`. `change(card)` gets the card as it is now (null when there is none) and returns an outcome; one with a
+// `card` is written and gains its `file`. It runs again when another session changed the card first, so it must only compute.
+async function changeCard(folder, key, change) {
+  const file = path.join(folder, cardFileName(key))
+  if (UNCHANGEABLE.has((await inspect(file)).kind)) return { result: "too_many_cards" }
+  let outcome
+  updateFileSync(file, (text) => {
+    const found = text === null ? { card: null } : cardIn(text)
+    outcome = found.card === undefined || (found.card !== null && found.card.key !== key) ? { result: "too_many_cards" } : change(found.card)
+    return outcome.card === undefined ? null : serialize(outcome.card)
   })
-}
-
-/**
- * `holdLock(lock, { lockWaitMs, lockHooks }, work)`: runs `work()` while holding the directory lock at `lock` (see
- * `acquire`) and releases it after; `{ result: "lock_busy" }` when the lock is not free in time. The lock directory and
- * its token directory are empty, so Git never sees them. The card store and `lesson_add`'s AGENTS.md writes use it.
- */
-export async function holdLock(lock, { lockWaitMs = LOCK_WAIT_MS, lockHooks = {} }, work) {
-  const token = `${process.pid}-${randomBytes(8).toString("hex")}`
-  if (!(await acquire(lock, token, lockWaitMs, lockHooks))) return { result: "lock_busy" }
-  try {
-    return await work()
-  } finally {
-    await lockHooks.beforeRelease?.(lock)
-    await fs.rmdir(path.join(lock, token)).catch(() => {})
-    await fs.rmdir(lock).catch(() => {})
-  }
-}
-
-async function writeCard(card, folder, meta) {
-  const file = path.join(folder, cardFileName(card.key))
-  const temp = path.join(meta, `.improvement-${process.pid}-${randomBytes(4).toString("hex")}.tmp`)
-  try {
-    await fs.mkdir(folder, { recursive: true })
-    await fs.writeFile(temp, serialize(card), { flag: "wx", mode: 0o600 })
-    await fs.rename(temp, file)
-  } catch (error) {
-    await fs.rm(temp, { force: true })
-    throw error
-  }
-  return file
+  return outcome.card === undefined ? outcome : { ...outcome, file }
 }
 
 const mergeEvidence = (old, added) => [...old, ...added.filter((pointer) => !old.includes(pointer))].slice(-MAX_EVIDENCE)
 const unique = (list) => [...new Set(list)]
 
 /**
- * `openImprovement({ deskRoot, personPrefix, key, source, title?, lesson?, evidence, plugin, signal, now, lockWaitMs? })
+ * `openImprovement({ deskRoot, personPrefix, key, source, title?, lesson?, evidence, plugin, signal, now })
  * -> { result: "opened" | "duplicate" | "reopened", file } | { result: <refusal code> }`.
  * The library builds the title for every source (`cardTitle`) and a caller-supplied `title` is refused. A friction
  * candidate opened for a lesson (`lesson: { owner, topic }`) is titled from it (`lessonTitle`), or with the fixed words
@@ -546,9 +492,9 @@ const unique = (list) => [...new Set(list)]
  * changes); a closed card is `reopened` (recurrences + 1, `last_opened_at` moves, evidence merged, countermeasure, version,
  * `kaizen_url` and check fields cleared). Refusals: `invalid_location`, `invalid_source`, `title_not_allowed`,
  * `invalid_evidence`, `invalid_plugin`, `invalid_signal`, `unreadable_folder`, `too_many_cards` (the card's own file
- * is bad and the folder is too large to have been repaired), `lock_busy`.
+ * is bad and the folder is too large to have been repaired).
  */
-export async function openImprovement({ deskRoot, personPrefix, key, source, title, lesson, evidence, plugin, signal, now, lockWaitMs, lockHooks }) {
+export async function openImprovement({ deskRoot, personPrefix, key, source, title, lesson, evidence, plugin, signal, now }) {
   const at = toDate(now).toISOString()
   const refuse = (result) => ({ result })
   if (locationFolder(deskRoot, personPrefix) === null) return refuse("invalid_location")
@@ -561,27 +507,29 @@ export async function openImprovement({ deskRoot, personPrefix, key, source, tit
   if (pointers === null || !isEvidence(pointers)) return refuse("invalid_evidence")
   if (!PATCHABLE.plugin[0](plugin)) return refuse("invalid_plugin")
   if (!PATCHABLE.signal[0](signal)) return refuse("invalid_signal")
-  return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
-    const file = path.join(folder, cardFileName(key))
-    const found = await inspect(file)
-    if (found.kind === "missing") {
-      const build = (cardTitleText) => ({
-        schema: SCHEMA, key, source, title: cardTitleText, evidence: pointers, opened_at: at, last_opened_at: at, state: "open", claim: null, claim_log: [],
-        countermeasure: null, plugin, signal, kaizen_url: null, shipped_version: null, checks_run: 0, last_check_at: null, last_check_result: null, verifying_since: null,
-        recurrences: 0, reopened: 0, closed_at: null, close_reason: null,
-      })
-      // A lesson's card is written only when its exact text reads back as a card; otherwise it takes the fixed words.
-      const lessonCard = named === null ? null : build(named)
-      const card = lessonCard !== null && readsBack(lessonCard) ? lessonCard : build(fixed)
-      return { result: "opened", file: await writeCard(card, folder, meta) }
-    }
-    if (found.card === undefined) return refuse("too_many_cards")
-    if (!found.card.state.startsWith("closed_")) return { result: "duplicate", file }
-    const card = {
-      ...found.card, state: "open", recurrences: found.card.recurrences + 1, last_opened_at: at, evidence: mergeEvidence(found.card.evidence, pointers),
-      countermeasure: null, shipped_version: null, kaizen_url: null, checks_run: 0, last_check_at: null, last_check_result: null, verifying_since: null, closed_at: null, close_reason: null,
-    }
-    return { result: "reopened", file: await writeCard(card, folder, meta) }
+  const build = (cardTitleText) => ({
+    schema: SCHEMA, key, source, title: cardTitleText, evidence: pointers, opened_at: at, last_opened_at: at, state: "open", claim: null, claim_log: [],
+    countermeasure: null, plugin, signal, kaizen_url: null, shipped_version: null, checks_run: 0, last_check_at: null, last_check_result: null, verifying_since: null,
+    recurrences: 0, reopened: 0, closed_at: null, close_reason: null,
+  })
+  return withCards({ deskRoot, personPrefix }, async ({ folder }) => {
+    await fs.mkdir(folder, { recursive: true })
+    const { card: _written, ...answer } = await changeCard(folder, key, (old) => {
+      if (old === null) {
+        // A lesson's card is written only when its exact text reads back as a card; otherwise it takes the fixed words.
+        const lessonCard = named === null ? null : build(named)
+        return { result: "opened", card: lessonCard !== null && readsBack(lessonCard) ? lessonCard : build(fixed) }
+      }
+      if (!old.state.startsWith("closed_")) return { result: "duplicate", file: path.join(folder, cardFileName(key)) }
+      return {
+        result: "reopened",
+        card: {
+          ...old, state: "open", recurrences: old.recurrences + 1, last_opened_at: at, evidence: mergeEvidence(old.evidence, pointers),
+          countermeasure: null, shipped_version: null, kaizen_url: null, checks_run: 0, last_check_at: null, last_check_result: null, verifying_since: null, closed_at: null, close_reason: null,
+        },
+      }
+    })
+    return answer
   })
 }
 
@@ -600,37 +548,41 @@ export async function machineKey(env) {
 
 
 /**
- * `claimNext({ env, deskRoot, personPrefix, now, session?, lockWaitMs? })
+ * `claimNext({ env, deskRoot, personPrefix, now, session? })
  * -> { result: "claimed", card, claim_id, file, taken_before } | { result: "none_open" | "too_many_cards" }
- * | { result: "invalid_location" | "machine_key_unavailable" | "invalid_session" | "unreadable_folder" | "lock_busy" }`.
+ * | { result: "invalid_location" | "machine_key_unavailable" | "invalid_session" | "unreadable_folder" }`.
  * The machine key is derived here from `env` by `machineKey(env)` (no caller supplies one); when the factory state cannot give it
  * the answer is `machine_key_unavailable`. Takes the
  * open card with the oldest `last_opened_at`, then open cards named in `laterKeys`. A claim is a note of who took the card and when: it blocks nobody and never
  * expires, so when nothing is open the card claimed longest ago is offered, with that note as `taken_before`. It reads up to `MAX_CARD_FILES` card files
  * and answers `too_many_cards`, never `none_open` or a claim, when the folder holds more.
  */
-export async function claimNext({ env, deskRoot, personPrefix, now, session, candidateKeys, laterKeys = [], lockWaitMs, lockHooks }) {
+export async function claimNext({ env, deskRoot, personPrefix, now, session, candidateKeys, laterKeys = [] }) {
   const date = toDate(now)
   const machine = await machineKey(env)
   if (machine === null) return { result: "machine_key_unavailable" }
   if (session !== undefined && session !== null && !PATTERNS.sessionId.test(String(session))) return { result: "invalid_session" }
   const allowedSet = Array.isArray(candidateKeys) ? new Set(candidateKeys) : null
-  return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta, cards, truncated }) => {
+  const rank = (card) => (card.state === "claimed" ? 2 : laterKeys.includes(card.key) ? 1 : 0)
+  const since = (card) => (card.state === "claimed" ? card.claim.claimed_at : card.last_opened_at)
+  // Only older Desk versions read `expires_at`: they need a time on a claimed card, and one already past blocks nobody there either.
+  const claimedAt = date.toISOString()
+  return withCards({ deskRoot, personPrefix }, async ({ folder, cards, truncated }) => {
     if (truncated) return { result: "too_many_cards" }
-    const rank = (card) => (card.state === "claimed" ? 2 : laterKeys.includes(card.key) ? 1 : 0)
-    const since = (card) => (card.state === "claimed" ? card.claim.claimed_at : card.last_opened_at)
-    const candidates = cards
-      .filter((card) => (card.state === "open" || card.state === "claimed") && (allowedSet === null || allowedSet.has(card.key)))
-      .sort((a, b) => rank(a) - rank(b) || since(a).localeCompare(since(b)) || a.key.localeCompare(b.key))
-    if (candidates.length === 0) return { result: "none_open" }
-    // Only older Desk versions read `expires_at`: they need a time on a claimed card, and one already past blocks nobody there either.
-    const claimedAt = date.toISOString()
-    const { state, claim: earlier } = candidates[0]
-    // A card taken again keeps its claim id, so whoever finishes first can record the work.
-    const claim = { claim_id: state === "claimed" ? earlier.claim_id : randomUUID(), claimed_at: claimedAt, expires_at: claimedAt, machine, session: session ?? null }
-    const takenBefore = state === "claimed" ? { claimed_at: earlier.claimed_at, machine: earlier.machine, session: earlier.session } : null
-    const card = { ...candidates[0], state: "claimed", claim, claim_log: [...candidates[0].claim_log, { at: claim.claimed_at, machine }].slice(-MAX_CLAIM_LOG) }
-    return { result: "claimed", card, claim_id: claim.claim_id, taken_before: takenBefore, file: await writeCard(card, folder, meta) }
+    for (let read = cards; ; read = (await scan(deskRoot, personPrefix, MAX_CARD_FILES)).cards) {
+      const [picked] = read
+        .filter((card) => (card.state === "open" || card.state === "claimed") && (allowedSet === null || allowedSet.has(card.key)))
+        .sort((a, b) => rank(a) - rank(b) || since(a).localeCompare(since(b)) || a.key.localeCompare(b.key))
+      if (picked === undefined) return { result: "none_open" }
+      const { state, claim: earlier } = picked
+      // A card taken again keeps its claim id, so whoever finishes first can record the work.
+      const claim = { claim_id: state === "claimed" ? earlier.claim_id : randomUUID(), claimed_at: claimedAt, expires_at: claimedAt, machine, session: session ?? null }
+      const takenBefore = state === "claimed" ? { claimed_at: earlier.claimed_at, machine: earlier.machine, session: earlier.session } : null
+      const card = { ...picked, state: "claimed", claim, claim_log: [...picked.claim_log, { at: claimedAt, machine }].slice(-MAX_CLAIM_LOG) }
+      const taken = await changeCard(folder, picked.key, (old) => (old !== null && serialize(old) === serialize(picked) ? { result: "claimed", card, claim_id: claim.claim_id, taken_before: takenBefore } : { result: "moved_on" }))
+      // Another session changed the card after it was read: look again, so this one may take a different card.
+      if (taken.result === "claimed") return taken
+    }
   })
 }
 
@@ -652,27 +604,24 @@ function checkPatch(patch, old) {
 }
 
 /**
- * `updateCard({ deskRoot, personPrefix, key, claim_id, patch, now, lockWaitMs? })
+ * `updateCard({ deskRoot, personPrefix, key, claim_id, patch, now })
  * -> { result: "updated", file, card } | { result: <refusal code>, ... }`.
  * `patch` (not empty) may set `state`, `evidence` (replaces; de-duplicated; at most 10), `countermeasure`, `kaizen_url`, `plugin`,
  * `signal`, `shipped_version`, `checks_run` (only to the old value + 1, and only on a `shipped` or `verifying` card), `last_check_at`, `last_check_result` (from `CHECK_RESULTS`)
  * and `close_reason` (from `CLOSE_REASONS`, only on a closed card). `reopened` and `recurrences` cannot be patched. System
  * patches need no `claim_id`; a wrong one is refused always. A move out of `claimed` ends the claim (`expires_at` null); a move to a closed state stamps `closed_at`; a move from
  * `shipped` or `verifying` to `open` adds 1 to `reopened` and clears `countermeasure`, `shipped_version`, `checks_run`, `last_check_at`
- * and `last_check_result`. Refusals: `invalid_location`, `invalid_source`, `unreadable_folder`, `lock_busy`, `not_found`, `too_many_cards`
+ * and `last_check_result`. Refusals: `invalid_location`, `invalid_source`, `unreadable_folder`, `not_found`, `too_many_cards`
  * (the card's own file is bad and the folder is too large to have been repaired), `not_your_claim`, `immutable_field` (+ `field`),
  * `unknown_field` (+ `field`), `invalid_countermeasure`, `invalid_kaizen_url`, `invalid_patch` (+ `field`), `invalid_move` (+ `allowed`),
  * `missing_countermeasure`, `missing_version`, `missing_close_reason`.
  */
-export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimId, patch, now, lockWaitMs, lockHooks }) {
+export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimId, patch, now }) {
   const date = toDate(now)
   if (locationFolder(deskRoot, personPrefix) === null) return { result: "invalid_location" }
   if (keyParts(key) === null) return { result: "invalid_source" }
-  return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
-    const found = await inspect(path.join(folder, cardFileName(key)))
-    if (found.kind === "missing") return { result: "not_found" }
-    if (found.card === undefined || found.card.key !== key) return { result: "too_many_cards" }
-    const old = found.card
+  return withCards({ deskRoot, personPrefix }, ({ folder }) => changeCard(folder, key, (old) => {
+    if (old === null) return { result: "not_found" }
     if (claimId !== undefined && (old.state !== "claimed" || claimId !== old.claim.claim_id)) return { result: "not_your_claim" }
     const refused = checkPatch(patch, old)
     if (refused !== null) return refused
@@ -696,14 +645,21 @@ export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimI
     const closed = card.state.startsWith("closed_")
     if (closed && card.close_reason === null) return { result: "missing_close_reason" }
     if (!closed && card.close_reason !== null) return { result: "invalid_patch", field: "close_reason" }
-    return { result: "updated", file: await writeCard(card, folder, meta), card }
-  })
+    return { result: "updated", card }
+  }))
 }
 
 export const MAX_BATCH_KEYS = 50
+const BATCH_STATES = new Set(["shipped", "closed_unverified"])
 
-// Applies one validated ship or close transition to an individual card object without breaking MOVES/isCard invariants.
-function buildBatchCard(old, patch, date, leadClaim) {
+// What shipping or closing `old` with `patch` as part of a batch gives: `{ result: "updated", card }`, `already_<state>`, or a refusal.
+function batchChange(old, { claimId, patch }, date, leadClaim) {
+  if (old === null) return { result: "not_found" }
+  if (claimId !== undefined && (old.state !== "claimed" || old.claim.claim_id !== claimId)) return { result: "not_your_claim" }
+  if (old.state !== "open" && old.state !== "claimed") return { result: `already_${old.state}` }
+  const refused = checkPatch(patch, old)
+  if (refused !== null) return refused
+  if (!BATCH_STATES.has(patch.state)) return { result: "invalid_patch", field: "state" }
   const card = { ...old, ...patch }
   if (old.state === "claimed") {
     card.claim = { ...old.claim, expires_at: null }
@@ -713,93 +669,48 @@ function buildBatchCard(old, patch, date, leadClaim) {
     card.claim_log = [...old.claim_log, { at: date.toISOString(), machine: leadClaim.machine }].slice(-MAX_CLAIM_LOG)
   }
   if (card.state.startsWith("closed_")) card.closed_at = date.toISOString()
-  if (card.state === "shipped" && card.countermeasure === null) return { error: { result: "missing_countermeasure" } }
-  if (card.state.startsWith("closed_") && card.close_reason === null) return { error: { result: "missing_close_reason" } }
-  return { card }
+  if (card.state === "shipped" && card.countermeasure === null) return { result: "missing_countermeasure" }
+  if (card.state.startsWith("closed_") && card.close_reason === null) return { result: "missing_close_reason" }
+  return { result: "updated", card }
 }
 
-export async function updateCardsBatch({
-  deskRoot, personPrefix, leadKey, claim_id: claimId, keys, patch, entries, systemReconcile = false, now, lockWaitMs, lockHooks,
-}) {
+/**
+ * Ships or closes up to `MAX_BATCH_KEYS` cards: the lead card, which must hold `claim_id`, and `keys` with one `patch`; or, with
+ * `systemReconcile`, `entries` of `{ key, patch }`. Every card is checked before the first is written, so a refusal writes nothing. A
+ * card already shipped or closed, by then or by the time it is written, is in `skipped`.
+ */
+export async function updateCardsBatch({ deskRoot, personPrefix, leadKey, claim_id: claimId, keys, patch, entries, systemReconcile = false, now }) {
   const date = toDate(now)
   if (locationFolder(deskRoot, personPrefix) === null) return { result: "invalid_location" }
+  let items = entries
   if (systemReconcile) {
     if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "entries" }
-    for (const item of entries) {
-      if (item === null || typeof item !== "object" || keyParts(item.key) === null) return { result: "invalid_source" }
-    }
-    return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
-      const planned = []
-      const skipped = []
-      for (const item of entries) {
-        const found = await inspect(path.join(folder, cardFileName(item.key)))
-        if (found.card === undefined || found.card.key !== item.key) {
-          skipped.push({ key: item.key, reason: "not_found" })
-          continue
-        }
-        const old = found.card
-        if (old.state !== "open" && old.state !== "claimed") {
-          skipped.push({ key: item.key, reason: `already_${old.state}` })
-          continue
-        }
-        const refused = checkPatch(item.patch, old)
-        if (refused !== null) return refused
-        if (item.patch.state !== "shipped" && item.patch.state !== "closed_unverified") return { result: "invalid_patch", field: "state" }
-        const built = buildBatchCard(old, item.patch, date, null)
-        if (built.error) return built.error
-        planned.push(built.card)
-      }
-      if (planned.length === 0) return { result: "no_change", files: [], cards: [], updated_keys: [], skipped }
-      const files = []
-      for (const card of planned) files.push(await writeCard(card, folder, meta))
-      return { result: "updated", file: files[0], files, cards: planned, updated_keys: planned.map((c) => c.key), skipped }
-    })
+    if (entries.some((item) => item === null || typeof item !== "object")) return { result: "invalid_source" }
+  } else {
+    if (typeof claimId !== "string" || claimId === "") return { result: typeof leadKey === "string" && keyParts(leadKey) !== null ? "not_your_claim" : "invalid_source" }
+    if (!BATCH_STATES.has(patch.state)) return { result: "invalid_patch", field: "state" }
+    items = unique([leadKey, ...keys]).map((key) => ({ key, patch, ...(key === leadKey ? { claimId } : {}) }))
+    if (items.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "card_keys" }
   }
-
-  if (typeof leadKey !== "string" || keyParts(leadKey) === null) return { result: "invalid_source" }
-  if (typeof claimId !== "string" || claimId === "") return { result: "not_your_claim" }
-  const allKeys = unique([leadKey, ...keys])
-  if (allKeys.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "card_keys" }
-  for (const key of allKeys) if (keyParts(key) === null) return { result: "invalid_source" }
-  if (patch.state !== "shipped" && patch.state !== "closed_unverified") return { result: "invalid_patch", field: "state" }
-  return withLock({ deskRoot, personPrefix, lockWaitMs, lockHooks }, async ({ folder, meta }) => {
-    const readValidCard = async (key) => {
-      const found = await inspect(path.join(folder, cardFileName(key)))
-      if (found.kind === "missing") return { error: { result: "not_found", key } }
-      /* istanbul ignore next -- withLock moves invalid cards aside unless the folder exceeded MAX_CARD_FILES */
-      if (found.card === undefined || found.card.key !== key) return { error: { result: "too_many_cards" } }
-      return { card: found.card }
-    }
-    const leadRead = await readValidCard(leadKey)
-    if (leadRead.error) return leadRead.error
-    const lead = leadRead.card
-    if (lead.state !== "claimed" || lead.claim.claim_id !== claimId) return { result: "not_your_claim" }
-    const leadRefused = checkPatch(patch, lead)
-    if (leadRefused !== null) return leadRefused
-    const planned = []
+  if (items.some(({ key }) => typeof key !== "string" || keyParts(key) === null)) return { result: "invalid_source" }
+  return withCards({ deskRoot, personPrefix }, async ({ folder, cards }) => {
+    const leadClaim = systemReconcile ? null : cards.find((card) => card.key === leadKey)?.claim ?? null
     const skipped = []
-    const builtLead = buildBatchCard(lead, patch, date, lead.claim)
-    if (builtLead.error) return builtLead.error
-    planned.push(builtLead.card)
-    for (const key of allKeys.slice(1)) {
-      const found = await readValidCard(key)
-      if (found.error) return found.error
-      const old = found.card
-      if (old.state !== "open" && old.state !== "claimed") {
-        skipped.push({ key, reason: `already_${old.state}` })
-        continue
+    for (const write of [false, true]) {
+      const left = []
+      for (const item of items) {
+        const done = await changeCard(folder, item.key, (old) => {
+          const next = batchChange(old, item, date, leadClaim)
+          return write ? next : { ...next, card: undefined }
+        })
+        if (done.result === "updated") left.push({ ...item, ...done })
+        // Once a card of the batch is written, one that moved on meanwhile is left out instead of refusing the rest.
+        else if (done.result.startsWith("already_") || (systemReconcile && done.result === "not_found") || (write && left.length > 0)) skipped.push({ key: item.key, reason: done.result })
+        else return { result: done.result, ...(done.field === undefined ? {} : { field: done.field }), ...(done.result === "not_found" ? { key: item.key } : {}) }
       }
-      planned.push(buildBatchCard(old, patch, date, lead.claim).card)
+      items = left
     }
-    const files = []
-    for (const card of planned) files.push(await writeCard(card, folder, meta))
-    return {
-      result: "updated",
-      file: files[0],
-      files,
-      cards: planned,
-      updated_keys: planned.map((c) => c.key),
-      skipped,
-    }
+    if (items.length === 0) return { result: "no_change", files: [], cards: [], updated_keys: [], skipped }
+    return { result: "updated", file: items[0].file, files: items.map((item) => item.file), cards: items.map((item) => item.card), updated_keys: items.map((item) => item.key), skipped }
   })
 }

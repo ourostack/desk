@@ -15,7 +15,7 @@
 // A plugin in the same list whose dependency graph Agency has not fully cached holds the entry: it might bring Desk, and
 // guessing could load a second root. The `03-desk-release-channel` migration runs this from the installed plugin, so it
 // imports nothing outside Node's built-ins and Desk's own dependency-free modules, and keeps to what Node 16 has. agency.toml
-// (the file a symlink points at, so the link stays a link) is replaced whole, under Desk's directory lock and only if nobody
+// (the file a symlink points at, so the link stays a link) is replaced whole, and only if nobody
 // changed it meanwhile, after a one-time copy to `agency.toml.pre-desk-release` beside it.
 
 import { promises as fs, readFileSync, realpathSync } from "node:fs"
@@ -255,57 +255,53 @@ function describe({ block, action, engines }) {
   return `${block.table} now selects ${RELEASE_SPEC} for ${engines.join(", ")}; another plugin there brings Desk on the other engines`
 }
 
-export const LOCK_SUFFIX = ".desk-migration.lock"
 // Thrown inside replaceIfUnchanged when agency.toml changed while its rename was being retried.
 const CHANGED = Symbol("agency.toml changed before the swap")
 
 /**
  * Writes `next` over the agency.toml at `target` (the resolved file, so a symlink to it stays a symlink) only if it still
- * holds `seen`: under Desk's directory lock beside it, through a temporary file in the same folder renamed into place, so
- * no reader ever sees half a file. Returns "written", "changed" (someone else changed it; nothing written) or "busy".
- * Without Agency taking this lock, a write that lands between the final read and a single successful rename (two system calls) can't be detected by Desk.
+ * holds `seen`: through a temporary file in the same folder renamed into place, so no reader ever sees half a file. Returns
+ * "written" or "changed" (someone else changed it; nothing written). A write that lands between the final read and a single
+ * successful rename (two system calls) can't be detected.
  */
-export async function replaceIfUnchanged({ target, seen, next, backup, lockWaitMs = 500, fsp = fs, rename = (from, to) => fsp.rename(from, to), sleep = delay, platform = process.platform, holdLock }) {
-  const outcome = await holdLock(`${target}${LOCK_SUFFIX}`, { lockWaitMs }, async () => {
-    if ((await fsp.readFile(target, "utf8")) !== seen) return "changed"
-    const mode = (await fsp.stat(target)).mode & 0o777
-    const temp = `${target}.desk-${process.pid}-${randomBytes(4).toString("hex")}.tmp`
-    // Windows can refuse the rename while Agency has the file open, and each retry is a new window: before every retry the
-    // target must still hold `seen`. A busy read is retried like the rename; a read that stays busy, or fails otherwise, counts as
-    // a change, because Desk cannot verify the file.
-    const beforeRetry = async () => {
-      let now
-      try {
-        now = await readFileWithRetryAsync(target, "utf8", { readFile: (file, encoding) => fsp.readFile(file, encoding), sleep, platform })
-      } catch {
-        throw CHANGED
-      }
-      if (now !== seen) throw CHANGED
-    }
+export async function replaceIfUnchanged({ target, seen, next, backup, fsp = fs, rename = (from, to) => fsp.rename(from, to), sleep = delay, platform = process.platform }) {
+  if ((await fsp.readFile(target, "utf8")) !== seen) return "changed"
+  const mode = (await fsp.stat(target)).mode & 0o777
+  const temp = `${target}.desk-${process.pid}-${randomBytes(4).toString("hex")}.tmp`
+  // Windows can refuse the rename while Agency has the file open, and each retry is a new window: before every retry the
+  // target must still hold `seen`. A busy read is retried like the rename; a read that stays busy, or fails otherwise, counts as
+  // a change, because Desk cannot verify the file.
+  const beforeRetry = async () => {
+    let now
     try {
-      await fsp.writeFile(temp, next, { flag: "wx", mode })
-      // The backup is the file as it was before the first move, and is never overwritten.
-      await fsp.writeFile(backup, seen, { flag: "wx", mode }).catch((error) => {
-        if (error.code !== "EEXIST") throw error
-      })
-      // Read again right before the swap: a write that landed while the new file was being prepared is never lost.
-      if ((await fsp.readFile(target, "utf8")) !== seen) return "changed"
-      try {
-        await renameWithRetryAsync(temp, target, { rename, sleep, platform, beforeRetry })
-      } catch (error) {
-        if (error === CHANGED) return "changed"
-        throw error
-      }
-      return "written"
-    } finally {
-      await fsp.rm(temp, { force: true })
+      now = await readFileWithRetryAsync(target, "utf8", { readFile: (file, encoding) => fsp.readFile(file, encoding), sleep, platform })
+    } catch {
+      throw CHANGED
     }
-  })
-  return outcome?.result === "lock_busy" ? "busy" : outcome
+    if (now !== seen) throw CHANGED
+  }
+  try {
+    await fsp.writeFile(temp, next, { flag: "wx", mode })
+    // The backup is the file as it was before the first move, and is never overwritten.
+    await fsp.writeFile(backup, seen, { flag: "wx", mode }).catch((error) => {
+      if (error.code !== "EEXIST") throw error
+    })
+    // Read again right before the swap: a write that landed while the new file was being prepared is never lost.
+    if ((await fsp.readFile(target, "utf8")) !== seen) return "changed"
+    try {
+      await renameWithRetryAsync(temp, target, { rename, sleep, platform, beforeRetry })
+    } catch (error) {
+      if (error === CHANGED) return "changed"
+      throw error
+    }
+    return "written"
+  } finally {
+    await fsp.rm(temp, { force: true })
+  }
 }
 
 /** `--detect`: exit 0 when there is something to move, else 1 (printing `held: <reason>` when an entry waits). `--migrate`: move it. */
-export async function runAgencyDeskChannelCli({ argv, env, io, readFile = (file) => readFileSync(file, "utf8"), homeDir = os.homedir(), replace = replaceIfUnchanged, loadLock = async () => (await import("../desk/improvement-cards.js")).holdLock }) {
+export async function runAgencyDeskChannelCli({ argv, env, io, readFile = (file) => readFileSync(file, "utf8"), homeDir = os.homedir(), replace = replaceIfUnchanged }) {
   const mode = argv[0]
   if (mode !== "--detect" && mode !== "--migrate") {
     io.stderr.write("usage: Run it with --detect or --migrate: agency-desk-channel.js --detect | --migrate\n")
@@ -328,11 +324,9 @@ export async function runAgencyDeskChannelCli({ argv, env, io, readFile = (file)
   }
   if (result.actions.length > 0) {
     const backup = `${target}${BACKUP_SUFFIX}`
-    const outcome = await replace({ target, seen: text, next: apply(result.lines, result.actions), backup, holdLock: await loadLock() })
+    const outcome = await replace({ target, seen: text, next: apply(result.lines, result.actions), backup })
     if (outcome !== "written") {
-      io.stdout.write(outcome === "busy"
-        ? `Agency: ${toml} was not changed: another Desk session is moving it now; the next session start checks again.\n`
-        : `Agency: ${toml} was not changed: it changed while this ran; the next session start checks again.\n`)
+      io.stdout.write(`Agency: ${toml} was not changed: it changed while this ran; the next session start checks again.\n`)
       return 1
     }
     io.stdout.write(`Agency: ${toml}: ${result.actions.map(describe).join("; ")}. The original file is kept as ${backup}.\n`)

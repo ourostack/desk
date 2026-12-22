@@ -23,11 +23,11 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { today, slugify, pathExists } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
+import { updateFileSync } from "../util/update-file.js"
 import { hasUnstagedWork, isGitRepository } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { improvementPerson } from "../desk/improvement-person.js"
-import { holdLock } from "../desk/improvement-cards.js"
 import { TOOL_NAMES } from "../tool-names.js"
 import { stageAndCommitFiles } from "./_card-commit.js"
 import { commitFailureWords, heldFileRouteFor, UNFINISHED, unfinishedNext, withNext } from "../util/route-around.js"
@@ -47,8 +47,6 @@ export const LESSON_ADD_FIELDS = ["scope", "topic", "body", "owner", "repo", "so
 
 const SCOPES = new Set(["personal", "desk", "team"])
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/u
-// An empty folder, so Git never sees it; it serialises writes to one AGENTS.md across sessions.
-const LOCK_NAME = ".agents-md.lock"
 
 /**
  * `ownerOf(owner) -> { owner, plugin, frictionClass }`: where a desk lesson takes effect. `skill:<plugin>:<skill>` is a
@@ -115,7 +113,7 @@ function notLoaded(who, prefix) {
   return `session start on this desk prints ${loaded}, not this file; set DESK_PERSON to the alias this session writes for`
 }
 
-async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf, lockWaitMs }) {
+async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf }) {
   const alias = typeof person === "string" ? person.trim() : ""
   if (alias === "" && crewWorkspace(deskRoot).crew) {
     throw Object.assign(new Error("lesson_add: Call desk_status to see why there is no person, or use scope team: this is a shared workspace and this session has no person, so a personal lesson would land in the team's AGENTS.md; call desk_status to see why there is no person, or use scope team"), { code: "lesson_add_this_is_a_shared_workspace" })
@@ -128,17 +126,15 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
   // Never write from a copy behind the remote: the write below replaces whole files.
   const sync = await fastForwardStateBranch({ env, root: deskRoot })
   const fresh = sync.result !== "skipped" || ["no_upstream", "not_a_checkout", "no_state_branch"].includes(sync.reason)
-  // The lock lives beside the file, so its folder must exist first.
   await fs.mkdir(path.dirname(file), { recursive: true })
-  const written = await holdLock(path.join(path.dirname(file), LOCK_NAME), { lockWaitMs }, async () => {
+  const write = async () => {
     const current = await readIfPresent(file)
     const currentShelf = await readIfPresent(shelfFile)
     const line = `${lead(topic)} ${body} (${today()})`
     // An older lesson on this topic leaves AGENTS.md only from a current copy of it.
     const next = shelve({ agents: current, shelf: currentShelf, line, topic })
-    const agentsAfter = fresh ? next.agents : current
     // The shelf is written first: a failure between the two writes can then leave a lesson in both files, never in neither.
-    const changes = [[shelfFile, currentShelf, next.shelf], [file, current, agentsAfter]].filter(([, before, after]) => before !== after)
+    const changes = [[shelfFile, "shelf", next.shelf !== currentShelf], [file, "agents", fresh && next.agents !== current]].filter(([, , differs]) => differs)
     const outcome = { replaced: next.replaced }
     // Checked before this call's own write, so a file another session left dirty is never committed as this call's.
     const git = isGitRepository(path.dirname(file), spawnGit)
@@ -147,12 +143,18 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     // The same lesson again (same words, same day) changes nothing: it is as committed as the files already are.
     const message = `lesson_add: personal ${slugify(topic)}`
     if (changes.length === 0) return { ...outcome, git, committed: git && !hasUnstagedWork(path.dirname(file), [path.basename(file), SHELF_FILE], spawnGit), commit: undefined, held: [where, shelfWhere], heldNames: [path.basename(file), SHELF_FILE], line, message }
-    for (const [changed, , after] of changes) await fs.writeFile(changed, after, "utf8")
+    for (const [changed, part] of changes) {
+      // Made again from the file as it is now, so a lesson another session records at the same time stays.
+      updateFileSync(changed, (text) => {
+        const after = shelve({ agents: current, shelf: currentShelf, line, topic, [part]: text ?? "" })[part]
+        return after === text ? null : after
+      }, { mode: 0o666 })
+    }
     const commit = stage ? stageAndCommitFiles(path.dirname(file), names, message, spawnGit, deskRoot) : undefined
     const changed = changes.map(([each]) => deskRelativePath(deskRoot, each))
     return { ...outcome, git, committed: stage && commit === undefined, commit, changed, held: changed, heldNames: names, line, message }
-  })
-  if (written.result === "lock_busy") throw Object.assign(new Error(`lesson_add: Try again after the other session finishes: another session is writing ${where}; nothing was written, try again`), { code: "lesson_add_another_session_is_writing_nothing" })
+  }
+  const written = await write()
   const changed = written.changed ?? []
   if (written.committed && changed.length > 0) schedulePush({ root: deskRoot })
   for (const each of changed) search?.noteChange(each)
@@ -266,12 +268,12 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
  * failure never loses the write and comes back as `commit: { status: "failed", reason }`. A personal lesson is in effect
  * only when it is committed (on a Git desk) and session start resolves the same person the write used.
  */
-export async function lesson_add({ deskRoot, input, person = null, search, env = process.env, now, addFriction = friction_add, spawnGit = spawnSync, schedulePush = schedulePushDefault, personOf = improvementPerson, scan = factoryPluginScan, lockWaitMs, team = addTeamLesson }) {
+export async function lesson_add({ deskRoot, input, person = null, search, env = process.env, now, addFriction = friction_add, spawnGit = spawnSync, schedulePush = schedulePushDefault, personOf = improvementPerson, scan = factoryPluginScan, team = addTeamLesson }) {
   const values = input ?? {}
   if (!SCOPES.has(values.scope)) throw Object.assign(new Error("lesson_add: Pass `scope`: `scope` is required: personal (this person's preference), desk (how Desk's tools and installed plugins' skills behave) or team (every teammate's agents in a repository the team shares)"), { code: "lesson_add_scope_is_required_personal_this" })
   const topic = topicOf(values.topic)
   const body = oneLine(values.body, "body")
-  if (values.scope === "personal") return addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf, lockWaitMs })
+  if (values.scope === "personal") return addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf })
   if (values.scope === "desk") return addDesk({ deskRoot, person, env, now, topic, body, owner: values.owner, addFriction, spawnGit, schedulePush, search, scan })
   return team({ deskRoot, person, topic, body, repo: values.repo, source: values.source, spawnGit })
 }

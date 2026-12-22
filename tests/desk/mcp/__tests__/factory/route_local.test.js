@@ -299,7 +299,7 @@ test("a failed observation is counted and does not stop the step; a card that ca
   assert.equal(thrown.counts.observe_failed, 1)
   const bad = await run(ctx, 2, { writeCardCommitted: async () => { throw new Error("x") } })
   assert.deepEqual([bad.ok, bad.result, bad.counts.card_write_failed], [false, "card_write_failed", 1])
-  const refused = await run(ctx, 3, { writeCardCommitted: async () => ({ result: { result: "lock_busy" }, commit: "committed" }) })
+  const refused = await run(ctx, 3, { writeCardCommitted: async () => ({ result: { result: "unreadable_folder" }, commit: "committed" }) })
   assert.deepEqual([refused.ok, refused.counts.card_write_failed], [false, 1])
 }))
 

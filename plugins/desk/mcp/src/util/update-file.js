@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { linkSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { linkSync, lstatSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 
 import { renameWithRetry } from "./rename-retry.js"
 
@@ -31,16 +31,19 @@ function moved(from, file) {
  * The successor of each text has one name, made from that text, and `link` gives a name to one writer only. The others see it, move it
  * into place themselves if its writer has not, and change what it says, so a writer that dies leaves nothing to wait for. Only three
  * writers interleaving within the same few microseconds can still lose one change.
+ *
+ * A symlink stays one, and a file keeps its permissions; a new file gets `mode`.
  */
-export function updateFileSync(file, change, { link = linkSync } = {}) {
+export function updateFileSync(path, change, { link = linkSync, mode = 0o600 } = {}) {
   for (;;) {
+    const file = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? realpathSync(path) : path
     const seen = readText(file)
     const text = change(seen)
     if (text === null) return null
     const mine = `${file}.${randomUUID()}.tmp`
     const next = `${file}.next-${createHash("sha256").update(seen ?? "").digest("hex").slice(0, 32)}`
     try {
-      writeFileSync(mine, text, { mode: 0o600 })
+      writeFileSync(mine, text, { mode: statSync(file, { throwIfNoEntry: false })?.mode ?? mode })
       try {
         link(mine, next)
       } catch (error) {

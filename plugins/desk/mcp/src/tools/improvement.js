@@ -91,11 +91,10 @@ export async function improvement_open({ deskRoot, input, person = null, search,
 
 /**
  * improvement_next({ session?, autonomous?, cluster_id? }) -> { status: "claimed", card, claim_id, authority, cluster? } | { status: <code>, meaning }
- * The codes are the keys of NEXT_REFUSALS, plus the library's own (`invalid_session`, `unreadable_folder`, `lock_busy`,
+ * The codes are the keys of NEXT_REFUSALS, plus the library's own (`invalid_session`, `unreadable_folder`,
  * `invalid_location`). Headless evaluator sessions (`DESK_FACTORY_HEADLESS`) are always refused; unattended/scheduled
  * maintenance sessions are permitted when authorized via `DESK_AUTONOMOUS_DRAIN=1` or desk opt-in
- * (`_meta/friction-drain.json` `autonomous_drain: true` with `autonomous: true`), while preserving cluster-level claim
- * exclusion under `_meta/.improvement.lock`.
+ * (`_meta/friction-drain.json` `autonomous_drain: true` with `autonomous: true`).
  */
 export async function improvement_next({ deskRoot, input, person = null, search, env = process.env, now, spawnGit, schedulePush }) {
   const values = input ?? {}
@@ -228,7 +227,7 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     return withCommit({ status: "updated", state: result.card.state }, commit, result.set_aside, leftAlone, routeAround)
   }
 
-  // Cluster batch / friction-archiving path: update all target cards atomically under `_meta/.improvement.lock`.
+  // Cluster batch / friction-archiving path: update all target cards in one call.
   const batchKeys = hasClusterKeys ? values.card_keys : [values.key]
   const verb = patch.state === "shipped" ? "ship" : "close"
   if (!archiveFriction) {

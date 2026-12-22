@@ -215,19 +215,12 @@ test("lesson_add personal keeps a CRLF AGENTS.md's line ending when it takes an 
   assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), "# Desk\r\n\r\n## Lessons\r\n\r\n- **Keep.** Kept. (2026-01-02)\r\n\r\n## Next\r\n")
 })
 
-test("lesson_add personal serialises writes to one AGENTS.md, so two at once both land", async () => {
+test("lesson_add personal keeps every lesson written at the same time", async () => {
   const root = await mkTempDeskRoot()
   await Promise.all(["One", "Two", "Three", "Four"].map((topic) => lesson_add({ deskRoot: root, input: personal(topic, `${topic} rule.`) })))
   const content = await fs.readFile(path.join(root, "LESSONS.md"), "utf8")
   for (const topic of ["One", "Two", "Three", "Four"]) assert.match(content, new RegExp(`\\*\\*${topic}\\.\\*\\*`, "u"))
-  assert.equal(await exists(path.join(root, ".agents-md.lock")), false)
-})
-
-test("lesson_add personal refuses, writing nothing, while another session holds the AGENTS.md lock", async () => {
-  const root = await mkTempDeskRoot()
-  await fs.mkdir(path.join(root, ".agents-md.lock", "held"), { recursive: true })
-  await assert.rejects(() => lesson_add({ deskRoot: root, lockWaitMs: 30, input: personal("Rule", "Do it.") }), /another session is writing AGENTS\.md/u)
-  assert.equal(await exists(path.join(root, "LESSONS.md")), false)
+  assert.deepEqual((await fs.readdir(root)).filter((name) => name.startsWith("LESSONS.md.")), [])
 })
 
 test("lesson_add checks its input", async () => {

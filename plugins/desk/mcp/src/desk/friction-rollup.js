@@ -8,7 +8,7 @@ import { promises as fs, constants as fsConstants } from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { MAX_CARD_FILES, holdLock, readCards, updateCardsBatch } from "./improvement-cards.js"
+import { MAX_CARD_FILES, readCards, updateCardsBatch } from "./improvement-cards.js"
 import { DEFAULT_DRAIN_THRESHOLDS, readDrainConfig } from "./improvement-authority.js"
 import { OWNED_TOOLS, ownedToolFor } from "../factory/tool-issue-file.js"
 import { ghRunner } from "../factory/flush.js"
@@ -16,8 +16,7 @@ import { deskRelativePath } from "../util/paths.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { stageAndCommitFiles, stagingAllowed } from "../tools/_card-commit.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
-
-const FRICTION_LOCK_NAME = ".friction.lock"
+import { updateFileSync } from "../util/update-file.js"
 
 const HOUR_MS = 60 * 60 * 1000
 const DEFAULT_MAX_FILES = 500
@@ -80,15 +79,6 @@ function safeBaseDir(deskRoot, personPrefix) {
 
 function posixRel(deskRoot, absPath) {
   return deskRelativePath(deskRoot, absPath)
-}
-
-/** Acquires `<deskRoot>/<personPrefix>/_meta/.friction.lock` while running `work`. */
-export async function withFrictionLock({ deskRoot, personPrefix = "", lockWaitMs, lockHooks }, work) {
-  const base = safeBaseDir(deskRoot, personPrefix)
-  if (base === null) return { result: "invalid_location" }
-  const meta = path.join(base, "_meta")
-  await fs.mkdir(meta, { recursive: true })
-  return holdLock(path.join(meta, FRICTION_LOCK_NAME), { lockWaitMs, lockHooks }, work)
 }
 
 // Reads a regular, non-symlink file safely up to `maxBytes`. Returns `{ ok, text?, kind? }`.
@@ -836,7 +826,12 @@ export function clusterOpenFriction({
 }
 
 // ---------------------------------------------------------------------------
-// Single-motion friction archiving under lock
+// Single-motion friction archiving
+
+/** `text` with `entry` after it, the way every friction file separates its entries. */
+export function appendFriction(text, entry) {
+  return `${text}${text.endsWith("\n") ? "" : "\n"}\n---\n\n${entry}`
+}
 
 function withUpdatedStatusLine(rawEntry, statusText) {
   const statusLine = `**Status**: ${statusText}`
@@ -877,95 +872,81 @@ export async function archiveFrictionEntries({
   if (base === null) return { status: "refused", result: "invalid_location", archived_count: 0, modified_paths: [] }
   const dateStr = new Date(now).toISOString().slice(0, 10)
 
-  return withFrictionLock({ deskRoot, personPrefix }, async () => {
-    const byFile = new Map()
-    for (const target of targets) {
-      if (!byFile.has(target.path)) byFile.set(target.path, [])
-      byFile.get(target.path).push(target)
-    }
+  const byFile = new Map()
+  for (const target of targets) {
+    if (!byFile.has(target.path)) byFile.set(target.path, [])
+    byFile.get(target.path).push(target)
+  }
 
-    const absFilesToTouch = []
-    for (const rel of byFile.keys()) {
-      const abs = path.resolve(deskRoot, ...rel.split("/"))
-      if (!abs.startsWith(base + path.sep)) {
-        return { status: "refused", result: "invalid_location", archived_count: 0, modified_paths: [] }
-      }
-      absFilesToTouch.push({ rel, abs })
+  const absFilesToTouch = []
+  for (const rel of byFile.keys()) {
+    const abs = path.resolve(deskRoot, ...rel.split("/"))
+    if (!abs.startsWith(base + path.sep)) {
+      return { status: "refused", result: "invalid_location", archived_count: 0, modified_paths: [] }
     }
+    absFilesToTouch.push({ rel, abs })
+  }
 
-    const isGit = commit && isGitRepository(deskRoot, spawnGit)
-    if (isGit) {
-      for (const { abs } of absFilesToTouch) {
-        if (!stagingAllowed(abs, spawnGit)) {
-          return { status: "refused", result: "dirty_friction_file", archived_count: 0, modified_paths: [] }
-        }
+  const isGit = commit && isGitRepository(deskRoot, spawnGit)
+  if (isGit) {
+    for (const { abs } of absFilesToTouch) {
+      if (!stagingAllowed(abs, spawnGit)) {
+        return { status: "refused", result: "dirty_friction_file", archived_count: 0, modified_paths: [] }
       }
     }
+  }
 
-    const modifiedRelPaths = new Set(extraCommitPaths)
-    let archivedCount = 0
-    const archiveBuckets = new Map()
+  const modifiedRelPaths = new Set(extraCommitPaths)
+  let archivedCount = 0
+  const heading = (rel) => `# Friction archive — ${dateStr}${archiveTheme ? ` (${archiveTheme})` : ""}\n\nEntries moved verbatim from \`${rel}\` after resolution.`
 
-    for (const { rel, abs } of absFilesToTouch) {
-      const read = await readRegularFileBounded(abs, DEFAULT_MAX_FILE_BYTES)
-      if (!read.ok) continue
-      const parsed = parseFrictionMarkdown(read.text, { filePath: rel, fileMtimeIso: read.mtimeIso })
-      const wanted = byFile.get(rel)
-      const wantedHashes = new Set(wanted.map((t) => t.hash).filter(Boolean))
-
-      const remaining = []
-      const moved = []
-      for (const entry of parsed.entries) {
-        const matched = wantedHashes.has(entry.hash) && !entry.closed
-        if (matched) {
-          const targetObj = wanted.find((t) => t.hash === entry.hash)
-          moved.push({ entry, text: withUpdatedStatusLine(entry.raw, statusTextFor(entry, targetObj)) })
-        } else {
-          remaining.push(entry.raw)
-        }
-      }
-      if (moved.length === 0) continue
-
-      const destAbs = archiveTargetPath({ deskRoot, personPrefix, sourceRelPath: rel, dateStr, theme: archiveTheme })
-      if (!archiveBuckets.has(destAbs)) archiveBuckets.set(destAbs, { sourceRel: rel, entries: [] })
-      archiveBuckets.get(destAbs).entries.push(...moved.map((m) => m.text))
-
-      const nextLive = [parsed.prefix, remaining.join("\n\n---\n\n")].filter((part) => part !== "").join("\n\n")
-      await fs.writeFile(abs, nextLive === "" ? "" : `${nextLive}\n`, "utf8")
-      modifiedRelPaths.add(rel)
-      archivedCount += moved.length
+  for (const { rel, abs } of absFilesToTouch) {
+    const read = await readRegularFileBounded(abs, DEFAULT_MAX_FILE_BYTES)
+    if (!read.ok) continue
+    const wanted = new Map(byFile.get(rel).map((target) => [target.hash, target]))
+    // The open entries to move, and what stays.
+    const split = (text) => {
+      const { prefix, entries } = parseFrictionMarkdown(text, { filePath: rel, fileMtimeIso: read.mtimeIso })
+      const leaves = (entry) => wanted.has(entry.hash) && !entry.closed
+      return { moved: entries.filter(leaves), left: [prefix, entries.filter((entry) => !leaves(entry)).map((entry) => entry.raw).join("\n\n---\n\n")].filter((part) => part !== "").join("\n\n") }
     }
+    const { moved } = split(read.text)
+    if (moved.length === 0) continue
 
-    for (const [destAbs, bucket] of archiveBuckets.entries()) {
-      await fs.mkdir(path.dirname(destAbs), { recursive: true })
-      const existing = await readRegularFileBounded(destAbs, DEFAULT_MAX_FILE_BYTES)
-      const heading = `# Friction archive — ${dateStr}${archiveTheme ? ` (${archiveTheme})` : ""}\n\nEntries moved verbatim from \`${bucket.sourceRel}\` after resolution.\n\n---\n\n`
-      const joined = bucket.entries.join("\n\n---\n\n")
-      if (existing.ok) {
-        const sep = existing.text.endsWith("\n") ? "" : "\n"
-        await fs.writeFile(destAbs, `${existing.text}${sep}\n---\n\n${joined}\n`, "utf8")
-      } else {
-        await fs.writeFile(destAbs, `${heading}${joined}\n`, "utf8")
-      }
-      modifiedRelPaths.add(posixRel(deskRoot, destAbs))
-    }
+    // The archive is written first, so stopping between the two leaves an entry in both files; one already there is not added again.
+    const destAbs = archiveTargetPath({ deskRoot, personPrefix, sourceRelPath: rel, dateStr, theme: archiveTheme })
+    await fs.mkdir(path.dirname(destAbs), { recursive: true })
+    updateFileSync(destAbs, (text) => {
+      const start = text ?? heading(rel)
+      const next = moved
+        .map((entry) => withUpdatedStatusLine(entry.raw, statusTextFor(entry, wanted.get(entry.hash))))
+        .filter((entry) => !start.includes(entry))
+        .reduce((all, entry) => appendFriction(all, `${entry}\n`), start)
+      return next === start ? null : next
+    }, { mode: 0o666 })
+    updateFileSync(abs, (text) => {
+      const { moved: found, left } = split(text ?? "")
+      return found.length === 0 ? null : left === "" ? "" : `${left}\n`
+    })
+    modifiedRelPaths.add(rel).add(posixRel(deskRoot, destAbs))
+    archivedCount += moved.length
+  }
 
-    const relList = [...modifiedRelPaths]
-    for (const rel of relList) search?.noteChange(rel)
+  const relList = [...modifiedRelPaths]
+  for (const rel of relList) search?.noteChange(rel)
 
-    if (!commit || relList.length === 0) {
-      return { status: archivedCount > 0 ? "archived" : "no_change", archived_count: archivedCount, modified_paths: relList }
-    }
-    if (!isGit) {
-      return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: "not_git" }
-    }
-    const commitErr = stageAndCommitFiles(deskRoot, relList, commitMessage, spawnGit, deskRoot)
-    if (commitErr) {
-      return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: commitErr }
-    }
-    schedulePush({ root: deskRoot })
-    return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: "committed" }
-  })
+  if (!commit || relList.length === 0) {
+    return { status: archivedCount > 0 ? "archived" : "no_change", archived_count: archivedCount, modified_paths: relList }
+  }
+  if (!isGit) {
+    return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: "not_git" }
+  }
+  const commitErr = stageAndCommitFiles(deskRoot, relList, commitMessage, spawnGit, deskRoot)
+  if (commitErr) {
+    return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: commitErr }
+  }
+  schedulePush({ root: deskRoot })
+  return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: "committed" }
 }
 
 function commitPathsOutcome({ deskRoot, relPaths, commitMessage, spawnGit, schedulePush, okOutcome = "committed" }) {
@@ -1111,7 +1092,7 @@ export async function rollupFriction({
     const cardRelPaths = []
     if (cardEntries.length > 0) {
       const batch = await updateCardsBatch({ deskRoot, personPrefix, entries: cardEntries, systemReconcile: true, now })
-      /* istanbul ignore else -- concurrent deletion of resolved cards between scan and lock */
+      /* istanbul ignore else -- another session settling the same cards since the scan */
       if (batch.result === "updated") {
         for (const card of batch.cards) {
           if (card.state === "shipped") shippedCards.push(card.key)
