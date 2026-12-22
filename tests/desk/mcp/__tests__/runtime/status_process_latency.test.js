@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamTransport } from "./_in_process_desk.js"
-import { finishStatusFixture } from "./_status_diagnostics.js"
+import { finishStatusFixture, statusProcessDiagnostic } from "./_status_diagnostics.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { indexDbPath } from "../../../../../plugins/desk/mcp/src/db/init.js"
@@ -164,6 +164,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     child.once("close", (code) => resolve(code))
   })
   const client = new Client({ name: "status-process-test", version: "1" })
+  const capMs = 200
   const statusTimes = []
   let destination = "A"
   let slowest
@@ -179,7 +180,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
         inspectedPid: closedReport.inspected, maxReaders: closedReport.maxReaders, exitCode: 0 }))
     },
     publish: () => {
-      t.diagnostic(JSON.stringify({ slowest }))
+      t.diagnostic(JSON.stringify(statusProcessDiagnostic(slowest, trace, capMs)))
       if (process.env.DESK_STATUS_DIAGNOSTICS === "1" && process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT) {
         appendFileSync(process.env.DESK_STATUS_DIAGNOSTICS_OUTPUT, `${JSON.stringify({ scenario: t.name, statusTimes, trace })}\n`)
       }
@@ -193,7 +194,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     statusTimes.push(sample)
     if (!slowest || sample.wallMs > slowest.wallMs) slowest = sample
     assert.ok(Number.isFinite(sample.dispatch?.cpuMs), "desk_status must return its MCP process timing")
-    assert.ok(sample.wallMs < 200, `actual process status exceeded cap: ${JSON.stringify(sample)}; ${stderr}`)
+    assert.ok(sample.wallMs < capMs, `actual process status exceeded cap: ${JSON.stringify(sample)}; ${stderr}`)
     const value = JSON.parse(response.content[0].text)
     if (typeof value.nudge === "string") leadSeen = value.nudge
     return value
@@ -247,7 +248,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   const controlStarted = Date.now()
   await Promise.all([client.ping(), client.listTools()])
   const controlMs = Date.now() - controlStarted
-  assert.ok(controlMs < 200, "actual process tools/list and ping exceeded cap")
+  assert.ok(controlMs < capMs, "actual process tools/list and ping exceeded cap")
   // Every desk_status call starts a short revalidation of the binding and answers without waiting for it. A call that
   // joins a revalidation which read the binding before it changed correctly reports A as current, so the change is made
   // only once no revalidation is in flight: then every later attempt reads the new binding.
@@ -286,7 +287,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
     }
   })
   t.diagnostic(JSON.stringify({ phase, maxStatusMs: slowest.wallMs, statusCalls: statusTimes.length,
-    controlMs, capMs: 200, currentDestinationAfterReplacement: true,
+    controlMs, capMs, currentDestinationAfterReplacement: true,
     fields: ["state", "root.path", "write_scope.mode", "status_detail_from"] }))
 })
 }

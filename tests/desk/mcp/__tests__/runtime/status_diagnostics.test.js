@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
-import { createStatusDiagnostics, finishStatusFixture } from "./_status_diagnostics.js"
+import { createStatusDiagnostics, finishStatusFixture, statusProcessDiagnostic } from "./_status_diagnostics.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 test("late runtime stages retain the initiating request while another request finishes", async () => {
@@ -47,6 +47,32 @@ test("synchronous work retains its origin and can be matched to the call it bloc
     assert.ok(stage.synchronous && stage.startMs > requests[1].startMs && stage.endMs < requests[1].endMs)
   }
   assert.doesNotMatch(JSON.stringify(stages), /private fixture path/u)
+})
+
+test("the failed status call's log preserves work that overlaps it even if the artifact is lost", () => {
+  const slowest = { call: 7, destination: "A", wallMs: 200 }
+  const request = { requestId: 7, startMs: 30, endMs: 220, metrics: { mainThreadCpuUs: null } }
+  const prior = { requestId: 5, stage: "root_inspection", startMs: 10, endMs: 240 }
+  const background = { requestId: null, stage: "index_exec", synchronous: true, startMs: 41, endMs: 215 }
+  const pending = { requestId: 7, stage: "runtime_detail", startMs: 32, endMs: null, metrics: null }
+  const trace = {
+    requests: [{ requestId: 5, startMs: 5, endMs: 20 }, request],
+    stages: [{ ...prior, endMs: 29 }, prior, background, pending, { ...pending, startMs: 221 }],
+    dropped: { requests: 0, stages: 1 },
+  }
+  assert.deepEqual(statusProcessDiagnostic(slowest, trace, 200), {
+    slowest, overlap: { request, stages: [prior, background, pending], dropped: trace.dropped },
+  })
+  const passing = { ...slowest, wallMs: 199 }
+  assert.deepEqual(statusProcessDiagnostic(passing, trace, 200), { slowest: passing })
+  assert.equal(statusProcessDiagnostic(slowest, null, 200).overlap, null)
+  const overflow = { ...trace, requests: [], dropped: { requests: 1, stages: 1 } }
+  assert.deepEqual(statusProcessDiagnostic(slowest, overflow, 200).overlap, {
+    request: null, stages: null, dropped: overflow.dropped,
+  })
+  const unfinished = { ...trace, requests: [{ ...request, endMs: null }] }
+  assert.equal(statusProcessDiagnostic(slowest, unfinished, 200).overlap.stages, null)
+  assert.deepEqual(statusProcessDiagnostic(slowest, { ...trace, stages: [] }, 200).overlap.stages, [])
 })
 
 test("disabled diagnostics call no measurement API and preserve the operation result", async () => {
