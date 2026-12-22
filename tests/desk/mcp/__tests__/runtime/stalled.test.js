@@ -1,7 +1,7 @@
 // Stalled-card nudges: a session whose last turn ended with its focused task card unfinished and nothing running is nudged once per idle
 // stretch. Every session history, desk and state file lives under a temporary root; the app's database is a seam.
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync, appendFileSync, readFileSync, utimesSync } from "node:fs"
+import { mkdirSync, writeFileSync, appendFileSync, readFileSync, unlinkSync, utimesSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import path from "node:path"
 import { test } from "node:test"
@@ -120,6 +120,82 @@ test("R4: stalled poll uses the same reconciler and exempts only cards handled o
   const fallback = await w.poll()
   assert.deepEqual(nudged(fallback), [SESSION])
   assert.match(fallback.errors[0].error, /Run drains keepers check/u)
+})
+
+test("binding exceptions remain visible in both recovery paths without claiming the card was handled", async () => {
+  for (const brokenConfig of [false, true]) {
+    const w = await world({ card: { status: "processing", updated: "'2026-11-15T10:00:00Z'" } })
+    writeFileSync(path.join(path.dirname(w.paths.config), "keepers.json"), brokenConfig ? "{ broken" : JSON.stringify({
+      peers: [], desks: [w.desk], reconcile: { mode: "act", routes: [["synthetic-host"]] },
+    }))
+    const reconcileImpl = async () => { throw new Error("fixture: binding failed before inspection") }
+    const stalled = await pollStalled({ paths: w.paths, now: NOW, env: w.env, homeDir: w.home, database: null,
+      ackCommand: ["drains"], ackFlags: [], reconcileImpl })
+    assert.deepEqual(nudged(stalled), [SESSION])
+    assert.equal(stalled.errors[0].code, "stalled_keeper_unavailable")
+    assert.match(stalled.errors[0].error, brokenConfig ? /JSON/u : /fixture: binding failed before inspection/u)
+    const focus = createFocusHolder()
+    focus.set({ track: "tooling", slug: "ship-it" })
+    const lead = createStaleCardLead({ env: w.env, focus, context: { root: { root: w.desk }, person: null },
+      now: () => NOW, reconcileImpl })
+    assert.equal(lead.lead(), null)
+    await new Promise((resolve) => setImmediate(resolve))
+    const text = lead.lead()
+    assert.match(text, /Your focused card tooling\/ship-it/u)
+    assert.match(text, /Run drains keepers check after repairing the keeper config or host binding/u)
+    assert.match(text, brokenConfig ? /JSON/u : /fixture: binding failed before inspection/u)
+  }
+})
+
+test("an unenrolled focused card retains legacy recovery and exposes missing configured sources", async () => {
+  const w = await world({ card: { status: "processing", updated: "'2026-11-15T10:00:00Z'" } })
+  writeFileSync(path.join(path.dirname(w.paths.config), "keepers.json"), JSON.stringify({
+    peers: [], reconcile: { mode: "act", routes: [["unused-host"]] },
+  }))
+  const unexpected = () => assert.fail("unconfigured sources cannot dispatch Git or host work")
+  const reconcileImpl = (options) => reconcileKeeperWork({
+    ...options, scopeOf: unexpected, journalOf: unexpected, invoke: unexpected,
+  })
+  const stalled = await pollStalled({ paths: w.paths, now: NOW, env: w.env, homeDir: w.home, database: null,
+    ackCommand: ["drains"], ackFlags: [], reconcileImpl })
+  assert.deepEqual(stalled.reconciliation.counts, { inputs_unconfigured: 1 })
+  assert.deepEqual(nudged(stalled), [SESSION])
+  const focus = createFocusHolder()
+  focus.set({ track: "tooling", slug: "ship-it" })
+  for (const implementation of [reconcileImpl, async () => null]) {
+    const lead = createStaleCardLead({ env: w.env, focus, context: { root: { root: w.desk }, person: null },
+      now: () => NOW, reconcileImpl: implementation })
+    lead.lead()
+    await new Promise((resolve) => setImmediate(resolve))
+    const text = lead.lead()
+    assert.match(text, /Your focused card tooling\/ship-it/u)
+    if (implementation === reconcileImpl) assert.match(text, /no configured Desk was read/u)
+  }
+})
+
+test("a focused card removed between the candidate and keeper reads cannot issue a stale continue", async () => {
+  const w = await world({ card: { status: "processing", updated: "'2026-11-15T10:00:00Z'" } })
+  writeFileSync(path.join(path.dirname(w.paths.config), "keepers.json"), JSON.stringify({
+    peers: [], desks: [w.desk], reconcile: { mode: "act", routes: [["unused-host"]] },
+  }))
+  const focus = createFocusHolder()
+  focus.set({ track: "tooling", slug: "ship-it" })
+  let removed = false
+  const env = { ...w.env, get XDG_STATE_HOME() {
+    if (!removed) {
+      unlinkSync(path.join(w.desk, "tooling", "ship-it", "task.md"))
+      removed = true
+    }
+    return w.env.XDG_STATE_HOME
+  } }
+  const lead = createStaleCardLead({ env, focus, context: { root: { root: w.desk }, person: null }, now: () => NOW,
+    reconcileImpl: () => assert.fail("the card disappeared before host inspection"),
+  })
+  assert.equal(lead.lead(), null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(removed, true)
+  assert.equal(lead.lead(), null)
+  await new Promise((resolve) => setImmediate(resolve))
 })
 
 test("R3/R4: real scanner/controller holds survive both legacy recovery filters", async () => {

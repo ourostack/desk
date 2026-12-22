@@ -102,7 +102,6 @@ function effectProof(snapshot, operation) {
 
 function plan(snapshot, record, now, stallMs) {
   const { card, lanes } = snapshot
-  if (workHeld(card)) return answer("held")
   if (card.status === "done") {
     if (!writersStopped(lanes)) return answer("writer_unverified")
     if (card.cleanup_verified) return answer("finished")
@@ -291,5 +290,5 @@ export async function reconcileWork({ card, now, clock = () => now, mode = "off"
   const result = gate ? "human_gate" : applied ? "awaiting_evidence" : "retrying"
   if (!await save(() => ({ result, attempts: failures, ...(gate ? { gate: { kind: gate.gate, attempt: gate.attempt } } : {}) }))) return answer("record_contended")
   const error = failures.map((failure) => failure.error ?? failure.attempt?.error).filter(text).join("; ")
-  return answer(result, gate ? { gate: { kind: gate.gate, attempt: gate.attempt } } : text(error) ? { error } : {})
+  return answer(result, gate ? { gate: { kind: gate.gate, attempt: gate.attempt } } : { error })
 }

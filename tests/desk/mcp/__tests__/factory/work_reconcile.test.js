@@ -627,3 +627,346 @@ test("re-enabling a retired restart admits a fresh unsettled operation and keeps
   assert.equal(new Set([retired, admissions[0].key, admissions[2].key]).size, 3, "a later retirement cannot cycle back to any settled key")
   assert.equal(admissions[2].verified, undefined)
 })
+
+test("invalid admission inputs fail before reading evidence or dispatching", async () => {
+  for (const change of [
+    { mode: "invalid" }, { now: NaN }, { stallMs: Infinity }, { stallMs: 0 },
+    { card: null }, { card: { ...card, id: "" } }, { card: { ...card, revision: "" } },
+    { card: { ...card, nudge: undefined } },
+  ]) {
+    const f = fixture()
+    f.options.read = async () => assert.fail("invalid inputs cannot read the journal")
+    f.options.inspect = async () => assert.fail("invalid inputs cannot inspect the host")
+    await assert.rejects(reconcileWork({ ...f.options, ...change }), {
+      name: "TypeError", code: "work_reconcile_input_invalid",
+    })
+    assert.equal(f.calls.length, 0)
+  }
+  assert.deepEqual(await reconcileWork({ card, now: NOW }), { result: "off" })
+})
+
+test("an enabled action without a transport does not publish an operation", async () => {
+  const f = fixture()
+  const { routes, ...options } = f.options
+  assert.equal((await reconcileWork(options)).result, "routes_unavailable")
+  assert.equal(f.record(), null)
+  assert.equal(f.calls.length, 0)
+})
+
+test("malformed completion references never authorize finishing a lane", async () => {
+  for (const completion of [
+    { kind: "pr" }, { kind: "commit", ref: "not-a-revision" }, { kind: "pr", ref: "not a URL" },
+    { kind: "pr", ref: "http://github.com/example/project/pull/1" },
+    { kind: "pr", ref: "https://user:password@github.com/example/project/pull/1" },
+    { kind: "pr", ref: "https://github.com/example/project/pull/1?token=private" },
+    { kind: "pr", ref: "https://github.com/example/project/pull/1#unverified" },
+  ]) {
+    const f = fixture({ lanes: [{ ...lane, writer: "stopped", phase: "done", completion }] })
+    f.options.routes = [async (operation) => { f.calls.push(operation); return { state: "applied", key: operation.key } }]
+    assert.equal((await reconcileWork(f.options)).result, "awaiting_evidence")
+    assert.equal(f.calls[0].action, "rebrief", JSON.stringify(completion))
+    assert.equal(f.record().operation.completion, undefined)
+    assert.equal(f.record().verified_at, undefined)
+  }
+})
+
+test("multiple completed lanes choose the same cleanup target regardless of inspector order", async () => {
+  const completed = ["z-last", "a-first"].map((id) => ({
+    ...lane, id, writer: "stopped", phase: "done",
+    completion: { kind: "acceptance", check: "integration", version: "release-candidate", passed: true },
+  }))
+  const operations = []
+  for (const lanes of [completed, [...completed].reverse()]) {
+    const f = fixture({ lanes })
+    f.options.routes = [async (operation) => { operations.push(operation); return { state: "applied", key: operation.key } }]
+    assert.equal((await reconcileWork(f.options)).result, "awaiting_evidence")
+  }
+  assert.equal(operations[0].action, "finish")
+  assert.equal(operations[0].lane, "a-first")
+  assert.equal(operations[0].completion.version, "release-candidate")
+  assert.equal(operations[0].key, operations[1].key)
+})
+
+test("stalled recovery targets real activity first and breaks activity ties by lane identity", async () => {
+  for (const [lanes, target] of [
+    [[{ ...lane, id: "z", last_event_at: at(-30) }, { ...lane, id: "a", last_event_at: at(-30) }], "a"],
+    [[{ ...lane, id: "a", last_event_at: at(-40) }, { ...lane, id: "z", last_event_at: at(-30) }], "z"],
+  ]) {
+    const f = fixture({ lanes })
+    f.options.routes = [async (operation) => { f.calls.push(operation); return { state: "applied", key: operation.key } }]
+    assert.equal((await reconcileWork(f.options)).result, "awaiting_evidence")
+    assert.equal(f.calls[0].action, "rebrief")
+    assert.equal(f.calls[0].lane, target)
+  }
+})
+
+test("a done card still needs stopped writers and verified cleanup before it is settled", async () => {
+  const done = { ...card, status: "done" }
+  for (const [lanes, cleanup_verified, result] of [
+    [[{ ...lane, writer: "active" }], true, "writer_unverified"],
+    [[{ ...lane, writer: "stopped", open_work: true }], true, "writer_unverified"],
+    [[], false, "cleanup_unverified"],
+    [[], true, "finished"],
+  ]) {
+    const f = fixture({ card: { ...done, cleanup_verified }, lanes })
+    assert.equal((await reconcileWork({ ...f.options, card: done })).result, result)
+    assert.equal(f.record(), null)
+    assert.equal(f.calls.length, 0)
+  }
+})
+
+test("a pending finish cannot replay after a writer resumes on its current revision", async () => {
+  const completed = { ...lane, writer: "stopped", phase: "done", completion: { kind: "commit", ref: "a".repeat(40) } }
+  const f = fixture({ lanes: [completed] })
+  f.options.routes = [async (operation) => { f.calls.push(operation); return { state: "applied", key: operation.key } }]
+  await reconcileWork(f.options)
+  const pending = f.record()
+  for (const change of [{ writer: "active" }, { open_work: true }]) {
+    f.actual({ observed_at: at(0), card, lanes: [{ ...completed, ...change }] })
+    assert.equal((await reconcileWork(f.options)).result, "writer_unverified")
+    assert.equal(f.record(), pending)
+    assert.equal(f.record().verified_at, undefined)
+    assert.equal(f.calls.length, 1)
+  }
+})
+
+test("a new primary revision fences stale admission even when it still wants a lane", async () => {
+  const f = fixture({ card: { ...card, revision: "edited" } })
+  assert.deepEqual(await reconcileWork(f.options), { result: "card_changed", recovery_fenced: true })
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.record(), null)
+})
+
+test("a disappeared rebrief target permits a new launch while retaining the old journal generation", async () => {
+  const f = fixture({ lanes: [{ ...lane, last_event_at: at(-30) }] })
+  f.options.routes = [async (operation) => { f.calls.push(operation); return { state: "applied", key: operation.key } }]
+  await reconcileWork(f.options)
+  const rebrief = f.record()
+  f.actual({ observed_at: at(0), card, lanes: [] })
+  assert.equal((await reconcileWork(f.options)).result, "awaiting_evidence")
+  assert.deepEqual(f.calls.map((operation) => operation.action), ["rebrief", "launch"])
+  assert.notEqual(f.record().operation.key, rebrief.operation.key)
+  assert.ok(f.record().revision > rebrief.revision)
+})
+
+test("repeated journal contention is bounded and cannot dispatch from the stale plan", async () => {
+  const f = fixture()
+  let swaps = 0
+  f.options.swap = async () => { swaps += 1; return false }
+  assert.deepEqual(await reconcileWork(f.options), { result: "record_contended", recovery_fenced: true })
+  assert.equal(swaps, 16)
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.record(), null)
+})
+
+test("a concurrently settled key is never dispatched, whether its activity remains or disappears", async () => {
+  for (const covered of [false, true]) {
+    const f = fixture()
+    const swap = f.options.swap
+    f.options.swap = async (before, after) => {
+      assert.equal(await swap(before, after), true)
+      assert.equal(await swap(after, { ...after, revision: after.revision + 1, result: "covered", verified_at: at(0) }), true)
+      f.actual({ observed_at: at(0), card, lanes: covered ? [lane] : [] })
+      return true
+    }
+    assert.deepEqual(await reconcileWork(f.options), covered ? { result: "covered" } : { result: "operation_superseded", recovery_fenced: true })
+    assert.equal(f.calls.length, 0)
+    assert.equal(f.record().verified_at, at(0))
+  }
+})
+
+test("a missing or malformed journal after publication fences the planned dispatch", async () => {
+  for (const superseding of [null, { schema: "invalid" }]) {
+    const f = fixture()
+    const read = f.options.read
+    f.options.read = async () => f.record() === null ? read() : superseding
+    assert.deepEqual(await reconcileWork(f.options), { result: "operation_superseded", recovery_fenced: true })
+    assert.equal(f.calls.length, 0)
+    assert.equal(f.record().verified_at, undefined)
+  }
+})
+
+test("changed primary recovery evidence after publication fences the original target", async () => {
+  const f = fixture({ lanes: [{ ...lane, last_event_at: at(-30) }] })
+  const swap = f.options.swap
+  f.options.swap = async (before, after) => {
+    const saved = await swap(before, after)
+    f.actual({ observed_at: at(0), card, lanes: [{ ...lane, id: "successor", last_event_at: at(-30) }] })
+    return saved
+  }
+  assert.deepEqual(await reconcileWork(f.options), { result: "observation_changed", recovery_fenced: true })
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.record().operation.lane, lane.id)
+})
+
+test("journal failures at each post-dispatch save remain bounded and fence recovery", async () => {
+  for (const failure of ["receipt", "unknown", "progress", "retry"]) {
+    const f = fixture(failure === "retry" ? { lanes: [{ ...lane, last_event_at: at(-30) }] } : {})
+    const swap = f.options.swap
+    let rejected = 0
+    f.options.swap = async (before, after) => {
+      if (before === null || (failure === "progress" && !after.verified_at)) return swap(before, after)
+      rejected += 1
+      return false
+    }
+    f.options.routes = [async (operation) => {
+      f.calls.push(operation)
+      if (failure === "unknown") throw new Error("launch transport lost")
+      if (failure === "retry") return { state: "retry", error: "rebrief transport unavailable" }
+      if (failure === "progress") f.actual({
+        observed_at: at(0), card, lanes: [lane],
+        effect: { key: operation.key, state: "present", lane: lane.id },
+      })
+      return { state: "applied", key: operation.key }
+    }]
+    assert.deepEqual(await reconcileWork(f.options), { result: "record_contended", recovery_fenced: true }, failure)
+    assert.equal(rejected, 16, failure)
+    assert.equal(f.calls.length, 1, failure)
+    assert.equal(f.record().verified_at, undefined, failure)
+  }
+})
+
+test("a retrying final route is settled from primary progress before recording a transport failure", async () => {
+  const f = fixture({ lanes: [{ ...lane, last_event_at: at(-30) }] })
+  f.options.routes = [async (operation) => {
+    f.calls.push(operation)
+    f.actual({ observed_at: at(0), card, lanes: [lane] })
+    return { state: "retry", error: "reply lost after rebrief" }
+  }]
+  assert.equal((await reconcileWork(f.options)).result, "progress_observed")
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.record().result, "covered")
+  assert.equal(f.record().verified_at, at(0))
+  assert.deepEqual(f.record().attempts, [])
+})
+
+test("disabled creation keeps its key if the second absence inspection fails or observes a hold", async () => {
+  for (const second of ["unavailable", "held"]) {
+    const f = fixture()
+    f.options.routes = [async (operation) => { f.calls.push(operation); throw new Error("launch reply lost") }]
+    await reconcileWork(f.options)
+    const pending = f.record()
+    let observations = 0
+    f.options.inspect = async ({ key }) => {
+      observations += 1
+      if (observations === 2 && second === "unavailable") throw new Error("absence confirmation unavailable")
+      return {
+        observed_at: at(0), card: observations === 2 ? { ...card, revision: "held-r2", status: "paused" } : card,
+        lanes: [], effect: { key, state: "absent" },
+      }
+    }
+    const result = await reconcileWork({ ...f.options, launch: false })
+    assert.equal(result.result, second === "held" ? "held" : "observation_unavailable")
+    if (second === "unavailable") assert.equal(result.error, "absence confirmation unavailable")
+    assert.equal(observations, 2)
+    assert.equal(f.record(), pending)
+    assert.equal(f.record().verified_at, undefined)
+    assert.equal(f.calls.length, 1)
+  }
+})
+
+test("absence retirement and activity settlement retry CAS instead of overwriting another version", async () => {
+  for (const retire of [false, true]) {
+    const f = fixture()
+    f.options.routes = [async (operation) => { f.calls.push(operation); return { state: "applied", key: operation.key } }]
+    await reconcileWork(f.options)
+    const key = f.record().operation.key
+    f.options.inspect = async () => ({
+      observed_at: at(0), card, lanes: retire ? [] : [lane],
+      effect: { key, state: retire ? "absent" : "present", lane: lane.id },
+    })
+    const swap = f.options.swap
+    let contended = false
+    let observations = 0
+    const inspect = f.options.inspect
+    f.options.inspect = async (...args) => { observations += 1; return inspect(...args) }
+    f.options.swap = async (before, after) => {
+      if (!contended) {
+        contended = true
+        assert.equal(await swap(before, { ...before, revision: before.revision + 1 }), true)
+        return false
+      }
+      return swap(before, after)
+    }
+    assert.equal((await reconcileWork({ ...f.options, launch: !retire })).result, retire ? "launch_disabled" : "covered")
+    assert.equal(contended, true)
+    assert.equal(observations, retire ? 4 : 2)
+    assert.equal(f.record().operation.key, key)
+    assert.equal(f.record().result, retire ? "effect_absent" : "covered")
+    assert.equal(f.record().verified_at, at(0))
+    assert.equal(f.calls.length, 1)
+  }
+})
+
+test("a primary hold survives malformed lane evidence and explains what must be inspected", async () => {
+  for (const primary of [
+    { ...card, revision: "held-r2", nudge: false },
+    { ...card, revision: "held-r2", rest: "waiting for the owner's decision" },
+  ]) {
+    for (const lanes of [null, [{ ...lane, writer: "unreadable" }]]) {
+      const f = fixture({ card: primary, lanes })
+      const result = await reconcileWork(f.options)
+      assert.equal(result.result, "held")
+      assert.equal(result.code, "work_reconcile_held_activity_invalid")
+      assert.match(result.error, /lane evidence is invalid/u)
+      assert.equal(f.calls.length, 0)
+      assert.equal(f.record(), null)
+    }
+  }
+})
+
+test("a keyed presence claim without its named lane cannot settle an uncertain create", async () => {
+  for (const proof of [
+    { state: "present", lane: "missing-lane" },
+    { state: "unknown", lane: "unrelated" },
+  ]) {
+    const f = fixture()
+    f.options.routes = [async (operation) => { f.calls.push(operation); throw new Error("create reply lost") }]
+    await reconcileWork(f.options)
+    const pending = f.record()
+    f.actual({
+      observed_at: at(0), card, lanes: [{ ...lane, id: "unrelated" }],
+      effect: { key: pending.operation.key, ...proof },
+    })
+    assert.equal((await reconcileWork(f.options)).result, "effect_unknown")
+    assert.equal(f.record(), pending)
+    assert.equal(f.record().verified_at, undefined)
+    assert.equal(f.calls.length, 1)
+  }
+})
+
+test("settlement by another reconciler during a route prevents the receipt save from reviving its key", async () => {
+  const f = fixture()
+  f.options.routes = [async (operation) => {
+    f.calls.push(operation)
+    const pending = f.record()
+    assert.equal(await f.options.swap(pending, {
+      ...pending, revision: pending.revision + 1, result: "covered", verified_at: at(0),
+    }), true)
+    return { state: "applied", key: operation.key }
+  }]
+  assert.deepEqual(await reconcileWork(f.options), { result: "record_contended", recovery_fenced: true })
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.record().result, "covered")
+  assert.equal(f.record().verified_at, at(0))
+  assert.equal(f.record().operation.applied_at, undefined)
+})
+
+test("finish settles immediately only when its own cleanup transition is read back", async () => {
+  const f = fixture({ lanes: [{
+    ...lane, writer: "stopped", phase: "done", completion: { kind: "commit", ref: "a".repeat(40) },
+  }] })
+  f.options.routes = [async (operation) => {
+    f.calls.push(operation)
+    f.actual({
+      observed_at: at(0), card: { ...card, revision: "finished-r2", status: "done", cleanup_verified: true },
+      lanes: [], effect: { key: operation.key, state: "present", card_revision: "finished-r2" },
+    })
+    return { state: "applied", key: operation.key }
+  }]
+  assert.equal((await reconcileWork(f.options)).result, "finished")
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].action, "finish")
+  assert.equal(f.record().result, "finished")
+  assert.equal(f.record().verified_at, at(0))
+})

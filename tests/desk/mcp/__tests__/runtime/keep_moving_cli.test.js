@@ -84,6 +84,24 @@ test("keepers check reads config.desks: it flags unfinished work, says an unread
   }
 })
 
+test("explicit off keeps legacy scanning; observe reports held cards without calling the host", async () => {
+  const { home, run } = setup()
+  const desk = scratch("kmcli-held-")
+  mkdirSync(path.join(desk, "work", "resting"), { recursive: true })
+  writeFileSync(path.join(desk, "work", "resting", "task.md"), "---\nstatus: paused\n---\n")
+  const config = { host: null, peers: [], desks: [desk], reconcile: { mode: "off" } }
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const disabled = await run(["keepers", "check"])
+  assert.equal(disabled.code, 0)
+  assert.doesNotMatch(disabled.text, /card reconciliation/u)
+  config.reconcile = { mode: "observe", routes: [["host-must-not-run-for-a-held-card"]] }
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify(config))
+  const observed = await run(["keepers", "check"])
+  assert.equal(observed.code, 0)
+  assert.deepEqual(JSON.parse(observed.text).reconciliation.counts, { held: 1 })
+  assert.doesNotMatch(observed.text, /ENOENT|unattended_work/u)
+})
+
 // Issue #2063: a ledger path that is not a folder is an error for each consumer, never "no endings".
 test("a turn-end ledger that cannot be read stops drains progress and keepers check with exit 1 and names the path", { skip: process.platform === "win32" }, async () => {
   const { home, state, run } = setup()

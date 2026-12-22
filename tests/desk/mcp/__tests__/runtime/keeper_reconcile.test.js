@@ -1,7 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import path from "node:path"
+import { mkTempRoot } from "../_temp_roots.js"
 import { reconcileConfig, reconcileKeeperWork, reconcileScope, callReconcileHost } from "../../../../../plugins/desk/mcp/src/runtime/keeper-reconcile.js"
 import { WORK_RECONCILE_PROTOCOL as protocol } from "../../../../../plugins/desk/mcp/src/factory/work-reconcile.js"
+import { pollKeepers } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 
 const now = Date.parse("2026-12-22T12:00:00Z")
 const at = new Date(now).toISOString()
@@ -53,6 +56,36 @@ test("legacy configs are off; launch/restart need their own explicit switches", 
   }
 })
 
+test("invalid recovery switches, routes and stall windows cannot admit host work", () => {
+  for (const raw of [null, [], { mode: "act", routes: [["host"]], launch: 1 },
+    { mode: "act", routes: [[]] }, { mode: "act", routes: [[""]] }]) {
+    assert.throws(() => reconcileConfig(raw), /reconcile\./u)
+  }
+  for (const stallMinutes of ["15", 0, 1.5]) {
+    assert.throws(() => reconcileConfig({ mode: "act", routes: [["host"]], stallMinutes }),
+      { code: "keeper_reconcile_stall_invalid" })
+  }
+  assert.equal(reconcileConfig({ mode: "act", routes: [["host"]], stallMinutes: 2 }).stallMs, 120_000)
+})
+
+test("keeper polls preserve the controller result without sending a competing unattended-work wake", async () => {
+  const f = fixture()
+  const dir = await mkTempRoot("keeper-reconcile-poll-")
+  const options = {
+    paths: { state: path.join(dir, "state.json") }, heartbeatDir: dir, endings: [], now,
+    config: { ...f.options.config, host: null, peers: [], session: "owner" }, inputs: f.options.inputs,
+    ackCommand: ["drains"], reconcileImpl: (request) => reconcileKeeperWork({ ...f.options, ...request }),
+  }
+  const first = await pollKeepers(options)
+  assert.deepEqual(first.reconciliation.counts, { progress_observed: 1 })
+  assert.deepEqual(first.findings, [])
+  assert.deepEqual(first.wakes, [])
+  const next = await pollKeepers(options)
+  assert.deepEqual(next.reconciliation.counts, { covered: 1 })
+  assert.deepEqual(next.wakes, [])
+  assert.equal(f.methods.filter((method) => method.endsWith(":ensure")).length, 1)
+})
+
 test("keeper check only observes; poll acts and the next poll observes actual tool activity", async () => {
   const f = fixture()
   assert.deepEqual((await reconcileKeeperWork({ ...f.options, observe: true })).counts, { would_launch: 1 })
@@ -89,6 +122,61 @@ test("host failures remain visible on every poll instead of a deduplicated coord
   }
 })
 
+test("missing inspection diagnostics remain explicit; preview does not suppress legacy recovery", async () => {
+  const f = fixture()
+  f.options.invoke = async () => ({ state: "retry" })
+  const missing = await reconcileKeeperWork(f.options)
+  assert.match(missing.entries[0].error, /The host command returned no observation/u)
+  assert.deepEqual(missing.managed, [])
+  f.options.scopeOf = async () => { throw new Error("fixture: origin is unreadable") }
+  const preview = await reconcileKeeperWork({ ...f.options, observe: true })
+  assert.deepEqual(preview.counts, { source_unavailable: 1 })
+  assert.equal(preview.entries[0].error, "fixture: origin is unreadable")
+  assert.deepEqual(preview.managed, [])
+})
+
+test("unconfigured and unenrolled inputs perform no Git, journal or host work", async () => {
+  const f = fixture()
+  const unexpected = () => assert.fail("there is no enrolled card to dispatch")
+  Object.assign(f.options, { scopeOf: unexpected, journalOf: unexpected, invoke: unexpected })
+  for (const inputs of [undefined, { inputs: "unconfigured" }, {
+    inputs: "read", sources: [source], cards: [{ ...item, reconcile: undefined }],
+  }]) {
+    const result = await reconcileKeeperWork({ ...f.options, inputs, observe: true })
+    assert.deepEqual(result.managed, [])
+    assert.equal(result.entries.length, inputs?.inputs === "unconfigured" ? 1 : 0)
+  }
+  const unknown = await reconcileKeeperWork({ ...f.options, observe: true, inputs: {
+    inputs: "read", cards: [{ ...item, work: "unknown", reconcile: undefined }],
+  } })
+  assert.deepEqual(unknown.counts, { card_unverified: 1 })
+  assert.deepEqual(unknown.managed, [])
+})
+
+test("a failed source without a scanner reason is identified, not reported as no work", async () => {
+  const f = fixture()
+  f.options.inputs.sources = [{ root, state: "unavailable" }]
+  const result = await reconcileKeeperWork(f.options)
+  assert.match(result.entries[0].error, /source scan returned unavailable without a reason/u)
+  assert.deepEqual(result.managed, [{ root, card: item.card }])
+  assert.deepEqual(f.methods, [])
+})
+
+test("evidence withdrawn during the origin lookup cannot dispatch the earlier candidate", async () => {
+  for (const withdrawal of ["metadata", "work"]) {
+    const f = fixture()
+    const candidate = { ...item, reconcile: { ...item.reconcile } }
+    f.options.inputs.cards = [candidate]
+    f.options.scopeOf = async () => {
+      if (withdrawal === "metadata") delete candidate.reconcile
+      else candidate.work = "unknown"
+      return "github.com/example/desk"
+    }
+    assert.deepEqual((await reconcileKeeperWork(f.options)).entries, [])
+    assert.deepEqual(f.methods, [])
+  }
+})
+
 test("an unreadable card does not park a fully readable card in the same source", async () => {
   const f = fixture()
   f.options.inputs.sources = [{ ...source, state: "partial", reason: "another card could not be read" }]
@@ -116,11 +204,45 @@ test("the command boundary uses argv and stdin, requires the card/protocol contr
   assert.equal(failed.error, "agent inspect: EAUTH")
 })
 
+test("invalid JSON, incomplete host contracts and exit-only failures cannot masquerade as observations", async () => {
+  const request = { protocol, method: "inspect", card: { id: "github.com/example/desk#work/repair" } }
+  const call = (stdout) => callReconcileHost(["host"], request, { spawn: () => ({ status: 0, stdout }) })
+  assert.equal((await call("{")).code, "keeper_host_json_invalid")
+  for (const reply of [null, { protocol: "old" }, { protocol, idempotent: false }]) {
+    assert.equal((await call(JSON.stringify(reply))).code, "keeper_host_protocol_invalid")
+  }
+  const failed = await callReconcileHost(["host"], request, { spawn: () => ({ status: 7 }) })
+  assert.equal(failed.state, "retry")
+  assert.equal(failed.error, "exit 7")
+  const observed = await call(JSON.stringify({
+    protocol, card: request.card.id, idempotent: true, state: "observed", observation: { lanes: [] },
+    error: "fixture: partial host evidence",
+  }))
+  assert.deepEqual(observed.observation, { lanes: [] })
+  assert.equal(observed.error, "fixture: partial host evidence")
+})
+
 test("HTTPS and SSH clone spellings agree on a card's shared identity", async () => {
   for (const remote of ["https://github.com/Example/Desk.git", "git@github.com:example/desk.git", "ssh://git@github.com/example/desk"]) {
     assert.equal(await reconcileScope(root, { spawn: () => ({ status: 0, stdout: remote }) }), "github.com/example/desk")
   }
   await assert.rejects(reconcileScope(root, { spawn: () => ({ status: 0, stdout: "/local/only" }) }), /shared HTTPS or SSH/u)
+})
+
+test("origin failures retain their command and cause; non-GitHub repository case stays distinct", async () => {
+  const dir = await mkTempRoot("keeper-origin-missing-")
+  await assert.rejects(reconcileScope(dir), { code: "keeper_reconcile_origin_unreadable" })
+  for (const [run, reason] of [[{ status: 1, error: new Error("fixture: EACCES") }, /fixture: EACCES/u],
+    [{ status: 8 }, /exit 8/u]]) {
+    await assert.rejects(reconcileScope(root, { spawn: () => run }), (error) => {
+      assert.equal(error.code, "keeper_reconcile_origin_unreadable")
+      assert.deepEqual(error.command, ["git", "-C", root, "remote", "get-url", "origin"])
+      assert.match(error.message, reason)
+      return true
+    })
+  }
+  assert.equal(await reconcileScope(root, { spawn: () => ({ status: 0, stdout: "https://EXAMPLE.invalid/Team/Desk.git" }) }),
+    "example.invalid/Team/Desk")
 })
 
 test("R5: authenticated/ambiguous HTTPS remotes cannot create another identity for one shared card", async () => {
@@ -211,6 +333,30 @@ test("read-only status retains a lost creating operation's error across card rev
     assert.equal(await f.options.journalOf().read(), pending)
     assert.equal(creates, 1)
   })
+})
+
+test("an unresolved creation stays fenced even when its stored attempts have no top-level error", async () => {
+  for (const attempts of [[], [{ route: 0 }], [{ route: 0, attempt: { command: ["host", "create"], error: "fixture: nested failure", at } }]]) {
+    const f = fixture()
+    let creates = 0
+    f.options.invoke = async (_, request) => {
+      if (request.method === "inspect") return { state: "observed", observation: { observed_at: at, card: request.card, lanes: [] } }
+      creates += 1
+      throw new Error("fixture: lost create reply")
+    }
+    await reconcileKeeperWork(f.options)
+    const journal = f.options.journalOf()
+    const pending = await journal.read()
+    assert.equal(await journal.swap(pending, { ...pending, attempts }), true)
+    f.options.config.reconcile.launch = false
+    const result = await reconcileKeeperWork({ ...f.options, inspectionOnly: true })
+    assert.equal(result.entries[0].creation_pending, true)
+    assert.deepEqual(result.managed, [{ root, card: item.card }])
+    assert.equal(creates, 1)
+    if (attempts[0]?.attempt) assert.match(result.entries[0].error, /fixture: nested failure/u)
+    else assert.equal(result.entries[0].error, undefined)
+    assert.equal((await journal.read()).operation.key, pending.operation.key)
+  }
 })
 
 test("unreadable journal or another unavailable source cannot release an unresolved creation fence", async () => {

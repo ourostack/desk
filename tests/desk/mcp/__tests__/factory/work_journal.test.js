@@ -6,7 +6,7 @@ import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { removeTree } from "../_remove_tree.js"
-import { createWorkJournal } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
+import { createWorkJournal, runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { reconcileWork } from "../../../../../plugins/desk/mcp/src/factory/work-reconcile.js"
 
 const journalUrl = new URL("../../../../../plugins/desk/mcp/src/factory/work-journal.js", import.meta.url).href
@@ -108,5 +108,139 @@ test("reading an existing journal never overwrites the caller's FETCH_HEAD", asy
   for (let n = 0; n < 2; n += 1) {
     assert.equal((await f.journal(f.b).read()).operation, "pending")
     assert.equal(readFileSync(file, "utf8"), before)
+  }
+})
+
+function scriptedJournal(t, steps) {
+  const calls = []
+  t.after(() => assert.equal(steps.length, 0, "every expected Git command must run"))
+  return {
+    calls,
+    ...createWorkJournal({
+      repo: "journal-fixture", card: card.id,
+      spawn: async (command, args, options) => {
+        const step = steps.shift()
+        assert.ok(step, `unexpected command: ${args.join(" ")}`)
+        assert.equal(command, "git")
+        assert.ok(args.includes(step.command), `${step.command}: ${args.join(" ")}`)
+        calls.push({ args, input: options.input })
+        return { status: 0, stdout: "", stderr: "", ...step.result }
+      },
+    }),
+  }
+}
+
+const parentHead = "a".repeat(40)
+const proposedHead = "b".repeat(40)
+const readSteps = (value, head = parentHead) => [
+  { command: "ls-remote", result: { stdout: `${head}\trefs/heads/fixture\n` } },
+  { command: "fetch" },
+  { command: "show", result: { stdout: JSON.stringify(value) } },
+]
+const writeSteps = (push) => [
+  { command: "hash-object", result: { stdout: `${"c".repeat(40)}\n` } },
+  { command: "mktree", result: { stdout: `${"d".repeat(40)}\n` } },
+  { command: "commit-tree", result: { stdout: `${proposedHead}\n` } },
+  { command: "push", result: push },
+]
+const absentStep = () => ({ command: "ls-remote", result: { status: 2 } })
+
+test("the asynchronous command transport writes stdin and preserves stdout, stderr and exit failures", { timeout: 15_000 }, async () => {
+  const successful = await runWorkCommand(process.execPath, ["-e", `
+    let input = ""
+    process.stdin.setEncoding("utf8")
+    process.stdin.on("data", (chunk) => { input += chunk })
+    process.stdin.on("end", () => {
+      process.stdout.write(input.toUpperCase())
+      process.stderr.write("diagnostic")
+    })
+  `], { input: "record\n", encoding: "utf8", timeout: 5_000 })
+  assert.deepEqual(successful, { status: 0, stdout: "RECORD\n", stderr: "diagnostic", error: null })
+  const failed = await runWorkCommand(process.execPath, ["-e", "process.stderr.write('Git access refused'); process.exitCode = 7"], {
+    encoding: "utf8", timeout: 5_000,
+  })
+  assert.equal(failed.status, 7)
+  assert.equal(failed.error.code, 7)
+  assert.equal(failed.stderr, "Git access refused")
+})
+
+test("an early stdin close is a transport failure even when the child exits successfully", { timeout: 10_000 }, async () => {
+  const result = await runWorkCommand(process.execPath, ["-e", "process.stdout.write('input was not read')"], {
+    input: Buffer.alloc(8 * 1024 * 1024, "x"), encoding: "utf8", timeout: 5_000,
+  })
+  assert.equal(result.status, null)
+  assert.ok(["EPIPE", "ECONNRESET", "EOF"].includes(result.error?.code), result.error?.stack)
+  assert.equal(result.stdout, "input was not read")
+})
+
+test("Git access failures retain the available diagnostic and the failed command", async (t) => {
+  for (const [result, message] of [
+    [{ status: 128, stderr: " permission denied\n" }, "permission denied"],
+    [{ status: null, error: new Error("transport disconnected") }, "transport disconnected"],
+    [{ status: 3 }, "exit 3"],
+  ]) {
+    const journal = scriptedJournal(t, [{ command: "ls-remote", result }])
+    await assert.rejects(journal.read(), (error) => {
+      assert.equal(error.code, "work_journal_git_failed")
+      assert.ok(error.message.endsWith(message), error.message)
+      assert.deepEqual(error.command, ["git", "-C", "journal-fixture", "ls-remote", "--exit-code", "origin", journal.ref])
+      return true
+    })
+  }
+})
+
+test("malformed remote heads and non-object records fail before a journal version can be replaced", async (t) => {
+  const invalidHead = scriptedJournal(t, [{ command: "ls-remote", result: { stdout: "not-a-commit\trefs/heads/fixture\n" } }])
+  await assert.rejects(invalidHead.read(), { code: "work_journal_head_invalid" })
+  assert.equal(invalidHead.calls.length, 1)
+  for (const value of [null, [], 42, "not a record"]) {
+    const journal = scriptedJournal(t, readSteps(value))
+    await assert.rejects(journal.read(), { code: "work_journal_record_invalid" })
+  }
+  const invalidJson = readSteps({})
+  invalidJson.at(-1).result.stdout = "{truncated"
+  await assert.rejects(scriptedJournal(t, invalidJson).read(), SyntaxError)
+})
+
+test("a copied record cannot substitute for the version read by this journal", async (t) => {
+  const journal = scriptedJournal(t, readSteps({ revision: 1 }))
+  const before = await journal.read()
+  await assert.rejects(journal.swap({ ...before }, { revision: 2 }), { code: "work_journal_read_first" })
+  assert.equal(journal.calls.length, 3, "reject the replacement before writing Git objects")
+})
+
+test("a successful push without matching readback never claims a confirmed replacement", async (t) => {
+  for (const readback of [[absentStep()], readSteps({ revision: 1 }, proposedHead)]) {
+    const journal = scriptedJournal(t, [...writeSteps({ status: 0 }), ...readback])
+    assert.equal(await journal.swap(null, { revision: 2 }), false)
+  }
+})
+
+test("explicit Git rejection is contention even when the remote ref is still absent", async (t) => {
+  for (const push of [
+    { status: 1, stdout: "! [rejected] fixture (fetch first)" },
+    { status: 128, stderr: "fatal: cannot lock ref 'refs/heads/fixture': reference already exists" },
+    { status: null, stdout: "! [rejected] fixture (non-fast-forward)" },
+  ]) {
+    const journal = scriptedJournal(t, [...writeSteps(push), absentStep()])
+    assert.equal(await journal.swap(null, { revision: 1 }), false)
+  }
+})
+
+test("an unconfirmed transport failure with no competing version remains an error", async (t) => {
+  for (const existing of [false, true]) {
+    const before = { revision: 1 }
+    const journal = scriptedJournal(t, [
+      ...(existing ? readSteps(before) : []),
+      ...writeSteps({ status: 128, stderr: "connection lost before confirmation" }),
+      ...(existing ? readSteps(before) : [absentStep()]),
+    ])
+    const observed = existing ? await journal.read() : null
+    await assert.rejects(journal.swap(observed, { revision: 2 }), (error) => {
+      assert.equal(error.code, "work_journal_push_unconfirmed")
+      assert.ok(error.message.endsWith("connection lost before confirmation"))
+      assert.deepEqual(error.command, ["git", "-C", "journal-fixture", "push", "--porcelain", "origin", `${proposedHead}:${journal.ref}`])
+      return true
+    })
   }
 })
