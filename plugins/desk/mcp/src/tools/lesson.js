@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process"
 import { today, slugify, pathExists } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { updateFileSync } from "../util/update-file.js"
-import { hasUnstagedWork, isGitRepository } from "../util/git-stage.js"
+import { hasUnstagedWork, isGitRepository, keepsUnstagedWork } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { improvementPerson } from "../desk/improvement-person.js"
@@ -139,7 +139,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     // Checked before this call's own write, so a file another session left dirty is never committed as this call's.
     const git = isGitRepository(path.dirname(file), spawnGit)
     const names = changes.map(([changed]) => path.basename(changed))
-    const stage = git && names.length > 0 && !hasUnstagedWork(path.dirname(file), names, spawnGit)
+    const stage = git && names.length > 0 && !keepsUnstagedWork(path.dirname(file), names, spawnGit)
     // The same lesson again (same words, same day) changes nothing: it is as committed as the files already are.
     const message = `lesson_add: personal ${slugify(topic)}`
     if (changes.length === 0) return { ...outcome, git, committed: git && !hasUnstagedWork(path.dirname(file), [path.basename(file), SHELF_FILE], spawnGit), commit: undefined, held: [where, shelfWhere], heldNames: [path.basename(file), SHELF_FILE], line, message }

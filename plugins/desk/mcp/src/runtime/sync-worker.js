@@ -302,7 +302,7 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
     const current = jsonObject(text) ?? {}
     next = { ...current, ...(typeof patch === "function" ? patch(current) : patch) }
     return `${JSON.stringify(next)}\n`
-  })
+  }, { newestWins: true })
   return next
 }
 
@@ -397,7 +397,7 @@ export function updateSyncWarnings({ root, env }, change) {
       kept = true
     }
     return record
-  })
+  }, { newestWins: true })
   return next
 }
 

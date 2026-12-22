@@ -828,9 +828,17 @@ export function clusterOpenFriction({
 // ---------------------------------------------------------------------------
 // Single-motion friction archiving
 
+const SEPARATOR = "\n---\n\n"
+
 /** `text` with `entry` after it, the way every friction file separates its entries. */
 export function appendFriction(text, entry) {
-  return `${text}${text.endsWith("\n") ? "" : "\n"}\n---\n\n${entry}`
+  return `${text}${text.endsWith("\n") ? "" : "\n"}${SEPARATOR}${entry}`
+}
+
+/** Whether `text` holds `entry` as an entry of its own, after another or as `first`, the way the file began. */
+export function holdsFriction(text, entry, first) {
+  const all = `${text}${SEPARATOR}`
+  return all.startsWith(`${first}${SEPARATOR}`) || all.includes(`${SEPARATOR}${entry}${SEPARATOR}`)
 }
 
 function withUpdatedStatusLine(rawEntry, statusText) {

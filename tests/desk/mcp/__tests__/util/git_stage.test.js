@@ -25,6 +25,7 @@ import {
   includeInCheckout,
   releaseFromCheckout,
   YIELD_ENV,
+  keepsUnstagedWork,
 } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { finishCommit } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
@@ -959,6 +960,67 @@ test("#632: another writer who committed the very change this call holds leaves 
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn)
   assert.equal(result.ok, false)
   assert.match(result.stderr, /nothing to commit/u)
+})
+
+test("a commit that another writer's newer commit of the same file overtook leaves that commit in place", async () => {
+  const root = await stagedChange()
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  let theirs = null
+  const spawn = (command, args, options) => {
+    if (theirs === null && publishing(args.slice(2))) {
+      writeFileSync(path.join(root, "a.txt"), "two\nthree\n")
+      git(root, ["commit", "-q", "-m", "another writer's newer text", "--", "a.txt"])
+      theirs = headOf632(root)
+    }
+    return spawnSync(command, args, options)
+  }
+  const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn)
+  assert.deepEqual([result.ok, result.overtaken], [false, true])
+  assert.equal(headOf632(root), theirs)
+  assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\nthree\n")
+})
+
+test("a first commit another writer made of the same file is not committed over", async () => {
+  const root = await mkTempRoot("desk-git-stage-unborn-")
+  git(root, ["init", "-q"])
+  git(root, ["config", "user.email", "t@example.com"])
+  git(root, ["config", "user.name", "T"])
+  writeFileSync(path.join(root, "a.txt"), "one\n")
+  git(root, ["add", "--", "a.txt"])
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  writeFileSync(path.join(root, "a.txt"), "one\ntwo\n")
+  git(root, ["commit", "-q", "-m", "theirs", "--", "a.txt"])
+  assert.equal(commitIndexPaths(root, ["a.txt"], entries, "save", spawnSync, undefined, { head: "" }).overtaken, true)
+  assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\ntwo\n")
+})
+
+test("a file that stops being dirty in time is this call's to commit, and a background writer asks only once", () => {
+  const dirtyFor = (times) => {
+    let asked = 0
+    const spawn = (_cmd, args) => ({ status: 0, stdout: args.includes("--name-only") && (asked += 1) <= times ? "a.txt\n" : "", stderr: "" })
+    return { spawn, asked: () => asked }
+  }
+  assert.equal(keepsUnstagedWork("/desk", ["a.txt"], dirtyFor(2).spawn), false)
+  const before = process.env[YIELD_ENV]
+  process.env[YIELD_ENV] = "1"
+  try {
+    const background = dirtyFor(2)
+    assert.equal(keepsUnstagedWork("/desk", ["a.txt"], background.spawn), true)
+    assert.equal(background.asked(), 1)
+  } finally {
+    if (before === undefined) delete process.env[YIELD_ENV]
+    else process.env[YIELD_ENV] = before
+  }
+})
+
+test("entries read on an older HEAD are never committed over what a newer one holds", async () => {
+  const root = await stagedChange()
+  const head = headOf632(root)
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  writeFileSync(path.join(root, "a.txt"), "two\nthree\n")
+  git(root, ["commit", "-q", "-m", "another writer's newer text", "--", "a.txt"])
+  assert.equal(commitIndexPaths(root, ["a.txt"], entries, "save", spawnSync, undefined, { head }).overtaken, true)
+  assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\nthree\n")
 })
 
 test("#632: a HEAD that moves before the private index is seeded is not committed on: the call reads again and commits on the HEAD it finds", async () => {

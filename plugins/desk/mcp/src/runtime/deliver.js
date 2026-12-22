@@ -434,6 +434,17 @@ export function removeWorktree(git, paths) {
   git(["worktree", "prune"])
 }
 
+// Makes the private worktree at `head`. Git reads every other worktree's record first, and fails on one another worker is making or removing
+// at that moment, so that is tried again.
+function addWorktree(git, paths, head) {
+  mkdirSync(paths.hooks, { recursive: true })
+  for (let attempt = 1; ; attempt += 1) {
+    removeWorktree(git, paths)
+    const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, head], CHECKOUT_TIMEOUT_MS)
+    if (added.status === 0 || attempt === 5 || !/failed to read .*commondir/u.test(added.stderr)) return added
+  }
+}
+
 /** Clears the worktrees of push workers that ended before clearing their own; each is named for its process. */
 function removeEndedWorktrees({ root, env }) {
   const dir = path.dirname(deliveryPaths({ root, env }).tree)
@@ -503,9 +514,7 @@ export function protectedArchivePaths(git, revision, files, prefix, changedCards
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
 export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) {
-  removeWorktree(git, paths)
-  mkdirSync(paths.hooks, { recursive: true })
-  const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, onto], CHECKOUT_TIMEOUT_MS)
+  const added = addWorktree(git, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
@@ -562,9 +571,8 @@ const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, t
 // Pushes the rebuilt commit from a full checkout of it, so a pre-push hook sees the tree that would land. Returns `fallback`, the
 // first push's result, when that checkout cannot be made. Always removes its temporary worktree before returning so it never leaks.
 function pushFromCandidate({ git, spawnGit, paths, upstream, built, onto, fallback }) {
-  removeWorktree(git, paths)
   try {
-    const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, built.head], CHECKOUT_TIMEOUT_MS)
+    const added = addWorktree(git, paths, built.head)
     if (added.status !== 0) return fallback
     const inTree = runner(spawnGit, paths.tree)
     if (inTree(["-c", `core.hooksPath=${paths.hooks}`, "read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS).status !== 0) return fallback

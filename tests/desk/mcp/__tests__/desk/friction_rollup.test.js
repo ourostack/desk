@@ -896,6 +896,7 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   const failGit = (_cmd, args) => {
     const rest = args.slice(2)
     if (rest[0] === "rev-parse") return { status: 0, stdout: "true\n", stderr: "" }
+    if (rest[0] === "diff" && rest.includes("--quiet")) return { status: 1, stdout: "", stderr: "" }
     if (rest[0] === "status" || rest[0] === "diff" || rest[0] === "ls-files") return { status: 0, stdout: "", stderr: "" }
     if (rest[0] === "add") return { status: 0, stdout: "", stderr: "" }
     if (rest[0] === "commit") return { status: 1, stdout: "", stderr: "boom" }

@@ -746,6 +746,24 @@ test("deliver stops at once when the push fails for an unreachable remote, and r
   assert.deepEqual(deliver({ root: desk, spawnGit: noWorktree }), { state: "failed", reason: "replay_failed", error: "fatal: no space left on device", delivered: [], skipped: [] })
 })
 
+test("a worktree Git refuses to add because another worker's is half made is added on the next try, and one it keeps refusing is reported", async () => {
+  const half = { status: 128, stdout: "", stderr: "Preparing worktree (detached HEAD 488de6e)\nfatal: failed to read .git/worktrees/other/commondir: No error\n" }
+  const refusing = (times) => {
+    let adds = 0
+    const spawnGit = intercept((args) => args.includes("worktree") && args.includes("add") && (adds += 1) <= times, () => half)
+    return { spawnGit, adds: () => adds }
+  }
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/other.md", "o\n", "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/b.md", "b\n", "here")
+  git(desk, ["fetch", "-q"])
+  const always = refusing(Infinity)
+  assert.equal(deliver({ root: desk, spawnGit: always.spawnGit }).reason, "replay_failed")
+  assert.equal(always.adds(), 5)
+  assert.equal(deliver({ root: desk, spawnGit: refusing(2).spawnGit }).state, "delivered")
+})
+
 test("mergeDeskText repeated concurrent status/flow/returns merges never duplicate created, flow, or returns keys (#2464)", () => {
   const union = (_base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
   const cardOf = (fields, body = "\n# Leadership update deck\n") => serializeMarkdown(fields, body)

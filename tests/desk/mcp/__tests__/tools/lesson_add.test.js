@@ -9,7 +9,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { lesson_add as lessonAdd } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { AGENTS_MD_CAP_BYTES, personAgentsCap, printedPart, readAgentsMd } from "../../../../../plugins/desk/mcp/src/runtime/agents-md.js"
@@ -250,6 +250,25 @@ test("lesson_add personal commits exactly LESSONS.md and schedules one push", as
   assert.deepEqual(git(root, ["show", "--name-only", "--format=", "HEAD"]).split("\n").filter(Boolean), ["LESSONS.md"])
   assert.match(git(root, ["status", "--short"]), /^A  other\.md$/mu)
   assert.deepEqual(calls, [{ root }])
+})
+
+test("lessons recorded by several processes at once are all committed, and none says it is in effect before it is", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.writeFile(path.join(root, "LESSONS.md"), "# Shelved lessons\n", "utf8")
+  git(root, ["add", "LESSONS.md"])
+  git(root, ["commit", "-q", "-m", "init"])
+  const script = `import { spawnSync } from "node:child_process"
+import { lesson_add } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/tools/lesson.js", import.meta.url).href)}
+const [deskRoot, topic] = process.argv.slice(1)
+const said = await lesson_add({ deskRoot, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }), input: { scope: "personal", topic, body: "Do it." }, schedulePush() {} })
+const held = spawnSync("git", ["-C", deskRoot, "show", "HEAD:LESSONS.md"], { encoding: "utf8" }).stdout.includes(topic)
+if (said.in_effect === true && !held) throw new Error("in effect, but not committed")`
+  const topics = ["Alpha", "Bravo", "Charlie", "Delta"]
+  const codes = await Promise.all(topics.map((topic) => new Promise((resolve) => spawn(process.execPath, ["--input-type=module", "-e", script, root, topic], { stdio: ["ignore", "inherit", "inherit"] }).on("close", resolve))))
+  assert.deepEqual(codes, [0, 0, 0, 0])
+  const held = git(root, ["show", "HEAD:LESSONS.md"])
+  assert.deepEqual(topics.filter((topic) => !held.includes(topic)), [])
 })
 
 test("lesson_add personal leaves a LESSONS.md that already held unstaged edits uncommitted, and commits nothing of AGENTS.md's", async () => {

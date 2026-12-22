@@ -476,7 +476,7 @@ async function changeCard(folder, key, change) {
     const found = text === null ? { card: null } : cardIn(text)
     outcome = found.card === undefined || (found.card !== null && found.card.key !== key) ? { result: "too_many_cards" } : change(found.card)
     return outcome.card === undefined ? null : serialize(outcome.card)
-  })
+  }, { newestWins: true })
   return outcome.card === undefined ? outcome : { ...outcome, file }
 }
 

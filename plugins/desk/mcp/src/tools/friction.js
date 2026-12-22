@@ -31,7 +31,7 @@ import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { stagingAllowed, stageAndCommitFile, writeCardCommitted, cardCommitMessage } from "./_card-commit.js"
 import { unfinishedNext } from "../util/route-around.js"
 import { cardKey, openImprovement } from "../desk/improvement-cards.js"
-import { appendFriction } from "../desk/friction-rollup.js"
+import { appendFriction, holdsFriction } from "../desk/friction-rollup.js"
 import { updateFileSync } from "../util/update-file.js"
 import { FRICTION_CLASSES, fileKaizenCard, fingerprintOf, rewritePrivate } from "../factory/kaizen-file.js"
 import { PATTERNS } from "../factory/schema.js"
@@ -304,7 +304,10 @@ export async function friction_add({ deskRoot, input, person = null, search, env
   if (fingerprint !== null) entry = `${entry.trimEnd()}\n\nImprovement card key: \`friction_candidate:${fingerprint}\`.`
   const trimmedBody = entry.endsWith("\n") ? entry : `${entry}\n`
   const first = identity ? `${identity}\n\n${trimmedBody}` : trimmedBody
-  updateFileSync(filePath, (text) => (text === null ? first : appendFriction(text, trimmedBody)), { mode: 0o666 })
+  updateFileSync(filePath, (text) => {
+    if (text === null) return first
+    return holdsFriction(text, trimmedBody, first) ? null : appendFriction(text, trimmedBody)
+  }, { mode: 0o666 })
 
   const commit = stage
     ? stageAndCommitFile(filePath, `friction_add: ${values.plugin ?? "desk-plugin"}`, spawnGit, deskRoot)
