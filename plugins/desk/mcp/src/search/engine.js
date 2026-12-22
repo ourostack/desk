@@ -252,8 +252,8 @@ export function createSearchEngine(options) {
       otherPaths = new Set()
       fullScan = false
       try {
-        // An index that fails to open at once must not end this run before `refreshing` holds it: nothing would clear it again.
-        await null
+        // The index file must not appear before Git ignores `.state/`. Awaiting also lets `refreshing` hold this run before an index that fails to open at once can end it: nothing would clear it again.
+        await tidying
         const scanAll = full || await movesFiles(others)
         const restoring = indexFailure !== null
         const generation = recoveryGeneration

@@ -1,7 +1,8 @@
 // The launcher a wake runner calls: it fetches the release branch into a copy per release, and without one resolves the released Desk through Agency's plugin cache, falls back to the last good path and says so.
 import assert from "node:assert/strict"
 import { spawn as spawnAsync, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -300,6 +301,36 @@ test("within a minute of the last look the current copy runs with no git call", 
   run(root, path.join(root, "none"), { env, git: undefined, now: () => new Date() })
   const again = run(root, path.join(root, "none"), { env, git: () => assert.fail("no git call expected"), now: () => new Date() })
   assert.deepEqual([again.status, again.err], [0, []])
+})
+
+test("a runner that may not replace last-fetch runs the new release quietly and removes no copy; any other failure is reported", async (t) => {
+  const root = await mkTempRoot("desk-launcher-")
+  const { repo, commit } = releaseRepo(root)
+  commit("3.2.122")
+  const env = { DESK_DRAINS_RELEASE_URL: repo }
+  const start = () => run(root, path.join(root, "none"), { env, git: undefined })
+  start()
+  const first = readFileSync(path.join(root, "state", "ouroboros-skills", "desk", "drains", "last-fetch"), "utf8")
+  commit("3.2.123")
+  const rename = fs.renameSync
+  let code = "EPERM"
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (path.basename(to) === "last-fetch") throw Object.assign(new Error(`${code}: rename refused`), { code })
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  const restore = () => { t.mock.restoreAll(); syncBuiltinESMExports() }
+  t.after(restore)
+  const refused = start()
+  const releases = () => readdirSync(path.join(path.dirname(refused.log), "releases"))
+  assert.deepEqual(refused.err, [])
+  assert.notEqual(refused.calls[0][2].env.DESK_DRAINS_RELEASE, first)
+  assert.equal(releases().length, 2)
+  code = "EIO"
+  assert.match(start().err[0], /fetch-failed: .*EIO/u)
+  restore()
+  assert.deepEqual(start().err, [])
+  assert.equal(releases().length, 1)
 })
 
 test("runners that find a new release together all run it, with no stray line and nothing left behind", async () => {
