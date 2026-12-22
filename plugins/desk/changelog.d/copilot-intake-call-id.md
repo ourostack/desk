@@ -1,1 +1,0 @@
-Desk now recognizes Copilot’s tool call ID when brainstorming starts. It reminds the agent to ask for agreement before changing code or tests, even in a repository you’ve approved for contributions. Work you’ve already approved can proceed without another request.
