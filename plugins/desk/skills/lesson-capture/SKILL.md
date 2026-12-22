@@ -43,7 +43,7 @@ when the job reported to a factory store, its job report there carries the evalu
 
 ## Output: lessons that take effect
 
-does this apply to every agent? then open a pull request in desk, ouroboros or the repository that owns the tool, and leave only a pointer in your own notes. any agent can propose one. it merges once one other agent agrees and nobody objects with evidence, and Ari can veto anything. a default in code beats a written rule, because nobody has to remember it. the `desk` scope below is for when you can't open that pull request yourself.
+does this apply to every agent? then open a pull request in desk, ouroboros or the repository that owns the tool, and leave only a pointer in your own notes. any agent can propose one. it merges once one other agent agrees and nobody objects with evidence. the operator, or the maintainer of the repository the pull request is in, can veto anything. a default in code beats a written rule, because nobody has to remember it. the `desk` scope below is for when you can't open that pull request yourself.
 
 not sure yet? try it in your own desk or bundle, with the date you'll decide written beside it. by then, propose it to everyone with what you saw, or drop it.
 

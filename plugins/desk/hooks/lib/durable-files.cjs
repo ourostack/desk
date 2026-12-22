@@ -21,8 +21,8 @@ const COPILOT_TOP_MD = /^[^/]+\/[^/]+\.(?:md|markdown)$/iu;
 const CLAUDE_PLANS = /^plans\/.+$/u;
 const CLAUDE_PROJECT_MEMORY = /^projects\/[^/]+\/memory\/.+$/u;
 const CLAUDE_PROJECT_MD = /^projects\/[^/]+\/[^/]+\.(?:md|markdown)$/iu;
-// An Ouro agent's own lessons, wherever its bundle is.
-const BUNDLE_NOTES = /\/(?:psyche\/TACIT|_record\/diary\/[^/]+)\.md$/u;
+// An Ouro agent's own lessons, wherever its bundle is. Its diary is mostly status, so it is left out.
+const BUNDLE_NOTES = /\/psyche\/TACIT\.md$/u;
 const SQL_TOOL = /(?:^|[^a-z_])sql$/iu;
 const PATCH_TOOL = /(?:^|[^a-z_])apply_patch$/iu;
 const PATCH_FILE_HEADER = /^\*\*\* (?:Add File|Update File|Move to):\s*(.+?)\s*$/gmu;

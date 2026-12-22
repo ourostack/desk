@@ -230,7 +230,6 @@ test("a write to an agent's own notes asks whether the lesson is for every agent
     ["TACIT.md", psyche],
     [path.join(desk, "LESSONS.md")],
     [path.join(desk, "desks", "alex", "LESSONS.md")],
-    [path.join(desk, "a.ouro", "desk", "_record", "diary", "2026-12-22.md")],
   ]) {
     const { hookSpecificOutput } = claudeWrite(file, cwd)
     assert.match(hookSpecificOutput.additionalContext, asks, file)
@@ -249,11 +248,12 @@ test("a write to an agent's own notes asks whether the lesson is for every agent
     assert.equal(out.permissionDecision, undefined)
   }
 
-  // Quiet: a secret, a product's own files, and text that only mentions the notes. A plan gets its note without the question.
+  // Quiet: a secret, a product's own files, the diary, and text that only mentions the notes. A plan gets its note without the question.
   assert.deepEqual(claudeWrite(path.join(desk, "LESSONS.md"), desk, "password: hunter2hunter2"), {})
   const product = path.join(path.dirname(desk), "product")
   for (const file of ["docs/LESSONS.md", "course/lessons.md", "projects/x/memory/a.md"]) assert.deepEqual(claudeWrite(path.join(product, file), product), {}, file)
   assert.deepEqual(claudeWrite(path.join(desk, "a.md"), desk, "psyche/TACIT.md"), {})
+  assert.deepEqual(claudeWrite(path.join(desk, "a.ouro", "desk", "_record", "diary", "2026-12-22.md")), {})
   assert.doesNotMatch(claudeWrite(path.join(claude, "plans", "design.md")).hookSpecificOutput.additionalContext, /every agent/u)
   assert.doesNotMatch(invoke(env, call(copilot, "create", ["files", "inventory.md"])).additionalContext, /every agent/u)
 })
