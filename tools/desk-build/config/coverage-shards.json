@@ -263,7 +263,7 @@
   "tests/desk/mcp/__tests__/factory/loop_status_reset.test.js": 1.2,
   "tests/desk/mcp/__tests__/factory/marker.test.js": 0.6,
   "tests/desk/mcp/__tests__/factory/marker_identity.test.js": 0.8,
-  "tests/desk/mcp/__tests__/factory/marker_lock.test.js": 23.5,
+  "tests/desk/mcp/__tests__/factory/marker_end.test.js": 23.5,
   "tests/desk/mcp/__tests__/factory/mirror_step.test.js": 0.9,
   "tests/desk/mcp/__tests__/factory/os_protect.test.js": 0.5,
   "tests/desk/mcp/__tests__/factory/outbox.test.js": 20.6,

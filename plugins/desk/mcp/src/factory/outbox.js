@@ -13,7 +13,7 @@
 // `src/readiness/journal.js` calls, moved under
 // `src/factory/` (the one place every caller, including this one, can
 // import from: `src/factory/**` may only import `node:` built-ins and other
-// `src/factory/` files) with a one-line re-export left at its original path
+// `src/factory/` files, and `src/util/`) with a one-line re-export left at its original path
 // so nothing else has to change.
 //
 // Local state layout, under `<state>/ouroboros-skills/desk/factory/`
@@ -56,7 +56,6 @@
 //                                        requested_at, finished_at? }
 //   evaluate-requests/quarantine/<job>.json   { reason, at }
 //   evaluate-requests/expired/<job>.json      { reason: "expired", at }
-//   locks/<name>.lock                  a named critical-section lock with no JSON file of its own
 //   triage-outbox/<store-slug>/state.json   which acknowledged triage annotations wait to be published, what was
 //                                      published, the coverage to say and the store's readiness (`triage-outbox.js`)
 //   triage-outbox/<store-slug>/<batch>.json   one staged public triage batch, immutable once written; outside
@@ -77,7 +76,8 @@
 // stale (older than one hour) temp files swept on the next write to that
 // folder; every read-modify-write of a shared JSON file (`consent.json`,
 // `jobs-index.json`, `delivered/*.json`, `visibility.json`, `status.json`)
-// is serialized by a stale-recoverable lock file; a JSON state file that fails to parse, or parses to
+// goes through `updateFileSync`: a writer that another one got ahead of
+// makes its change again on the newer text. A JSON state file that fails to parse, or parses to
 // the wrong shape, is moved aside and read as empty, and a corrupt
 // local-facts file is quarantined with reason `invalid`, rather than either
 // throwing and blocking every other file. A read re-checks the same
@@ -101,6 +101,8 @@ import {
   realpathExistingPrefix,
 } from "./os-protect.js"
 import { EXACT, lstatExactIfPresent, sameFile } from "../util/file-identity.js"
+import { renameWithRetryAsync } from "../util/rename-retry.js"
+import { updateFileSync } from "../util/update-file.js"
 import { freshVisibility } from "./desk-visibility.js"
 import { OWNER_SOURCE, REPO_SOURCE } from "./repo-name.js"
 import { assertWindowsAclAvailable, protectWindowsPaths } from "./windows-acl.js"
@@ -108,7 +110,6 @@ import { DESK_VERSION, LABELS_SCHEMA, LABEL_CHECK_CODES, compareVersions, valida
 import { ENUMS, LIMITS, LOCAL_SCHEMA, PATTERNS, isPlainObject, validateLocalFacts } from "./schema.js"
 import { RETRACTED_COPIES, markerRoute, recordedHeld } from "./session-route.js"
 import { MAX_MARKER_BYTES, readSmallText, validMarker } from "./marker.js"
-import { clearAbandonedLock } from "./process-lock.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { deskVersion } from "../package-metadata.js"
 
@@ -118,12 +119,6 @@ const MARKER_TTL_MS = 30 * 24 * 60 * 60 * 1000
 /** How long a marker whose route is held is kept: long enough for the operator to declare the desk's store, which releases it (`held-route.js`). */
 export const HELD_MARKER_TTL_MS = 90 * 24 * 60 * 60 * 1000
 const STALE_TMP_MS = 60 * 60 * 1000
-const LOCK_STALE_MS = 10 * 60 * 1000
-const LOCK_RETRY_DELAY_MS = 15
-// Windows refuses to create a file whose deletion is still pending (EPERM, sometimes EACCES), and a lock another writer has just released is such a file for a moment, so it is contention for a bounded time (the delete finishes within milliseconds unless a scanner holds the file), not a fault.
-const LOCK_PENDING_DELETE_MS = 5000
-// Windows also refuses to rename a file over one that another process has open at that instant (EPERM, EACCES or EBUSY): a reader, a virus scanner, the search indexer. The other process lets go within milliseconds, so this too is contention for a bounded time, not a fault.
-const RENAME_BUSY_MS = 5000
 // A GitHub login: letters, digits and hyphens, and for an Enterprise Managed User the enterprise short code after `_`, the account a work store needs.
 const ACCOUNT_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})?(?:_[A-Za-z0-9]{1,20})?$/u
 const REASON_PATTERN = /^[a-z][a-z0-9_]{0,63}$/u
@@ -132,7 +127,6 @@ const VISIBILITY_VALUES = ["public", "private", "unknown"]
 const SESSION_ID_SRC = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 const OUTBOX_NAME_PATTERN = new RegExp(`^(?:${ENUMS.host.join("|")})-${SESSION_ID_SRC}\\.json$`, "u")
 const FINALIZE_NAME_PATTERN = /^[0-9a-f]{32}\.json$/u
-const LOCK_NAME_PATTERN = /^[a-z][a-z0-9-]{0,63}$/u
 const SESSION_ID_PATTERN = new RegExp(`^${SESSION_ID_SRC}$`, "u")
 const LABELS_NAME_PATTERN = new RegExp(`^${SESSION_ID_SRC}\\.json$`, "u")
 const LABELS_KEY_PATTERN = new RegExp(`^labels/[0-9a-f]{32}/${SESSION_ID_SRC}\\.json$`, "u")
@@ -201,7 +195,6 @@ const isConsentShape = (value) => isPlainObject(value) && isPlainObject(value.st
 const isStatusShape = (value) => isPlainObject(value) && isPlainObject(value.last_flush)
 
 const defaultNow = () => new Date().toISOString()
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function fail(label, detail) {
   throw new TypeError(`${label}: ${detail}`)
@@ -344,8 +337,7 @@ async function ensureDirChain(dir, root, platform, batch = null) {
 }
 
 // ---------------------------------------------------------------------------
-// Atomic read/write of small local files, corrupt-file recovery, and the
-// per-file lock that serializes a read-modify-write.
+// Atomic read/write of small local files, and corrupt-file recovery.
 // ---------------------------------------------------------------------------
 
 async function nextSiblingPath(file, tag) {
@@ -421,7 +413,7 @@ async function writeAtomic(root, file, data, { platform, env, runner }) {
     await handle.close()
   }
   try {
-    await renameOverBusyFile(tmp, file, platform)
+    await renameWithRetryAsync(tmp, file, { platform, rename: (from, to) => fsp.rename(from, to) })
   } catch (error) {
     // The finished temporary file is of no use once the rename has failed for good; a failed cleanup never hides the error that led to it.
     await fsp.rm(tmp, { force: true }).catch(() => {})
@@ -431,19 +423,6 @@ async function writeAtomic(root, file, data, { platform, env, runner }) {
   if (platform === "win32") {
     windowsBatch.push({ path: file, kind: "file", created: !existedBefore })
     await protectWindowsPaths(windowsBatch, { env, runner, label: NAMING.label })
-  }
-}
-
-// `rename(tmp, file)`, waiting out a Windows refusal because `file` is open elsewhere for a moment. Without the wait, a writer that lost the race gave up: the detached derivation behind a session end then wrote nothing, and nothing retried it.
-async function renameOverBusyFile(tmp, file, platform) {
-  const deadline = Date.now() + RENAME_BUSY_MS
-  while (true) {
-    try {
-      return await fsp.rename(tmp, file)
-    } catch (error) {
-      if (platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error.code) || Date.now() >= deadline) throw error
-      await sleep(LOCK_RETRY_DELAY_MS)
-    }
   }
 }
 
@@ -472,56 +451,34 @@ async function listRegularFiles(dir, pattern) {
 }
 
 /**
- * Serializes a read-modify-write of `file` with an `O_EXCL` lock file next
- * to it (`<file>.lock`, holding `{pid, started_at}`): a lock whose recorded process is gone is removed at once, never waited on. The lock file
- * itself is not Windows-ACL-protected — it lives inside an already-protected
- * directory (every directory this module owns grants only the current user,
- * with inheritance, so a fresh file created inside one is never exposed by
- * default) and is gone again within milliseconds.
+ * Changes one small file that other processes change too: `change(text | null)` answers the new text (or bytes), or null to leave it. The folder and the
+ * result get the same protection as any other write here. It answers what `updateFileSync` does.
  */
-async function withLock(root, file, platform, body) {
-  const lockFile = `${file}.lock`
-  await ensureDirChain(path.dirname(lockFile), root, platform)
-  // When a run of refusals began. The bound is on that run, not on the whole wait: a waiter queued behind other writers sees the lock held (EEXIST) for as long as they take, and a pending delete it meets after that is a new, short event.
-  let refusedSince = null
-  while (true) {
-    try {
-      const handle = await fsp.open(lockFile, "wx", OWNER_FILE_MODE)
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }))
-      } finally {
-        await handle.close()
-      }
-      break
-    } catch (error) {
-      if (platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(error.code)) {
-        refusedSince ??= Date.now()
-        if (Date.now() - refusedSince >= LOCK_PENDING_DELETE_MS) throw error
-        await sleep(LOCK_RETRY_DELAY_MS)
-        continue
-      }
-      if (error.code !== "EEXIST") throw error
-      refusedSince = null
-      if (await clearAbandonedLock(lockFile, { maxAgeMs: LOCK_STALE_MS })) continue
-      await sleep(LOCK_RETRY_DELAY_MS)
-    }
-  }
-  try {
-    return await body()
-  } finally {
-    await fsp.unlink(lockFile).catch(() => {})
-  }
+async function updateProtected(root, file, change, { platform, env, runner }) {
+  const windowsBatch = []
+  await ensureDirChain(path.dirname(file), root, platform, windowsBatch)
+  await sweepStaleTmp(path.dirname(file))
+  let created = false
+  const written = updateFileSync(file, (text) => {
+    created = text === null
+    return change(text)
+  }, { mode: OWNER_FILE_MODE, newestWins: true })
+  if (written === null) return null
+  await protectLeafFile(file, platform, NAMING)
+  if (platform === "win32") await protectWindowsPaths([...windowsBatch, { path: file, kind: "file", created }], { env, runner, label: NAMING.label })
+  return written
 }
 
-/** Lock-guarded `readJsonFileSafe` + `mutate` + atomic write; returns the written value. */
-async function updateJsonLocked(root, file, fallback, mutate, options, isValid = isPlainObject) {
-  const { platform } = options
-  return withLock(root, file, platform, async () => {
-    const current = await readJsonFileSafe(file, fallback, platform, isValid)
-    const next = mutate(current)
-    await writeJsonAtomic(root, file, next, options)
-    return next
-  })
+/** Reads `file` as `readJsonFileSafe` does and writes `mutate` of what it holds; `mutate` runs again on the newer value when another writer got in first, so it only computes. Returns the written value. */
+async function updateJson(root, file, fallback, mutate, options, isValid = isPlainObject) {
+  // Moves a damaged file aside and refuses a link before anything is written.
+  await readJsonFileSafe(file, fallback, options.platform, isValid)
+  let next
+  await updateProtected(root, file, (text) => {
+    next = mutate(text === null ? fallback : JSON.parse(text))
+    return `${JSON.stringify(next)}\n`
+  }, options)
+  return next
 }
 
 // ---------------------------------------------------------------------------
@@ -559,7 +516,7 @@ export async function readConsent(env, { platform = process.platform, runner = u
  * first `contribute: true` for a store, generates and keeps that store's
  * `intake_id` (`crypto.randomBytes(8)`, hex); a later decision, yes or no,
  * keeps whatever `intake_id` already exists rather than replacing it.
- * Concurrent decisions for different stores are serialized so none is lost.
+ * Concurrent decisions for different stores are all kept.
  */
 export async function setConsent(env, { store, contribute, account = null } = {}, { now = defaultNow, platform = process.platform, runner = undefined } = {}) {
   requirePattern(store, PATTERNS.prRepo, "store")
@@ -567,7 +524,7 @@ export async function setConsent(env, { store, contribute, account = null } = {}
   if (account !== null) requirePattern(account, ACCOUNT_PATTERN, "account")
   const root = await factoryStateRoot(env, { platform, runner })
   const file = path.join(root, "consent.json")
-  return updateJsonLocked(root, file, { schema_version: 1, stores: {} }, (consent) => {
+  return updateJson(root, file, { schema_version: 1, stores: {} }, (consent) => {
     const existing = consent.stores[store]
     const intakeId = existing?.intake_id ?? (contribute ? randomBytes(8).toString("hex") : null)
     return {
@@ -617,6 +574,18 @@ async function assertMarkerLeaf(file, identity) {
   if (!current.isFile() || current.nlink !== 1n || !sameFile(identity, current) || current.size !== identity.size || current.mtimeNs !== identity.mtimeNs) throw new Error("marker_changed")
 }
 
+const isMarkerNamed = (marker, name) => validMarker(marker) && name === `${marker.host}-${marker.session_id}.json`
+
+/** The marker `text` holds, or undefined when it holds none for the session `name` names. */
+function markerIn(text, name) {
+  try {
+    const marker = JSON.parse(text)
+    return isMarkerNamed(marker, name) ? marker : undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function readMarkerAt(file, directory, { env, platform, runner }) {
   await assertMarkerDirectory(directory)
   const identity = await fsp.lstat(file, EXACT)
@@ -630,7 +599,7 @@ async function readMarkerAt(file, directory, { env, platform, runner }) {
   await assertMarkerLeaf(file, identity)
   await assertMarkerDirectory(directory)
   const marker = JSON.parse(text)
-  return validMarker(marker) && path.basename(file) === `${marker.host}-${marker.session_id}.json` ? marker : null
+  return isMarkerNamed(marker, path.basename(file)) ? marker : null
 }
 
 /** Direct reads and enumeration share the protected directory, leaf, byte and identity checks. */
@@ -663,18 +632,34 @@ export async function sessionMarkers(env, sessionId, { platform = process.platfo
   return found
 }
 
-/** `markSessionProof(env, marker) -> "marked" | "already"`: writes `proof: true` into the session's marker under its lock, and reads back what it wrote. Nothing else changes. */
-export async function markSessionProof(env, marker, { platform = process.platform, runner = undefined } = {}) {
-  const root = await factoryStateRoot(env, { platform, runner })
-  const file = path.join(root, "markers", `${marker.host}-${marker.session_id}.json`)
-  return withLock(root, file, platform, async () => {
-    const directory = await protectMarkerDirectory(root, { env, platform, runner })
-    const current = await readMarkerAt(file, directory, { env, platform, runner })
-    if (current === null) fail("marker", "unreadable")
-    if (current.proof === true) return "already"
-    await writeMarker(env, { ...current, proof: true }, { platform, runner })
-    return "marked"
-  })
+/**
+ * `updateMarker(env, name, change) -> Marker | null`: writes what `change(recorded)` answers to the session's marker, or nothing when it answers null.
+ * `recorded` is the marker as it is now, null when there is none, or undefined when one is there but cannot be read or checked. It runs again
+ * when another capture wrote the marker first, so an end or a proof mark recorded meanwhile is always seen.
+ */
+export async function updateMarker(env, name, change, { platform = process.platform, runner = undefined, deskRoot = null } = {}) {
+  requirePattern(name, OUTBOX_NAME_PATTERN, "name")
+  const root = await factoryStateRoot(env, { platform, runner, deskRoot })
+  const file = path.join(root, "markers", name)
+  const directory = await protectMarkerDirectory(root, { env, platform, runner })
+  const readable = await readMarkerAt(file, directory, { env, platform, runner }).then((marker) => marker !== null, (error) => error.code === "ENOENT")
+  let next = null
+  await updateProtected(root, file, (text) => {
+    next = change(text === null ? null : readable ? markerIn(text, name) : undefined)
+    if (next === null) return null
+    assertMarkerShape(next)
+    return `${JSON.stringify(next)}\n`
+  }, { platform, env, runner })
+  return next
+}
+
+/** `markSessionProof(env, marker) -> "marked" | "already"`: writes `proof: true` into the session's marker. Nothing else changes. */
+export async function markSessionProof(env, marker, options = {}) {
+  const written = await updateMarker(env, `${marker.host}-${marker.session_id}.json`, (current) => {
+    if (!current) fail("marker", "unreadable")
+    return current.proof === true ? null : { ...current, proof: true }
+  }, options)
+  return written === null ? "already" : "marked"
 }
 
 /** `proofSessionHash(env, sessionId) -> string`: the keyed name of a session in `proof-audit.json`, so the audit never holds a session id. The key is this machine's secret. */
@@ -687,7 +672,7 @@ const PROOF_AUDIT_LIMIT = 500
 /** `appendProofAudit(env, entry)`: appends one content-free entry to `proof-audit.json`, keeping the newest 500. */
 export async function appendProofAudit(env, entry, { platform = process.platform, runner = undefined } = {}) {
   const root = await factoryStateRoot(env, { platform, runner })
-  await updateJsonLocked(root, path.join(root, "proof-audit.json"), { schema_version: 1, entries: [] }, (current) => ({
+  await updateJson(root, path.join(root, "proof-audit.json"), { schema_version: 1, entries: [] }, (current) => ({
     schema_version: 1,
     entries: [...current.entries, entry].slice(-PROOF_AUDIT_LIMIT),
   }), { platform, env, runner }, (value) => isPlainObject(value) && Array.isArray(value.entries))
@@ -759,30 +744,10 @@ export async function settleProofChecks(env, store, names, { platform = process.
   if (names.length === 0) return
   const root = await factoryStateRoot(env, { platform, runner })
   const slug = storeSlug(store)
-  await updateJsonLocked(root, proofChecksFile(root), { schema_version: 1, settled: {} }, (current) => ({
+  await updateJson(root, proofChecksFile(root), { schema_version: 1, settled: {} }, (current) => ({
     schema_version: 1,
     settled: { ...current.settled, [slug]: [...new Set([...(Array.isArray(current.settled[slug]) ? current.settled[slug] : []), ...names])] },
   }), { platform, env, runner }, (value) => isPlainObject(value) && isPlainObject(value.settled))
-}
-
-/** Serialize the source read, facts replacement and receipt for one session. */
-export async function withDerivationLock(env, name, body, { deskRoot = null } = {}) {
-  requirePattern(name, OUTBOX_NAME_PATTERN, "name")
-  const root = await factoryStateRoot(env, { deskRoot })
-  return withLock(root, path.join(root, "deriving", name), process.platform, () => body(root))
-}
-
-/**
- * The general-purpose form of the locks above: serializes `body()` under a named lock with no JSON file
- * of its own, for a critical section that isn't a single file's read-modify-write -- for example, a
- * check-known / check-cap / create-on-a-shared-external-resource sequence two processes (two sessions
- * starting at once, say) must never both be inside at once. `name` scopes the lock (callers from
- * different concerns never block each other); it must be a safe path segment.
- */
-export async function withNamedLock(env, name, body, { platform = process.platform, runner = undefined, deskRoot = null } = {}) {
-  requirePattern(name, LOCK_NAME_PATTERN, "name")
-  const root = await factoryStateRoot(env, { platform, runner, deskRoot })
-  return withLock(root, path.join(root, "locks", name), platform, body)
 }
 
 /**
@@ -883,8 +848,9 @@ export async function writeLocalFacts(env, store, localFacts, { platform = proce
   const { ok, errors } = validateLocalFacts(localFacts)
   if (!ok) return { written: false, errors }
   const name = `${localFacts.session.host}-${localFacts.session.id}.json`
-  await writeAtomic(root, path.join(root, "outbox", slug, name), `${JSON.stringify(localFacts)}\n`, { platform, env, runner })
-  return { written: true, name }
+  const text = `${JSON.stringify(localFacts)}\n`
+  await writeAtomic(root, path.join(root, "outbox", slug, name), text, { platform, env, runner })
+  return { written: true, name, sha: gitBlobSha(text) }
 }
 
 /**
@@ -946,7 +912,7 @@ export async function pendingFiles(env, store, { publishedBytesFor, includeQuara
 }
 
 /**
- * Records `name` as delivered with `publishedBlobSha` for `store`. Concurrent deliveries for the same store are serialized so none is lost.
+ * Records `name` as delivered with `publishedBlobSha` for `store`. Concurrent deliveries for the same store are all kept.
  * `publishedPath`, the path the file has in the store (`facts/<name>` or `labels/<job>/<session>.json`, the keyed one for a desk not known to be private), is kept in
  * `delivered-paths/<store-slug>.json` so a later retraction deletes exactly what was delivered. `localSha`, the blob sha of the local outbox copy that was delivered, is kept beside it
  * (`local`): it is what lets `pruneDeliveredCopy` know the copy has not changed since.
@@ -958,10 +924,10 @@ export async function markDelivered(env, store, { name, publishedBlobSha, publis
   const slug = storeSlug(store)
   const root = await factoryStateRoot(env, { platform, runner })
   if (publishedPath !== undefined) {
-    await updateJsonLocked(root, path.join(root, "delivered-paths", `${slug}.json`), {}, (current) => ({ ...current, [name]: { path: publishedPath, blob: publishedBlobSha, ...(typeof localSha === "string" && SHA1.test(localSha) ? { local: localSha } : {}) } }), { platform, env, runner })
+    await updateJson(root, path.join(root, "delivered-paths", `${slug}.json`), {}, (current) => ({ ...current, [name]: { path: publishedPath, blob: publishedBlobSha, ...(typeof localSha === "string" && SHA1.test(localSha) ? { local: localSha } : {}) } }), { platform, env, runner })
   }
   const file = path.join(root, "delivered", `${slug}.json`)
-  return updateJsonLocked(root, file, {}, (current) => ({ ...current, [name]: publishedBlobSha }), { platform, env, runner })
+  return updateJson(root, file, {}, (current) => ({ ...current, [name]: publishedBlobSha }), { platform, env, runner })
 }
 
 /**
@@ -1046,10 +1012,10 @@ export async function markRetracting(env, store, items, { platform = process.pla
   const own = items.filter((item) => ownNames([item.name]).length === 1)
   if (own.length === 0) return
   const added = Object.fromEntries(own.map((item) => [item.name, { path: item.path, blob: item.blob, ...(item.proofUnrecorded === true ? { proof_unrecorded: true } : {}) }]))
-  await updateJsonLocked(root, retractingFile(root, slug), {}, (current) => ({ ...current, ...added }), { platform, env, runner })
+  await updateJson(root, retractingFile(root, slug), {}, (current) => ({ ...current, ...added }), { platform, env, runner })
   const names = own.map((item) => item.name)
-  await updateJsonLocked(root, path.join(root, "delivered", `${slug}.json`), {}, removeNames(names), { platform, env, runner })
-  await updateJsonLocked(root, path.join(root, "delivered-paths", `${slug}.json`), {}, removeNames(names), { platform, env, runner })
+  await updateJson(root, path.join(root, "delivered", `${slug}.json`), {}, removeNames(names), { platform, env, runner })
+  await updateJson(root, path.join(root, "delivered-paths", `${slug}.json`), {}, removeNames(names), { platform, env, runner })
 }
 
 /**
@@ -1065,7 +1031,7 @@ export async function finishRetracting(env, store, items, { now = defaultNow, pl
   if (own.length === 0) return
   const at = now()
   const done = Object.fromEntries(own.map((item) => [item.name, { path: item.path, blob: item.blob, ...(item.proofUnrecorded === true ? { proof_unrecorded: true } : {}), done: true, at }]))
-  await updateJsonLocked(root, retractingFile(root, slug), {}, (current) => ({ ...current, ...done }), { platform, env, runner })
+  await updateJson(root, retractingFile(root, slug), {}, (current) => ({ ...current, ...done }), { platform, env, runner })
   await undeliver(env, store, own.map((item) => item.name), { platform, runner })
 }
 
@@ -1105,7 +1071,7 @@ export async function pruneTombstones(env, { now = defaultNow, retentionMs = TOM
     if (!tombstones.some(([, record]) => !stamped(record) || expired(record))) continue
     const guarded = new Set()
     for (const [name, record] of tombstones) if (expired(record) && (await hasLocalCopy(root, entry.slice(0, -".json".length), name.slice(-41, -5)))) guarded.add(name)
-    await updateJsonLocked(root, file, {}, (current) => Object.fromEntries(Object.entries(current).flatMap(([name, record]) => {
+    await updateJson(root, file, {}, (current) => Object.fromEntries(Object.entries(current).flatMap(([name, record]) => {
       if (!isTombstone(record)) return [[name, record]]
       if (!stamped(record)) return [[name, { ...record, at: nowText }]]
       if (expired(record) && !guarded.has(name)) {
@@ -1152,7 +1118,7 @@ export async function dropRetracting(env, store, names, { platform = process.pla
   const root = await factoryStateRoot(env, { platform, runner })
   const own = ownNames(names)
   if (own.length === 0) return
-  await updateJsonLocked(root, retractingFile(root, slug), {}, removeNames(own), { platform, env, runner })
+  await updateJson(root, retractingFile(root, slug), {}, removeNames(own), { platform, env, runner })
 }
 
 /** `undeliver(env, store, names)`: drops the delivered records of `names`: a crash left them beside their retracting records (a retracting session is never also delivered), or `finishRetracting` tombstoned them. */
@@ -1160,8 +1126,8 @@ export async function undeliver(env, store, names, { platform = process.platform
   const slug = storeSlug(store)
   const root = await factoryStateRoot(env, { platform, runner })
   const own = ownNames(names)
-  await updateJsonLocked(root, path.join(root, "delivered", `${slug}.json`), {}, removeNames(own), { platform, env, runner })
-  await updateJsonLocked(root, path.join(root, "delivered-paths", `${slug}.json`), {}, removeNames(own), { platform, env, runner })
+  await updateJson(root, path.join(root, "delivered", `${slug}.json`), {}, removeNames(own), { platform, env, runner })
+  await updateJson(root, path.join(root, "delivered-paths", `${slug}.json`), {}, removeNames(own), { platform, env, runner })
 }
 
 /** `returnToDelivered(env, store, items)`: the store refused the delete, so the file is still there; `{ name, path, blob }` become delivered records again, then leave the retracting state. */
@@ -1170,9 +1136,9 @@ export async function returnToDelivered(env, store, items, { platform = process.
   const root = await factoryStateRoot(env, { platform, runner })
   const own = items.filter((item) => ownNames([item.name]).length === 1)
   if (own.length === 0) return
-  await updateJsonLocked(root, path.join(root, "delivered-paths", `${slug}.json`), {}, (current) => ({ ...current, ...Object.fromEntries(own.map((item) => [item.name, { path: item.path, blob: item.blob }])) }), { platform, env, runner })
-  await updateJsonLocked(root, path.join(root, "delivered", `${slug}.json`), {}, (current) => ({ ...current, ...Object.fromEntries(own.map((item) => [item.name, item.blob])) }), { platform, env, runner })
-  await updateJsonLocked(root, retractingFile(root, slug), {}, removeNames(own.map((item) => item.name)), { platform, env, runner })
+  await updateJson(root, path.join(root, "delivered-paths", `${slug}.json`), {}, (current) => ({ ...current, ...Object.fromEntries(own.map((item) => [item.name, { path: item.path, blob: item.blob }])) }), { platform, env, runner })
+  await updateJson(root, path.join(root, "delivered", `${slug}.json`), {}, (current) => ({ ...current, ...Object.fromEntries(own.map((item) => [item.name, item.blob])) }), { platform, env, runner })
+  await updateJson(root, retractingFile(root, slug), {}, removeNames(own.map((item) => item.name)), { platform, env, runner })
 }
 
 /**
@@ -1221,10 +1187,10 @@ export async function readTriageOutbox(env, store, name, { platform = process.pl
   return readJsonFileSafe(triageOutboxFile(root, store, name), null, platform, isValid)
 }
 
-/** `updateTriageOutbox(env, store, name, mutate, { isValid }) -> record`: a lock-guarded read (as `readTriageOutbox`), `mutate(current | null) -> record` and atomic write of one triage outbox file. */
+/** `updateTriageOutbox(env, store, name, mutate, { isValid }) -> record`: reads (as `readTriageOutbox`), changes by `mutate(current | null) -> record` and writes one triage outbox file; `mutate` runs again when another writer got in first. */
 export async function updateTriageOutbox(env, store, name, mutate, { platform = process.platform, runner = undefined, isValid = isRecordOrNone } = {}) {
   const root = await factoryStateRoot(env, { platform, runner })
-  return updateJsonLocked(root, triageOutboxFile(root, store, name), null, (current) => {
+  return updateJson(root, triageOutboxFile(root, store, name), null, (current) => {
     const next = mutate(current)
     requirePlainObject(next, "record")
     return next
@@ -1254,12 +1220,12 @@ export async function readStatus(env, { platform = process.platform, runner = un
   return readJsonFileSafe(path.join(root, "status.json"), { last_flush: {} }, platform, isStatusShape)
 }
 
-/** Merges `patch` into `status.json`; `patch.last_flush` merges per-store rather than replacing the whole map. Concurrent patches are serialized so none is lost. */
+/** Merges `patch` into `status.json`; `patch.last_flush` merges per-store rather than replacing the whole map. Concurrent patches are all kept. */
 export async function writeStatus(env, patch, { platform = process.platform, runner = undefined } = {}) {
   requirePlainObject(patch, "patch")
   const root = await factoryStateRoot(env, { platform, runner })
   const file = path.join(root, "status.json")
-  return updateJsonLocked(root, file, { last_flush: {} }, (current) => {
+  return updateJson(root, file, { last_flush: {} }, (current) => {
     const next = { ...current, ...patch }
     if (Object.hasOwn(patch, "last_flush")) next.last_flush = { ...current.last_flush, ...patch.last_flush }
     if (Object.hasOwn(patch, "derivations")) next.derivations = { ...current.derivations, ...patch.derivations }
@@ -1267,11 +1233,11 @@ export async function writeStatus(env, patch, { platform = process.platform, run
   }, { platform, env, runner }, isStatusShape)
 }
 
-/** `updateStatus(env, mutate) -> status`: lock-guarded read, `mutate(current) -> next` and atomic write of `status.json`; `next` must keep a `last_flush` object. Concurrent updates are serialized so none is lost. */
+/** `updateStatus(env, mutate) -> status`: writes `mutate(current) -> next` to `status.json`; `next` must keep a `last_flush` object. `mutate` runs again on the newer value when another writer got in first, so it must only compute. */
 export async function updateStatus(env, mutate, { platform = process.platform, runner = undefined } = {}) {
   if (typeof mutate !== "function") fail("mutate", "must be a function")
   const root = await factoryStateRoot(env, { platform, runner })
-  return updateJsonLocked(root, path.join(root, "status.json"), { last_flush: {} }, (current) => {
+  return updateJson(root, path.join(root, "status.json"), { last_flush: {} }, (current) => {
     const next = mutate(current)
     if (!isStatusShape(next)) fail("status", "must be an object with a last_flush object")
     return next
@@ -1289,7 +1255,7 @@ export async function updateStatus(env, mutate, { platform = process.platform, r
  */
 export async function recordRoutes(env, routes, { platform = process.platform, runner = undefined } = {}) {
   const root = await factoryStateRoot(env, { platform, runner })
-  return updateJsonLocked(root, path.join(root, "status.json"), { last_flush: {} }, (current) => {
+  return updateJson(root, path.join(root, "status.json"), { last_flush: {} }, (current) => {
     const derivations = { ...current.derivations }
     for (const [name, { store, deskRoot }] of Object.entries(routes)) {
       derivations[name] = { ...(isPlainObject(derivations[name]) ? derivations[name] : {}), route: store, checked_route: store, desk_root: deskRoot }
@@ -1306,7 +1272,7 @@ export async function recordRoutes(env, routes, { platform = process.platform, r
  */
 export async function recordDeskUnprotected(env, names, { platform = process.platform, runner = undefined } = {}) {
   const root = await factoryStateRoot(env, { platform, runner })
-  return updateJsonLocked(root, path.join(root, "status.json"), { last_flush: {} }, (current) => {
+  return updateJson(root, path.join(root, "status.json"), { last_flush: {} }, (current) => {
     const derivations = { ...current.derivations }
     for (const name of names) derivations[name] = { ...(isPlainObject(derivations[name]) ? derivations[name] : {}), desk_unprotected: true }
     return { ...current, derivations }
@@ -1328,147 +1294,53 @@ export async function readVisibilityCache(env, { now = defaultNow, platform = pr
   return freshVisibility(cache, Date.parse(now()))
 }
 
-/** Merges validated `patch` entries into `visibility.json` (also holds the desk's own remote, keyed by its normalized form). Concurrent patches are serialized so none is lost. */
+/** Merges validated `patch` entries into `visibility.json` (also holds the desk's own remote, keyed by its normalized form). Concurrent patches are all kept. */
 export async function writeVisibilityCache(env, patch, { platform = process.platform, runner = undefined } = {}) {
   requirePlainObject(patch, "patch")
   assertVisibilityEntries(patch)
   const root = await factoryStateRoot(env, { platform, runner })
   const file = path.join(root, "visibility.json")
-  return updateJsonLocked(root, file, {}, (current) => ({ ...current, ...patch }), { platform, env, runner })
+  return updateJson(root, file, {}, (current) => ({ ...current, ...patch }), { platform, env, runner })
 }
 
 // ---------------------------------------------------------------------------
 // The machine secret.
 // ---------------------------------------------------------------------------
 
+const SECRET_BYTES = 32
+
 async function recordSecretRotated(root, env, platform, runner, from) {
   const file = path.join(root, "status.json")
-  await updateJsonLocked(root, file, { last_flush: {} }, (current) => ({
+  await updateJson(root, file, { last_flush: {} }, (current) => ({
     ...current,
     machine_secret: { status: "secret_rotated", at: defaultNow(), from: path.basename(from) },
   }), { platform, env, runner }, isStatusShape)
 }
 
 /**
- * 32 random bytes, created once on first use and kept `0600`. Created with
- * an exclusive hard link (write a fully-synced, uniquely named temp file,
- * then `link` it into place) so the final file is either absent or fully
- * written — never partial — and concurrent first callers all end up reading
- * the same winner's bytes rather than minting their own. Read back, it must
- * be exactly 32 bytes; a wrong size is rotated *under this file's own lock*,
- * re-checking the size inside it (so concurrent readers of a corrupt secret
- * serialize on the fix-up instead of racing each other to rename the same
- * file), moved aside as `machine-secret.corrupt-<n>` with a fresh one
- * created and `status.json` recording `{status: "secret_rotated"}` — a
- * rotated secret only changes the keyed job IDs of a public desk, which is
- * acceptable. Never logged or printed.
+ * 32 random bytes, created once on first use and kept `0600`. Callers that create it at the same moment all read the one that landed. A
+ * secret of a wrong size is replaced once, whoever sees it: a copy is kept as `machine-secret.corrupt-<n>` and `status.json` records
+ * `{status: "secret_rotated"}`. A rotated secret only changes the keyed job IDs of a public desk, which is acceptable. Never logged or printed.
  */
 export async function readMachineSecret(env, { platform = process.platform, runner = undefined } = {}) {
   const root = await factoryStateRoot(env, { platform, runner })
-  return resolveMachineSecret(root, env, platform, runner)
-}
-
-async function resolveMachineSecret(root, env, platform, runner) {
   const file = path.join(root, "machine-secret")
-  const existing = await lstatIfPresent(file, NAMING)
-  if (existing === null) return createMachineSecret(root, file, env, platform, runner)
-  return readExistingSecret(root, file, env, platform, runner)
-}
-
-async function createMachineSecret(root, file, env, platform, runner) {
-  const secret = randomBytes(32)
-  const tmp = path.join(root, `.tmp-machine-secret-${process.pid}-${randomBytes(4).toString("hex")}`)
-  const handle = await fsp.open(tmp, "w", OWNER_FILE_MODE)
-  try {
-    await handle.writeFile(secret)
-    await handle.sync()
-  } finally {
-    await handle.close()
-  }
-  try {
-    await fsp.link(tmp, file)
-  } catch (error) {
-    await fsp.unlink(tmp).catch(() => {})
-    if (error.code === "EEXIST") return readExistingSecret(root, file, env, platform, runner)
-    throw error
-  }
-  await fsp.unlink(tmp).catch(() => {})
-  await protectSecretFile(root, file, platform, NAMING)
-  if (platform === "win32") {
-    await protectWindowsPaths([{ path: file, kind: "file", created: true }], { env, runner, label: NAMING.label })
-  }
-  return secret
-}
-
-// If the winner of `createMachineSecret`'s `link` crashed before its own
-// `unlink(tmp)`, the leftover `.tmp-machine-secret-*` keeps this file's
-// `nlink` at 2 forever (nothing but a write to the root's own folder sweeps
-// a stale temp file, and this secret's own reads never write there).
-// Detect a leftover that is genuinely the same inode — not merely a
-// same-shaped name, which could belong to a different, still-in-flight
-// creation — and remove it before treating a lingering `nlink !== 1` as a
-// real hard-link attack.
-async function cleanupOrphanedSecretLink(root, secret) {
-  let names
-  try {
-    names = await fsp.readdir(root)
-  } catch {
-    return
-  }
-  for (const name of names) {
-    if (!name.startsWith(".tmp-machine-secret-")) continue
-    const candidate = path.join(root, name)
-    const candidateStat = await lstatExactIfPresent(candidate, NAMING)
-    if (candidateStat !== null && sameFile(candidateStat, secret)) await fsp.unlink(candidate).catch(() => {})
-  }
-}
-
-// `createMachineSecret`'s own winner also briefly holds two names for the
-// same inode (`tmp`, then `file`) between its `link` and its own
-// `unlink(tmp)`; a concurrent loser reading `file` in that narrow window
-// sees `nlink === 2` and would otherwise misread its rival's own
-// cleanup-in-progress as a real hard-link attack. A few short retries clear
-// a transient `nlink` before falling back to the crash-leftover cleanup
-// above and, failing that, `protectLeafFile`'s hard-link refusal.
-async function protectSecretFile(root, file, platform, naming) {
-  let stat
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    stat = await lstatExactIfPresent(file, naming)
-    if (stat === null || stat.isSymbolicLink() || !stat.isFile() || stat.nlink === 1n) break
-    await sleep(5)
-  }
-  if (stat !== null && stat.isFile() && !stat.isSymbolicLink() && stat.nlink !== 1n) {
-    await cleanupOrphanedSecretLink(root, stat)
-  }
-  await protectLeafFile(file, platform, naming)
-}
-
-async function readExistingSecret(root, file, env, platform, runner) {
-  try {
-    await protectSecretFile(root, file, platform, NAMING)
+  if ((await lstatIfPresent(file, NAMING)) !== null) {
+    await protectLeafFile(file, platform, NAMING)
     const bytes = await fsp.readFile(file)
-    if (bytes.length === 32) return bytes
-  } catch {
-    // Anything unexpected here (a validation failure, or the file changing
-    // out from under this read) resolves the same way: work it out properly
-    // under the lock below, rather than trying to distinguish every cause.
+    if (bytes.length === SECRET_BYTES) return bytes
   }
-  return withLock(root, file, platform, () => resolveSecretLocked(root, file, env, platform, runner))
-}
-
-// Runs under `file`'s own lock: re-reads and re-validates from scratch, so a
-// caller that loses the race to a concurrent rotation simply sees the
-// winner's already-fixed-up file instead of redoing the fix-up itself.
-async function resolveSecretLocked(root, file, env, platform, runner) {
-  const existing = await lstatIfPresent(file, NAMING)
-  if (existing === null) return createMachineSecret(root, file, env, platform, runner)
-  await protectSecretFile(root, file, platform, NAMING)
-  const bytes = await fsp.readFile(file)
-  if (bytes.length === 32) return bytes
-  const corrupt = await nextSiblingPath(file, "corrupt")
-  await fsp.rename(file, corrupt)
-  await recordSecretRotated(root, env, platform, runner, corrupt)
-  return createMachineSecret(root, file, env, platform, runner)
+  let damaged = null
+  const written = await updateProtected(root, file, (text) => {
+    damaged = text === null ? null : readFileSync(file)
+    return damaged?.length === SECRET_BYTES ? null : randomBytes(SECRET_BYTES)
+  }, { platform, env, runner })
+  if (written !== null && damaged !== null) {
+    const kept = await nextSiblingPath(file, "corrupt")
+    await writeAtomic(root, kept, damaged, { platform, env, runner })
+    await recordSecretRotated(root, env, platform, runner, kept)
+  }
+  return fsp.readFile(file)
 }
 
 // ---------------------------------------------------------------------------
@@ -1542,7 +1414,7 @@ export async function setJobsForFile(env, fileName, jobIds, { platform = process
   const wanted = new Set(jobIds)
   const root = await factoryStateRoot(env, { platform, runner })
   const file = path.join(root, "jobs-index.json")
-  return updateJsonLocked(root, file, {}, (current) => {
+  return updateJson(root, file, {}, (current) => {
     const next = {}
     for (const [job, names] of Object.entries(current)) {
       const kept = Array.isArray(names) ? names.filter((name) => name !== fileName) : []
@@ -1599,8 +1471,8 @@ export async function rebuildJobsIndex(env, store = undefined, { platform = proc
     }
   }
   for (const names of Object.values(rebuilt)) names.sort()
-  await updateJsonLocked(root, path.join(root, "jobs-index.json"), {}, () => rebuilt, { platform, env, runner })
-  await updateJsonLocked(root, path.join(root, "jobs-index.rebuilt"), {}, () => ({ at: new Date().toISOString() }), { platform, env, runner })
+  await updateJson(root, path.join(root, "jobs-index.json"), {}, () => rebuilt, { platform, env, runner })
+  await updateJson(root, path.join(root, "jobs-index.rebuilt"), {}, () => ({ at: new Date().toISOString() }), { platform, env, runner })
   return { jobs: Object.keys(rebuilt).length, files }
 }
 
@@ -1643,7 +1515,7 @@ export async function readTaskContextFile(env, store, job, name) {
 
 export async function updateTaskContextState(env, store, job, mutate) {
   const file = await taskContextPath(env, store, job, "state.json")
-  return updateJsonLocked(await factoryStateRoot(env), file, null, (current) => {
+  return updateJson(await factoryStateRoot(env), file, null, (current) => {
     const next = mutate(current)
     requirePlainObject(next, "record")
     if (Buffer.byteLength(JSON.stringify(next)) > 512 * 1024) fail("record", "context state is too large")

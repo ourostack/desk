@@ -583,12 +583,11 @@ test("a deadline spent entirely by a successful account selection is caught by f
   assert.match(result.body, /desk-problem-fingerprint/u)
 }))
 
-// ── the dedup/cap/create critical section is locked (ruling 2): two sessions racing the same broken
-//    mechanism at once must not both file ──────────────────────────────────────────────────────────
+// ── two sessions that meet the same new problem at once ─────────────────────────────────────────────
 
-test("two concurrent filings for the same new fingerprint create only one issue; the other finds it known", () => scratch(async ({ env }) => {
+test("two filings of the same new problem at once leave one open issue: the newer one is closed as its duplicate", () => scratch(async ({ env }) => {
   const issues = []
-  let createCalls = 0
+  const both = Promise.withResolvers()
   const fingerprint = fingerprintOf("desk-sync", "concurrent failure")
   const runner = async (args, options = {}) => {
     if (args[0] === "--version") return { code: 0, stdout: VERSION, stderr: "" }
@@ -601,13 +600,17 @@ test("two concurrent filings for the same new fingerprint create only one issue;
       if (route.startsWith(`repos/${STORE}/issues?`)) return { code: 0, stdout: JSON.stringify(issues), stderr: "" }
       if (/\/comments(\?|$)/u.test(route)) return { code: 0, stdout: method === "GET" ? "[]" : "{\"id\":1}", stderr: "" }
       if (method === "POST" && route === `repos/${STORE}/issues`) {
-        createCalls += 1
-        // A slow create widens the check-then-act window a missing lock would let a second racer slip through.
-        await new Promise((resolve) => setTimeout(resolve, 20))
         const number = issues.length + 1
         const html_url = `https://github.com/${STORE}/issues/${number}`
         issues.push({ number, html_url, title: "t", body: `${FINGERPRINT_PREFIX}${fingerprint} -->`, labels: [{ name: LABEL }], state: "open", pull_request: null })
+        // Both have looked and found nothing before either issue exists.
+        if (number === 2) both.resolve()
+        await both.promise
         return { code: 0, stdout: JSON.stringify({ number, html_url }), stderr: "" }
+      }
+      if (method === "PATCH") {
+        Object.assign(issues.find(({ number }) => route.endsWith(`/${number}`)), JSON.parse(options.input))
+        return { code: 0, stdout: "{}", stderr: "" }
       }
     }
     return { code: 1, stdout: "", stderr: "unexpected call\n" }
@@ -616,8 +619,10 @@ test("two concurrent filings for the same new fingerprint create only one issue;
     fileDeskProblem(env, { mechanism: "desk-sync", rawText: "concurrent failure", runner }),
     fileDeskProblem(env, { mechanism: "desk-sync", rawText: "concurrent failure", runner }),
   ])
-  assert.equal(createCalls, 1, "the lock must keep a second racer out of the dedup/cap/create section entirely")
   assert.deepEqual([a.result, b.result].sort(), ["filed", "known"])
+  assert.equal(a.url, b.url, "both answer with the issue that stays")
+  assert.deepEqual(issues.map(({ state, state_reason }) => [state, state_reason]), [["open", undefined], ["closed", "duplicate"]])
+  assert.equal((await readStatus(env)).desk_problem_filed[STORE].length, 1, "the closed duplicate does not count toward the day's cap")
 }))
 
 // ── runFileDeskProblemCli: the detached filer's whole CLI surface, unit-tested directly ───────────
