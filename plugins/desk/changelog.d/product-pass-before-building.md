@@ -1,0 +1,1 @@
+Before an app or site is built, the lead now walks every flow as a new person, decides where private data lives, and asks what else is missing (sign-in, block and report, sources, telemetry, accessibility). Before release, a fresh agent reviews how it feels on a phone-size simulator.

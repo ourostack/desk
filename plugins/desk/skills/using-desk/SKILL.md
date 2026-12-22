@@ -31,7 +31,7 @@ Put evidence in Delivered. Record the answer later with task_signoff, never in t
 
 ## Authority
 
-Authority follows the human's verb and surface owner; an instruction not to write overrides every capture habit (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"): before asking them to act, every route (tokens, profiles, auth flows, machines, peers, vault, KVM) has failed; the ask carries the exact error only they can clear. Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
+Authority follows the human's verb and surface owner; an instruction not to write overrides every capture habit (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Agent storage has retention (`task-lifecycle`): run unasked; verify reclaimed space, not exit. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"): before asking them to act, every route (tokens, profiles, auth flows, machines, peers, vault, KVM) has failed; the ask carries the exact error only they can clear. Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
 ## Cite every factual claim
 
@@ -43,7 +43,7 @@ When tools or rules get in your way, work around them with ordinary tools, never
 
 ## Engineering work
 
-Use `desk:start-task`, then `desk:using-superpowers-with-desk`; `superpowers:requesting-code-review` for reviews; for issue drains, REQUIRED: Use `desk:draining-issues`. App or site: do `work-orchestration`'s "Product pass" first: flows, private data, phone feel.
+Use `desk:start-task`, then `desk:using-superpowers-with-desk`; `superpowers:requesting-code-review` for reviews; for issue drains, REQUIRED: Use `desk:draining-issues`. App or site: `work-orchestration` "Product pass" first.
 
 ## Source and channels
 
@@ -51,7 +51,7 @@ Before the first write, verify the checkout matches the task's recorded source. 
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory. Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus.
 
 ## Child agents
 
