@@ -1,5 +1,21 @@
 # desk plugin — changelog
 
+## 3.2.1421 — 2026-12-22
+
+An issue drain whose session the Copilot app will no longer resume now gets a successor instead of stalling. The app answers such a send with `history_preserved` and loses it, so the drain used to resend every poll and fail forever. Desk now treats 3 of these failures in a row, spanning at least 15 minutes with no delivery between, like an archived session: it starts a successor that inherits the waiting events, and that successor's first wake says the old session may already have seen them. One failure on its own, or any other error, changes nothing, and `status` shows the count while it builds ([docs/issue-drains.md](docs/issue-drains.md)).
+
+`drains lanes plan` now ends a lane only when its work is finished: a card its desk pushed names the lane and is done with every step settled. A merged pull request alone is no longer enough. Cards are read from each desk's upstream, so a card that exists only on origin is found and a done that was never pushed doesn't count. A process with a file open in the worktree holds the lane. The plan reads the process table once and runs Git only for lanes a done card names, so it stays light on a host that is already paging. See [docs/lanes.md](docs/lanes.md).
+
+Desk's MCP server now vendors Ouro UI v1.3.1320, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1321, moved by Ouro Current.
+
+Agents now keep real people's lives out of public repositories. [`pr-surface-hygiene`](skills/pr-surface-hygiene/SKILL.md) PSH-014 says to tell a bug's story with a made-up person, in descriptions, issues, commit messages and tests alike, and what to do when something gets out. Agents had used relatives' names, sign-in choices and whereabouts as bug stories, and the shared `private-details` check looks only for phone numbers and coordinates.
+
+When Desk creates a search index, a background worker now creates its tables and indexes so a slow first write doesn’t hold up `desk_status` and other requests.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1420 — 2026-12-22
 
 Windows drain runners can fetch the same local release together without Git rejecting a shared hard link. A runner also checks the age of the exact release pointer it read, so another runner’s update cannot make an older copy look fresh. If a clone fails, `resolve.log` reports any recognised cause and which copy runs instead, even on the first launch.
