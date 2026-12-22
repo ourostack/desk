@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1401 — 2026-12-22
+
+`task_archive` now archives very large task folders. A folder with more than about 7,000 files was refused with "source index conflicts/submodules cannot be admitted", although it held neither, because its file list was longer than Desk would read from Git. Desk now reads the whole list, commits the move by folder instead of naming every file, and no longer keeps every file's bytes in memory. When Git itself cannot list the folder, the error says so. If a large archive's commit fails, the recovery steps now work at that size: they name Desk's record of the change instead of listing every file.
+
+Without RoboRev, the [independent review skill](skills/independent-review/SKILL.md) now directs the main agent to start a fresh Superpowers reviewer when the host supports it and delegation is authorized. Any requirement for a specific reviewer or human approval still applies.
+
+When Copilot asks for a missing turn closure, Desk now tells the agent to keep the answer and any open question in the final reply. The hook also waits for the full correction to reach Copilot before exiting, so a partial message no longer makes Copilot skip the correction.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1400 — 2026-12-22
 
 In Claude Code and Copilot CLI, an agent that edits its own notes (an Ouro bundle's `TACIT.md`, a desk's `LESSONS.md`, Claude Code's memory) is now asked whether the lesson applies to every agent, and offered a pull request in shared code instead. The question makes no decision about the edit, so the person's own approval settings still apply. [`lesson-capture`](skills/lesson-capture/SKILL.md) says how such a change lands: any agent proposes it, it merges once one other agent agrees and nobody objects with evidence, and the operator, or the maintainer of the repository the pull request is in, can veto anything. An agent that isn't sure yet tries the idea in its own desk or bundle until a date it writes down, then proposes it with what it saw or drops it.
