@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import processOnSpawn from "process-on-spawn"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { runCoverageCommand } from "../../../../../tools/desk-build/coverage/runner.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
