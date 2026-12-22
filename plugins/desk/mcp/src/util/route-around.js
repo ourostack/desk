@@ -36,6 +36,11 @@ function publishedWhen(root, paths) {
   }
 }
 
+/** The local proof for a change finished from Desk's record: the record is gone once the commit lands, so the finish command cannot be asked again. */
+function recordedCommittedWhen(root, paths, message) {
+  return { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message}"` }
+}
+
 /** The finish-commit argv for a captured change; `commit` adds the one dispatch. */
 function finishArgv(root, paths, message, capture, commit = false) {
   return [
@@ -51,6 +56,11 @@ function recordedArgv(root, paths, message, captureId, commit = false) {
     ...paths.flatMap((p) => ["--path", p]), ...(commit ? ["--commit"] : []),
   ]
 }
+
+// A captured change's entries fit a command line up to here (Windows takes 32,767 characters in all); a longer list, such as a large
+// archive's, is finished from Desk's record of the change instead.
+const MAX_ENTRY_CHARACTERS = 16_000
+const tooLongForArgv = (capture) => capture.expected.reduce((total, line) => total + line.length, 0) > MAX_ENTRY_CHARACTERS
 
 const READS_ONLY = "It changes nothing."
 const STOP = "On exit 4 (held) or 5 (unknown): stop, change nothing, and report its JSON reason together with the tool's failure; only a person can settle it."
@@ -101,7 +111,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
       publish,
       { step: `Read whether these paths hold anything newer than the change just committed. ${READS_ONLY} Exit 0: nothing newer, and the save is complete. Exit 1: the working tree holds later bytes this route did not commit; they are not delivered. If they are this session's own edits, save them with a Desk write of the same paths (task_update for the card, desk_save for other files). If they may be another session's, leave them and report them. Never fold them into this recorded change.`, argv: newer },
     ],
-    committed_locally_when: { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message}"` },
+    committed_locally_when: recordedCommittedWhen(root, paths, message),
     published_when,
     newer_unsaved_when: { argv: newer, expect: "exits 0 when nothing is newer; exits 1 means the working tree holds edits newer than the committed change, which are not delivered" },
   }
@@ -112,7 +122,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * read-back (`absent` or `unknown`); `capture` is the change Desk captured before dispatch (`{ before, branch, expected }`), when it
  * could; `card` names a live task card (`<track>/<slug>`) that is `paths[0]`, which the card guard lets in only through
  * task_update. Its route is finished from Desk's record of the change when `captureId` names one (see capture-record.js), and
- * held otherwise. `deskRoot` is the root a successful call hands `schedulePush`; the publish step uses exactly
+ * held otherwise. So is any change with too many entries for a command line, which this records itself. `deskRoot` is the root a successful call hands `schedulePush`; the publish step uses exactly
  * it, never a nested `root`, because the push worker's lock and delivery state are keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
@@ -120,10 +130,15 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (capture && card !== null) return captureId === null ? cardRoute({ root, paths, message, readback, card, capture }) : recordedCardRoute({ root, paths, message, readback, card, captureId, deskRoot })
+  if (capture && tooLongForArgv(capture)) {
+    captureId = recordCapture({ root, paths, message, capture })
+    if (captureId === null) capture = null
+  }
   if (capture) {
-    const check = finishArgv(root, paths, message, capture)
+    const argvFor = (commit) => captureId === null ? finishArgv(root, paths, message, capture, commit) : recordedArgv(root, paths, message, captureId, commit)
+    const check = argvFor(false)
     const newer = [["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...paths]]
-    const finish = [{ step: "Only if step 1 exited 3 (ready): commit exactly the captured change, once. It builds the commit from a private index, runs the repository's commit hooks through Git, and moves the branch by one compare-and-swap against the HEAD step 1 qualified, so a branch another writer moved is refused, never overwritten; the shared index and the working tree are not written. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.", argv: finishArgv(root, paths, message, capture, true) }]
+    const finish = [{ step: "Only if step 1 exited 3 (ready): commit exactly the captured change, once. It builds the commit from a private index, runs the repository's commit hooks through Git, and moves the branch by one compare-and-swap against the HEAD step 1 qualified, so a branch another writer moved is refused, never overwritten; the shared index and the working tree are not written. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.", argv: argvFor(true) }]
     return {
       summary: readback === "absent"
         ? "Desk's commit did not land. Finish exactly the change Desk captured: read where it stands, commit it once only if the read says ready, publish, then read back the remote."
@@ -134,7 +149,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
         publish,
         { step: `Read whether these paths hold anything newer than the change just committed. ${READS_ONLY} Exit 0: nothing newer, and the save is complete. Exit 1: the working tree holds later bytes this route did not commit; they are not delivered. If they are this session's own edits, save them with a new desk_save of the same paths; if they may be another session's, leave them and report them. Never fold them into this captured change.`, argv: newer },
       ],
-      committed_locally_when: { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" },
+      committed_locally_when: captureId === null ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message),
       published_when,
       newer_unsaved_when: { argv: newer, expect: "exits 0 when nothing is newer; exits 1 means the working tree holds edits newer than the committed change, which are not delivered" },
     }

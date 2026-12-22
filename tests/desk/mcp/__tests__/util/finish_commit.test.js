@@ -1210,6 +1210,15 @@ test("a recorded finish whose paths leave the Crew member's card folder, or name
 
 // What the finish step guarantees about ownership: nothing beyond "Desk issued this record in this state folder". Who may change a card is decided by the tool that
 // captured the change, before it writes the record; the finish replays what was captured and has no Crew-person check of its own. Adding one is an authority decision.
+test("a change too long for a command line is held when Desk cannot record it", () => sealed(async () => {
+  const root = repo()
+  const file = path.join(root, "not-a-folder")
+  writeFileSync(file, "")
+  const capture = { before: head(root), branch: "main", expected: Array.from({ length: 200 }, (_, n) => `100644 ${"a".repeat(40)}\tt/${"x".repeat(60)}-${n}.md`) }
+  process.env.XDG_STATE_HOME = file
+  assert.equal(commitRoute({ root, paths: ["t"], message: "m", readback: "absent", capture }).held, true)
+}))
+
 test("a finish replays any card change Desk itself recorded, even one in a teammate's folder: the guard is the record's issuer, not a person prefix", () => sealed(async (clean) => {
   const { root, records, recorded } = strandedCreate(clean)
   const bo = "desks/bo/orchard/pruning"

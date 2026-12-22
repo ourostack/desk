@@ -1,5 +1,41 @@
 # desk plugin — changelog
 
+## 3.2.1404 — 2026-12-22
+
+Before an app or site is built, the lead now walks every flow as a new person, decides where private data lives, and asks what else is missing (sign-in, block and report, sources, telemetry, accessibility). Before release, a fresh agent reviews how it feels on a phone-size simulator.
+
+A new app or site now starts from Ouro HX, with Ouro check or Ouro Feel in its CI from the first commit, instead of hand-written layout CSS. "Not built on Ouro HX" no longer counts as a reason to waive a finding. poopalz.org had that waiver and shipped a page with no side margins.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1403 — 2026-12-22
+
+Desk's background runs and its workspace cleanup no longer lock each other out. Two evaluator steps can run at once: each finished job is claimed for the day in the status file, so it runs once, and both steps' counts are kept. A requested task explanation no longer waits for the evaluator to be free. The loop worker still steps aside when another one is running, but what it reads is a note that the process is alive, so a crashed worker never holds up the next one and there is no six-hour limit to wait out.
+
+For [workspace cleanup](docs/workspace-tidy.md), the release receipt itself settles who goes first. Taking a release back and cleaning up both take that one file, so exactly one succeeds, and `--revoke` says so with `workspace_tidy_release_gone` when cleanup was first. Two repairs, or a repair and an acknowledgement, now both land in the report instead of one being told it is busy, and the session-start line no longer asks anyone to reconcile a leftover repair lock.
+
+Desk's MCP server now vendors Ouro UI v1.3.1304, moved by Ouro Current.
+
+On Windows, SQLite could spend more than 200 ms retrying a locked search index even with a 20 ms timeout. Desk now skips those retries during search setup so it can answer status requests. Normal index writes keep their existing timeout.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1402 — 2026-12-22
+
+When another session holds the search index open for writing, opening it could freeze `desk_status` for five seconds. Desk now gives up that wait after 20 ms. Search can read the files directly and try the index again on the next request.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1401 — 2026-12-22
+
+`task_archive` now archives very large task folders. A folder with more than about 7,000 files was refused with "source index conflicts/submodules cannot be admitted", although it held neither, because its file list was longer than Desk would read from Git. Desk now reads the whole list, commits the move by folder instead of naming every file, and no longer keeps every file's bytes in memory. When Git itself cannot list the folder, the error says so. If a large archive's commit fails, the recovery steps now work at that size: they name Desk's record of the change instead of listing every file.
+
+Without RoboRev, the [independent review skill](skills/independent-review/SKILL.md) now directs the main agent to start a fresh Superpowers reviewer when the host supports it and delegation is authorized. Any requirement for a specific reviewer or human approval still applies.
+
+When Copilot asks for a missing turn closure, Desk now tells the agent to keep the answer and any open question in the final reply. The hook also waits for the full correction to reach Copilot before exiting, so a partial message no longer makes Copilot skip the correction.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1400 — 2026-12-22
 
 In Claude Code and Copilot CLI, an agent that edits its own notes (an Ouro bundle's `TACIT.md`, a desk's `LESSONS.md`, Claude Code's memory) is now asked whether the lesson applies to every agent, and offered a pull request in shared code instead. The question makes no decision about the edit, so the person's own approval settings still apply. [`lesson-capture`](skills/lesson-capture/SKILL.md) says how such a change lands: any agent proposes it, it merges once one other agent agrees and nobody objects with evidence, and the operator, or the maintainer of the repository the pull request is in, can veto anything. An agent that isn't sure yet tries the idea in its own desk or bundle until a date it writes down, then proposes it with what it saw or drops it.

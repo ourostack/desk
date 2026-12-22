@@ -150,13 +150,14 @@ export function createSearchEngine(options) {
 
   function ensureDb() {
     if (db !== null) return db
+    const open = () => openDb(deskRoot, { dbPath: inMemory ? ":memory:" : indexFile, failFast: true })
     try {
-      db = openDb(deskRoot, { dbPath: inMemory ? ":memory:" : indexFile })
+      db = open()
       openedFile = inMemory ? null : fileId()
     } catch (error) {
       if (/^SQLITE_(?:NOTADB|CORRUPT)$/u.test(error.code)) discardIndex()
       else if (!useMemory(error)) throw error
-      db = openDb(deskRoot, { dbPath: inMemory ? ":memory:" : indexFile })
+      db = open()
     }
     return db
   }

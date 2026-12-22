@@ -111,7 +111,7 @@ for (const [name,match,answer,message] of [
   ["initial HEAD lookup",a => a[2] === "rev-parse" && a[3] === "--verify",failed,/HEAD could not be qualified/u],
   ["Git policy read",a => a[2] === "config",failed,/could not be qualified/u],
   ["malformed Git policy",a => a[2] === "config",{status:0,stdout:"maybe\n",stderr:""},/could not be qualified/u],
-  ["source index read",a => a[2] === "ls-files" && a.includes("-s") && a.at(-1) === sourceRelative,failed,/source index conflicts/u],
+  ["source index read",a => a[2] === "ls-files" && a.includes("-s") && a.at(-1) === sourceRelative,failed,/index state is unavailable/u],
   ["destination index read",a => a[2] === "ls-files" && a.includes("-s") && a.at(-1) === archiveRelative,failed,/destination index state is unavailable/u],
 ]) test(`preflight refuses an unqualified ${name}`,async () => {
   const f = await archiveFixture()
