@@ -135,7 +135,7 @@ test("publication checks a crew task once and distinguishes missing cards from u
   const file = `${folder}/input/task.md`
   await commit(root, file, "---\nlive_readers: [broken\n---\n", "malformed declaration")
   const files = [file, `${folder}/_archive/input/task.md`, `${folder}/input/a`, `${folder}/_archive/input/a`,
-    `${folder}/legacy/file`, `${folder}/_archive/legacy/file`, "nested/docs/one.md", "nested/docs/_archive/one.md"]
+    `${folder}/legacy/file`, `${folder}/_archive/legacy/file`, "nested/docs/one.md", "nested/docs/_archive/one.md", "nested/one.md", "nested/_archive/one.md"]
   const read = args => ({ status: 0, stdout: git(root, args) })
   const folders = [`${folder}/input`, `${folder}/_archive/input`]
   for (const run of [read, args => args[0] === "show" ? { status: 1 } : read(args)]) {
