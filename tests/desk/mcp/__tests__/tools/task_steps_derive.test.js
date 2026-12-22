@@ -139,6 +139,62 @@ test("a card with no steps, an unreadable table, and a call under the test runne
 
 const DONE = { frontmatter: { status: "done" } }
 
+const closeOnSteps = (root, ghApi) => task_update({ deskRoot: root, input: { track: "t", slug: "chain", ...DONE, evidence: { kind: "steps" } }, ghApi })
+const pull = "/repos/o/widgets/pulls/1"
+const policy = "/repos/o/widgets/contents/.desk/delivery.json"
+const files = `${pull}/files?per_page=100&page=1`
+const page2 = `${pull}/files?per_page=100&page=2`
+
+for (const [name, target, truncated] of [["PR", pull, '{"labels":'], ["second page of files", page2, '[{"filename":']]) {
+  test(`task_update closes on steps after rereading only a cut-off ${name}`, async () => {
+    const { root, file } = await newCard(`| ship | — | widgets | in review | ${url(1)} |`)
+    const replies = {
+      [pull]: JSON.stringify({ merged_at: "2026-10-06T00:00:00Z", changed_files: 101, labels: [{ name: "released" }] }),
+      [policy]: JSON.stringify(POLICY),
+      [files]: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ filename: `tests/${i}.js` }))),
+      [page2]: '[{"filename":"src/a.js"}]',
+    }
+    const calls = []
+    const result = await closeOnSteps(root, async (route) => {
+      const first = !calls.includes(route)
+      calls.push(route)
+      return { status: 200, body: route === target && first ? truncated : replies[route] }
+    })
+    assert.deepEqual(calls, target === pull ? [pull, pull, policy, files, page2] : [pull, policy, files, page2, page2])
+    assert.deepEqual(result.steps_refreshed, ["ship: in review -> delivered"])
+    assert.equal((await readFront(file)).data.status, "done")
+    assert.deepEqual(await rows(file), { ship: "delivered" })
+  })
+}
+
+test("two unreadable GitHub bodies leave the step and card unchanged and report only the last body's size", async () => {
+  const { root, file } = await newCard(`| ship | — | widgets | in review | ${url(1)} |`)
+  const before = await fs.readFile(file, "utf8")
+  for (const [target, body, size] of [
+    [pull, "", "0 bytes"],
+    [files, undefined, "0 bytes"],
+    [files, "private-π", "10 bytes"],
+    [pull, '{"labels":[],"merged_at":true}', "30 bytes"],
+    [files, "{}", "2 bytes"],
+    [files, "[", "1 byte"],
+    [files, '[{"filename":""}]', "17 bytes"],
+  ]) {
+    let reads = 0
+    await assert.rejects(closeOnSteps(root, async (route) => {
+      if (route === target) return { status: 200, body: ++reads === 1 ? "private-cut-off" : body }
+      return { status: 200, body: route === policy ? JSON.stringify(POLICY) : '{"merged_at":"2026-10-06T00:00:00Z","labels":[]}' }
+    }), (error) => {
+      assert.equal(error.code, "task_finish_or_drop_the_unsettled")
+      assert.match(error.message, /ship is in review \(not verified: .*o\/widgets#1.*unreadable.*body/iu)
+      assert.match(error.message, new RegExp(`\\b${size}\\b`, "u"))
+      assert.doesNotMatch(error.message, /private|HTTP 200/u)
+      return true
+    })
+    assert.equal(reads, 2)
+    assert.equal(await fs.readFile(file, "utf8"), before)
+  }
+})
+
 test("a card with steps closes only with evidence kind steps, and refuses while any step is not delivered or dropped, naming each", async () => {
   const { root, file } = await newCard(`| a | — | widgets | in progress | ${url(1)} |\n| b | — | widgets | pending | — |\n| c | — | widgets | blocked | waits on infra |\n| d | — | widgets | pending | ${url(4)} |\n| e | — | widgets | dropped | not needed |`)
   const fake = github({ 1: { merged: true }, 4: { state: "closed" } })
@@ -172,6 +228,23 @@ test("offline, a step already delivered still counts and the answer says it was 
   const result = await update(root, { ...DONE, evidence: { kind: "steps" } }, github({}, { down: true }))
   assert.equal(((await readFront(file)).data).status, "done")
   assert.match(result.steps_notes[0], /^step a: not verified/u)
+})
+
+test("a previously delivered step cannot close on two unreadable PRs or incomplete file lists", async () => {
+  const { root, file } = await newCard(`| ship | — | widgets | delivered | ${url(1)} |`)
+  const before = await fs.readFile(file, "utf8")
+  for (const target of [pull, files]) {
+    let reads = 0
+    await assert.rejects(closeOnSteps(root, async (route) => {
+      if (route === target) {
+        reads += 1
+        return { status: 200, body: route === pull ? "{" : "[]" }
+      }
+      return { status: 200, body: route === policy ? JSON.stringify(POLICY) : '{"merged_at":"2026-10-06T00:00:00Z","changed_files":1,"labels":[]}' }
+    }), /ship is delivered \(not verified: .*o\/widgets#1.*unreadable/iu)
+    assert.equal(reads, 2)
+    assert.equal(await fs.readFile(file, "utf8"), before)
+  }
 })
 
 test("kind steps is refused on a card with no steps table, which keeps today's gate; an empty table closes as now", async () => {
