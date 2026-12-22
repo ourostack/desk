@@ -123,6 +123,32 @@ function blobHash(git, file, bytes, mode) {
     ? readGit(git.root, ["hash-object", "-w", "--stdin"], git.spawnGit, bytes).trim()
     : cleanHash(git, file, bytes)
 }
+// Check the captured bytes, never a second open of a relocated path. Only Git can apply a clean filter at the old name.
+function relocatedHasher(git, baseline) {
+  const configured = key => readGit(git.root, ["config", "--get", "--default=false", key], git.spawnGit).trim() !== "false"
+  const auto = configured("core.autocrlf"), safe = configured("core.safecrlf")
+  const filters = new Set(), text = new Set()
+  const paths = [...baseline.keys()]
+  // Bound the repeated path names in the reply. --all distinguishes an absent filter from one named "unspecified".
+  for (let i = 0; i < paths.length; i += 1024) {
+    const input = paths.slice(i, i + 1024).join("\0") + "\0"
+    const fields = readGit(git.root, ["check-attr", "--all", "-z", "--stdin"], git.spawnGit, input).split("\0")
+    if (fields.pop() !== "" || fields.length % 3 !== 0 || fields.some((value, index) => index % 3 === 0 && !baseline.has(value)))
+      throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: Git returned invalid file attributes"), { code: "task_archive_git_precondition_unavailable" })
+    for (let j = 0; j < fields.length; j += 3) {
+      const file = fields[j], attribute = fields[j + 1]
+      if (["filter", "working-tree-encoding", "ident"].includes(attribute)) filters.add(file)
+      if (["text", "eol", "crlf"].includes(attribute)) text.add(file)
+    }
+  }
+  const algorithm = git.head.length === 64 ? "sha256" : "sha1"
+  return (file, bytes, mode) => {
+    // EOL conversion can only remove CRs from CRLF pairs, but safecrlf may also refuse an LF-only input.
+    if (mode !== "120000" && (filters.has(file) || (auto || text.has(file)) && (safe || bytes.includes("\r\n"))))
+      return cleanHash(git, path.join(git.root, file), bytes)
+    return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
+  }
+}
 // Other sessions commit to the same desk all the time. A commit on this branch that leaves the archive's own paths (`git.scope`)
 // alone is followed. One that changed them is refused, as are a switched branch and a commit made by an unfinished rebase or cherry-pick.
 function followHead(git) {
@@ -273,11 +299,13 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       if (!stagedRelocation && (entries.length === 0 || entries.length !== baseline.size ||
           entries.some((entry) => baseline.get(entry.path)?.sha !== entry.sha || baseline.get(entry.path)?.mode !== entry.mode)))
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
+      const hashRelocated = relocatedHasher(git, baseline)
       for (const [key, entry] of snapshot) {
         if (entry.kind === "directory" || ignoredNames.has(key)) continue
-        const held = baseline.get(`${source}/${key}`)
+        const file = `${source}/${key}`
+        const held = baseline.get(file)
         const mode = gitMode(entry, held, git)
-        const sha = blobHash(git, path.join(srcDir, key), entry.bytes, mode)
+        const sha = hashRelocated(file, entry.bytes, mode)
         if (!held || held.sha !== sha || held.mode !== mode)
           throw Object.assign(new Error("task_archive: Keep the archive and resolve the discrepancy, then run it again: relocated bytes differ from the source HEAD/index; preserve the archive and resolve the discrepancy before retrying"), { code: "task_archive_relocated_bytes_differ_from_the" })
       }

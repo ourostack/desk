@@ -2,8 +2,49 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import path from "node:path"
-import { git,interrupted,retry,assertPendingUnchanged } from "./_archive_state_helpers.js"
+import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_archive_state_helpers.js"
+
+test("a retry checks the last binary file and publishes the exact tree without starting Git per file",async () => {
+  const f = await archiveFixture()
+  const names = ["-notes with spaces", ...(process.platform === "win32" ? [] : ['"line\nbreak"'])]
+  for (let i = names.length; i < 59; i++) names.push(`file-${i}`)
+  const bytes = Buffer.from([0,255,254,13,10,1])
+  for (const name of [...names,"資料"]) await fs.writeFile(path.join(f.source,name),bytes)
+  git(f.root,"add","--","t/mode-proof")
+  git(f.root,"commit","-qm","binary companions")
+  const expected = git(f.root,"rev-parse","HEAD:t/mode-proof")
+  await fs.rename(f.source,f.destination)
+  const last = path.join(f.destination,"資料")
+  await fs.writeFile(last,Buffer.from([0,255,255,13,10,1]))
+  const head = git(f.root,"rev-parse","HEAD")
+  await assertPendingUnchanged({...f,head,index:git(f.root,"ls-files","-s")})
+  await fs.writeFile(last,bytes)
+
+  const calls = []
+  const spawnGit = (cmd,args,options) => { calls.push(args[2]); return spawnSync(cmd,args,options) }
+  spawnGit.real = spawnSync
+  const result = await retry(f,{spawnGit})
+  assert.equal(result.status,"archived")
+  assert.equal(git(f.root,"rev-parse","HEAD^"),head)
+  assert.equal(git(f.root,"rev-parse","HEAD:t/_archive/mode-proof"),expected)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.ok(calls.length < 40,`62 files started ${calls.length} Git processes`)
+  assert.ok(calls.filter(cmd => cmd === "hash-object").length <= 2)
+})
+
+test("a retry applies clean filters at the absent source path, even when raw bytes match HEAD",async () => {
+  const f = await interrupted()
+  await fs.writeFile(path.join(f.root,".gitattributes"),"t/mode-proof/companion.txt filter=proof\n")
+  git(f.root,"config","filter.proof.clean","tr a-z A-Z")
+  git(f.root,"config","filter.proof.required","true")
+  await assertPendingUnchanged(f)
+  git(f.root,"config","filter.proof.clean","tr A-Z a-z")
+  await fs.writeFile(f.file,"PEER.TXT")
+  assert.equal((await retry(f)).status,"archived")
+  assert.equal(git(f.root,"rev-parse","HEAD:t/_archive/mode-proof/companion.txt"),f.sha)
+})
 
 test("interrupted archive refuses a companion executable-mode change honored by Git",async () => {
   const f = await interrupted({ mode:"100755" })

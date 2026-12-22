@@ -158,8 +158,40 @@ for (const [answer,message] of [
 
 test("a malformed clean blob response cannot qualify an interrupted move's companion",async () => {
   const f = await interrupted()
+  await fs.writeFile(path.join(f.root,".gitattributes"),"*.txt ident\n")
   await assert.rejects(prepare(f,{relocated:true,spawnGit:failedGit(a => a[2] === "hash-object",
     {status:0,stdout:"not-a-blob\n",stderr:""})}),/qualified clean blob/u)
+})
+
+test("a retry refuses incomplete or misdirected Git attributes before it can skip a clean filter",async () => {
+  const f = await interrupted()
+  for (const stdout of ["t/mode-proof/companion.txt\0filter\0", "t/mode-proof/companion.txt\0filter\0proof", "other.txt\0filter\0proof\0"]) {
+    await assert.rejects(prepare(f,{relocated:true,spawnGit:failedGit(a => a[2] === "check-attr",
+      {status:0,stdout,stderr:""})}),/invalid file attributes/u)
+  }
+})
+
+test("recovery checks SHA-256 blobs and source EOL rules against the captured bytes",async () => {
+  const f = await plainFixture()
+  git(f.root,"init","-q","-b","main","--object-format=sha256")
+  git(f.root,"config","user.name","Archive fixture")
+  git(f.root,"config","user.email","archive@example.invalid")
+  await fs.writeFile(path.join(f.root,".gitattributes"),"source/*.txt text\n")
+  await fs.writeFile(path.join(f.source,"a.txt"),"one\r\ntwo\r\n")
+  git(f.root,"add","--","source")
+  git(f.root,"commit","-qm","tracked source")
+  await fs.rename(f.source,f.destination)
+  const state = await prepare(f,{relocated:true})
+  await state.atUse()
+  await fs.writeFile(path.join(f.destination,"a.txt"),"one\r\nnew\r\n")
+  await assert.rejects(state.atUse(),/changed after preflight/u)
+})
+
+test("a retry keeps Git's safecrlf refusal even for an unchanged LF-only file",async () => {
+  const f = await interrupted()
+  git(f.root,"config","core.autocrlf","true")
+  git(f.root,"config","core.safecrlf","true")
+  await assert.rejects(prepare(f,{relocated:true}),/hash-object/u)
 })
 
 for (const answer of [failed,{status:1,stdout:"",stderr:""}])
