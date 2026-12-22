@@ -4,7 +4,7 @@
 //
 // Also exports `frictionBacklogSummary`, the cheap offline summary `desk_status` embeds with zero network calls.
 
-import { promises as fs, constants as fsConstants } from "node:fs"
+import { promises as fs, constants as fsConstants, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -94,7 +94,8 @@ async function readRegularFileBounded(filePath, maxBytes) {
   if (!stat.isFile()) return { ok: false, kind: "not_regular" }
   if (stat.size > maxBytes) return { ok: false, kind: "too_large" }
   try {
-    const text = await fs.readFile(filePath, { encoding: "utf8", flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW })
+    // Read synchronously: Windows refuses the swap while a file is open, and the swap blocks the event loop that would close an asynchronous read.
+    const text = readFileSync(filePath, { encoding: "utf8", flag: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW })
     return { ok: true, text, mtimeIso: new Date(stat.mtimeMs).toISOString() }
   } catch {
     /* istanbul ignore next -- readFile after lstat fails only on concurrent chmod/unlink races */

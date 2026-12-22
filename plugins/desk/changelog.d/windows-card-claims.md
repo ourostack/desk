@@ -1,1 +1,0 @@
-Two improvement card claims made at the same moment on Windows no longer fail with `EPERM`. One claim could still be reading a card while another tried to replace it, and Windows refuses the rename while a reader has the file open. Each card read now closes before another claim starts its swap. The size and no-follow checks, the atomic swap and the retry policy are unchanged.
