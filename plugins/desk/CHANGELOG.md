@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1403 — 2026-12-22
+
+Desk's background runs and its workspace cleanup no longer lock each other out. Two evaluator steps can run at once: each finished job is claimed for the day in the status file, so it runs once, and both steps' counts are kept. A requested task explanation no longer waits for the evaluator to be free. The loop worker still steps aside when another one is running, but what it reads is a note that the process is alive, so a crashed worker never holds up the next one and there is no six-hour limit to wait out.
+
+For [workspace cleanup](docs/workspace-tidy.md), the release receipt itself settles who goes first. Taking a release back and cleaning up both take that one file, so exactly one succeeds, and `--revoke` says so with `workspace_tidy_release_gone` when cleanup was first. Two repairs, or a repair and an acknowledgement, now both land in the report instead of one being told it is busy, and the session-start line no longer asks anyone to reconcile a leftover repair lock.
+
+Desk's MCP server now vendors Ouro UI v1.3.1304, moved by Ouro Current.
+
+On Windows, SQLite could spend more than 200 ms retrying a locked search index even with a 20 ms timeout. Desk now skips those retries during search setup so it can answer status requests. Normal index writes keep their existing timeout.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1402 — 2026-12-22
 
 When another session holds the search index open for writing, opening it could freeze `desk_status` for five seconds. Desk now gives up that wait after 20 ms. Search can read the files directly and try the index again on the next request.

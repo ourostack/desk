@@ -1,1 +1,0 @@
-On Windows, SQLite could spend more than 200 ms retrying a locked search index even with a 20 ms timeout. Desk now skips those retries during search setup so it can answer status requests. Normal index writes keep their existing timeout.
