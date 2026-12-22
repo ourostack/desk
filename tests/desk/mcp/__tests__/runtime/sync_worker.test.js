@@ -887,6 +887,57 @@ test("pending_unreadable retains bounded scrubbed Git detail and truthfully repo
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).error, status.error)
 })
 
+test("a zero-exit timeout gets a fresh pending list before and after fetch (#3024)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  const first = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  await writeAndCommit(cloneA, "second.md", "second\n", "second")
+  const interrupted = new Set()
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("--cherry-pick")) {
+      const beforeFetch = args.at(-1).includes("@{u}")
+      if (!interrupted.has(beforeFetch)) {
+        interrupted.add(beforeFetch)
+        return { status: 0, error: { code: "ETIMEDOUT" }, stdout: beforeFetch ? "" : `${first}\n`, stderr: "" }
+      }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const reports = []
+  const result = await runPushWorker({
+    root: cloneA, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem: (args) => reports.push(args.reason),
+  })
+  assert.deepEqual(reports, [])
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed\nfirst\nsecond\n")
+})
+
+test("two zero-exit timeouts keep the pending count unknown and report the retry once (#3024)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "local.md", "local\n", "local")
+  const local = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  let reads = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("--cherry-pick")) {
+      reads += 1
+      return { status: 0, error: { code: "ETIMEDOUT" }, stdout: reads === 1 ? `${local}\n` : "", stderr: "" }
+    }
+    if (args.includes("fetch") || args.includes("push") || args.includes("cherry-pick")) assert.fail("no delivery from an incomplete list")
+    return spawnSync(cmd, args, opts)
+  }
+  const reports = []
+  const result = await runPushWorker({
+    root: cloneA, clock: instantClock, spawnGit, fileProblem: (args) => reports.push(args),
+  })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(reads, 2)
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].reason, "pending_unreadable: git rev-list exited 0 (ETIMEDOUT, retried once) (no stderr)")
+  assert.match(reports[0].fixAttempt, /retried .* once after timeout .*; no replay or push ran/u)
+  assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, null)
+  assert.equal(originCommitCount(origin), 1)
+})
+
 test("after both post-fetch reads time out, the worker backs off and rechecks both tips before replay (#2989)", async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   const elsewhere = await mkClone(origin, "b", { trackMain: true })

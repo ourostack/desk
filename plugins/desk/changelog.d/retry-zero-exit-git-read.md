@@ -1,0 +1,1 @@
+Desk now retries a timed-out local Git read once even when Git exits with status zero. If Git still can’t list the pending commits, Desk keeps the count unknown and won’t replay or push an incomplete list.

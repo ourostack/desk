@@ -75,7 +75,8 @@ export function runner(spawnGit, cwd) {
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let result = once(timeout)
     let retried = false
-    if (result.status === null && LOCAL_READS.has(subcommand(args))) {
+    const timedOutOnExit = result.status === 0 && result.error?.code === "ETIMEDOUT"
+    if ((result.status === null || timedOutOnExit) && LOCAL_READS.has(subcommand(args))) {
       retried = true
       result = once(timeout * 3)
     }
