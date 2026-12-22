@@ -44,6 +44,8 @@ import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal
 const GIT_TIMEOUT_MS = 10_000
 const NETWORK_TIMEOUT_MS = 60_000
 const CHECKOUT_TIMEOUT_MS = 120_000
+// How many times one pick runs again after losing a race to write an object another worker wrote whole (#3043).
+const SHARED_OBJECT_RETRIES = 5
 const PUSH_ATTEMPTS = 3
 // A publication whose base moved during its checks is rebuilt and qualified again this many times before it is reported.
 const REQUALIFY_ATTEMPTS = 4
@@ -518,6 +520,16 @@ export function protectedArchivePaths(git, revision, files, prefix, changedCards
   return blocked
 }
 
+// True when Git could not finalize a loose object in this repository's own store and that object is there now, readable, so another
+// writer finished it. A refusal for any other file, or for an object still missing, is a real write failure.
+function sharedObjectLanded(git, stderr) {
+  const named = /^error: unable to write file (.+): [^:\r\n]+\r?$/mu.exec(stderr)?.[1]
+  if (!named) return false
+  const store = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]).stdout.trim()
+  const loose = /^([0-9a-f]{2})[\\/]([0-9a-f]{38}|[0-9a-f]{62})$/u.exec(path.relative(path.resolve(store), path.resolve(named)))
+  return loose !== null && existsSync(named) && git(["cat-file", "-t", loose[1] + loose[2]]).status === 0
+}
+
 // Replays `commits` onto `onto` in the private worktree: `{ head, replayed, skipped }`, or `{ error }` when the worktree
 // cannot be made. The worktree is sparse: it checks out only the files the commits touch, because a desk can be far
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
@@ -541,12 +553,25 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   if (populated.status !== 0) return { error: populated.stderr }
   const pick = (...args) => {
     const once = () => wt(["cherry-pick", ...args], CHECKOUT_TIMEOUT_MS, { LC_ALL: "C" })
-    const result = once()
-    if (result.status !== 128) return result
-    // Try once more only when Git named this private index lock and it has already gone.
-    const lock = /Unable to create '(.+[\\/]index\.lock)': File exists\b/u.exec(result.stderr)
-    const indexLock = path.resolve(path.dirname(patternFile), "..", "index.lock")
-    return lock && path.resolve(lock[1]) === indexLock && !existsSync(indexLock) ? once() : result
+    let result = once()
+    for (let raced = 0; result.status === 128; raced++) {
+      // Try once more only when Git named this private index lock and it has already gone.
+      const lock = /Unable to create '(.+[\\/]index\.lock)': File exists\b/u.exec(result.stderr)
+      const indexLock = path.resolve(path.dirname(patternFile), "..", "index.lock")
+      if (lock) return path.resolve(lock[1]) === indexLock && !existsSync(indexLock) ? once() : result
+      // Workers replaying the same commits share one object store and write identical objects. On Windows the one that loses the race
+      // to finalize an object is refused (#3043). Try again only when the named object is now in the store whole; any other refusal stops.
+      if (raced >= SHARED_OBJECT_RETRIES || !sharedObjectLanded(wt, result.stderr)) return result
+      if (args[0] !== "--continue" && args[0] !== "--skip") wt(["reset", "-q", "--hard", "HEAD"])
+      result = once()
+    }
+    return result
+  }
+  // Resolution's own writes (`git add` of a merged file) lose the same race; they are safe to run again.
+  const resolving = (args, ...rest) => {
+    let result = wt(args, ...rest)
+    for (let raced = 0; result.status !== 0 && raced < SHARED_OBJECT_RETRIES && sharedObjectLanded(wt, result.stderr); raced++) result = wt(args, ...rest)
+    return result
   }
   const pickFailure = (result) => ({ error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(result) }) })
   const replayed = []
@@ -572,7 +597,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
     // Git exits 1 for a conflict or an empty pick. A fatal error must not turn into a skipped commit.
     if (picked.status !== 1) return pickFailure(picked)
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
-    const unresolved = conflicted.filter((file) => !resolveConflict({ git: wt, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
+    const unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
