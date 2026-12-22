@@ -6,8 +6,8 @@ import { EventEmitter } from "node:events"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
-import os from "node:os"
 import path from "node:path"
+import { mkTempRoot } from "../_temp_roots.js"
 import { openArchiveHandleSession } from "../../../../../plugins/desk/mcp/src/tools/archive-native-session.js"
 import { openArchiveMoveSession } from "../../../../../plugins/desk/mcp/src/tools/archive-move.js"
 
@@ -1175,9 +1175,8 @@ for (const split of [false, true]) test(`production transport: a valid first cap
   assert.equal(session.receipt.cleanupConfirmed, true)
 })
 
-for (const stalled of [false, true]) test(`Windows: the silent probe moves the folder once (stalled=${stalled})`, { skip: process.platform !== "win32" }, async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desk-probe-"))
-  t.after(() => fs.rm(root, { recursive: true, force: true }))
+for (const stalled of [false, true]) test(`Windows: the silent probe moves the folder once (stalled=${stalled})`, { skip: process.platform !== "win32" }, async () => {
+  const root = await mkTempRoot("desk-probe-")
   const source = path.join(root, "source"), destination = path.join(root, "archived")
   await fs.mkdir(source)
   await fs.writeFile(path.join(source, "task.md"), "owned")
