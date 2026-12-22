@@ -51,6 +51,13 @@ const QUOTA_SLOW_MS = 15 * 60_000
 
 /** What the app says when a wake's session is archived, has lost its workspace folder or no longer exists: waiting never fixes it, so the drain gets a successor. */
 const SESSION_GONE = /archived|workspace folder\b[^.]{0,20}\bmissing|no such (?:session|workspace)|(?:session|workspace)\b[^.]{0,40}(?:not found|does not exist|no longer exists)/iu
+/**
+ * What the app says when it will not resume a session it shut down, and loses the send (`history_preserved`; Shepherd calls the delivery unknown).
+ * One refusal can pass, so the session counts as gone only after this many in a row, spanning at least this long, with no delivery between.
+ */
+const UNRESUMABLE = /history[_ ]preserved/iu
+const UNRESUMABLE_WAKES = 3
+const UNRESUMABLE_MS = 15 * 60_000
 /** A failed attempt to start a successor is tried again after this long. */
 const RECOVER_RETRY_MS = 10 * 60_000
 const SHEPHERD_MS = 90_000
@@ -905,7 +912,7 @@ export function drainStatusLines(drains, states, now) {
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"
-    return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}`
+    return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}`
   })]
 }
 
@@ -930,25 +937,49 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
   }
   const { states } = savePolled(paths.state, stored, polled)
   const wakes = drains.filter((drain) => states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
-    const events = states[drain.repo].pending
+    const state = states[drain.repo]
+    const events = state.pending
     const id = wakeId(drain.repo, events)
-    return { id, repo: drain.repo, session: sessionOf(drain, states[drain.repo]), message: wakeMessage(drain.repo, events), replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, ...ackFlags] }
+    const session = sessionOf(drain, state)
+    const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
+      ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
+      : ""
+    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, ...ackFlags] }
   })
   const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls.total), 0)
   return { at: new Date(now).toISOString(), wakes, errors, calls, status: drainStatusLines(drains, states, now) }
 }
 
+/** Count one more `history_preserved` refusal by `session`, and say why the session is gone once the run of them is long enough, else null. */
+function unresumableStreak(state, session, error, now) {
+  const at = new Date(now).toISOString()
+  if (state.unresumable?.session !== session) state.unresumable = { session, since: at, count: 0 }
+  state.unresumable.count += 1
+  state.unresumable.lastAt = at
+  const lasted = now - Date.parse(state.unresumable.since)
+  if (state.unresumable.count < UNRESUMABLE_WAKES || lasted < UNRESUMABLE_MS) return null
+  return `the app would not resume it for ${state.unresumable.count} wakes in a row over ${span(lasted)}, so its wakes were lost: ${error}`.slice(0, 200)
+}
+
 /** Record how a wake went: delivered clears its events, failed keeps them and records why. A batch that has since changed is left alone. */
 export function ackWake({ paths, repo, wake, error, now }) {
   const states = readDrainStates(paths.state)
   const state = states[repo]
-  if (state && error && SESSION_GONE.test(error)) {
+  if (state && error && (SESSION_GONE.test(error) || UNRESUMABLE.test(error))) {
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
     const session = sessionOf(drain ?? {}, state)
-    // A failed successor start leaves its reason on the record; the next failed wake must not replace it with the app's archived message.
-    if (state.targetGone?.session === session && state.recoverAt) state.targetGone.at = new Date(now).toISOString()
-    else state.targetGone = { session, at: new Date(now).toISOString(), error: error.slice(0, 200) }
+    const gone = SESSION_GONE.test(error) ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
+    // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
+    if (gone && state.targetGone && state.targetGone.session === session && (state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
+    // `unconfirmed` names the session the waiting events may have reached: the app lost those sends without saying whether they arrived.
+    else if (gone) state.targetGone = { session, at: new Date(now).toISOString(), error: gone, ...(state.unresumable?.session === session ? { unconfirmed: session } : {}) }
+    writeStates(paths.state, states)
+  }
+  // Any delivery shows the session resumes: a run of refusals starts again from nothing, and a successor not yet started for it is called off.
+  if (state && !error && state.unresumable) {
+    delete state.unresumable
+    if (state.targetGone?.unconfirmed && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
     writeStates(paths.state, states)
   }
   if (!state || state.pending.length === 0) return { ok: true, changed: false, reason: "nothing is waiting" }
@@ -957,6 +988,7 @@ export function ackWake({ paths, repo, wake, error, now }) {
     state.lastError = `the wake was not delivered: ${error}`
   } else {
     delete state.targetGone
+    if (state.successor) delete state.successor.unconfirmed
     state.lastWakeCount = state.pending.length
     state.lastWakeAt = new Date(now).toISOString()
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
@@ -979,7 +1011,7 @@ function shepherdCommand({ env, homeDir }) {
 export function successorKickoff({ repo, predecessor, account }) {
   return [
     `Succeeds: ${predecessor}`,
-    `You are the long-running issue drain for ${repo}, taking over from session ${predecessor}, which was archived. Desk's poller delivers new and changed issues to you as wakes and keeps the ones it could not deliver, so the first wake carries what was waiting.`,
+    `You are the long-running issue drain for ${repo}, taking over from session ${predecessor}, which was archived or can no longer be resumed. Desk's poller delivers new and changed issues to you as wakes and keeps the ones it could not deliver, so the first wake carries what was waiting.`,
     "Load and follow the `draining-issues` skill exactly: post a visible acknowledgement on every issue, preserve other owners' claims, and close an issue only when its promise is verified.",
     "Keep exactly one of these labels on each issue you touch, creating them if missing: `drain: triaged`, `drain: in progress`, `drain: blocked`, `drain: needs ari`. Use `drain: needs ari` only for a real human decision or right, and say exactly what he must decide.",
     ...(account ? [`Work on GitHub as ${account}.`] : []),
@@ -1063,7 +1095,10 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
       writeStates(paths.state, states)
       return { ok: false, changed: false, error: state.targetGone.error }
     }
-    state.successor = { from: drain.session, to: started.session, predecessor, at: new Date(now).toISOString() }
+    // Wakes the app lost may still have reached the predecessor (or, after a second handoff, the session before it), so the successor's first wake says so.
+    const unconfirmed = state.targetGone.unconfirmed ?? (state.successor?.to === predecessor ? state.successor.unconfirmed : undefined)
+    state.successor = { from: drain.session, to: started.session, predecessor, at: new Date(now).toISOString(), ...(unconfirmed ? { unconfirmed } : {}) }
+    delete state.unresumable
     delete state.targetGone
     delete state.recoverAt
     delete state.lastError

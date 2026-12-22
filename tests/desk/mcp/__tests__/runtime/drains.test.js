@@ -1941,6 +1941,103 @@ test("a failed successor start keeps its reason when the next wake is refused as
   assert.match(w.state().targetGone.error, /starting its successor failed: no project/u)
 })
 
+// The app refuses to resume a session it has shut down and loses the send (`history_preserved`); Shepherd calls the delivery unknown.
+const UNRESUMABLE = "Failed to send message: delivery is unknown: the app would not resume the session (history_preserved)"
+const MINUTE = 60_000
+
+/** One waiting issue, then a refused wake at each of `minutes` after NOW, each answered with `outcomes[i]` (an error or null for delivered). */
+async function refusedWakes(minutes, outcomes = minutes.map(() => UNRESUMABLE)) {
+  const w = await world([issue(1, T(0))])
+  await w.poll()
+  w.issues.push(issue(2, T(5), "Waiting"))
+  for (const [i, minute] of minutes.entries()) {
+    w.refuse = outcomes[i]
+    if (outcomes[i - 1] === null) w.issues.push(issue(10 + i, T(10 + i)))
+    await w.poll(NOW + minute * MINUTE)
+  }
+  return w
+}
+
+test("a drain whose session the app will not resume on three wakes over fifteen minutes is gone, and recovery starts its successor", async () => {
+  const w = await refusedWakes([0, 7, 15])
+  matches(w.state(), { targetGone: { session: DRAIN.session, error: /history_preserved/u } })
+  assert.match((await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 16 * MINUTE, ackCommand: [], recover: () => {} })).status.find((line) => line.startsWith("issue drain")), /starting a successor: .*3 wakes in a row over 15m/u)
+  const started = []
+  const result = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 16 * MINUTE, start: (input) => { started.push(input); return replied("66666666-2222-3333-4444-555555555555") } })
+  assert.equal(result.changed, true)
+  assert.deepEqual(started, [{ repo: DRAIN.repo, predecessor: DRAIN.session, account: "maintainer" }])
+  assert.equal(w.state().successor.to, "66666666-2222-3333-4444-555555555555")
+})
+
+test("the successor of an unresumable session gets its waiting events once, first saying they may already have been seen", async () => {
+  const w = await refusedWakes([0, 7, 15])
+  assert.deepEqual(w.state().pending.map((event) => event.number), [2])
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 16 * MINUTE, start: () => replied("77777777-2222-3333-4444-555555555555") })
+  const out = await w.poll(NOW + 17 * MINUTE)
+  assert.equal(out.wakes.length, 1)
+  assert.equal(out.wakes[0].session, "77777777-2222-3333-4444-555555555555")
+  assert.deepEqual(out.wakes[0].events.map((event) => event.number), [2])
+  assert.match(out.wakes[0].message, /^New or changed issues in acme\/widgets: #2 Waiting \(new issue\)\. Drain them\. .*may already have seen/u)
+  assert.equal(w.state().pending.length, 0)
+  assert.deepEqual((await w.poll(NOW + 18 * MINUTE)).wakes, [], "delivered once, never again")
+  w.issues.push(issue(3, T(30)))
+  assert.doesNotMatch((await w.poll(NOW + 19 * MINUTE)).wakes[0].message, /may already have seen/u, "only the first delivered wake carries the warning")
+})
+
+test("two refusals, or three within fifteen minutes, do not give up on the drain's session", async () => {
+  for (const minutes of [[0, 20], [0, 7, 14]]) {
+    const w = await refusedWakes(minutes)
+    assert.equal(w.state().targetGone, undefined, `refused at ${minutes}`)
+    assert.equal(w.state().lastError, `the wake was not delivered: ${UNRESUMABLE}`)
+    assert.equal(recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + HOUR, start: () => assert.fail("no successor") }).changed, false)
+  }
+  const status = drainStatusLines([DRAIN], { [DRAIN.repo]: (await refusedWakes([0, 20])).state() }, NOW + 20 * MINUTE)
+  assert.match(status[0], /would not resume 58fbd57e for 2 wakes since 20m ago; a successor starts after 3 in a row over 15m/u)
+  const fourth = await refusedWakes([0, 7, 14, 15])
+  assert.match(fourth.state().targetGone.error, /4 wakes in a row/u)
+})
+
+test("a delivered wake between refusals starts the count of unresumable wakes again", async () => {
+  const w = await refusedWakes([0, 7, 8, 15, 22], [UNRESUMABLE, UNRESUMABLE, null, UNRESUMABLE, UNRESUMABLE])
+  assert.equal(w.state().targetGone, undefined)
+  w.issues.push(issue(4, T(40)))
+  w.refuse = UNRESUMABLE
+  await w.poll(NOW + 30 * MINUTE)
+  assert.match(w.state().targetGone.error, /3 wakes in a row over 15m/u)
+})
+
+test("a delivery that arrives after the session was called unresumable calls off a successor not yet started, and keeps the warning for one being started", async () => {
+  const w = await refusedWakes([0, 7, 15])
+  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "an-older-batch", now: NOW + 16 * MINUTE })
+  assert.equal(w.state().targetGone, undefined)
+  assert.equal(recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 16 * MINUTE, start: () => assert.fail("no successor") }).changed, false)
+  const again = await refusedWakes([0, 7, 15])
+  recoverDrainTarget({ paths: again.paths, repo: DRAIN.repo, now: NOW + 16 * MINUTE, start: () => ({ ok: false, error: "the app is not running" }) })
+  ackWake({ paths: again.paths, repo: DRAIN.repo, wake: "an-older-batch", now: NOW + 17 * MINUTE })
+  recoverDrainTarget({ paths: again.paths, repo: DRAIN.repo, now: NOW + 27 * MINUTE, start: () => replied("88888888-2222-3333-4444-555555555555") })
+  assert.equal(again.state().successor.unconfirmed, DRAIN.session)
+})
+
+test("a late unresumable refusal while a successor's first reply is being checked starts no second successor", async () => {
+  const w = await refusedWakes([0, 7, 15])
+  const unchecked = { ok: true, session: randomUUID(), expected: setup }
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 16 * MINUTE, start: () => unchecked })
+  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wakeId(DRAIN.repo, w.state().pending), error: UNRESUMABLE, now: NOW + 17 * MINUTE })
+  assert.equal(w.state().targetGone.candidate.session, unchecked.session)
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 18 * MINUTE, start: () => assert.fail("a second successor was started") })
+})
+
+test("a successor's successor still warns that the first session may have seen the waiting events", async () => {
+  const w = await refusedWakes([0, 7, 15])
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 16 * MINUTE, start: () => replied("99999999-2222-3333-4444-555555555555") })
+  w.refuse = ARCHIVED
+  await w.poll(NOW + 17 * MINUTE)
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 18 * MINUTE, start: () => replied("aaaaaaaa-2222-3333-4444-555555555555") })
+  const out = await w.poll(NOW + 19 * MINUTE)
+  assert.equal(out.wakes[0].session, "aaaaaaaa-2222-3333-4444-555555555555")
+  assert.match(out.wakes[0].message, new RegExp(`Session ${DRAIN.session} may already have seen`, "u"))
+})
+
 // Bot body edits. The fake GitHub keeps one edit history per issue in `w.hist[number]`, answers `editPage` one page at a time in
 // either order and keeps the GraphQL quota in virtual windows of an hour: nothing sleeps and no real quota is spent.
 const BOT = "github-actions[bot]"
