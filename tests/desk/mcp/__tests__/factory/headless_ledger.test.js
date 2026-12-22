@@ -900,6 +900,18 @@ test("a rename that fails for good, or a readback that differs, launches nothing
     assert.equal((await ledgerOf(root)).spent, 2)
   }))
 
+  await t.test("a mark that cannot be acknowledged launches nothing, and the next call finishes the change", () => scratch(async (env, root) => {
+    await reserve(env, "evaluate", at(0, 1))
+    let writes = 0
+    const failing = createHeadlessLedger({ updateStatus: async (...args) => {
+      if (++writes === 2) throw new Error("synthetic write failure")
+      return updateStatus(...args)
+    } })
+    assert.deepEqual(await failing.reserveAgentLaunch(env, { kind: "evaluate", now: at(0, 2) }), { state: "write_failed" })
+    assert.equal((await reserve(env, "evaluate", at(0, 3))).state, "reserved")
+    assert.equal((await ledgerOf(root)).spent, 3)
+  }))
+
   await t.test("a final readback that disagrees answers readback_mismatch", () => scratch(async (env, root) => {
     await reserve(env, "evaluate", at(0, 1))
     const swapped = createHeadlessLedger({

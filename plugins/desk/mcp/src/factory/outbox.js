@@ -356,11 +356,12 @@ async function nextSiblingPath(file, tag) {
  * for a missing file.
  */
 async function readJsonFileSafe(file, fallback, platform, isValid = isPlainObject) {
-  const stat = await lstatIfPresent(file, NAMING)
-  if (stat === null) return fallback
-  await protectLeafFile(file, platform, NAMING)
-  // Open and closed in one step: Windows refuses a write in this process while a read of its own is still open.
-  const text = readTextSync(file)
+  let text = null
+  if ((await lstatIfPresent(file, NAMING)) !== null) {
+    await protectLeafFile(file, platform, NAMING)
+    // Open and closed in one step: Windows refuses a write in this process while a read of its own is still open.
+    text = readTextSync(file)
+  }
   if (text === null) return fallback
   let parsed
   try {
@@ -573,14 +574,6 @@ async function assertMarkerLeaf(file, identity) {
   if (!current.isFile() || current.nlink !== 1n || !sameFile(identity, current) || current.size !== identity.size || current.mtimeNs !== identity.mtimeNs) throw new Error("marker_changed")
 }
 
-const isMarkerNamed = (marker, name) => validMarker(marker) && name === `${marker.host}-${marker.session_id}.json`
-
-/** The marker `text` holds, or undefined when it holds none for the session `name` names. */
-function markerIn(text, name) {
-  const marker = JSON.parse(text)
-  return isMarkerNamed(marker, name) ? marker : undefined
-}
-
 async function readMarkerAt(file, directory, { env, platform, runner }) {
   await assertMarkerDirectory(directory)
   const identity = await fsp.lstat(file, EXACT)
@@ -594,7 +587,7 @@ async function readMarkerAt(file, directory, { env, platform, runner }) {
   await assertMarkerLeaf(file, identity)
   await assertMarkerDirectory(directory)
   const marker = JSON.parse(text)
-  return isMarkerNamed(marker, path.basename(file)) ? marker : null
+  return validMarker(marker) && path.basename(file) === `${marker.host}-${marker.session_id}.json` ? marker : null
 }
 
 /** Direct reads and enumeration share the protected directory, leaf, byte and identity checks. */
@@ -650,7 +643,7 @@ export async function updateMarker(env, name, change, { platform = process.platf
   }
   let next = null
   await updateProtected(root, file, (text) => {
-    next = change(text === null ? null : readable ? markerIn(text, name) : undefined)
+    next = change(text === null ? null : readable ? JSON.parse(text) : undefined)
     if (next === null) return null
     assertMarkerShape(next)
     return `${JSON.stringify(next)}\n`
