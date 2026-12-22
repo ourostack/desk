@@ -13,6 +13,8 @@ import { remoteIdentityEnv } from "../runtime/remote-identity.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 
 const GIT_TIMEOUT_MS = 10_000
+// Node keeps 1 MB of a command's output by default and reports a longer answer as a failure; a list of some ten thousand files is longer than that.
+const GIT_MAX_OUTPUT = 64 * 1024 * 1024
 // The finish runs from a shell, not inside a tool call, and a slow hook is what left the commit unfinished: the one commit
 // dispatch gets room for it. A dispatch cut off still ends in the read-back below, never in a second dispatch.
 const COMMIT_TIMEOUT_MS = 600_000
@@ -28,7 +30,7 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spaw
 function git(spawnGit, root, args, { env, input, timeout } = {}) {
   if (env !== undefined && LAZY_FETCHERS.has(args[0])) env = remoteIdentityEnv({ root, args, env, spawn: spawnGit })
   const limit = timeout ?? (spawnGit.budgeted ? COMMIT_TIMEOUT_MS : GIT_TIMEOUT_MS)
-  const answer = (isRealGit(spawnGit) ? fastGitAnswer(root, args, input, env) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: limit, env, input })
+  const answer = (isRealGit(spawnGit) ? fastGitAnswer(root, args, input, env) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, timeout: limit, env, input })
   const ok = !answer.error && answer.status === 0
   const stderr = String(answer.stderr ?? "").trim() || (ok ? "" : answer.error
     ? `${answer.error.code ? `${answer.error.code}: ` : ""}${answer.error.message || "Git process failed"}`
@@ -295,4 +297,4 @@ function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
   return outside.length === 0 ? null : `outside the captured paths: ${outside.join(", ")}`
 }
 
-export { git, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }
+export { GIT_MAX_OUTPUT, git, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }

@@ -2,6 +2,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { writeFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -44,6 +45,66 @@ async function trackFixture(f) {
   git(f.root,"commit","-q","-m","owned track baseline")
   return {file,before,after}
 }
+
+// Node keeps 1 MB of a command's output unless it is told otherwise, and an operating system limits a command line to about the same.
+// Both limits are a thousand times smaller here, so 60 files stand for the tens of thousands a task folder can hold.
+const smallLimits = (command,args,options) => {
+  if (args.join(" ").length > 1024) return { status:null,stdout:null,stderr:null,error:Object.assign(new Error("argument list too long"),{ code:"E2BIG" }) }
+  const answer = spawnSync(command,args,options)
+  return String(answer.stdout ?? "").length > (options.maxBuffer ?? 1024 * 1024) / 1024
+    ? { ...answer,status:null,error:Object.assign(new Error("output too long"),{ code:"ENOBUFS" }) } : answer
+}
+
+test("a task folder too big for one command line or 1 MB of Git output is archived",async () => {
+  const f = await archiveFixture()
+  for (let n = 0; n < 60; n += 1) await fs.writeFile(path.join(f.source,`evidence-${n}.txt`),`${n}\n`)
+  git(f.root,"add","--",sourceRelative)
+  git(f.root,"commit","-q","-m","evidence")
+  const files = git(f.root,"ls-tree","-r","--name-only","HEAD","--",sourceRelative).split("\n").length
+  const result = await task_archive({ deskRoot:f.root,input:{track:"t",slug:"mode-proof"},spawnGit:smallLimits,schedulePush:() => {} })
+  assert.equal(result.status,"archived",JSON.stringify(result))
+  assert.equal(git(f.root,"ls-tree","-r","--name-only","HEAD","--",sourceRelative),"")
+  assert.equal(git(f.root,"ls-tree","-r","--name-only","HEAD","--",archiveRelative).split("\n").length,files)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("a large archive whose commit fails is finished by the route it returns, from Desk's record of the change",async () => {
+  const f = await archiveFixture()
+  for (let n = 0; n < 200; n += 1) await fs.writeFile(path.join(f.source,`evidence-${n}.txt`),`${n}\n`)
+  git(f.root,"add","--",sourceRelative)
+  git(f.root,"commit","-q","-m","evidence")
+  const before = git(f.root,"rev-parse","HEAD")
+  const spawnGit = failedGit((args) => args.includes("commit-tree"),failed)
+  const result = await task_archive({ deskRoot:f.root,input:{track:"t",slug:"mode-proof"},spawnGit,schedulePush:() => {} })
+  assert.equal(result.status,"archive_pending",JSON.stringify(result))
+  assert.equal(git(f.root,"rev-parse","HEAD"),before)
+  const route = result.route_around
+  assert.ok(JSON.stringify(route).length < 16_000,"the route names the change instead of listing its files")
+  const run = ([command,...args]) => spawnSync(command,args,{ encoding:"utf8" })
+  const [check,finish] = route.steps.map((step) => step.argv)
+  assert.equal(run(check).status,3)
+  const finished = run(finish)
+  assert.equal(finished.status,0,finished.stdout + finished.stderr)
+  const [clean,subject] = route.committed_locally_when.argv.map(run)
+  assert.equal(clean.status,0)
+  assert.equal(subject.stdout.trim(),"task_archive: t/mode-proof")
+  assert.equal(git(f.root,"ls-tree","-r","--name-only","HEAD","--",sourceRelative),"")
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("a file changed between its check and its hashing is refused when an interrupted archive resumes",async () => {
+  const f = await archiveFixture(), later = path.join(f.source,"later.txt")
+  await fs.writeFile(later,"committed\n")
+  git(f.root,"add","--",sourceRelative)
+  git(f.root,"commit","-q","-m","second companion")
+  await fs.rename(f.source,f.destination)
+  const spawnGit = (command,args,options) => {
+    if (args.includes("check-attr")) writeFileSync(path.join(f.destination,"later.txt"),"outside\n")
+    return spawnSync(command,args,options)
+  }
+  await assert.rejects(prepare(f,{spawnGit,relocated:true}),/source changed while its bytes were being admitted/u)
+  assert.equal(await fs.readFile(path.join(f.destination,"later.txt"),"utf8"),"outside\n")
+})
 
 test("a commit to the track card the archive rewrites is refused",async () => {
   const f = await archiveFixture(), trackPlan = await trackFixture(f), state = await prepare(f,{trackPlan})
