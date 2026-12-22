@@ -156,7 +156,7 @@ try {
   {
     const { dir } = makeFixture();
     fs.writeFileSync(path.join(dir, "source.txt"), "changed\n");
-    assert.throws(() => validateRepo(dir), /reviewedSourceFingerprint/u);
+    assert.throws(() => validateRepo(dir), new RegExp(`set reviewedSourceFingerprint to ${sourceFingerprint(["source.txt"], dir)}, then run .*skill-evals\\.cjs run evals/.*from this checkout`, "u"));
   }
 
   {

@@ -1771,7 +1771,7 @@ contract("every general operator rule is stated in the skill that owns its topic
   for (const [file, pattern] of [
     ["plugins/plain-language/skills/plain-language/SKILL.md", /Never hard-wrap authored prose/u],
     ["SETUP.md", /say "set this up"/u],
-    ["plugins/desk/docs/schedules.md", /## Safety nets, never watchdogs[\s\S]+\| \*\*Watchdog \(forbidden\)\*\* \| 5–15 min polling timer \|[\s\S]+\| \*\*Safety net \(required\)\*\* \| 30–60 min \(default `45` min\) \|/u],
+    ["plugins/desk/docs/schedules.md", /## Safety nets, never watchdogs[\s\S]+\| \*\*Watchdog \(forbidden\)\*\* \| 5–15 min polling timer \|[\s\S]+\| \*\*Safety net \(when recovery needs a schedule\)\*\* \| 30–60 min \(default `45` min\) \|/u],
     ["plugins/desk/hooks/lib/safety-net.cjs", /MIN_SAFETY_NET_MINUTES = 30[\s\S]+NOOP_WAKE_THRESHOLD = 2[\s\S]+shortWatchdogMinutes[\s\S]+hasWatchdogPrompt/u],
   ]) {
     if (!pattern.test(text(file))) failures.push(`${file}: ${pattern}`);

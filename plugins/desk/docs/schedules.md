@@ -6,12 +6,10 @@ A schedule sends one prompt to a session every N minutes without the app's sessi
 
 Use schedules for actual scheduled jobs or concrete missed-work conditions. A coordinator does not need its own timer merely because it has lanes ([`coordinating-lanes`](../skills/coordinating-lanes/SKILL.md#safety-nets-never-watchdogs-aint-no-rest-for-the-wicked)). Completion and review events keep the existing author with the work; process recovery belongs to the host, outside the worker that can fail. Pull ready work in the live turn rather than behind the next tick.
 
-When recovery genuinely needs a schedule, the required safety net below is the alternative to a watchdog, not a requirement for each coordinator.
-
 | Pattern | Cadence | Role | On wake |
 | --- | --- | --- | --- |
 | **Watchdog (forbidden)** | 5–15 min polling timer | Acts as the control loop | Stops working, wakes on a clock, peeks at status, logs "still waiting / all green", and goes back to sleep. |
-| **Safety net (required)** | 30–60 min (default `45` min) | Crash/drop backstop outside the event-driven control loop | Catches dead lanes, dropped handoffs, or silent holds and **acts or refills capacity immediately** (use a zero-token `when` gate for pure checks; never an "all green" heartbeat). |
+| **Safety net (when recovery needs a schedule)** | 30–60 min (default `45` min) | Crash/drop backstop outside the event-driven control loop | Catches dead lanes, dropped handoffs, or silent holds and **acts or refills capacity immediately** (use a zero-token `when` gate for pure checks; never an "all green" heartbeat). |
 
 **An obsolete app watchdog needs retiring, not moving.** Keep real scheduled jobs. For missed work, first identify the concrete actionable condition and gate the existing check with `when` (below); copying an unconditional status prompt to Desk only moves the waste.
 

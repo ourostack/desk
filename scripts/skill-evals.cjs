@@ -500,7 +500,7 @@ function validateSuite(suite, repoRoot, label) {
   }
 
   const fingerprint = sourceFingerprint(suite.sources, repoRoot);
-  if (fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources`);
+  if (fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt.`);
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
   }
@@ -677,7 +677,7 @@ function recordReceipt(suiteFile, resultFile, repoRoot, stdinText) {
 
 // The run command's options (--case, --keep, --dry-run) are documented in evals/README.md and parsed in scripts/skill-evals-run.cjs.
 function usage() {
-  return "usage: node scripts/skill-evals.cjs validate [repoRoot] | fingerprint <suite-file> [repoRoot] | verify <result-file> [repoRoot] | revision --request <request.json> [--controls <trusted-controls.json>] [--result <published-status.json>]";
+  return "usage: node scripts/skill-evals.cjs validate [repoRoot] | run <suite-file|suite-id|--changed> | fingerprint <suite-file> [repoRoot] | verify <result-file> [repoRoot] | revision --request <request.json> [--controls <trusted-controls.json>] [--result <published-status.json>]";
 }
 
 async function main(args) {
