@@ -167,7 +167,12 @@ export function commitFailure({ root, paths, message, committed, card = null, de
         steps: [
           { step: "Compare the staged files with the publication. If Git fails or prints a difference, preserve the edits and stop.", argv: check },
           committed.recoverable
-            ? { step: "After the PR merges, verify it and fast-forward only the matching feature checkout. On failure, stop and report the reason.", argv: [process.execPath, SYNC_PUSH_SCRIPT, "--root", root, "--recover-publication", head] }
+            ? {
+                step: committed.linkedRoot
+                  ? "Verify the open or merged PR and reconcile this worktree without pushing. On failure, stop and report the reason."
+                  : "After the PR merges, verify it and fast-forward only the matching feature checkout. On failure, stop and report the reason.",
+                argv: [process.execPath, SYNC_PUSH_SCRIPT, "--root", committed.linkedRoot ?? root, "--recover-publication", head],
+              }
             : { step: "Desk has no checkout record. Stop and report the comparison with the publication error." },
         ],
         committed_locally_when: { argv: ["git", "-C", root, "merge-base", "--is-ancestor", head, "HEAD"], expect: "exits 0 when this checkout includes the publication" },

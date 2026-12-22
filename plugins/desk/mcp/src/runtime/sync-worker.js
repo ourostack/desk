@@ -68,6 +68,7 @@ import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
 import { deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
+import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
@@ -1347,7 +1348,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
       output: "one line stating what sync-push.js did",
       flags: {
         root: { type: "string", required: true, description: "The desk to push." },
-        "recover-publication": { type: "string", description: "Reconcile a feature checkout with the recorded PR head after it merges. Push nothing." },
+        "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
       },
       text: (result) => result.text,
@@ -1358,7 +1359,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const top = run(spawnGit, root, ["rev-parse", "--show-toplevel"])
           const held = (fix) => new Error(redactCredentialLikeText(deskFailure({
             code: "sync_push_recovery_held", thing: "sync-push.js: feature checkout recovery stopped",
-            probably: "Desk could not confirm a safe fast-forward", look: "check the original commit.route_around",
+            probably: "Desk could not confirm a safe fast-forward", look: "check the original route_around",
             keepWorking: "preserve the staged files and do not repeat the write",
             fix,
           })))
@@ -1368,6 +1369,11 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const lock = await acquireSyncLock({ root: path.resolve(save.checkout.top), env })
           if (!lock || lock.refused) throw held("Wait for sync to finish, then retry recovery: Desk could not lock this checkout.")
           try {
+            if (save.kind === "linked") {
+              let text
+              try { text = recoverWorktreePublication({ root, env, save, spawnGit }) } catch (error) { throw held(error.message) }
+              return { result: "reconciled", text }
+            }
             const reason = recoverCardPublication({ save, spawnGit })
             if (reason) throw held(reason)
             clearCheckout({ root, env, save })
