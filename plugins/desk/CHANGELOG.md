@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1411 — 2026-12-22
+
+The first `task_update` after an idle restart can now append its log entry without a `desk_status` call and a retry. Writes wait for startup and check the destination again within the same 10 seconds, without repeating a full admission for an unchanged desk.
+
+Desk's MCP server now vendors Ouro UI v1.3.1309, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1310, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1410 — 2026-12-22
 
 [Preflight actions](skills/preflight-actions/SKILL.md) now says that a heads-up is not an ask: an agent that means to take itself, its host or a peer down on purpose, such as a reboot to test recovery, gets the operator's explicit yes first. One agent only announced such a reboot, came back with a new, near-empty login keychain and crash-looped for about 35 minutes.

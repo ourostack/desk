@@ -1,1 +1,0 @@
-The first `task_update` after an idle restart can now append its log entry without a `desk_status` call and a retry. Writes wait for startup and check the destination again within the same 10 seconds, without repeating a full admission for an unchanged desk.
