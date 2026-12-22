@@ -113,7 +113,8 @@ export function createAdmission({
 
   /** Run or join bounded admission work. Ready sessions revalidate inputs when a resolver is supplied; `revalidateOnly` also checks usable degraded contexts without repeating runtime or search work. `fresh` samples again after a pre-existing attempt without forcing full admission; `force` requests full admission after a doctor repair or HEAD change. */
   // `joinMs` bounds the wait when an attempt was already running before this call (default: `waitMs`): a caller that must answer at once joins a long attempt without waiting on it.
-  async function refresh({ waitMs = 3000, force = false, fresh = false, joinMs = waitMs, revalidateOnly = false } = {}) {
+  async function refresh({ waitMs = 3000, force = false, fresh = false, joinMs = waitMs, revalidateOnly = false, signal } = {}) {
+    if (signal?.aborted) return snapshot()
     const ready = !force && current.state === "ready"
     const validate = !force && revalidate !== null && (ready || revalidateOnly)
     if (ready && !running && revalidate === null) return snapshot()
@@ -121,10 +122,15 @@ export function createAdmission({
     const attemptDone = (force || fresh) && running ? running.then(() => run(validate)) : run(validate)
     if (waitMs <= 0) return snapshot()
     let waitTimer = null
+    // Cancellation ends just this caller's wait. Other calls share the attempt.
+    let cancel
     const timeout = new Promise((resolve) => {
+      cancel = resolve
+      signal?.addEventListener("abort", cancel, { once: true })
       waitTimer = timers.setTimeout(resolve, waitMs)
     })
     await Promise.race([attemptDone, timeout])
+    signal?.removeEventListener("abort", cancel)
     timers.clearTimeout(waitTimer)
     return snapshot()
   }
