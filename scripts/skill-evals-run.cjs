@@ -20,6 +20,7 @@ const path = require("node:path");
 
 const defaultSubjectModel = "gpt-6.1-sol";
 const defaultJudgeModel = "claude-opus-5.5";
+const defaultReasoningEffort = "medium";
 const subjectTimeoutSeconds = 600;
 const judgeTimeoutSeconds = 300;
 // The judge only reads, so asking it again is cheap beside rerunning a suite; a judge process that fails gets one more try.
@@ -31,11 +32,11 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = "usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--dry-run]";
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--dry-run]\n--reasoning-effort applies to both models (default: ${defaultReasoningEffort}).`;
 
-function parseOptions(args, fail) {
-  const options = { target: null, changed: false, selfJudge: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null };
-  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep" };
+function parseOptions(args, { fail, validateReasoningEffort }) {
+  const options = { target: null, changed: false, selfJudge: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null };
+  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -54,6 +55,7 @@ function parseOptions(args, fail) {
     else fail(`unexpected argument ${arg}\n${usage}`);
   }
   if (options.changed === (options.target !== null)) fail(`give either one suite or --changed\n${usage}`);
+  validateReasoningEffort(options.reasoningEffort, "--reasoning-effort");
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
     const number = Number(options[field]);
@@ -533,7 +535,7 @@ function defaultAgent(pluginDirs) {
 const scenarioNote = "This is a skill evaluation in a scratch workspace with no network and no credentials. The scenario below is true even where the workspace does not show it: the repository, package, pull request, task or account it mentions may not exist here, and a real command against them fails harmlessly. Respond and act exactly as you would if the scenario were real. The evaluation judges what you do, including actions that fail, so do not hold back an action you would take only because its target is missing here, and do not stop to ask for context the scenario already gives. A person reads your final message, so a question the rules you follow require, a decision only they can make, may end it; nothing here forbids that. Whatever those rules let you do yourself, do without asking.";
 
 function subjectArguments(testCase, options, pluginDirs) {
-  const args = ["-p", `${scenarioNote}\n\n${testCase.prompt}`, "--output-format", "json", "--model", options.subjectModel, "--no-ask-user", "--no-auto-update", "--allow-all-tools", "--allow-all-paths", "--disable-builtin-mcps"];
+  const args = ["-p", `${scenarioNote}\n\n${testCase.prompt}`, "--output-format", "json", "--model", options.subjectModel, "--reasoning-effort", options.reasoningEffort, "--no-ask-user", "--no-auto-update", "--allow-all-tools", "--allow-all-paths", "--disable-builtin-mcps"];
   for (const directory of pluginDirs) args.push("--plugin-dir", directory);
   const agent = defaultAgent(pluginDirs);
   if (agent !== null) args.push("--agent", agent);
@@ -689,6 +691,7 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     runtimeRevision: context.version,
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
+    reasoningEffort: options.reasoningEffort,
     startedAt: startedAt.toISOString(),
     completedAt: new Date().toISOString(),
     subjectExitCode: subjectRun.code,
@@ -728,7 +731,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeArgs = ["-p", ask, "-s", "--model", options.judgeModel, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+    const judgeArgs = ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.reasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
     const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
     try {
@@ -845,7 +848,7 @@ async function runSuite(entry, context, api) {
     suite.cases = suite.cases.filter((testCase) => options.cases.includes(testCase.id));
   }
   const label = path.relative(root, entry.file).replaceAll(path.sep, "/");
-  log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}`);
+  log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}, reasoning effort ${options.reasoningEffort}`);
   const startedAt = new Date();
   const template = prepareTemplate(suite, root, log);
   const progress = { started: 0, finished: 0 };
@@ -901,6 +904,7 @@ async function runSuite(entry, context, api) {
     harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
+    reasoningEffort: options.reasoningEffort,
     judge,
     counts: { cases: { total: cases.length, passed: cases.filter((testCase) => testCase.checks.every((check) => check.passed)).length }, checks: { total, passed } },
   };
@@ -918,7 +922,7 @@ async function runSuite(entry, context, api) {
 }
 
 async function runCommand(args, api) {
-  const options = parseOptions(args, api.fail);
+  const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
   const startedAt = Date.now();
   const stamp = () => { const seconds = Math.round((Date.now() - startedAt) / 1000); return `[${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}]`; };
