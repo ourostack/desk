@@ -270,7 +270,7 @@ test("a worker's record that goes while it is being read holds nobody", () => sc
   const name = path.join(root, "workers", "4242")
   await fs.mkdir(name)
   assert.deepEqual(await runningWorkers(root, { alive: () => true, startOf: readProcessStart }), [process.ppid], "one that cannot be read is passed over")
-  await fs.rm(name, { recursive: true })
+  await fs.rmdir(name)
   await fs.rm(other)
   assert.deepEqual(await runningWorkers(root), [])
 }))
