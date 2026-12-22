@@ -30,6 +30,25 @@ test("late runtime stages retain the initiating request while another request fi
   assert.match(output.limitations, /not request-only/)
 })
 
+test("synchronous work retains its origin and can be matched to the call it blocked", () => {
+  let now = 0
+  const diagnostics = createStatusDiagnostics({ enabled: true, metrics: { now: () => ++now } })
+  diagnostics.start(10)
+  diagnostics.finish(10)
+  diagnostics.start(11)
+  const handle = {}
+  assert.equal(diagnostics.run(10, () => diagnostics.stageSync("search_start", () => handle)), handle)
+  const failure = new Error("private fixture path")
+  assert.throws(() => diagnostics.stageSync("index_pragma", () => { throw failure }), (error) => error === failure)
+  diagnostics.finish(11)
+  const { requests, stages } = diagnostics.snapshot()
+  assert.deepEqual(stages.map(({ requestId, outcome }) => [requestId, outcome]), [[10, "ok"], [null, "error"]])
+  for (const stage of stages) {
+    assert.ok(stage.synchronous && stage.startMs > requests[1].startMs && stage.endMs < requests[1].endMs)
+  }
+  assert.doesNotMatch(JSON.stringify(stages), /private fixture path/u)
+})
+
 test("disabled diagnostics call no measurement API and preserve the operation result", async () => {
   const forbidden = () => { throw new Error("measurement must stay disabled") }
   const diagnostics = createStatusDiagnostics({ enabled: false, metrics: {
@@ -37,6 +56,7 @@ test("disabled diagnostics call no measurement API and preserve the operation re
   } })
   diagnostics.start(1)
   const result = { unchanged: true }
+  assert.equal(diagnostics.stageSync("search_start", () => result), result)
   assert.equal(await diagnostics.run(1, () => diagnostics.stage("root_inspection", () => result)), result)
   diagnostics.finish(1)
   assert.deepEqual(diagnostics.snapshot().requests, [])
@@ -82,11 +102,14 @@ test("request and stage buffers stay bounded and disclose dropped measurements",
   for (let index = 0; index < 2049; index++) {
     await diagnostics.run(1, () => diagnostics.stage("root_inspection", () => true))
   }
+  const before = diagnostics.snapshot().dropped.stages
+  assert.ok(before > 0)
+  assert.equal(diagnostics.stageSync("index_pragma", () => "executed"), "executed")
   const output = diagnostics.snapshot()
   assert.equal(output.requests.length, 128)
   assert.equal(output.stages.length, 2048)
   assert.ok(output.dropped.requests > 0)
-  assert.ok(output.dropped.stages > 0)
+  assert.equal(output.dropped.stages, before + 1)
 })
 
 test("a stage outside a measured request cannot be attributed to the previous request", async () => {
@@ -127,6 +150,21 @@ test("unfinished requests remain explicit rather than inventing response measure
   const record = diagnostics.snapshot().requests[0]
   assert.equal(record.endMs, null)
   assert.equal(record.metrics, null)
+})
+
+test("a reader that exits during diagnostic publication still fails the shutdown check", async () => {
+  const children = new Set(["on-time", "late"])
+  const receipts = []
+  await assert.rejects(finishStatusFixture({
+    children,
+    close: async () => { children.delete("on-time") },
+    publish: async () => {
+      children.delete("late")
+      receipts.push("trace")
+    },
+  }), /status qualification leaked 1 owned/u)
+  assert.deepEqual(receipts, ["trace"])
+  assert.equal(children.size, 0)
 })
 
 test("a diagnostics write failure does not replace a prior shutdown or assertion failure", async () => {
