@@ -65,7 +65,7 @@ export const makeGit = (spawn = spawnSync, env = process.env, exists = existsSyn
 const runGit = makeGit()
 
 // Only fixed Git and OS phrases can go into resolve.log. The rest of a line can include paths, URLs and credentials.
-const GIT_PROBLEM = /^(?:(?:fatal|error): )?(?:hardlink (?:different from source|cannot be checked)|failed to (?:copy file|create link|iterate over|unlink|initialize sparse-checkout)|unable to (?:access|checkout working tree|write new index file)|could not create work tree dir|authentication failed|remote transport reported error|spawn(?:Sync)? git (?:ENOENT|EACCES|EPERM|ETIMEDOUT|ENOBUFS))\b/iu
+const GIT_PROBLEM = /^(?:(?:fatal|error): )?(?:hardlink (?:different from source|cannot be checked)|failed to (?:copy file|create link|iterate over|unlink|initialize sparse-checkout)|unable to (?:access|checkout working tree|write new index file)|could not create work tree dir|authentication failed|remote transport reported error|(?:spawn|spawnSync) git (?:ENOENT|EACCES|EPERM|ETIMEDOUT|ENOBUFS))\b/iu
 const GIT_REASON = /(?:^|: )(Permission denied|No such file or directory|No space left on device|File exists|Invalid argument|Could not resolve host|Failed to connect|Connection timed out|The requested URL returned error: [45][0-9]{2})\b/iu
 
 function gitFailure(args, { status, stderr, error }) {

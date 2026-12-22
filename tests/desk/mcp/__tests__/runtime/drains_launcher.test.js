@@ -249,6 +249,7 @@ test("with no clone and no GitHub, the Agency cache is used and the line gives b
   const fails = [
     [(args) => { asked.push(args); return { status: 1, stderr: "fatal: unable to access\nmore\n" } }, "fatal: unable to access"],
     [() => ({ status: null, error: new Error("spawn git ENOENT") }), "spawn git ENOENT"],
+    [() => ({ status: null, error: new Error("spawnSync git ETIMEDOUT") }), "spawnSync git ETIMEDOUT"],
     [() => ({ status: 1, stderr: "\n", error: new Error("spawn git EACCES") }), "spawn git EACCES"],
     [() => ({ status: 1, stderr: "" }), "git failed"],
     [() => ({ status: 0, stdout: "" }), "the release branch was not found"],
