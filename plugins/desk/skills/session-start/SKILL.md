@@ -37,7 +37,11 @@ If the desk already exists and still shows Epoch 1 evidence (durable desk state 
 
 **First reply.** Say only what the operator needs: the open work and the one question (resume which, or start new), written as a sentence in the reply and never put through the host's question form (`interaction-style`, "No question forms"), plus any `degraded`, `pending` or blocked item that changes what they would do. Do not print the host, user or path line, a list of checks that passed, or the boot output itself. A healthy boot with nothing to flag needs no health report; a named task skips the status block and goes straight to its resume reply.
 
-**Decide, don't ask.** Own routine choices within the supplied task, including a bounded known operational repair when safe. A helper fault gets a lane of its own, not a detour in this task (`desk-problem` step 3). Bring the operator only a true human gate: an account or credential they must act in, a decision that is theirs, an irreversible action.
+**Decide, don't ask.** For routine choices within approved work, act on an authorized option and say why. Don't reopen an option the operator or coordinator ruled out. If the coordinator is fetching information, finish the other work, then check whether it arrived. If it's still missing, use the stated, authorized default. Never invent a default or treat a promise as evidence or permission.
+
+Before telling the coordinator or operator you're blocked, try the safe, permitted checks. Say what you tried, what happened and exactly what's missing. Respect refusals and approval, permission, privacy and safety limits. Bring the operator only a true human gate: an account or credential they must act in, a decision that is theirs, an irreversible action.
+
+Handle known, bounded operational repairs within the task when safe. A helper fault gets a lane of its own, not a detour in this task (`desk-problem` step 3).
 
 **Declare the task.** When the operator names or picks the task, the main agent calls `task_focus` once; `session-resumption` then skips its call, and a new task is declared by `task_create` with `focus: true`.
 
