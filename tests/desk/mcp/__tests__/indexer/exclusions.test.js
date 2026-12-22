@@ -119,7 +119,7 @@ test("loadExclusionRules fails closed on unexpected gitignore filesystem errors"
   const { loadExclusionRules } = await loadExclusionsModule()
   const root = await tmpRoot()
 
-  t.mock.method(fs, "stat", async () => {
+  t.mock.method(fs, "lstat", async () => {
     const error = new Error("blocked")
     error.code = "EACCES"
     throw error

@@ -75,11 +75,12 @@ function registryFiles({ homeDir, root, env }) {
  * `present` says the folder exists here; `current` marks the desk this session is bound to. A machine with no registry
  * has no list, which is not an error.
  */
-export function readMachineDesks({ homeDir = os.homedir(), root = null, env = process.env } = {}) {
+export function readMachineDesks({ homeDir = os.homedir(), root = null, env = process.env, machineOnly = false } = {}) {
   const bound = typeof root === "string" && root !== "" ? realOrSelf(root) : null
   const seen = new Set()
   const desks = []
-  for (const file of registryFiles({ homeDir, root, env })) {
+  // A session can edit its own _meta/desks.md. Only machine registrations grant access to other desks.
+  for (const file of registryFiles({ homeDir, root: machineOnly ? null : root, env })) {
     for (const desk of parseDeskRegistry(readText(file) ?? "", { homeDir })) {
       const key = realOrSelf(desk.path).toLowerCase()
       if (seen.has(key)) continue
@@ -94,14 +95,14 @@ export function readMachineDesks({ homeDir = os.homedir(), root = null, env = pr
  * The registered desk a request names: by name ("personal"), repo ("arimendelow/desk"), or owner when only one desk has
  * it. Returns `{ desk }`, or `{ problem }` in words that say what to do, never "clone it".
  */
-export function resolveMachineDesk(query, desks) {
+export function resolveMachineDesk(query, desks, { byName = false } = {}) {
   const wanted = String(query ?? "").trim().toLowerCase().replace(/ desk$/u, "")
   const named = (list) => list.filter((desk) => desk.name.toLowerCase() === wanted || desk.remote.toLowerCase() === wanted || path.basename(desk.path).toLowerCase() === wanted)
-  let hits = named(desks)
-  if (hits.length === 0) hits = desks.filter((desk) => desk.owner.toLowerCase() === wanted)
+  let hits = byName ? desks.filter(desk => desk.name.toLowerCase() === query.trim().toLowerCase()) : named(desks)
+  if (!byName && hits.length === 0) hits = desks.filter((desk) => desk.owner.toLowerCase() === wanted)
   if (hits.length === 1) {
     const desk = hits[0]
-    return desk.present
+    return byName || desk.present
       ? { desk }
       : { problem: `The ${desk.name} desk is registered at ${desk.path} but is not on this machine. Say so to the operator and register or restore it (register-desk); do not clone it silently.` }
   }

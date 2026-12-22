@@ -152,7 +152,7 @@ test("#2738 repro #1: stale sibling draft gets git updated_at, owner status, ran
 
   // Direct lexical search and newest-first timeline match the exact same freshness metadata.
   const direct = await directLexicalSearch({ deskRoot: root, query: "keynote script", now })
-  assert.deepEqual(direct.results, search.results)
+  assert.deepEqual(direct.results.map(hit => ({ ...hit, desk: path.basename(root) })), search.results)
 
   const newest = await desk_search({ deskRoot: root, search: engine, input: { newest: true }, opts: { now } })
   const newestDraft = newest.results.find((r) => r.path === "video-launch/keynote-cut/old-script-draft.md")

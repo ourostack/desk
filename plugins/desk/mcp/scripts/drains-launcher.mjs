@@ -5,12 +5,12 @@
 // runners that start together each find or make the same one and none waits for another. If GitHub cannot be reached the last published copy runs;
 // with no copy yet, the newest `plugins/desk@release` entry in
 // Agency's plugin cache (`~/.local/agency/plugins/cache/cache_index.json`) or the last path that worked runs. One line is logged
-// to stderr and to resolve.log whenever the fetch or the cache resolution fails, as `<time> <code>: <sentence>` with the code
+// to stderr and to resolve.log for a failed clone, a fallback to a previous copy or a cache resolution failure. Its code is
 // `fetch-failed` or `release-unresolved`; with nothing to run it then exits 1.
 // This file must stay standalone: the installed copy has no neighbours to import.
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -64,9 +64,31 @@ export const makeGit = (spawn = spawnSync, env = process.env, exists = existsSyn
 
 const runGit = makeGit()
 
+// Only fixed Git and OS phrases can go into resolve.log. The rest of a line can include paths, URLs and credentials.
+const GIT_PROBLEM = /^(?:(?:fatal|error): )?(?:hardlink (?:different from source|cannot be checked)|failed to (?:copy file|create link|iterate over|unlink|initialize sparse-checkout)|unable to (?:access|checkout working tree|write new index file)|could not create work tree dir|authentication failed|remote transport reported error|(?:spawn|spawnSync) git (?:ENOENT|EACCES|EPERM|ETIMEDOUT|ENOBUFS))\b/iu
+const GIT_REASON = /(?:^|: )(Permission denied|No such file or directory|No space left on device|File exists|Invalid argument|Could not resolve host|Failed to connect|Connection timed out|The requested URL returned error: [45][0-9]{2})\b/iu
+
+function gitFailure(args, { status, stderr, error }) {
+  const lines = String(stderr ?? "").split(/[\r\n]+/u).map((line) => line.trim())
+  const command = args[0] === "-C" ? args[2] : args[0]
+  const failure = Number.isInteger(status) ? `git ${command} exited ${status}` : `git ${command} failed`
+  if (lines.some((text) => /^(?:git: )?'remote-https' is not a git command\b/u.test(text))) {
+    return `${failure}: Git cannot find git-remote-https; check GIT_EXEC_PATH`
+  }
+  const line = lines.find((text) => /^(?:fatal|error):/iu.test(text)) ?? lines.find((text) => text && !/^(?:warning|hint):/iu.test(text)) ?? error?.message ?? ""
+  const reason = [GIT_PROBLEM.exec(line)?.[0], GIT_REASON.exec(line)?.[1]].filter(Boolean).join(": ")
+  if (command !== "clone" && (reason || !line)) return reason || "git failed"
+  return [failure, reason].filter(Boolean).join(": ")
+}
+
+class CloneFailure extends Error {}
+
 function gitOut(git, args, timeout) {
   const result = git(args, timeout)
-  if (result.status !== 0) throw new Error(String(result.stderr ?? "").trim().split("\n")[0] || result.error?.message || "git failed")
+  if (result.status !== 0) {
+    const Failure = args[0] === "clone" ? CloneFailure : Error
+    throw new Failure(gitFailure(args, result))
+  }
   return String(result.stdout).trim()
 }
 
@@ -88,14 +110,19 @@ function snapshot(dir, release) {
 }
 
 function currentCopy(dir) {
+  let stamp
   try {
-    const release = readFileSync(path.join(dir, "last-fetch"), "utf8").trim()
+    // A peer can replace last-fetch between reads. Its new timestamp must never make the old commit look fresh.
+    stamp = openSync(path.join(dir, "last-fetch"), "r")
+    const release = readFileSync(stamp, "utf8").trim()
     if (!COMMIT.test(release)) return null
     const copy = snapshot(dir, release)
-    return existsSync(copy.root) ? copy : null
+    return existsSync(copy.root) ? { ...copy, checkedAt: fstatSync(stamp).mtimeMs } : null
   } catch (error) {
     if (error.code === "ENOENT") return null
     throw error
+  } finally {
+    if (stamp !== undefined) closeSync(stamp)
   }
 }
 
@@ -109,7 +136,8 @@ function publishRelease({ dir, url, git }) {
     try {
       rmSync(staging, { recursive: true, force: true })
       mkdirSync(path.dirname(staging), { recursive: true })
-      gitOut(git, ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--branch", "release", "--sparse", "--no-tags", url, staging], FETCH_MS)
+      // Use the regular transport even for a local path. Concurrent Windows clones can fail Git's hardlink check.
+      gitOut(git, ["clone", "--quiet", "--no-local", "--depth", "1", "--filter=blob:none", "--branch", "release", "--sparse", "--no-tags", url, staging], FETCH_MS)
       gitOut(git, ["-C", staging, "sparse-checkout", "set", "plugins/desk"], FETCH_MS)
       // The branch may have moved since it was asked about, so the copy is named by what was cloned.
       const cloned = gitOut(git, ["-C", staging, "rev-parse", "HEAD"], PROBE_MS)
@@ -168,14 +196,14 @@ function latestCopy({ dir, url, git, now, runner }) {
   const current = currentCopy(dir)
   if (current) {
     // Windows can stamp a file a moment ahead of the clock.
-    if (Math.abs(now() - statSync(path.join(dir, "last-fetch")).mtimeMs) < FRESH_MS) return current
+    if (Math.abs(now() - current.checkedAt) < FRESH_MS) return current
   }
   try {
     const copy = publishRelease({ dir, url, git })
     if (copy.stamped) pruneCopies(dir, copy.release, runner)
     return copy
   } catch (error) {
-    if (current) return { ...current, fetchError: error.message }
+    if (current) return { ...current, fetchError: error }
     throw error
   }
 }
@@ -209,15 +237,17 @@ function runRelease({ argv, env, home, spawn, git, stderr, execPath, now, dir, r
     copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git, now, runner })
     fetchError = copy?.fetchError
   } catch (error) {
-    fetchError = error.message
+    fetchError = error
   }
   let release = copy?.release
   let script
   if (copy && existsSync(copy.script)) {
     script = copy.script
-    if (fetchError) complain("fetch-failed", `could not fetch the released Desk (${fetchError}); using the copy from ${release.slice(0, 8)}`)
+    if (fetchError) complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the copy from ${release.slice(0, 8)}`)
   } else {
     release = null
+    const cloneFailed = fetchError instanceof CloneFailure
+    let cacheError
     try {
       script = released(cache)
       if (!existsSync(lastGood) || readFileSync(lastGood, "utf8").trim() !== script) {
@@ -225,9 +255,17 @@ function runRelease({ argv, env, home, spawn, git, stderr, execPath, now, dir, r
         writeFileSync(lastGood, `${script}\n`)
       }
     } catch (error) {
+      cacheError = error
       script = existsSync(lastGood) ? readFileSync(lastGood, "utf8").trim() : null
-      complain("release-unresolved", `could not resolve the released Desk (${fetchError ? `${fetchError}; ` : ""}${error.message}); ${script ? `using the last good path ${script}` : "no last good path"}`)
-      if (!script || !existsSync(script)) return 1
+    }
+    if (cacheError) {
+      const available = script && existsSync(script)
+      const reason = cloneFailed ? "Agency cache unavailable" : cacheError.message
+      const fallback = cloneFailed ? "using the last good script" : `using the last good path ${script}`
+      complain("release-unresolved", `could not resolve the released Desk (${fetchError ? `${fetchError.message}; ` : ""}${reason}); ${available ? fallback : "no last good path"}`)
+      if (!available) return 1
+    } else if (cloneFailed) {
+      complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the Agency cache`)
     }
   }
   return spawn(execPath, [script, ...argv], { stdio: "inherit", windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } }).status ?? 1
