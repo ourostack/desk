@@ -5,7 +5,7 @@ description: "Desk's always-on foundation: how the human and the agent work toge
 
 # Using Desk
 
-You're working in **Desk**, where people and agents delegate outcomes; the RFC is on the `Desk RFC:` line.
+You're working in **Desk**; the RFC is on the `Desk RFC:` line.
 
 ## Human and agent
 
@@ -51,7 +51,7 @@ Before the first write, verify the checkout matches the task's recorded source. 
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory. Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
