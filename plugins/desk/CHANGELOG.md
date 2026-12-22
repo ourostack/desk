@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1402 — 2026-12-22
+
+When another session holds the search index open for writing, opening it could freeze `desk_status` for five seconds. Desk now gives up that wait after 20 ms. Search can read the files directly and try the index again on the next request.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1401 — 2026-12-22
 
 `task_archive` now archives very large task folders. A folder with more than about 7,000 files was refused with "source index conflicts/submodules cannot be admitted", although it held neither, because its file list was longer than Desk would read from Git. Desk now reads the whole list, commits the move by folder instead of naming every file, and no longer keeps every file's bytes in memory. When Git itself cannot list the folder, the error says so. If a large archive's commit fails, the recovery steps now work at that size: they name Desk's record of the change instead of listing every file.

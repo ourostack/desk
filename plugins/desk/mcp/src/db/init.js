@@ -38,6 +38,7 @@ export function indexDbPath(stateDir) {
  * @param {string} deskRoot — absolute path to the desk workspace.
  * @param {object} [opts]
  * @param {string} [opts.dbPath] — override the resolved DB path (used by tests).
+ * @param {boolean} [opts.failFast] — return a busy index to the caller without asking SQLite to retry during setup.
  * @returns {import("./sqlite.js").Database}
  */
 export function openDb(deskRoot, opts = {}) {
@@ -53,8 +54,8 @@ export function openDb(deskRoot, opts = {}) {
   }
   const db = new Database(dbPath)
   try {
-    // Sessions share the file, and WAL lets them read while one writes. Only creating it waits here; SQLite's wait stops the whole process, so a later write that finds the file busy fails at once and the indexer retries it.
-    db.pragma("busy_timeout = 5000")
+    // Windows retries a contended file lock inside each SQLite attempt. Even a 20 ms busy handler can block status for over 200 ms.
+    db.pragma(opts.failFast ? "busy_timeout = 0" : "busy_timeout = 5000")
     db.pragma("journal_mode = WAL")
     db.pragma("synchronous = NORMAL")
     // foreign_keys lets ON DELETE CASCADE actually cascade.
