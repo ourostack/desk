@@ -2,7 +2,8 @@
 // tool call: other sessions, sibling desks and background Git work must never inherit a process-wide switch.
 import { AsyncLocalStorage } from "node:async_hooks"
 import { spawnSync } from "node:child_process"
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, unlinkSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs"
 import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { resolveDeskRootWithSource } from "../util/paths.js"
@@ -25,7 +26,7 @@ function checkoutGit(root, spawnGit) {
   requireSafe(!["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key]),
     "Unset Git checkout overrides and reopen this worktree: Desk cannot verify which index Git would use.")
   const run = runner(spawnGit, root)
-  const git = (args, timeout) => run(args, timeout, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1" })
+  const git = (args, timeout, input) => run(args, timeout, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1" }, input)
   const read = args => {
     const result = git(args)
     requireSafe(result.status === 0, `Run git ${args.join(" ")} in this worktree: Desk could not verify the checkout or its remote.`)
@@ -114,7 +115,8 @@ function prepare(root, binding, env) {
       requireSafe(path.resolve(top) === root && [...expected].every(([file, text]) => readFileSync(file, "utf8") === text) &&
         git(["diff", "--cached", "--quiet", commit]).status === 0 && git(["diff", "--quiet"]).status === 0,
         "Run git status: the staged paths or working files changed during the write.")
-      const checkout = { top, branch, gitDir: binding.gitDir, paths: pathsBetween(head, commit) }
+      const paths = pathsBetween(head, commit)
+      const checkout = { top, branch, gitDir: binding.gitDir, paths, disk: captureFiles({ root, git, read, paths }) }
       recoverable = rememberCheckout({ root, env, publication, checkout })
       requireSafe(recoverable, "Check permissions on Desk's state folder. Desk could not save the checkout record and did not push.")
       requireSafe(git(["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", `${commit}:${ref}`], 60_000).status === 0,
@@ -135,29 +137,37 @@ function prepare(root, binding, env) {
   return lane
 }
 
-// Check the whole index against the pushed commit. Git's stat cache and clean filters can hide
-// a later edit, so hash the captured files on disk as well. Only a sparse omission may be absent.
-function verifyCapture({ root, git, read, head, paths }) {
-  const changed = "Run git status and preserve the edits. The index or files differ from the recorded publication."
-  requireSafe(git(["diff", "--cached", "--quiet", "--ignore-submodules=none", head]).status === 0 &&
-    git(["diff", "--quiet", "--ignore-submodules=none"]).status === 0 &&
-    !read(["ls-files", "--others", "--exclude-standard", "-z"]), changed)
+const changed = "Run git status and preserve the edits. The index or files differ from the recorded publication."
+
+// Git's clean filters can hide a later edit, or normalize the original bytes (e.g. CRLF).
+// Pin what was on disk before the push, reading a link's target without following it.
+function captureFiles({ root, git, read, paths, expected }) {
   const entries = read(["--literal-pathspecs", "ls-files", "-v", "--stage", "-z", "--", ...paths])
   const deleted = new Set(paths)
-  const files = []
-  const hashes = []
+  const disk = Object.create(null)
+  const omitted = []
   for (const entry of entries.split("\0").filter(Boolean)) {
-    const [meta, file] = entry.split("\t")
-    const [flag, mode, hash] = meta.split(" ")
+    const file = entry.slice(entry.indexOf("\t") + 1)
+    const flag = entry[0]
     requireSafe(deleted.delete(file), changed)
-    const stat = lstatSync(path.join(root, file), { throwIfNoEntry: false })
-    if (flag === "S" && !stat) continue
-    requireSafe(flag === "H" && stat?.isFile() && ["100644", "100755"].includes(mode), changed)
-    files.push(file)
-    hashes.push(hash)
+    const absolute = path.join(root, file)
+    const stat = lstatSync(absolute, { throwIfNoEntry: false })
+    if (flag === "S" && !stat) {
+      omitted.push(file)
+      continue
+    }
+    requireSafe(flag === "H" && (stat?.isFile() || stat?.isSymbolicLink()), changed)
+    const bytes = stat.isSymbolicLink() ? readlinkSync(absolute, { encoding: "buffer" }) : readFileSync(absolute)
+    disk[file] = `${stat.mode}:${createHash("sha256").update(bytes).digest("hex")}`
+    requireSafe(!expected || disk[file] === expected[file], changed)
   }
-  requireSafe([...deleted].every(file => !lstatSync(path.join(root, file), { throwIfNoEntry: false })) &&
-    read(["hash-object", "--no-filters", "--", ...files]) === hashes.join("\n"), changed)
+  if (omitted.length) {
+    // A manually set skip-worktree bit does not prove an intentional omission.
+    const included = git(["sparse-checkout", "check-rules", "-z"], undefined, `${omitted.join("\0")}\0`)
+    requireSafe(read(["config", "--bool", "core.sparseCheckout"]) === "true" && included.status === 0 && !included.stdout, changed)
+  }
+  requireSafe([...deleted].every(file => !lstatSync(path.join(root, file), { throwIfNoEntry: false })), changed)
+  return disk
 }
 
 function recordedPull(gh, { branch, base, head, parent, baseHead, url, repo }, remote) {
@@ -186,19 +196,20 @@ export function recoverWorktreePublication({ root, env, save, spawnGit }) {
   const { read, git, repositoryOf, pathsBetween } = checkoutGit(root, spawnGit)
   const ref = `refs/heads/${branch}`
   const local = "Run git status in the original worktree. The branch, checkout or publication record changed."
+  const previous = read(["rev-parse", "--verify", "HEAD"])
   const checkLocal = () => {
     const binding = resolveDeskRootWithSource({ explicitRoot: root, env }).worktree
     const repo = repositoryOf()
     requireSafe(repo.full === save.repo, "Check git remote -v. This origin differs from the recorded repository.")
     requireSafe(binding && binding.gitDir === checkout.gitDir && read(["symbolic-ref", "--quiet", "HEAD"]) === ref &&
-      read(["rev-parse", "--verify", "HEAD"]) === parent &&
+      read(["rev-parse", "--verify", "HEAD"]) === previous &&
       read(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) === `refs/remotes/origin/${base}` &&
       JSON.stringify(recordedPublication({ root, env, head })) === JSON.stringify(save), local)
     requireSafe(!operationAnswer(spawnGit, root) && !existsSync(path.join(binding.gitDir, "BISECT_LOG")),
       "Run git status and finish the Git operation before retrying recovery.")
     return repo
   }
-  requireSafe(isStateBranchName(branch) && isStateBranchName(base) && branch !== base &&
+  requireSafe([parent, head].includes(previous) && checkout.disk && isStateBranchName(branch) && isStateBranchName(base) && branch !== base &&
     read(["rev-list", "--parents", "-1", head]) === `${head} ${parent}` &&
     git(["merge-base", "--is-ancestor", baseHead, parent]).status === 0, local)
   const repo = checkLocal()
@@ -230,12 +241,20 @@ export function recoverWorktreePublication({ root, env, save, spawnGit }) {
     requireSafe(false, "Wait for the Git writer to finish, then retry recovery. Desk could not lock the index.")
   }
   try {
-    verifyCapture({ root, git, read, head, paths })
+    requireSafe(git(["diff", "--cached", "--quiet", "--ignore-submodules=none", head]).status === 0 &&
+      git(["diff", "--quiet", "--ignore-submodules=none"]).status === 0 &&
+      !read(["ls-files", "--others", "--exclude-standard", "-z"]), changed)
+    captureFiles({ root, git, read, paths, expected: checkout.disk })
     checkLocal()
-    requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0 &&
-      read(["rev-parse", "--verify", "HEAD"]) === head && read(["symbolic-ref", "--quiet", "HEAD"]) === ref, local)
+    if (previous === parent) requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0, local)
+    requireSafe(read(["rev-parse", "--verify", "HEAD"]) === head && read(["symbolic-ref", "--quiet", "HEAD"]) === ref, local)
     recordToolCommit(root, process.env, head)
-    updateSyncStatus(root, env, { worktree_pr: { branch, base, head, url: pr.url } })
+    try {
+      updateSyncStatus(root, env, { worktree_pr: { branch, base, head, url: pr.url } })
+      clearCheckout({ root, env, save })
+    } catch {
+      requireSafe(false, "The branch already matches the publication. Restore access to Desk’s state folder and retry this recovery command.")
+    }
     const next = merged || tip !== baseHead
       ? `For the next change, run git fetch origin and git switch -c <unused-branch> origin/${base}.`
       : "Continue with the next change on this branch."
@@ -253,8 +272,8 @@ export async function withWorktreePublication(root, binding, env, invoke) {
   if (!lane.receipt) return { ...result, desk_root: root }
   const { branch, url, head } = lane.receipt
   try {
-    clearCheckout({ root, env, save: { kind: "linked", head } })
     updateSyncStatus(root, env, { worktree_pr: lane.receipt })
+    clearCheckout({ root, env, save: { kind: "linked", head } })
   } catch {
     // The verified receipt still belongs in this reply if status storage is unavailable.
   }

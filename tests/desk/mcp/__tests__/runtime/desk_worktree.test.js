@@ -18,6 +18,7 @@ import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { removeTree } from "../_remove_tree.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { withWorktreePublication } from "../../../../../plugins/desk/mcp/src/runtime/worktree-publication.js"
+import { recordedPublication } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()
 const branch = "repairs/cards"
@@ -25,7 +26,7 @@ const url = "https://github.example/sample/desk/pull/17"
 const task = { track: "track", slug: "existing" }
 const card = "track/existing/task.md"
 
-function fixture(t) {
+function fixture(t, companions = false) {
   const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "desk-lane-")))
   const primary = join(homeDir, "personal-desk")
   const origin = join(homeDir, "origin.git")
@@ -42,6 +43,11 @@ function fixture(t) {
   writeFileSync(join(primary, "_archive/old"), "old\n")
   writeFileSync(join(primary, "other/work"), "other writer\n")
   writeFileSync(join(primary, card), "---\nschema_version: 1\ntitle: Existing\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Existing\n")
+  if (companions) {
+    writeFileSync(join(primary, ".gitattributes"), "*.txt text eol=crlf\n")
+    writeFileSync(join(primary, "track/existing/notes.txt"), "original\r\n")
+    if (process.platform !== "win32") fsSync.symlinkSync("notes.txt", join(primary, "track/existing/reference"))
+  }
   writeFileSync(join(primary, "track/track.md"), "# Track\n\n## Tasks\n\n| Slug | State | Doing doc |\n|---|---|---|\n| `existing` | processing | [card](existing/task.md) |\n")
   git(primary, "add", ".")
   git(primary, "commit", "-qm", "Seed")
@@ -53,6 +59,7 @@ function fixture(t) {
   const base = git(origin, "rev-parse", "main")
   git(primary, "worktree", "add", "-qb", branch, lane, "origin/main")
   git(lane, "sparse-checkout", "set", "--no-cone", "/track/existing/", "/track/track.md")
+  if (companions) git(lane, "sparse-checkout", "add", "/track/_archive/existing/", "/.gitattributes")
   git(primary, "commit", "--amend", "--allow-empty", "-qm", "Diverged local work")
   git(primary, "mv", "other/work", "_archive/work")
   writeFileSync(join(primary, "other-draft"), "draft\n")
@@ -274,16 +281,17 @@ test("boot and fresh MCP sessions use the sparse desk worktree and one PR from i
   assert.match(text, /worktree.*pull request/iu)
 })
 
-async function interruptedArchive(t) {
-  const f = fixture(t)
+async function interruptedArchive(t, companions) {
+  const f = fixture(t, companions)
   const { options: { env }, lane, origin, provider, call } = f
   const first = await call("task_update", { ...task, status: "cancelled", log: "Only once." })
   assert.equal(first.status, "updated", JSON.stringify(first))
   const parent = first.desk_pr.head
   const status = () => readSyncStatus({ root: lane, env })
+  const pending = head => recordedPublication({ root: lane, env, head })
   let saved
   provider.onPush = head => {
-    saved = status()?.checkout_recoveries?.[head]
+    saved = pending(head)
     provider.inconclusive = true
   }
   const answer = await call("task_archive", task)
@@ -296,7 +304,7 @@ async function interruptedArchive(t) {
   assert.equal(git(lane, "diff", "--cached", head), "")
   assert.equal(git(lane, "diff"), "")
   assert.equal(saved?.url, url, JSON.stringify(answer))
-  assert.deepEqual(status().checkout_recoveries[head], saved)
+  assert.deepEqual(pending(head), saved)
   assert.doesNotMatch(answer.next_action, /with task_archive/u)
   const [compare, recovery] = answer.route_around.steps
   assert.equal(execFileSync(compare.argv[0], compare.argv.slice(1)).length, 0)
@@ -309,12 +317,13 @@ async function interruptedArchive(t) {
     assert.equal(provider.pushes.length, 2)
     assert.equal(provider.creates, 1)
   }
-  return { ...f, parent, head, status, recover, saved }
+  return { ...f, parent, head, status, recover, saved, pending }
 }
 
 test("an open linked archive PR reconciles once and admits the next card without replay", async t => {
-  const { lane, call, provider, head, status, recover } = await interruptedArchive(t)
+  const { lane, call, provider, head, status, recover, options: { env } } = await interruptedArchive(t)
   provider.history = true
+  updateSyncStatus(lane, env, { checkout_recoveries: {} })
   await recover(0, /open.*nothing was pushed/iu)
   assert.equal(git(lane, "rev-parse", "HEAD"), head)
   assert.equal(git(lane, "status", "--porcelain"), "")
@@ -325,6 +334,30 @@ test("an open linked archive PR reconciles once and admits the next card without
   assert.equal(next.desk_pr?.url, url, JSON.stringify(next))
   assert.equal(provider.pushes.length, 3)
   assert.equal(provider.creates, 1)
+})
+
+test("linked recovery verifies the exact materialized link and CRLF bytes, then can finish a failed receipt write", async t => {
+  const { lane, head, recover, options: { env } } = await interruptedArchive(t, true)
+  const notes = join(lane, "track/_archive/existing/notes.txt")
+  assert.equal(readFileSync(notes, "utf8"), "original\r\n")
+  writeFileSync(notes, "original\n")
+  assert.equal(git(lane, "diff"), "")
+  await recover(1, /files|index/iu)
+  writeFileSync(notes, "original\r\n")
+  const state = syncStatusPath({ root: lane, env })
+  const write = fsSync.writeFileSync
+  const failed = t.mock.method(fsSync, "writeFileSync", (file, bytes, ...rest) => {
+    if (String(file).startsWith(`${state}.`) && String(bytes).includes("worktree_pr")) throw new Error("disk full")
+    return write(file, bytes, ...rest)
+  })
+  syncBuiltinESMExports()
+  await recover(1, /already.*retry/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  failed.mock.restore()
+  syncBuiltinESMExports()
+  await recover(0, /reconciled/iu)
+  assert.equal(readFileSync(notes, "utf8"), "original\r\n")
+  if (process.platform !== "win32") assert.equal(fsSync.readlinkSync(join(lane, "track/_archive/existing/reference")), "notes.txt")
 })
 
 function mergeArchive({ options, provider, origin, head }, squash) {
@@ -374,10 +407,11 @@ for (const squash of [true, false]) test(`a merged archive settles after unrelat
 })
 
 test("linked recovery refuses wrong provenance, stale scope, changed files and active writers", async t => {
-  const { options: { env }, lane, provider, recover, saved, head, parent, status, base } = await interruptedArchive(t)
+  const { options: { env }, lane, provider, recover, saved, head, parent, pending, base } = await interruptedArchive(t)
   const index = () => git(lane, "ls-files", "--stage")
   const before = index()
-  const replace = record => updateSyncStatus(lane, env, { checkout_recoveries: { [head]: record } })
+  assert.equal(pending("HEAD"), null)
+  const replace = record => writeFileSync(`${syncStatusPath({ root: lane, env })}.${head}.checkout`, JSON.stringify(record))
   replace(null)
   await recover(1, /no matching/iu)
   replace({ ...saved, parent: "not a commit" })
@@ -409,6 +443,11 @@ test("linked recovery refuses wrong provenance, stale scope, changed files and a
   }
   const track = join(lane, "track/track.md")
   const original = readFileSync(track)
+  git(lane, "update-index", "--skip-worktree", "track/track.md")
+  await fs.unlink(track)
+  await recover(1, /files|index/iu)
+  git(lane, "update-index", "--no-skip-worktree", "track/track.md")
+  writeFileSync(track, original)
   git(lane, "update-index", "--assume-unchanged", "track/track.md")
   writeFileSync(track, "hidden change\n")
   await recover(1, /files|index/iu)
@@ -426,7 +465,7 @@ test("linked recovery refuses wrong provenance, stale scope, changed files and a
   assert.equal(index(), staged)
   assert.equal(git(lane, "rev-parse", "HEAD"), parent)
   assert.equal(readFileSync(draft, "utf8"), "other writer\n")
-  assert.deepEqual(status().checkout_recoveries[head], saved)
+  assert.deepEqual(pending(head), saved)
 })
 
 test("the PR merge and current default must each preserve the archive paths", async t => {
@@ -615,7 +654,7 @@ test("a linked write stops before push if Desk cannot persist the checkout recor
   const state = syncStatusPath({ root: lane, env })
   const write = fsSync.writeFileSync
   t.mock.method(fsSync, "writeFileSync", (file, bytes, ...rest) => {
-    if (String(file).startsWith(`${state}.`) && String(bytes).includes("checkout_recoveries")) throw new Error("disk full")
+    if (String(file).startsWith(`${state}.`) && String(file).endsWith(".checkout")) throw new Error("disk full")
     return write(file, bytes, ...rest)
   })
   syncBuiltinESMExports()

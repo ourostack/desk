@@ -1372,7 +1372,6 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             if (save.kind === "linked") {
               let text
               try { text = recoverWorktreePublication({ root, env, save, spawnGit }) } catch (error) { throw held(error.message) }
-              clearCheckout({ root, env, save })
               return { result: "reconciled", text }
             }
             const reason = recoverCardPublication({ save, spawnGit })
