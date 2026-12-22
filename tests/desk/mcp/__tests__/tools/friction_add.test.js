@@ -9,6 +9,7 @@ import { friction_add as fileFriction } from "../../../../../plugins/desk/mcp/sr
 import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 import { osEnv } from "../_os_env.js"
+import { callsAgainstOpenReader } from "../_open_reader.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { fingerprintOf, isGeneric } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
 import { cardFile, claimNext, readCards, updateCard } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
@@ -138,6 +139,15 @@ test("friction_add normalizes trailing newlines and appends to a file without on
 
   const content = await fs.readFile(filePath, "utf8")
   assert.match(content, /existing entry without newline\n\n---\n\nnew entry with newline\n$/)
+})
+
+test("notes added to one track file at once are all kept when Windows refuses to replace a file that is open", async (t) => {
+  const root = await mkTempDeskRoot()
+  const add = (body) => friction_add({ deskRoot: root, input: { track: "t1", theme: "tools", body }, schedulePush: () => {} })
+  const file = path.join(root, (await add("first note")).path)
+  await callsAgainstOpenReader(t, file, ["second note", "third note"].map((body) => () => add(body)))
+  const text = await fs.readFile(file, "utf8")
+  for (const note of ["first note", "second note", "third note"]) assert.equal(text.split(note).length, 2, note)
 })
 
 test("friction_add defaults theme to 'untitled' if missing", async () => {

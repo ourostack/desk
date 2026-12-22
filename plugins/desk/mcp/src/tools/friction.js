@@ -22,7 +22,7 @@
 // right after, synchronously in the call (M4-6 Part 2); pushing is a later
 // part.
 
-import { promises as fs } from "node:fs"
+import { promises as fs, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { findFilenameEquivalent, today, slugify, pathExists } from "../util/fm.js"
@@ -96,7 +96,8 @@ async function resolveTrackFrictionPath({ deskRoot, person, track, themeSlug }) 
     const filePath = await resolveCandidate(`${date}-${fileSlug}.md`)
     const existingPath = await findFilenameEquivalent(filePath, resolveCandidate)
     if (!existingPath) return { filePath, identity }
-    const [firstLine] = (await fs.readFile(existingPath, "utf8")).split(/\r?\n/u)
+    // Read synchronously: Windows refuses the swap while a file is open, and the swap blocks the event loop that would close an asynchronous read.
+    const [firstLine] = readFileSync(existingPath, "utf8").split(/\r?\n/u)
     if (firstLine === identity) return { filePath: existingPath, identity }
     fileSlug = `_${fileSlug}`
   }
