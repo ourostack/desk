@@ -9,7 +9,7 @@ import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/t
 import {
   prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure,
 } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
-import { archiveFixture,git,interrupted } from "./_archive_state_helpers.js"
+import { archiveFixture,commitOutside,git,interrupted } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
 
@@ -44,6 +44,13 @@ async function trackFixture(f) {
   git(f.root,"commit","-q","-m","owned track baseline")
   return {file,before,after}
 }
+
+test("a commit to the track card the archive rewrites is refused",async () => {
+  const f = await archiveFixture(), trackPlan = await trackFixture(f), state = await prepare(f,{trackPlan})
+  commitOutside(f,"t/track.md")
+  await assert.rejects(state.atUse(),/HEAD changed/u)
+  assert.ok(await fs.stat(f.source))
+})
 
 test("a track write after preflight is retained",async () => {
   const f = await archiveFixture(), trackPlan = await trackFixture(f), state = await prepare(f,{trackPlan})
@@ -166,12 +173,26 @@ for (const answer of [failed,{status:1,stdout:"",stderr:""}])
     await assert.rejects(state.atUse(),/current HEAD could not be qualified|HEAD changed/u)
   })
 
-test("publication refuses a HEAD advance after the actual move",async () => {
+for (const when of ["before the move","after the move"])
+  test(`another session's commit elsewhere in the desk ${when} does not stop an archive`,async () => {
+    const f = await archiveFixture(), state = await prepare(f)
+    if (when === "before the move") commitOutside(f)
+    await move(f,state)
+    if (when === "after the move") commitOutside(f)
+    const theirs = git(f.root,"rev-parse","HEAD")
+    assert.equal(await state.publish("archive"),undefined)
+    assert.equal(git(f.root,"rev-parse","HEAD~1"),theirs)
+    assert.equal(git(f.root,"show","HEAD:other/notes.md"),"outside")
+    assert.equal(git(f.root,"ls-tree","-r","--name-only","HEAD","--",sourceRelative),"")
+    assert.notEqual(git(f.root,"ls-tree","-r","--name-only","HEAD","--",archiveRelative),"")
+  })
+
+test("publication refuses a commit that changed the task folder after the actual move",async () => {
   const f = await archiveFixture(), state = await prepare(f)
   await move(f,state)
-  git(f.root,"commit","--allow-empty","-q","-m","outside HEAD")
+  commitOutside(f,`${sourceRelative}/companion.txt`)
   const head = git(f.root,"rev-parse","HEAD")
-  await assert.rejects(state.publish("archive"),/HEAD changed before publication/u)
+  await assert.rejects(state.publish("archive"),/HEAD changed/u)
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
   assert.equal(git(f.root,"ls-files","-s"),f.index)
 })

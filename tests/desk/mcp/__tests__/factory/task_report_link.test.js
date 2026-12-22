@@ -19,6 +19,7 @@ import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
 import { jobReportUrl } from "../../../../../plugins/desk/mcp/src/factory/pipeline/build.js"
 import { STORE, json, scratch } from "./_session_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
+import { commitOutside } from "../tools/_archive_state_helpers.js"
 
 const OTHER = "example-org/team-factory"
 const REMOTE = "https://github.com/example-user/example-desk.git"
@@ -374,9 +375,7 @@ for (const mode of ["head","journal","target"]) {
           if (mode === "journal") throw new Error("owned search notification failure")
           if (!changed && changed_path === file) {
             if (mode === "head") {
-              writeFileSync(path.join(desk,"unrelated.txt"),"owned concurrent work\n")
-              git(desk,"add","--","unrelated.txt")
-              git(desk,"commit","-q","-m","unrelated during refill")
+              commitOutside({ root:desk },file)
             } else {
               renameSync(path.join(desk,file),path.join(base,"retained-refilled-card.md"))
               writeFileSync(path.join(desk,file),"FOREIGN_REPLACEMENT\n")
