@@ -2,11 +2,12 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { materializeFixture } from "./lib.mjs"
 import { parseTranscript } from "../../scripts/skill-evals-run.cjs"
+import { removeTree } from "../../tests/desk/mcp/__tests__/_remove_tree.js"
 
 const lines = file => readFileSync(file, "utf8").trim().split("\n").map(JSON.parse)
 const plugin = resolve(import.meta.dirname, "../../plugins/desk")
@@ -19,7 +20,7 @@ for (const [kind, request] of [
   const id = randomUUID()
   const root = resolve(".test-fake-real", `turn-end-${id}`)
   mkdirSync(root, { recursive: true, mode: 0o700 })
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+  t.after(() => removeTree(root))
   const home = join(root, "home")
   mkdirSync(home)
   const profile = join(home, ".copilot")
