@@ -2,9 +2,10 @@
 // Git, gh and the process table are fakes, so each auto-archive kind of bug is one fixture.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { removeTreeSync } from "../_remove_tree.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { hostLanes, listLaneProcesses, planLanes, readDeskCards, runCommand, steadyProcesses } from "../../../../../plugins/desk/mcp/src/runtime/lanes.js"
 
@@ -120,14 +121,14 @@ test("a stash from the lane's branch, or one that names no branch, holds it; ano
 test("a gh error, a failed fetch or any Git signal that fails holds the lane and says what to do", async () => {
   const failed = { ok: false, stdout: "", stderr: "boom" }
   const cases = [
-    [{ pr: { ok: false, stdout: "", stderr: "HTTP 502" } }, /gh could not list pull requests for lane \(HTTP 502\)/u],
-    [{ pr: { ok: true, stdout: "not json" } }, /unreadable answer/u],
+    [{ pr: { ok: false, stdout: "", stderr: "HTTP 502" } }, /pull requests for lane are unknown: gh said HTTP 502/u],
+    [{ pr: { ok: true, stdout: "not json" } }, /something that is not a list/u],
     [{ "fetch --quiet --prune": failed }, /git fetch failed, so its remote state is unknown/u],
     [{ "status --porcelain=v1 --untracked-files=all": failed }, /git status failed/u],
     [{ "status --porcelain=v1 --untracked-files=all": { ok: true, stdout: "?? new.txt" } }, /uncommitted changes \(1 path\)/u],
     [{ "symbolic-ref --quiet --short HEAD": failed }, /HEAD is detached/u],
     [{ "stash list --format=%gs": failed }, /stash list failed/u],
-    [{ "rev-list --count HEAD --not --remotes": failed }, /could not count unpushed commits/u],
+    [{ "rev-list --count HEAD --not --remotes": failed }, /unpushed commits are unknown/u],
     [{ "rev-list --count @{upstream}..HEAD": { ok: true, stdout: "1" } }, /1 commit ahead of its upstream/u],
     [{ pr: { ok: true, stdout: JSON.stringify([{ ...MERGED[0], number: 8, state: "OPEN" }, MERGED[0]]) } }, /is still open/u],
     [{ pr: { ok: true, stdout: JSON.stringify([{ ...MERGED[0], number: 9, state: "CLOSED" }, MERGED[0]]) } }, /closed without merging/u],
@@ -197,7 +198,7 @@ test("drains.js lanes plan prints the plan as one JSON value, and refuses with w
     await runDrainsCli({ argv: ["lanes", "plan"], script: "/x/drains.js", env: { XDG_STATE_HOME: home }, io: { ...io, stdout: { write: () => {} } }, lanes: shell })
     assert.deepEqual(seen, [[], ["/d1"], [], []])
   } finally {
-    rmSync(home, { recursive: true, force: true })
+    removeTreeSync(home)
   }
   let err = ""
   const broken = { ...lanes, listProcesses: () => listLaneProcesses({ platform: "darwin", run: async () => ({ ok: false, stdout: "", stderr: "ps missing" }) }) }
@@ -230,7 +231,7 @@ test("a live process of this user whose working folder cannot be read holds ever
   const deps = fakes()
   const one = await planLanes({ processes: agent(), unreadable: [{ pid: 40, command: "/usr/bin/node x.js" }], ...deps })
   assert.equal(one.end.length, 0)
-  assert.match(one.hold[0].why, /a process of yours whose working folder could not be read may be working here \(40 \/usr\/bin\/node\)$/u)
+  assert.match(one.hold[0].why, /a process of yours may be working here: its working folder is unreadable \(40 \/usr\/bin\/node\)$/u)
   const many = await planLanes({ processes: agent(), unreadable: [1, 2, 3, 4].map((pid) => ({ pid, command: "x" })), ...fakes() })
   assert.match(many.hold[0].why, /\(1 x, 2 x, 3 x, …\)$/u)
   const already = await planLanes({ processes: agent(), unreadable: [{ pid: 40, command: "x" }], ...fakes({ pr: { ok: false, stdout: "", stderr: "gh down" } }) })
@@ -246,9 +247,9 @@ test("desk cards are every task.md under each desk; an unreadable desk or card i
     writeFileSync(path.join(root, ".git", "x", "task.md"), "hidden")
     const { cards, problems } = await readDeskCards([root, path.join(root, "missing")])
     assert.deepEqual(cards.map((card) => path.relative(root, card.file)), [path.join("tracks", "t", "tasks", "c", "task.md")])
-    assert.match(problems[0], /missing could not be read/u)
+    assert.match(problems[0], /missing is unreadable/u)
     const broken = await readDeskCards([root], { read: async () => { throw new Error("EACCES") } })
-    assert.match(broken.problems[0], /task\.md could not be read \(EACCES\)/u)
+    assert.match(broken.problems[0], /task\.md is unreadable: EACCES/u)
     const host = hostLanes(process.env)
     assert.equal((await host.readCards([root])).cards.length, 1)
     assert.equal((await host.readCards(["~/no-such-desk-for-lanes"])).problems.length, 1)
@@ -256,7 +257,7 @@ test("desk cards are every task.md under each desk; an unreadable desk or card i
     assert.equal(typeof (await host.gh(root, ["--version"])).ok, "boolean")
     assert.ok(Array.isArray((await host.listProcesses()).processes))
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    removeTreeSync(root)
   }
 })
 
@@ -282,7 +283,7 @@ test("a card holds its lane while its status, steps or commit cannot be shown to
   const unreadable = { ...stepless, text: stepless.text.replace("## Resources", "## Steps\n\n| Step | State |\n|---|\n| one |\n\n## Resources") }
   assert.match((await plan(none, { cards: [unreadable] })).hold[0].why, /steps table cannot be read/u)
   const gitFails = { ...none, "status --porcelain -- /d/tracks/t/tasks/c/task.md": { ok: false, stdout: "", stderr: "index locked" } }
-  assert.match((await plan(gitFails, { cards: [stepless] })).hold[0].why, /could not say whether card .* is committed \(index locked\)/u)
+  assert.match((await plan(gitFails, { cards: [stepless] })).hold[0].why, /whether card .* is committed is unknown: git said index locked/u)
   const elsewhere = { ...bare, text: "---\nstatus: todo\n---\n" }
   assert.match((await plan(none, { cards: [elsewhere] })).hold[0].why, /no pull request/u)
 })
@@ -291,8 +292,8 @@ test("an unreadable HEAD, an empty gh answer and unreadable desks hold lanes and
   assert.match((await plan({ "rev-parse HEAD": { ok: false, stdout: "", stderr: "bad object" } })).hold[0].why, /git rev-parse HEAD failed \(bad object\)/u)
   assert.equal((await plan({ pr: { ok: true, stdout: "" } })).end.length, 0)
   const deps = fakes()
-  const { status } = await planLanes({ processes: [...agent(), { pid: 12, ppid: 1, rssKb: 1, command: "x", cwd: null }], ...deps, cardProblems: ["desk /d could not be read"] })
-  assert.ok(status.includes("cards: desk /d could not be read; lanes it might record hold unless their pull request proves them"))
+  const { status } = await planLanes({ processes: [...agent(), { pid: 12, ppid: 1, rssKb: 1, command: "x", cwd: null }], ...deps, cardProblems: ["desk /d is unreadable: EACCES"] })
+  assert.ok(status.includes("cards: desk /d is unreadable: EACCES; lanes it might record hold unless their pull request proves them"))
 })
 
 test("Git's own admin folder is read from disk: a missing marker is no operation, an unreadable one holds", async () => {
@@ -308,7 +309,7 @@ test("Git's own admin folder is read from disk: a missing marker is no operation
     const merging = async (cwd, args) => (args[1] === "--path-format=absolute" && cwd === WT ? { ok: true, stdout: `${WT}\n/w/repo/.git\n${admin}` } : odd.git(cwd, args))
     assert.match((await planLanes({ processes: agent(), git: merging, gh: odd.gh })).hold[0].why, /MERGE_HEAD/u)
   } finally {
-    rmSync(admin, { recursive: true, force: true })
+    removeTreeSync(admin)
   }
 })
 

@@ -32,13 +32,13 @@ export function runCommand(file, args, { cwd, env = process.env, timeoutMs = 60_
 
 /**
  * This host's processes as `{ pid, ppid, rssKb, command, cwd }`; `cwd` is null where it cannot be read. `unreadable` lists
- * this user's processes that are still alive but whose working folder could not be read: any of them may be working in
+ * this user's processes that are still alive but whose working folder is unreadable: any of them may be working in
  * a lane, so the plan ends nothing while there are some. Other users' processes cannot be read and are not counted.
  */
 export async function listLaneProcesses({ platform, uid, run = runCommand, readLink }) {
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
   const ps = await run("ps", ["-axo", "pid=,ppid=,uid=,rss=,command="])
-  if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `ps could not list this host's processes (${ps.stderr}), so no lane was judged`, fix: "Run ps -axo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
+  if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
   const cwds = new Map()
   const failed = new Set()
   if (platform === "darwin") {
@@ -95,11 +95,11 @@ export async function readDeskCards(desks, { read = (file) => readFile(file, "ut
   const problems = []
   const walk = async (dir, depth, desk) => {
     let entries
-    try { entries = await list(dir) } catch (error) { problems.push(`desk folder ${dir} could not be read (${error.message})`); return }
+    try { entries = await list(dir) } catch (error) { problems.push(`desk folder ${dir} is unreadable: ${error.message}`); return }
     for (const entry of entries) {
       const file = path.join(dir, entry.name)
       if (entry.isFile() && entry.name === "task.md") {
-        try { cards.push({ desk, file, text: await read(file) }) } catch (error) { problems.push(`card ${file} could not be read (${error.message})`) }
+        try { cards.push({ desk, file, text: await read(file) }) } catch (error) { problems.push(`card ${file} is unreadable: ${error.message}`) }
       } else if (entry.isDirectory() && depth < 6 && !entry.name.startsWith(".") && entry.name !== "node_modules") await walk(file, depth + 1, desk)
     }
   }
@@ -111,7 +111,7 @@ export async function readDeskCards(desks, { read = (file) => readFile(file, "ut
  * Groups processes into lanes. A lane is the linked worktree a process runs in; its roots are the processes in it whose
  * parent is not, and an agent root is one whose command is an agent's. Primary checkouts are never lanes.
  */
-export async function findLanes(processes, { git }) {
+async function findLanes(processes, { git }) {
   const byPid = new Map(processes.map((proc) => [proc.pid, proc]))
   const tops = new Map()
   const worktreeOf = async (cwd) => {
@@ -159,13 +159,13 @@ async function cardVerdict(card, { git }) {
   const open = steps.found ? steps.rows.filter((row) => !SETTLED.includes(row.state)) : []
   if (open.length) return { done: false, why: `its card ${card.file} is done but step ${open.map((row) => `${row.id} is ${row.state}`).join(", ")}` }
   const committed = await git(card.desk, ["status", "--porcelain", "--", card.file])
-  if (!committed.ok) return { done: false, why: `Git could not say whether card ${card.file} is committed (${committed.stderr})` }
+  if (!committed.ok) return { done: false, why: `whether card ${card.file} is committed is unknown: git said ${committed.stderr}` }
   if (committed.stdout) return { done: false, why: `its card ${card.file} has uncommitted changes, so its done is not yet recorded` }
   return { done: true }
 }
 
 /** Every lane's verdict: `{ worktree, end, why, fix, ... }`. `fetched` remembers repositories already fetched this run. */
-export async function judgeLane(lane, { git, gh, cards, fetched, exists }) {
+async function judgeLane(lane, { git, gh, cards, fetched, exists }) {
   const hold = (why, fix) => ({ ...lane, end: false, why, fix })
   const named = (procs) => procs.map((proc) => `${proc.pid} ${proc.command.split(" ")[0].split(/[\\/]/u).pop()}`).join(", ")
   if (lane.agents.length === 0) return hold(`no agent session runs in it, only pid ${named(lane.foreign)}`, "A sweep ends only an agent's lane; check that process and the worktree by hand.")
@@ -190,12 +190,12 @@ export async function judgeLane(lane, { git, gh, cards, fetched, exists }) {
   if (stashBranches.includes(branch.stdout)) return hold(`a stash holds work from ${branch.stdout}`, "Apply or drop that stash (git stash list), then plan again.")
   if (stashBranches.some((name) => name === null || name === "(no branch)")) return hold("a stash in this repository names no branch, so it could be this lane's", "Apply or drop that stash (git stash list), then plan again.")
   const unpushed = await git(lane.worktree, ["rev-list", "--count", "HEAD", "--not", "--remotes"])
-  if (!unpushed.ok) return hold(`Git could not count unpushed commits (${unpushed.stderr})`, "Check git log --branches --not --remotes yourself.")
+  if (!unpushed.ok) return hold(`unpushed commits are unknown: git said ${unpushed.stderr}`, "Check git log --branches --not --remotes yourself.")
   const upstream = await git(lane.worktree, ["rev-list", "--count", "@{upstream}..HEAD"])
   const prs = await gh(lane.worktree, ["pr", "list", "--head", branch.stdout, "--state", "all", "--limit", "50", "--json", "number,state,url,headRefOid,mergedAt"])
   let list
   try { list = prs.ok ? JSON.parse(prs.stdout) : null } catch { list = null }
-  if (!Array.isArray(list)) return hold(`gh could not list pull requests for ${branch.stdout} (${prs.stderr || "unreadable answer"})`, "Fix gh (gh auth status) and plan again; a lane whose pull request cannot be read is never ended.")
+  if (!Array.isArray(list)) return hold(`pull requests for ${branch.stdout} are unknown: gh said ${prs.stderr || "something that is not a list"}`, "Fix gh (gh auth status) and plan again; a lane whose pull request cannot be read is never ended.")
   const open = list.filter((pr) => pr.state === "OPEN")
   if (open.length) return hold(`pull request ${open.map((pr) => pr.url).join(", ")} is still open`, "Merge or close it first.")
   const last = list.reduce((best, pr) => (best === null || pr.number > best.number ? pr : best), null)
@@ -236,7 +236,7 @@ export async function planLanes({ processes, cwdReadable = true, unreadable = []
   }
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker))
   const unknown = unreadable.slice(0, 3).map((proc) => `${proc.pid} ${proc.command.split(/\s/u)[0]}`).join(", ")
-  const held = (lane) => (lane.end && unreadable.length ? { ...lane, end: false, why: `a process of yours whose working folder could not be read may be working here (${unknown}${unreadable.length > 3 ? ", …" : ""})`, fix: "Plan again; if it repeats, check those processes with lsof -p <pid> or /proc/<pid>/cwd." } : lane)
+  const held = (lane) => (lane.end && unreadable.length ? { ...lane, end: false, why: `a process of yours may be working here: its working folder is unreadable (${unknown}${unreadable.length > 3 ? ", …" : ""})`, fix: "Plan again; if it repeats, check those processes with lsof -p <pid> or /proc/<pid>/cwd." } : lane)
   const end = verdicts.map(held).filter((lane) => lane.end)
   const hold = verdicts.map(held).filter((lane) => !lane.end)
   const freed = end.reduce((sum, lane) => sum + lane.rssKb, 0)

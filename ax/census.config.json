@@ -30,6 +30,7 @@
     {"id": "drains-keep-moving", "when": "Counting what shipped, leasing cards to sessions and checking for stuck work from outside any agent session"},
     {"id": "turn-end-gate", "when": "Judging whether a headless lane's final output ended its job as shipped, blocked on a person or with no ready work"},
     {"id": "drains-stalled", "when": "Nudging sessions that sat idle with a focused task card still unfinished and nothing running"},
+    {"id": "drains-lanes", "when": "Finding lanes whose work is delivered so they can end and free this host's memory"},
     {"id": "drains-relays", "when": "GitHub relays that fire a dispatch after a green workflow run or merge labelled pull requests once checks pass"},
     {"id": "drains-hooks", "when": "Webhook events posted by outside services to the receiver, turned into wakes for the routed session"},
     {"id": "desk-factory", "when": "Desk factory commands that derive session facts, deliver them to a GitHub store, build its reports and run the improvement loop"},
