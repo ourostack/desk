@@ -183,6 +183,8 @@ test("sync and enforcement conditions that matter become short notes", () => {
   assert.deepEqual(sloNamed.notes, ["Last workspace publication took 82s (over the 60s SLO; waited on no-tandem-source, cit-check)."])
   const sloMulti = compactStatus({ ...ready, sync: { blocked: false, ahead: 0, behind: 0, publication: { duration_ms: 65_000, slo_exceeded: true }, publication_slo_breaches: 3 } })
   assert.deepEqual(sloMulti.notes, ["Last workspace publication took 65s (over the 60s SLO; 3 slow publications recorded)."])
+  const unstamped = compactStatus({ ...ready, sync: { blocked: false, ahead: 0, behind: 0, publication: { url: "https://github.example/pull/7", stamp_unread: "git show: read failed" } } })
+  assert.match(unstamped.notes[0], /^https:\/\/github\.example\/pull\/7 may repeat another pull request.*git show: read failed/u)
   const minimal = compactStatus({ status: "ok" })
   assert.deepEqual(minimal.root, { path: null, source: null })
   assert.equal(minimal.plugin_version, null)
