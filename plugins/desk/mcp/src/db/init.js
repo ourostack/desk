@@ -38,7 +38,7 @@ export function indexDbPath(stateDir) {
  * @param {string} deskRoot — absolute path to the desk workspace.
  * @param {object} [opts]
  * @param {string} [opts.dbPath] — override the resolved DB path (used by tests).
- * @param {boolean} [opts.failFast] — use the short write timeout during setup too, for callers that can recover from a busy index.
+ * @param {boolean} [opts.failFast] — return a busy index to the caller without asking SQLite to retry during setup.
  * @returns {import("./sqlite.js").Database}
  */
 export function openDb(deskRoot, opts = {}) {
@@ -54,14 +54,14 @@ export function openDb(deskRoot, opts = {}) {
   }
   const db = new Database(dbPath)
   try {
-    // SQLite's busy wait blocks the answering thread, even if it is only warming the index in the background.
-    db.pragma(opts.failFast ? "busy_timeout = 20" : "busy_timeout = 5000")
+    // Windows retries a contended file lock inside each SQLite attempt. Even a 20 ms busy handler can block status for over 200 ms.
+    db.pragma(opts.failFast ? "busy_timeout = 0" : "busy_timeout = 5000")
     db.pragma("journal_mode = WAL")
     db.pragma("synchronous = NORMAL")
     // foreign_keys lets ON DELETE CASCADE actually cascade.
     db.pragma("foreign_keys = ON")
     db.exec(readSource("schema.sql"))
-    if (!opts.failFast) db.pragma("busy_timeout = 20")
+    db.pragma("busy_timeout = 20")
   } catch (error) {
     // An unreadable database fails on the first pragma, after the handle is open. Windows will not rename or delete a file that is still open, so the quarantine that moves a corrupt index aside would fail while the handle waits for garbage collection.
     try { db.close() } catch { /* the original error is the one to report */ }
