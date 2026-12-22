@@ -968,7 +968,7 @@ export function ackWake({ paths, repo, wake, error, now }) {
 
 // ── A drain whose session is archived or gone ──
 
-function shepherdCommand({ env, homeDir }) {
+export function shepherdCommand({ env, homeDir }) {
   const installed = path.join(homeDir, "Library", "Application Support", "housesitter", "releases", "shepherd", "current", "bin", "shepherd.mjs")
   if (env.DESK_DRAINS_SHEPHERD) return [env.DESK_DRAINS_SHEPHERD]
   if (existsSync(installed)) return [process.execPath, installed]

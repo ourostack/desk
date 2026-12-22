@@ -127,12 +127,13 @@ export function namesHumanGate(blocker, now) {
 
 /**
  * Why a card lets its session rest, or null when the card is unfinished and nothing excuses it: a finished or archived card, a card
- * that opted out (`nudge: false`), a task waiting for a person's approval (`collaborating`), or a blocker that names a person's
- * decision and a date.
+ * a person paused, a card that opted out (`nudge: false`), a task waiting for a person's approval (`collaborating`), or a blocker that
+ * names a person's decision and a date.
  */
 export function cardRestReason(card, now) {
   const status = cardStatus(card)
-  if (card.archived || TERMINAL_STATES.includes(status)) return `the card is ${card.archived ? "archived" : status}`
+  if (card.archived || status === "archived" || TERMINAL_STATES.includes(status)) return `the card is ${card.archived ? "archived" : status}`
+  if (status === "paused") return "the card is paused, which a person decided"
   if (String(card.data.nudge).toLowerCase() === "false") return "the card says nudge: false"
   if (status === "collaborating") return "the card is collaborating: it waits for a person's approval"
   const blocker = blockerOf(card.content)

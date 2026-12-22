@@ -179,7 +179,7 @@ export function findings({ endings = [], inputs = null, now, lookup, conditionLo
   return inputs === null ? out : [...out, ...inputFindings({ endings, inputs })]
 }
 
-const CHECK_FIRST = "this is not proof nobody is working on it, so look for its owner and a live session before starting it"
+const CHECK_FIRST = "run drains unworked launch, which looks at what is running and starts a lane if nobody is on it"
 
 /** Which scanned card a record's `card` names: either spelling joins only when exactly one scanned card matches and every configured source was fully read, because an unread root or Crew alias could hold another desk or card of that name. */
 function resolveCard(id, { cards, sources }) {

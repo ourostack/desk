@@ -53,7 +53,7 @@ test("keepers check reads config.desks: it flags unfinished work, says an unread
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: null, peers: [], desks: [desk, path.join(desk, "missing")] }))
   const ok = await run(["keepers", "check"])
   assert.equal(ok.code, 0)
-  assert.match(ok.text, /unattended_work .*work\/x: .*not proof nobody is working on it/u)
+  assert.match(ok.text, /unattended_work .*work\/x: .*run drains unworked launch/u)
   assert.match(ok.text, /input_unavailable/u)
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ peers: [] }))
   assert.match((await run(["keepers", "check"])).text, /inputs_unconfigured/u)

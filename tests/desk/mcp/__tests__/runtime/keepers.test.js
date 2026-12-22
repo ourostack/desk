@@ -441,7 +441,7 @@ test("unfinished ready work is flagged though a session looks busy, and no endin
     const out = findings({ endings: [{ card: "d/t/a", at: at(-1), ending }], inputs, now: NOW })
     assert.ok(out.some((f) => f.kind === "unattended_work" && f.card === "t/a"), ending.kind)
   }
-  assert.match(findings({ inputs, now: NOW })[0].why, /not proof nobody is working on it, so look for its owner/u)
+  assert.match(findings({ inputs, now: NOW })[0].why, /run drains unworked launch, which looks at what is running/u)
   assert.deepEqual(findings({ endings: [], now: NOW }), [])
 })
 

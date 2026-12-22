@@ -1,4 +1,4 @@
-// The `drains` command line: `poll`, `ack`, `status`, `why`, `schedule`, `stalled`, `relays`, `hooks` and `runtimes`, defined once with Ouro AX, which
+// The `drains` command line: `poll`, `ack`, `status`, `why`, `schedule`, `stalled`, `relays`, `hooks`, `unworked` and `runtimes`, defined once with Ouro AX, which
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
@@ -15,6 +15,7 @@ import { readKeeperInputs } from "./keeper-inputs.js"
 import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
+import { launchUnworked, readUnworked, unworkedLines } from "./unworked.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
 import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, scheduleStatusLines, schedulePaths } from "./schedules.js"
@@ -48,6 +49,7 @@ const CONFIG = { type: "string", description: "The config file to read instead o
 const STATE = { type: "string", description: "The state file to keep instead of the default." }
 const WAKE = { type: "string", required: true, description: "The id of the wake that was delivered, as poll printed it." }
 const ERROR = { type: "string", description: "Why delivery failed; leave it out when the wake was delivered." }
+const DESKS = { type: "string", repeat: true, placeholder: "<dir>", description: "A desk folder to read, repeated for several; defaults to the desks in keepers.json." }
 const READ = { effect: "private", readOnly: true }
 const ACK = (kind, flags) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state: STATE } })
 const identityDir = (home) => path.join(home, "keeper-identity")
@@ -84,7 +86,7 @@ const HOOK_PRESETS = ["standard", "svix", "resend", "clerk", "stripe", "github",
 const ACCOUNT = { type: "string", placeholder: "<login>", description: "The GitHub login whose token signs in; defaults to the one account hooks.json names, else the GitHub CLI's active account." }
 const SERVER = { type: "string", placeholder: "<https origin>", description: "The hooks receiver, when hooks.json has no \"server\" yet." }
 
-function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken }) {
+function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, unworkedRun }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
   const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def, run })
@@ -105,6 +107,20 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} is ambiguous (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Give each peer its own host name and its own pinned publicKey, then run drains keepers check again." })
     }
   }
+  const pass = (input, act) => {
+    let desks = input.desk?.map((dir) => path.resolve(dir))
+    try { desks ??= readKeeperConfig(keeperPaths({ env }).config).desks } catch (error) {
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "unworked", problem: `keepers.json cannot be used (${error.keepersConfigInvalid}), so no desk was read`, fix: "Pass --desk <desk folder>, or repair keepers.json." })
+    }
+    if (!desks?.length) throw new AxError({ code: "unworked-no-desk", exit: 2, thing: "unworked", problem: "no desk was named, so nothing was read", fix: 'Pass --desk <desk folder>, or list them once as "desks" in keepers.json.' })
+    try {
+      const { unworked, attended, resting, outside, problems, launched, failed } = act({ desks, only: input.only, agent: input.agent, now: now(), env, run: unworkedRun })
+      const result = { unworked: unworked.map(({ work, status, repo, issues, resume }) => ({ work, status, repo, ...(issues ? { issues } : {}), ...(resume ? { resume: resume.path } : {}) })), attended, resting, outside, problems, ...(launched ? { launched, failed } : {}) }
+      return { ...result, status: unworkedLines({ unworked, attended, resting, outside, problems, launched, failed }) }
+    } catch (error) {
+      throw new AxError({ code: "unworked-unread", exit: 1, thing: "unworked", problem: `${error.message}, so nobody can say what is unworked and no lane was started`, fix: "Fix that and run it again; running it twice is safe." })
+    }
+  }
   return defineCli({
     name: "drains",
     about: [
@@ -115,6 +131,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       schedule: "The prompts due to a session (schedules.json), at most one per schedule however many intervals were missed; see docs/schedules.md.",
       stalled: "The nudges due to sessions that went idle with their focused task card unfinished and nothing running, once per idle stretch; see docs/stalled-nudges.md.",
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
+      unworked: "Open cards and issues no lane, session or pull request is on; launch starts a lane on each. See docs/keep-the-work-moving.md, part 6.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
       hooks: "Webhooks: events any service posts to the hooks receiver become wakes for the session hooks.json names; see docs/webhooks.md.",
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
@@ -205,6 +222,14 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         try { id = ensureIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
         return withDesk({ ...id, status: [id.created ? "created this host's keeper identity" : "this host's keeper identity already exists and was kept", `publicKey: ${id.publicKey}`, `fingerprint: ${id.fingerprint}`, 'Pin it on each peer as { "host": "<this host>", "publicKey": "<publicKey>" } in keepers.json over a channel you already trust; this prints no private key.'] }, { script, env })
       }),
+      command("unworked status", { ...READ, summary: "List every open card and repository with open issues that nobody is on, who is on the rest, and what rests; start nothing.", flags: { desk: DESKS } }, (input) => pass(input, readUnworked)),
+      command("unworked launch", {
+        effect: "public",
+        exit: (result) => (result.failed.length === 0 ? "ok" : "error"),
+        summary: "Start a lane on every open card, and one drain lane per repository with open issues, that nobody is on; run it at every pass, as often as you like.",
+        flags: { desk: DESKS, only: { type: "string", repeat: true, placeholder: "<track/slug|owner/repo>", description: "Start only this card's or repository's lane; repeat for several." }, agent: { type: "string", default: "claude", placeholder: "<id>", description: "The Orca agent to start." } },
+        examples: ["unworked launch", "unworked launch --only desk-plugin/some-card"],
+      }, (input) => pass(input, launchUnworked)),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
         return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn }), { script, env })
@@ -251,8 +276,8 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
   })
 }
 
-export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken }) {
+export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, unworkedRun }) {
   const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
   const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
-  return runCli(drainsCli({ script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+  return runCli(drainsCli({ script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, unworkedRun }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }

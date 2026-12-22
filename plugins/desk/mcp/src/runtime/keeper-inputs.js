@@ -55,6 +55,15 @@ function judge(raw, now) {
   return { status, rest, work: ready.length > 0 ? "ready_steps" : in_progress.length > 0 ? "in_progress_steps" : "none", ready, in_progress }
 }
 
+/** Why a whole track rests, or null: a person paused it. A track with no readable track.md is not paused. */
+function trackRest(file, readFile) {
+  try {
+    return parseFrontmatter(readFile(file, LIMIT).text).data.status === "paused" ? "its track is paused, which a person decided" : null
+  } catch {
+    return null
+  }
+}
+
 function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
   const cards = []
   for (const track of readDir(base).filter(visible)) {
@@ -66,6 +75,7 @@ function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
       problems.push(`${path.join(base, track)}: ${why(error)}`)
       continue
     }
+    const paused = trackRest(path.join(base, track, "track.md"), readFile)
     for (const slug of slugs) {
       const file = path.join(base, track, slug, "task.md")
       const id = `${track}/${slug}`
@@ -78,7 +88,8 @@ function scanDesk({ base, desk, isRoot, readDir, readFile, now, problems }) {
         cards.push({ desk, root: base, card: id, status: "unknown", rest: null, work: "unknown", ready: [], partial: `the card could not be read (${why(error)})` })
         continue
       }
-      const verdict = judge(raw, now)
+      const judged = judge(raw, now)
+      const verdict = paused !== null && judged.rest === null ? { status: judged.status, rest: paused, work: "none", ready: [] } : judged
       if (verdict.partial) problems.push(`${file}: ${verdict.partial}`)
       cards.push({ desk, root: base, card: id, ...verdict })
     }
