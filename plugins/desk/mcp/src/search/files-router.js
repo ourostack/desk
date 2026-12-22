@@ -1,20 +1,34 @@
 // Searches made before the session's search engine has started read the files directly.
 import { directLexicalSearch } from "./direct-lexical.js"
+import { readDesks } from "../desk/read-desks.js"
+import { searchFiles } from "./read-files.js"
 
 const STARTING = "Desk search is still starting; try again in a few seconds."
 const FROM_FILES = "Search matches exact words in the allowed files."
 
 // A shared cache cannot establish which member may read a section. Scoped reads always start from the files.
-export const scopedSearch = Object.freeze({
-  filesOnly: true,
-  warm() {},
-  noteChange() {},
-  close() {},
-  searchStatus: () => ({ state: "exact_words_only", message: FROM_FILES }),
-  async reindex() {
-    return { status: "ok", action: "not_needed", search: this.searchStatus() }
-  },
-})
+export function scopedSearch({ deskRoot, person, env, primary }) {
+  // Internal engine consumers read only the bound desk. Resolve again on each call so a removed roster
+  // row stops granting access immediately, even when a caller holds the engine across a lesson write.
+  async function read({ signal, ...request }) {
+    const { targets, skipped } = readDesks({ deskRoot, person, env, primary, desks: "current" })
+    if (!targets.length) return { results: [], skipped_desks: skipped }
+    const [page] = await searchFiles(targets, request, signal)
+    return page.result ?? { results: [], skipped_desks: [page] }
+  }
+  return Object.freeze({
+    filesOnly: true,
+    warm() {},
+    noteChange() {},
+    close() {},
+    lexical: read,
+    semantic: request => read({ ...request, kind: "recall" }),
+    searchStatus: () => ({ state: "exact_words_only", message: FROM_FILES }),
+    async reindex() {
+      return { status: "ok", action: "not_needed", search: this.searchStatus() }
+    },
+  })
+}
 
 const filesRouter = Object.freeze({
   async lexical(request) {
@@ -31,5 +45,5 @@ const filesRouter = Object.freeze({
 
 /** The engine owns classified index recovery; before admission, searches read files directly. */
 export function searchRouter(engine) {
-  return engine?.filesOnly || typeof engine?.lexical === "function" ? engine : filesRouter
+  return typeof engine?.lexical === "function" ? engine : filesRouter
 }

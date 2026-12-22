@@ -654,7 +654,7 @@ export function createDeskSession(deps) {
     let engine
     try {
       engine = context.runtimeServer.createSearchEngine({
-        deskRoot, semantic: policy.semantic,
+        deskRoot, semantic: policy.semantic, person: context.person, env, primary: context.root.worktree?.primary,
         // A registered Crew can temporarily lose its roster. Never warm a workspace-wide index in that gap.
         filesOnly: Boolean(context.person) || startupChangesNothing(env) ||
           readMachineDesks({ root: context.root.worktree?.primary ?? deskRoot, homeDir: env.HOME, env, machineOnly: true })

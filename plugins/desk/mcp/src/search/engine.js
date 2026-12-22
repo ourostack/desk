@@ -147,7 +147,7 @@ export const SEARCH_WORDING = Object.freeze({
 })
 
 export function createSearchEngine(options) {
-  if (options.filesOnly || needsMember(options.deskRoot)) return scopedSearch
+  if (options.filesOnly || needsMember(options.deskRoot)) return scopedSearch(options)
   const { deskRoot, stateDir, semantic, loadModel, watch, batchSize, pauseMs, now, cleanup, modelWaitMs, modelIdleMs } = {
     stateDir: path.join(options.deskRoot, ".state"),
     semantic: "background",

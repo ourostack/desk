@@ -30,9 +30,14 @@ const linked = file => {
   return info?.isSymbolicLink() || (info?.isFile() && info.nlink !== 1)
 }
 
+function unsafeMetadata(root) {
+  const meta = path.join(root, "_meta")
+  const folder = stat(meta)
+  return (folder && !folder.isDirectory()) || linked(path.join(meta, "desks.md")) || linked(path.join(meta, "featured.md"))
+}
+
 export function needsMember(root) {
-  return linked(path.join(root, "_meta")) || linked(path.join(root, "_meta", "desks.md")) ||
-    isCrewWorkspace(root)
+  return unsafeMetadata(root) || isCrewWorkspace(root)
 }
 
 function scope(desk, { env, homeDir, person }) {
@@ -41,11 +46,10 @@ function scope(desk, { env, homeDir, person }) {
   if (!desk.current && (!path.isAbsolute(root) || !stat(root).isDirectory() || path.relative(realpathSync(root), root))) {
     return { reason: "Register the desk's real folder, not a link." }
   }
-  const meta = path.join(root, "_meta")
-  if (linked(meta) || linked(path.join(meta, "desks.md")) || linked(path.join(meta, "featured.md"))) {
-    return { reason: "Check for links in _meta before searching." }
+  if (unsafeMetadata(root)) {
+    return { reason: "Check that _meta is a folder and its registry and featured list are regular files, not links." }
   }
-  if (desk.kind !== "crew" && !(desk.current && person) && !needsMember(root)) return { person: null }
+  if (desk.kind !== "crew" && !(desk.current && person) && !isCrewWorkspace(root)) return { person: null }
   // DESK_PERSON names the session's member. A different workspace has its own roster, even for the same login.
   const identityEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== "DESK_PERSON"))
   const workspace = crewWorkspace(root)

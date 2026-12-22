@@ -668,8 +668,8 @@ test("lesson_add refuses a topic with no word in it and a skill owner that is no
 
 test("lesson_add personal: desk_search finds the lesson right after it is written, in the desk's LESSONS.md and in a person's own", async (t) => {
   for (const [root, person, where] of [[await mkTempDeskRoot(), null, "LESSONS.md"], [await crewRoot(), "ari", "desks/ari/LESSONS.md"]]) {
-    // The engine a Desk server runs, already holding the desk in its index before the lesson is written.
-    const search = createSearchEngine({ deskRoot: root, semantic: "unsupported", pauseMs: 0, cleanup: () => ({ removed: false, bytes: 0 }), watch: () => ({ close() {} }) })
+    // Bind the engine to the same admitted member as the write, as the Desk server does.
+    const search = createSearchEngine({ deskRoot: root, person, semantic: "unsupported", pauseMs: 0, cleanup: () => ({ removed: false, bytes: 0 }), watch: () => ({ close() {} }) })
     t.after(() => search.close())
     await fs.mkdir(path.join(root, "ops", "task-a"), { recursive: true })
     await fs.writeFile(path.join(root, "ops", "task-a", "task.md"), "# Task\n\nSomething else.\n", "utf8")
