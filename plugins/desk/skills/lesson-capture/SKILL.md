@@ -16,7 +16,7 @@ designed for long-lived autonomous agents (ouroboros, personal agents) where the
 - i notice a pattern recurring across multiple recent tasks
 - an operator explicitly asks ("review your own work and capture lessons")
 
-do NOT invoke during in-flight work — wait until the iteration is committable. the shelf is for things that already happened.
+do NOT mine your paperwork during in-flight work: the shelf is for things that already happened. a lesson you're already writing down is different: follow "Output" for it now.
 
 ## What gets read back
 
@@ -88,7 +88,7 @@ both end in the same place: a change where it is loaded — a check, a line in a
 
 ## What this skill does NOT do
 
-- it does not modify skill bodies directly. a desk lesson reaches a skill through its improvement card.
+- it does not modify skill bodies in place. a lesson reaches a skill through a pull request, yours or the one its improvement card asks for.
 - it does not log itself as friction. the lesson IS the output; friction-management handles operator-surfaced pain points separately.
 - it does not run on every task. lightweight tasks (one-commit fixes, mechanical rebases) typically have no lessons worth shelving. pick its moments.
 
