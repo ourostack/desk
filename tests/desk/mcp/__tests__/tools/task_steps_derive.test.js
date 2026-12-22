@@ -149,7 +149,7 @@ for (const [name, target, truncated] of [["PR", pull, '{"labels":'], ["second pa
   test(`task_update closes on steps after rereading only a cut-off ${name}`, async () => {
     const { root, file } = await newCard(`| ship | — | widgets | in review | ${url(1)} |`)
     const replies = {
-      [pull]: JSON.stringify({ merged_at: "2026-10-06T00:00:00Z", labels: [{ name: "released" }] }),
+      [pull]: JSON.stringify({ merged_at: "2026-10-06T00:00:00Z", changed_files: 101, labels: [{ name: "released" }] }),
       [policy]: JSON.stringify(POLICY),
       [files]: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ filename: `tests/${i}.js` }))),
       [page2]: '[{"filename":"src/a.js"}]',
@@ -228,6 +228,23 @@ test("offline, a step already delivered still counts and the answer says it was 
   const result = await update(root, { ...DONE, evidence: { kind: "steps" } }, github({}, { down: true }))
   assert.equal(((await readFront(file)).data).status, "done")
   assert.match(result.steps_notes[0], /^step a: not verified/u)
+})
+
+test("a previously delivered step cannot close on two unreadable PRs or incomplete file lists", async () => {
+  const { root, file } = await newCard(`| ship | — | widgets | delivered | ${url(1)} |`)
+  const before = await fs.readFile(file, "utf8")
+  for (const target of [pull, files]) {
+    let reads = 0
+    await assert.rejects(closeOnSteps(root, async (route) => {
+      if (route === target) {
+        reads += 1
+        return { status: 200, body: route === pull ? "{" : "[]" }
+      }
+      return { status: 200, body: route === policy ? JSON.stringify(POLICY) : '{"merged_at":"2026-10-06T00:00:00Z","changed_files":1,"labels":[]}' }
+    }), /ship is delivered \(not verified: .*o\/widgets#1.*unreadable/iu)
+    assert.equal(reads, 2)
+    assert.equal(await fs.readFile(file, "utf8"), before)
+  }
 })
 
 test("kind steps is refused on a card with no steps table, which keeps today's gate; an empty table closes as now", async () => {

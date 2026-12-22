@@ -11,7 +11,7 @@
 // Bounded: at most 4 pull requests are asked about at once, each request under prDelivery's own budget, and the whole refresh under a total budget
 // (10 seconds); steps not checked by then stay as they are, with one note. The ordinary refresh skips steps already delivered; the `close` mode
 // (the done check) reads every step with a GitHub pull request again, delivered ones included: a delivered cell whose pull request is unreachable stays
-// delivered (fail open, as the gate does), and one whose pull request is readably not delivered, or closed without a merge, blocks the close.
+// delivered (fail open, as the gate does). Two unreadable HTTP 200 responses, a pull request that has not shipped or one closed without a merge block the close.
 // Boot and desk_status never call this. In a node:test run with no `fetchFn` no pull request is asked about.
 
 import { findPullRequests, prDelivery } from "../tools/delivery-gate.js"
@@ -115,6 +115,7 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
           reasons.push(`${named} does not exist on GitHub`)
         } else {
           unresolved = true
+          if (answer.unreadable && row.state === "delivered") blocks.set(row.id, answer.reason)
           notes.push(`step ${row.id}: not verified (${answer.reason}), so its state is left as ${row.state}`)
           reasons.push(`not verified: ${answer.reason}`)
         }

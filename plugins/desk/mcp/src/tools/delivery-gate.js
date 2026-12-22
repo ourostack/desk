@@ -33,7 +33,8 @@
 // `GITHUB_TOKEN` when set, else anonymous); when `gh` is not signed in and no env token is set, it falls back once to anonymous `fetch` for
 // public repos. Any HTTP 401, 403, 404 on a hidden repo, 429, 5xx or CLI refusal stays `not_verified`. Callers that inject `fetchFn` without
 // `ghApi` use `fetchFn` directly (with `GH_TOKEN`/`GITHUB_TOKEN` or an explicitly injected `ghRunner`) and never run `gh`.
-// An unreadable HTTP 200 for the pull request or a page of files gets one more read of that same route. A full third page is `not_verified`.
+// An unreadable HTTP 200 for the pull request or a page of files gets one more read of that same route. Two unreadable responses block
+// closure on step evidence even when the step was previously delivered. A full third page is `not_verified`.
 
 import { execFile } from "node:child_process"
 import { accessSync, constants as fsConstants, statSync } from "node:fs"
@@ -45,6 +46,7 @@ import { envValue } from "../util/env-value.js"
 export const POLICY_PATH = ".desk/delivery.json"
 const REQUEST_BUDGET_MS = 5000
 const FILE_PAGES = 3
+const PAGE_SIZE = 100
 const GITHUB_PR = /^https:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/pull\/(\d+)(?:[/?#].*)?$/iu
 const MERGE = Object.freeze({ kind: "merge" })
 const PR_IN_TEXT = /https:\/\/(?:www\.)?github\.com\/([^/\s?#()]+)\/([^/\s?#()]+)\/pull\/(\d+)/giu
@@ -184,13 +186,14 @@ async function send(ask, route, accept) {
   if (ask.token !== undefined) headers.Authorization = `Bearer ${ask.token.trim()}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ask.budgetMs)
+  let response
   try {
     // A request with a token spends that account's quota, so it goes through the spend ledger; an anonymous one spends no account's.
-    const response = await (ask.token === undefined ? ask.fetchFn : ask.ledgered)(`https://api.github.com${route}`, { headers, signal: controller.signal })
+    response = await (ask.token === undefined ? ask.fetchFn : ask.ledgered)(`https://api.github.com${route}`, { headers, signal: controller.signal })
     return { status: response.status, body: response.status === 200 ? await response.text() : "" }
   } catch (error) {
     if (error instanceof SpendHeld) throw error
-    return { status: 0, body: "" }
+    return { status: 0, body: "", bodyReadFailed: response?.status === 200 }
   } finally {
     clearTimeout(timer)
   }
@@ -223,16 +226,33 @@ async function readEvidence(ask, route, usable) {
   let answer
   for (let attempt = 0; attempt < 2; attempt += 1) {
     answer = await github(ask, route)
-    if (answer.status !== 200) return { status: answer.status, reason: why(answer) }
+    if (answer.status !== 200 && !answer.bodyReadFailed) return { status: answer.status, reason: why(answer) }
     const value = parse(answer.body)
     if (usable(value)) return { value }
   }
   const bytes = Buffer.byteLength(answer.body ?? "")
-  return { reason: `unreadable response body after one retry; last read: ${bytes} byte${bytes === 1 ? "" : "s"}. Retry the delivery check later` }
+  const size = answer.bodyReadFailed ? "size unknown" : `${bytes} byte${bytes === 1 ? "" : "s"}`
+  return { unreadable: true, reason: `unreadable response body after one retry; last read: ${size}. Retry the delivery check later` }
 }
 
-const usablePull = (pr) => Array.isArray(pr?.labels) && (pr.merged_at === null || (typeof pr.merged_at === "string" && pr.merged_at !== ""))
-const usableFiles = (files) => Array.isArray(files) && files.every((file) => typeof file?.filename === "string" && file.filename !== "")
+function readFailure(subject, answer) {
+  const result = notVerified(`${subject} could not be read from GitHub (${answer.reason})`)
+  if (answer.unreadable) result.unreadable = true
+  return result
+}
+
+function usablePull(pr) {
+  if (!Array.isArray(pr?.labels)) return false
+  if (pr.changed_files !== undefined && (!Number.isSafeInteger(pr.changed_files) || pr.changed_files < 0)) return false
+  const time = pr.merged_at
+  if (pr.merged !== undefined && pr.merged !== (time !== null)) return false
+  if (time === null) return true
+  if (typeof time !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/u.test(time)) return false
+  // Date.parse normalizes some impossible dates, such as February 30.
+  return Number.isFinite(Date.parse(time)) && new Date(time).toISOString().startsWith(time.slice(0, 19))
+}
+
+const usableFiles = (files, expected) => Array.isArray(files) && (expected === undefined || files.length === expected) && files.every((file) => typeof file?.filename === "string" && file.filename !== "")
 
 // A glob over repo-relative paths: `**` matches across folders, `*` and `?` stay inside one folder.
 function globToRegExp(glob) {
@@ -260,7 +280,7 @@ function usableRule(rule) {
 /**
  * Is pull request `repo`#`number` delivered? Never throws. `{ status: "delivered", basis }` (`basis` says why: "no delivery rule declared",
  * "merge", the label), `{ status: "undelivered", unmet: [{ paths, delivered_at, need }], merged, state? }` with a ready sentence in `need` (`state` is "open" or "closed" for a pull request that is not merged),
- * `{ status: "not_verified", reason }` when GitHub could not answer, `{ status: "not_found" }` for a pull request GitHub does not know.
+ * `{ status: "not_verified", reason, unreadable? }` when GitHub could not answer (`unreadable` marks two bad 200 bodies), `{ status: "not_found" }` for a pull request GitHub does not know.
  * `fetchFn`, `budgetMs` (per request), `ghApi` (repository-scoped `gh api`), `ghRunner` (asks `gh` for a token beside `fetchFn`), `now` and `platform`
  * are test seams; a caller that injects `fetchFn` without `ghApi` or `ghRunner` never runs `gh`.
  */
@@ -291,7 +311,7 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
     return visible.status === 200 ? { status: "not_found" } : notVerified(hiddenReason(repo, visible))
   }
   const pr = prAnswer.value
-  if (pr === undefined) return notVerified(`pull request ${repo}#${number} could not be read from GitHub (${prAnswer.reason})`)
+  if (pr === undefined) return readFailure(`pull request ${repo}#${number}`, prAnswer)
 
   // Not merged is never delivered, whatever the rules say.
   if (!pr.merged_at) return { status: "undelivered", unmet: [{ need: "be merged" }], merged: false, state: pr.state === "closed" ? "closed" : "open" }
@@ -322,12 +342,13 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
   // Which rules does this pull request's change fall under? Files are read only when a rule that needs more than the merge exists.
   const changed = []
   for (let page = 1; page <= FILE_PAGES; page += 1) {
-    const filesAnswer = await readEvidence(ask, `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`, usableFiles)
+    const expected = pr.changed_files === undefined ? undefined : Math.min(PAGE_SIZE, pr.changed_files - changed.length)
+    const filesAnswer = await readEvidence(ask, `/repos/${repo}/pulls/${number}/files?per_page=${PAGE_SIZE}&page=${page}`, (files) => usableFiles(files, expected))
     const files = filesAnswer.value
-    if (files === undefined) return notVerified(`the files of ${repo}#${number} could not be read from GitHub (${filesAnswer.reason})`)
+    if (files === undefined) return readFailure(`the files of ${repo}#${number}`, filesAnswer)
     changed.push(...files.map((file) => file.filename))
-    if (files.length < 100) break
-    if (page === FILE_PAGES) return notVerified(`${repo}#${number} changes more than ${FILE_PAGES * 100} files, so its rules cannot be matched`)
+    if (files.length < PAGE_SIZE) break
+    if (page === FILE_PAGES) return notVerified(`${repo}#${number} changes more than ${FILE_PAGES * PAGE_SIZE} files, so its rules cannot be matched`)
   }
   const matched = new Set()
   for (const file of changed) {

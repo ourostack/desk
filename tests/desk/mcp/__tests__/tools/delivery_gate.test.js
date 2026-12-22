@@ -15,11 +15,12 @@ const PR = { kind: "pr", ref: "https://github.com/ourostack/desk/pull/200" }
 const LABEL_RULE = { paths: ["plugins/desk/**"], delivered_at: { kind: "github_label", name: "released" } }
 const MERGE_RULE = { paths: ["**"], delivered_at: { kind: "merge" } }
 const POLICY = { schema_version: 1, rules: [LABEL_RULE, MERGE_RULE] }
+const MERGED_AT = "2026-10-06T00:00:00Z"
 
 // A fake GitHub: routes by path, records every request.
 function fakeGitHub({
   policy = { status: 200, body: JSON.stringify(POLICY) },
-  pr = { status: 200, body: { labels: [], merged_at: "2026-10-06T00:00:00Z", merge_commit_sha: "abc123" } },
+  pr = { status: 200, body: { labels: [], merged_at: MERGED_AT, merge_commit_sha: "abc123" } },
   files = [{ status: 200, body: [{ filename: "plugins/desk/mcp/src/x.js" }] }],
   repo = { status: 200, body: { full_name: "ourostack/desk" } },
   policyByRef = null,
@@ -45,7 +46,7 @@ const withPolicy = (policy, rest = {}) => fakeGitHub({ policy: { status: 200, bo
 const filesOf = (...names) => [{ status: 200, body: names.map((filename) => ({ filename })) }]
 
 test("a pull request that carries the label is delivered", async () => {
-  const fake = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: "x" } } })
+  const fake = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: MERGED_AT } } })
   const answer = await run(fake)
   assert.deepEqual(answer, { status: "delivered", basis: "carries the `released` label" })
   assert.equal(fake.calls[0].url, "https://api.github.com/repos/ourostack/desk/pulls/200")
@@ -130,6 +131,40 @@ test("a recovered read must still prove the merge and every required label", asy
   assert.equal(reads, 2)
 })
 
+test("a non-date, contradictory merge field or invalid file count cannot prove delivery", async () => {
+  for (const fields of [{ merged_at: "false" }, { merged_at: "2026-02-30T00:00:00Z" }, { merged_at: MERGED_AT, merged: false }, { merged_at: MERGED_AT, changed_files: -1 }]) {
+    const fake = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], ...fields } } })
+    const answer = await ask(fake)
+    assert.equal(answer.status, "not_verified")
+    assert.equal(fake.calls.length, 2)
+  }
+})
+
+test("files must account for the reported change count, including a short second page", async () => {
+  const full = Array.from({ length: 100 }, (_, i) => ({ filename: `tests/${i}.js` }))
+  for (const [count, pages] of [[1, [[]]], [102, [full, [{ filename: "tests/100.js" }]]]]) {
+    const pr = { status: 200, body: { merged_at: MERGED_AT, labels: [], changed_files: count } }
+    const fake = fakeGitHub({ pr, files: pages.map((body) => ({ status: 200, body })) })
+    const answer = await ask(fake)
+    assert.equal(answer.status, "not_verified")
+    assert.equal(fake.calls.filter(({ url }) => url.endsWith(`&page=${pages.length}`)).length, 2)
+  }
+})
+
+test("a 200 whose text stream fails gets one reread without exposing the error or guessing its size", async () => {
+  const broken = { status: 200, text: async () => { throw new Error("private response detail") } }
+  const fake = fakeGitHub()
+  let reads = 0
+  const recovered = await ask({ fetchFn: async (url, options) => ++reads === 1 ? broken : fake.fetchFn(url, options) })
+  assert.equal(recovered.status, "undelivered")
+  reads = 0
+  const failed = await ask({ fetchFn: async () => { reads += 1; return broken } })
+  assert.equal(failed.status, "not_verified")
+  assert.match(failed.reason, /unreadable.*size unknown/u)
+  assert.doesNotMatch(failed.reason, /private|0 bytes/u)
+  assert.equal(reads, 2)
+})
+
 test("a failed request keeps its HTTP error, even when it follows an unreadable body", async () => {
   for (const status of [401, 403, 429, 502]) {
     const fake = fakeGitHub({ files: [{ status, body: "" }] })
@@ -206,7 +241,7 @@ test("every way GitHub cannot answer is not_verified, never refused", async () =
   assert.match(await reason(offline), /unreachable/u)
   const noPr = { fetchFn: async (url) => { if (url.includes("/contents/")) return { status: 200, text: async () => JSON.stringify(POLICY) }; throw new Error("down") } }
   assert.match(await reason(noPr), /pull request ourostack\/desk#200 could not be read.*unreachable/u)
-  const noFiles = { fetchFn: async (url) => { if (url.includes("/files?")) throw new Error("down"); return { status: 200, text: async () => (url.includes("/contents/") ? JSON.stringify(POLICY) : JSON.stringify({ labels: [], merged_at: "x" })) } } }
+  const noFiles = { fetchFn: async (url) => { if (url.includes("/files?")) throw new Error("down"); return { status: 200, text: async () => (url.includes("/contents/") ? JSON.stringify(POLICY) : JSON.stringify({ labels: [], merged_at: MERGED_AT })) } } }
   assert.match(await reason(noFiles), /files of .*unreachable/u)
 })
 
@@ -269,7 +304,7 @@ test("checkDelivery passes the runner through", async () => {
 })
 
 test("the rules are read from the branch the pull request merged into", async () => {
-  const fake = fakeGitHub({ pr: { status: 200, body: { labels: [], merged_at: "x", base: { ref: "v2/alpha" } } } })
+  const fake = fakeGitHub({ pr: { status: 200, body: { labels: [], merged_at: MERGED_AT, base: { ref: "v2/alpha" } } } })
   await ask(fake)
   assert.equal(fake.calls[1].url, `https://api.github.com/repos/ourostack/desk/contents/${POLICY_PATH}?ref=v2%2Falpha`)
 })
@@ -289,7 +324,7 @@ test("a pull request GitHub cannot read (403, 429, 5xx, unreachable) is not_veri
   }
 })
 
-const MERGED = (ref) => ({ status: 200, body: { labels: [], merged_at: "x", base: { ref } } })
+const MERGED = (ref) => ({ status: 200, body: { labels: [], merged_at: MERGED_AT, base: { ref } } })
 
 test("a base branch without a rules file falls back to the default branch's rules", async () => {
   const fake = fakeGitHub({ pr: MERGED("release/x"), repo: { status: 200, body: { default_branch: "main" } }, policyByRef: { "": { status: 200, body: JSON.stringify(POLICY) } } })
@@ -427,7 +462,7 @@ test("task_update refuses done on an undelivered PR and leaves the card alone; t
   const file = path.join(root, "t", "gated", "task.md")
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "gated", frontmatter: { status: "done" }, evidence: PR }, fetchFn: fakeGitHub().fetchFn }), /task_update: Leave the task at `validating` and check the release run, then repeat this call: ourostack\/desk#200 is not delivered yet/u)
   assert.notEqual((await readFront(file)).data.status, "done")
-  const released = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: "x" } } })
+  const released = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: MERGED_AT } } })
   const result = await task_update({ deskRoot: root, input: { track: "t", slug: "gated", frontmatter: { status: "done" }, evidence: PR }, fetchFn: released.fetchFn })
   assert.equal((await readFront(file)).data.status, "done")
   assert.equal(result.delivery_check, "delivered: carries the `released` label")
@@ -464,7 +499,7 @@ test("findPullRequests finds every distinct GitHub pull request URL inside some 
 test("a card another session changes during the delivery check keeps both changes when the PR closes it", async () => {
   const root = await deskWithTask("raced")
   const file = path.join(root, "t", "raced", "task.md")
-  const released = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: "x" } } })
+  const released = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: MERGED_AT } } })
   let touched = false
   const meanwhile = async (address, options) => {
     if (!touched) {
