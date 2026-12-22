@@ -628,6 +628,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return recordBlocked({
         root, env, spawnGit, fileProblem, pushedAt,
         reason: "pending_unreadable",
+        checkpoint: { before: statusBefore ?? {} },
         error: detail,
         unpushed: null,
         fixAttempt: pendingUnreadableFixAttempt({ round, retried: pending.failure.retried }),
@@ -832,12 +833,15 @@ function recordBlocked({
       pending_read_retry: retryPendingRead || undefined,
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
-    if (paths === undefined || (checkpoint && !isDeepStrictEqual(current, checkpoint.before))) return failure
+    if (checkpoint && !isDeepStrictEqual(current, checkpoint.before)) return failure
     return {
-      ...checkpoint?.patch(current), ...failure, paths, blocking, partial_delivery: partialDelivery,
-      last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
-      ...(quarantine !== undefined ? { quarantine } : {}),
+      ...failure,
       ...(pushedAt === null ? {} : { last_push_at: pushedAt, last_pull: null }),
+      ...(paths === undefined ? {} : {
+        ...checkpoint?.patch(current), paths, blocking, partial_delivery: partialDelivery,
+        last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+        ...(quarantine !== undefined ? { quarantine } : {}),
+      }),
     }
   })
   // Only the retry loop sees "deadline". A restart still sees the unreadable list and its scrubbed cause.

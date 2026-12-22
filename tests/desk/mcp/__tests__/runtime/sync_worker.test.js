@@ -1017,6 +1017,7 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   // Round > 0: an earlier delivery round completed, then re-reading remaining commits failed.
   const { cloneA: secondClone } = await mkOriginWithClone()
   await writeAndCommit(secondClone, "round0.md", "r0\n", "r0")
+  updateSyncStatus(secondClone, process.env, { last_pull: { state: "failed", reason: "unreachable" } })
   let listCalls = 0
   let secondFiled = null
   const failAfterRound0 = (cmd, args, opts) => {
@@ -1033,6 +1034,9 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   })
   assert.deepEqual(second, { result: "blocked", reason: "pending_unreadable", unpushed: null })
   assert.equal(secondFiled.fixAttempt, "completed an earlier delivery round, then checked whether the upstream was absent when re-reading remaining local commits")
+  const afterPush = readSyncStatus({ root: secondClone, env: process.env })
+  assert.ok(afterPush.last_push_at)
+  assert.equal(afterPush.last_pull, null)
 
   // Post-fetch pending_unreadable returned from deliver(): retains scrubbed exit status/stderr and truthful fetch-only fixAttempt (#2674).
   const { cloneA: thirdClone } = await mkOriginWithClone()
