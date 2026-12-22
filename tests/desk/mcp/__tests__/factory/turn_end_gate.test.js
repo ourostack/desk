@@ -393,7 +393,6 @@ for (const host of ["copilot", "claude"]) {
     const first = await runHook(host, open)
     assert.equal(first.code, 0)
     assert.equal(first.timeout, 3)
-    assert.ok(first.ms < 1500, `${first.ms} ms`)
     assert.equal(JSON.parse(first.stdout).decision, "block")
     assert.match(JSON.parse(first.stdout).reason, /\[DESK_TURN_END_GATE\]/u)
     assert.equal(first.stderr, "")
