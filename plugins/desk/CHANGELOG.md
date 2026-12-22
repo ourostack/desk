@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1398 — 2026-12-22
+
+If Git times out twice while listing local commits after a fetch, Desk now waits, fetches again and checks what still needs to be pushed. It keeps the pending count unknown until Git answers and never replays a partial list.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1397 — 2026-12-22
 
 On Windows, adding notes to one track's friction file at the same moment, or archiving friction entries at the same moment, no longer stops with `EPERM`. Each read of a friction file now closes before another call can replace the file, as reads of lessons and improvement cards already do.
