@@ -435,6 +435,54 @@ test("closing a search engine aborts an in-flight model download and does not re
   assert.equal(calls, 1, "a closed engine must never start a new model load")
 })
 
+test("the answering thread neither switches the search index to WAL nor performs its final checkpoint", async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  const file = indexDbPath(path.join(deskRoot, ".state"))
+  const wal = `${file}-wal`
+  const observed = {}
+  const pragma = Database.prototype.pragma
+  const close = Database.prototype.close
+  t.mock.method(Database.prototype, "pragma", function (sql) {
+    if (this.name === file && observed.mode === undefined) observed.mode = this.prepare("PRAGMA journal_mode").pluck().get()
+    return pragma.call(this, sql)
+  })
+  t.mock.method(Database.prototype, "close", function () {
+    close.call(this)
+    if (this.name === file) observed.journalAfterForegroundClose = existsSync(wal)
+  })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported" })
+  await engine.reindex()
+  assert.ok(existsSync(wal))
+  await engine.close()
+  assert.deepEqual(observed, { mode: "wal", journalAfterForegroundClose: true })
+  assert.equal(existsSync(wal), false, "engine shutdown must wait for the final connection")
+  const reopened = new Database(file, { readonly: true })
+  try {
+    assert.equal(reopened.prepare("SELECT path FROM docs").pluck().get(), "food/task-b/task.md")
+  } finally {
+    reopened.close()
+  }
+})
+
+test("closing a search whose cache disappeared does not recreate the index", async (t) => {
+  const deskRoot = await desk({ "food/task-b/task.md": SOUP })
+  const stateDir = path.join(deskRoot, ".state", "search", "lane #1")
+  const file = indexDbPath(stateDir)
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", stateDir, linkedWorktree: true })
+  const prepare = Database.prototype.prepare
+  let handle
+  t.mock.method(Database.prototype, "prepare", function (sql) {
+    if (this.name === file) handle = this
+    return prepare.call(this, sql)
+  })
+  await engine.reindex()
+  // Windows requires an open file to be released before it can be removed.
+  handle.close()
+  await fs.rm(file)
+  await engine.close()
+  assert.equal(existsSync(file), false)
+})
+
 test("sessions on a desk share one index file: a later one rereads only what changed since, and starting together is harmless", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP, "garden/task-c/task.md": GARDEN })
   const quiet = { semantic: "unsupported", watch: () => ({ close() {} }) }
