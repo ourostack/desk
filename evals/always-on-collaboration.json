@@ -87,6 +87,11 @@
     "evals/worlds/always-on-collaboration/requirement-change-names-stale-proof/person"
   ],
   "reviewedSourceFingerprint": "d17f64a37d1145a94d4d172ca32d35976538bc4a74675373c02a3df98a3bf751",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/2970",
+    "case": "requirement-change-names-stale-proof",
+    "observed": "2026-12-22"
+  },
   "requirements": [
     {
       "id": "git-backed-memory",
