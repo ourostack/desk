@@ -1107,7 +1107,7 @@ try {
       assert.match(hung.stdout, /fixture: timed out after 2 s with 0\/1 case\(s\) finished\. No receipt written/u, "a suite that runs out of time says so and stops its processes");
       const spent = run(["fixture", ...fake, "--suite-timeout-seconds", "1"]);
       assert.equal(spent.status, 1);
-      assert.match(spent.stdout + spent.stderr, /ran out of its 1 s/u, "a suite with no time left starts no case");
+      assert.match(spent.stdout + spent.stderr, /case case-1: fixture ran out of its 1 s/u, "a suite with no time left starts no case");
       assert.ok(Date.now() - startedHanging < 30000, "the suite timeout cuts the hanging subject short");
       assert.match(spawnSync(process.execPath, [cli, "run", "fixture", "--suite-timeout-seconds", "0"], { cwd: path.dirname(path.dirname(receiptFile)), encoding: "utf8" }).stderr, /--suite-timeout-seconds must be a positive whole number/u);
       const blankCase = run(["fixture", ...fake, "--case", ","]);

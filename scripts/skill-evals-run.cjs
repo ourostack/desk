@@ -649,9 +649,9 @@ function describeFailure(run) {
 class SuiteTimeout extends Error {}
 
 // Seconds a process may run: its own limit, cut to what is left of the suite's, so a suite that runs out of time stops everywhere.
-function budget(context, seconds) {
+function budget(context, testCase, seconds) {
   const left = (context.deadline - Date.now()) / 1000;
-  if (left < 1) throw new SuiteTimeout(`${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s`);
+  if (left < 1) throw new SuiteTimeout(`case ${testCase.id}: ${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s`);
   return Math.min(seconds, left);
 }
 
@@ -699,7 +699,7 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
 }
 
 async function runCaseOnce(testCase, context) {
-  budget(context, 1);
+  budget(context, testCase, 1);
   const workspace = cloneTemplate(context.template, testCase.id);
   try {
     return await runCaseIn(testCase, context, workspace);
@@ -729,7 +729,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
   let processFailures = 0;
   for (;;) {
     const judgeArgs = ["-p", ask, "-s", "--model", options.judgeModel, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
-    const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -766,7 +766,7 @@ async function runCaseIn(testCase, context, workspace) {
   const person = testCase.world === undefined ? null : worldPerson(root, testCase.world);
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(root, testCase.world, workspace.directory);
   const startedAt = new Date();
-  const subjectRun = await runProcess(command, subjectArguments(testCase, options, pluginDirs), { cwd: workspace.repo ?? workspace.desk, env: subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns), timeoutSeconds: budget(context, options.timeoutSeconds ?? subjectTimeoutSeconds) });
+  const subjectRun = await runProcess(command, subjectArguments(testCase, options, pluginDirs), { cwd: workspace.repo ?? workspace.desk, env: subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds) });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
   if (subjectRun.timedOut || subjectRun.code !== 0) throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   const subject = parseTranscript(subjectRun.stdout);
