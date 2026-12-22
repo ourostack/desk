@@ -624,3 +624,13 @@ test("an index that cannot be opened for now is answered from the files; a fault
   t.mock.method(Database.prototype, "prepare", () => { throw fault })
   assert.throws(() => engine.searchStatus(), fault)
 })
+
+test("Git already ignores .state/ when the index file appears in it", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR })
+  assert.equal(spawnSync("git", ["init", "-q", deskRoot]).status, 0)
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported" })
+  const searching = engine.lexical({ kind: "search", query: "car" })
+  await until(() => existsSync(indexDbPath(path.join(deskRoot, ".state"))))
+  assert.match(await fs.readFile(path.join(deskRoot, ".git/info/exclude"), "utf8"), /^\.state\/$/mu)
+  await searching
+})
