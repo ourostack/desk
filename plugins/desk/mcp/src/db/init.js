@@ -10,18 +10,24 @@ import * as path from "node:path"
 import Database from "./sqlite.js"
 import { ensureDeskIgnores } from "../util/desk-ignores.js"
 import { ensureCardGuard } from "../desk/card-commit-guard.js"
+import { TOMBSTONE_LEDGER_PATH } from "../artifacts/tombstones.js"
+import { deskPluginRoot } from "../package-metadata.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 const readSource = (rel) => readFileSync(path.join(__dirname, rel), "utf-8")
 
-// What decides the index's contents. Its hash names the file, so Desk versions that index differently, running side by side, never share one.
-const SOURCES = ["schema.sql", "../indexer/index.js", "../indexer/discover.js", "../indexer/exclusions.js", "../indexer/chunk.js", "../indexer/text-hash.js", "../desk/freshness.js"]
+// What decides the index's contents, with the redaction ledger. Its hash names the file, so Desk versions that index differently, running side by side, never share one.
+const SOURCES = ["schema.sql", "../indexer/index.js", "../indexer/discover.js", "../indexer/exclusions.js", "../indexer/chunk.js", "../indexer/text-hash.js", "../desk/freshness.js", "../artifacts/tombstones.js"]
 let version = null
 
 /** The index file in a desk's state folder. */
 export function indexDbPath(stateDir) {
-  version ??= SOURCES.reduce((hash, rel) => hash.update(readSource(rel)), createHash("sha256")).digest("hex").slice(0, 12)
+  if (version === null) {
+    const ledger = path.join(deskPluginRoot(), TOMBSTONE_LEDGER_PATH)
+    const hash = SOURCES.reduce((sum, rel) => sum.update(readSource(rel)), createHash("sha256"))
+    version = hash.update(existsSync(ledger) ? readFileSync(ledger) : "").digest("hex").slice(0, 12)
+  }
   return path.join(stateDir, `desk-index-${version}.sqlite`)
 }
 
@@ -47,13 +53,14 @@ export function openDb(deskRoot, opts = {}) {
   }
   const db = new Database(dbPath)
   try {
-    // Sessions share the file: WAL lets them read while one writes, and a writer waits for another's short transaction.
+    // Sessions share the file, and WAL lets them read while one writes. Only creating it waits here; SQLite's wait stops the whole process, so a later write that finds the file busy fails at once and the indexer retries it.
     db.pragma("busy_timeout = 5000")
     db.pragma("journal_mode = WAL")
     db.pragma("synchronous = NORMAL")
     // foreign_keys lets ON DELETE CASCADE actually cascade.
     db.pragma("foreign_keys = ON")
     db.exec(readSource("schema.sql"))
+    db.pragma("busy_timeout = 20")
   } catch (error) {
     // An unreadable database fails on the first pragma, after the handle is open. Windows will not rename or delete a file that is still open, so the quarantine that moves a corrupt index aside would fail while the handle waits for garbage collection.
     try { db.close() } catch { /* the original error is the one to report */ }

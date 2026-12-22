@@ -4,7 +4,7 @@
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 
-const TOMBSTONE_LEDGER_PATH = path.join("artifacts", "tombstones", "tombstones.jsonl")
+export const TOMBSTONE_LEDGER_PATH = path.join("artifacts", "tombstones", "tombstones.jsonl")
 const HASH_RE = /^sha256:[a-f0-9]{64}$/u
 
 /**

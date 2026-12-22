@@ -4,6 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
+import { spawnSync } from "node:child_process"
 
 import { rebuildIndex } from "../../../../../plugins/desk/mcp/src/indexer/index.js"
 import { openDb, closeDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
@@ -239,4 +240,21 @@ test("an edit rewrites only the sections that changed and drops sections that ar
     }
     assert.equal(rows().length, 2, "sections past the end of the shorter file are removed")
   } finally { closeDb(db) }
+})
+
+test("a file dated by its modification time takes its commit's time once Git has one", async () => {
+  const root = await mkRoot()
+  const git = (...args) => assert.equal(spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { env: { ...process.env, GIT_AUTHOR_DATE: "2020-01-02T03:04:05Z" } }).status, 0)
+  git("init", "-q")
+  await w(root, "trackA/task-1/doing.md", "# Doing\n")
+  const updated = () => {
+    const db = openDb(root)
+    try { return db.prepare("SELECT updated_at FROM docs").pluck().get() } finally { closeDb(db) }
+  }
+  await rebuildIndex(root)
+  assert.notEqual(updated().slice(0, 4), "2020")
+  git("add", "trackA")
+  git("commit", "-q", "-m", "doing")
+  await rebuildIndex(root)
+  assert.equal(updated(), "2020-01-02T03:04:05.000Z")
 })

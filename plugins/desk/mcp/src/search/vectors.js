@@ -50,12 +50,20 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
   const save = db.transaction((entries) => {
     for (const [hash, vector] of entries) insert.run(model, hash, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength))
   })
+  // A vector that cannot be read is one Desk does not have: exact words cover its section.
+  const read = (statement, hash) => {
+    try {
+      return statement.get(model, hash)
+    } catch {
+      return undefined
+    }
+  }
   const vectors = {
     has(hash) {
-      return hasStmt.get(model, hash) !== undefined
+      return read(hasStmt, hash) !== undefined
     },
     get(hash) {
-      const row = getStmt.get(model, hash)
+      const row = read(getStmt, hash)
       return row === undefined ? undefined : toFloat32(row.embedding)
     },
     keys() {

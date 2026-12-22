@@ -172,7 +172,8 @@ async function walk(deskRoot, dir, out, signal, exclusionRules, strict) {
   }
 }
 
-async function populateFileUpdatedAt(deskRoot, docs, signal) {
+/** Sets `updated_at` on each of `docs` whose frontmatter gives none: its last commit's time, or its modification time while it has changes Git does not hold. */
+export async function populateFileUpdatedAt(deskRoot, docs, signal) {
   const needingFallback = docs.filter((doc) => doc.frontmatter_updated === null)
   if (needingFallback.length === 0) return
   throwIfAborted(signal)

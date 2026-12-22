@@ -1,5 +1,5 @@
 // Public search tools go to the session's search engine (src/search/engine.js), or to the files before it starts.
-// The indexed backends here rank exact-word results over an index database: the engine's in-memory one, or a
+// The indexed backends here rank exact-word results over an index database: the engine's shared file, or a
 // disposable corpus read straight from the files (src/search/direct-lexical.js). Meaning-based ranking lives in the
 // engine; these rank by BM25, recency, state and the active-iteration pin (util/rank.js).
 

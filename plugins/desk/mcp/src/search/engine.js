@@ -3,7 +3,7 @@
 // index takes in only what changed when the desk changes; vectors are filled in the background, a small batch at a time.
 // Every search answers at once: meaning-based recall adds exact-word matches for whatever is not embedded yet, and says so
 // in one sentence.
-import { watch as watchNative, realpathSync, rmSync } from "node:fs"
+import { watch as watchNative, realpathSync, rmSync, statSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import * as path from "node:path"
 import { openDb, closeDb, indexDbPath } from "../db/init.js"
@@ -90,6 +90,7 @@ export const SEARCH_WORDING = Object.freeze({
   modelFailed: (reason) => `Meaning-based search could not load its model (${reason}); exact-word search is ready, and Desk tries again shortly.`,
   recallPreparing: (pending, total) => `${pending} of ${total} desk sections are still being prepared for meaning-based search, so exact-word matches are included.`,
   recallGettingReady: "Meaning-based search is getting ready, so these results match exact words.",
+  recallFromFiles: "The search index is unavailable, so these results match exact words in the desk's files.",
   oldIndexRemoved: (bytes) => `Desk removed its old search index (${bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`}), which this version no longer uses.`,
 })
 
@@ -113,6 +114,8 @@ export function createSearchEngine(options) {
   const tidying = options.linkedWorktree ? null : tidyRepository(deskRoot)
   const indexFile = indexDbPath(stateDir)
   let db = null
+  let openedFile = null
+  let inMemory = false
   const store = semantic === "unsupported" ? null : openVectorStore(stateDir, MODEL.id)
   let oldIndex = { removed: false, bytes: 0 }
   // Neither rejects: every failure leaves the files for the next start.
@@ -148,23 +151,33 @@ export function createSearchEngine(options) {
   function ensureDb() {
     if (db !== null) return db
     try {
-      db = openDb(deskRoot, { dbPath: indexFile })
+      db = openDb(deskRoot, { dbPath: inMemory ? ":memory:" : indexFile })
+      openedFile = inMemory ? null : fileId()
     } catch (error) {
-      if (/^SQLITE_(?:NOTADB|CORRUPT)$/u.test(error.code)) {
-        discardIndex()
-        db = openDb(deskRoot, { dbPath: indexFile })
-      } else if (/^SQLITE_(?:CANTOPEN|READONLY)$/u.test(error.code)) {
-        // A state folder Desk cannot write to: this session keeps its own index in memory.
-        db = openDb(deskRoot, { dbPath: ":memory:" })
-      } else throw error
+      if (/^SQLITE_(?:NOTADB|CORRUPT)$/u.test(error.code)) discardIndex()
+      else if (!useMemory(error)) throw error
+      db = openDb(deskRoot, { dbPath: inMemory ? ":memory:" : indexFile })
     }
     return db
   }
 
-  // A damaged index holds nothing the desk's files do not: the next read builds it again.
-  function discardIndex() {
+  // In a state folder it cannot write to, this session keeps its own index in memory. True when that is new.
+  function useMemory(error) {
+    if (inMemory || !/^(?:SQLITE_(?:CANTOPEN|READONLY)|EACCES|EPERM|EROFS)$/u.test(error.code)) return false
     closeDb(db)
     db = null
+    built = false
+    return inMemory = true
+  }
+
+  const fileId = () => statSync(indexFile, { bigint: true, throwIfNoEntry: false })?.ino
+
+  // A damaged index holds nothing the desk's files do not: the next read builds it again. A file another session has already put in its place stays.
+  function discardIndex() {
+    const replaced = db !== null && openedFile !== fileId()
+    closeDb(db)
+    db = null
+    if (replaced) return
     try {
       for (const suffix of ["", "-wal", "-shm"]) rmSync(indexFile + suffix, { force: true })
     } catch {
@@ -242,7 +255,8 @@ export function createSearchEngine(options) {
         const scanAll = full || await movesFiles(others)
         const restoring = indexFailure !== null
         const generation = recoveryGeneration
-        const reread = restoring || rereadAll
+        // A busy index or a full disk leaves what is stored sound; after any other failure every file is read again.
+        const reread = rereadAll || (restoring && !/^SQLITE_(?:BUSY|LOCKED|FULL)/u.test(indexFailure))
         await rebuildIndex(deskRoot, {
           db: ensureDb(), tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, ...(scanAll || reread ? {} : { changed: files }),
         })
@@ -258,11 +272,14 @@ export function createSearchEngine(options) {
       } catch (error) {
         dirty = true
         fullScan = true
-        noteFailure(error)
-        throw error
+        if (!/^SQLITE_/u.test(error.code) || !useMemory(error)) {
+          noteFailure(error)
+          throw error
+        }
       } finally {
         refreshing = null
       }
+      if (!built) return refresh()
       // A failure arriving during a tolerant refresh requires a strict read before any caller can use that index.
       if (dirty && indexFailure !== null) return refresh()
       embedInBackground()
@@ -274,6 +291,9 @@ export function createSearchEngine(options) {
   function noteFailure(error) {
     if (!recoverableIndexFailure(error)) return false
     indexFailure = error.code
+    directFiles = false
+    dirty = true
+    fullScan = true
     if (/^SQLITE_(?:NOTADB|CORRUPT)/u.test(error.code)) discardIndex()
     return true
   }
@@ -333,7 +353,9 @@ export function createSearchEngine(options) {
         // A short pause between batches keeps the machine responsive while a whole desk is embedded the first time.
         // Texts that changed during a pass are found by the next pass.
         const textOf = db.prepare("SELECT text FROM chunks WHERE text_hash = ? LIMIT 1").pluck()
-        for (let pending = pendingHashes(); pending.length > 0 && !closed; pending = pendingHashes()) {
+        // One still missing after its pass cannot be stored, so the passes end.
+        for (let pending = pendingHashes(), first = null; pending.length > 0 && !pending.includes(first) && !closed; pending = pendingHashes()) {
+          first = pending[0]
           for (let start = 0; start < pending.length && !closed; start += batchSize) {
             // A section edited away since the pass began has no text left to embed.
             const batch = pending.slice(start, start + batchSize).map((hash) => [hash, textOf.get(hash)]).filter(([, text]) => text !== undefined)
@@ -357,15 +379,18 @@ export function createSearchEngine(options) {
       const backend = request.kind === "timeline" ? indexedTimeline : indexedSearch
       return await backend({ deskRoot, db, input: request, opts: { now: request.now } })
     } catch (error) {
-      if (![undefined, "lexical", "timeline"].includes(request.kind) || !noteFailure(error)) throw error
-      directFiles = false
-      dirty = true
-      fullScan = true
-      const generation = ++recoveryGeneration
-      const result = await directLexicalSearch({ ...request, deskRoot }, { strict: true })
-      if (generation === recoveryGeneration) directFiles = true
-      return result
+      if (![undefined, "lexical", "timeline"].includes(request.kind)) throw error
+      return fromFiles(request, error)
     }
+  }
+
+  // Answers an exact-word request from the desk's files after the index failed with `error`.
+  async function fromFiles(request, error) {
+    if (!noteFailure(error)) throw error
+    const generation = ++recoveryGeneration
+    const result = await directLexicalSearch({ ...request, deskRoot }, { strict: true })
+    if (generation === recoveryGeneration) directFiles = true
+    return result
   }
 
   function sections() {
@@ -408,27 +433,36 @@ export function createSearchEngine(options) {
   }
 
   async function exactWords(text, scope, limit, effectiveNow) {
-    const { results } = await indexedSearch({ deskRoot, db, input: { query: text, scope: scope ?? "all", limit }, opts: { now: effectiveNow } })
-    return results.map(({ score_breakdown, ...result }) => ({ ...result, match: "exact_words" }))
+    return asExactWords(await indexedSearch({ deskRoot, db, input: { query: text, scope: scope ?? "all", limit }, opts: { now: effectiveNow } }))
   }
+  const asExactWords = ({ results }) => results.map(({ score_breakdown, ...result }) => ({ ...result, match: "exact_words" }))
 
   async function recall(request) {
     const topic = String(request.topic ?? "").trim()
     if (!topic) return { topic, results: [], note: "empty topic" }
     const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, 50) : DEFAULT_LIMIT
     const effectiveNow = request.opts?.now ?? now()
+    try {
+      return await recallFromIndex(topic, request.scope, limit, effectiveNow)
+    } catch (error) {
+      const found = await fromFiles({ query: topic, scope: request.scope ?? "all", limit, now: effectiveNow }, error)
+      return { topic, results: asExactWords(found), search_mode: "exact_words", note: SEARCH_WORDING.recallFromFiles }
+    }
+  }
+
+  async function recallFromIndex(topic, scope, limit, effectiveNow) {
     const loading = modelWithin(modelWaitMs)
     await current()
     await loading
     embedInBackground()
     if (model === null) {
-      return { topic, results: await exactWords(topic, request.scope, limit, effectiveNow), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
+      return { topic, results: await exactWords(topic, scope, limit, effectiveNow), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
     }
     scheduleModelUnload()
     // The rankings, fused by reciprocal rank: a document strong on meaning, on exact words and in its file name rises
     // above one strong on only one of them, and exact words also cover sections that have no vector yet.
     const pool = Math.max(limit * 5, 50)
-    const rankings = [rankByMeaning(model.embed(topic), sections(), request.scope, pool, effectiveNow), await exactWords(topic, request.scope, pool, effectiveNow)]
+    const rankings = [rankByMeaning(model.embed(topic), sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow)]
     const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit)
     const { pending, total } = sectionCounts()
     if (pending === 0) return { topic, results, search_mode: "meaning" }
@@ -443,7 +477,13 @@ export function createSearchEngine(options) {
           : "The search index is unavailable; file-based recovery has not succeeded.",
       }
     }
-    const counts = db !== null && built ? sectionCounts() : { total: 0, ready: 0, pending: 0 }
+    let counts = { total: 0, ready: 0, pending: 0 }
+    try {
+      if (db !== null && built) counts = sectionCounts()
+    } catch (error) {
+      if (!noteFailure(error)) throw error
+      return searchStatus()
+    }
     const removed = oldIndex.removed ? { old_index_removed: SEARCH_WORDING.oldIndexRemoved(oldIndex.bytes) } : {}
     if (store === null) return { state: "exact_words_only", message: "Meaning-based search is off for this desk; exact-word search is ready.", ...removed }
     const readyOnDisk = built && counts.pending === 0

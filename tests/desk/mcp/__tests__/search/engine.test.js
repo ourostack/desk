@@ -490,4 +490,52 @@ test("a session that cannot write the desk's state folder keeps its own index in
   await fs.mkdir(indexDbPath(path.join(deskRoot, ".state")), { recursive: true })
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
   assert.deepEqual((await engine.lexical({ query: "soup" })).results.map((result) => result.path), ["food/task-b/task.md"])
+
+  // An index another session made, in a folder this one may only read.
+  const shared = await desk({ "food/task-b/task.md": SOUP })
+  const readOnly = engineFor(t, shared, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  await readOnly.lexical({ query: "soup" })
+  const exec = Database.prototype.exec
+  t.mock.method(Database.prototype, "exec", function (sql) {
+    if (sql === "BEGIN IMMEDIATE" && this.name !== ":memory:") throw Object.assign(new Error("attempt to write a readonly database"), { code: "SQLITE_READONLY" })
+    return exec.call(this, sql)
+  })
+  await writeFile(shared, "food/task-b/task.md", SOUP.replace(/soup/giu, "goulash"))
+  readOnly.noteChange("food/task-b/task.md")
+  assert.deepEqual((await readOnly.lexical({ query: "goulash" })).results.map((result) => result.path), ["food/task-b/task.md"])
+})
+
+test("while another session writes, a write waits its turn without blocking the server, and rereads only the changed file", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  await engine.lexical({ query: "soup" })
+  const other = openDb(deskRoot)
+  t.after(() => closeDb(other))
+  other.exec("BEGIN IMMEDIATE")
+  await writeFile(deskRoot, "food/task-b/task.md", SOUP.replace(/soup/giu, "goulash"))
+  engine.noteChange("food/task-b/task.md")
+  let turns = 0
+  const timer = setInterval(() => { turns += 1; if (turns === 20) other.exec("COMMIT") }, 5)
+  t.after(() => clearInterval(timer))
+  assert.deepEqual((await engine.lexical({ query: "goulash" })).results.map((result) => result.path), ["food/task-b/task.md"])
+  assert.ok(turns >= 20, "the event loop kept running while the write waited")
+  assert.equal(engine.searchStatus().state, "exact_words_only", "waiting is not a failure")
+})
+
+test("damaged vectors leave the shared index alone: searches and recall answer by exact words", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, countingModel())
+  await engine.reindex()
+  await engine.settled()
+  const inode = async () => (await fs.stat(indexDbPath(path.join(deskRoot, ".state")))).ino
+  const before = await inode()
+  const vectors = new Database(path.join(deskRoot, ".state", "desk-vectors.sqlite"))
+  vectors.exec("DROP TABLE vectors")
+  vectors.close()
+  engine.noteChange("food/task-b/task.md")
+  assert.deepEqual((await engine.lexical({ query: "soup" })).results.map((result) => result.path), ["food/task-b/task.md"])
+  assert.equal((await engine.semantic({ kind: "recall", topic: "soup" })).results[0].path, "food/task-b/task.md")
+  await engine.settled()
+  assert.equal(await inode(), before)
+  assert.equal(engine.searchStatus().sections_ready, 0)
 })

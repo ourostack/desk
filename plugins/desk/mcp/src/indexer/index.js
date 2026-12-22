@@ -10,12 +10,14 @@
 import { statSync } from "node:fs"
 import { openDb, closeDb } from "../db/init.js"
 import { isTombstoned, loadTombstoneLedger } from "../artifacts/tombstones.js"
-import { describeFiles, listFiles } from "./discover.js"
+import { describeFiles, listFiles, populateFileUpdatedAt } from "./discover.js"
 import { chunkBody } from "./chunk.js"
 import { chunkTextHash } from "./text-hash.js"
 
-// Documents read, and written, at a time.
+// Documents read at a time, and written in one transaction.
 const BATCH = 500
+const WRITE = 50
+const BUSY_WAIT_MS = 3000
 
 /**
  * Run the indexer against `deskRoot` and return a summary.
@@ -49,18 +51,23 @@ export async function rebuildIndex(deskRoot, opts = {}) {
     throwIfAborted(opts.signal)
     const read = { signal: opts.signal, strict: opts.strict === true }
     const tombstones = await loadTombstoneLedger({ pluginRoot: opts.tombstones?.pluginRoot })
-    const known = new Map(db.prepare("SELECT path, hash, mtime, size FROM docs").all().map((row) => [row.path, row]))
+    const known = new Map(db.prepare("SELECT path, hash, mtime, size, updated_at FROM docs").all().map((row) => [row.path, row]))
     const files = await listFiles(deskRoot, { ...read, changed: opts.changed })
     const found = new Set(files.map((file) => file.path))
     const gone = [...(opts.changed ?? known.keys())].filter((rel) => !found.has(rel))
     const stale = []
+    const undated = []
     for (const file of files) {
       const row = known.get(file.path)
       if (opts.reread || !matches(row, file)) stale.push(file)
       else if (isTombstoned(tombstones, row)) {
         gone.push(file.path)
         summary.docs_tombstoned += 1
-      } else summary.docs_skipped += 1
+      } else {
+        summary.docs_skipped += 1
+        // Dated by its modification time, for want of a commit then: Git may have one by now.
+        if (!opts.changed && row.updated_at === new Date(row.mtime).toISOString()) undated.push({ ...row, frontmatter_updated: null })
+      }
     }
     const stored = db.prepare("SELECT mtime, size FROM docs WHERE path = ?")
     const remove = db.prepare("DELETE FROM docs WHERE path = ? AND mtime = ? AND size = ?")
@@ -77,30 +84,53 @@ export async function rebuildIndex(deskRoot, opts = {}) {
         return false
       })
       const docs = new Map((await describeFiles(deskRoot, batch, read)).map((doc) => [doc.path, doc]))
-      db.transaction(() => {
-        gone.splice(0).forEach(drop)
-        for (const file of batch) {
-          const rel = file.path
-          const doc = docs.get(rel)
-          if (doc && isTombstoned(tombstones, doc)) summary.docs_tombstoned += 1
-          if (!doc || isTombstoned(tombstones, doc)) {
-            drop(rel)
-            continue
+      do {
+        const files = batch.splice(0, WRITE)
+        await write(db, opts.signal, () => {
+          gone.splice(0).forEach(drop)
+          for (const file of files) {
+            const rel = file.path
+            const doc = docs.get(rel)
+            if (doc && isTombstoned(tombstones, doc)) summary.docs_tombstoned += 1
+            if (!doc || isTombstoned(tombstones, doc)) {
+              drop(rel)
+              continue
+            }
+            if ((!opts.reread && matches(stored.get(rel), file)) || changedSince(file)) {
+              summary.docs_skipped += 1
+              continue
+            }
+            indexOneDoc(db, doc, summary)
+            summary.docs_indexed += 1
           }
-          if ((!opts.reread && matches(stored.get(rel), file)) || changedSince(file)) {
-            summary.docs_skipped += 1
-            continue
-          }
-          indexOneDoc(db, doc, summary)
-          summary.docs_indexed += 1
-        }
-      })()
+        })
+      } while (batch.length > 0)
+    }
+    await populateFileUpdatedAt(deskRoot, undated, opts.signal)
+    const dated = undated.filter((doc) => doc.updated_at !== known.get(doc.path).updated_at)
+    if (dated.length > 0) {
+      const date = db.prepare("UPDATE docs SET updated_at = ? WHERE path = ? AND mtime = ? AND size = ?")
+      await write(db, opts.signal, () => dated.forEach((doc) => date.run(doc.updated_at, doc.path, doc.mtime, doc.size)))
     }
   } finally {
     if (ownsDb) closeDb(db)
   }
 
   return summary
+}
+
+// One short transaction. While another session is writing, it waits its turn without holding up this server's other work.
+async function write(db, signal, work) {
+  const giveUp = Date.now() + BUSY_WAIT_MS
+  for (;;) {
+    throwIfAborted(signal)
+    try {
+      return db.transaction(work)()
+    } catch (error) {
+      if (error.code !== "SQLITE_BUSY" || Date.now() > giveUp) throw error
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20 + Math.random() * 80))
+  }
 }
 
 const matches = (row, file) => row?.mtime === file.mtimeMs && row.size === file.size
