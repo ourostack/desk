@@ -1098,6 +1098,49 @@ test("a private pick refused by Git runs again only after that index lock is gon
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
 })
 
+// Workers replaying the same commits write identical objects to one store; on Windows the one that loses the race to finalize an object is
+// refused while the winner's copy lands whole (#3043). Such a step runs again; a refusal whose object never landed, or that keeps coming, stops.
+test("a replay step that lost the race to write an object another worker wrote runs again, and a write that stays refused stops", async () => {
+  const shared = await mkShared()
+  const { origin, desk, elsewhere } = shared
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T12:00:00Z", progress: ["started", "here"] }), "first")
+  await commit(desk, "tasks/b.md", "b\n", "second")
+  const local = git(desk, ["rev-parse", "HEAD"]).trim()
+  const store = git(desk, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]).trim()
+  const refusal = (oid) => ({ status: 128, stdout: "", stderr: `error: unable to write file ${path.join(store, oid.slice(0, 2), oid.slice(2))}: Permission denied\nfatal: cherry-pick failed\n` })
+  const before = bare(origin, ["rev-parse", "main"])
+  const steps = { pick: (args) => args.includes("cherry-pick") && args.at(-1) === local, add: (args) => args.includes("add") && args.includes("--sparse"), continue: (args) => args.includes("cherry-pick") && args.at(-1) === "--continue" }
+
+  for (const [step, oid, refusals, outcome] of [
+    ["pick", "0".repeat(40), 1, { result: "blocked", reason: "replay_failed", unpushed: 2 }],
+    ["pick", local, 6, { result: "blocked", reason: "replay_failed", unpushed: 2 }],
+  ]) {
+    let tries = 0
+    const refuse = (cmd, args, opts) => (steps[step](args) && ++tries ? refusal(oid) : spawnSync(cmd, args, opts))
+    assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, spawnGit: refuse, fileProblem() {} }), outcome)
+    assert.equal(tries, refusals, "a missing object is never retried, and a landed one only a bounded number of times")
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
+    assert.match(readSyncStatus({ root: desk, env: process.env }).error, /git cherry-pick exited 128.*unable to write file/u)
+  }
+
+  const raced = new Set()
+  const loseOnce = (cmd, args, opts) => {
+    const step = Object.keys(steps).find((name) => steps[name](args))
+    if (step && !raced.has(step)) {
+      raced.add(step)
+      return refusal(local)
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, spawnGit: loseOnce, fileProblem() {} }), { result: "ok" })
+  assert.deepEqual([...raced].sort(), ["add", "continue", "pick"])
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "first", "elsewhere", "seed notes", "seed card"])
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+})
+
 test("a failed Git pick is not a content conflict and never publishes a partial replay", async () => {
   const { origin, desk } = await mkDiverged()
   await commit(desk, "notes/remote.md", "local\n", "second")
