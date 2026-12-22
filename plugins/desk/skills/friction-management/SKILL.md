@@ -5,7 +5,7 @@ description: Use to capture friction about how the agent worked or about Desk it
 
 # Friction management
 
-`$DESK/_meta/_friction/` is the cross-track friction log; each track has `<track>/_friction/`. Each entry is a file of its own. Older entries are in `$DESK/_meta/friction.md`, which is still read and archived from but gets no new ones. This skill covers adding entries during real use, reconciling closed issues, and archiving resolved entries in the same commit via `friction_rollup` and `curator` so the log holds only open entries.
+`$DESK/_meta/_friction/` is the cross-track friction log; each track has `<track>/_friction/`. Each entry is a file of its own. Older entries are in `$DESK/_meta/friction.md`, which is still read and archived from but gets no new ones. This skill covers appending new entries during real use, reconciling closed issues, and archiving resolved entries in the same commit via `friction_rollup` and `curator` so the log holds only open entries.
 
 ## What goes on the corkboard
 
