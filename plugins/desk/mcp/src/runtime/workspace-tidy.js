@@ -442,7 +442,7 @@ export async function revokeWorkspaceRelease(resource) {
   return { revoked: true, ...resource }
 }
 
-export async function repairWorkspace({ deskRoot: boundRoot, git = gitDefault, processStart = readProcessStart, signal = process.kill, onDisposition = async () => {}, ...inspection } = {}) {
+export async function repairWorkspace({ deskRoot: boundRoot, git = gitDefault, processStart = readProcessStart, signal = process.kill, onDisposition = async () => {}, ...inspection }) {
   // Resolved once: the inventory's card keys and each receipt's task lookup
   // use the same real path, whichever spelling bound the desk.
   const deskRoot = await canonicalDeskRoot(boundRoot)

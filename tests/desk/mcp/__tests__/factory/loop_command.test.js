@@ -4,7 +4,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, promises as fs } from "node:fs"
+import { mkdtempSync, promises as fs, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
@@ -238,6 +238,13 @@ test("a worker that sees another one start with it steps back", () => scratch(as
   const startOf = async (pid) => { if (pid === process.pid) await otherWorker(root); return null }
   assert.equal(await startWorker(root, { startOf }), null)
   assert.deepEqual(await fs.readdir(path.join(root, "workers")), [String(process.ppid)])
+}))
+
+test("a worker that ends while its record is being read counts as running that once", () => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const other = await otherWorker(root)
+  assert.deepEqual(await runningWorkers(root, { alive: () => { rmSync(other); return true } }), [process.ppid])
+  assert.deepEqual(await runningWorkers(root), [])
 }))
 
 test("the liveness probe answers for this process, for a gone one and for one that may not be signalled", (t) => {

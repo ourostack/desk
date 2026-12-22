@@ -144,7 +144,7 @@ export async function runningWorkers(root, { alive = processAlive, startOf = asy
  * Says this process is a worker, and returns the function that takes it back, or null when another worker is running. It looks, records and
  * looks again, so of two that start together at least one sees the other. Both may step back: the next session or turn end starts one.
  */
-export async function startWorker(root, { alive = processAlive, startOf = readProcessStart } = {}) {
+export async function startWorker(root, { alive = processAlive, startOf = readProcessStart }) {
   const others = async () => (await runningWorkers(root, { alive, startOf })).filter((pid) => pid !== process.pid)
   if ((await others()).length > 0) return null
   const file = path.join(root, "workers", String(process.pid))

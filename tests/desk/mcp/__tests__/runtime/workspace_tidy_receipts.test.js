@@ -356,6 +356,17 @@ test("R3 cleanup requires persisted pending evidence before destructive removal"
   assert.ok((await fs.stat(w.directory)).isDirectory())
 })
 
+test("a release that cannot be put back leaves the worktree, and the first failure is the one reported", async () => {
+  const f = await fixture()
+  const w = await worktree(f)
+  const result = await tidy.repairWorkspace({
+    deskRoot: f.desk,
+    onDisposition: async () => { await fs.unlink(`${w.receipt}.taken`); throw new Error("evidence store unavailable") },
+  })
+  assert.match(result.left[0].reason, /evidence store/)
+  assert.ok((await fs.stat(w.directory)).isDirectory())
+})
+
 test("R2 legacy receipts and mismatched revocation owners remain report-only", async () => {
   const f = await fixture()
   const w = await worktree(f)

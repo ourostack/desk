@@ -382,7 +382,7 @@ test("all inventory budgets and missing Git answers are explicit, including inco
   await fs.mkdir(path.join(f.desk, "deep", "a", "b", "c", "d", "e", "f"), { recursive: true })
   assert.match((await tidy.inspectWorkspace({ deskRoot: f.desk, budgetMs: 5000 })).issues[0], /depth budget/)
   assert.equal((await tidy.inspectWorkspace()).complete, false)
-  assert.equal((await tidy.repairWorkspace()).removed.length, 0)
+  assert.equal((await tidy.repairWorkspace({})).removed.length, 0)
 })
 
 test("tilde paths, remote-only repos and duplicate common directories stay scoped", async () => {
