@@ -371,7 +371,7 @@ test("many agents booting together start one refresh", { skip: !posix }, async (
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
   const results = await Promise.all(Array.from({ length: 12 }, () => runHarness(f, 4000)))
-  const started = results.filter((r) => r.stdout.includes("start:started")).length
+  const started = results.filter((r) => /^start:started$/mu.test(r.stdout)).length
   assert.equal(started, 1, results.map((r) => r.stdout.replace(/\n/gu, " ")).join(" | "))
   assert.equal(await until(() => existsSync(f.log)), true)
   await sleep(300)
