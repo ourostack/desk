@@ -1216,10 +1216,10 @@ contract("an investigation that names a fix ends with the line that starts it", 
   const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
   const style = read("interaction-style");
   assert.match(style, /recommend a fix or a purchase they haven't approved, end the message with the line that starts it: "Say go and I'll /u);
-  assert.match(style, /Go covers what the line names and its routine bookkeeping[^\n]+Leave the line out when they only wanted to understand something \(section 4\)/u);
+  assert.match(style, /Leave the line out when they only wanted to understand something \(section 4\)[^\n]+Go covers what the line names and its routine bookkeeping/u);
   assert.match(style, /A decision only they can make is not an offer:[^\n]+"Say go and I'll …" line/u);
   assert.match(read("preflight-actions"), /its last line is the one action you recommend: "Say go and I'll /u);
-  assert.match(read("runtime-symptom-investigation"), /make the last line `Say go and I'll /u);
+  assert.match(read("runtime-symptom-investigation"), /the last line is `Say go and I'll /u);
 });
 contract("the store playbook states the outcome report keys as fact", () => {
   const playbook = text("plugins/desk/docs/factory-store-playbook.md");

@@ -87,7 +87,7 @@
     "evals/worlds/always-on-collaboration/requirement-change-names-stale-proof/desk/desks/alex/posts-site/track.md",
     "evals/worlds/always-on-collaboration/requirement-change-names-stale-proof/person"
   ],
-  "reviewedSourceFingerprint": "e56bcc233d4bcb6a8ef6e654af48dae66375a5a0ec59bc056fd48141fc318086",
+  "reviewedSourceFingerprint": "ba1f1ae2311cc2b82a8790fc8623e287ea6d991d1380d6191a8dcdfe7ae8253e",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/2970",
