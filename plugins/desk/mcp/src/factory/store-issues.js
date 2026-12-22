@@ -157,6 +157,7 @@ export async function fileOnce(client, issue, known) {
   try {
     const first = await issueWithMarker(client, known)
     if (first?.number < number) {
+      await client.createComment(number, `Duplicate of #${first.number}`)
       await client.updateIssue(number, { state: "closed", state_reason: "duplicate" })
       return { result: "known", url: first.url }
     }

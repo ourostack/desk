@@ -458,14 +458,11 @@ async function updateProtected(root, file, change, { platform, env, runner }) {
   const windowsBatch = []
   await ensureDirChain(path.dirname(file), root, platform, windowsBatch)
   await sweepStaleTmp(path.dirname(file))
-  let created = false
-  const written = updateFileSync(file, (text) => {
-    created = text === null
-    return change(text)
-  }, { mode: OWNER_FILE_MODE, newestWins: true })
+  const written = updateFileSync(file, change, { mode: OWNER_FILE_MODE, newestWins: true })
   if (written === null) return null
   await protectLeafFile(file, platform, NAMING)
-  if (platform === "win32") await protectWindowsPaths([...windowsBatch, { path: file, kind: "file", created }], { env, runner, label: NAMING.label })
+  // What a swap puts in place is always a new file.
+  if (platform === "win32") await protectWindowsPaths([...windowsBatch, { path: file, kind: "file", created: true }], { env, runner, label: NAMING.label })
   return written
 }
 
@@ -642,7 +639,17 @@ export async function updateMarker(env, name, change, { platform = process.platf
   const root = await factoryStateRoot(env, { platform, runner, deskRoot })
   const file = path.join(root, "markers", name)
   const directory = await protectMarkerDirectory(root, { env, platform, runner })
-  const readable = await readMarkerAt(file, directory, { env, platform, runner }).then((marker) => marker !== null, (error) => error.code === "ENOENT")
+  let readable = false
+  // Another capture may replace the marker while it is being checked: it is read again then.
+  for (let tries = 20, again = true; again && tries > 0; tries -= 1) {
+    again = false
+    try {
+      readable = (await readMarkerAt(file, directory, { env, platform, runner })) !== null
+    } catch (error) {
+      readable = error.code === "ENOENT"
+      again = error.message === "marker_changed"
+    }
+  }
   let next = null
   await updateProtected(root, file, (text) => {
     next = change(text === null ? null : readable ? markerIn(text, name) : undefined)
