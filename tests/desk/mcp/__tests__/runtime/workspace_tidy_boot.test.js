@@ -85,11 +85,7 @@ test("boot check queues a detached repair, returns without waiting, and records 
   // Each Git call in a repair has a 2 s limit. On a loaded machine one can run out, and the repair then records an honest incomplete report (an issue, or a leftover whose reason is the failed Git call) that the next session start's repair replaces. Only that outcome is repaired again, a bounded number of times; any other report is asserted as it is.
   for (let attempt = 1; attempt <= INCOMPLETE_REPAIR_RETRIES && inspectionFailed(report); attempt += 1) {
     t.diagnostic(`repair ${attempt} could not finish inspecting on a loaded machine (${JSON.stringify({ issues: report.issues, left: report.left.map((entry) => entry.reason) })}); repairing again as the next session start would`)
-    let result
-    do {
-      result = await runRepair(f.desk)
-      if (result.busy) await new Promise((resolve) => setTimeout(resolve, 100))
-    } while (result.busy)
+    await runRepair(f.desk)
     report = await readReport(reportPath)
   }
   assert.equal(report?.left.length, 1)
@@ -171,17 +167,6 @@ test("the complete boot check has a deadline even when launching repair stalls",
   t.mock.timers.tick(1)
   await pending
   assert.equal(result, "")
-})
-
-test("existing repair locks expose the exact pending resource without stealing it", async () => {
-  const f = await fixture()
-  const file = reportPathFor(f.desk, git(f.desk, "rev-parse", "--absolute-git-dir"))
-  await fs.writeFile(`${file}.lock`, "another-owner")
-  const result = await runRepair(f.desk)
-  assert.equal(result.busy, true)
-  assert.equal(await fs.readFile(`${file}.lock`, "utf8"), "another-owner")
-  const line = await readBootDetails({ host: "copilot", env: f.env, sessionFolder: f.desk, launch: async () => {} })
-  assert.match(line, /repair lock/)
 })
 
 for (const host of ["copilot", "claude"]) test(`R5 actual ${host} hook process cancels its stalled inspection child before the whole-check budget`, async (t) => {
@@ -404,20 +389,10 @@ test("a Copilot session folder that is a symlink alias of the bound desk is not 
   assert.equal(launched.length, 1)
 })
 
-test("boot lock I/O failures and a slow report read do not authorize late launch", async (t) => {
+test("a slow report read does not authorize a late launch", async (t) => {
   const f = await fixture()
   const common = git(f.desk, "rev-parse", "--absolute-git-dir")
   const file = reportPathFor(f.desk, common)
-  const lstat = fs.lstat.bind(fs)
-  const mock = t.mock.method(fs, "lstat", (candidate) => candidate === `${file}.lock`
-    ? Promise.reject(Object.assign(new Error("lock denied"), { code: "EACCES" })) : lstat(candidate))
-  assert.match(await readBootDetails({ host: "claude", env: f.env, launch: async () => {} }), /lock unreadable/)
-  mock.mock.restore()
-  const open = fs.open.bind(fs)
-  const denied = t.mock.method(fs, "open", (candidate, ...args) => candidate === `${file}.lock`
-    ? Promise.reject(Object.assign(new Error("lock access denied"), { code: "EACCES" })) : open(candidate, ...args))
-  await assert.rejects(runRepair(f.desk), /access denied/)
-  denied.mock.restore()
   await fs.writeFile(file, JSON.stringify({ root: f.desk, removed: [], left: [], issues: [] }))
   const read = fs.readFile.bind(fs)
   let release
@@ -439,18 +414,6 @@ test("boot lock I/O failures and a slow report read do not authorize late launch
   await new Promise((resolve) => setTimeout(resolve, 25))
   assert.equal(launched, false)
   delayed.mock.restore()
-})
-
-test("repair never removes a root lock replaced by another exact owner", async (t) => {
-  const f = await fixture()
-  const file = reportPathFor(f.desk, git(f.desk, "rev-parse", "--absolute-git-dir"))
-  const rename = fs.rename.bind(fs)
-  t.mock.method(fs, "rename", async (source, target) => {
-    await rename(source, target)
-    if (target === file) await fs.writeFile(`${file}.lock`, JSON.stringify({ token: "new-owner" }))
-  })
-  await runRepair(f.desk)
-  assert.equal(JSON.parse(await fs.readFile(`${file}.lock`, "utf8")).token, "new-owner")
 })
 
 test("whole-check cancellation suppresses launch when inventory resolves late", async (t) => {

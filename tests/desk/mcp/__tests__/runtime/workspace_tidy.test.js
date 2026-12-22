@@ -12,7 +12,6 @@ import { TIDY_GIT_TIMEOUT_MS } from "../../../../../plugins/desk/mcp/src/runtime
 import { serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { pathToFileURL } from "node:url"
 import { dispositionRecord, mergeTidyEvidence } from "../../../../../plugins/desk/mcp/src/runtime/workspace-evidence.js"
-import { withWorkspaceClaim } from "../../../../../plugins/desk/mcp/src/runtime/workspace-claim.js"
 import { acknowledgeRepair, readReport, reportPath, runBootChecks, runRepair } from "../../../../../plugins/desk/hooks/lib/boot-checks.cjs"
 import { different } from "../_file_identity.js"
 import { fixture, git, moduleUrl, readStartWithRetry, squashFixture, tidy, tidyInspectionGit, worktree } from "./_workspace_tidy_fixture.js"
@@ -383,7 +382,7 @@ test("all inventory budgets and missing Git answers are explicit, including inco
   await fs.mkdir(path.join(f.desk, "deep", "a", "b", "c", "d", "e", "f"), { recursive: true })
   assert.match((await tidy.inspectWorkspace({ deskRoot: f.desk, budgetMs: 5000 })).issues[0], /depth budget/)
   assert.equal((await tidy.inspectWorkspace()).complete, false)
-  assert.equal((await tidy.repairWorkspace()).removed.length, 0)
+  assert.equal((await tidy.repairWorkspace({})).removed.length, 0)
 })
 
 test("tilde paths, remote-only repos and duplicate common directories stay scoped", async () => {

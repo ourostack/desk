@@ -8,6 +8,18 @@ import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 
+// Linux counts nanoseconds spent runnable but waiting for a CPU in the second field.
+// Read on the answering thread so a worker's wait never counts against this call.
+function runQueueMs() {
+  if (process.platform !== "linux") return null
+  try {
+    const match = /^\d+\s+(\d+)\s+\d+\s*$/u.exec(readFileSync("/proc/thread-self/schedstat", "utf8"))
+    return match ? Number(match[1]) / 1e6 : null
+  } catch {
+    return null
+  }
+}
+
 const [seam, marker, phase = "rootStatus"] = process.argv.slice(2)
 // Written whole, by rename, so a reader never sees an empty or partial marker.
 const record = (value) => {
@@ -53,6 +65,22 @@ const handle = await main({
   admissionKickoffMs: 0, runtimeInspector: null,
   runtimeImporter: async () => server,
 })
+const callTool = handle.session.callTool
+handle.session.callTool = async (request) => {
+  const start = performance.now()
+  const cpu = process.cpuUsage()
+  const loop = performance.eventLoopUtilization()
+  const before = runQueueMs()
+  const result = await callTool(request)
+  const after = runQueueMs()
+  const elapsedMs = performance.now() - start
+  const { user, system } = process.cpuUsage(cpu)
+  const { active, idle } = performance.eventLoopUtilization(loop)
+  // Keep the measurement on its own test reply, even if shutdown fails before the IPC report.
+  const dispatch = { elapsedMs, runQueueMs: before === null || after === null ? null : after - before,
+    cpuMs: (user + system) / 1000, activeMs: active, idleMs: idle }
+  return { ...result, _meta: { ...result._meta, dispatch } }
+}
 await handle.closed
 // A successfully closed session cannot leave status readers.
 if (children.size !== 0) {

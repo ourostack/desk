@@ -1,17 +1,22 @@
 // What the loop worker leaves behind about itself, and the mark a reset status file leaves.
 //
 // The worker's own outcome of every run is `status.json.loop.worker = { at, result, since }` (`since` is when the current result
-// started, so a lock held for hours shows its age). When the status file cannot be written, the same three fields go to
+// started, so a worker busy for hours shows its age). When the status file cannot be written, the same three fields go to
 // `locks/loop-worker.state.json`. Both hold a code and two times, nothing else. The session-start line and the health record read them here.
 //
 // A damaged `status.json` is moved aside by the reader as `status.json.corrupt-json-<n>` and read as empty, which would reset the
 // evaluator's daily cap. The moved-aside file is the durable mark: a UTC day on which one was set aside is a spent day for the evaluator.
 // `ctime` is the time of the rename, which is when the status was reset; the later of it and `mtime` is used.
+//
+// While it runs, a worker also keeps `workers/<its process id>`, which says when its process started. It holds nothing: it only tells other
+// workers and the kick that somebody is already on the queue. One whose process has ended is removed by whoever reads it next.
 
 import { readdirSync, statSync, readFileSync } from "node:fs"
 import { promises as fsp } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
+
+import { readProcessStart } from "../readiness/process-start.js"
 
 export const WORKER_STATE_FILE = "loop-worker.state.json"
 const ASIDE_NAME = /^status\.json\.corrupt-json-[0-9]+$/u
@@ -72,7 +77,7 @@ export function readWorker(status, root) {
   return fallback !== null && Date.parse(fallback.at) > Date.parse(stored.at) ? fallback : stored
 }
 
-/** Writes the worker's outcome: into the status through `updateStatusImpl`, else into the small file beside the lock. Never throws. */
+/** Writes the worker's outcome: into the status through `updateStatusImpl`, else into a small file. Never throws. */
 export async function recordWorker(env, root, result, at, updateStatusImpl) {
   try {
     await updateStatusImpl(env, (current) => {
@@ -81,7 +86,7 @@ export async function recordWorker(env, root, result, at, updateStatusImpl) {
     })
     return
   } catch {
-    // Fall through to the file beside the lock.
+    // Fall through to the small file.
   }
   try {
     const dir = path.join(root, "locks")
@@ -93,4 +98,60 @@ export async function recordWorker(env, root, result, at, updateStatusImpl) {
   } catch {
     // Nowhere to write: the printed line is all there is.
   }
+}
+
+/** An existence probe of one process id: signal 0 delivers nothing. A process that may not be signalled exists. */
+export function processAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === "EPERM"
+  }
+}
+
+/**
+ * The process ids of the workers running now. `startOf(pid)` tells a process from a later one with the same id; the kick leaves it out, because
+ * reading it can take seconds on Windows and the next worker reads it anyway.
+ */
+export async function runningWorkers(root, { alive = processAlive, startOf = async () => null } = {}) {
+  const dir = path.join(root, "workers")
+  let names
+  try {
+    names = await fsp.readdir(dir)
+  } catch (error) {
+    if (error.code === "ENOENT") return []
+    throw error
+  }
+  const running = []
+  for (const name of names) {
+    const pid = Number(name)
+    const file = path.join(dir, name)
+    if (alive(pid)) {
+      const recorded = await fsp.readFile(file, "utf8").catch(() => "")
+      const now = await startOf(pid)
+      if (recorded === "" || now === null || now === recorded) {
+        running.push(pid)
+        continue
+      }
+    }
+    await fsp.rm(file, { force: true })
+  }
+  return running
+}
+
+/**
+ * Says this process is a worker, and returns the function that takes it back, or null when another worker is running. It looks, records and
+ * looks again, so of two that start together at least one sees the other. Both may step back: the next session or turn end starts one.
+ */
+export async function startWorker(root, { alive = processAlive, startOf = readProcessStart }) {
+  const others = async () => (await runningWorkers(root, { alive, startOf })).filter((pid) => pid !== process.pid)
+  if ((await others()).length > 0) return null
+  const file = path.join(root, "workers", String(process.pid))
+  const stop = () => fsp.rm(file, { force: true })
+  await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+  await fsp.writeFile(file, (await startOf(process.pid)) ?? "", { mode: 0o600 })
+  if ((await others()).length === 0) return stop
+  await stop()
+  return null
 }

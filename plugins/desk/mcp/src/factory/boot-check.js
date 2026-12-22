@@ -380,7 +380,7 @@ export function loopWorkerLine({ env = process.env, now = Date.now() } = {}) {
   const dir = factoryStateDir(env)
   const worker = readWorker(readState(path.join(dir, "status.json"), {}), dir)
   if (worker === null) return ""
-  if (worker.result === "busy") return `Factory loop: has not run for ${Math.max(0, Math.floor((now - Date.parse(worker.since)) / HOUR_MS))} hours because another worker holds the lock`
+  if (worker.result === "busy") return `Factory loop: has not run for ${Math.max(0, Math.floor((now - Date.parse(worker.since)) / HOUR_MS))} hours because another worker is running`
   if (worker.result === "status_reset" || worker.result === "status_unavailable") return "Factory loop: stopped because its status file was damaged and was set aside; the evaluator rests for the rest of that UTC day"
   if (worker.result === "budget_spent") return "Factory loop: the last run used its whole time budget before every step started"
   return ""
