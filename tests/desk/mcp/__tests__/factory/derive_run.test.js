@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { factoryStateRoot, gitBlobSha, listMarkers, markDelivered, markRetracting, readJobsIndex, setJobsForFile, readStatus, setConsent, writeMarker, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { updateStatus, factoryStateRoot, gitBlobSha, listMarkers, markDelivered, markRetracting, readJobsIndex, setJobsForFile, readStatus, setConsent, writeMarker, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { LIMITS, validateLocalFacts } from "../../../../../plugins/desk/mcp/src/factory/schema.js"
 import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
 import { deliver, formatReturn, sign } from "../../../../../plugins/desk/mcp/src/factory/outcome.js"
@@ -356,6 +356,15 @@ test("two derivations of one session at once leave facts that go with their rece
   for (const { result } of results) assert.ok(["skipped", "written"].includes(result), result)
   // The next one derives again only if the receipt is not the one those facts came with, and then nothing is left to do.
   await deriveMarker(ctx.env, marker)
+  assert.equal((await deriveMarker(ctx.env, marker)).result, "skipped")
+  const facts = path.join(await factoryStateRoot(ctx.env), "outbox/ourostack__factory", `${marker.host}-${ID}.json`)
+  await fs.appendFile(facts, " ")
+  assert.equal((await deriveMarker(ctx.env, marker)).result, "written", "facts another run wrote do not go with this receipt")
+  // A receipt from before facts were named in it still counts.
+  await updateStatus(ctx.env, (status) => {
+    for (const receipt of Object.values(status.derivations)) delete receipt.facts
+    return status
+  })
   assert.equal((await deriveMarker(ctx.env, marker)).result, "skipped")
 }))
 

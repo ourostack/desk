@@ -314,19 +314,10 @@ async function syncFolder(io, dir) {
 async function putRecord(io, root, name, valid, target, bytes) {
   const file = path.join(root, name)
   updateFileSync(file, (text) => {
-    const held = parsed(text, valid)
-    return held !== null && held.epoch === target.epoch && held.revision >= target.revision ? null : bytes
+    const held = JSON.parse(text)
+    return valid(held) && held.epoch === target.epoch && held.revision >= target.revision ? null : bytes
   }, { rename: io.rename })
   await protectLeafFile(file, io.platform, NAMING)
-}
-
-function parsed(text, valid) {
-  try {
-    const value = JSON.parse(text)
-    return valid(value) ? value : null
-  } catch {
-    return null
-  }
 }
 
 // One of the two files: `missing`, `invalid` (unreadable, not the shape, a symlink or hard link) or `ok` with its value, bytes and hash.

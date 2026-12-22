@@ -577,12 +577,8 @@ const isMarkerNamed = (marker, name) => validMarker(marker) && name === `${marke
 
 /** The marker `text` holds, or undefined when it holds none for the session `name` names. */
 function markerIn(text, name) {
-  try {
-    const marker = JSON.parse(text)
-    return isMarkerNamed(marker, name) ? marker : undefined
-  } catch {
-    return undefined
-  }
+  const marker = JSON.parse(text)
+  return isMarkerNamed(marker, name) ? marker : undefined
 }
 
 async function readMarkerAt(file, directory, { env, platform, runner }) {

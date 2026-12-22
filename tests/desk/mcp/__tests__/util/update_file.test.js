@@ -105,8 +105,13 @@ updateFileSync(${JSON.stringify(file)}, (text) => text + "lost\\n", { rename })`
   for (const name of left()) for (const each of [...readdirSync(path.join(dir, name)).map((entry) => path.join(dir, name, entry)), path.join(dir, name)]) utimesSync(each, old, old)
   mkdirSync(path.join(dir, "notes.tmp"))
   utimesSync(path.join(dir, "notes.tmp"), old, old)
+  // A change that is still young keeps the old folder it waits in.
+  const waiting = successor(path.join(dir, "third"), "")
+  mkdirSync(waiting)
+  writeFileSync(path.join(waiting, "young"), "")
+  utimesSync(waiting, old, old)
   updateFileSync(path.join(dir, "other"), add("old"))
-  assert.deepEqual(readdirSync(dir).sort(), [".git", "list", "notes.tmp", "other"])
+  assert.deepEqual(readdirSync(dir).sort(), [".git", "list", "notes.tmp", "other", path.basename(waiting)])
   assert.equal(readFileSync(file, "utf8"), "now\n")
 })
 
