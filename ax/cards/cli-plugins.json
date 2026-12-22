@@ -925,7 +925,7 @@
       "when": "A wake runner's one stable entry for the drains CLI: it fetches the released Desk and runs drains.js with the arguments given",
       "effect": "write",
       "errors": [
-        { "code": "fetch-failed", "means": "GitHub could not be reached or the fetch failed, so the last published copy of Desk runs; one line goes to stderr and resolve.log.", "fix": "Nothing is needed unless the line repeats; check network access to github.com." },
+        { "code": "fetch-failed", "means": "The release fetch failed. The last complete copy runs, and stderr and resolve.log name the failure and the commit in use.", "fix": "The next poll tries again. If the error repeats, check the cause in resolve.log and run git ls-remote <release-source> refs/heads/release to check access." },
         { "code": "release-unresolved", "means": "No released Desk could be resolved from the cache and there is no last good path, so it exits 1 without running anything.", "fix": "Check the line's reason, run a Desk update or restore access to github.com, then start the runner again." }
       ]
     },

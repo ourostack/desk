@@ -10,7 +10,7 @@
 // This file must stay standalone: the installed copy has no neighbours to import.
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -64,9 +64,23 @@ export const makeGit = (spawn = spawnSync, env = process.env, exists = existsSyn
 
 const runGit = makeGit()
 
+// Only fixed Git and OS phrases can go into resolve.log. The rest of a line can include paths, URLs and credentials.
+const GIT_PROBLEM = /^(?:(?:fatal|error): )?(?:hardlink (?:different from source|cannot be checked)|failed to (?:copy file|create link|iterate over|unlink|initialize sparse-checkout)|unable to (?:access|checkout working tree|write new index file)|could not create work tree dir|authentication failed|remote transport reported error|spawn(?:Sync)? git (?:ENOENT|EACCES|EPERM|ETIMEDOUT|ENOBUFS))\b/iu
+const GIT_REASON = /(?:^|: )(Permission denied|No such file or directory|No space left on device|File exists|Invalid argument|Could not resolve host|Failed to connect|Connection timed out|The requested URL returned error: [45][0-9]{2})\b/iu
+
+function gitFailure(args, { status, stderr, error }) {
+  const lines = String(stderr ?? "").split(/[\r\n]+/u).map((line) => line.trim())
+  const line = lines.find((text) => /^(?:fatal|error):/iu.test(text)) ?? lines.find((text) => text && !/^(?:warning|hint):/iu.test(text)) ?? error?.message ?? ""
+  const reason = [GIT_PROBLEM.exec(line)?.[0], GIT_REASON.exec(line)?.[1]].filter(Boolean).join(": ")
+  const command = args[0] === "-C" ? args[2] : args[0]
+  if (command !== "clone" && (reason || !line)) return reason || "git failed"
+  const failure = Number.isInteger(status) ? `git ${command} exited ${status}` : `git ${command} failed`
+  return [failure, reason].filter(Boolean).join(": ")
+}
+
 function gitOut(git, args, timeout) {
   const result = git(args, timeout)
-  if (result.status !== 0) throw new Error(String(result.stderr ?? "").trim().split("\n")[0] || result.error?.message || "git failed")
+  if (result.status !== 0) throw new Error(gitFailure(args, result))
   return String(result.stdout).trim()
 }
 
@@ -88,14 +102,19 @@ function snapshot(dir, release) {
 }
 
 function currentCopy(dir) {
+  let stamp
   try {
-    const release = readFileSync(path.join(dir, "last-fetch"), "utf8").trim()
+    // A peer can replace last-fetch between reads. Its new timestamp must never make the old commit look fresh.
+    stamp = openSync(path.join(dir, "last-fetch"), "r")
+    const release = readFileSync(stamp, "utf8").trim()
     if (!COMMIT.test(release)) return null
     const copy = snapshot(dir, release)
-    return existsSync(copy.root) ? copy : null
+    return existsSync(copy.root) ? { ...copy, checkedAt: fstatSync(stamp).mtimeMs } : null
   } catch (error) {
     if (error.code === "ENOENT") return null
     throw error
+  } finally {
+    if (stamp !== undefined) closeSync(stamp)
   }
 }
 
@@ -109,7 +128,8 @@ function publishRelease({ dir, url, git }) {
     try {
       rmSync(staging, { recursive: true, force: true })
       mkdirSync(path.dirname(staging), { recursive: true })
-      gitOut(git, ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--branch", "release", "--sparse", "--no-tags", url, staging], FETCH_MS)
+      // Use the regular transport even for a local path. Concurrent Windows clones can fail Git's hardlink check.
+      gitOut(git, ["clone", "--quiet", "--no-local", "--depth", "1", "--filter=blob:none", "--branch", "release", "--sparse", "--no-tags", url, staging], FETCH_MS)
       gitOut(git, ["-C", staging, "sparse-checkout", "set", "plugins/desk"], FETCH_MS)
       // The branch may have moved since it was asked about, so the copy is named by what was cloned.
       const cloned = gitOut(git, ["-C", staging, "rev-parse", "HEAD"], PROBE_MS)
@@ -168,7 +188,7 @@ function latestCopy({ dir, url, git, now, runner }) {
   const current = currentCopy(dir)
   if (current) {
     // Windows can stamp a file a moment ahead of the clock.
-    if (Math.abs(now() - statSync(path.join(dir, "last-fetch")).mtimeMs) < FRESH_MS) return current
+    if (Math.abs(now() - current.checkedAt) < FRESH_MS) return current
   }
   try {
     const copy = publishRelease({ dir, url, git })

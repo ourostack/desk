@@ -448,6 +448,7 @@ test("runners that find a new release together all run it, with no stray line an
   assert.equal(readFileSync(path.join(dir, "releases", release, "plugins", "desk", "mcp", "scripts", "drains.js"), "utf8"), `// 3.2.123\n${body}`)
   assert.equal(existsSync(path.join(dir, "releases", release, ".git")), false)
   assert.deepEqual(readdirSync(path.join(dir, "releases")).filter((name) => name.endsWith(".tmp")), [])
+  assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".tmp")), [])
   assert.deepEqual(readdirSync(path.join(dir, "runners")), [])
   assert.equal(existsSync(path.join(dir, "resolve.log")), false)
   utimesSync(path.join(dir, "last-fetch"), old, old)
