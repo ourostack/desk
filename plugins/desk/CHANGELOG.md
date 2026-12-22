@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1395 — 2026-12-22
+
+`task_archive` now finishes on a desk other sessions are committing to. It used to stop with "HEAD changed after preflight" whenever any commit landed while it worked, so a big task folder on a busy desk might never archive, or could be left moved but not committed. It now carries on past a commit that left the archived task, its track card and the links it rewrites alone. It still refuses when a commit changed one of those or the desk switched branches.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1394 — 2026-12-22
 
 On Windows, saving several personal lessons at once could fail because one call still had `LESSONS.md` open when another tried to replace it. Desk now closes each read before another call can write.
