@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.1405 — 2026-12-22
+
+Each friction entry is now a file of its own, so two sessions noting friction at the same moment, on one computer or on two, never write to the same file or meet a merge conflict in it. `friction_add` writes to `_meta/_friction/`, or to the track's `_friction/` folder, and names the file by its date, its title and a hash of its text.
+
+Archiving an entry moves its file into the `_archive/` folder beside it. Older entries in `_meta/friction.md` and in shared track files stay where they are: they are still searched, counted and archived, one file per entry, and nothing needs migrating.
+
+On Windows, two sessions changing one of the factory's own files at the same moment no longer trip over each other. A new file now gets its access rules while it waits, before it takes the old one's place. Until now it got them just after, so another session could meet it first, refuse it, and take a healthy session marker for a damaged one, which could lose what the marker had recorded.
+
+When Git times out while listing pending commits but exits with status zero, Desk now retries the read once. If Git still can’t list the commits, Desk keeps the count unknown and won’t replay or push an incomplete list.
+
+The factory loop no longer waits without end on the record of a worker that has ended, when another process has since taken its process id and the record names no start time to tell them apart. Such a record counts for a day, longer than any worker runs. Then the next worker removes it and runs, and session start says that this happened.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1404 — 2026-12-22
 
 Before an app or site is built, the lead now walks every flow as a new person, decides where private data lives, and asks what else is missing (sign-in, block and report, sources, telemetry, accessibility). Before release, a fresh agent reviews how it feels on a phone-size simulator.

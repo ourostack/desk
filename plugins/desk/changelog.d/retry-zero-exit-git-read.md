@@ -1,1 +1,0 @@
-When Git times out while listing pending commits but exits with status zero, Desk now retries the read once. If Git still can’t list the commits, Desk keeps the count unknown and won’t replay or push an incomplete list.
