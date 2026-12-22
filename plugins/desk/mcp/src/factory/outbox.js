@@ -102,7 +102,7 @@ import {
 } from "./os-protect.js"
 import { EXACT, lstatExactIfPresent, sameFile } from "../util/file-identity.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
-import { updateFileSync } from "../util/update-file.js"
+import { readTextSync, updateFileSync } from "../util/update-file.js"
 import { freshVisibility } from "./desk-visibility.js"
 import { OWNER_SOURCE, REPO_SOURCE } from "./repo-name.js"
 import { assertWindowsAclAvailable, protectWindowsPaths } from "./windows-acl.js"
@@ -359,7 +359,9 @@ async function readJsonFileSafe(file, fallback, platform, isValid = isPlainObjec
   const stat = await lstatIfPresent(file, NAMING)
   if (stat === null) return fallback
   await protectLeafFile(file, platform, NAMING)
-  const text = await fsp.readFile(file, "utf8")
+  // Open and closed in one step: Windows refuses a write in this process while a read of its own is still open.
+  const text = readTextSync(file)
+  if (text === null) return fallback
   let parsed
   try {
     parsed = JSON.parse(text)
@@ -445,7 +447,7 @@ async function listRegularFiles(dir, pattern) {
   for (const name of await listDirSafe(dir)) {
     if (!pattern.test(name)) continue
     const stat = await lstatIfPresent(path.join(dir, name), NAMING)
-    if (stat !== null && stat.isFile() && stat.nlink === 1) kept.push(name)
+    if (stat !== null && stat.isFile() && stat.nlink <= 1) kept.push(name)
   }
   return kept
 }
@@ -647,7 +649,7 @@ export async function updateMarker(env, name, change, { platform = process.platf
       readable = (await readMarkerAt(file, directory, { env, platform, runner })) !== null
     } catch (error) {
       readable = error.code === "ENOENT"
-      again = error.message === "marker_changed"
+      again = ["marker_changed", "metadata_unreadable"].includes(error.message)
     }
   }
   let next = null
@@ -1539,7 +1541,7 @@ export async function listTaskContextJobs(env, store) {
 async function readProtectedBytes(file) {
   if ((await lstatIfPresent(file, NAMING)) === null) return null
   await protectLeafFile(file, process.platform, NAMING)
-  return fsp.readFile(file)
+  return readFileSync(file)
 }
 
 /**

@@ -3,8 +3,9 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, promises as fsNative } from "node:fs"
+import fsSync, { existsSync, promises as fsNative } from "node:fs"
 import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
 import { join, sep } from "node:path"
 import { osEnv } from "../_os_env.js"
 import { factoryStateRoot, readStatus, requestEvaluation, setConsent, taskContextPath, updateStatus, updateTaskContextState, writeLocalFacts, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
@@ -1038,19 +1039,26 @@ test("requested work holds the normal evaluator lock across both phases and trac
   assert.equal(existsSync(lockFile), false)
 })
 
+// Runs `after(to)` once a rename has put a file in place, before anything else in the process goes on.
+function afterRename(t, after) {
+  const rename = fsSync.renameSync
+  t.mock.method(fsSync, "renameSync", (from, to) => {
+    rename(from, to)
+    after(String(to))
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+}
+
 test("a private evidence change between requested phases blocks privacy", async (t) => {
   const f = await fixture()
   const job = "1".padStart(32, "0")
   const stateFile = await taskContextPath(f.env, STORE, job, "state.json")
-  const original = fsNative.rename.bind(fsNative)
   let changed = false
-  t.mock.method(fsNative, "rename", async (from, to, ...args) => {
-    const result = await original(from, to, ...args)
-    if (String(to) === stateFile && !changed && JSON.parse(await readFile(stateFile)).phase === "privacy") {
-      changed = true
-      await writeFile(f.entries[0].logPath, "actual newer evidence\n")
-    }
-    return result
+  afterRename(t, (to) => {
+    if (to !== stateFile || changed || JSON.parse(fsSync.readFileSync(stateFile)).phase !== "privacy") return
+    changed = true
+    fsSync.writeFileSync(f.entries[0].logPath, "actual newer evidence\n")
   })
   const result = await runner.runRequestedTaskContext(f.env, { ...f.options, store: STORE, job })
   assert.equal(changed, true)
@@ -1064,18 +1072,13 @@ test("model-writable state cannot replenish a requested phase slot", async (t) =
   const f = await fixture()
   const job = "1".padStart(32, "0")
   const stateFile = await taskContextPath(f.env, STORE, job, "state.json")
-  const original = fsNative.rename.bind(fsNative)
   let changed = false
-  t.mock.method(fsNative, "rename", async (from, to, ...args) => {
-    const result = await original(from, to, ...args)
-    if (String(to) === stateFile && !changed) {
-      const state = JSON.parse(await readFile(stateFile))
-      if (state.phase === "privacy") {
-        changed = true
-        await writeFile(stateFile, json({ ...state, phase: "candidate", attempts: { candidate: 0, privacy: 0 }, last_attempts: {} }))
-      }
-    }
-    return result
+  afterRename(t, (to) => {
+    if (to !== stateFile || changed) return
+    const state = JSON.parse(fsSync.readFileSync(stateFile))
+    if (state.phase !== "privacy") return
+    changed = true
+    fsSync.writeFileSync(stateFile, json({ ...state, phase: "candidate", attempts: { candidate: 0, privacy: 0 }, last_attempts: {} }))
   })
   const result = await runner.runRequestedTaskContext(f.env, { ...f.options, store: STORE, job })
   assert.equal(changed, true)
@@ -1205,7 +1208,6 @@ test("requested child bookkeeping drains before releasing the evaluator lock", a
   const statusFile = join(await factoryStateRoot(f.env), "status.json")
   const originalWrite = fsNative.writeFile.bind(fsNative)
   const originalRemove = fsNative.rm.bind(fsNative)
-  const originalRename = fsNative.rename.bind(fsNative)
   let releaseWrite, enteredWrite, sawRelease, reachedReady
   const blocked = new Promise(resolve => { releaseWrite = resolve })
   const entered = new Promise(resolve => { enteredWrite = resolve })
@@ -1230,10 +1232,8 @@ test("requested child bookkeeping drains before releasing the evaluator lock", a
     }
     return originalRemove(file, ...args)
   })
-  t.mock.method(fsNative, "rename", async (from, to, ...args) => {
-    const result = await originalRename(from, to, ...args)
-    if (String(to) === statusFile && JSON.parse(await readFile(statusFile)).requested_context?.ready === true) reachedReady()
-    return result
+  afterRename(t, (to) => {
+    if (to === statusFile && JSON.parse(fsSync.readFileSync(statusFile)).requested_context?.ready === true) reachedReady()
   })
   const request = runner.runRequestedTaskContext(f.env, {
     ...f.options, store: STORE, job: "1".padStart(32, "0"),

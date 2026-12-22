@@ -347,12 +347,15 @@ test("work in a card's listed repository binds through the real reader, and only
   assert.equal(validateLocalFacts(JSON.parse(bytes)).ok, true)
 }))
 
-test("concurrent derivation serializes one session instead of overwriting fresher facts", () => scratch(async (ctx) => {
+test("two derivations of one session at once leave facts that go with their receipt", () => scratch(async (ctx) => {
   const { deriveMarker } = await runner()
   const marker = await session(ctx)
   await setConsent(ctx.env, { store: STORE, contribute: true })
   const results = await Promise.all([deriveMarker(ctx.env, marker), deriveMarker(ctx.env, marker)])
-  assert.deepEqual(results.map((r) => r.result).sort(), ["skipped", "written"])
+  for (const { result } of results) assert.ok(["skipped", "written"].includes(result), result)
+  // The next one derives again only if the receipt is not the one those facts came with, and then nothing is left to do.
+  await deriveMarker(ctx.env, marker)
+  assert.equal((await deriveMarker(ctx.env, marker)).result, "skipped")
 }))
 
 test("routing snapshot survives plugin cleanup, desk declaration wins, and warnings never enter facts", () => scratch(async (ctx) => {

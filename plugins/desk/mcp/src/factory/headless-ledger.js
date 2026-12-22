@@ -55,7 +55,7 @@ import * as path from "node:path"
 import { MAX_HEADLESS_JOBS_PER_DAY } from "./headless.js"
 import { listStatusAside, statusResetDay } from "./loop-worker-state.js"
 import { lstatIfPresent, protectLeafFile } from "./os-protect.js"
-import { updateFileSync } from "../util/update-file.js"
+import { readTextSync, updateFileSync } from "../util/update-file.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
 
 export const LEDGER_FILE = "agent-launch-ledger.json"
@@ -335,7 +335,7 @@ async function readRecord(io, root, name, valid) {
   try {
     if ((await lstatIfPresent(file, NAMING)) === null) return { state: "missing" }
     await protectLeafFile(file, io.platform, NAMING)
-    const bytes = await fsp.readFile(file, "utf8")
+    const bytes = readTextSync(file)
     const value = JSON.parse(bytes)
     return valid(value) ? { state: "ok", value, sha: sha256(bytes) } : { state: "invalid" }
   } catch {
