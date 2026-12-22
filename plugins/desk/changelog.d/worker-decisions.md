@@ -1,0 +1,1 @@
+Workers now use the remaining authorized option and explain why, without asking again about a choice you ruled out. If promised information is still missing after other work, they use the default you approved. When they really are blocked, they report what they checked and what they still need.

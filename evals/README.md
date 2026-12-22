@@ -40,6 +40,12 @@ Tool requests retain their complete arguments in the transcript and judge eviden
 
 Add scenarios from observed regressions, not to inflate counts.
 
+## Worker decisions
+
+Run `node scripts/skill-evals.cjs run worker-decisions --keep <directory>` to check how workers handle an earlier handoff marked blocked. The prompts request `session-start` so the suite tests decisions after startup, not skill discovery. In each raw trace, check that `session.skills_loaded` names this checkout's `plugins/desk/skills/session-start/SKILL.md` and that the matching skill call succeeded before the work began.
+
+The worker writes local files from a synthetic parcel list. Held-out tests check the results. The same brief runs with and without a route notice: check the tool order as well as the files to see when the worker checked for the reply. Separate cases with no authorized default or missing clearance require the tally alone and a concrete blocker.
+
 ## Core meeting capture
 
 `core-meeting-capture.json` exercises receipt-only publication, useful recording stills, excluded private screens, unknown multipart clocks, and absent, unavailable or irrelevant video. Its inputs are synthetic. Run fresh-context no-guidance controls before guided samples; manually inspect each output for invented decisions, progress, pixels and completion. Simulated adapter plans prove instruction-following only, not actual media retrieval or visual inspection.
