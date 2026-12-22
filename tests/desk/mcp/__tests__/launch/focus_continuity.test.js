@@ -29,13 +29,13 @@ function alive(pid) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function waitFor(check, what, deadlineMs = 15000) {
+async function waitFor(check, what, deadlineMs = 15000, intervalMs = 25) {
   const deadline = Date.now() + deadlineMs
   for (;;) {
     const value = check()
     if (value) return value
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await sleep(25)
+    await sleep(intervalMs)
   }
 }
 
@@ -76,16 +76,22 @@ test("task_update wakes the idle child and appends each log entry once without a
   t.after(() => h.session.close())
   git(h.fixture.desk, "config", "user.name", "Desk Test")
   git(h.fixture.desk, "config", "user.email", "desk-test@example.invalid")
-  assert.equal((await h.session.call("task_focus", harbor)).isError, false)
-  const file = path.join(h.fixture.desk, harbor.track, harbor.slug, "log.md")
-  for (const log of ["Ferry departed", "Ferry arrived"]) {
+  const relative = "ops/harbor-lights/log.md"
+  const file = path.join(h.fixture.desk, relative)
+  const entries = ["Ferry departed", "Ferry arrived"]
+  for (const [index, log] of entries.entries()) {
+    if (index === 1) assert.equal((await h.session.call("task_focus", harbor)).isError, false)
     const pid = h.servers().at(-1).pid
     await waitFor(() => !alive(pid), "the idle child to end")
     const result = await h.session.call("task_update", { ...harbor, log })
     assert.equal(result.payload.status, "logged", JSON.stringify(result.payload))
     assert.notEqual(h.servers().at(-1).pid, pid)
-    assert.equal(readFileSync(file, "utf8").split(log).length - 1, 1)
+    const text = readFileSync(file, "utf8")
+    for (const entry of entries.slice(0, index + 1)) assert.equal(text.split(entry).length - 1, 1)
   }
+  const blob = git(h.fixture.desk, "hash-object", relative)
+  await waitFor(() => git(h.fixture.origin, "ls-tree", "main", relative).includes(blob), "the logged bytes on origin/main", 60000, 500)
+  assert.equal(git(h.fixture.desk, "rev-parse", `HEAD:${relative}`), blob)
 })
 
 // The product files and card bytes, by hash, so a failure names the file and not 30 MB of model weights. The search index's SQLite files and the downloaded embedding model are runtime cache that a server may touch at any time, so they alone are left out.

@@ -1035,11 +1035,11 @@ export function createDeskSession(deps) {
       const requirement = toolRequirement(name)
       let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : GATE_WAIT_MS
       let startupDestination
-      // On an idle restart the proxy can release a write while startup is running. Decide how to
-      // revalidate only after it settles: deciding now would queue another full admission.
-      if (requirement === "write" && !context.startupDone && admission.running) {
+      // Without a focus handoff the write can be the first message to start admission.
+      // Start or join it before choosing the fresh check, so we don't queue a second full admission.
+      if (requirement === "write" && !context.startupDone) {
         const deadline = Date.now() + waitMs
-        await admission.idle({ waitMs, signal })
+        await admission.refresh({ waitMs, signal })
         waitMs = deadline - Date.now()
         if (signal?.aborted) return cancelled(name)
         if (disposed || !context.startupDone || waitMs <= 0) return pendingRefusal(name)
@@ -1108,6 +1108,14 @@ export function createDeskSession(deps) {
       return degradedResult(name, { ...admission.snapshot().diagnostic, state: admission.snapshot().state, ...writeBranchProblem(branch) }, REQUIREMENT_TEXT.write)
     }
     if (signal?.aborted || disposed) return cancelled(name)
+    // The HEAD watcher can revoke the branch while Git is still returning its earlier answer.
+    if (!requirementMet("write", context)) {
+      return jsonResult({
+        status: "degraded", state: admission.snapshot().state, tool: name, code: "state_branch_unverified",
+        summary: `Desk lost confirmation of the branch while checking ${name}.`,
+        fix: "Call desk_status to verify the branch before retrying. No operation was dispatched.",
+      }, true)
+    }
     return runtimeCall(name, input, signal, undefined, requestId)
   }
 

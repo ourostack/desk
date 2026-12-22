@@ -6,11 +6,13 @@ import { EventEmitter } from "node:events"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, watch as nativeWatch } from "node:fs"
 import * as path from "node:path"
 import { ActivationFailure } from "../../../../../plugins/desk/mcp/src/activation/failures.js"
+import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { createDeskSession, createFocusHolder, requirementMet, toolRequirement, watchGitHead } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { mkTempRoot } from "../_temp_roots.js"
-import { makeGitDesk, git as fixtureGit, writeFile } from "./_admission_fixtures.js"
+import { isolatedEnv } from "../launch/_mcp_handshake.js"
+import { makeGitDesk, git as fixtureGit, writeActivation, writeFile } from "./_admission_fixtures.js"
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 async function waitUntil(predicate) {
@@ -1511,6 +1513,49 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
   assert.match(refused.fix, /still admitting/u)
 })
 
+test("without a focus handoff, the first write refuses a binding that changes while loading the runtime", async (t) => {
+  const { task_update } = await import("../../../../../plugins/desk/mcp/src/tools/task.js")
+  const fixture = await makeGitDesk()
+  const other = path.join(fixture.root, "other")
+  fixtureGit(fixture.root, "clone", fixture.origin, other)
+  for (const root of [fixture.desk, other]) {
+    fixtureGit(root, "config", "user.name", "Desk Test")
+    fixtureGit(root, "config", "user.email", "desk-test@example.invalid")
+  }
+  const args = { activationConfig: writeActivation(fixture) }
+  const env = isolatedEnv(fixture, { DESK: undefined })
+  const runtime = fakeRuntime({ callTool: async (call) => {
+    const result = await task_update({ ...call, schedulePush() {} })
+    return { content: [{ type: "text", text: JSON.stringify(result) }] }
+  } })
+  const { session } = await makeSession(t, {
+    args, env,
+    resolveInputs: () => resolveAdmissionInputs({ args, env, homeDir: fixture.home, cwd: fixture.root }),
+    loadRuntime: async () => {
+      writeActivation({ ...fixture, desk: other })
+      return { runtimeServer: runtime, runtimeStatus: {} }
+    },
+  })
+  const snapshot = () => [fixture.desk, other].map((root) => ({
+    head: fixtureGit(root, "rev-parse", "HEAD"),
+    card: readFileSync(path.join(root, "ops/harbor-lights/task.md"), "utf8"),
+  }))
+  const before = snapshot()
+  // The proxy replays initialize but no tools/list or focus restore, so this call starts admission.
+  const result = await session.callTool({ name: "task_update", input: { ...harbor, note: "Ferry departed" } })
+  assert.deepEqual(snapshot(), before)
+  assert.equal(result.isError, true)
+  assert.equal(payload(result).code, "destination_changed", JSON.stringify(result))
+  assert.match(payload(result).fix, /no operation was dispatched/iu)
+  const next = await session.callTool({ name: "task_update", input: { ...harbor, note: "Second ferry arrived" } })
+  assert.equal(payload(next).status, "updated", JSON.stringify(next))
+  const after = snapshot()
+  assert.deepEqual(after[0], before[0])
+  assert.equal(fixtureGit(other, "rev-parse", "HEAD^"), before[1].head)
+  assert.match(after[1].card, /Second ferry arrived/u)
+  assert.equal(fixtureGit(other, "show", "HEAD:ops/harbor-lights/task.md"), after[1].card.trim())
+})
+
 test("a write during startup checks the destination again without waiting for a second full admission", async (t) => {
   const loading = Promise.withResolvers()
   const slow = Promise.withResolvers()
@@ -1598,6 +1643,36 @@ test("cancellation before a call or while its branch check runs prevents dispatc
   assert.equal(payload(await update()).code, "cancelled")
   assert.equal(payload(await update()).code, "cancelled")
   assert.deepEqual(runtime.calls, [])
+})
+
+test("HEAD revocation during the last Git check prevents an already admitted write", async (t) => {
+  const h = headMemory()
+  const state = { branch: "main" }
+  const scripted = scriptedGit(state)
+  let changed
+  const { session, runtime } = await makeSession(t, {
+    inputs: { stateBranch: "main" }, headIO: h.io,
+    watch: (_dir, _options, callback) => { changed = callback; return quietWatch() },
+    git: async (options) => {
+      const reply = scripted(options)
+      if (session.context.startupDone && state.branch === "main" && options.args.join(" ") === "rev-parse --verify --quiet HEAD") {
+        state.branch = "feature"
+        h.state.text = "ref: refs/heads/feature\n"
+        h.state.inode += 1n
+        changed("rename", "HEAD")
+        await waitUntil(() => !session.context.stateBranch.ok)
+      }
+      return reply
+    },
+  })
+  await session.start()
+  const result = await session.callTool({ name: "task_update", input: { ...harbor, log: "Ferry departed" } })
+  assert.deepEqual(runtime.calls, [])
+  assert.equal(result.isError, true)
+  assert.equal(payload(result).code, "state_branch_unverified")
+  assert.match(payload(result).fix, /no operation was dispatched/iu)
+  await session.admission.idle()
+  assert.equal(session.admission.snapshot().code, "state_branch_mismatch")
 })
 
 test("a cancellation after dispatch cannot replace or replay an uncertain write", async (t) => {
@@ -1732,6 +1807,7 @@ test("a cancellation or an expired startup budget beats a late background attemp
     const refresh = session.admission.refresh
     session.admission.refresh = async (options) => {
       const snapshot = await refresh(options)
+      if (!options.fresh) return snapshot
       // The call has finished its own check but hasn't reached the front of the queue.
       queueMicrotask(() => queueMicrotask(() => {
         if (cancel) controller.abort()
