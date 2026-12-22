@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1422 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1322, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1421 — 2026-12-22
 
 An issue drain whose session the Copilot app will no longer resume now gets a successor instead of stalling. The app answers such a send with `history_preserved` and loses it, so the drain used to resend every poll and fail forever. Desk now treats 3 of these failures in a row, spanning at least 15 minutes with no delivery between, like an archived session: it starts a successor that inherits the waiting events, and that successor's first wake says the old session may already have seen them. One failure on its own, or any other error, changes nothing, and `status` shows the count while it builds ([docs/issue-drains.md](docs/issue-drains.md)).
