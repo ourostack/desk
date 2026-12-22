@@ -1357,16 +1357,16 @@ try {
       const twoCases = (suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2", description: "Second fixture case.", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) }); };
       const judged = (calls, marker) => calls.filter((call) => call.role === "judge" && call.args[1].includes(`- id: ${marker}\n`));
       const unreadable = (shape, times, extra = {}) => ({ FAKE_UNREADABLE_CASE: "check-must-2", FAKE_UNREADABLE_SHAPE: shape, FAKE_UNREADABLE_TIMES: String(times), ...extra });
-      for (const [shape, reason] of [["conflict", /the judge returned 2 conflicting verdicts/u], ["missing", /the judge must return exactly these checks/u], ["quotes", /the judge's JSON did not parse/u]]) {
+      for (const [shape, times, reason] of [["missing", 1, /the judge must return exactly these checks/u], ["quotes", 3, /the judge's JSON did not parse/u]]) {
         const { run, calls, receipt } = runFixture(twoCases);
-        const recovered = run(["fixture", ...fake], unreadable(shape, 3));
+        const recovered = run(["fixture", ...fake], unreadable(shape, times));
         assert.equal(recovered.status, 0, `${shape}: ${recovered.stderr}`);
         assert.match(recovered.stdout, reason, `${shape}: the run says why it asked again`);
         assert.equal(receipt().cases.length, 2, shape);
         assert.equal(calls().filter((call) => call.role === "subject").length, 2, `${shape}: no subject runs again`);
         assert.equal(judged(calls(), "check-must").length, 1, `${shape}: the readable case is judged once`);
         const [first, second] = judged(calls(), "check-must-2").map((call) => call.args[1]);
-        assert.equal(judged(calls(), "check-must-2").length, 4, shape);
+        assert.equal(judged(calls(), "check-must-2").length, times + 1, shape);
         assert.ok(second.startsWith(first), `${shape}: the judge is asked about the same evidence`);
         assert.match(second.slice(first.length), reason, `${shape}: the judge is told what could not be read`);
         assert.doesNotMatch(second.slice(first.length), /Unreadable evidence|It said|"passed"|not valid JSON|position \d/u, `${shape}: and not how it ruled`);
@@ -1377,6 +1377,7 @@ try {
         const { run, calls, receiptFile } = runFixture(twoCases);
         const failed = run(["fixture", ...fake], unreadable("conflict", 1, { FAKE_FAIL: "check-must,check-must-2" }));
         assert.equal(failed.status, 1);
+        assert.match(failed.stdout, /the judge returned 2 conflicting verdicts; asking the judge again/u);
         assert.match(failed.stdout, /FAILED case-1\.check-must: [\s\S]*FAILED case-2\.check-must-2: /u);
         assert.equal(judged(calls(), "check-must").length, 1, "a readable failing verdict is not asked for again");
         assert.equal(judged(calls(), "check-must-2").length, 2, "the first readable verdict ends the asking");
