@@ -493,15 +493,15 @@ function touchedPaths(git, commits) {
   return [...new Set(listed.stdout.split("\0").filter((file) => file !== ""))]
 }
 
-// Check both sides of an archive move, including sibling files. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
+// Check both sides of an archive move, including sibling files. `files` can name the task folder itself or the files in it. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
 export function protectedArchivePaths(git, revision, files, prefix, changedCards = []) {
   const paths = new Set(files)
   const cards = new Set(changedCards)
   for (const file of paths) {
     const source = file.replace("/_archive/", "/")
     if (source === file || !paths.has(source)) continue
-    const folder = /^(?:desks\/[^/]+\/)?[^/]+\/[^/]+\//u.exec(source.slice(prefix.length))
-    if (folder) cards.add(`${prefix}${folder[0]}task.md`)
+    const folder = /^(?:desks\/[^/]+\/)?[^/]+\/[^/]+(?=\/|$)/u.exec(source.slice(prefix.length))
+    if (folder) cards.add(`${prefix}${folder[0]}/task.md`)
   }
   const blocked = []
   for (const card of cards) {

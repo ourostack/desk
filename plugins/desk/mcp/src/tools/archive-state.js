@@ -187,7 +187,7 @@ function publishExpected(git, files, expected, message) {
     { windowsHide: true, encoding: "utf8", timeout: 10000, input })
   if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
-  git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+  git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
   const entries = indexEntries(git.root, paths, git.spawnGit)
   if (!indexMatches(entries, expected))
     return { status: "failed", reason: "the staged archive differs from the admitted entries; no commit was attempted", route_around: differsRoute(git, paths, message) }

@@ -68,6 +68,30 @@ test("a task folder too big for one command line or 1 MB of Git output is archiv
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
+test("a large archive whose commit fails is finished by the route it returns, from Desk's record of the change",async () => {
+  const f = await archiveFixture()
+  for (let n = 0; n < 200; n += 1) await fs.writeFile(path.join(f.source,`evidence-${n}.txt`),`${n}\n`)
+  git(f.root,"add","--",sourceRelative)
+  git(f.root,"commit","-q","-m","evidence")
+  const before = git(f.root,"rev-parse","HEAD")
+  const spawnGit = failedGit((args) => args.includes("commit-tree"),failed)
+  const result = await task_archive({ deskRoot:f.root,input:{track:"t",slug:"mode-proof"},spawnGit,schedulePush:() => {} })
+  assert.equal(result.status,"archive_pending",JSON.stringify(result))
+  assert.equal(git(f.root,"rev-parse","HEAD"),before)
+  const route = result.route_around
+  assert.ok(JSON.stringify(route).length < 16_000,"the route names the change instead of listing its files")
+  const run = ([command,...args]) => spawnSync(command,args,{ encoding:"utf8" })
+  const [check,finish] = route.steps.map((step) => step.argv)
+  assert.equal(run(check).status,3)
+  const finished = run(finish)
+  assert.equal(finished.status,0,finished.stdout + finished.stderr)
+  const [clean,subject] = route.committed_locally_when.argv.map(run)
+  assert.equal(clean.status,0)
+  assert.equal(subject.stdout.trim(),"task_archive: t/mode-proof")
+  assert.equal(git(f.root,"ls-tree","-r","--name-only","HEAD","--",sourceRelative),"")
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
 test("a file changed between its check and its hashing is refused when an interrupted archive resumes",async () => {
   const f = await archiveFixture(), later = path.join(f.source,"later.txt")
   await fs.writeFile(later,"committed\n")

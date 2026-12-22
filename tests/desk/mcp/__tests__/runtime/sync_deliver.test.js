@@ -137,8 +137,9 @@ test("publication checks a crew task once and distinguishes missing cards from u
   const files = [file, `${folder}/_archive/input/task.md`, `${folder}/input/a`, `${folder}/_archive/input/a`,
     `${folder}/legacy/file`, `${folder}/_archive/legacy/file`, "nested/docs/one.md", "nested/docs/_archive/one.md"]
   const read = args => ({ status: 0, stdout: git(root, args) })
+  const folders = [`${folder}/input`, `${folder}/_archive/input`]
   for (const run of [read, args => args[0] === "show" ? { status: 1 } : read(args)]) {
-    assert.deepEqual(protectedArchivePaths(run, "HEAD", files, "nested/").map(item => item.card), [file])
+    for (const named of [files, folders]) assert.deepEqual(protectedArchivePaths(run, "HEAD", named, "nested/").map(item => item.card), [file])
   }
 })
 

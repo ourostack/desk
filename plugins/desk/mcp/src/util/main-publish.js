@@ -26,7 +26,7 @@ import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
-import { commitIndexPaths } from "./git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
 import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -167,7 +167,7 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
     // locally, through the same hook/CAS path as every index write, so archive can qualify its companions against HEAD.
     const branch = git(["symbolic-ref", "--short", "-q", "HEAD"])
     const local = branch.status === 0 && branch.stdout.trim() !== ""
-      ? commitIndexPaths(root, relPaths, entries, message, spawnGit, branch.stdout.trim())
+      ? commitIndexPaths(root, relPaths, entries, message, spawnGit, branch.stdout.trim(), { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
       : { ok: false, stderr: "The checkout branch could not be read" }
     if (local.ok) return {
       ok: true, stderr: "", published: true, commit: receipt,
