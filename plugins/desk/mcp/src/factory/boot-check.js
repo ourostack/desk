@@ -392,7 +392,7 @@ export function loopWorkerLine({ env = process.env, now = Date.now() } = {}) {
   if (worker === null) return held
   if (worker.result === "busy") return `Factory loop: has not run for ${Math.max(0, Math.floor((now - Date.parse(worker.since)) / HOUR_MS))} hours because another worker is running`
   if (worker.result === "status_reset" || worker.result === "status_unavailable") return "Factory loop: stopped because its status file was damaged and was set aside; the next run goes on with a new one"
-  if (worker.result === "stale_worker_removed") return "Factory loop: runs again; it had waited on the record of a worker that ended over a day ago, which is now removed"
+  if (worker.result === "owner_unknown") return "Factory loop: the last run found work recorded by a process whose start time cannot be read. It did not wait for that process, so if it was a live run, some work was done twice"
   if (worker.result === "budget_spent") return "Factory loop: the last run used its whole time budget before every step started"
   return held
 }

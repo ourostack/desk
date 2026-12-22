@@ -93,16 +93,23 @@ export function processAlive(pid) {
   }
 }
 
-// A worker ends itself within six hours (`loop-worker.js`: its budget, the facts scan's allowance and the grace).
-const LONGEST_WORKER_MS = 24 * 60 * 60 * 1000
+/**
+ * What this machine can tell about the process that recorded `{ pid, start }`: `running`, `ended` (it is gone, or a later process has its id), or
+ * `unknown` when a process has that id and a start time is missing on either side. Only `running` holds anything. A reader that meets `unknown`
+ * goes on and says so, because the id may since have gone to a process that never ends.
+ */
+export async function ownerState({ pid, start }, { alive = processAlive, startOf = readProcessStart }) {
+  if (!alive(pid)) return "ended"
+  const now = typeof start === "string" && start !== "" ? await startOf(pid) : null
+  if (now === null) return "unknown"
+  return now === start ? "running" : "ended"
+}
 
 /**
- * The process ids of the workers running now. `startOf(pid)` tells a process from a later one with the same id; the kick leaves it out, because
- * reading it can take seconds on Windows and the next worker reads it anyway. Where a start time is missing on either side, the process id alone
- * counts for a day, longer than any worker runs: after that some other process has the id. `onStale(pid)` hears of such a record, which is then
- * removed; without it the record stays for the next worker, which says so.
+ * The process ids of the other workers seen running now. The record of one that ended is removed; an `unknown` one stays, for a reader that can
+ * tell, and `onUnknownOwner` hears of it.
  */
-export async function runningWorkers(root, { alive = processAlive, startOf = async () => null, onStale = null } = {}) {
+export async function runningWorkers(root, { onUnknownOwner = () => {}, ...seams } = {}) {
   const dir = path.join(root, "workers")
   let names
   try {
@@ -114,21 +121,12 @@ export async function runningWorkers(root, { alive = processAlive, startOf = asy
   const running = []
   for (const name of names) {
     const pid = Number(name)
+    if (pid === process.pid) continue
     const file = path.join(dir, name)
-    if (alive(pid)) {
-      const recorded = await fsp.readFile(file, "utf8").catch(() => "")
-      const now = await startOf(pid)
-      const unconfirmed = recorded === "" || now === null
-      const written = await fsp.stat(file).then((info) => info.mtimeMs, () => Date.now())
-      const stale = unconfirmed && Date.now() - written > LONGEST_WORKER_MS
-      if (!stale && (unconfirmed || now === recorded)) {
-        running.push(pid)
-        continue
-      }
-      if (stale && onStale === null) continue
-      if (stale) onStale(pid)
-    }
-    await fsp.rm(file, { force: true })
+    const state = await ownerState({ pid, start: await fsp.readFile(file, "utf8").catch(() => "") }, seams)
+    if (state === "running") running.push(pid)
+    else if (state === "unknown") onUnknownOwner()
+    else await fsp.rm(file, { force: true })
   }
   return running
 }
@@ -137,14 +135,14 @@ export async function runningWorkers(root, { alive = processAlive, startOf = asy
  * Says this process is a worker, and returns the function that takes it back, or null when another worker is running. It looks, records and
  * looks again, so of two that start together at least one sees the other. Both may step back: the next session or turn end starts one.
  */
-export async function startWorker(root, { alive = processAlive, startOf = readProcessStart, onStale }) {
-  const others = async () => (await runningWorkers(root, { alive, startOf, onStale })).filter((pid) => pid !== process.pid)
-  if ((await others()).length > 0) return null
+export async function startWorker(root, { startOf = readProcessStart, ...seams } = {}) {
+  const alone = async () => (await runningWorkers(root, { startOf, ...seams })).length === 0
+  if (!(await alone())) return null
   const file = path.join(root, "workers", String(process.pid))
   const stop = () => fsp.rm(file, { force: true })
   await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
   await fsp.writeFile(file, (await startOf(process.pid)) ?? "", { mode: 0o600 })
-  if ((await others()).length === 0) return stop
+  if (await alone()) return stop
   await stop()
   return null
 }

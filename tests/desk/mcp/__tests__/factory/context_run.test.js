@@ -22,6 +22,7 @@ import { hostname } from "node:os"
 import { loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { BURST_LAUNCHES, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
 import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
+import { readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { DatabaseSync } from "node:sqlite"
 
 const runner = await import("../../../../../plugins/desk/mcp/src/factory/context-run.js").catch((error) => {
@@ -1430,7 +1431,7 @@ for (const damage of ["input", "state"]) {
     await assert.rejects(listContextWork(f.env, { store: STORE }), /context_(?:input_missing|state_invalid)/u)
     const workers = join(await factoryStateRoot(f.env), "workers")
     await mkdir(workers)
-    await writeFile(join(workers, String(process.pid)), "")
+    await writeFile(join(workers, String(process.ppid)), await readProcessStart(process.ppid))
     const second = await kickLoop(f.env, { now: NOW, scope, spawn: () => assert.fail("a worker is running") })
     assert.equal(second.kicked, false)
     assert.equal(second.reason, "worker_running")

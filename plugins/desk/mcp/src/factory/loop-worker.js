@@ -10,7 +10,7 @@
 //
 // Safe and detached:
 //   - A worker that finds another one running on this machine answers `busy` (`startWorker`), because the queue is the machine's. Nothing
-//     is held: a record nobody can confirm stops counting after a day (recorded as `stale_worker_removed`), and should two ever run at once, each job is still claimed by one of them. Nothing is ever matched by name or signalled.
+//     is held for a worker or a claim whose process cannot be told from a later one: this run goes on and records `owner_unknown`. Nothing is ever matched by name or signalled.
 //   - A fixed time budget: no step starts after `LOOP_BUDGET_MS` (20 minutes); the evaluator step gets a deadline
 //     that leaves `LATER_STEPS_RESERVE_MS` for the later steps; and the process ends itself at the budget plus
 //     `CEILING_GRACE_MS` if a step hangs. The evaluator's facts scan is left out of that budget: the step asks
@@ -124,7 +124,7 @@ const STEPS = Object.freeze([
   {
     name: "evaluate", newWorkAt: newestRequestAt,
     due: async (status, now, newWorkAt, env) => evaluateDue(status, now, { newWorkAt }) || await contextEvaluationDue(env, status, now),
-    run: (env, ctx, impls) => impls.evaluate(env, { pluginVersion: ctx.pluginVersion, now: ctx.now, deadline: ctx.agentDeadline(), deskRoot: ctx.deskRoot, maxRuns: 1, extendDeadline: ctx.extendDeadline }),
+    run: (env, ctx, impls) => impls.evaluate(env, { pluginVersion: ctx.pluginVersion, now: ctx.now, deadline: ctx.agentDeadline(), deskRoot: ctx.deskRoot, maxRuns: 1, extendDeadline: ctx.extendDeadline, onUnknownOwner: ctx.onUnknownOwner }),
   },
   { name: "mirror", run: (env, ctx, impls) => impls.mirror(env, { deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, now: ctx.now }) },
   { name: "reconcile", run: (env, ctx, impls) => impls.reconcile(env, { now: ctx.now, desks: [ctx.deskRoot], personPrefix: ctx.personPrefix }) },
@@ -165,8 +165,9 @@ export async function runLoopWorker(env, {
   if (root === null) return answer("no_factory_state")
   // A desk that has not opted in stays silent: nothing is recorded, so no health line or card follows from it.
   if (!hasContributingStore(env)) return answer("no_consenting_store")
-  let staleRecord = false
-  const stop = await startWorker(root, { alive, onStale: () => { staleRecord = true } })
+  let unknownOwner = false
+  const onUnknownOwner = () => { unknownOwner = true }
+  const stop = await startWorker(root, { alive, onUnknownOwner })
   if (stop === null) return ended(answer("busy"))
 
   const started = clock()
@@ -192,6 +193,7 @@ export async function runLoopWorker(env, {
     // The agent steps' deadline: the budget, moved by any facts-scan time granted so far, less the later steps' reserve.
     agentDeadline: () => new Date(started + budgetMs + extension - LATER_STEPS_RESERVE_MS),
     extendDeadline,
+    onUnknownOwner,
   }
   const outcome = answer("completed")
   // A status file that the reader moves aside and reads as empty must not look like a machine that never ran: this run stops there.
@@ -236,8 +238,8 @@ export async function runLoopWorker(env, {
       outcome.steps[step.name] = read.result
     }
     if (stopped !== null) outcome.result = stopped
-    // Session start tells the person that an ended worker's record had kept the loop from running.
-    await ended(staleRecord && stopped === null ? { ...outcome, result: "stale_worker_removed" } : outcome)
+    // Session start tells the person that this run went on beside a process it could not identify.
+    await ended(unknownOwner && stopped === null ? { ...outcome, result: "owner_unknown" } : outcome)
   } finally {
     clearTimeout(ceiling)
     await stop()

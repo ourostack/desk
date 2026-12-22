@@ -20,6 +20,7 @@ import {
 } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
 import { factoryStateRoot, requestEvaluation, updateStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const MINUTE = 60 * 1000
@@ -112,9 +113,9 @@ test("a loop worker that is running is left alone, and one that crashed holds no
   const workers = path.join(await factoryStateRoot(env), "workers")
   await fs.mkdir(workers)
   assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })
-  await fs.writeFile(path.join(workers, String(process.pid)), "")
+  await fs.writeFile(path.join(workers, String(process.ppid)), await readProcessStart(process.ppid))
   assert.deepEqual(await evaluationKickDue(env), { due: false, reason: "worker_running" })
-  await fs.rm(path.join(workers, String(process.pid)))
+  await fs.rm(path.join(workers, String(process.ppid)))
   await fs.writeFile(path.join(workers, String(spawnSync(process.execPath, ["-e", ""]).pid)), "")
   assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })
 }))

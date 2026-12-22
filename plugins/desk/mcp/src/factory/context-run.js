@@ -16,7 +16,7 @@ import {
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { dueStep } from "./loop-status.js"
-import { CLAIM_SEAMS, asStep, claimEnded, claimIn } from "./run-claim.js"
+import { CLAIM_SEAMS, asStep, claimIn, claimStands } from "./run-claim.js"
 import { PATTERNS } from "./schema.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
@@ -36,11 +36,11 @@ function due(work) {
   return Number.isSafeInteger(attempts) && attempts < 3
 }
 
-// Whether no step runs this work now; `ended` is the step whose claim on it was seen to have ended.
+// This work when no step is seen running it, else null; `ended` is the step whose claim on it no longer stands.
 async function unclaimed(work, seams) {
   const claim = claimIn(work.state.run)
   if (claim === null) return { ...work, ended: null }
-  return await claimEnded(claim, seams) ? { ...work, ended: claim.step } : null
+  return await claimStands(claim, seams) ? null : { ...work, ended: claim.step }
 }
 
 async function runnableContextWork(env, status, now, { requested = false, seams = { ...CLAIM_SEAMS, clock: Date.now } } = {}) {
