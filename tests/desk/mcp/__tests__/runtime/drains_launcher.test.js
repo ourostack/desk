@@ -213,7 +213,14 @@ test("fetches the release branch into its own copy, runs it, and fetches again o
   assert.deepEqual(verbs, ["ls-remote"])
   // A new release is a new copy.
   const second = commit("3.2.123")
-  r = go()
+  const source = path.join(repo, ".git", "objects", second.slice(0, 2), second.slice(2))
+  let links
+  r = go({ git: (args, ms) => {
+    const result = spawnSync("git", args, { encoding: "utf8", timeout: ms })
+    if (args[0] === "clone") links = fs.statSync(source).nlink
+    return result
+  } })
+  assert.equal(links, 1, "the staged copy must not share its commit object with the local source")
   assert.equal(readFileSync(r.calls[0][1][0], "utf8"), "// 3.2.123\n")
   assert.equal(existsSync(script), false, "the unused previous release is reclaimed")
   assert.deepEqual(seen, [first, first, second])
@@ -303,6 +310,28 @@ test("within a minute of the last look the current copy runs with no git call", 
   assert.deepEqual([again.status, again.err], [0, []])
 })
 
+test("a peer refreshing last-fetch cannot make an old copy look fresh", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const { repo, commit } = releaseRepo(root)
+  commit("3.2.122")
+  const cache = path.join(root, "none")
+  const options = { env: { DESK_DRAINS_RELEASE_URL: repo }, git: undefined }
+  const dir = path.dirname(run(root, cache, options).log)
+  const old = new Date(Date.now() - 120_000)
+  utimesSync(path.join(dir, "last-fetch"), old, old)
+  const second = commit("3.2.123")
+  let peer
+  const reader = run(root, cache, { ...options, now: () => {
+    peer ??= run(root, cache, options)
+    return new Date()
+  } })
+  for (const r of [peer, reader]) {
+    assert.deepEqual(r.err, [])
+    assert.equal(r.calls[0][2].env.DESK_DRAINS_RELEASE, second)
+    assert.equal(readFileSync(r.calls[0][1][0], "utf8"), "// 3.2.123\n")
+  }
+})
+
 test("a runner that may not replace last-fetch runs the new release quietly and removes no copy; any other failure is reported", async (t) => {
   const root = await mkTempRoot("desk-launcher-")
   const { repo, commit } = releaseRepo(root)
@@ -358,8 +387,30 @@ test("a failed clone reports its error after warnings and keeps the previous rel
   assert.deepEqual(readdirSync(path.join(dir, "runners")), [])
   assert.equal(r.err.length, 1)
   assert.equal(readFileSync(r.log, "utf8"), r.err[0])
-  assert.match(r.err[0], /fetch-failed: .*hardlink different from source.*; using the copy from [a-f0-9]{8}\n$/u)
+  assert.match(r.err[0], /fetch-failed: .*git clone exited 128: fatal: hardlink different from source.*; using the copy from [a-f0-9]{8}\n$/u)
   assert.doesNotMatch(r.err[0], /warning|private|example\.invalid/u)
+})
+
+test("the Git failure line names the cause without copying private paths, remotes or unrecognised text", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const cache = path.join(root, "none")
+  const { repo, commit } = releaseRepo(root)
+  const first = commit("3.2.122")
+  run(root, cache, { env: { DESK_DRAINS_RELEASE_URL: repo }, git: undefined })
+  const second = commit("3.2.123")
+  for (const [detail, reason] of [
+    ["error: failed to copy file to 'C:/private/file': Permission denied\nfatal: unable to checkout working tree", "error: failed to copy file: Permission denied"],
+    ["fatal: unable to access 'https://private@example.invalid/': Could not resolve host: example.invalid", "fatal: unable to access: Could not resolve host"],
+    [`fatal: ${"private".repeat(1000)}\r\nhint: token=private`, ""],
+  ]) {
+    const git = (args) => args[0] === "ls-remote" ? { status: 0, stdout: second } : { status: 128, stderr: `warning: private\r\n${detail}\n` }
+    const r = run(root, cache, { git })
+    assert.equal(r.calls[0][2].env.DESK_DRAINS_RELEASE, first)
+    assert.equal(r.err.length, 1)
+    assert.ok(r.err[0].endsWith(`(git clone exited 128${reason ? `: ${reason}` : ""}); using the copy from ${first.slice(0, 8)}\n`))
+    assert.ok(r.err[0].length < 240)
+    assert.doesNotMatch(r.err[0], /private|example\.invalid/u)
+  }
 })
 
 test("runners that find a new release together all run it, with no stray line and nothing left behind", async () => {
@@ -376,27 +427,14 @@ test("runners that find a new release together all run it, with no stray line an
   // The shared clone and lock of an earlier Desk go too.
   mkdirSync(path.join(dir, "desk-release"))
   mkdirSync(path.join(dir, "fetch.lock"))
-  for (let i = 0; i < 12; ++i) {
-  for (let j = 0; j < 200; ++j) writeFileSync(path.join(repo, "other", `${j}.txt`), `${i}/${j}\n`)
+  // Enough loose objects for one local clone to still be linking while a peer removes its staging metadata.
+  for (let j = 0; j < 200; ++j) writeFileSync(path.join(repo, "other", `${j}.txt`), `${j}\n`)
   const second = commit("3.2.123")
-  const launcher = new URL("../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs", import.meta.url).href
-  const code = `import(${JSON.stringify(launcher)}).then(({ launch, makeGit }) => {
-    const real = makeGit()
-    const git = (args, ms) => {
-      const result = real(args, ms)
-      if (result.status !== 0) {
-        const lines = String(result.stderr).split(/[\\r\\n]+/).filter(line => line && !/^warning:/.test(line))
-        const known = /hardlink different from source|hardlink cannot be checked|failed to copy file|failed to create link|failed to iterate over|failed to unlink|unable to create|could not create|unable to access|cannot open|could not open|cannot stat|cannot lock|unable to checkout|Permission denied|No such file or directory|File exists|Invalid argument|unable to read|cannot create|cannot chdir|failed to read|cannot write|unable to write|failed to write|error:|fatal:/ig
-        console.error(JSON.stringify([args[0], result.status, result.error?.code, lines.map(line => line.match(known))]))
-      }
-      return result
-    }
-    process.exitCode = launch({ argv: ["poll"], git })
-  })`
+  const launcher = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs", import.meta.url))
   const runs = Array.from({ length: 8 }, () => new Promise((resolve) => {
     let err = ""
     let out = ""
-    const child = spawnAsync(process.execPath, ["--input-type=module", "-e", code], { env, windowsHide: true })
+    const child = spawnAsync(process.execPath, [launcher, "poll"], { env, windowsHide: true })
     child.stderr.on("data", (d) => { err += d })
     child.stdout.on("data", (d) => { out += d })
     child.on("close", (status) => resolve({ status, err, out }))
@@ -413,8 +451,6 @@ test("runners that find a new release together all run it, with no stray line an
   assert.deepEqual(readdirSync(path.join(dir, "runners")), [])
   assert.equal(existsSync(path.join(dir, "resolve.log")), false)
   utimesSync(path.join(dir, "last-fetch"), old, old)
-  }
-  const release = readFileSync(path.join(dir, "last-fetch"), "utf8")
   assert.equal(launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0 }) }), 0)
   assert.deepEqual(readdirSync(dir).sort(), ["last-fetch", "releases", "runners"])
   assert.deepEqual(readdirSync(path.join(dir, "releases")), [release])
