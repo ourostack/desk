@@ -21,7 +21,7 @@ const filesRouter = Object.freeze({
     return directLexicalSearch(request)
   },
   async semantic(request) {
-    const result = await directLexicalSearch({ ...request, query: request.topic, scope: request.scope ?? "all" })
+    const result = await directLexicalSearch({ ...request, now: request.opts?.now ?? request.now, query: request.topic, scope: request.scope ?? "all" })
     return { topic: request.topic, results: result.results, search_mode: "exact_words", note: "Meaning-based search is getting ready, so these results match exact words." }
   },
   async reindex() {

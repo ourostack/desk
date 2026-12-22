@@ -51,7 +51,7 @@ function possibleMatch(terms) {
  * query serialization as the search engine. Serves searches made before the session's search engine has started.
  * Recovery opts into strict discovery; ordinary pre-engine searches keep tolerant reads.
  */
-export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to }, { strict = false, person, shortlist = false } = {}) {
+export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to, coverageFirst }, { strict = false, person, shortlist = false } = {}) {
   signal?.throwIfAborted()
   const tombstones = await loadTombstoneLedger({ pluginRoot: deskPluginRoot() })
   const terms = String(query ?? "").trim() ? new Set(buildFtsQuery(query).terms.map(term => term.toLowerCase())) : null
@@ -89,7 +89,7 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
     signal?.throwIfAborted()
     const search = kind === "timeline" ? indexedTimeline : indexedSearch
     const result = await search({
-      deskRoot, db, input: { query, filters, scope, limit, from, to }, opts: { now },
+      deskRoot, db, input: { query, filters, scope, limit, from, to, coverageFirst }, opts: { now },
     })
     signal?.throwIfAborted()
     return result

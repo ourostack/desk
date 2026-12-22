@@ -41,17 +41,66 @@ async function machine(rows = registry) {
 
 const sources = result => result.results.map(hit => `${hit.desk}:${hit.path}`).sort()
 
-test("a complete match on another desk outranks a page of newer partial matches", async () => {
+test("match coverage wins before either desk truncates a crowded page", async () => {
   const fixture = await machine()
-  for (let i = 0; i < 12; i++) {
-    await writeFile(fixture.deskRoot, `road/task-${i}/task.md`, `---\nstatus: processing\nupdated: 2026-10-01\n---\n${"cinnabar ".repeat(i + 1)}`)
+  const sibling = path.join(fixture.env.HOME, "there")
+  for (const desk of [fixture.deskRoot, sibling]) {
+    for (let i = 0; i < 52; i++) {
+      const word = i % 2 ? "cinnabar " : "gate "
+      await writeFile(desk, `road/task-${i}/task.md`, `---\nstatus: processing\nupdated: 2026-10-01\n---\n${word.repeat(i + 1)}`)
+    }
   }
   const query = "cinnabar gate"
+  const complete = `---\nstatus: cancelled\nupdated: 2020-01-01\n---\n${query} ${"dust ".repeat(140)}`
+  await writeFile(sibling, "road/plan/task.md", complete)
   for (const [tool, input] of [[desk_search, { query }], [desk_recall, { topic: query }]]) {
-    const page = await tool({ ...fixture, input, opts: { now: Date.parse("2026-10-01") } })
+    const read = limit => tool({ ...fixture, input: { ...input, limit }, opts: { now: Date.parse("2026-10-01") } })
+    const page = await read(10)
     assert.equal(page.results.length, 10)
     assert.equal(page.results[0].desk, "field")
+    assert.equal(page.results[0].path, "road/plan/task.md")
+    assert.deepEqual(page.results, (await read(20)).results.slice(0, 10))
+    assert.deepEqual(page.results.slice(0, 1), (await read(1)).results)
   }
+  await writeFile(fixture.deskRoot, "road/plan/task.md", `${"## More\n\ngate\n\n".repeat(140)}${complete}`)
+  const page = await desk_search({ ...fixture, input: { query, limit: 2 } })
+  assert.deepEqual(sources(page), ["field:road/plan/task.md", "studio:road/plan/task.md"])
+  assert.ok(page.results.every(row => row.matched_terms === 2))
+})
+
+test("newest orders matching documents before limiting, including a file with many matching sections", async () => {
+  const fixture = await machine()
+  for (let month = 1; month <= 5; month++) {
+    const text = month === 5 ? `agate ${"dust ".repeat(120)}` : "agate ".repeat(10 - month)
+    await writeFile(fixture.env.HOME, `there/road/${month}/task.md`, `---\nupdated: 2026-0${month}-01\n---\n${text}`)
+  }
+  await writeFile(fixture.deskRoot, "road/current/task.md", `---\nupdated: 2026-04-29\n---\n${"## Grove\nagate agate\n".repeat(10)}`)
+  await writeFile(fixture.deskRoot, "road/next/task.md", "---\nupdated: 2026-04-28\n---\nagate")
+  const read = async limit => (await desk_search({ ...fixture, input: { query: "agate", newest: true, limit }, opts: { now: Date.parse("2026-10-01") } })).results
+  const expected = ["2026-05-01", "2026-04-29", "2026-04-28", "2026-04-01", "2026-03-01", "2026-02-01", "2026-01-01"]
+  const all = await read(7)
+  assert.deepEqual(all.map(hit => hit.updated_at), expected)
+  for (const limit of [1, 2, 3]) assert.deepEqual(await read(limit), all.slice(0, limit))
+})
+
+test("meaning fusion keeps the complete lexical evidence ahead of partial and meaning-only results", async t => {
+  const fixture = await machine()
+  await writeFile(fixture.deskRoot, "road/plan/task.md", "## Intro\n\ncinnabar alone\n\n## Details\n\ncinnabar garden")
+  await writeFile(fixture.deskRoot, "road/a/task.md", "cinnabar")
+  await writeFile(fixture.deskRoot, "road/b/task.md", "garden")
+  await writeFile(fixture.deskRoot, "road/c/task.md", "orchard")
+  const search = runtime.createSearchEngine({
+    deskRoot: fixture.deskRoot, linkedWorktree: true, stateDir: path.join(fixture.env.HOME, "state/search/studio"),
+    loadModel: async () => ({ embed: () => new Float32Array([1, 0]), dimension: 2 }),
+  })
+  t.after(() => search.close())
+  search.warm()
+  await search.settled()
+  const read = async limit => (await desk_recall({ ...fixture, search, input: { topic: "cinnabar garden", limit } })).results
+  const first = await read(1)
+  assert.equal(first[0].path, "road/plan/task.md")
+  assert.match(first[0].snippet, /cinnabar garden/u)
+  assert.deepEqual(first, (await read(10)).slice(0, 1))
 })
 
 test("many matching sections cannot crowd out other files; repeated queries see edits and ignore changes", async () => {

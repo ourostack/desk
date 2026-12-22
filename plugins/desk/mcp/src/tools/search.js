@@ -28,7 +28,7 @@ import {
 } from "../desk/freshness.js"
 
 const DEFAULT_LIMIT = 10
-const MAX_LIMIT = 50
+export const MAX_LIMIT = 50
 const SNIPPET_MAX_CHARS = 280
 
 // tool_schema_parity.test.js checks the fields used by these tools and their indexed backends.
@@ -169,7 +169,7 @@ function clampLimit(limit) {
  * and `terms` is the raw token list used for snippet centering.
  */
 export function buildFtsQuery(query) {
-  const terms = (query ?? "")
+  const terms = String(query ?? "")
     .split(/[^A-Za-z0-9_]+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2)
@@ -272,26 +272,51 @@ function buildDocsFilter(filters, alias = "d") {
   return { sql: " AND " + clauses.join(" AND "), params }
 }
 
-/**
- * Gather candidate chunks from FTS5 with raw bm25 scores. Returns rows of
- * `{ chunk_id, doc_id, raw_bm25 }`. Bm25 is sqlite's bm25() — negative
- * floats with lower-magnitude = more relevant (we flip + normalize later).
- *
- * filterFragment is the AND-prefixed snippet from buildDocsFilter; params is
- * its bind values.
- */
+// SQLite's BM25 is negative: a lower score ranks higher.
+const FTS_MATCHES = `
+  SELECT c.id AS chunk_id, c.doc_id AS doc_id, bm25(chunks_fts) AS raw_bm25
+  FROM chunks_fts
+  JOIN chunks c ON c.id = chunks_fts.rowid
+  JOIN docs d ON d.id = c.doc_id
+  WHERE chunks_fts MATCH ? `
+
 function gatherFtsCandidates(db, matchExpr, filterFragment, filterParams, candidateLimit) {
   if (!matchExpr) return []
-  const sql = `
-    SELECT c.id AS chunk_id, c.doc_id AS doc_id, bm25(chunks_fts) AS raw_bm25
-    FROM chunks_fts
-    JOIN chunks c ON c.id = chunks_fts.rowid
-    JOIN docs d ON d.id = c.doc_id
-    WHERE chunks_fts MATCH ? ${filterFragment}
-    ORDER BY raw_bm25, d.path, c.chunk_index
-    LIMIT ?
-  `
-  return db.prepare(sql).all(matchExpr, ...filterParams, candidateLimit)
+  return db.prepare(`${FTS_MATCHES}${filterFragment} ORDER BY raw_bm25, d.path, c.chunk_index LIMIT ?`)
+    .all(matchExpr, ...filterParams, candidateLimit)
+}
+
+// A local BM25 cutoff can remove the only full match, or the newest file. Stream all eligible matches
+// in bounded batches instead. LIMIT -1 keeps SQLite from flattening the FTS auxiliary function into min/max.
+function* orderedMatches(db, matchExpr, filter, params, newestLimit) {
+  if (!matchExpr) return
+  const sql = FTS_MATCHES + filter
+  const bounds = db.prepare(`SELECT min(raw_bm25) AS low, max(raw_bm25) AS high FROM (${sql} LIMIT -1)`).get(matchExpr, ...params)
+  const order = newestLimit ? " ORDER BY d.updated_at DESC, d.path, raw_bm25, c.chunk_index" : ""
+  const seen = new Set()
+  let batch = []
+  for (const row of db.prepare(sql + order).iterate(matchExpr, ...params)) {
+    if (newestLimit) {
+      if (seen.has(row.doc_id)) continue
+      seen.add(row.doc_id)
+    }
+    batch.push(row)
+    if (newestLimit && seen.size === newestLimit) break
+    if (batch.length === 128) {
+      yield { batch, bounds }
+      batch = []
+    }
+  }
+  if (batch.length) yield { batch, bounds }
+}
+
+function scoreBatch(db, { batch, bounds }) {
+  const rows = hydrateChunks(db, batch.map(row => row.chunk_id))
+  const raw = batch.map(row => row.raw_bm25)
+  if (bounds) raw.push(bounds.low, bounds.high)
+  const normalized = normalizeBm25(raw)
+  const bm25 = new Map(batch.map((row, i) => [row.chunk_id, normalized[i]]))
+  return { rows, bm25, owners: loadTaskContext(db, rows.values()) }
 }
 
 /**
@@ -456,10 +481,6 @@ export function passesScope(row, scope, toolDefault) {
   return !archived
 }
 
-function shouldReplaceBest(existing, score) {
-  return !existing || score > existing.score
-}
-
 function comparableUpdatedAt(row) {
   return typeof row.updated_at === "string" ? row.updated_at : ""
 }
@@ -504,14 +525,15 @@ async function acrossDesks(context, desks, kind, input) {
   const others = targets.filter(target => target !== current)
   const recall = kind === "recall"
   const timeline = kind === "timeline"
-  const request = timeline ? { ...input, from: input.filters?.since, to: input.filters?.until } : input
+  const request = timeline ? { ...input, from: input.filters?.since, to: input.filters?.until }
+    : targets.length > 1 ? { ...input, coverageFirst: true } : input
   const answers = []
   if (current) {
     const router = queryRouter ?? searchRouter(search)
     const result = timeline
       ? await newestDocuments({ ...context, input: request })
       : recall
-        ? await router.semantic({ ...input, deskRoot, opts, signal, kind })
+        ? await router.semantic({ ...request, deskRoot, opts, signal, kind })
         : await router.lexical({ ...request, deskRoot, now: opts?.now, opts, signal, kind })
     answers.push({ target: current, result })
   }
@@ -530,7 +552,8 @@ async function acrossDesks(context, desks, kind, input) {
   if (answers.length === 1 && !reply.results) return reply
   const results = answers.flatMap(({ target, result }) => result.results.map((hit, rank) => ({ hit: { ...hit, desk: target.name }, rank })))
   if (answers.length > 1) {
-    if (timeline) results.sort(({ hit: a }, { hit: b }) => comparableUpdatedAt(b).localeCompare(comparableUpdatedAt(a)) || a.path.localeCompare(b.path))
+    // Equal dates use SQLite's binary path order here too, so changing the limit cannot reorder a tie.
+    if (timeline) results.sort(({ hit: a }, { hit: b }) => comparableUpdatedAt(b).localeCompare(comparableUpdatedAt(a)) || Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
     else {
       // Prefer broader evidence, then interleave by local rank. A single matching section has zero local
       // BM25 after normalization, and meaning ranks are on another scale altogether.
@@ -577,46 +600,32 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
   // desk_search default: active. Day-to-day signal; archive on opt-in.
   const scopeFilter = resolveScopeFilter(scope, "active")
 
-  // Over-fetch; the candidates are re-ranked below.
-  const ftsCandidates = gatherFtsCandidates(
-    db,
-    matchExpr,
-    filter.sql + scopeFilter.sql,
-    [...filter.params, ...scopeFilter.params],
-    limit * 4,
-  )
-  const hydrated = hydrateChunks(db, [...new Set(ftsCandidates.map((r) => r.chunk_id))])
-
-  // Normalize BM25 over the FTS candidate set.
-  const bm25ByChunk = new Map()
-  const bm25Norm = normalizeBm25(ftsCandidates.map((r) => r.raw_bm25))
-  ftsCandidates.forEach((r, i) => bm25ByChunk.set(r.chunk_id, bm25Norm[i]))
-
-  // Active-iteration pin + owning task freshness context.
+  const where = filter.sql + scopeFilter.sql
+  const params = [...filter.params, ...scopeFilter.params]
+  const coverageFirst = input.coverageFirst
+  // Retain the established single-desk scorer. Multi-desk requests rank every matching section before
+  // discarding any document. Only a batch and the best page seen so far need to stay in memory.
+  const batches = coverageFirst
+    ? orderedMatches(db, matchExpr, where, params)
+    : [{ batch: gatherFtsCandidates(db, matchExpr, where, params, limit * 4) }]
   const featuredTrack = await readFeaturedTrack(deskRoot)
   const pinPrefixes = computePinPrefixes(db, featuredTrack)
-  const owners = loadTaskContext(db, hydrated.values())
-
-  // Score every candidate and pick top-N. We dedupe by doc_id so a single
-  // doc with many matching chunks doesn't crowd out the result list — keep
-  // the best chunk per doc.
-  const bestByDoc = new Map()
-  for (const [id, row] of hydrated) {
-    // The candidate query already applied the scope. It applied the filters too, but this recheck also
-    // drops everything for a filter value of the wrong type, which the query ignores.
-    if (!passesFilter(row, filters)) continue
-    const enriched = enrichSearchRow({ row, owners, now })
-    const { score: baseScore, breakdown } = combineScore({
-      bm25: bm25ByChunk.get(id),
-      recency: recencyDecay(row.updated_at, now),
-      state: stateBias(enriched.stateStatus),
-      pin: isPinned(row.doc_path, pinPrefixes),
-      semanticAvailable: false,
-    })
-    const score = baseScore * enriched.multiplier
-    const existing = bestByDoc.get(row.doc_id)
-    if (shouldReplaceBest(existing, score)) {
-      bestByDoc.set(row.doc_id, {
+  const compare = (a, b) => (coverageFirst && b.matched_terms - a.matched_terms) || b.score - a.score || a.path.localeCompare(b.path)
+  let results = []
+  for (const batch of batches) {
+    const { rows, owners, bm25 } = scoreBatch(db, batch)
+    const bestByDoc = new Map(results.map(hit => [hit.path, hit]))
+    for (const [id, row] of rows) {
+      if (!passesFilter(row, filters)) continue
+      const enriched = enrichSearchRow({ row, owners, now })
+      const { score: baseScore, breakdown } = combineScore({
+        bm25: bm25.get(id),
+        recency: recencyDecay(row.updated_at, now),
+        state: stateBias(enriched.stateStatus),
+        pin: isPinned(row.doc_path, pinPrefixes),
+        semanticAvailable: false,
+      })
+      const hit = {
         path: row.doc_path,
         kind: row.kind,
         track: row.track,
@@ -626,15 +635,14 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
         ...enriched.extra,
         snippet: makeSnippet(row.text, terms),
         matched_terms: termCoverage(row.text, distinctTerms),
-        score,
+        score: baseScore * enriched.multiplier,
         score_breakdown: breakdown,
-      })
+      }
+      const existing = bestByDoc.get(hit.path)
+      if (!existing || compare(hit, existing) < 0) bestByDoc.set(hit.path, hit)
     }
+    results = [...bestByDoc.values()].sort(compare).slice(0, limit)
   }
-
-  const results = [...bestByDoc.values()]
-    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
-    .slice(0, limit)
 
   return {
     query,
@@ -705,41 +713,20 @@ export async function indexedTimeline({ input, opts, db }) {
   if (query) {
     // Exact words within the window.
     const { matchExpr, terms } = buildFtsQuery(query)
-    const ftsRows = matchExpr
-      ? db
-          .prepare(
-            `SELECT c.id AS chunk_id, c.doc_id, bm25(chunks_fts) AS raw_bm25
-             FROM chunks_fts
-             JOIN chunks c ON c.id = chunks_fts.rowid
-             JOIN docs d ON d.id = c.doc_id
-             WHERE chunks_fts MATCH ? ${windowSql}
-             ORDER BY raw_bm25, d.path, c.chunk_index
-             LIMIT ?`,
-          )
-          .all(matchExpr, ...params, limit * 4)
-      : []
-    const hydrated = hydrateChunks(db, [...new Set(ftsRows.map((r) => r.chunk_id))])
-
-    const bm25ByChunk = new Map()
-    const bm25Norm = normalizeBm25(ftsRows.map((r) => r.raw_bm25))
-    ftsRows.forEach((r, i) => bm25ByChunk.set(r.chunk_id, bm25Norm[i]))
-
-    const owners = loadTaskContext(db, hydrated.values())
-    const bestByDoc = new Map()
-    // The query above already applied the window and scope.
-    for (const [id, row] of hydrated) {
-      const enriched = enrichSearchRow({ row, owners, now })
-      const { score: baseScore, breakdown } = combineScore({
-        bm25: bm25ByChunk.get(id),
-        recency: recencyDecay(row.updated_at, now),
-        state: stateBias(enriched.stateStatus),
-        pin: false, // timeline doesn't pin
-        semanticAvailable: false,
-      })
-      const score = baseScore * enriched.multiplier
-      const existing = bestByDoc.get(row.doc_id)
-      if (shouldReplaceBest(existing, score)) {
-        bestByDoc.set(row.doc_id, {
+    for (const page of orderedMatches(db, matchExpr, windowSql, params, limit)) {
+      const { rows, owners, bm25 } = scoreBatch(db, page)
+      // The database already chose the strongest matching section from each of the newest documents.
+      for (const { chunk_id } of page.batch) {
+        const row = rows.get(chunk_id)
+        const enriched = enrichSearchRow({ row, owners, now })
+        const { score, breakdown } = combineScore({
+          bm25: bm25.get(chunk_id),
+          recency: recencyDecay(row.updated_at, now),
+          state: stateBias(enriched.stateStatus),
+          pin: false,
+          semanticAvailable: false,
+        })
+        candidateChunks.push({
           path: row.doc_path,
           kind: row.kind,
           track: row.track,
@@ -748,17 +735,11 @@ export async function indexedTimeline({ input, opts, db }) {
           updated_at: row.updated_at,
           ...enriched.extra,
           snippet: makeSnippet(row.text, terms),
-          score,
+          score: score * enriched.multiplier,
           score_breakdown: breakdown,
         })
       }
     }
-    candidateChunks = [...bestByDoc.values()]
-      // Within timeline, sort by updated_at DESC per spec (recency
-      // dominates inside an explicit window — score-driven ordering
-      // makes more sense for desk_search where the window is implicit).
-      .sort((a, b) => comparableUpdatedAt(b).localeCompare(comparableUpdatedAt(a)) || a.path.localeCompare(b.path))
-      .slice(0, limit)
   } else {
     // No query — straight chronological listing within the window.
     const rows = db
@@ -811,7 +792,6 @@ export const __searchInternalsForTests = {
   passesScope,
   readFeaturedTrack,
   resolveScopeFilter,
-  shouldReplaceBest,
   comparableUpdatedAt,
   firstChunkText,
   parseStoredLogEntries,

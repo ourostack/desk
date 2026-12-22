@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { openDb, closeDb, indexDbPath } from "../db/init.js"
 import { rebuildIndex } from "../indexer/index.js"
 import { deskPluginRoot } from "../package-metadata.js"
-import { enrichSearchRow, indexedSearch, indexedTimeline, loadTaskContext, makeSnippet, passesScope } from "../tools/search.js"
+import { enrichSearchRow, indexedSearch, indexedTimeline, loadTaskContext, makeSnippet, MAX_LIMIT, passesScope } from "../tools/search.js"
 import { loadEmbedder, MODEL } from "./embedder.js"
 import { openVectorStore } from "./vectors.js"
 import { removeGoneWorktreeSearch, removeOldIndex } from "./old-index.js"
@@ -97,18 +97,22 @@ async function withIndexJournal(file, opening, operation, identity) {
 const FUSION_K = 60
 
 /** Merges ranked result lists by path: each list adds 1 / (FUSION_K + rank) to a document's score. */
-function fuseRankings(lists, limit) {
+function fuseRankings(lists, limit, coverageFirst) {
   const fused = new Map()
   for (const list of lists) {
     list.forEach((result, rank) => {
       const entry = fused.get(result.path)
       const add = 1 / (FUSION_K + rank + 1)
       if (entry === undefined) fused.set(result.path, { ...result, score: add })
-      else fused.set(result.path, { ...entry, matched_terms: entry.matched_terms ?? result.matched_terms, score: entry.score + add, match: "meaning_and_exact_words" })
+      else {
+        // Cite the section that earned the coverage rank, even when another section matched the vector better.
+        const evidence = coverageFirst && result.match === "exact_words" ? result : entry
+        fused.set(result.path, { ...evidence, matched_terms: entry.matched_terms ?? result.matched_terms, score: entry.score + add, match: "meaning_and_exact_words" })
+      }
     })
   }
   return [...fused.values()].map((result) => ({ ...result, score: Number(result.score.toFixed(6)) }))
-    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit)
+    .sort((a, b) => (coverageFirst && (b.matched_terms ?? 0) - (a.matched_terms ?? 0)) || b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit)
 }
 
 const words = (text) => String(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 3)
@@ -493,40 +497,41 @@ export function createSearchEngine(options) {
       .map(({ chunk, ...result }) => ({ ...result, snippet: makeSnippet(textOf.get(chunk), []) }))
   }
 
-  async function exactWords(text, scope, limit, effectiveNow) {
-    return asExactWords(await indexedSearch({ deskRoot, db, input: { query: text, scope: scope ?? "all", limit }, opts: { now: effectiveNow } }))
+  async function exactWords(text, scope, limit, effectiveNow, coverageFirst) {
+    return asExactWords(await indexedSearch({ deskRoot, db, input: { query: text, scope: scope ?? "all", limit, coverageFirst }, opts: { now: effectiveNow } }))
   }
   const asExactWords = ({ results }) => results.map(({ score_breakdown, ...result }) => ({ ...result, match: "exact_words" }))
 
   async function recall(request) {
     const topic = String(request.topic ?? "").trim()
     if (!topic) return { topic, results: [], note: "empty topic" }
-    const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, 50) : DEFAULT_LIMIT
+    const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, MAX_LIMIT) : DEFAULT_LIMIT
     const effectiveNow = request.opts?.now ?? now()
     try {
-      return await recallFromIndex(topic, request.scope, limit, effectiveNow)
+      return await recallFromIndex(topic, request.scope, limit, effectiveNow, request.coverageFirst)
     } catch (error) {
-      const found = await fromFiles({ query: topic, scope: request.scope ?? "all", limit, now: effectiveNow }, error)
+      const found = await fromFiles({ query: topic, scope: request.scope ?? "all", limit, now: effectiveNow, coverageFirst: request.coverageFirst }, error)
       return { topic, results: asExactWords(found), search_mode: "exact_words", note: SEARCH_WORDING.recallFromFiles }
     }
   }
 
-  async function recallFromIndex(topic, scope, limit, effectiveNow) {
+  async function recallFromIndex(topic, scope, limit, effectiveNow, coverageFirst) {
     const loading = modelWithin(modelWaitMs)
     if (!built) await current()
     await loading
     await current()
     embedInBackground()
     if (model === null) {
-      return { topic, results: await exactWords(topic, scope, limit, effectiveNow), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
+      return { topic, results: await exactWords(topic, scope, limit, effectiveNow, coverageFirst), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
     }
     scheduleModelUnload()
     // The rankings, fused by reciprocal rank: a document strong on meaning, on exact words and in its file name rises
     // above one strong on only one of them, and exact words also cover sections that have no vector yet.
-    const pool = Math.max(limit * 5, 50)
+    // Fuse the same full public page for every multi-desk limit, after ranking the entire lexical match set.
+    const pool = coverageFirst ? MAX_LIMIT : Math.max(limit * 5, MAX_LIMIT)
     const { pending, total } = sectionCounts()
-    const rankings = [rankByMeaning(model.embed(topic), sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow)]
-    const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit)
+    const rankings = [rankByMeaning(model.embed(topic), sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow, coverageFirst)]
+    const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit, coverageFirst)
     if (pending === 0) return { topic, results, search_mode: "meaning" }
     return { topic, results, search_mode: "meaning_and_exact_words", note: SEARCH_WORDING.recallPreparing(pending, total) }
   }
