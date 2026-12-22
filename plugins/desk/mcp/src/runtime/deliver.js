@@ -165,6 +165,15 @@ function readFailureOf(result) {
   }
 }
 
+// A process can handle SIGTERM and exit zero after spawnSync timed out. Its stdout is still incomplete.
+function pendingList(result, delivered = []) {
+  if (result.status !== 0 || result.error !== null) return { ok: false, failure: readFailureOf(result) }
+  const commits = result.stdout.split(/\r?\n/u)
+  if (commits.pop() !== "" || commits.some((sha) => !OBJECT_ID.test(sha))) return { ok: false, failure: readFailureOf(result) }
+  const done = new Set(delivered)
+  return { ok: true, commits: commits.filter((sha) => !done.has(sha)) }
+}
+
 /**
  * Like `undeliveredCommits`, but retains Git's exit status, signal, errno, stderr, and timeout-retry flag when the
  * read fails so callers can record and file bounded diagnostics instead of discarding the cause. When `upstream` is
@@ -179,9 +188,7 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
     const resolved = upstreamOf(git)
     if (resolved !== null) result = list(resolved.tracking)
   }
-  if (result.status !== 0) return { ok: false, failure: readFailureOf(result) }
-  const done = new Set(delivered)
-  return { ok: true, commits: lines(result.stdout).filter((sha) => !done.has(sha)) }
+  return pendingList(result, delivered)
 }
 
 /**
@@ -1255,15 +1262,18 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const effectiveDelivered = [...new Set([...delivered, ...(promoted?.delivered ?? [])])]
     const pending = activeQuarantine === null
       ? readUndeliveredCommits({ root, spawnGit, delivered: effectiveDelivered, head, upstream: onto })
-      : null
-    if (activeQuarantine === null && !pending.ok) {
+      : pendingList(topGit(["rev-list", "--reverse", "--no-merges", `${activeQuarantine.base_head}..${head}`]))
+    if (!pending.ok) {
       return failedState(
         "pending_unreadable",
         scrubGitFailureDetail({ command: "git rev-list", ...pending.failure }),
-        { ...promotedMeta(activeQuarantine, promoted), fetched: true, retried: pending.failure.retried },
+        {
+          ...promotedMeta(activeQuarantine, promoted), fetched: true, retried: pending.failure.retried,
+          pendingReadTimedOut: pending.failure.code === "ETIMEDOUT",
+        },
       )
     }
-    const commits = pending?.commits ?? null
+    const commits = pending.commits
     if (activeQuarantine === null && commits.length === 0) {
       if (promoted !== null) {
         return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: promoted.delivered, skipped: [], activeQuarantine: null, promoted })
@@ -1283,10 +1293,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     let usedWorktree = false
 
     if (activeQuarantine !== null) {
-      const newCommits = lines(topGit(["rev-list", "--reverse", "--no-merges", `${activeQuarantine.base_head}..${head}`]).stdout)
       const doneSet = new Set(effectiveDelivered)
       const priorSkipped = activeQuarantine.skipped_commits.filter((sha) => !doneSet.has(sha))
-      const replayCommits = [...priorSkipped, ...newCommits]
+      const replayCommits = [...priorSkipped, ...commits]
       attributionBase = activeQuarantine.base_head
 
       // Always seed every withheld path from `base_head` onto `onto` BEFORE replay so `replay(base_head..head)`
