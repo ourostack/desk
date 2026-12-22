@@ -2,22 +2,20 @@
 // finished job that needs labels and has no request (`requestFinishedJobs`, the backstop for a request the done
 // step never recorded or that was settled while it could not be labeled), then sweeps the retained
 // evaluation requests (`evaluatePending`), runs the headless runner (`headless.js`, the only way a run ever
-// starts) on each ready job within the daily cap, checks the answer through the existing gate
+// starts) on each ready job, checks the answer through the existing gate
 // (`acceptEvaluations`) and records what happened under `status.evaluator`.
 //
 // Rules, in order of importance:
 //
 //   - The factory never spends money by itself. A machine-level blocked state from the runner (`no_agent_cli`,
-//     `no_credentials`, `disabled_would_bill`, `sign_in_unknown`), a spent daily cap and the switch
+//     `no_credentials`, `disabled_would_bill`, `sign_in_unknown`), a burst of launches with nothing to show for them and the switch
 //     `DESK_FACTORY_HEADLESS_EVALUATOR` set to anything but 1, true, on or yes each stop the loop over jobs, keep every request waiting and are
 //     recorded as `evaluator.headless.state`. The sign-in is probed once per step and the result is handed to
 //     every run.
 //   - Steps may run at the same time. A step claims a job by writing today as its last day in the status, in the one compare and swap that
 //     also reads it, so one step runs it and the others pass on; the day's counts are added to what the status says then.
-//   - Every run is reserved in the shared launch ledger (`headless-ledger.js`) right before it starts, after every other check: evaluation
-//     and triage share the day's 30 launches, and an unused triage window that has not ended is held back from evaluation. A refused or
-//     blocked reservation stops the step as `budget_exhausted`, with the ledger's code in `headless.ledger`. A reservation is never given
-//     back: a run the runner reports as not started stays spent in the ledger, though the evaluator's own day count (`jobs`) takes it back.
+//   - No number of runs a day is too many. Only a runaway is held (`launch-guard.js`): `launch_burst` stops the step, and a job that keeps being
+//     launched with no accepted result is given up. A run is written down there right before it starts, after every other check.
 //   - `maxRuns` (a positive whole number; default: no limit) caps the runs one step starts; the jobs left wait for the next step.
 //   - A headless session never starts another: with `DESK_FACTORY_HEADLESS` set (not empty, not `0`) the step
 //     returns `headless_session` before it starts anything, not even the probe, and writes no state.
@@ -32,8 +30,7 @@
 //     Jobs left only because no run fits are recorded as `deferred_reason: "no_time_for_a_run"`, and a step that
 //     ran nothing for that reason answers `no_time_for_a_run` with `ok: false`, never a clean `none_could_run`. A run is counted (day count
 //     and attempt, saved) before it starts and taken back only if the runner reports that none started. Stored
-//     bookkeeping that is damaged fails closed (a damaged day count is a spent day, a damaged attempt entry a job
-//     at its limit) and the clock never moves the day backwards; the day is re-read before each run. `onChild` and `onChildExit` go to the runner and the probe unchanged. This step signals nothing.
+//     attempts that are damaged fail closed (a job at its limit) and the clock never moves the day backwards; the day is re-read before each run. `onChild` and `onChildExit` go to the runner and the probe unchanged. This step signals nothing.
 //   - Jobs with a session that has no labels at all run first, oldest finish first; relabels (an older rubric, or
 //     facts derived again with other evidence) come after them, so a relabel pass never holds up a fresh finish.
 //   - A job runs at most once a UTC day and at most 3 times without an accepted answer; an accepted run starts its
@@ -46,7 +43,7 @@
 //
 //   { expired_total, gave_up, waiting, ready_now, ready_later, accepted_last_step, scan_ms,
 //     headless: { state, day, jobs, accepted, rejected, cost_usd, cost_unreported_runs,
-//                 unsupported_jobs, deferred_jobs, deferred_reason, blocked_days, ledger },
+//                 unsupported_jobs, deferred_jobs, deferred_reason, blocked_days },
 //     lag: { at, unlabeled_jobs, oldest_finished_at, unsupported_jobs, gave_up_jobs } }
 //
 //   expired_total  requests moved to `evaluate-requests/expired/`, ever (each counted once)
@@ -58,7 +55,7 @@
 //                  on (a run that timed out, spent its budget, failed or was rejected labels nothing)
 //   scan_ms        how long this step's backstop and sweep took to read the facts, in milliseconds
 //   state          `idle` | `ran` | a blocked state | `unsupported_host` (jobs waiting, every one unsupported)
-//                  | `budget_exhausted` | `disabled` | `no_time_for_a_run` (jobs a run could take were waiting, and none
+//                  | `launch_burst` | `disabled` | `no_time_for_a_run` (jobs a run could take were waiting, and none
 //                  started because no run would have finished in time); with `idle`, `waiting` above 0 means
 //                  nothing could run now by rule (each job already tried today, or at its attempt limit)
 //   day            the UTC day the counts below belong to; they start again each UTC day
@@ -68,10 +65,8 @@
 //                  (already attempted today, past the deadline, or after a stop)
 //   deferred_reason   `no_time_for_a_run` when at least one job was left only because no run would have finished
 //                  before the step's limit, else `null`
-//   ledger         the shared ledger's code when it refused this step's last reservation (`window_protected`, `quota_exhausted`, or a
-//                  state that blocks every launch, such as `rollback_detected`), else `null`
 //   blocked_days   consecutive days the step has seen a machine-level blocked state (`no_agent_cli`,
-//                  `no_credentials`, `disabled_would_bill`, `sign_in_unknown`, `disabled`, `budget_exhausted`)
+//                  `no_credentials`, `disabled_would_bill`, `sign_in_unknown`, `disabled`, `launch_burst`)
 //   lag            the label lag as this step left it: `at` (when it was read), `unlabeled_jobs` (finished
 //                  jobs with a session that has no labels yet and that the runner can label, not at the attempt
 //                  limit), `unsupported_jobs` and `gave_up_jobs` (the job IDs left out of the lag: an unlabeled
@@ -92,7 +87,6 @@ import { acceptEvaluations, evaluatePending, requestFinishedJobs } from "./evalu
 import { runTaskContextStep } from "./context-run.js"
 import {
   HEADLESS_TIMEOUT_MS,
-  MAX_HEADLESS_JOBS_PER_DAY,
   billingVariableBlocks,
   findAgentCli,
   hostSupported,
@@ -101,7 +95,7 @@ import {
   runHeadless,
 } from "./headless.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
-import { finishAgentLaunch, reserveAgentLaunch, witnessedEvaluationQuota } from "./headless-ledger.js"
+import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { recordStep } from "./loop-status.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
 
@@ -114,7 +108,7 @@ const COST_ROUNDING = 1e6
 // The runner's machine-level blocked states: the step stops, and the step itself did not do its work.
 const MACHINE_BLOCKED = new Set(["no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown"])
 // Every state that counts toward `blocked_days`.
-const BLOCKED_DAY_STATES = new Set([...MACHINE_BLOCKED, "disabled", "budget_exhausted"])
+const BLOCKED_DAY_STATES = new Set([...MACHINE_BLOCKED, "disabled", "launch_burst"])
 
 const DEFAULT_SEAMS = { runHeadless, probeSignIn, qualifyHeadlessSource, findAgentCli, requestFinishedJobs, reserveAgentLaunch, finishAgentLaunch, runTaskContextStep, clock: Date.now }
 const BRIEF_NAME = /^(claude-code|copilot-cli|codex-cli)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.brief\.json$/u
@@ -167,16 +161,11 @@ function readAttempts(status, retained, day) {
   return attempts
 }
 
-// The day's counts from the stored record. Only an absent record, or a stored day before `clockDay`, starts the
-// day at zero. A day later than `clockDay` stands (the clock never moves the budget backwards), and a record
-// that is present but damaged means the day is spent.
+// The day's counts from the stored record: zero when it is absent, damaged or from an earlier day. A later day stands, so a clock set back runs no job twice.
 function readDay(evaluator, clockDay) {
   const stored = isObject(evaluator) ? evaluator.headless : evaluator
-  if (stored === undefined) return { day: clockDay, jobs: 0 }
-  if (!isObject(stored) || !DAY_TEXT.test(stored.day)) return { day: clockDay, jobs: MAX_HEADLESS_JOBS_PER_DAY }
-  if (stored.day < clockDay) return { day: clockDay, jobs: 0 }
-  if (!Number.isSafeInteger(stored.jobs) || stored.jobs < 0) return { day: stored.day, jobs: MAX_HEADLESS_JOBS_PER_DAY }
-  return { day: stored.day, jobs: stored.jobs, accepted: count(stored.accepted), rejected: count(stored.rejected), cost_usd: costOrNull(stored.cost_usd), cost_unreported_runs: count(stored.cost_unreported_runs) }
+  if (!isObject(stored) || !DAY_TEXT.test(stored.day) || stored.day < clockDay) return { day: clockDay, jobs: 0 }
+  return { day: stored.day, jobs: count(stored.jobs), accepted: count(stored.accepted), rejected: count(stored.rejected), cost_usd: costOrNull(stored.cost_usd), cost_unreported_runs: count(stored.cost_unreported_runs) }
 }
 
 /**
@@ -262,7 +251,6 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
     acceptedHere: 0,
     deferred: 0,
     deferredForTime: 0,
-    refusal: null,
   }
   let stillWaiting = ready.length
   // What this step has not saved yet: counts to add to the status, and the attempts it changed (`undefined` takes one back).
@@ -316,7 +304,6 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
             deferred_jobs: ledger.deferred,
             deferred_reason: ledger.deferredForTime > 0 ? "no_time_for_a_run" : null,
             blocked_days: ledger.blocked_days,
-            ledger: ledger.refusal,
           },
           lag: {
             at: new Date(nowMs).toISOString(),
@@ -336,10 +323,8 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
   // Anything set that is not a clear "on" (1, true, on, yes; padded or in capitals) turns the evaluator off.
   const switchValue = env.DESK_FACTORY_HEADLESS_EVALUATOR
   let stop = switchValue === undefined || SWITCH_ON.has(switchValue.trim().toLowerCase()) ? null : "disabled"
-  // A UTC day on which the status file was damaged and set aside is a spent day: the shared ledger refuses it (`status_reset`, or
-  // `witness_reset_sealed` when it writes its high-water mark again), so its day count, lost with the file, never fails open.
   let ranJobs = 0
-  // Launches reserved in the shared ledger by this step, started or not: what `maxRuns` bounds.
+  // The launches this step wrote down, started or not: what `maxRuns` bounds.
   let reserved = 0
   let probed = false
   let cli = null
@@ -360,7 +345,6 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
       ledger.unsupported += 1
       continue
     }
-    if (stop === null && ledger.jobs >= MAX_HEADLESS_JOBS_PER_DAY) stop = "budget_exhausted"
     if (stop !== null || reserved >= maxRuns) {
       ledger.deferred += 1
       continue
@@ -371,15 +355,6 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
       continue
     }
     if (!probed) {
-      // The witnessed shared quota is read once before the sign-in probe, so a spent, protected or regressed day probes nothing.
-      const witnessed = witnessedEvaluationQuota(status, nowMs + (impl.clock() - clockStart))
-      // Only a spent, protected or regressed day stops here; a missing or damaged mark goes on to the reservation, which may reseal it.
-      if (["quota_exhausted", "window_protected", "clock_regressed"].includes(witnessed)) {
-        stop = "budget_exhausted"
-        ledger.refusal = witnessed
-        ledger.deferred += 1
-        continue
-      }
       probed = true
       cli = impl.findAgentCli({ env })
       signIn = cli !== null && !billingVariableBlocks(env) ? await impl.probeSignIn({ cli, env, onChild, onChildExit }) : undefined
@@ -398,18 +373,16 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
       ledger.deferred += 1
       continue
     }
-    const takeBack = () => {
+    const takeBack = (attempts = priorAttempt) => {
       unsaved.jobs -= 1
-      unsaved.attempts.set(entry.job, priorAttempt)
+      unsaved.attempts.set(entry.job, attempts)
       return save()
     }
-    // The shared ledger reserves the launch last, right before it starts: evaluation and triage share the day's launches.
-    const reservation = await impl.reserveAgentLaunch(env, { kind: "evaluate", generation: null, now: nowMs + (impl.clock() - clockStart), legacyEvaluator: status.evaluator })
+    const reservation = await impl.reserveAgentLaunch(env, { job: entry.job, now: nowMs + (impl.clock() - clockStart) })
     if (reservation.state !== "reserved") {
-      stop = "budget_exhausted"
-      ledger.refusal = reservation.state
       ledger.deferred += 1
-      await takeBack()
+      await takeBack(reservation.state === "job_repeating" ? { attempts: MAX_ATTEMPTS, last_day: ledger.day } : undefined)
+      if (reservation.state === "launch_burst") stop = "launch_burst"
       continue
     }
     reserved += 1
@@ -426,10 +399,11 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
       onChildExit,
     })
     const started = !(run.state === "headless_session" || run.state === "unsupported_host" || MACHINE_BLOCKED.has(run.state))
-    // The outcome is evidence only: the shared launch stays spent whatever it says, and a failure to record it changes nothing here.
-    await impl.finishAgentLaunch(env, { token: reservation.token, state: !started ? "not_started" : run.state === "ran" ? "ran" : "failed", now: nowMs + (impl.clock() - clockStart) }).catch(() => {})
+    // A launch the guard could not forget only makes it hold sooner.
+    const finish = (accepted) => impl.finishAgentLaunch(env, { token: reservation.token, accepted }).catch(() => {})
     if (!started) {
-      // No run started: take the evaluator's own count back (the shared launch stays spent).
+      // No run started: it counts nowhere.
+      await finish(false)
       await takeBack()
       if (run.state === "headless_session") return { ok: false, result: "headless_session" }
       if (run.state === "unsupported_host") ledger.unsupported += 1
@@ -451,6 +425,7 @@ async function execute(env, { impl, root, nowMs, limitMs, maxRuns, pluginVersion
     // labeled again as its facts change never reaches the attempt limit.
     if (allAccepted) {
       unsaved.accepted = 1
+      await finish(true)
       ledger.acceptedHere += 1
       unsaved.attempts.set(entry.job, { attempts: 0, last_day: ledger.day })
     } else unsaved.rejected = 1

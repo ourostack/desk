@@ -6,9 +6,7 @@
 // and a worker whose evaluator step labeled a job starts the next one as it ends, so the queue drains back to back.
 //
 // The order is route, evaluate, mirror, reconcile, verify, measure. Findings are routed first, so the later steps read current cards.
-// The evaluator step starts at most one run (`maxRuns: 1`). An evaluation continuation an earlier Desk's triage step left in the status
-// (`status.loop.evaluation_continuation`) is consumed before the evaluator step is asked whether it is due
-// (`consumeEvaluationContinuation`): a consumed token makes the evaluator due; a refused one changes nothing.
+// The evaluator step starts at most one run (`maxRuns: 1`).
 //
 // Safe and detached:
 //   - A worker that finds another one running on this machine answers `busy` (`startWorker`), because the queue is the machine's. Nothing
@@ -28,7 +26,7 @@
 //     (`loop-worker-state.js`) so the session-start line and the health record can say what the loop last did.
 //
 // The result holds codes and integers only: `{ result, ran, skipped, failed, steps: { <step>: <code> } }`, where
-// `result` is `completed`, `budget_spent`, `status_unavailable`, `status_reset` (the status file was damaged and moved aside during this run: nothing more runs, and that UTC day is a spent day for the evaluator), `busy`, `headless_session`, `disabled`,
+// `result` is `completed`, `budget_spent`, `status_unavailable`, `status_reset` (the status file was damaged and moved aside during this run: nothing more runs in this run), `busy`, `headless_session`, `disabled`,
 // `no_factory_state`, `no_consenting_store`, `no_desk` or `stale_release` (the Desk that started this worker is older than the newest release on this machine, as in a session that outlived its Desk: it claims nothing, the code is recorded as the skip reason, and the newest release's own hooks run the loop), and a step's code is its own result code, `skipped`
 // (not due), `not_started` (the budget was spent, or the status unreadable or reset), `step_error` (it threw) or
 // `invalid_result`. The `route` step is the two route collectors as one: `routed`, `issues_failed`, `local_failed`
@@ -55,7 +53,6 @@ import { isOwnDesk } from "./route-desk.js"
 import { runEvaluatorStep } from "./evaluator-step.js"
 import { contextEvaluationDue } from "./context-run.js"
 import { evaluateDue, kickLoop, newestRequestAt } from "./evaluate-kick.js"
-import { consumeEvaluationContinuation } from "./headless-ledger.js"
 import { runVerifyStep } from "./improvement-verify.js"
 import { compareVersions, isVersion } from "./pipeline/versions.js"
 
@@ -119,24 +116,6 @@ async function routeStep(env, ctx, impls) {
   return outcome
 }
 
-// The pending evaluation continuation an earlier Desk's triage step left (`status.loop.evaluation_continuation`), or null.
-const pendingContinuation = (status) => (isObject(status?.loop) && isObject(status.loop.evaluation_continuation) ? status.loop.evaluation_continuation : null)
-
-// Consumes a pending continuation and removes it from the status, whatever the ledger answers: a token is
-// offered once. Answers whether it was consumed.
-async function consumeContinuation(env, ctx, status, impls) {
-  const token = pendingContinuation(status)
-  if (token === null) return false
-  const consumed = await swallow(() => impls.consumeContinuation(env, { token, now: ctx.now, status }))
-  await swallow(() => ctx.updateStatus(env, (current) => {
-    // Another token, or none: it is not this worker's to remove.
-    if (JSON.stringify(pendingContinuation(current)) !== JSON.stringify(token)) return current
-    const { evaluation_continuation: _gone, ...rest } = current.loop
-    return { ...current, loop: rest }
-  }))
-  return consumed?.state === "consumed"
-}
-
 // The ordered steps. Each `run(env, ctx, impls)` answers `{ ok, result }`; a step that records itself needs nothing more. A step with
 // `newWorkAt(env)` is due as soon as work newer than its last run arrives: an evaluation request makes the evaluator step due at once, and so
 // does a queue still draining (`evaluateDue`).
@@ -144,10 +123,7 @@ const STEPS = Object.freeze([
   { name: "route", run: routeStep },
   {
     name: "evaluate", newWorkAt: newestRequestAt,
-    due: async (status, now, newWorkAt, env, ctx, impls) => {
-      const consumed = await consumeContinuation(env, ctx, status, impls)
-      return consumed || evaluateDue(status, now, { newWorkAt }) || await contextEvaluationDue(env, status, now)
-    },
+    due: async (status, now, newWorkAt, env) => evaluateDue(status, now, { newWorkAt }) || await contextEvaluationDue(env, status, now),
     run: (env, ctx, impls) => impls.evaluate(env, { pluginVersion: ctx.pluginVersion, now: ctx.now, deadline: ctx.agentDeadline(), deskRoot: ctx.deskRoot, maxRuns: 1, extendDeadline: ctx.extendDeadline }),
   },
   { name: "mirror", run: (env, ctx, impls) => impls.mirror(env, { deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix, now: ctx.now }) },
@@ -160,7 +136,7 @@ const STEPS = Object.freeze([
 
 export const LOOP_STEP_NAMES = Object.freeze(STEPS.map(({ name }) => name))
 
-const DEFAULT_IMPLS = { evaluate: runEvaluatorStep, consumeContinuation: consumeEvaluationContinuation, routeIssues: runRouteIssuesStep, routeLocal: runRouteLocalStep, mirror: runMirrorStep, reconcile: runReconcileStep, verify: runVerifyStep, measure: runMeasureStep, kick: kickLoop }
+const DEFAULT_IMPLS = { evaluate: runEvaluatorStep, routeIssues: runRouteIssuesStep, routeLocal: runRouteLocalStep, mirror: runMirrorStep, reconcile: runReconcileStep, verify: runVerifyStep, measure: runMeasureStep, kick: kickLoop }
 
 /**
  * `runLoopWorker(env, { deskRoot, personPrefix, pluginVersion, clock, alive, budgetMs, ceilingMs, exit, notify, readStatusImpl, impls }) -> result`
@@ -217,7 +193,7 @@ export async function runLoopWorker(env, {
     extendDeadline,
   }
   const outcome = answer("completed")
-  // A status file that the reader moves aside and reads as empty must not look like a machine that never ran: it would restart the evaluator's daily cap.
+  // A status file that the reader moves aside and reads as empty must not look like a machine that never ran: this run stops there.
   const known = new Set(listStatusAside(root))
   try {
     let stopped = null
@@ -265,7 +241,7 @@ export async function runLoopWorker(env, {
     await stop()
   }
   // A worker whose evaluator step accepted a job's labels (`evaluator.accepted_last_step`) starts the next one once it has said it is done, so the queue drains back to back. The kick starts
-  // one only while a job the runner can run today is left within the day's ceiling (`evaluateDue`); a kick that fails changes nothing here.
+  // one only while a job the runner can run today is left (`evaluateDue`); a kick that fails changes nothing here.
   if (outcome.steps.evaluate === "ran" && (await swallow(async () => (await readStatusImpl(env))?.evaluator?.accepted_last_step > 0)) === true) await swallow(() => functions.kick(env, { scope: { deskRoot, personPrefix } }))
   else if (outcome.steps.evaluate === "context_ran" && (await swallow(async () => {
     const context = (await readStatusImpl(env))?.context_evaluation

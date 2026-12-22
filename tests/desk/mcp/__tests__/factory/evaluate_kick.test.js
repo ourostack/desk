@@ -19,7 +19,6 @@ import {
   loopScopeFor, LOOP_SCOPE_ENV,
 } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
-import { MAX_HEADLESS_JOBS_PER_DAY } from "../../../../../plugins/desk/mcp/src/factory/headless.js"
 import { factoryStateRoot, requestEvaluation, updateStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -85,13 +84,13 @@ const stored = ({ result, ranAt, readyNow = 0, readyLater = 0, day, jobs = 0, ac
   evaluator: { ready_now: readyNow, ready_later: readyLater, accepted_last_step: accepted, headless: { day, jobs } },
 })
 
-test("evaluateDue drains after a run that labeled a job, within the day's ceiling, and past the gap kicks only for a job the runner can run", () => {
+test("evaluateDue drains after a run that labeled a job, however many ran today, and past the gap kicks only for a job the runner can run", () => {
   const now = Date.parse("2026-10-08T12:00:00.000Z")
   const today = "2026-10-08"
   const soon = now - 5 * MINUTE
   const long = now - 61 * MINUTE
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, jobs: 3 }), new Date(now), { kick: true }), true, "draining")
-  assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, jobs: MAX_HEADLESS_JOBS_PER_DAY }), new Date(now), { kick: true }), false, "the ceiling is spent")
+  assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, jobs: 500 }), new Date(now), { kick: true }), true, "no number of runs ends the drain")
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, accepted: 0 }), new Date(now), { kick: true }), false, "a run that labeled nothing ends the drain")
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 2, day: today, accepted: 0 }), new Date(now)), false, "and the worker waits out the gap too")
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: soon, readyNow: 0, readyLater: 2, day: today }), new Date(now), { kick: true }), false, "only jobs tried today are left")
@@ -99,7 +98,6 @@ test("evaluateDue drains after a run that labeled a job, within the day's ceilin
   assert.equal(evaluateDue(stored({ result: "none_could_run", ranAt: long, readyNow: 1, day: today }), new Date(now), { kick: true }), true, "past the gap with a job to run")
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: long, readyLater: 1, day: today }), new Date(now), { kick: true }), false, "tried today waits for tomorrow")
   assert.equal(evaluateDue(stored({ result: "ran", ranAt: long, readyLater: 1, day: "2026-10-07" }), new Date(now), { kick: true }), true, "tried on an earlier day")
-  assert.equal(evaluateDue(stored({ result: "ran", ranAt: long, readyLater: 1, day: today, jobs: MAX_HEADLESS_JOBS_PER_DAY }), new Date(now), { kick: true }), false)
   // The worker itself keeps the plain gap, so its backstop still looks for finished jobs every hour.
   assert.equal(evaluateDue(stored({ result: "no_jobs_waiting", ranAt: long, day: today }), new Date(now)), true)
   assert.equal(evaluateDue(stored({ result: "no_jobs_waiting", ranAt: soon, day: today }), new Date(now)), false)
@@ -155,23 +153,6 @@ test("kickLoop starts the launcher detached with this environment only when due,
 test("with its defaults and nothing due, kickLoop starts nothing", () => scratch(async (env) => {
   assert.deepEqual(await kickLoop(env), { kicked: false, reason: "no_factory_state" })
 }))
-
-test("evaluateDue reads the shared launch ledger's witnessed quota: triage's unused windows and a spent shared day end the drain", () => {
-  const now = Date.parse("2026-10-08T02:00:00.000Z")
-  const mark = { schema: "desk.factory.agent-launch-highwater/1", epoch: "ab".repeat(16), max_revision: 9, max_acknowledged_revision: 9, max_day: "2026-10-08", spent_at_max_day: 25, max_clock_ms: now - MINUTE, windows: [0, 0, 0, 0], last_triage_at: null, max_issued_serial: 0, consumed_through: 0, target_sha256: "0".repeat(64), phase: "acknowledged" }
-  const draining = (witness) => {
-    const status = stored({ result: "ran", ranAt: now - 5 * MINUTE, readyNow: 2, day: "2026-10-08", jobs: 3 })
-    return { ...status, loop: { ...status.loop, agent_launch_highwater: witness } }
-  }
-  assert.equal(evaluateDue(draining(mark), new Date(now), { kick: true }), true, "25 spent, four windows held back: one more fits")
-  assert.equal(evaluateDue(draining({ ...mark, spent_at_max_day: 26 }), new Date(now), { kick: true }), false, "26 spent: the rest is held for triage")
-  assert.equal(evaluateDue(draining({ ...mark, spent_at_max_day: 26 }), new Date(now + 4 * 60 * MINUTE), { kick: true }), true, "at 06:00 the first unused window has ended")
-  assert.equal(evaluateDue(draining({ ...mark, spent_at_max_day: 30 }), new Date(now), { kick: true }), false)
-  assert.equal(evaluateDue(draining({ ...mark, phase: "damaged" }), new Date(now), { kick: true }), true, "a damaged mark is left to the step's reservation, which writes it again from the ledger or blocks")
-  assert.equal(evaluateDue(draining({ ...mark, spent_at_max_day: 30 }), new Date(now + 24 * 60 * MINUTE), { kick: true }), true, "a sealed day ends at midnight")
-  assert.equal(evaluateDue(draining({ ...mark, max_clock_ms: now + 60 * MINUTE }), new Date(now), { kick: true }), false, "a mark dated after the clock")
-  assert.equal(evaluateDue(draining({ ...mark, max_day: "2026-10-09" }), new Date(now), { kick: true }), false, "a mark dated a later day")
-})
 
 test("loop scope accepts only an absolute desk and a closed person prefix", () => {
   assert.deepEqual(loopScopeFor({}, SCOPE), SCOPE)

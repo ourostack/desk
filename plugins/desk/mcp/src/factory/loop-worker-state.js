@@ -4,14 +4,12 @@
 // started, so a worker busy for hours shows its age). When the status file cannot be written, the same three fields go to
 // `locks/loop-worker.state.json`. Both hold a code and two times, nothing else. The session-start line and the health record read them here.
 //
-// A damaged `status.json` is moved aside by the reader as `status.json.corrupt-json-<n>` and read as empty, which would reset the
-// evaluator's daily cap. The moved-aside file is the durable mark: a UTC day on which one was set aside is a spent day for the evaluator.
-// `ctime` is the time of the rename, which is when the status was reset; the later of it and `mtime` is used.
+// A damaged `status.json` is moved aside by the reader as `status.json.corrupt-json-<n>` and read as empty; the run that sees it happen stops there.
 //
 // While it runs, a worker also keeps `workers/<its process id>`, which says when its process started. It holds nothing: it only tells other
 // workers and the kick that somebody is already on the queue. One whose process has ended is removed by whoever reads it next.
 
-import { readdirSync, statSync, readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { promises as fsp } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
@@ -31,21 +29,6 @@ export function listStatusAside(root) {
   } catch {
     return []
   }
-}
-
-/** The latest UTC day (`YYYY-MM-DD`) on which a status file was set aside, or `null`. */
-export function statusResetDay(root) {
-  let latest = null
-  for (const name of listStatusAside(root)) {
-    try {
-      const info = statSync(path.join(root, name))
-      const ms = Math.max(info.mtimeMs, info.ctimeMs)
-      latest = Math.max(latest ?? ms, ms)
-    } catch {
-      // Gone since the listing.
-    }
-  }
-  return latest === null ? null : new Date(latest).toISOString().slice(0, 10)
 }
 
 /** A stored `{ at, result, since }` that is well formed, or `null`. */

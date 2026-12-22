@@ -1462,7 +1462,7 @@ contract("no skill or doc tells an agent to remove or change a billing or sign-i
   }
   const section = text("plugins/desk/docs/factory-local-capture.md").split(/^## The improvement loop$/mu)[1].split(/^## /mu)[0];
   assert.match(section, /[Oo]nly `no_agent_cli`, `no_credentials`, `unsupported_host` and `sign_in_unknown` open the `loop_alarm:headless_blocked` card/u);
-  assert.match(section, /`disabled_would_bill`, `disabled` and `budget_exhausted` are shown on the health record and at session start and never carded/u);
+  assert.match(section, /`disabled_would_bill`, `disabled` and `launch_burst` are shown on the health record and at session start and never carded/u);
   assert.match(section, /the agent changes nothing/u);
   assert.match(section, /Desk problem that shipped a fix closes after 7 days quiet[^\n]*`closed_confirmed`[^.\n]*measured[^.\n]*`closed_unverified` otherwise/u);
   assert.match(section, /`unavailable` with the reason `not_recorded`[\s\S]+store_not_compared[\s\S]+kept on this machine/u);
@@ -1574,7 +1574,8 @@ contract("the improvement-loop bounds in the doc are the constants in the code",
   const constant = (file, name) => Number(source(file).match(new RegExp(`export const ${name} = (\\d+)`, "u"))[1]);
   const section = text("plugins/desk/docs/factory-local-capture.md").split(/^## The improvement loop$/mu)[1].split(/^## /mu)[0];
   const facts = [
-    [constant("factory/headless.js", "MAX_HEADLESS_JOBS_PER_DAY"), /(\d+) evaluator runs a day/u],
+    [constant("factory/launch-guard.js", "BURST_LAUNCHES"), /(\d+) launches within ten minutes/u],
+    [constant("factory/launch-guard.js", "REPEAT_LAUNCHES"), /launched (\d+) times within a day/u],
     [constant("factory/improvement-verify.js", "THIN_CHECKS_BEFORE_ESCALATION"), /after (\d+) checks/u],
     [constant("factory/improvement-verify.js", "DESK_PROBLEM_QUIET_DAYS"), /(\d+) days quiet/u],
     [constant("factory/improvement-verify.js", "MAX_READING_AGE_HOURS"), /(\d+)-hour freshness/u],

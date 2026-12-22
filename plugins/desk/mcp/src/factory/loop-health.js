@@ -23,7 +23,6 @@ import { MAX_CARD_FILES, SOURCES, cardKey, openImprovement, readCards as readCar
 import { cardCommitMessage, writeCardCommitted as writeCardCommittedDefault } from "../tools/_card-commit.js"
 import { deskVersion } from "../package-metadata.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
-import { MAX_HEADLESS_JOBS_PER_DAY } from "./headless.js"
 import { conditionOf, observeConditions } from "./loop-conditions.js"
 import { MIN_GAP_HOURS, STEPS, recordStep, staleSteps } from "./loop-status.js"
 import { readStatus, updateStatus } from "./outbox.js"
@@ -41,8 +40,8 @@ const FUTURE_ALLOWANCE_MINUTES = 5
 const RECORD_SCHEMA = "desk.factory.loop/1"
 
 /** Every state code the evaluator step writes; a stored state outside the list reads `unavailable` in the record. */
-export const HEADLESS_STATES = Object.freeze(["idle", "ran", "no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown", "budget_exhausted", "disabled", "unsupported_host", "no_time_for_a_run"])
-/** The states an agent can fix; only these open `loop_alarm:headless_blocked` (a spent cap, a switch and per-token billing are shown, never carded). */
+export const HEADLESS_STATES = Object.freeze(["idle", "ran", "no_agent_cli", "no_credentials", "disabled_would_bill", "sign_in_unknown", "launch_burst", "disabled", "unsupported_host", "no_time_for_a_run"])
+/** The states an agent can fix; only these open `loop_alarm:headless_blocked` (a burst of launches, a switch and per-token billing are shown, never carded). */
 export const BLOCKING_STATES = Object.freeze(["no_agent_cli", "no_credentials", "unsupported_host", "sign_in_unknown"])
 const BLOCKED_DAYS_FOR_ALARM = 2
 // The evaluator states in which no run can start until the person or the machine changes something: `label_lag` stays down in them.
@@ -205,7 +204,6 @@ function headlessSection(stored, today) {
   return {
     state,
     jobs_today: todays("jobs"),
-    cap_per_day: count(MAX_HEADLESS_JOBS_PER_DAY),
     accepted_today: todays("accepted"),
     rejected_today: todays("rejected"),
     cost_usd_today: cost,
