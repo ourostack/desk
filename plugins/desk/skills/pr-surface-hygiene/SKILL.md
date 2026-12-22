@@ -1,13 +1,13 @@
 ---
 name: pr-surface-hygiene
-description: Use before drafting, opening, or editing a PR description, marking a PR ready or requesting review, or publishing top-level PR comments.
+description: Use before drafting, opening, or editing a PR description, marking a PR ready or requesting review, publishing top-level PR comments, or writing an issue, commit message or test in a public repository about something that happened to a real person.
 ---
 
 # PR surface hygiene
 
 People who did not watch a PR get written read its description and comments, often long after. Content that rots faster than anyone refreshes it misleads them, and content a pipeline already enforces is noise. Findings from `pr-self-review` and other evaluators cite these rules as `PSH-NNN`.
 
-In scope: the PR description, top-level PR comments and replies not inside a reviewer thread. "PR ready" chat posts follow their own section below. Out of scope: replies inside a reviewer's thread (the thread anchors the location), commit messages (the spirit still applies), doing logs and task cards.
+In scope: the PR description, top-level PR comments and replies not inside a reviewer thread. PSH-014 covers everything a public repository holds. "PR ready" chat posts follow their own section below. Out of scope: replies inside a reviewer's thread (the thread anchors the location), commit messages (the spirit still applies), doing logs and task cards.
 
 ## PSH-001 — pipeline-enforced signals belong to the pipeline
 
@@ -106,6 +106,12 @@ Before you open a pull request, change its body, mark it ready or ask anyone to 
 5. Required checks are green on a head that includes the current base branch.
 
 Items 1 to 4 hold before the PR is opened or its body changes. Item 5 holds before it is marked ready, sent to a reviewer or merged by hand; auto-merge already waits for it. The check adds no signature or AI credit line: credit stays with the person (`plain-language`).
+
+## PSH-014 — a public repository never tells a real person's story
+
+Bugs are often found through a real person: a relative who couldn't sign in, an owner who was travelling. Before you write anything a public repository will hold (a description, issue, comment, commit message, test, fixture or screenshot), check its visibility with `gh repo view --json visibility`, then tell the story with a made-up person: "someone who signed up with a hidden email", not who it was. Leave out who they are to the operator, where they are or when they travel, who is home, how they sign in, and their messages, numbers and health. Keep the real case on the private desk card and don't link it. A public credit a person already has, such as an artist's name in a README, can stay.
+
+Get it right before the first push. Editing a description leaves the old text in its edit history, a removed commit still opens by its SHA, and a squash can carry commit messages to `main`. If something does get out, reword what is live, delete the comment if it is one, then tell the operator what was visible, for how long and what remains. The `private-details` check in ourostack/.github catches only phone numbers and coordinates, so a pass says nothing about names or whereabouts.
 
 ## Allowed specifics
 
