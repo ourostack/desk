@@ -1,0 +1,1 @@
+A change to one of Desk's own records that was half made when the computer went to sleep for over ten minutes is no longer reported as saved when another session had cleared it away meanwhile. Desk now says to run it again.
