@@ -110,11 +110,16 @@ export function processAlive(pid) {
   }
 }
 
+// A worker ends itself within six hours (`loop-worker.js`: its budget, the facts scan's allowance and the grace).
+const LONGEST_WORKER_MS = 24 * 60 * 60 * 1000
+
 /**
  * The process ids of the workers running now. `startOf(pid)` tells a process from a later one with the same id; the kick leaves it out, because
- * reading it can take seconds on Windows and the next worker reads it anyway.
+ * reading it can take seconds on Windows and the next worker reads it anyway. Where a start time is missing on either side, the process id alone
+ * counts for a day, longer than any worker runs: after that some other process has the id. `onStale(pid)` hears of such a record, which is then
+ * removed; without it the record stays for the next worker, which says so.
  */
-export async function runningWorkers(root, { alive = processAlive, startOf = async () => null } = {}) {
+export async function runningWorkers(root, { alive = processAlive, startOf = async () => null, onStale = null } = {}) {
   const dir = path.join(root, "workers")
   let names
   try {
@@ -130,10 +135,15 @@ export async function runningWorkers(root, { alive = processAlive, startOf = asy
     if (alive(pid)) {
       const recorded = await fsp.readFile(file, "utf8").catch(() => "")
       const now = await startOf(pid)
-      if (recorded === "" || now === null || now === recorded) {
+      const unconfirmed = recorded === "" || now === null
+      const written = await fsp.stat(file).then((info) => info.mtimeMs, () => Date.now())
+      const stale = unconfirmed && Date.now() - written > LONGEST_WORKER_MS
+      if (!stale && (unconfirmed || now === recorded)) {
         running.push(pid)
         continue
       }
+      if (stale && onStale === null) continue
+      if (stale) onStale(pid)
     }
     await fsp.rm(file, { force: true })
   }
@@ -144,8 +154,8 @@ export async function runningWorkers(root, { alive = processAlive, startOf = asy
  * Says this process is a worker, and returns the function that takes it back, or null when another worker is running. It looks, records and
  * looks again, so of two that start together at least one sees the other. Both may step back: the next session or turn end starts one.
  */
-export async function startWorker(root, { alive = processAlive, startOf = readProcessStart }) {
-  const others = async () => (await runningWorkers(root, { alive, startOf })).filter((pid) => pid !== process.pid)
+export async function startWorker(root, { alive = processAlive, startOf = readProcessStart, onStale }) {
+  const others = async () => (await runningWorkers(root, { alive, startOf, onStale })).filter((pid) => pid !== process.pid)
   if ((await others()).length > 0) return null
   const file = path.join(root, "workers", String(process.pid))
   const stop = () => fsp.rm(file, { force: true })
