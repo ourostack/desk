@@ -1,0 +1,1 @@
+**Drain runners that start together on Windows no longer report a false `fetch-failed`.** Windows refuses to replace `last-fetch` while another runner is replacing it. That runner writes the same answer, so the launcher now runs the new release quietly, and leaves older copies for a later start to remove.

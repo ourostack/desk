@@ -99,7 +99,7 @@ function currentCopy(dir) {
   }
 }
 
-/** Finds or makes the copy of the release branch's head, and points `last-fetch` at it. */
+/** Finds or makes the copy of the release branch's head, and points `last-fetch` at it; `stamped` says whether it did. */
 function publishRelease({ dir, url, git }) {
   const remote = gitOut(git, ["ls-remote", url, "refs/heads/release"], PROBE_MS).split(/\s/u)[0]
   if (!COMMIT.test(remote)) throw new Error("the release branch was not found")
@@ -131,10 +131,14 @@ function publishRelease({ dir, url, git }) {
   try {
     writeFileSync(pending, copy.release)
     renameSync(pending, stamp)
+    return { ...copy, stamped: true }
+  } catch (error) {
+    // Windows refuses while another runner replaces or reads the file. The copy is good all the same, and the next start looks again.
+    if (!["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error
+    return { ...copy, stamped: false }
   } finally {
     rmSync(pending, { force: true })
   }
-  return copy
 }
 
 /** Removes copies nothing runs from. `last-fetch` already names `current`, so a runner still using another copy showed itself in `runners/` before this looks. */
@@ -168,7 +172,7 @@ function latestCopy({ dir, url, git, now, runner }) {
   }
   try {
     const copy = publishRelease({ dir, url, git })
-    pruneCopies(dir, copy.release, runner)
+    if (copy.stamped) pruneCopies(dir, copy.release, runner)
     return copy
   } catch (error) {
     if (current) return { ...current, fetchError: error.message }
