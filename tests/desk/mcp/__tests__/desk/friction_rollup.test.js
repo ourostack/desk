@@ -30,6 +30,7 @@ import {
 import {
   cardKey,
   openImprovement,
+  MAX_CARD_FILES,
   readCards,
   updateCardsBatch,
 } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
@@ -769,6 +770,17 @@ test("a scan past its file limit says how many files it did not read, in every f
   assert.deepEqual([backlog.truncated, backlog.files_not_read], [true, 3])
   const full = await rollupFriction({ deskRoot, now: NOW })
   assert.deepEqual([full.truncated, full.files_not_read, full.warnings, full.totals.total_open], [undefined, undefined, undefined, 4])
+})
+
+test("a scan past the improvement card limit says how many cards it did not read", async () => {
+  const deskRoot = await mkTempRoot("desk-card-limit-")
+  const cards = path.join(deskRoot, "_meta", "improvement")
+  await fs.mkdir(cards, { recursive: true })
+  await Promise.all(Array.from({ length: MAX_CARD_FILES + 2 }, (_, index) => fs.writeFile(path.join(cards, `${index}.txt`), "")))
+  const cut = await rollupFriction({ deskRoot, now: NOW })
+  assert.deepEqual([cut.truncated, cut.files_not_read, cut.cards_not_read], [true, 0, 2])
+  assert.match(cut.summary, /2 improvement card file\(s\) past the limit of 2000 were not read/)
+  assert.equal((await frictionBacklogSummary({ deskRoot, now: NOW })).cards_not_read, 2)
 })
 
 test("coverage edge cases: authority config fallbacks, friction_rollup input validation, and updateCardsBatch invariants", async () => {

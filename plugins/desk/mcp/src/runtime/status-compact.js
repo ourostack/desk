@@ -154,7 +154,7 @@ function compactBacklog(backlog) {
     open_cards: backlog.open_cards,
     clusters_ready: backlog.clusters_ready,
     drain_due: backlog.drain_due,
-    ...(backlog.truncated === true ? { truncated: true, files_not_read: backlog.files_not_read } : {}),
+    ...(backlog.truncated === true ? { truncated: true, files_not_read: backlog.files_not_read, cards_not_read: backlog.cards_not_read } : {}),
   }
 }
 

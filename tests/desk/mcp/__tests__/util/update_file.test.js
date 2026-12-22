@@ -23,7 +23,7 @@ const setUp = async (text) => {
 test("eight processes adding to one file at once land every entry exactly once and leave nothing beside it", async () => {
   const { dir, file } = await setUp()
   // Each says "ready", then adds one entry a round, all starting the round at the same moment.
-  const script = `import { updateFile, updateFileSync } from ${JSON.stringify(MODULE)}
+  const script = `import { updateFileSync } from ${JSON.stringify(MODULE)}
 const [file, name, start] = process.argv.slice(1)
 for (let i = 0; i < 50; i += 1) {
   while (Date.now() < Number(start) + i * 20);
@@ -79,7 +79,7 @@ test("what a killed writer left beside a file goes with a later write in that fo
   // Killed before the claim, and after it when the file had already moved on.
   for (const [seen, at] of [["", 1], ["before\n", 2]]) {
     const script = `import fs from "node:fs"
-import { updateFile, updateFileSync } from ${module}
+import { updateFileSync } from ${module}
 let moves = 0
 const rename = (from, to) => {
   moves += 1
