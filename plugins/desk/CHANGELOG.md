@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1399 — 2026-12-22
+
+Desk's MCP server now vendors Ouro UI v1.3.1302, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1303, moved by Ouro Current.
+
+If Git refuses a commit because the push worker’s private index is busy, Desk tries that commit once more if the lock has cleared. When a cherry-pick fails with a fatal error, Desk keeps the batch local and reports the Git error instead of calling it a merge conflict.
+
+Agents store the secrets they hold in the shared vault without asking. Asking first leaves one machine holding the only copy while the person is away. `using-desk` now says to store every secret in the shared vault, unasked, and [`session-resumption`](skills/session-resumption/SKILL.md) says where, and how to do it without the secret being shown or logged. A new eval case holds agents to it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1398 — 2026-12-22
 
 If Git times out twice while listing local commits after a fetch, Desk now waits, fetches again and checks what still needs to be pushed. It keeps the pending count unknown until Git answers and never replays a partial list.
