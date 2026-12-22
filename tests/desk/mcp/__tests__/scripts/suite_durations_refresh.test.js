@@ -27,39 +27,49 @@ test("a weight must move by 2 seconds and 25% to count, and added or dropped fil
   assert.deepEqual(movedFiles(previous, previous), [])
 })
 
-test("a run whose medians match the table changes nothing and reports changed=false", () => {
+test("a run whose medians match the tables changes nothing, and one moved file of either suite reports changed=true", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-durations-refresh-"))
   try {
     const tests = path.join(dir, "tests")
     mkdirSync(tests)
     writeFileSync(path.join(tests, "a.test.js"), "")
     const table = path.join(dir, "table.json")
+    const coverageTable = path.join(dir, "coverage.json")
     const original = JSON.stringify({ note: "n", generated: "2020-01-01", inputs: 1, defaultSeconds: 10, files: { "a.test.js": 10 } }, null, 1) + "\n"
     writeFileSync(table, original)
-    // A stand-in gh: lists two main runs and "downloads" a results file with the given time for a.test.js.
-    const fakeGh = (ms) => (...args) => {
+    writeFileSync(coverageTable, original)
+    const tables = [
+      { workflow: "windows.yml", artifacts: "windows-*", table, root: tests },
+      { workflow: "coverage.yml", artifacts: "coverage-*", table: coverageTable, root: tests },
+    ]
+    // A stand-in gh: lists two main runs and "downloads" the report each suite writes, with the given time for a.test.js.
+    const fakeGh = (ms, coverageSeconds) => (...args) => {
       if (args[0] === "run" && args[1] === "list") return JSON.stringify([{ databaseId: 2, displayTitle: "Merge", headBranch: "main", conclusion: "success" }, { databaseId: 1, displayTitle: "Merge", headBranch: "main", conclusion: "success" }])
       assert.deepEqual(args.slice(0, 2), ["run", "download"])
-      const target = path.join(args[args.indexOf("--dir") + 1], "windows-standard-shard-1")
+      const target = path.join(args[args.indexOf("--dir") + 1], "shard-1")
       mkdirSync(target, { recursive: true })
-      writeFileSync(path.join(target, "results.json"), JSON.stringify({ results: [{ file: "a.test.js", ms }] }))
+      if (args.includes("coverage-*")) writeFileSync(path.join(target, "timings.json"), JSON.stringify({ file_seconds: { "a.test.js": coverageSeconds, "gone.test.js": 90 } }))
+      else writeFileSync(path.join(target, "results.json"), JSON.stringify({ results: [{ file: "a.test.js", ms }] }))
       return ""
     }
     const output = path.join(dir, "output.txt")
-    const run = (ms) => {
+    const run = (ms, coverageSeconds) => {
       const log = console.log
       console.log = () => {}
       try {
-        main(["--table", table, "--tests-root", tests], { gh: fakeGh(ms), env: { GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: output } })
+        main([], { tables, gh: fakeGh(ms, coverageSeconds), env: { GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: output } })
       } finally {
         console.log = log
       }
     }
-    run(10400)
+    run(10400, 9.8)
     assert.equal(readFileSync(output, "utf8"), "changed=false\n")
     assert.equal(readFileSync(table, "utf8"), original, "the date-only difference must not rewrite the table")
-    run(30000)
+    run(10400, 40)
     assert.match(readFileSync(output, "utf8"), /changed=true\n$/u)
+    assert.equal(readFileSync(table, "utf8"), original, "the suite that did not move keeps its table")
+    assert.deepEqual(JSON.parse(readFileSync(coverageTable, "utf8")).files, { "a.test.js": 40 })
+    run(30000, 40)
     assert.equal(JSON.parse(readFileSync(table, "utf8")).files["a.test.js"], 30)
   } finally {
     removeTreeSync(dir)

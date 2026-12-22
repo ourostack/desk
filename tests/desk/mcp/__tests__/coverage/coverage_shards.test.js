@@ -13,9 +13,9 @@ import processOnSpawn from "process-on-spawn"
 import {
   collectCoverageTestFiles,
   parseCoverageArguments,
-  partitionCoverageTestFiles,
   runCoverageCommand,
 } from "../../../../../tools/desk-build/coverage/runner.js"
+import { assignShards, loadDurations, weightOf } from "../../../../../.github/scripts/suite-shards.mjs"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const mcpRoot = fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url))
@@ -203,47 +203,21 @@ test("test-file discovery finds exactly the files the whole-suite glob runs in t
   assert.deepEqual(collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: false } }), globbed)
 })
 
-test("the partition runs every file in exactly one shard and balances the recorded durations", () => {
-  const files = ["a", "b", "c", "d", "e", "f"]
-  const weights = { default_seconds: 2, file_seconds: { a: 10, b: 6, c: 5 } }
-  const shards = partitionCoverageTestFiles({ files, total: 3, weights })
-  assert.deepEqual(shards, [["a"], ["b", "e"], ["c", "d", "f"]])
-  assert.deepEqual(shards.flat().sort(), files)
-  assert.deepEqual(partitionCoverageTestFiles({ files: [...files].reverse(), total: 3, weights }), shards, "the input order does not change the split")
-
-  // Without weights every file counts the same, so the split is by name.
-  assert.deepEqual(partitionCoverageTestFiles({ files: ["c", "a", "b"], total: 2 }), [["a", "c"], ["b"]])
-  assert.deepEqual(partitionCoverageTestFiles({ files: ["b", "a"], total: 2, weights: { file_seconds: {} } }), [["a"], ["b"]])
-  // More shards than files leaves the extra shards empty rather than dropping or repeating a file.
-  assert.deepEqual(partitionCoverageTestFiles({ files: ["a"], total: 3, weights: {} }), [["a"], [], []])
-})
-
-test("the committed shard weights are expected seconds per repository-relative test file", () => {
-  const weights = JSON.parse(readFileSync(path.join(mcpRoot, "..", "..", "..", "tools", "desk-build", "config", "coverage-shards.json"), "utf8"))
-  assert.equal(weights.schema_version, 1)
-  assert.equal(typeof weights.default_seconds, "number")
-  assert.ok(Object.keys(weights.file_seconds).length > 100, "the weights must come from a real run")
-  for (const [file, seconds] of Object.entries(weights.file_seconds)) {
-    assert.match(file, /^(?:tests\/desk\/mcp\/__tests__\/.+\.test\.js|evals\/offline\/__tests__\/[^/]+\.test\.mjs|scripts\/test-skill-evals\.cjs)$/u, file)
-    assert.ok(typeof seconds === "number" && seconds >= 0, file)
-  }
-})
-
 test("the committed weights keep every shard well under the 7-minute watchdog, and no one file fills a shard", () => {
-  const weights = JSON.parse(readFileSync(path.join(realRepoRoot, "tools", "desk-build", "config", "coverage-shards.json"), "utf8"))
+  const weights = loadDurations(path.join(realRepoRoot, "tools", "desk-build", "config", "coverage-shards.json"))
   const workflow = readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8")
   const total = workflow.match(/^ +shard: \[([\d, ]+)\]$/mu)[1].split(",").length
   const files = collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: true } })
-  const seconds = (file) => weights.file_seconds[file] ?? weights.default_seconds
+  const seconds = (file) => weightOf(file, weights)
   // A shard's step takes about the sum of its weights (run 44651529125), so this is the slowest shard's time before the 420-second watchdog.
-  const slowest = Math.max(...partitionCoverageTestFiles({ files, total, weights }).map((shard) => shard.reduce((sum, file) => sum + seconds(file), 0)))
+  const slowest = Math.max(...assignShards(files, total, weights).map((shard) => shard.seconds))
   assert.ok(slowest <= 240, `the slowest shard is expected to take ${Math.round(slowest)} seconds of its 420; add shards or split the slowest file`)
   const heaviest = files.reduce((worst, file) => (seconds(file) > seconds(worst) ? file : worst))
   assert.ok(seconds(heaviest) <= 200, `${heaviest} is weighted ${seconds(heaviest)} seconds; split it so shards can balance`)
 })
 
 test("a shard runs only its own files, serially, and records raw coverage, timings and a manifest for the merge", (t) => {
-  const fixture = fixtureRepo(t, { weights: { default_seconds: 1, file_seconds: { [testFiles[2]]: 5 } } })
+  const fixture = fixtureRepo(t, { weights: { defaultSeconds: 1, files: { [testFiles[2]]: 5 } } })
   const output = path.join(fixture.root, "shard-2")
   const { result, output: io, invocations } = run(fixture, ["--shard", "2/2", "--output", output], { producer: shardProducer() })
   assert.equal(result, 0)

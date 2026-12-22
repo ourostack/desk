@@ -385,7 +385,8 @@ test("the maintained producer measures the selected files without owning coverag
     "plugins/desk/mcp/node_modules/**",
   ])
   assert.equal(run.producerConfig.all, true)
-  assert.equal(run.producerConfig.cache, false)
+  assert.equal(run.producerConfig.cache, true)
+  assert.equal(run.producerConfig.cacheDir, run.producerConfig.reportDir, "instrumented copies live only as long as the run")
   assert.equal(run.producerConfig.checkCoverage, false)
   for (const metric of ["lines", "branches", "functions", "statements"]) {
     assert.equal(Object.hasOwn(run.producerConfig, metric), false)

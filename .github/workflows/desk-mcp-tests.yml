@@ -334,7 +334,7 @@ jobs:
           name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desk-coverage-shard
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
       - name: Retain the shard's raw coverage (retry)
         if: ${{ !cancelled() && steps.retain-coverage.outcome == 'failure' }}
         timeout-minutes: 3
@@ -343,7 +343,7 @@ jobs:
           name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-retry
           path: ${{ runner.temp }}/desk-coverage-shard
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # The offline evaluation's own unit tests (evals/offline/__tests__, 907 tests, pure Node, no agent runs). They took about five
   # minutes in one process, so Node splits the files across four runners. No coverage gate applies: they are not Desk MCP code.

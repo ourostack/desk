@@ -14,7 +14,7 @@ const defaultTests = path.resolve(here, "..", "..", "tests", "desk", "mcp", "__t
 
 const findResults = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
   const full = path.join(dir, entry.name)
-  return entry.isDirectory() ? findResults(full) : entry.name === "results.json" ? [full] : []
+  return entry.isDirectory() ? findResults(full) : entry.name === "results.json" || entry.name === "timings.json" ? [full] : []
 })
 
 const mean = (values) => (values.length === 0 ? 1 : values.reduce((a, b) => a + b, 0) / values.length)
@@ -48,25 +48,26 @@ export function driftedFiles(results, table, { factor = 2, minSeconds = 20 } = {
     .sort((a, b) => Math.abs(b.actual - b.weight) - Math.abs(a.actual - a.weight))
 }
 
-// Median seconds per file over every results.json under the folders, for files that still exist.
-export function refreshTable(folders, testsRoot = defaultTests, previous = { files: {} }) {
-  const suite = new Set(suiteFiles(testsRoot))
+// Median seconds per file over every results.json (a Windows shard) or timings.json (a coverage shard) under the folders, for files that still exist under the root their names are relative to.
+export function refreshTable(folders, root = defaultTests, previous = { files: {} }) {
   const samples = new Map()
   const inputs = folders.flatMap((folder) => findResults(folder))
-  if (inputs.length === 0) throw new Error("no results.json found under the given folders")
-  for (const file of inputs) for (const r of JSON.parse(fs.readFileSync(file, "utf8")).results) {
-    if (r.timedOut || !suite.has(r.file)) continue
-    samples.set(r.file, [...(samples.get(r.file) ?? []), r.ms / 1000])
+  if (inputs.length === 0) throw new Error("no results.json or timings.json found under the given folders")
+  for (const input of inputs) {
+    const { results, file_seconds } = JSON.parse(fs.readFileSync(input, "utf8"))
+    for (const [file, seconds] of results ? results.filter((r) => !r.timedOut).map((r) => [r.file, r.ms / 1000]) : Object.entries(file_seconds)) {
+      samples.set(file, [...(samples.get(file) ?? []), seconds])
+    }
   }
   const files = {}
   // A file with no new sample keeps its old weight; a file with none at all is left to the default.
-  for (const file of [...suite].sort()) {
+  for (const file of [...new Set([...samples.keys(), ...Object.keys(previous.files ?? {})])].sort()) {
+    if (!fs.existsSync(path.join(root, file))) continue
     const seen = samples.get(file)
-    if (seen) files[file] = Math.round(median(seen) * 10) / 10
-    else if (previous.files?.[file] !== undefined) files[file] = previous.files[file]
+    files[file] = seen ? Math.round(median(seen) * 10) / 10 : previous.files[file]
   }
   return {
-    note: "Seconds each Windows suite test file took in CI (standard-user shard results), the median over the source runs. Refresh with: node .github/scripts/suite-durations.mjs refresh <downloaded shard artifact folders>. A file missing here gets defaultSeconds.",
+    note: previous.note,
     generated: new Date().toISOString().slice(0, 10),
     inputs: inputs.length,
     // The mean of the per-file medians, not their median: most files take a second or two, but a new file that is slow is far likelier than a new file that is faster than typical, and a heavy guess only costs a little balance.
