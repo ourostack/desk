@@ -1,1 +1,0 @@
-A new app or site now starts from Ouro HX, with Ouro check or Ouro Feel in its CI from the first commit, instead of hand-written layout CSS. "Not built on Ouro HX" no longer counts as a reason to waive a finding. poopalz.org had that waiver and shipped a page with no side margins.

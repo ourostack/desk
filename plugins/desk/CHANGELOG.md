@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1404 — 2026-12-22
+
+Before an app or site is built, the lead now walks every flow as a new person, decides where private data lives, and asks what else is missing (sign-in, block and report, sources, telemetry, accessibility). Before release, a fresh agent reviews how it feels on a phone-size simulator.
+
+A new app or site now starts from Ouro HX, with Ouro check or Ouro Feel in its CI from the first commit, instead of hand-written layout CSS. "Not built on Ouro HX" no longer counts as a reason to waive a finding. poopalz.org had that waiver and shipped a page with no side margins.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1403 — 2026-12-22
 
 Desk's background runs and its workspace cleanup no longer lock each other out. Two evaluator steps can run at once: each finished job is claimed for the day in the status file, so it runs once, and both steps' counts are kept. A requested task explanation no longer waits for the evaluator to be free. The loop worker still steps aside when another one is running, but what it reads is a note that the process is alive, so a crashed worker never holds up the next one and there is no six-hour limit to wait out.
