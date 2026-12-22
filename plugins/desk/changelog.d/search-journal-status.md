@@ -1,1 +1,0 @@
-Starting or switching desks could freeze `desk_status` while SQLite prepared or finished writing the search index. A worker now handles the first journal setup for a new index and the final disk write when the old index closes.

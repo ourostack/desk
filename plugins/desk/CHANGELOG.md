@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1410 — 2026-12-22
+
+[Preflight actions](skills/preflight-actions/SKILL.md) now says that a heads-up is not an ask: an agent that means to take itself, its host or a peer down on purpose, such as a reboot to test recovery, gets the operator's explicit yes first. One agent only announced such a reboot, came back with a new, near-empty login keychain and crash-looped for about 35 minutes.
+
+Desk's MCP server now vendors Ouro UI v1.3.1307, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1308, moved by Ouro Current.
+
+Starting or switching desks could freeze `desk_status` while SQLite prepared or finished writing the search index. A worker now handles the first journal setup for a new index and the final disk write when the old index closes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1409 — 2026-12-22
 
 Desk's MCP server now vendors Ouro UI v1.3.1306, moved by Ouro Current.
