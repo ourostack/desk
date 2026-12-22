@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import fs, { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
+import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { openVectorStore, vectorsDbPath } from "../../../../../plugins/desk/mcp/src/search/vectors.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
@@ -101,5 +102,21 @@ test("a damaged file that cannot be moved aside keeps serving the vectors that a
   assert.ok(first > 0 && first < 400, `expected some readable vectors, got ${first}`)
   assert.equal(read(), first)
   assert.equal(existsSync(`${file}.corrupt-7`), false)
+  store.close()
+})
+
+test("a repair that cannot open the new file yet opens it at the next read", async (t) => {
+  const { stateDir } = await damagedStore(0.05)
+  const store = openVectorStore(stateDir, "model-a")
+  const exec = Database.prototype.exec
+  const busy = t.mock.method(Database.prototype, "exec", function (sql) {
+    if (sql.startsWith("CREATE TABLE")) throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })
+    return exec.call(this, sql)
+  })
+  assert.equal(store.vectors.get("hash-200"), undefined)
+  assert.ok(busy.mock.callCount() > 0)
+  busy.mock.restore()
+  store.save([["hash-new", new Float32Array([1, 0])]])
+  assert.deepEqual([...store.vectors.get("hash-new")], [1, 0])
   store.close()
 })

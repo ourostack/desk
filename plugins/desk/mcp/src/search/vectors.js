@@ -12,8 +12,8 @@ export function vectorsDbPath(stateDir) {
 function openDatabase(file) {
   const db = new Database(file)
   try {
-    db.pragma("journal_mode = WAL")
     db.pragma("busy_timeout = 5000")
+    db.pragma("journal_mode = WAL")
     db.exec(`CREATE TABLE IF NOT EXISTS vectors (
       model TEXT NOT NULL, text_hash TEXT NOT NULL, embedding BLOB NOT NULL,
       UNIQUE (model, text_hash)
@@ -39,9 +39,11 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
   let db, openedFile, statements
   let replacements = 0
   let immovable = false
+  let reopen = false
 
   function open() {
     db = openDatabase(file)
+    reopen = false
     openedFile = fileId()
     statements = {
       has: db.prepare("SELECT 1 FROM vectors WHERE model = ? AND text_hash = ?"),
@@ -57,10 +59,13 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
 
   function repairing(work) {
     try {
+      // A repair that could not open the new file, busy in another session, left this one without any.
+      if (reopen) open()
       return work()
     } catch (error) {
       if (!damaged(error) || immovable) throw error
       db.close()
+      reopen = true
       // Unless another session has started a fresh file already.
       if (openedFile === fileId()) {
         try {
