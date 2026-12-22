@@ -32,7 +32,7 @@ function report(file) {
   return problems
 }
 
-test("three workers replay the same shared card", async () => {
+test("eight workers replay the same shared card", async () => {
   const origin = await mkTempRoot("desk-deliver-origin-")
   const desk = await mkTempRoot("desk-deliver-desk-")
   const other = await mkTempRoot("desk-deliver-other-")
@@ -49,7 +49,7 @@ test("three workers replay the same shared card", async () => {
   git(other, "push", "-q", "origin", "main")
   commit(desk, "first", card(12, "- here\n"))
   commit(desk, "second", "b\n")
-  const results = await Promise.all([1, 2, 3].map(id => new Promise(resolve => {
+  const results = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(id => new Promise(resolve => {
     const trace = join(other, `worker-${id}.jsonl`)
     const child = spawn(process.execPath, [script, "--root", desk, "--debounce-ms", "0"], {
       env: { ...process.env, GIT_TRACE2_EVENT: trace }, stdio: ["ignore", "ignore", "pipe"],
@@ -59,9 +59,7 @@ test("three workers replay the same shared card", async () => {
     child.on("close", code => resolve({ code, trace, said }))
   })))
   const history = git(origin, "log", "--format=%s", "main")
-  for (const { code, trace, said } of results) {
-    const events = report(trace)
-    assert.equal(code, 0, JSON.stringify({ events, history, said }))
-  }
+  const errors = results.filter(result => result.code !== 0).map(({ code, trace, said }) => ({ code, events: report(trace), said: said.slice(0, 110) }))
+  assert.equal(errors.length, 0, JSON.stringify({ errors, history }))
   assert.equal(history, "second\nfirst\nelsewhere\nseed")
 })
