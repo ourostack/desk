@@ -14,6 +14,7 @@ import {
   promises as fs,
   readdirSync,
   readFileSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -368,6 +369,58 @@ test("marker readers apply Windows protection to the directory and each leaf bef
   assert.equal(protectedPaths.filter((p) => p === file).length, 2)
 }))
 
+test("a changed file has its Windows access rules before anyone can meet it, and a refusal leaves the old one", () => scratch(async (env, base) => {
+  const winEnv = fakeWindowsEnv(env, base)
+  const marker = validMarker()
+  const name = `${marker.host}-${marker.session_id}.json`
+  const plain = { platform: "win32", runner: fakeWindowsRunner([]) }
+  await writeMarker(winEnv, marker, plain)
+  const dir = path.join(await factoryStateRoot(winEnv, plain), "markers")
+  const file = path.join(dir, name)
+  const before = readFileSync(file, "utf8")
+  const waiting = []
+  const withRunner = (seen) => ({ platform: "win32", runner: async (request) => {
+    for (const entry of JSON.parse(request.payload).paths) {
+      if (entry.kind !== "file" || entry.path === file) continue
+      waiting.push(entry)
+      assert.equal(readFileSync(file, "utf8"), before, "not in place yet")
+      seen(entry)
+    }
+    return fakeWindowsRunner([])(request)
+  } })
+  const add = (current) => ({ ...current, plugins: [{ name: "added", version: "1.0.0" }] })
+  await assert.rejects(updateMarker(winEnv, name, add, withRunner(() => { throw new Error("refused") })), /refused/)
+  assert.equal(readFileSync(file, "utf8"), before)
+  assert.deepEqual(readdirSync(dir), [name], "nothing is left waiting")
+  await updateMarker(winEnv, name, add, withRunner((entry) => assert.match(readFileSync(entry.path, "utf8"), /added/)))
+  assert.match(readFileSync(file, "utf8"), /added/)
+  assert.deepEqual(waiting.map((entry) => entry.created), [true, true])
+}))
+
+test("a marker replaced while its Windows access rules are checked is read again, not taken for a damaged one", () => scratch(async (env, base) => {
+  const winEnv = fakeWindowsEnv(env, base)
+  const marker = validMarker()
+  const name = `${marker.host}-${marker.session_id}.json`
+  const plain = { platform: "win32", runner: fakeWindowsRunner([]) }
+  await writeMarker(winEnv, marker, plain)
+  const file = path.join(await factoryStateRoot(winEnv, plain), "markers", name)
+  const refusing = (replace) => ({ platform: "win32", runner: async (request) => {
+    if (JSON.parse(request.payload).paths[0].path !== file) return fakeWindowsRunner([])(request)
+    replace()
+    return { code: 0, stdout: JSON.stringify({ status: "error", message: "owned by another user", code: "acl_foreign_owner" }), stderr: "" }
+  } })
+  let left = 1
+  const options = refusing(() => {
+    writeFileSync(`${file}.new`, JSON.stringify({ ...marker, proof: true }), { mode: 0o600 })
+    renameSync(`${file}.new`, file)
+  })
+  const once = { ...options, runner: (request) => (JSON.parse(request.payload).paths[0].path === file && left-- <= 0 ? fakeWindowsRunner([])(request) : options.runner(request)) }
+  const met = []
+  await updateMarker(winEnv, name, (current) => { met.push(current?.proof); return null }, once)
+  assert.deepEqual(met, [true])
+  await assert.rejects(readMarker(winEnv, file, refusing(() => {})), /owned by another user/, "one nobody replaced is refused")
+}))
+
 test("an outbox listing error cannot be reported as an empty pending queue", () => scratch(async (env) => {
   const root = await factoryStateRoot(env)
   await fs.mkdir(path.join(root, "outbox"))
@@ -421,7 +474,7 @@ test("readMachineSecret protects the secret file with one batched Windows call o
   assert.equal(createCalls.length, 2)
   const createdEntry = createCalls[1][0]
   assert.equal(createdEntry.kind, "file")
-  assert.equal(path.basename(createdEntry.path), "machine-secret")
+  assert.equal(path.basename(path.dirname(createdEntry.path)).split(".")[0], "machine-secret")
   assert.equal(createdEntry.created, true)
 
   // A later, ordinary read finds a valid secret on its first (unlocked) try
@@ -442,7 +495,7 @@ test("readMachineSecret re-protects the secret file on Windows when a rotation a
   const rotateCalls = []
   await readMachineSecret(winEnv, { platform: "win32", runner: fakeWindowsRunner(rotateCalls) })
   const fileEntries = rotateCalls.flat().filter((entry) => entry.kind === "file")
-  assert.ok(fileEntries.some((entry) => path.basename(entry.path) === "machine-secret" && entry.created === true))
+  assert.ok(fileEntries.some((entry) => path.basename(path.dirname(entry.path)).split(".")[0] === "machine-secret" && entry.created === true))
 }))
 
 test("a failing Windows ACL batch never reaches the callback: writeLocalFacts rejects and nothing is left readable as delivered", () => scratch(async (env, base) => {
