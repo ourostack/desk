@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 import { execFileSync, spawnSync } from "node:child_process"
 import { removeTree, removeTreeSync } from "../_remove_tree.js"
-import { otherFile } from "../_file_identity.js"
 
 const repo = fileURLToPath(new URL("../../../../../", import.meta.url))
 const require = createRequire(import.meta.url)
@@ -114,16 +113,16 @@ test("guard changed after descriptor-qualified transition fails its caller readb
 for (const mode of ["identity", "cleanup-noop"]) {
   test(`candidate ${mode} refuses successful cleanup with a retained retry guard`, (t) => {
     const f = fixture(t)
-    let candidate, published = false
+    let candidate
     const io = { ...fs, mkdirSync(file, ...args) {
       fs.mkdirSync(file, ...args)
       if (path.basename(file).startsWith("superpowers-hook-candidate-")) candidate = file
     }, renameSync(from, to) {
       fs.renameSync(from, to)
-      if (to.startsWith(f.root) && to.endsWith("superpowers-7.0.0.md")) published = true
-    }, lstatSync(file, ...args) {
-      const stat = fs.lstatSync(file, ...args)
-      return mode === "identity" && published && file === candidate ? { ...stat, ...otherFile(stat), isDirectory: () => true } : stat
+      if (mode === "identity" && to.startsWith(f.root) && to.endsWith("superpowers-7.0.0.md")) {
+        removeTreeSync(candidate)
+        fs.mkdirSync(candidate)
+      }
     }, rmSync(file, ...args) {
       if (mode === "cleanup-noop" && file === candidate) return
       return fs.rmSync(file, ...args)
