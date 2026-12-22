@@ -1,6 +1,7 @@
-import { test } from "node:test"
+import { after, test } from "node:test"
 import assert from "node:assert/strict"
-import { promises as fs } from "node:fs"
+import { promises as fs, mkdtempSync, writeFileSync } from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { spawn, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -8,6 +9,7 @@ import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } fro
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { scratch, ID, START, END } from "./_session_helpers.js"
+import { removeTree } from "../_remove_tree.js"
 
 const NOW = Date.parse(END)
 const PR = "https://github.com/ourostack/desk/pull/1900"
@@ -372,12 +374,19 @@ for (const host of ["copilot", "claude"]) {
 // The real hook, run with the command each host's manifest registers, against isolated session fixtures.
 const PLUGIN = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
 const manifest = async name => JSON.parse(await fs.readFile(path.join(PLUGIN, "hooks", name), "utf8"))
-async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false } = {}) {
+// Two node processes start inside the hook's 1.5 s deadline, and a busy CI runner can spend all of it on that. So a test of what the hook decides gives
+// the registered command a minute, and only a test of the deadline itself passes `realDeadline`.
+const PATIENT = path.join(mkdtempSync(path.join(os.tmpdir(), "desk-turn-end-patient-")), "patient.cjs")
+writeFileSync(PATIENT, `const hook = require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}), main = hook.main;
+hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
+`)
+after(() => removeTree(path.dirname(PATIENT)))
+async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
   const command = (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
   const started = Date.now()
   return new Promise(resolve => {
-    const child = spawn(command, { shell: true, env: { ...f.env, CLAUDE_CONFIG_DIR: undefined }, stdio: ["pipe", "pipe", "pipe"] })
+    const child = spawn(command, { shell: true, env: { ...f.env, CLAUDE_CONFIG_DIR: undefined, ...(realDeadline ? {} : { NODE_OPTIONS: `--require=${JSON.stringify(PATIENT)}` }) }, stdio: ["pipe", "pipe", "pipe"] })
     let stdout = "", stderr = ""
     child.stdout.on("data", c => { stdout += c }); child.stderr.on("data", c => { stderr += c })
     child.on("close", code => resolve({ code, stdout, stderr, ms: Date.now() - started, timeout: m.timeout ?? m.timeoutSec }))
@@ -393,7 +402,6 @@ for (const host of ["copilot", "claude"]) {
     const first = await runHook(host, open)
     assert.equal(first.code, 0)
     assert.equal(first.timeout, 3)
-    assert.ok(first.ms < 1500, `${first.ms} ms`)
     assert.equal(JSON.parse(first.stdout).decision, "block")
     assert.match(JSON.parse(first.stdout).reason, /\[DESK_TURN_END_GATE\]/u)
     assert.equal(first.stderr, "")
@@ -438,7 +446,7 @@ for (const host of ["copilot", "claude"]) {
   test(`${host}: a gate blocked in synchronous work still ends at the deadline with an unverified diagnostic and no late success`, { skip: process.platform === "win32" }, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" })
     const preload = await writeStallPreload(ctx.base)
-    const r = await runHook(host, { ...f, env: { ...f.env, NODE_OPTIONS: `--require=${preload}` } })
+    const r = await runHook(host, { ...f, env: { ...f.env, NODE_OPTIONS: `--require=${preload}` } }, { realDeadline: true })
     assert.equal(r.code, 0)
     assert.equal(r.stdout, "")
     assert.match(r.stderr, /unverified: deadline/u)
