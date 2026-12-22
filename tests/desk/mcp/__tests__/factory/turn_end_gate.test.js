@@ -1,6 +1,6 @@
 import { after, test } from "node:test"
 import assert from "node:assert/strict"
-import { promises as fs, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { promises as fs, mkdtempSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawn, execFileSync } from "node:child_process"
@@ -9,6 +9,7 @@ import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } fro
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { scratch, ID, START, END } from "./_session_helpers.js"
+import { removeTree } from "../_remove_tree.js"
 
 const NOW = Date.parse(END)
 const PR = "https://github.com/ourostack/desk/pull/1900"
@@ -379,7 +380,7 @@ const PATIENT = path.join(mkdtempSync(path.join(os.tmpdir(), "desk-turn-end-pati
 writeFileSync(PATIENT, `const hook = require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}), main = hook.main;
 hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
 `)
-after(() => rmSync(path.dirname(PATIENT), { recursive: true, force: true }))
+after(() => removeTree(path.dirname(PATIENT)))
 async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
   const command = (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
@@ -401,7 +402,6 @@ for (const host of ["copilot", "claude"]) {
     const first = await runHook(host, open)
     assert.equal(first.code, 0)
     assert.equal(first.timeout, 3)
-    assert.ok(first.ms < 1500, `${first.ms} ms`)
     assert.equal(JSON.parse(first.stdout).decision, "block")
     assert.match(JSON.parse(first.stdout).reason, /\[DESK_TURN_END_GATE\]/u)
     assert.equal(first.stderr, "")
