@@ -354,9 +354,10 @@ export function createSearchEngine(options) {
         // A short pause between batches keeps the machine responsive while a whole desk is embedded the first time.
         // Texts that changed during a pass are found by the next pass.
         const textOf = db.prepare("SELECT text FROM chunks WHERE text_hash = ? LIMIT 1").pluck()
-        // One still missing after its pass cannot be stored, so the passes end.
-        for (let pending = pendingHashes(), first = null; pending.length > 0 && !pending.includes(first) && !closed; pending = pendingHashes()) {
+        // One still missing after its pass, in the same file, cannot be stored, so the passes end.
+        for (let pending = pendingHashes(), first = null, file; pending.length > 0 && !(file === store.replacements && pending.includes(first)) && !closed; pending = pendingHashes()) {
           first = pending[0]
+          file = store.replacements
           for (let start = 0; start < pending.length && !closed; start += batchSize) {
             // A section edited away since the pass began has no text left to embed.
             const batch = pending.slice(start, start + batchSize).map((hash) => [hash, textOf.get(hash)]).filter(([, text]) => text !== undefined)
@@ -453,9 +454,8 @@ export function createSearchEngine(options) {
 
   async function recallFromIndex(topic, scope, limit, effectiveNow) {
     const loading = modelWithin(modelWaitMs)
-    await current()
+    if (!built) await current()
     await loading
-    // The index may have changed or failed while the model loaded.
     await current()
     embedInBackground()
     if (model === null) {

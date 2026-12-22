@@ -37,6 +37,8 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
   const file = vectorsDbPath(stateDir)
   const fileId = () => statSync(file, { bigint: true, throwIfNoEntry: false })?.ino
   let db, openedFile, statements
+  let replacements = 0
+  let immovable = false
 
   function open() {
     db = openDatabase(file)
@@ -48,22 +50,28 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
     }
   }
 
-  function startFresh() {
+  function moveAside() {
     const aside = `${file}.corrupt-${now()}`
     for (const suffix of ["", "-wal", "-shm"]) if (existsSync(file + suffix)) renameSync(file + suffix, aside + suffix)
-    open()
   }
 
   function repairing(work) {
     try {
       return work()
     } catch (error) {
-      if (!damaged(error)) throw error
-      // Another session may have started a fresh file already.
-      const replaced = openedFile !== fileId()
+      if (!damaged(error) || immovable) throw error
       db.close()
-      if (replaced) open()
-      else startFresh()
+      // Unless another session has started a fresh file already.
+      if (openedFile === fileId()) {
+        try {
+          moveAside()
+        } catch {
+          // Windows keeps a file other sessions have open: this session goes on with the vectors it can still read.
+          immovable = true
+        }
+      }
+      open()
+      replacements += 1
       return work()
     }
   }
@@ -81,7 +89,8 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
     open()
   } catch (error) {
     if (!damaged(error)) throw error
-    startFresh()
+    moveAside()
+    open()
   }
   return {
     vectors: {
@@ -90,6 +99,10 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
         const row = read("get", hash)
         return row === undefined ? undefined : toFloat32(row.embedding)
       },
+    },
+    /** How often a damaged file was replaced since this store opened: vectors saved before that may be gone. */
+    get replacements() {
+      return replacements
     },
     /** Saves `[textHash, Float32Array]` pairs directly to SQLite. */
     save(entries) {

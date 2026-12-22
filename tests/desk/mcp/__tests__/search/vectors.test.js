@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import fs, { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
 import { openVectorStore, vectorsDbPath } from "../../../../../plugins/desk/mcp/src/search/vectors.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -66,7 +67,8 @@ test("a damaged vectors file is moved aside and a fresh one is started; other op
   assert.throws(() => openVectorStore(blocked, "model-a"), (error) => error.code !== "SQLITE_NOTADB")
 })
 
-test("damage found after opening starts one fresh file, which every session with the store open moves to", async () => {
+// A store of 400 vectors, with every page after `from` damaged.
+async function damagedStore(from) {
   const stateDir = path.join(await mkTempRoot("desk-vectors-pages-"), ".state")
   const hashes = Array.from({ length: 400 }, (_, i) => `hash-${i}`)
   const seed = openVectorStore(stateDir, "model-a")
@@ -74,11 +76,30 @@ test("damage found after opening starts one fresh file, which every session with
   seed.close()
   const file = vectorsDbPath(stateDir)
   const bytes = readFileSync(file)
-  writeFileSync(file, bytes.fill(0xff, 4096 * 3))
+  writeFileSync(file, bytes.fill(0xff, Math.floor(bytes.length / 4096 * from) * 4096))
+  return { stateDir, hashes, file }
+}
+
+test("damage found after opening starts one fresh file, which every session with the store open moves to", async () => {
+  const { stateDir, hashes, file } = await damagedStore(0.05)
   const stores = [7, 8].map((time) => openVectorStore(stateDir, "model-a", { now: () => time }))
   for (const store of stores) for (const hash of hashes) store.vectors.has(hash)
   stores[0].save([["hash-new", new Float32Array([1, 0])]])
   assert.deepEqual([...stores[1].vectors.get("hash-new")], [1, 0])
   stores.forEach((store) => store.close())
   assert.deepEqual([7, 8].map((time) => existsSync(`${file}.corrupt-${time}`)), [true, false])
+})
+
+test("a damaged file that cannot be moved aside keeps serving the vectors that are still readable", async (t) => {
+  const { stateDir, hashes, file } = await damagedStore(0.9)
+  const store = openVectorStore(stateDir, "model-a", { now: () => 7 })
+  t.mock.method(fs, "renameSync", () => { throw Object.assign(new Error("the file is open"), { code: "EBUSY" }) })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const read = () => hashes.filter((hash) => store.vectors.get(hash) !== undefined).length
+  const first = read()
+  assert.ok(first > 0 && first < 400, `expected some readable vectors, got ${first}`)
+  assert.equal(read(), first)
+  assert.equal(existsSync(`${file}.corrupt-7`), false)
+  store.close()
 })

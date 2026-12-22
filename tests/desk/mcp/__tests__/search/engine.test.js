@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { existsSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
+import { StatementSync } from "node:sqlite"
 import * as path from "node:path"
 import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { closeDb, indexDbPath, openDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
@@ -579,4 +580,28 @@ test("an index that fails while recall waits for the model, or during a refresh,
   assert.equal(status.state, "index_unavailable")
   assert.notEqual(engine.searchStatus().state, "index_unavailable")
   release(null)
+})
+
+test("sections saved to a vectors file that is replaced during the pass are embedded again", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const model = countingModel()
+  let damage = null
+  const get = StatementSync.prototype.get
+  const engine = engineFor(t, deskRoot, { ...model, batchSize: 1, loadModel: async (options) => {
+    const loaded = await model.loadModel(options)
+    // The first check after a save finds the damage.
+    return { ...loaded, embed: (text) => { damage ??= Object.assign(new Error("database disk image is malformed"), { code: "ERR_SQLITE_ERROR", errcode: 11 }); return loaded.embed(text) } }
+  } })
+  t.mock.method(StatementSync.prototype, "get", function (...args) {
+    if (damage instanceof Error && this.sourceSQL.startsWith("SELECT 1 FROM vectors")) {
+      const error = damage
+      damage = false
+      throw error
+    }
+    return get.apply(this, args)
+  })
+  await engine.reindex()
+  await engine.settled()
+  assert.equal(damage, false)
+  assert.equal(engine.searchStatus().state, "ready")
 })
