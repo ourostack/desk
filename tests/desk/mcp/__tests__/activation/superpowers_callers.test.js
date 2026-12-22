@@ -344,6 +344,11 @@ test("work-orchestration invokes only pristine, pinned Superpowers skills for di
 // paragraph so its deletion or weakening is caught here, not only through the orchestration cross-reference.
 const independentReview = read("plugins/desk/skills/independent-review/SKILL.md")
 
+test("standalone review admits the Superpowers reviewer without RoboRev and routes child implementers to their parent", () => {
+  assert.match(independentReview, /main agent.*superpowers:requesting-code-review.*fresh subagent.*without RoboRev/iu)
+  assert.match(independentReview, /child.*implement.*review brief.*authorized parent/iu)
+})
+
 test("independent-review requires a terminal exact-commit source=post_commit disposition from the same implementation owner", () => {
   assert.ok(independentReview.includes("source=post_commit"), "must require the post_commit source")
   assert.ok(independentReview.includes("terminal exact-commit disposition"), "must require a terminal exact-commit disposition")
