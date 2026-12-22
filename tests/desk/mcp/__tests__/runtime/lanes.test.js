@@ -118,6 +118,23 @@ test("a stash from the lane's branch, or one that names no branch, holds it; ano
   assert.equal((await plan({ "stash list --format=%gs": { ok: true, stdout: "On other: wip" } })).end.length, 1)
 })
 
+test("Slugger's quiet worktrees each stay and say why: a stash, a never-pushed branch, a dirty file, a second live agent", async () => {
+  const noUpstream = { "rev-list --count @{upstream}..HEAD": { ok: false, stdout: "", stderr: "no upstream configured" }, "rev-list --count HEAD --not --remotes": { ok: true, stdout: "2" }, pr: { ok: true, stdout: "[]" } }
+  const cases = [
+    [{ "stash list --format=%gs": { ok: true, stdout: "WIP on lane: abc half done" } }, {}, /a stash holds work from lane/u],
+    [noUpstream, {}, /no pull request for lane/u],
+    [noUpstream, { cards: [card("done", [["one", "delivered"]])] }, /2 commits on HEAD reached no remote/u],
+    [{ "status --porcelain=v1 --untracked-files=all": { ok: true, stdout: " M src/a.js" } }, {}, /uncommitted changes \(1 path\)/u],
+    [{}, { processes: [...agent(), { pid: 21, ppid: 1, rssKb: 1, command: "/opt/homebrew/bin/copilot", cwd: WT }] }, /2 agent sessions run in it/u],
+  ]
+  for (const [over, options, why] of cases) {
+    const { end, hold } = await plan(over, options)
+    assert.equal(end.length, 0)
+    assert.match(hold[0].why, why)
+    assert.ok(hold[0].fix)
+  }
+})
+
 test("a gh error, a failed fetch or any Git signal that fails holds the lane and says what to do", async () => {
   const failed = { ok: false, stdout: "", stderr: "boom" }
   const cases = [
@@ -206,6 +223,7 @@ test("drains.js lanes plan prints the plan as one JSON value, and refuses with w
   assert.equal(code, 1)
   assert.match(err, /ps missing/u)
   assert.match(err, /run lanes plan again/u)
+  await assert.rejects(listLaneProcesses({ platform: "darwin", run: async () => ({ ok: false, stdout: "", stderr: "" }) }), /ps refused to list this host's processes and said nothing/u)
 })
 
 test("the host process table pairs each process with its working folder: lsof on macOS, /proc on Linux, none on Windows", async () => {
@@ -301,7 +319,7 @@ test("Git's own admin folder is read from disk: a missing marker is no operation
   const { exists, ...real } = deps
   assert.equal((await planLanes({ processes: agent(), ...real })).end.length, 1)
   const odd = fakes()
-  const git = async (cwd, args) => (args[1] === "--path-format=absolute" && cwd === WT ? { ok: true, stdout: `${WT}\n/w/repo/.git\n${process.execPath}` } : odd.git(cwd, args))
+  const git = async (cwd, args) => (args[1] === "--path-format=absolute" && cwd === WT ? { ok: true, stdout: `${WT}\n/w/repo/.git\n/unreadable\0admin` } : odd.git(cwd, args))
   assert.match((await planLanes({ processes: agent(), git, gh: odd.gh })).hold[0].why, /the check failed/u)
   const admin = mkdtempSync(path.join(os.tmpdir(), "lanes-admin-"))
   try {
