@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1391 — 2026-12-22
+
+When a lesson applies to every agent, Desk now says so at the moment of writing: `lesson_add` and `lesson-capture` ask whether it does, and send it to a pull request in desk, ouroboros or the tool's own repository, which another agent reviews, with only a pointer left in the agent's own notes. `lesson-capture` also says that caution needs a reason: a limit on agents' own work, such as a cap, lock or hold, states the harm it prevents, with evidence, and another agent reviews it, or it is deleted. It names five that are already gone from the code. The `lesson_add` description now says personal lessons go to `LESSONS.md`, which is where they land.
+
+An agent that notices a gap or a workaround in its own tools now starts a separate lane to fix it in that same turn, without being asked, unless someone already has it. This replaces the rule in `using-desk` and `desk-problem` that told it to start no repair work nobody requested.
+
+Before an agent asks a person to act, it now tries many different routes, such as another browser profile, a different auth flow, another machine, a peer's access, the vault or the KVM. The ask names every route tried and carries the exact error, which has to name something only that person can do. An agent that is only stuck sends its list to the coordinating agent instead.
+
+In the skill evals, a `knownFailure` now excuses only the case it names. It used to exempt its whole suite from `validate`, so a new failure in any other case went unseen. The run now writes a receipt that records the known failure, and `validate` holds every other case to a pass.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1390 — 2026-12-22
 
 `drains launch` no longer uses leases. Any host can run it at any time: it leaves a seat alone when its GitHub issue is assigned to someone else or its pull request has another author, or when a session has shown new activity on it in the last 10 minutes, and starts every other seat that is missing. `--desk` and `--repo` take Git URLs, so hosts launch from the same repositories, and a mission's `work` field names the issue or pull request. The `drains leases` commands, `drains rehearse` and the `lease` setting in `schedules.json` are gone. See [Keep the work moving](docs/keep-the-work-moving.md).
