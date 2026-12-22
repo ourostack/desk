@@ -1406,9 +1406,9 @@ contract("a task with no plan routes to writing-plans or brainstorming, never to
   const skill = text("plugins/desk/skills/using-superpowers-with-desk/SKILL.md");
   const rows = skill.split("\n").filter((line) => line.startsWith("| ") && /`superpowers:/u.test(line));
   const rowFor = (skillName) => rows.find((line) => line.includes(`| \`superpowers:${skillName}\``));
-  assert.match(rowFor("brainstorming") ?? "", /No approved design/u);
+  assert.match(rowFor("brainstorming") ?? "", /No approved design or outcome, a new outcome, or a design change that alters scope or undoes something agreed at go/u);
   assert.match(rowFor("writing-plans") ?? "", /\*\*no plan\*\*/u);
-  assert.match(rowFor("writing-plans") ?? "", /task card/u);
+  assert.match(rowFor("writing-plans") ?? "", /task card; `planPath` would be `null`\), or a design change that keeps scope and undoes nothing agreed and is not in the plan yet \(update the existing plan if there is one\)/u);
   assert.match(rowFor("subagent-driven-development") ?? "", /An approved plan.*a subagent tool is available.*did not choose inline/u);
   assert.match(rowFor("executing-plans") ?? "", /^\| An approved plan, and there is no subagent tool or the human chose inline/u);
   assert.match(skill, /never the entry for a task with no plan/u);
@@ -1690,7 +1690,8 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["interaction-style", /Unless recorded standing authority \(above\) names it, an irreversible action affecting shared systems[^\n]+\n- A live shared-state\/configuration mutation that the operator did not ask for/u],
     ["interaction-style", /Treat the operator's ideas as thinking out loud, not settled specs[\s\S]+name what they are missing/u],
     ["interaction-style", /Your own discomfort is not a stop either[\s\S]+reach the same outcome another way in the same turn[\s\S]+A security prompt or other genuine safety signal[\s\S]+is a safeguard, not discomfort: never click through it or route around it on your own judgment[\s\S]+Use another route only when it removes the risk the signal flags/u],
-    ["interaction-style", /The operator delegates outcomes, not steps: after go, when an approach fails, step back and try a different one[\s\S]+a replacement that reverses a decision agreed at go or changes architecture or scope is a stop/u],
+    ["interaction-style", /The operator delegates outcomes, not steps: after go, when an approach fails, step back and try a different one[\s\S]+a replacement that reverses a decision agreed at go or changes scope is a stop under "Ask only when blocked", raised with your recommendation\./u],
+    ["interaction-style", /- A change of scope, or a reversal of something agreed at go\. How the agreed outcome is built is yours, architecture included: when a requirement they stated needs a different design that undoes nothing they agreed[^\n]+their go already covers it, so build it and say what changed\. When you can name a gap between what you built and what they required, close it before you finish, unless closing it meets a stop in this list/u],
     ["interaction-style", /A grant can also authorize a credential harness for test tenants the operator owns[\s\S]+never hand the operator a sign-in[\s\S]+keeps it only in the operating system's credential store[\s\S]+registers a software TOTP authenticator[\s\S]+never covers the operator's own corporate or personal credentials[\s\S]+ever appears in chat, logs, task cards, repositories or screenshots/u],
     ["work-orchestration", /\*\*Keep the root for coordination\.\*\*/u],
     ["work-orchestration", /recorded a model preference for a kind of work/u],
