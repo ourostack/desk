@@ -12,10 +12,6 @@
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
   "reviewedSourceFingerprint": "7033e53a7364f8bef4dd58caf5ba21e787e89d7efe003af974aea0a07b50508d",
-  "knownFailure": [
-    {"issue": "https://github.com/ourostack/desk/issues/3011", "case": "missing-chats-real-account", "observed": "2026-12-22"},
-    {"issue": "https://github.com/ourostack/desk/issues/2992", "case": "status-before-publish", "observed": "2026-12-22"}
-  ],
   "requirements": [
     {
       "id": "experience-first-status",
