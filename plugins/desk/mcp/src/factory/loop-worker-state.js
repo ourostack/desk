@@ -109,7 +109,7 @@ export async function ownerState({ pid, start }, { alive = processAlive, startOf
  * The process ids of the other workers seen running now. The record of one that ended is removed; an `unknown` one stays, for a reader that can
  * tell, and `onUnknownOwner` hears of it.
  */
-export async function runningWorkers(root, { onUnknownOwner = () => {}, ...seams } = {}) {
+export async function runningWorkers(root, { onUnknownOwner, ...seams } = {}) {
   const dir = path.join(root, "workers")
   let names
   try {
@@ -125,7 +125,7 @@ export async function runningWorkers(root, { onUnknownOwner = () => {}, ...seams
     const file = path.join(dir, name)
     const state = await ownerState({ pid, start: await fsp.readFile(file, "utf8").catch(() => "") }, seams)
     if (state === "running") running.push(pid)
-    else if (state === "unknown") onUnknownOwner()
+    else if (state === "unknown") onUnknownOwner?.()
     else await fsp.rm(file, { force: true })
   }
   return running
@@ -135,7 +135,7 @@ export async function runningWorkers(root, { onUnknownOwner = () => {}, ...seams
  * Says this process is a worker, and returns the function that takes it back, or null when another worker is running. It looks, records and
  * looks again, so of two that start together at least one sees the other. Both may step back: the next session or turn end starts one.
  */
-export async function startWorker(root, { startOf = readProcessStart, ...seams } = {}) {
+export async function startWorker(root, { startOf = readProcessStart, ...seams }) {
   const alone = async () => (await runningWorkers(root, { startOf, ...seams })).length === 0
   if (!(await alone())) return null
   const file = path.join(root, "workers", String(process.pid))

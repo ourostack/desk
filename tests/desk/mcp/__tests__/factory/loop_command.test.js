@@ -264,6 +264,14 @@ test("a worker whose start time is confirmed counts however old its record is, a
   assert.equal(unknown, 1)
 }))
 
+test("a worker that cannot read its own start time still runs, and its record says nothing to compare", () => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const stop = await startWorker(root, { startOf: async () => null })
+  assert.equal(await fs.readFile(path.join(root, "workers", String(process.pid)), "utf8"), "")
+  await stop()
+  assert.deepEqual(await fs.readdir(path.join(root, "workers")), [])
+}))
+
 test("a worker's record that goes while it is being read holds nobody", () => scratch(async (ctx) => {
   const root = await factoryStateRoot(ctx.env)
   const other = await otherWorker(root)

@@ -13,7 +13,7 @@ import { ownerState, processAlive } from "./loop-worker-state.js"
 // The steps running in this process now.
 const stepsHere = new Set()
 
-export const CLAIM_SEAMS = { host: hostname(), alive: processAlive, startOf: readProcessStart, onUnknownOwner: () => {} }
+export const CLAIM_SEAMS = { host: hostname(), alive: processAlive, startOf: readProcessStart }
 
 /** Runs `work(claim)` as one step; `claim()` gives the claim to write down. The step's claims have ended when `work` returns or throws. */
 export async function asStep({ host, startOf, clock }, work) {
@@ -40,6 +40,6 @@ export const claimIn = (value) => (typeof value?.step === "string" ? value : nul
 export async function claimStands(claim, { onUnknownOwner, ...seams }) {
   if (claim.pid === process.pid) return stepsHere.has(claim.step)
   const state = await ownerState(claim, seams)
-  if (state === "unknown") onUnknownOwner()
+  if (state === "unknown") onUnknownOwner?.()
   return state === "running"
 }
