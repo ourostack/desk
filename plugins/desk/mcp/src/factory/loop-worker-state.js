@@ -107,7 +107,8 @@ export async function ownerState({ pid, start }, { alive = processAlive, startOf
 
 /**
  * The process ids of the other workers seen running now. The record of one that ended is removed. `onUnknownOwner` hears of an
- * `unknown` one, whose record stays for a reader that can tell, unless it names no start time: nobody ever could, so it is said once and removed.
+ * `unknown` one, whose record stays for a reader that can tell, unless it names no start time: nobody ever could, so it
+ * goes once it is said. A caller that will not say it, because it passes no `onUnknownOwner` (the kick) or steps aside for a running worker, leaves it.
  */
 export async function runningWorkers(root, { onUnknownOwner, ...seams } = {}) {
   const dir = path.join(root, "workers")
@@ -119,16 +120,22 @@ export async function runningWorkers(root, { onUnknownOwner, ...seams } = {}) {
     throw error
   }
   const running = []
+  const said = []
   for (const name of names) {
     const pid = Number(name)
     if (pid === process.pid) continue
     const file = path.join(dir, name)
-    const start = await fsp.readFile(file, "utf8").catch(() => "")
+    // A read that fails is no empty record: that one stays.
+    const start = await fsp.readFile(file, "utf8").catch(() => null)
     const state = await ownerState({ pid, start }, seams)
     if (state === "running") running.push(pid)
-    if (state === "unknown") onUnknownOwner?.()
-    if (state === "ended" || start === "") await fsp.rm(file, { force: true })
+    if (state === "ended") await fsp.rm(file, { force: true })
+    if (state === "unknown" && onUnknownOwner !== undefined) {
+      onUnknownOwner()
+      if (start === "") said.push(file)
+    }
   }
+  if (running.length === 0) for (const file of said) await fsp.rm(file, { force: true })
   return running
 }
 
@@ -142,7 +149,10 @@ export async function startWorker(root, { startOf = readProcessStart, ...seams }
   const file = path.join(root, "workers", String(process.pid))
   const stop = () => fsp.rm(file, { force: true })
   await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  await fsp.writeFile(file, (await startOf(process.pid)) ?? "", { mode: 0o600 })
+  // Written beside the folder and moved in whole: a reader that met half a record would take it for another process's and remove it.
+  const whole = path.join(root, `worker.${process.pid}.tmp`)
+  await fsp.writeFile(whole, (await startOf(process.pid)) ?? "", { mode: 0o600 })
+  await fsp.rename(whole, file)
   if (await alone()) return stop
   await stop()
   return null

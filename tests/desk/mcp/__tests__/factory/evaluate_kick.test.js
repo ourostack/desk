@@ -115,6 +115,10 @@ test("a loop worker that is running is left alone, and one that crashed holds no
   assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })
   await fs.writeFile(path.join(workers, String(process.ppid)), await readProcessStart(process.ppid))
   assert.deepEqual(await evaluationKickDue(env), { due: false, reason: "worker_running" })
+  // One that names no start time holds nothing up, and stays for the worker, which says so.
+  await fs.writeFile(path.join(workers, String(process.ppid)), "")
+  assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })
+  assert.deepEqual(await fs.readdir(workers), [String(process.ppid)])
   await fs.rm(path.join(workers, String(process.ppid)))
   await fs.writeFile(path.join(workers, String(spawnSync(process.execPath, ["-e", ""]).pid)), "")
   assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })

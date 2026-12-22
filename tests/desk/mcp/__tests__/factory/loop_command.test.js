@@ -242,7 +242,15 @@ test("a worker that sees another one start with it steps back", () => scratch(as
 }))
 
 test("a worker record that names no start time stops nobody, is said once and then removed", () => scratch(async (ctx) => {
-  const other = await otherWorker(await factoryStateRoot(ctx.env), "")
+  const root = await factoryStateRoot(ctx.env)
+  const other = await otherWorker(root, "")
+  assert.deepEqual(await runningWorkers(root), [])
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)], "a caller that says nothing leaves it to one that does")
+  const running = path.join(root, "workers", "1000001")
+  await fs.writeFile(running, "its start")
+  assert.equal(await startWorker(root, { alive: () => true, startOf: async () => "its start", onUnknownOwner: () => {} }), null)
+  assert.deepEqual((await fs.readdir(path.dirname(other))).sort(), ["1000001", path.basename(other)].sort(), "so does a worker that steps aside")
+  await fs.rm(running)
   assert.equal((await run(ctx, [], {})).result, "completed")
   assert.deepEqual(await fs.readdir(path.dirname(other)), [], "no later read could tell whose it is")
   assert.equal((await readStatus(ctx.env)).loop.worker.result, "owner_unknown")
@@ -272,6 +280,35 @@ test("a worker that cannot read its own start time still runs, and its record sa
   assert.equal(await fs.readFile(path.join(root, "workers", String(process.pid)), "utf8"), "")
   await stop()
   assert.deepEqual(await fs.readdir(path.join(root, "workers")), [])
+}))
+
+test("a worker's record appears in the folder only once it is whole", (t) => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const { writeFile } = fs
+  const seen = []
+  t.mock.method(fs, "writeFile", async (file, text, options) => {
+    // The moment a write has made its file and not yet filled it.
+    await writeFile(file, "", options)
+    seen.push(await fs.readdir(path.join(root, "workers")))
+    await writeFile(file, text, options)
+  })
+  const stop = await startWorker(root, {})
+  t.mock.restoreAll()
+  assert.deepEqual(seen, [[]], "nothing half written is there to be read")
+  assert.equal(await fs.readFile(path.join(root, "workers", String(process.pid)), "utf8"), await readProcessStart(process.pid))
+  await stop()
+  assert.deepEqual((await fs.readdir(root)).filter((name) => name.endsWith(".tmp")), [])
+}))
+
+test("a worker's record that cannot be read just now is not removed", (t) => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const other = await otherWorker(root)
+  t.mock.method(fs, "readFile", () => Promise.reject(Object.assign(new Error("x"), { code: "EBUSY" })))
+  let unknown = 0
+  assert.deepEqual(await runningWorkers(root, { onUnknownOwner: () => { unknown += 1 } }), [])
+  t.mock.restoreAll()
+  assert.equal(unknown, 1)
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)])
 }))
 
 test("a worker's record that goes while the records are being read holds nobody", () => scratch(async (ctx) => {
