@@ -1,1 +1,1 @@
-On Windows, a background job could fail to reserve a launch when another job updated its status at the same time. Desk now checks that shared records such as the status file and session markers are private before publishing each change. The daily launch budget stays the same.
+On Windows, a background job could fail to reserve a launch when another job updated its status at the same time. Desk now verifies owner-only access before swapping in a shared update to the status, a session marker or the jobs index. The daily launch budget stays the same.

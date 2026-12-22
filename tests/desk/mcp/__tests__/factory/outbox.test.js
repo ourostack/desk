@@ -26,6 +26,7 @@ import {
   clearFinalize,
   factoryStateRoot,
   gitBlobSha,
+  jobsIndexRebuilt,
   listFinalizeRequests,
   listMarkers,
   markDelivered,
@@ -965,6 +966,20 @@ test("shared Windows records are private before another writer can build on them
   const marker = validMarker()
   await assert.rejects(updateMarker(winEnv, `${marker.host}-${marker.session_id}.json`, () => marker, { ...options, runner: refuse }), refusal)
   assert.deepEqual(await fs.readdir(path.join(root, "markers")), [])
+}))
+
+test("a Windows protection failure cannot mark the jobs index rebuilt", () => scratch(async (env, base) => {
+  const winEnv = fakeWindowsEnv(env, base)
+  const protect = fakeWindowsRunner([])
+  const refusal = new Error("Windows could not protect the rebuild stamp")
+  const runner = async request => {
+    const file = JSON.parse(request.payload).paths.find(entry => entry.kind === "file")
+    if (file && JSON.parse(readFileSync(file.path, "utf8")).at) throw refusal
+    return protect(request)
+  }
+  const options = { platform: "win32", runner }
+  await assert.rejects(rebuildJobsIndex(winEnv, undefined, options), refusal)
+  assert.equal(await jobsIndexRebuilt(winEnv, options), false)
 }))
 
 test("updateStatus refuses a mutation without a last_flush object and writes nothing", () => scratch(async (env) => {
