@@ -924,7 +924,7 @@ test("after both post-fetch reads time out, the worker backs off and rechecks bo
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, 0)
 })
 
-test("a post-fetch timeout cannot hide a failed pre-fetch read on the next attempt (#2989)", async () => {
+test("a post-fetch timeout cannot hide a failed pre-fetch read after a worker handoff (#2989)", async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "local.md", "local\n", "local")
   let fetched = false
@@ -937,10 +937,18 @@ test("a post-fetch timeout cannot hide a failed pre-fetch read on the next attem
     }
     return spawnSync(cmd, args, opts)
   }
-  const result = await runPushWorker({
-    root: cloneA, clock: instantClock, spawnGit, retryDelaysMs: [5], findNewerScript: () => null,
+  const options = {
+    root: cloneA, clock: instantClock, spawnGit, retryDelaysMs: [5],
     fileProblem: (args) => reports.push(args.reason),
+  }
+  const handoff = await runPushWorker({
+    ...options,
+    findNewerScript: () => ({ version: "3.2.2000", pluginRoot: cloneA, script: "synthetic-worker.js" }),
+    spawnHandoff: () => ({ on() {}, unref() {} }),
   })
+  assert.equal(handoff.result, "handed_off")
+  assert.deepEqual(reports, [])
+  const result = await runPushWorker(options)
   assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
   assert.equal(reports.length, 1)
   assert.match(reports[0], /^pending_unreadable: git rev-list exited 128/u)
@@ -959,21 +967,35 @@ test("a failed post-fetch read cannot publish a partial list or roll back a newe
   }
   updateSyncStatus(cloneA, process.env, { quarantine, partial_delivery: true })
   const newer = { ...quarantine, base_head: git(cloneA, ["rev-parse", "HEAD"]).trim() }
-  const spawnGit = (cmd, args, opts) => {
+  const failRead = (patch) => (cmd, args, opts) => {
     if (args.includes("rev-list") && args.at(-1).startsWith(`${base}..`)) {
-      updateSyncStatus(cloneA, process.env, { quarantine: newer, paths: ["held.md"], last_delivered_count: 1 })
+      updateSyncStatus(cloneA, process.env, patch)
       return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: { code: "ETIMEDOUT" } }
     }
     if (args.includes("push") || args.includes("cherry-pick")) assert.fail("cannot publish without a complete list")
     return spawnSync(cmd, args, opts)
   }
-  const result = await runPushWorker({ root: cloneA, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem() {} })
+  const options = { root: cloneA, clock: instantClock, retryDelaysMs: [], fileProblem() {} }
+  const result = await runPushWorker({ ...options, spawnGit: failRead({ quarantine: newer, paths: ["held.md"], last_delivered_count: 1 }) })
   assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
   const status = readSyncStatus({ root: cloneA, env: process.env })
   assert.deepEqual(status.quarantine, newer)
   assert.deepEqual(status.paths, ["held.md"])
   assert.equal(status.last_delivered_count, 1)
   assert.equal(status.partial_delivery, true)
+  // Both workers can start and finish with no quarantine, while one has retired a receipt the other just read.
+  const receipt = {
+    candidate: remote, base_head: base, quarantine_paths: quarantine.paths, withheld_commits: [base],
+    skipped_commits: [], delivered: [], delivered_paths: [], paths: ["held.md"], blocking: [],
+  }
+  updateSyncStatus(cloneA, process.env, { quarantine: null, pending_isolations: [receipt] })
+  const cleared = { quarantine: null, pending_isolations: [], paths: [], partial_delivery: false }
+  const again = await runPushWorker({ ...options, spawnGit: failRead(cleared) })
+  assert.deepEqual(again, result)
+  const after = readSyncStatus({ root: cloneA, env: process.env })
+  assert.equal(after.quarantine, null)
+  assert.equal(after.partial_delivery, false)
+  assert.deepEqual(after.pending_isolations, [])
   assert.equal(originCommitCount(origin), 1)
 })
 
