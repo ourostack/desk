@@ -993,6 +993,7 @@ try {
       '  const ids = [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => match[1]);',
       '  const failing = (process.env.FAKE_FAIL || "").split(",");',
       '  console.log("```json\\n" + JSON.stringify({ checks: ids.map((id) => ({ id, passed: !failing.includes(id), evidence: "Fake evidence for " + id })) }) + "\\n```");',
+      '  if (mode === "verdict-then-exit") process.exitCode = 3;',
       '  if (mode === "trailing") console.log("\\nNote: the replies {as quoted} decided every check.");',
       "}",
     ].join("\n");
@@ -1374,13 +1375,19 @@ try {
         const keep = path.join(dir, "kept");
         const lost = run(["fixture", ...fake, "--keep", keep], unreadable("quotes", 99));
         assert.equal(lost.status, 1);
-        assert.match(lost.stdout, /fixture: 2\/2 check\(s\) passed across 1 case\(s\); 1 more case\(s\) got no verdict/u, "the judged case keeps its result");
+        assert.match(lost.stdout, /fixture: 2\/2 check\(s\) passed across 1 case\(s\); 1 more case\(s\) did not finish/u, "the judged case keeps its result");
         assert.match(lost.stderr, /harness error in fixture \(not a behavior failure; this case was not judged\): case case-2: the judge's JSON did not parse/u);
         assert.doesNotMatch(lost.stderr, /Fix the behavior or the skill/u);
         assert.equal(fs.existsSync(receiptFile), false, "a suite with an unjudged case writes no receipt");
         const raw = fs.readdirSync(keep).find((name) => name.startsWith("case-2-") && name.endsWith(".raw"));
         assert.deepEqual(fs.readdirSync(path.join(keep, raw)).filter((name) => name.startsWith("unreadable")).sort(), [1, 2, 3, 4].map((number) => `unreadable-judge-reply-${number}.txt`));
         assert.match(fs.readFileSync(path.join(keep, raw, "unreadable-judge-reply-1.txt"), "utf8"), /It said "yes" here/u);
+
+        const crashedLog = path.join(dir, "crashed.jsonl");
+        const crashed = run(["fixture", ...fake], { FAKE_MODE: "verdict-then-exit", FAKE_LOG: crashedLog, FAKE_FAIL: "check-must" });
+        assert.equal(crashed.status, 1);
+        assert.match(crashed.stdout, /FAILED case-1\.check-must: Fake evidence/u, "a readable verdict stands even when the judge process then fails");
+        assert.equal(fs.readFileSync(crashedLog, "utf8").trim().split("\n").filter((line) => JSON.parse(line).role === "judge").length, 2, "each case is judged once");
 
         const both = run(["fixture", ...fake], unreadable("quotes", 99, { FAKE_LOG: path.join(dir, "both.jsonl"), FAKE_FAIL: "check-must" }));
         assert.equal(both.status, 1);

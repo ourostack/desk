@@ -721,7 +721,7 @@ async function runCase(testCase, context) {
   }
 }
 
-// The first readable verdict stands, pass or fail. Only a reply that holds none, or a judge process that fails, is asked again.
+// The first readable verdict stands, pass or fail, even from a judge process that then fails. Only output that holds none is asked again.
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
@@ -731,13 +731,13 @@ async function askJudge(prompt, testCase, context, attemptId) {
     const judgeArgs = ["-p", ask, "-s", "--model", options.judgeModel, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
     const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
-    if (judgeRun.timedOut || judgeRun.code !== 0) {
-      processFailures += 1;
-      reason = `the judge process ${describeFailure(judgeRun)}`;
-    } else {
-      try {
-        return parseVerdict(judgeRun.stdout, testCase);
-      } catch (error) {
+    try {
+      return parseVerdict(judgeRun.stdout, testCase);
+    } catch (error) {
+      if (judgeRun.timedOut || judgeRun.code !== 0) {
+        processFailures += 1;
+        reason = `the judge process ${describeFailure(judgeRun)}`;
+      } else {
         unreadable += 1;
         reason = error.message;
         // A parse error quotes the reply, which may show a ruling, so the judge gets only the fact.
@@ -876,15 +876,16 @@ async function runSuite(entry, context, api) {
   const summary = `${suite.id}: ${passed}/${total} check(s) passed across ${cases.length} case(s)`;
   const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
   if (rejected.length > 0) {
-    // A case with no verdict blocks the receipt, but the cases that were judged still report what they found.
-    if (cases.length > 0) log(`${summary}; ${rejected.length} more case(s) got no verdict${detail === "" ? "" : `\n${detail}`}`);
-    if (Date.now() >= suiteContext.deadline) {
-      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
-      return { suite: suite.id, outcome: "failed" };
-    }
+    // An unfinished case blocks the receipt, but the cases that were judged still report what they found.
+    if (cases.length > 0) log(`${summary}; ${rejected.length} more case(s) did not finish${detail === "" ? "" : `\n${detail}`}`);
     const unjudged = rejected.filter((error) => error.harnessError === true).map((error) => error.message);
     const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
-    return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
+    const lost = { ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
+    if (Date.now() >= suiteContext.deadline) {
+      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
+      return { suite: suite.id, outcome: "failed", ...lost };
+    }
+    return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
   }
   if (failures.length > 0) {
     if (unexpected.length === 0) {
