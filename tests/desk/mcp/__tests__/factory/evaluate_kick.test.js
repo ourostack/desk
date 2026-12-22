@@ -4,6 +4,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { mkdtempSync, promises as fs, utimesSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -120,6 +121,12 @@ test("a loop worker that holds its lock and is younger than its hard stop is lef
   const lock = path.join(root, "locks", LOOP_LOCK_NAME)
   await fs.writeFile(lock, "{}")
   assert.deepEqual(await evaluationKickDue(env), { due: false, reason: "worker_running" })
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid }))
+  assert.deepEqual(await evaluationKickDue(env), { due: false, reason: "worker_running" })
+  const { pid: ended } = spawnSync(process.execPath, ["-e", ""])
+  await fs.writeFile(lock, JSON.stringify({ pid: ended }))
+  assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" }, "a worker that crashed holds nothing up")
+  await fs.writeFile(lock, "{}")
   const old = (Date.now() - KICK_LOCK_AGE_MS - MINUTE) / 1000
   utimesSync(lock, old, old)
   assert.deepEqual(await evaluationKickDue(env), { due: true, reason: "due" })

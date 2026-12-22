@@ -60,6 +60,9 @@ test("work belongs to its GitHub owner: someone else's is left alone, one's own 
   assert.deepEqual(theirs, { reason: "owned_by:alice,bob", owner: "alice,bob", host: null })
   const unreadable = host("a", { work: WORK, spawn: github({ fail: "HTTP 502" }) })()
   assert.equal(unreadable.reason, "owner_unreadable:HTTP 502")
+  for (const [run, reason] of [[{ status: null, error: new Error("spawnSync gh ENOENT") }, "spawnSync gh ENOENT"], [{ status: 4, stderr: "" }, "gh exited 4"]]) {
+    assert.equal(host("a", { work: WORK, spawn: () => run })().reason, `owner_unreadable:${reason}`)
+  }
   assert.equal(refs(), "")
   for (const owners of [["alice", "me"], []]) {
     const mine = host("a", { work: WORK, spawn: github({ owners }) })()
@@ -102,6 +105,7 @@ test("when both start together, the later one stands down, at once or before it 
   const { a, b } = together(1000, 0)
   assert.equal(b.overtaken(), null)
   assert.equal(a.overtaken().owner, "b-session")
+  assert.equal(together(0, 0).b.reason, "running_on:a", "in the same instant, every host picks the same one")
 })
 
 test("a session whose process is gone on this host is not on the seat", () => {

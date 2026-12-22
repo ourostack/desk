@@ -150,6 +150,9 @@ test("two push workers that start together: the older one works and the newer on
   assert.equal(typeof older?.leave, "function")
   assert.equal(newer, null)
   older.leave()
+  const sameInstant = await Promise.all([1, 2, 3].map(() => joinPushWorkers({ root, env: process.env, now: () => 1000 })))
+  assert.equal(sameInstant.filter(Boolean).length, 1, "exactly one works when they start in the same instant")
+  sameInstant.find(Boolean).leave()
 })
 
 test("a push worker whose process has ended is cleared with the worktree it left, at once", async () => {

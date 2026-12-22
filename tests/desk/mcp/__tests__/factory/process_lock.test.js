@@ -3,7 +3,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, promises as fs } from "node:fs"
+import { mkdtempSync, promises as fs, rmSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
@@ -141,5 +141,9 @@ test("a file lock is cleared at once when its process is gone, and otherwise onl
   assert.equal(await now(`{"pid":4242}`, 60 * 60_000, { alive: () => true, maxAgeMs: 1000 }), true)
   assert.equal(await now("", 0, {}), false)
   assert.equal(await now("", 60_000, {}), true)
+  // Another waiter clears the lock and takes a new one while this one is still judging the old.
+  await now(`{"pid":4242}`, 60_000, { alive: () => { rmSync(file); writeFileSync(file, "theirs"); return false } })
+  assert.equal(await fs.readFile(file, "utf8"), "theirs", "a new lock is put back")
+  await fs.unlink(file)
   assert.deepEqual(await fs.readdir(root), [])
 }))

@@ -536,12 +536,14 @@ test("2045: findings state each source problem, skip malformed ledger rows, and 
     ready("d", "t/a", { work: "in_progress_steps", in_progress: ["b", "c"] }),
     ready("d", "t/u", { work: "unknown" }),
     ready("d", "t/one", { work: "in_progress_steps", in_progress: ["z"] }),
+    ready("d", "t/r", { work: "ready_steps", ready: ["p", "q"] }),
   ], [{ root: "/r/d", state: "partial", cards: 3 }, { root: "/r/e", state: "unavailable", reason: "ENOENT", cards: 0 }])
   const out = findings({ endings: [{ at: at(0) }, { card: "d/t/a", at: at(0) }, { card: 7, ending: {} }], inputs, now: NOW })
   assert.ok(out.some((f) => f.kind === "input_partial" && /partly read, so/u.test(f.why)))
   assert.ok(out.some((f) => f.kind === "input_unavailable" && /\(ENOENT\)/u.test(f.why)))
   assert.match(out.find((f) => f.card === "t/a").why, /in progress steps b, c/u)
   assert.match(out.find((f) => f.card === "t/one").why, /in progress step z,/u)
+  assert.match(out.find((f) => f.card === "t/r").why, /ready steps p, q/u)
   assert.match(out.find((f) => f.kind === "card_unverified").why, /could not be judged: unreadable/u)
 })
 

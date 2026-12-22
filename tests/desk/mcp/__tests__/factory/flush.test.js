@@ -1482,6 +1482,14 @@ test("a missing intake ID, an unusable lock and a failing clock are unexpected, 
   assert.deepEqual(await flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup }), { result: "unexpected" })
 }))
 
+test("a factory state folder that has become a Git checkout sends nothing", () => scratch(async ({ env }) => {
+  const { flush } = await load()
+  await setConsent(env, { store: STORE, contribute: true, account: ACCOUNT })
+  await fs.mkdir(path.join(await factoryStateRoot(env), ".git"))
+  const github = fakeGitHub()
+  assert.deepEqual(await flush(env, { store: STORE, runner: () => assert.fail("gh must not run"), anonymousLookup: github.anonymousLookup }), { result: "unexpected" })
+}))
+
 test("defaults: no options is unexpected, and no runner is needed until the network is", () => scratch(async ({ env }) => {
   const { flush, flushConsented } = await load()
   assert.deepEqual(await flush(env), { result: "unexpected" })

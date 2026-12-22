@@ -482,6 +482,9 @@ test("improvement_update batch-ships a whole cluster and archives matching frict
   git("add", "_meta")
   git("commit", "-q", "-m", "seed cluster")
 
+  // A refused claim still names the cluster it was for
+  assert.deepEqual(await improvement_next({ deskRoot, input: { cluster_id: "desk:git-sync", session: "nope" }, env: env1, now: NOW, schedulePush: () => {} }), { status: "invalid_session", cluster_id: "desk:git-sync" })
+
   // Machine 1 claims the cluster via cluster_id
   const claim1 = await improvement_next({ deskRoot, input: { cluster_id: "desk:git-sync" }, env: env1, now: NOW, schedulePush: () => {} })
   assert.equal(claim1.status, "claimed")
@@ -828,6 +831,13 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   assert.equal(refBatch.status, "refused")
   assert.equal(refBatch.result, "not_found")
   assert.equal(refBatch.key, cardKey("friction_candidate", FP5))
+  const refArchive = await improvement_update({
+    deskRoot,
+    input: { key: claim1.card.key, claim_id: claim1.claim_id, card_keys: [cardKey("friction_candidate", FP5)], countermeasure: PR_URL, archive_friction: true },
+    now: NOW,
+    schedulePush: () => {},
+  })
+  assert.deepEqual(refArchive, { status: "refused", result: "not_found", key: cardKey("friction_candidate", FP5) })
 
   const searchHits = []
   const search = { noteChange: (p) => searchHits.push(p) }

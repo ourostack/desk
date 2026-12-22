@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { linkSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import test from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -51,4 +51,33 @@ test("without hard links the file is still replaced whole, and a change of null 
   assert.equal(updateFileSync(file, () => null), null)
   assert.equal(readFileSync(file, "utf8"), "one\n")
   assert.deepEqual(readdirSync(dir), ["list"])
+})
+
+test("a writer that is overtaken at any step keeps both changes and writes neither twice", async () => {
+  const exists = () => { throw Object.assign(new Error("exists"), { code: "EEXIST" }) }
+  const overtakenBy = async (theirs) => {
+    const dir = await mkTempRoot("desk-update-file-")
+    const file = path.join(dir, "list")
+    writeFileSync(file, "one\n")
+    let calls = 0
+    const link = (from, to) => ((calls += 1) === 1 ? theirs({ from, to, file }) : linkSync(from, to))
+    const written = updateFileSync(file, add("mine"), { link })
+    assert.equal(readFileSync(file, "utf8"), written)
+    assert.deepEqual(readdirSync(dir), ["list"])
+    return written
+  }
+  assert.equal(await overtakenBy(({ file }) => { writeFileSync(file, "theirs\n"); exists() }), "theirs\nmine\n", "they finished their change")
+  assert.equal(await overtakenBy(exists), "one\nmine\n", "someone else moved their change into place")
+  assert.equal(await overtakenBy(({ from, to, file }) => { linkSync(from, to); renameSync(to, file) }), "one\nmine\n", "they moved this change into place")
+})
+
+test("a file, or a change to it, that cannot be read, moved or taken back is an error", async () => {
+  const dir = await mkTempRoot("desk-update-file-")
+  assert.throws(() => updateFileSync(dir, add("mine")))
+  const file = path.join(dir, "list")
+  writeFileSync(file, "one\n")
+  assert.throws(() => updateFileSync(file, add("mine"), { link: (_from, to) => { mkdirSync(to); throw Object.assign(new Error("exists"), { code: "EEXIST" }) } }))
+  assert.equal(readFileSync(file, "utf8"), "one\n")
+  assert.throws(() => updateFileSync(file, add("mine"), { link: () => { mkdirSync(successor(file, "one\n"), { recursive: true }); writeFileSync(file, "theirs\n") } }))
+  assert.equal(readFileSync(file, "utf8"), "theirs\n")
 })

@@ -782,12 +782,81 @@ test("a job another live session is on is left alone, and unusable repositories 
 
   runGit(path.join(cloneWrap, "desk-clone"), ["remote", "remove", "origin"])
   await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "desk-clone"), repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
-  runGit(path.join(cloneWrap, "desk-clone"), ["remote", "add", "origin", "https://example.invalid/nope.git"])
-  runGit(path.join(cloneWrap, "desk-clone"), ["remote", "set-url", "origin", path.join(cloneWrap, "repo-clone")])
-  await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "desk-clone"), repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
+  const pushedClone = path.join(cloneWrap, "pushed-clone")
+  runGit(cloneWrap, ["clone", "-q", path.join(bareWs, "desk.git"), "pushed-clone"])
+  runGit(pushedClone, ["remote", "set-url", "origin", path.join(cloneWrap, "repo-clone")])
+  await assert.rejects(() => runLaunch({ desk: pushedClone, repo: path.join(bareWs, "repo.git"), env }), /is not a local bare Git repository/u)
+  // A Git URL, given directly or as a clone's origin, goes to git as it is.
+  const url = "https://127.0.0.1:1/desk.git"
+  runGit(pushedClone, ["remote", "set-url", "origin", url])
+  for (const desk of [url, pushedClone]) {
+    await assert.rejects(() => runLaunch({ desk, repo: path.join(bareWs, "repo.git"), env }), (error) => hasCode("launch-git-failed")(error) && error.message.includes("127.0.0.1"))
+  }
   await assert.rejects(() => runLaunch({ desk: path.join(cloneWrap, "does-not-exist"), repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
   const notGit = scratch("launch-not-git-")
   await assert.rejects(() => runLaunch({ desk: notGit, repo: path.join(bareWs, "repo.git"), env }), hasCode("launch-workspace-unsafe"))
+})
+
+test("a job whose owner or activity cannot be read is held, and says which", async () => {
+  const env = cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot" }) })
+  const failing = (matches) => (cmd, args, opts) => (matches(cmd, args) ? { status: 1, stdout: "", stderr: "unreachable" } : spawnSync(cmd, args, opts))
+  const mission = { ...defaultLaunchMission(), work: "https://github.com/o/r/issues/12" }
+  for (const [spawnSyncImpl, reason, status] of [
+    [failing((cmd) => cmd === "gh"), /^owner_unreadable:unreachable/u, /gh could not read https:\/\/github\.com\/o\/r\/issues\/12/u],
+    [(cmd, args, opts) => (cmd === "gh" ? { status: 0, stdout: "" } : failing((_, a) => a.some((arg) => arg.startsWith("+refs/seats/")))(cmd, args, opts)), /^activity_unreadable:/u, /git could not fetch or push the Desk/u],
+  ]) {
+    const held = await runLaunch({ mission, host: "copilot", now: NOW, env, spawnSyncImpl })
+    assert.equal(held.action, "held_owner_unreadable")
+    assert.equal(held.workerSpawned, false)
+    assert.match(held.holdReason, reason)
+    assert.match(held.status[0], status)
+  }
+})
+
+test("two launches that seed one workspace together both use the repositories that got there first", async () => {
+  const env = cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot" }) })
+  const first = scratch("launch-seed-first-")
+  assert.equal((await runLaunch({ workspace: first, host: "copilot", now: NOW, env })).action, "executed_verified")
+  const whileSeeding = (act) => (cmd, args, opts) => {
+    const run = spawnSync(cmd, args, opts)
+    if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "desk" && path.basename(path.dirname(args[1])).startsWith(".seed-")) act(path.dirname(args[1]))
+    return run
+  }
+  const workspace = scratch("launch-seed-second-")
+  const second = await runLaunch({ workspace, host: "copilot", now: NOW, env, spawnSyncImpl: whileSeeding(() => {
+    for (const name of ["desk.git", "repo.git"]) cpSync(path.join(first, name), path.join(workspace, name), { recursive: true })
+  }) })
+  assert.equal(second.action, "resumed_verified")
+  assert.deepEqual(readdirSync(workspace).sort(), ["desk.git", "repo.git"])
+  await assert.rejects(() => runLaunch({ workspace: scratch("launch-seed-lost-"), host: "copilot", now: NOW, env, spawnSyncImpl: whileSeeding((dir) => fs.rmSync(path.join(dir, "desk.git"), { recursive: true, force: true })) }), { code: "ENOENT" })
+})
+
+test("a branch that moved or vanished while the worker ran is never overwritten", async () => {
+  const env = cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot" }) })
+  let theirs = null
+  const moved = await runLaunch({ host: "copilot", now: NOW, env, spawnSyncImpl: (cmd, args, opts) => {
+    if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      const repo = runGit(args[1], ["remote", "get-url", "origin"])
+      theirs = runGit(repo, ["-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit-tree", "main^{tree}", "-p", "main", "-m", "theirs"], { bare: true })
+      runGit(repo, ["update-ref", "refs/heads/main", theirs], { bare: true })
+      const run = spawnSync(cmd, args, opts)
+      assert.equal(runGit(repo, ["rev-parse", "main"], { bare: true }), theirs)
+      return run
+    }
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.ok(theirs)
+  assert.equal(moved.action, "stood_down")
+  assert.equal(moved.holdReason, "branch_moved")
+  assert.equal(moved.target.published, false)
+
+  let looks = 0
+  const vanished = await runLaunch({ host: "copilot", now: NOW, env, spawnSyncImpl: (cmd, args, opts) => {
+    if (cmd === "git" && args.at(-2) === "ls-remote" && (looks += 1) === 2) runGit(args.at(-1), ["update-ref", "-d", "refs/heads/main"], { bare: true })
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(vanished.ok, false)
+  assert.match(vanished.holdReason, /unauthorized_shared_repo_mutation/u)
 })
 
 test("publication fencing, target push rejection, concurrent desk card modification, and spawn error paths fail closed", async () => {
