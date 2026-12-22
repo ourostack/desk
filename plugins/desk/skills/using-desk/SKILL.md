@@ -43,7 +43,7 @@ When tools or rules get in your way, work around them with ordinary tools, never
 
 ## Engineering work
 
-Use `desk:start-task`, then `desk:using-superpowers-with-desk`; `superpowers:requesting-code-review` for reviews; for issue drains, REQUIRED: Use `desk:draining-issues`. App or site: `work-orchestration` "Product pass" first.
+Use `desk:start-task`, then `desk:using-superpowers-with-desk`; `superpowers:requesting-code-review` for reviews; for issue drains, REQUIRED: Use `desk:draining-issues`. Anything people or agents use: `work-orchestration` "Every seat" first.
 
 ## Source and channels
 
