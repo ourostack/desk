@@ -3,3 +3,5 @@ The factory's background evaluator no longer stops after 30 runs a day. That cou
 These runs share your subscription's usage limit with your own sessions. When a run is told that limit is reached, Desk now starts no agent for 30 minutes and says so at session start; the job loses no attempt.
 
 `factory health` no longer reports `cap_per_day`, and the evaluator's state `budget_exhausted` is now `launch_burst`.
+
+A friction scan that hits its limit of 2,000 improvement cards now says how many it did not read (`cards_not_read`, and a warning in the summary).
