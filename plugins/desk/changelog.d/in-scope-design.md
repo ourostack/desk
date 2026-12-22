@@ -1,0 +1,1 @@
+After you give go, Desk handles the design changes your requirements call for, even when they change the architecture. It tells you which earlier checks no longer apply and repeats the affected tests and independent review. It still asks before expanding scope or reversing a commitment that stands.

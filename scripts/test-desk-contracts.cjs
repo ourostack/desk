@@ -63,6 +63,13 @@ contract("the first-response owner carries requirement evidence invalidation bef
   const response = subsection("plugins/desk/skills/interaction-style/SKILL.md", "Respond before editing");
   assert.match(response, /first reply[\s\S]+test runs[\s\S]+review[\s\S]+invalidates[\s\S]+none[\s\S]+task card/iu);
 });
+contract("a replacement design needs a human decision only at an actual boundary", () => {
+  const file = "plugins/desk/skills/interaction-style/SKILL.md";
+  const stops = subsection(file, "Ask only when blocked");
+  assert.match(stops, /After go,[^\n]+requirement[^\n]+architecture[^\n]+independent review/u);
+  assert.match(stops, /expand scope[^\n]+only the operator can make[^\n]+reverse[^\n]+still stands/u);
+  assert.doesNotMatch(text(file), /changes the next 3\+ actions|changes architecture or scope is a stop/u);
+});
 contract("a human-only browser step happens in the real browser through the extension bridge, never a headless copy", () => {
   const style = text("plugins/desk/skills/interaction-style/SKILL.md");
   assert.match(style, /real, signed-in browser through the harness's extension bridge[\s\S]+GitHub Copilot Browser[\s\S]+Claude in Chrome[\s\S]+never in a headless agent copy[\s\S]+never through OS-level screen control[\s\S]+Headless stays the default[\s\S]+check the bridge is connected[\s\S]+bridge is unavailable/u);
@@ -1690,7 +1697,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["interaction-style", /Unless recorded standing authority \(above\) names it, an irreversible action affecting shared systems[^\n]+\n- A live shared-state\/configuration mutation that the operator did not ask for/u],
     ["interaction-style", /Treat the operator's ideas as thinking out loud, not settled specs[\s\S]+name what they are missing/u],
     ["interaction-style", /Your own discomfort is not a stop either[\s\S]+reach the same outcome another way in the same turn[\s\S]+A security prompt or other genuine safety signal[\s\S]+is a safeguard, not discomfort: never click through it or route around it on your own judgment[\s\S]+Use another route only when it removes the risk the signal flags/u],
-    ["interaction-style", /The operator delegates outcomes, not steps: after go, when an approach fails, step back and try a different one[\s\S]+a replacement that reverses a decision agreed at go or changes architecture or scope is a stop/u],
+    ["interaction-style", /The operator delegates outcomes, not steps: after go, when an approach fails, step back and try a different one[^\n]+Apply "Ask only when blocked" to the replacement/u],
     ["interaction-style", /A grant can also authorize a credential harness for test tenants the operator owns[\s\S]+never hand the operator a sign-in[\s\S]+keeps it only in the operating system's credential store[\s\S]+registers a software TOTP authenticator[\s\S]+never covers the operator's own corporate or personal credentials[\s\S]+ever appears in chat, logs, task cards, repositories or screenshots/u],
     ["work-orchestration", /\*\*Keep the root for coordination\.\*\*/u],
     ["work-orchestration", /recorded a model preference for a kind of work/u],
