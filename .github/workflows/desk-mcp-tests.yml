@@ -93,10 +93,22 @@ jobs:
 
       # A failed changed test stops the coverage shards before they can capture a trace.
       - name: Keep Quick checks status timings
+        id: retain-quick-status
         if: ${{ !cancelled() && hashFiles('status-request-diagnostics.jsonl') != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: desk-status-quick-attempt-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/status-request-diagnostics.jsonl
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep Quick checks status timings (retry)
+        if: ${{ !cancelled() && steps.retain-quick-status.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-status-quick-attempt-${{ github.run_attempt }}-retry
           path: ${{ github.workspace }}/status-request-diagnostics.jsonl
           if-no-files-found: error
           retention-days: 7
