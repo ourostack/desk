@@ -2,8 +2,9 @@
 // state and config file lives under a temporary root.
 import assert from "node:assert/strict"
 import { createHash, randomUUID } from "node:crypto"
-import { spawnSync } from "node:child_process"
+import childProcess, { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import * as os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
@@ -1504,12 +1505,44 @@ test("fails with a fix when the CLI has no token, and names the HTTP status with
   await assert.rejects(ok.openIssues("o/r"), /GitHub refused the request with HTTP 403 for \/repos\/o\/r\/issues;/u)
 })
 
-test("a CLI with no token for the account is a failure that says what to run, with the real defaults", async () => {
+test("the default CLI asks for sign-in only for a missing token and retries a timeout", async (t) => {
   const dir = await mkTempRoot("desk-drains-")
-  const isolated = { HOME: dir, USERPROFILE: dir, XDG_STATE_HOME: dir, XDG_CONFIG_HOME: dir, GH_CONFIG_DIR: dir, PATH: "/nonexistent" }
-  await assert.rejects(connectGithub("no-such-account-for-drains-test", { env: isolated }), /no token for no-such-account-for-drains-test/u)
-  await assert.rejects(connectGithub("no-such-account-for-drains-test", { spawn: () => ({ status: 1 }) }), /no token/u)
-  await assert.rejects(connectGithub("no-such-account-for-drains-test"), /no token/u)
+  const originalEnv = process.env
+  t.after(() => {
+    process.env = originalEnv
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  process.env = { HOME: dir, USERPROFILE: dir, GH_CONFIG_DIR: dir, PATH: dir, GH_TOKEN: "fixture-only" }
+  // ghCliEnv adds local bin directories on POSIX, so an empty PATH cannot keep a real gh out.
+  let reply = { status: 1, stdout: "", stderr: "no oauth token found for github.com account fixture-user\n" }
+  const read = t.mock.method(childProcess, "spawnSync", (command, args, { env }) => {
+    assert.equal(command, "gh")
+    assert.deepEqual(args, ["auth", "token", "--hostname", "github.com", "--user", "fixture-user"])
+    assert.equal(env.GH_CONFIG_DIR, dir)
+    assert.equal(Object.hasOwn(env, "GH_TOKEN"), false)
+    return reply
+  })
+  const network = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected GitHub request"))
+  syncBuiltinESMExports()
+
+  await assert.rejects(connectGithub("fixture-user"), {
+    code: "drains_sign_in_the_github_cli",
+    message: "Sign in the GitHub CLI: the GitHub CLI has no token for fixture-user (run `gh auth login --hostname github.com`)",
+  })
+  assert.equal(read.mock.callCount(), 1)
+
+  read.mock.resetCalls()
+  reply = { status: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }) }
+  await assert.rejects(connectGithub("fixture-user", { pauseMs: 0 }), (error) => {
+    assert.equal(error.code, "drains_github_cli_token_unavailable")
+    assert.equal(error.transient, true)
+    assert.match(error.message, /^Wait for the next poll, which reads the token again: .* for fixture-user gave no answer, .* \(spawnSync gh ETIMEDOUT\)$/u)
+    assert.doesNotMatch(error.message, /sign in|gh auth login|no token|fixture-only/iu)
+    return true
+  })
+  assert.equal(read.mock.callCount(), 3)
+  assert.equal(network.mock.callCount(), 0)
 })
 
 test("a state file that is not an object reads as no state", async () => {
