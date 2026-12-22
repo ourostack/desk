@@ -731,7 +731,7 @@ test("another Node runs index.js under the idle proxy by default, and directly w
     exit() {},
     kill() {},
   })
-  assert.deepEqual(proxySpawns, [[chosen, [indexPath, "--root", "/desk"], ["pipe", "pipe", "inherit", "ipc"]]])
+  assert.deepEqual(proxySpawns, [[chosen, ["--max-semi-space-size=4", indexPath, "--root", "/desk"], ["pipe", "pipe", "inherit", "ipc"]]])
 
   const signals = new EventEmitter()
   const exits = []
