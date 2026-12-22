@@ -129,7 +129,7 @@ function blobHash(git, file, bytes, mode) {
 function relocatedHasher(git, baseline) {
   const configured = key => readGit(git.root, ["config", "--get", "--default=false", key], git.spawnGit).trim() !== "false"
   const auto = configured("core.autocrlf"), safe = configured("core.safecrlf")
-  const filters = new Set(), text = new Set()
+  const filters = new Set(), text = new Set(), autoText = new Set()
   // --all distinguishes an absent filter from one named "unspecified". Split only if Git's repeated path names fill the pipe.
   function attributes(paths) {
     const args = ["check-attr", "--all", "-z", "--stdin"]
@@ -143,16 +143,18 @@ function relocatedHasher(git, baseline) {
     if (fields.pop() !== "" || fields.length % 3 !== 0 || fields.some((value, index) => index % 3 === 0 && !baseline.has(value)))
       throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: Git returned invalid file attributes"), { code: "task_archive_git_precondition_unavailable" })
     for (let j = 0; j < fields.length; j += 3) {
-      const file = fields[j], attribute = fields[j + 1]
+      const file = fields[j], attribute = fields[j + 1], value = fields[j + 2]
       if (["filter", "working-tree-encoding", "ident"].includes(attribute)) filters.add(file)
-      if (attribute === "eol" || attribute === "crlf" || (attribute === "text" && fields[j + 2] !== "unset")) text.add(file)
+      if (attribute === "text" && value === "auto") autoText.add(file)
+      if (attribute === "eol" || attribute === "crlf" || (attribute === "text" && value !== "unset")) text.add(file)
     }
   }
   attributes([...baseline.keys()])
   const algorithm = git.head.length === 64 ? "sha256" : "sha1"
   return (file, bytes, mode) => {
     // Automatic conversion skips NUL-containing files. Explicit text rules override that; safecrlf can also refuse LF-only input.
-    const eol = text.has(file) || (auto && !bytes.includes(0))
+    const forcedText = text.has(file) && !autoText.has(file)
+    const eol = forcedText || ((auto || autoText.has(file)) && !bytes.includes(0))
     if (mode !== "120000" && (filters.has(file) || (eol && (safe || bytes.includes("\r\n")))))
       return cleanHash(git, path.join(git.root, file), bytes)
     return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")

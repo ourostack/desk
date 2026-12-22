@@ -9,7 +9,7 @@ import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_
 test("a retry checks the last binary file and publishes the exact tree without starting Git per file",async () => {
   const f = await archiveFixture()
   git(f.root,"config","core.autocrlf","true")
-  await fs.writeFile(path.join(f.root,".gitattributes"),"t/mode-proof/* binary\n")
+  await fs.writeFile(path.join(f.root,".gitattributes"),"t/mode-proof/* text=auto eol=lf\nt/mode-proof/file-1* binary !eol\n")
   const names = ["-notes with spaces", ...(process.platform === "win32" ? [] : ['"line\nbreak"'])]
   for (let i = names.length; i < 59; i++) names.push(`file-${i}`)
   const bytes = Buffer.from([0,255,254,13,10,1])
