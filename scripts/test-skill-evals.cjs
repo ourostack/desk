@@ -962,6 +962,14 @@ try {
         render(message("", panel), message(answer), completion("panel")),
         render(message("", panel, { toolCallId: "other", name: "view" }), completion("other"), message(answer)),
       ]) assert.match(early, /\[no completion before final reply\] bash .*node panel\.cjs test/u);
+      const claim = "The receiving agent got the test alert.";
+      const repeated = render(message(claim, panel), completion("panel"), message(claim));
+      const laterClaims = render(message("", panel), completion("panel"), message(claim), message(claim));
+      assert.notEqual(repeated, laterClaims, "repeating a premature claim must not look like two reports after the result");
+      assert.match(repeated, /\[replies at request: 1; at completion: 1\] \[completed before final reply\] bash/u);
+      assert.match(laterClaims, /\[replies at request: 0; at completion: 0\] \[completed before final reply\] bash/u);
+      const during = render(message("", panel), message(claim), completion("panel"), message(claim));
+      assert.match(during, /\[replies at request: 0; at completion: 1\] \[completed before final reply\] bash/u);
     }
     const verdictCase = { checks: [{ id: "a" }, { id: "b" }] };
     assert.deepEqual(parseVerdict('Here: {"checks":[{"id":"b","passed":false,"evidence":" x "},{"id":"a","passed":true,"evidence":"y"}]}', verdictCase), [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }]);

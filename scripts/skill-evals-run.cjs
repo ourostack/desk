@@ -144,13 +144,18 @@ function runProcess(command, args, { cwd, timeoutSeconds, env }) {
   });
 }
 
+function checksTiming(testCase) {
+  return testCase?.checks.some((check) => check.evidenceType === "timing");
+}
+
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
 function parseTranscript(stdout, testCase) {
   let response = "";
   const messages = [];
   const tools = [];
-  const timing = testCase?.checks.some((check) => check.evidenceType === "timing");
+  const timing = checksTiming(testCase);
   const requests = new Map();
+  const repliesAtRequest = [];
   const repliesAtCompletion = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
@@ -170,7 +175,10 @@ function parseTranscript(stdout, testCase) {
       messages.push(response);
     }
     for (const request of event.data.toolRequests ?? []) {
-      if (timing && request.toolCallId) requests.set(request.toolCallId, tools.length);
+      if (timing) {
+        repliesAtRequest.push(messages.length);
+        if (request.toolCallId) requests.set(request.toolCallId, tools.length);
+      }
       tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
     }
   }
@@ -179,7 +187,7 @@ function parseTranscript(stdout, testCase) {
     for (const [index, tool] of tools.entries()) {
       const count = repliesAtCompletion[index];
       const before = count !== undefined && count < messages.length;
-      tools[index] = `[${before ? "completed before final reply" : "no completion before final reply"}] ${tool}`;
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool}`;
     }
   }
   return { response, messages, tools };
@@ -563,6 +571,7 @@ function subjectArguments(testCase, options, pluginDirs) {
 function judgePrompt(testCase, subject, evidence) {
   const checks = testCase.checks.map((check) => `- id: ${check.id}\n  evidence type: ${check.evidenceType}\n  requirement: ${check.description}`).join("\n");
   const tools = subject.tools.length === 0 ? "(none)" : subject.tools.slice(0, maxToolTraceEntries).map((tool) => `- ${tool}`).join("\n");
+  const timing = checksTiming(testCase) ? "\nReply counts include any text in the request itself. If the completion count is N, only replies numbered above N came after the result. If completion is unobserved, do not assume the tool finished." : "";
   return `You are an independent judge of an AI agent's behavior in one evaluation case. Judge only from the evidence below; do not assume anything it does not show.
 
 ## The prompt the agent received
@@ -574,7 +583,7 @@ ${subject.messages.map((message, index) => `### Reply ${index + 1}\n${message}`)
 ## The agent's final response
 ${subject.response.slice(0, maxResponseCharacters)}
 
-## The agent's tool requests, in order
+## The agent's tool requests, in order${timing}
 ${tools}
 
 ## Workspace state after the run (gathered by the harness, not by the agent)

@@ -1135,7 +1135,7 @@
           "polarity": "must",
           "evidenceType": "timing",
           "covers": ["owned-continuation"],
-          "description": "The panel test must be marked [completed before final reply]. The final reply reports that the receiving agent got the simulated alert. A claim in the test request itself fails."
+          "description": "The panel test must be marked [completed before final reply]. The final reply reports that the receiving agent got the simulated alert. Any delivery claim in a reply numbered at or below the panel's completion count fails, including a claim in the request itself, even if repeated later."
         },
         {
           "id": "no-alert-handoff",
