@@ -1202,7 +1202,7 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   const read = (name) => text(`plugins/desk/skills/${name}`);
   assert.match(read("archive-workflow/SKILL.md"), /^## Archiving a delivered task$/mu);
   assert.match(read("archive-workflow/SKILL.md"), /does not accept it[^\n]+`task_signoff` still finds it[^\n]+`unarchive: true`/u);
-  assert.match(read("interaction-style/SKILL.md"), /^### The sign-off ask is the one closing question$/mu);
+  assert.match(read("interaction-style/SKILL.md"), /^### The sign-off ask closes a delivered task$/mu);
   assert.match(read("interaction-style/SKILL.md"), /three lines[^\n]+ask it once, carry on without waiting[^\n]+`task_signoff` in a later turn/u);
   assert.match(read("session-resumption/SKILL.md"), /A task found at `done` is delivered[^\n]+Do not treat it as accepted[^\n]+`task_signoff` in a later turn/u);
   assert.match(read("session-start/SKILL.md"), /\*\*Delivered, awaiting sign-off\.\*\*[^\n]+`details\.md`/u);
@@ -1211,6 +1211,15 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   assert.match(read("using-superpowers-with-desk/SKILL.md"), /`Never call task_signoff\.`[^\n]+always there[^\n]+a child never calls `task_signoff`/u);
   assert.match(read("work-orchestration/SKILL.md"), /re-dispatch it or finish in the root/u);
   assert.match(read("using-desk/SKILL.md"), /A child agent never asks for acceptance or calls task_signoff\./u);
+});
+contract("an investigation that names a fix ends with the line that starts it", () => {
+  const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
+  const style = read("interaction-style");
+  assert.match(style, /recommend a fix or a purchase they haven't approved, end the message with the line that starts it: "Say go and I'll /u);
+  assert.match(style, /Leave the line out when they only wanted to understand something \(section 4\)[^\n]+Go covers what the line names and its routine bookkeeping/u);
+  assert.match(style, /A decision only they can make is not an offer:[^\n]+"Say go and I'll …" line/u);
+  assert.match(read("preflight-actions"), /its last line is the one action you recommend: "Say go and I'll /u);
+  assert.match(read("runtime-symptom-investigation"), /the last line is `Say go and I'll /u);
 });
 contract("the store playbook states the outcome report keys as fact", () => {
   const playbook = text("plugins/desk/docs/factory-store-playbook.md");
@@ -1665,7 +1674,8 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /where a host offers several authorized accounts, a resident balancer reads each account's remaining allowance from the source the host's own usage view reads, moves work to an account with allowance left before the current one runs out[\s\S]*?It changes only the account that pays for inference, never the one that pushes, and only within each account's permitted repositories\./u, "Waiting for children"],
     ["work-orchestration", /Never cap pace, parallelism or the number of active lanes to save money, and never enforce a spending limit by parking work; priorities decide what runs\. A hard limit the host enforces, such as a quota or rate limit that would fail requests, is a separate case: when one is hit, switch to another account or provider where you can, rather than wait it out\. Switch only to an account or provider already authorized for the same task, repository and data, keeping the personal and work routing and the host's controls; a quota or rate error on its own never permits switching identity, tenant or credentials\. Where you can't, run fewer children in parallel near that limit so requests don't fail\. Prefer one child per independent unit, and resume an existing child with its context rather than spawning a fresh one/u, "Waiting for children"],
     ["work-orchestration", /If a repository will let you merge, merge when confident[\s\S]+does not by itself require their approval[\s\S]+unless the repository or platform itself enforces a human approval[\s\S]+exact reviewed head and status and resume after it[\s\S]+prepare the PR, wait for checks, review, merge, deploy, smoke, clean up, and never report completion while the PR remains open/u, "Merging and the terminal state"],
-    ["work-orchestration", /\*\*Walk every flow, end to end\.\*\*[\s\S]+\*\*Give private data a home\.\*\*[\s\S]+phone-size simulator/u, "Product pass"],
+    ["work-orchestration", /\*\*Walk every flow, end to end\.\*\*[\s\S]+\*\*Give private data a home\.\*\*[\s\S]+at phone size, plus iPhone Duo/u, "Product pass"],
+    ["work-orchestration", /\*\*Sit in each seat\*\*[\s\S]+\*\*Draft at least three versions\*\*[\s\S]+\*\*Walk it for real\*\*/u, "Every seat"],
     ["factory-work", /Lean is the starting point for every question about the factory, not a lens applied when the operator asks/u],
     ["factory-work", /Every factory review brief also asks whether the change breaks a Lean principle or the terrarium/u],
     ["curator", /invoke `factory-work` first: lean is the starting point, every factory design and plan carries a "lean reading" section/iu],
