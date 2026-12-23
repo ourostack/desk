@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1447 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1341, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1446 — 2026-12-23
 
 When an issue drain's session is gone and the process starting its successor dies partway, the next poll now takes over at once. It used to wait ten minutes on a mark nobody owned. A start that failed is still retried after ten minutes. Desk also recognizes a handoff message that Shepherd has labelled with who sent it.
