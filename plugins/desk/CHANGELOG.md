@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1463 — 2026-12-23
+
+The question Desk asks before it contributes to the factory now says everything a yes publishes. It used to say that names, dates and times of day are never published. In fact the store shows the GitHub account's profile name, the day each task finished, when each prompt was sent and whether you accepted each task, and anyone may be able to work out your working hours from it. A new published field now fails a test until the question accounts for it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1462 — 2026-12-23
 
 Desk's MCP server now vendors Ouro UI v1.3.1352, moved by Ouro Current.
