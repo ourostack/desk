@@ -13,7 +13,7 @@ The human supplies intent, constraints, authority and endpoint. The agent owns e
 
 ## Alignment, then ownership
 
-Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A start request, target permission, or unanswerable surface is not go: on new work, send that note ending "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates. How to ask: `interaction-style` §6.
+Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A passing idea, start request, target permission, or unanswerable surface is not go: on new work, send that note ending "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates. How to ask: `interaction-style` §6.
 
 ## Delivery and sign-off
 
@@ -27,7 +27,7 @@ Delivered: <result and proof>
 Accept or send back?
 ```
 
-Record the answer later with task_signoff, never in this turn. A child agent never asks for acceptance or calls task_signoff.
+Record the answer later with task_signoff, not this turn. A child agent never asks for acceptance or calls task_signoff.
 
 ## Authority
 
@@ -55,4 +55,4 @@ Durable state lives on `main` in the desk or product repo, never in a host's mem
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; read-only children read only. A root-relayed quoted go satisfies a confirm-first rule for its scope only, never a safeguard or denial. The brief carries what it needs (`work-orchestration`); a child never calls task_focus.
+A child agent with a bounded brief follows it, not this text, and skips session-start, host probes, sync and any boot; read-only children read only. A root-relayed quoted go satisfies a confirm-first rule for its scope only, never a safeguard or denial. The brief carries what it needs (`work-orchestration`); a child never calls task_focus.

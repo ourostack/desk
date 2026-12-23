@@ -339,7 +339,7 @@ function main() {
   ]);
   assertSectionPhrases(section(skill, "Delivery and sign-off"), "using-desk the foundation says done is a delivery and names task_signoff", [
     "Done is a delivery, not an acceptance",
-    "Record the answer later with task_signoff, never in this turn.",
+    "Record the answer later with task_signoff, not this turn.",
   ]);
   assertSectionPhrases(section(skill, "Delivery and sign-off"), "using-desk the foundation tells a child agent never to call task_signoff", [
     "A child agent never asks for acceptance or calls task_signoff.",
@@ -385,6 +385,9 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment, then ownership"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
+    // 2026-12-23: with "passing idea", Claude started on one mused-about newsletter change in 1 of 20 trials, against 11 of 20
+    // without it (arms run hours apart); it still acted on a footer-colour idea in 20 of 20.
+    /A passing idea, start request, target permission, or unanswerable surface is not go/u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
@@ -577,7 +580,7 @@ function main() {
 
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
-    "A child agent with a bounded brief follows the brief, not this text",
+    "A child agent with a bounded brief follows it, not this text",
     "skips session-start, host probes, sync and any boot",
     "a child never calls task_focus",
   ]);
