@@ -269,15 +269,14 @@ export async function main({
     launcher,
     // Root and activation resolution read files: they run on the admission worker, never on the thread that answers the host.
     resolveInputs: () => {
-      // The host can prune the plugin while Desk waits for its root. Observe rejection now, but only an unpinned load needs the result.
-      if (runtimeImporter === importRuntimeServer && newestRelease === undefined && releaseImport === undefined) {
-        releaseImport = import("./src/runtime/newest-release.js")
-        void Promise.allSettled([releaseImport])
-      }
-      return resolveRunner.run({
+      const inputs = resolveRunner.run({
         kind: "resolve",
         input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy },
       })
+      if (runtimeImporter !== importRuntimeServer || newestRelease !== undefined || releaseImport !== undefined) return inputs
+      // The host can prune this plugin as soon as a missing root is reported. Finish both reads first, but only an unpinned load needs the import result.
+      releaseImport = import("./src/runtime/newest-release.js")
+      return Promise.allSettled([inputs, releaseImport]).then(() => inputs)
     },
     setupDiagnostic: (error) => createSetupDiagnostic({ pathsTried: error.tried, bindingPath: claudeBindingPath(env) }),
     loadRuntime: async (activation, { onPhase }) => {

@@ -3,13 +3,13 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { EventEmitter } from "node:events"
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import * as path from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
-import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { resolveAdmissionInputs, runInWorker } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { hashCurrentSource, prepareRuntime } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
 import { createRuntimeRefresher, refreshIntervalMs, REFRESH_INTERVAL_MS } from "../../../../../plugins/desk/mcp/src/runtime/runtime-swap.js"
 import { defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
@@ -255,6 +255,49 @@ function copyPlugin(dest, version) {
     cpSync(path.join(repoRoot, "plugins", "desk", "mcp", item), path.join(dest, "mcp", item), { recursive: true })
   }
 }
+
+test("a missing root becomes observable only after the staged release loader has settled", { timeout: 60000 }, async () => {
+  const f = await makeIsolatedHome("rs-slow-")
+  const plugin = path.join(f.root, "plugin")
+  copyPlugin(plugin, "3.2.100")
+  const mcp = path.join(plugin, "mcp")
+  const gate = path.join(mcp, "src", "runtime", "gate.js")
+  writeFileSync(gate, "export const started = Promise.withResolvers(), resume = Promise.withResolvers()")
+  appendFileSync(path.join(mcp, "src", "runtime", "newest-release.js"), `
+    import { started, resume } from "./gate.js"
+    started.resolve()
+    await resume.promise
+  `)
+  const { started, resume } = await import(pathToFileURL(gate).href)
+  const { main: stagedMain } = await import(pathToFileURL(path.join(mcp, "index.js")).href)
+  const resolved = Promise.withResolvers()
+  const input = new PassThrough()
+  const handle = await stagedMain({
+    argv: ["--root", path.join(f.root, "missing")], cwd: f.home, homeDir: f.home, env: isolatedEnv(f),
+    input, output: new PassThrough(), stderr: { write: () => true },
+    offload: async job => {
+      const result = await runInWorker(job)
+      resolved.resolve(result)
+      return result
+    },
+  })
+  try {
+    const admission = handle.session.start()
+    await started.promise
+    assert.equal((await resolved.promise).rootError.code, "DESK_ROOT_UNAVAILABLE")
+    // Give the worker reply a full turn to reach status while the loader is still held.
+    await new Promise(setImmediate)
+    const status = payload(await handle.session.callTool({ name: "desk_status", input: { detail: true } }))
+    assert.equal(status.state, "admitting")
+    resume.resolve()
+    await admission
+    assert.equal(handle.admission.snapshot().code, "root_unavailable")
+  } finally {
+    resume.resolve()
+    input.end()
+    await handle.closed
+  }
+})
 
 test("a release loader missing at launch blocks only an unpinned runtime, not root resolution or an admitted mirror", { timeout: 120000 }, async () => {
   const f = await makeIsolatedHome("rs-pin-")
