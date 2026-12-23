@@ -37,7 +37,10 @@ function textField(max, { nullable = true } = {}) {
     return true
   })
 }
-const VERSION_SPEC = { plugin_version: patternField(VERSION), rubric: enumField(["1"]) }
+const RUBRICS = ["1"]
+/** The review rules this Desk uses. Add the next number when `skills/factory-task-context/SKILL.md` changes what a review decides: every finished review is then done again once. */
+export const CONTEXT_RUBRIC = RUBRICS.at(-1)
+const VERSION_SPEC = { plugin_version: patternField(VERSION), rubric: enumField(RUBRICS) }
 const SOURCE_SPEC = { session: patternField(SESSION_ID_V4), sha256: patternField(SHA256) }
 const RANGE = customField((value, path, errors) => {
   if (value === null) return true

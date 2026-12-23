@@ -8,7 +8,7 @@ import {
   serializeTaskContext, taskContextPath, updateStatus, updateTaskContextState, writeTaskContextFile,
 } from "./outbox.js"
 import {
-  checkContextAgainstFacts, CONTEXT_MAX_BYTES, RECOMMENDATION_SCHEMA, contextPayloadHash, contextShare, contextSource, validateContext,
+  checkContextAgainstFacts, CONTEXT_MAX_BYTES, CONTEXT_RUBRIC, RECOMMENDATION_SCHEMA, contextPayloadHash, contextShare, contextSource, validateContext,
 } from "./context-schema.js"
 import { addError, isPlainObject, PATTERNS } from "./schema.js"
 import { stableStringify } from "./pipeline/normalize.js"
@@ -18,15 +18,16 @@ import { walkTasks } from "./boot-check.js"
 import { isTaskSegment, jobId } from "./binding.js"
 import { readDeskRemote, resolveJobIdentity } from "./desk-repo.js"
 import { refusalAnswers, storeAcceptsContext } from "./context-capability.js"
+import { compareVersions } from "./desk-problem-known.js"
 import { readCopilotConversation } from "./copilot-turn-index.js"
 import { localRecordsPath } from "./copilot-usage.js"
 import { normalizeTimestamp } from "./time.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
-const contextFailure = (code, thing, probably, fix) => new Error(deskFailure({
+const contextFailure = (code, thing, probably, fix) => Object.assign(new Error(deskFailure({
   code, thing, probably, look: "call desk_doctor and read its factory section for the task's context folder",
   keepWorking: "nothing was published from it and the other tasks carry on", fix,
-}))
+})), { code })
 const invalidState = () => contextFailure("context_state_invalid", "task context state", "the state file is damaged or was edited by hand", "delete that task's state.json so the next run prepares it again")
 const invalidDiscovery = () => contextFailure("context_discovery_invalid", "context discovery cursor", "discovery.json is damaged or was edited by hand", "delete that task's discovery.json so discovery starts over")
 const invalidPreparation = () => contextFailure("context_preparation_cursor_invalid", "context preparation cursor", "preparation.json is damaged or was edited by hand", "delete that task's preparation.json so preparation starts over")
@@ -39,7 +40,7 @@ const INDEXED_STATE = "desk.factory.context-state/2"
 const INPUT = "desk.factory.context-input/1"
 const PREPARATION_MS = 2000
 const CARD_LIMIT = 1000
-const deferred = () => Object.assign(contextFailure("context_preparation_deferred", "context preparation", "it used up its time budget", "run again; it resumes where it stopped"), { code: "context_preparation_deferred" })
+const deferred = () => contextFailure("context_preparation_deferred", "context preparation", "it used up its time budget", "run again; it resumes where it stopped")
 const withinBudget = (deadline, clock) => { if (clock() >= deadline) throw deferred() }
 // `deadline` is absolute, in `clock` units. The Git timeout is the budget left, floored so a nearly spent or fake clock still lets a slow process start finish. The deadline still caps each call inside `readDeskRemote` and `resolveJobIdentity`.
 const GIT_TIMEOUT_FLOOR_MS = 2000
@@ -355,6 +356,15 @@ function* taskCardIndex(deskRoot, personPrefix, { wanted, cursor, deadline, cloc
   }
 }
 
+/**
+ * Whether work saved `by` one Desk is done again by another, `mine`, when nothing it judged has changed. Newer rules do that. Under the same rules a finished
+ * review stands whatever version made it, and unfinished work goes to the newer Desk, since a run only takes its own version's. Never to an older one, or two would take turns.
+ */
+export function redoneBy(mine, by, phase) {
+  if (mine.rubric !== by.rubric) return Number(mine.rubric) > Number(by.rubric)
+  return ["candidate", "privacy"].includes(phase) && compareVersions(mine.plugin_version, by.plugin_version) === 1
+}
+
 export async function prepareTaskContexts(env, options) {
   return prepareContextGroups(env, options)
 }
@@ -388,15 +398,16 @@ async function prepareContextGroups(env, {
     const privateEvidence = observedEvidence.map(describeEvidence)
     if (indexed.length > 0) { taskCard = null; taskCardStatus = "scoped_out" }
     within()
-    const basisFor = (card, status) => sha({
+    const evaluator = { plugin_version: pluginVersion, rubric: CONTEXT_RUBRIC }
+    const basisFor = (card, status, { plugin_version } = evaluator) => sha({
       sources: sources.map((facts) => contextSource(facts, group.job)), private_evidence: privateEvidence,
-      task_card: card, ...(status === undefined ? {} : { task_card_status: status }), plugin_version: pluginVersion,
+      task_card: card, ...(status === undefined ? {} : { task_card_status: status }), plugin_version,
     })
     const basis = basisFor(taskCard, taskCardStatus)
     const input = {
       schema: INPUT, basis, job: group.job, local_job: group.local_job, desk_root: group.desk_root,
       person_prefix: group.person_prefix, store,
-      evaluator: { plugin_version: pluginVersion, rubric: "1" }, sources, private_evidence: privateEvidence, task_card: taskCard, task_card_status: taskCardStatus,
+      evaluator, sources, private_evidence: privateEvidence, task_card: taskCard, task_card_status: taskCardStatus,
       ...(indexed.length > 0 ? { source_selection: "indexed_conversation" } : {}),
     }
     if (Buffer.byteLength(serializeTaskContext(input)) > 16 * 1024 * 1024) { counts.held += 1; return }
@@ -406,15 +417,25 @@ async function prepareContextGroups(env, {
       const bytes = await readTaskContextFile(env, store, group.job, evidence.conversation.file)
       if (bytes === null) await writeTaskContextFile(env, store, group.job, evidence.conversation.file, conversationProjection(observedEvidence[index]))
       else if (createHash("sha256").update(bytes).digest("hex") !== evidence.conversation.projection_sha256)
-        throw Object.assign(contextFailure("context_projection_changed", "conversation projection", "the stored projection differs from what the card now yields", "delete that task's conversation projection file so it is written again"), { code: "context_projection_changed" })
+        throw contextFailure("context_projection_changed", "conversation projection", "the stored projection differs from what the card now yields", "delete that task's conversation projection file so it is written again")
     }
     const before = await stateOf(env, store, group.job)
     within()
     if (before?.basis === basis) { counts.unchanged += 1; return }
-    if (taskCardStatus === "unavailable" && before !== null) {
-      const previous = await inputOf(env, store, before)
+    // An earlier Desk gave a context up after three refusals and counted them in `refusals`. Desk no longer does, so that work is done again.
+    if (before !== null && !(before.refusals >= 3)) {
+      // The input can be large, so it is read only when the state itself does not say who did the work, or when the card could not be looked up.
+      let by = (before.record ?? before.candidate)?.evaluator
+      const previous = by === undefined || taskCardStatus === "unavailable" ? await inputOf(env, store, before).catch((error) => {
+        // A lost or damaged input names nobody, so the work is prepared again and the other jobs carry on.
+        if (["context_input_missing", "context_input_invalid"].includes(error.code)) return null
+        throw error
+      }) : null
       within()
-      if (previous?.task_card && before.basis === basisFor(previous.task_card, previous.task_card_status)) {
+      by ??= previous?.evaluator
+      const unchanged = (card, status) => before.basis === basisFor(card, status, by)
+      if (by !== undefined && !redoneBy(evaluator, by, before.phase) &&
+          (unchanged(taskCard, taskCardStatus) || previous?.task_card && unchanged(previous.task_card, previous.task_card_status))) {
         counts.unchanged += 1
         return
       }

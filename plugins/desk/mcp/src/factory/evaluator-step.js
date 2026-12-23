@@ -371,16 +371,17 @@ async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, plu
       workDir = path.join(root, "scratch", "evaluator")
       await fsp.mkdir(workDir, { recursive: true, mode: 0o700 })
     }
-    // The probe and the folder work took time: check the limit again right before the run.
+    const owner = known?.run === undefined ? null : await claimState(known.run, impl)
+    const claim = await claimNow()
+    // The probe, the folder work and reading when a process started took time: check the limit again right before the run.
     if (impl.clock() + HEADLESS_TIMEOUT_MS > limitMs) {
       ledger.deferred += 1
       ledger.deferredForTime += 1
       continue
     }
     // The run is claimed and counted before it starts, so another step passes on and a throw or a killed worker never leaves an uncounted run.
-    const owner = known?.run === undefined ? null : await claimState(known.run, impl)
     const ended = owner === null || owner === "running" ? undefined : known.run.step
-    mine = await claimNow()
+    mine = claim
     const earlier = await save(entry.job, ended)
     if (earlier === null) {
       ledger.deferred += 1
