@@ -459,18 +459,20 @@ test("jobs refused together go again one at a time, so only the one the store ob
   const w = await reviewedBatch(base)
   await w.run()
   const [bad] = contexts(await w.files())[0]
-  let merged = 0
-  for (let round = 0; round < 24 && merged < 8; round += 1) {
+  let refused = 0
+  const settle = async () => {
     const open = w.hub.pulls.some((pr) => pr.state === "open")
-    if (open && (await w.files()).has(bad) && !w.hub.mainFiles().has(bad)) w.hub.rejectOpenPr("factory-rejected: context_source_changed")
-    else if (open) w.hub.mergeOpenPr()
-    merged = contexts(w.hub.mainFiles()).length
+    if (open && (await w.files()).has(bad)) {
+      w.hub.rejectOpenPr("factory-rejected: context_source_changed")
+      refused += 1
+    } else if (open) w.hub.mergeOpenPr()
     await w.run()
   }
-  assert.equal(merged, 8)
+  for (let round = 0; round < 24 && (refused < 2 || contexts(w.hub.mainFiles()).length < 8); round += 1) await settle()
+  for (let round = 0; round < 3; round += 1) await settle()
+  assert.equal(contexts(w.hub.mainFiles()).length, 8)
   assert.equal(w.hub.mainFiles().has(bad), false)
-  const refused = w.hub.pulls.filter((pr) => pr.state === "closed" && !pr.merged_at).length
-  assert.equal(refused, 2, "once with the others and once alone")
+  assert.equal(refused, 2, "once with the others and once alone, then not again")
 }))
 
 test("rotating bounded plans keep the actual open intake head unchanged until its batch merges", () => scratch(async (base) => {
@@ -504,7 +506,7 @@ test("a rejected rotated intake accounts for its complete batch before advancing
   assert.ok((await readStatus(w.env)).last_flush[STORE].rejections_through >= sent.pr.number)
 }))
 
-for (const missingWatermark of [false, true]) test(`failed refusal accounting preserves the watermark and a repaired retry counts the refusal once${missingWatermark ? " without a saved watermark" : ""}`, () => scratch(async (base) => {
+for (const missingWatermark of [false, true]) test(`failed refusal accounting preserves the watermark and a repaired retry records the refusal${missingWatermark ? " without a saved watermark" : ""}`, () => scratch(async (base) => {
   const w = await world(base)
   await w.run()
   w.hub.mergeOpenPr()
@@ -526,7 +528,7 @@ for (const missingWatermark of [false, true]) test(`failed refusal accounting pr
   await w.run()
   await w.run()
   const repaired = JSON.parse((await readTaskContextFile(w.env, STORE, w.job, "state.json")).toString("utf8"))
-  assert.equal(repaired.refusals, 1)
+  assert.deepEqual(repaired.refused, { code: "context_source_changed", asked: before.sent_asked })
   assert.equal(repaired.pr, null)
   assert.ok((await readStatus(w.env)).last_flush[STORE].rejections_through >= sent.pr.number)
 }))
@@ -541,7 +543,7 @@ test("a refused receipt race holds context replay keys while numerical delivery 
   const file = await taskContextPath(w.env, STORE, w.job, "state.json")
   const before = JSON.parse(await fs.readFile(file, "utf8"))
   const through = (await readStatus(w.env)).last_flush[STORE].rejections_through ?? 0
-  await saveContextSent(w.env, STORE, [{ job: w.job, basis: before.basis, sha: "e".repeat(40) }], sent.pr.number)
+  await saveContextSent(w.env, STORE, [{ job: w.job, basis: before.basis, sha: "e".repeat(40), asked: before.sent_asked }], sent.pr.number)
   const winner = JSON.parse(await fs.readFile(file, "utf8"))
   await fs.writeFile(file, json(before))
   w.hub.rejectOpenPr("factory-rejected: context_source_changed")
@@ -576,7 +578,7 @@ test("a refused receipt race holds context replay keys while numerical delivery 
   await w.run()
   await w.run()
   const after = JSON.parse(await fs.readFile(file, "utf8"))
-  assert.equal(after.refusals, 1)
+  assert.deepEqual(after.refused, { code: "context_source_changed", asked: before.sent_asked })
   assert.equal(after.pr, null)
   assert.ok((await readStatus(w.env)).last_flush[STORE].rejections_through >= sent.pr.number)
 }))
@@ -605,7 +607,7 @@ for (const contextRefused of [false, true]) test(`mixed intake keeps numeric qua
   const delivered = await readDelivered(w.env, STORE)
   assert.equal(delivered.quarantined.has(written.name), true, "the numeric refusal must quarantine the rejected facts")
   const state = JSON.parse((await readTaskContextFile(w.env, STORE, work.job, "state.json")).toString("utf8"))
-  assert.equal(state.refusals, contextRefused ? 1 : 0)
+  assert.equal(state.refused?.code, contextRefused ? "context_source_changed" : undefined)
 }))
 
 for (const stores of [

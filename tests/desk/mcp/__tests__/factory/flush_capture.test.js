@@ -571,7 +571,7 @@ test("a truncated listing cannot show that there is nothing to retract, so the e
   github.setTruncated(() => true)
   assert.equal((await run(env, github, { t: T0 })).result, "delivered_pr_open")
   assert.equal(github.blobs.get(github.headFiles(STORE, `intake/${id}`).get(`capture/${id}.json`)), EMPTY_RECORD)
-  assert.deepEqual(await capture(env), { ...sent, pr: 101, sent_at: iso(T0), sent_bytes: EMPTY_RECORD })
+  assert.deepEqual(await capture(env), { ...sent, pr: 101, sent_at: iso(T0), sent_bytes: EMPTY_RECORD, sent_rules: RULES })
 }))
 
 test("nothing from the machine's wider coverage, the cache or another store reaches a request or the bookkeeping", () => scratch(async ({ env }) => {
@@ -586,8 +586,8 @@ test("nothing from the machine's wider coverage, the cache or another store reac
   const everything = JSON.stringify([github.calls.map((call) => [call.args, call.input]), [...github.blobs.values()], (await readStatus(env)).capture, (await readStatus(env)).last_flush])
   assert.doesNotMatch(everything, /sentinel/iu)
   assert.ok(id)
-  // The bookkeeping holds only blob, sent_at, pr, refused, retry_after, skipped and invalid.
-  for (const key of Object.keys((await capture(env)) ?? {})) assert.ok(["blob", "sent_at", "pr", "sent_bytes", "sent_share", "refused", "retry_after", "skipped", "invalid"].includes(key), key)
+  // The bookkeeping holds only what is listed here.
+  for (const key of Object.keys((await capture(env)) ?? {})) assert.ok(["blob", "sent_at", "pr", "sent_bytes", "sent_share", "sent_rules", "refused", "refused_sha", "refused_rules", "skipped", "invalid"].includes(key), key)
 }))
 
 test("a full batch leaves room for the record: at most maxFiles paths, every fact there or still pending", () => scratch(async ({ env }) => {
