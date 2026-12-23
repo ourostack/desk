@@ -271,6 +271,23 @@ test("a refused record goes again at the next flush after the store's rules chan
   assert.ok(github.headFiles(STORE, `intake/${id}`).has(`capture/${id}.json`))
 }))
 
+test("a refusal of a record an older Desk sent, which kept neither its bytes nor its rules, lets it go once more and then holds", () => scratch(async ({ env }) => {
+  await setup(env)
+  const github = fakeGitHub({ captureJson: READY })
+  const open = () => github.pulls.filter((pr) => pr.state === "open").length
+  await run(env, github, { t: T0 })
+  const { sent_bytes, sent_rules, ...older } = await capture(env)
+  await writeStatus(env, { capture: { [STORE]: older } })
+  github.rejectOpenPr("factory-rejected: capture_keys")
+  await run(env, github, { t: T0 })
+  await run(env, github, { t: T0 })
+  assert.equal(open(), 1)
+  github.rejectOpenPr("factory-rejected: capture_keys")
+  await run(env, github, { t: T0 })
+  await run(env, github, { t: T0 + 8 * DAY })
+  assert.equal(open(), 0)
+}))
+
 test("a store that is not ready does not make Desk forget the bytes it refused", () => scratch(async ({ env }) => {
   await setup(env)
   const github = fakeGitHub({ captureJson: READY })

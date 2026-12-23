@@ -75,20 +75,21 @@ async function approve(w) {
   assert.equal((await acceptContextPrivacy(w.env, { store: STORE, job: work.job, basis: work.basis, bytes: json(review) })).result, "context_accepted")
   return work
 }
+async function addJob(w, index) {
+  const local = structuredClone(w.local)
+  local.session.id = `${String(index).padStart(8, "0")}-1234-4abc-8abc-123456789abc`
+  local.jobs[0].job = String(index).repeat(32)
+  const written = await writeLocalFacts(w.env, STORE, local)
+  assert.equal(written.written, true)
+  await updateStatus(w.env, (status) => ({
+    ...status, derivations: { ...status.derivations, [written.name]: {
+      store: STORE, checked_route: STORE, desk_root: w.desk, desk_repo: "synthetic/context-desk",
+    } },
+  }))
+}
 async function reviewedBatch(base) {
   const w = await world(base)
-  for (let index = 1; index < 9; index += 1) {
-    const local = structuredClone(w.local)
-    local.session.id = `${String(index).padStart(8, "0")}-1234-4abc-8abc-123456789abc`
-    local.jobs[0].job = String(index).repeat(32)
-    const written = await writeLocalFacts(w.env, STORE, local)
-    assert.equal(written.written, true)
-    await updateStatus(w.env, (status) => ({
-      ...status, derivations: { ...status.derivations, [written.name]: {
-        store: STORE, checked_route: STORE, desk_root: w.desk, desk_repo: "synthetic/context-desk",
-      } },
-    }))
-  }
+  for (let index = 1; index < 9; index += 1) await addJob(w, index)
   await w.run()
   w.hub.mergeOpenPr()
   await w.run()
@@ -381,7 +382,8 @@ async function onlyContextLeft(base, options) {
   await approve(w)
   return w
 }
-const held = async (w) => contexts(await w.files() ?? new Map()).length
+/** How many contexts an open pull request carries now. */
+const held = async (w) => w.hub.pulls.some((pr) => pr.state === "open") ? contexts(await w.files()).length : 0
 
 for (const [cause, stops, clears] of [
   ["context_store_not_ready", (w) => w.hub.setContextJson(null), (w) => w.hub.setContextJson('{"task_context":1}')],
@@ -439,20 +441,25 @@ for (const [what, change] of [
   await w.run()
   w.hub.advanceMain()
   await w.run()
-  assert.equal(w.hub.pulls.filter((pr) => pr.state === "open").length, 0, "an unrelated merge changes nothing it was judged against")
+  assert.equal(await held(w), 0, "an unrelated merge changes nothing it was judged against")
   change(w)
   await w.run()
   assert.equal(await held(w), 1)
 }))
 
 test("one job's collision does not hold the store's other jobs", () => scratch(async (base) => {
-  const w = await reviewedBatch(base)
+  const w = await onlyContextLeft(base)
   w.hub.setMainFile(`context/${w.job}.json`, "another owner's")
-  for (let round = 0; round < 3; round += 1) {
-    await w.run()
-    if (w.hub.pulls.some((pr) => pr.state === "open")) w.hub.mergeOpenPr()
-  }
-  assert.equal(contexts(w.hub.mainFiles()).length, 9)
+  await w.run()
+  assert.equal(await code(w), "context_collision")
+  await addJob(w, 1)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  const { job } = await approve(w)
+  await w.run()
+  assert.equal(await held(w), 2, "main's own file and the new job's")
+  assert.equal((await w.files()).has(`context/${job}.json`), true)
 }))
 
 test("jobs refused together go again one at a time, so only the one the store objects to stays back", () => scratch(async (base) => {
