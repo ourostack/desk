@@ -39,13 +39,39 @@ function hostedImage(value) {
   }
 }
 
-function checkVisualProof(body, visualChange = "unknown") {
+function validateClassification(value) {
+  if (!["yes", "no", "unknown", "pr-ci-only"].includes(value)) {
+    throw coded("usage", "--visual-change must be yes, no, unknown or pr-ci-only");
+  }
+}
+
+// Require a plain first line so a folded section or an example cannot supply the note.
+function namesPendingCapture(body) {
+  const firstLine = body.split(/\r?\n/u, 1)[0];
+  const target = /^Visual proof pending: This PR's CI is the only approved way to show ([\p{L}\p{N}' -]+)\. Embed a capture from that run before review\.$/u.exec(firstLine)?.[1];
+  const words = target?.split(" ");
+  return words?.length >= 2 && words.every((word) => /\p{L}/u.test(word)) &&
+    !/\b(?:todo|tbd|placeholder|none)\b|^the (?:result|output|change)s?$/iu.test(target);
+}
+
+function checkVisualProof(body, visualChange = "unknown", draft = false) {
   if (typeof body !== "string") throw coded("usage", "PR body must be a string", TypeError);
-  if (!["yes", "no", "unknown"].includes(visualChange)) throw coded("usage", "--visual-change must be yes, no or unknown");
+  validateClassification(visualChange);
   const visible = visibleBody(body);
-  const reasons = [...visible.matchAll(/^No visual change:[ \t]*(.+)$/gmu)].map((match) => match[1].trim());
-  if (visualChange === "yes" && reasons.length) {
+  // Ignore Markdown emphasis and list, quote and heading prefixes only when looking for blockers.
+  const markers = visible.replace(/[*_~]/gu, "").replace(/^(?:[ \t>#+-]|\d+[.)][ \t]|\[[ xX]\][ \t])+/gmu, "");
+  const visibleChange = visualChange === "yes" || visualChange === "pr-ci-only";
+  if (visibleChange && /^No visual change:/imu.test(markers)) {
     return { ok: false, code: "visual-change-contradicts-reason", message: "A visible change cannot use No visual change; capture the changed surface with safe data." };
+  }
+
+  // An image elsewhere in the body cannot discharge an outstanding capture.
+  const pending = markers.match(/^Visual proof pending\b/gimu);
+  if (pending) {
+    if (draft === true && visualChange === "pr-ci-only" && pending.length === 1 && namesPendingCapture(body)) {
+      return { ok: true, message: "Draft only. Replace the note with an inline capture from this PR's CI run before review." };
+    }
+    return { ok: false, code: "no-visual-proof", message: "Replace the pending note with an inline capture. See PSH-010 if only this PR's CI can produce the result." };
   }
 
   const inlineImage = [...visible.matchAll(/(?<!\\)!\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:[ \t]+["'][^"\n]*["'])?\s*\)/gu)]
@@ -60,8 +86,9 @@ function checkVisualProof(body, visualChange = "unknown") {
   if (inlineImage || htmlImage || referenceImage) {
     return { ok: true, message: "Inline image present; review its rendered content, privacy and relevance before publication." };
   }
+  const reasons = [...visible.matchAll(/^No visual change:[ \t]*(.+)$/gmu)].map((match) => match[1].trim());
   const reason = reasons.find((value) => !/^(?:<|\[|todo\b|tbd\b|n\/a\b|none\b|reason\b)/iu.test(value) && value.split(/\s+/u).length >= 3);
-  if (reason && visualChange !== "yes") {
+  if (reason && !visibleChange) {
     return { ok: true, message: "No visual change reason present; review its accuracy against the full diff before publication." };
   }
   return { ok: false, code: "no-visual-proof", message: "Add a real rendered capture as an inline image, or No visual change: <specific accurate reason> for nonvisual work. Links, comments and code examples do not count." };
@@ -70,7 +97,8 @@ function checkVisualProof(body, visualChange = "unknown") {
 function main(argv) {
   let source;
   let sourcePath;
-  let visualChange = "unknown";
+  let visualChange;
+  let draft = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (["--stdin", "--body", "--event"].includes(arg)) {
@@ -81,20 +109,26 @@ function main(argv) {
         if (!sourcePath || sourcePath.startsWith("--")) throw coded("usage", `${arg} requires a file`);
       }
     } else if (arg === "--visual-change") {
+      if (visualChange !== undefined) throw coded("usage", "Pass --visual-change only once");
       visualChange = argv[++index];
-      if (!["yes", "no", "unknown"].includes(visualChange)) throw coded("usage", "--visual-change must be yes, no or unknown");
+      validateClassification(visualChange);
+    } else if (arg === "--draft") {
+      if (draft) throw coded("usage", "Pass --draft only once");
+      draft = true;
     } else {
       throw coded("usage", `Unknown argument: ${arg}`);
     }
   }
-  if (!source) throw coded("usage", "Usage: node check-visual-proof.cjs (--stdin | --body <file> | --event <file>) [--visual-change yes|no|unknown]");
+  if (!source) throw coded("usage", "Usage: node check-visual-proof.cjs (--stdin | --body <file> | --event <file>) [--visual-change yes|no|unknown|pr-ci-only] [--draft]");
+  if (source === "--event" && draft) throw coded("usage", "Omit --draft with --event; the event supplies draft status");
   let body = fs.readFileSync(source === "--stdin" ? 0 : sourcePath, "utf8");
   if (source === "--event") {
     const event = JSON.parse(body);
     if (!event.pull_request || !Object.hasOwn(event.pull_request, "body")) throw coded("bad-event", "Event must contain pull_request.body");
     body = event.pull_request.body ?? "";
+    draft = event.pull_request.draft === true && ["opened", "reopened", "edited", "synchronize", "converted_to_draft"].includes(event.action);
   }
-  const result = checkVisualProof(body, visualChange);
+  const result = checkVisualProof(body, visualChange, draft);
   if (result.ok) console.log(result.message);
   else console.error(`${result.code}: ${result.message}`);
   return result.ok ? 0 : 1;
