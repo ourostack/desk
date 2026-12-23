@@ -1085,15 +1085,9 @@ contract("the factory consent question is on demand only: the boot and the skill
   assert.doesNotMatch(source, /factory consent|Factory consent|FACTORY_QUESTION|factoryStatus|improvementBootCheck/u, "the boot says nothing about the factory");
   const details = text("plugins/desk/skills/session-start/details.md");
   const step = details.slice(details.indexOf("## Factory consent"), details.indexOf("## Delivered tasks awaiting sign-off"));
-  const question = step.split("\n").find((line) => line.startsWith("1. Ask this:"));
-  for (const published of ["durations", "counts", "tool kinds", "plugin and model versions", "public repositories"]) {
-    assert.match(question, new RegExp(`What it publishes:[^.]*${published}`, "u"), `the question says it publishes ${published}`);
-  }
-  for (const never of ["prompt, assistant or tool content", "names", "dates", "times of day"]) {
-    assert.match(question, new RegExp(`What it never publishes:[^.]*${never}`, "u"), `the question says it never publishes ${never}`);
-  }
-  assert.match(question, /is a public repository/u);
-  assert.match(question, /signed-in GitHub account[^.]*appears as the author of the intake pull requests/u);
+  const question = step.slice(step.indexOf("1. Ask this"), step.indexOf("2. When the operator answers"));
+  assert.match(question, /a public repository anyone can read/u);
+  assert.match(question, /signed-in GitHub accounts[^.]*public pull requests that show that account, its profile name and its commit email/u);
   assert.match(step, /desk_doctor` with `\{"factory_consent": "yes"\}` or `\{"factory_consent": "no"\}`/u);
   assert.match(step, /A no is a decision too and is never asked again/u);
   assert.match(step, /Nothing at session start raises it/u);

@@ -26,6 +26,8 @@ import {
 } from "../../../../../plugins/desk/mcp/src/factory/published-schema.js"
 import { CATCH_POINTS, RETURN_REASONS, WAIT_CLASSES } from "../../../../../plugins/desk/mcp/src/factory/outcome.js"
 import { ENUMS, LIMITS } from "../../../../../plugins/desk/mcp/src/factory/schema.js"
+import { __LABEL_SPECS__ } from "../../../../../plugins/desk/mcp/src/factory/label-schema.js"
+import { CAPTURE_HOST_KEYS, CAPTURE_TOP_KEYS, CAPTURE_UNCOUNTED_KEYS, LOOP_SLOT_KEYS } from "../../../../../plugins/desk/mcp/src/factory/capture-schema.js"
 import { normalizePublished } from "../../../../../plugins/desk/mcp/src/factory/pipeline/normalize.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -722,6 +724,68 @@ test("every field in every published level spec carries a check function", () =>
     }
   }
   assert.ok(Object.isFrozen(PUBLISHED_LIMITS))
+})
+
+// The operator's yes rests on the consent question, so every key that can be published is listed here: under the words that disclose it, under PLAIN when
+// it says nothing about the work by itself, or in NESTED when it only holds another level, whose own keys are listed. A new key fails until it is placed.
+const NESTED = {
+  "top.session": "session", "top.plugins": "plugin", "top.models": "model", "top.agents": "agent", "top.intervals": "intervalTool", "top.counts": "counts",
+  "top.refs": "refs", "top.jobs": "jobV4", "top.unavailable": "unavailable", "top.outcomes": "outcome", "top.human_turns": "humanTurn", "refs.prs": "prV4",
+  "refs.commits": "commit", "refs.private": "private", "job.transitions": "transition", "job.observed": "observed", "jobV4.transitions": "transition",
+  "jobV4.observed": "observed", "jobV4.segments": "segment", "model.tokens": "tokens", "intervalWaitV4.stop": "stop", "outcome.wait": "wait",
+  "outcomeOptional.returns": "return", "label.top.evaluator": "label.evaluator", "label.top.stretches": "label.stretchV2", "label.top.stops": "label.stop",
+  "capture.top.hosts": "capture.host", "capture.top.loop": "capture.loop",
+}
+const PLAIN = `top.schema label.top.schema capture.top.schema capture.top.basis capture.loop.v job.basis jobV4.basis jobV4.finished_basis unavailable.field
+  unavailable.reason label.top.unavailable label.evaluator.rubric wait.censored outcomeOptional.since outcomeOptional.returns_truncated
+  capture.host.unverified capture.host.not_counted`
+const DISCLOSED = {
+  "how long things took": "session.duration_ms humanTurn.window_ms",
+  "when each step and each of your prompts happened, counted from the start of the session": `commit.at_ms prV4.at_ms segment.start_ms segment.end_ms
+    segment.shared humanTurn.at_ms humanTurn.basis intervalTool.kind intervalTool.start_ms intervalTool.end_ms intervalOther.kind intervalOther.start_ms
+    intervalOther.end_ms intervalWaitV4.kind intervalWaitV4.start_ms intervalWaitV4.end_ms label.stretch.start_ms label.stretch.end_ms
+    label.stretchV2.start_ms label.stretchV2.end_ms`,
+  "how each session was started and ended": "session.entrypoint session.ended session.end_reason",
+  "how long your prompts and the replies were, as a size range": "humanTurn.prompt_class humanTurn.output_class",
+  "counts such as tokens, errors and how many agent sessions this machine has": `counts.tool_calls counts.tool_failures counts.tool_retries counts.api_retries
+    counts.compactions tokens.input tokens.output tokens.cache_read tokens.cache_write tokens.reasoning model.requests private.prs private.commits
+    private.plugins capture.host.on_disk capture.host.derived capture.host.held capture.host.frozen capture.host.pending capture.host.not_seen
+    capture.host.not_in_a_desk`,
+  "the kinds of tools and helper agents used, and whether the tools worked": `intervalTool.tool intervalTool.outcome agent.n agent.parent agent.agent_type
+    jobV4.agents prV4.agent intervalTool.agent intervalOther.agent intervalWaitV4.agent`,
+  "the versions of the agent app, plugins and models": `session.host session.host_version plugin.name plugin.version model.id agent.model agent.requested_model
+    label.evaluator.plugin_version label.evaluator.model label.stretchV2.evaluator_version label.stop.evaluator_version`,
+  "the state of Desk's own improvement work on this machine": `capture.loop.improvement_open capture.loop.improvement_claimed capture.loop.improvement_shipped
+    capture.loop.improvement_verifying capture.loop.oldest_open_age_days capture.loop.closed_confirmed_month capture.loop.closed_unverified_month
+    capture.loop.loop_alarms_open capture.loop.steps_stale capture.loop.headless capture.loop.triage_refresh`,
+  "the public pull requests and commits involved": "pr.repo pr.number commit.repo commit.sha prV4.repo prV4.number prV4.created",
+  "each task's status": "transition.to observed.status",
+  "whether you accepted or refused each task and roughly how long you took to answer": "outcome.state outcome.verified wait.class",
+  "how often work was sent back, and why, from a fixed list": `outcome.rev outcome.reason outcome.deliveries return.reason return.caught return.counts
+    return.refusal return.refusal_verified outcomeOptional.returns_unreadable`,
+  "automated judgments of where time was wasted and why the agent stopped": `stop.end stop.asks stop.pending_agents
+    label.stretch.class label.stretch.waste label.stretch.mura label.stretch.muri label.stretch.evidence label.stretch.caught
+    label.stretchV2.class label.stretchV2.waste label.stretchV2.mura label.stretchV2.muri label.stretchV2.evidence label.stretchV2.confidence label.stretchV2.caught
+    label.stop.wait label.stop.why label.stop.confidence`,
+  "that link your sessions and tasks together": "session.id job.job jobV4.job outcome.job label.top.job label.top.session",
+  "is private or internal, the date (UTC) each task finished": "jobV4.finished_on",
+  "task times counted from when the task was created": "job.session_offset_ms jobV4.session_offset_ms transition.offset_ms observed.offset_ms",
+}
+
+test("the consent question accounts for every key the published facts, labels and capture record can hold", () => {
+  const prefixed = (specs, prefix) => Object.fromEntries(Object.entries(specs).map(([level, spec]) => [`${prefix}${level}`, Object.keys(spec)]))
+  const levels = { ...prefixed(__PUBLISHED_SPECS__, ""), ...prefixed(__LABEL_SPECS__, "label."),
+    "capture.top": CAPTURE_TOP_KEYS, "capture.host": [...CAPTURE_HOST_KEYS, ...CAPTURE_UNCOUNTED_KEYS], "capture.loop": LOOP_SLOT_KEYS }
+  const published = Object.entries(levels).flatMap(([level, keys]) => keys.map((key) => `${level}.${key}`))
+  const listed = [...Object.keys(NESTED), ...[PLAIN, ...Object.values(DISCLOSED)].flatMap((keys) => keys.split(/\s+/u))]
+  assert.deepEqual(listed.toSorted(), published.toSorted(), "place a new key under the words of the consent question that disclose it, and add the words if there are none")
+  for (const [key, level] of Object.entries(NESTED)) assert.ok(levels[level], `${key} holds ${level}, whose keys must be listed`)
+  const details = readFileSync(path.join(here, "../../../../../plugins/desk/skills/session-start/details.md"), "utf8")
+  const question = details.slice(details.indexOf("1. Ask this, as written:"), details.indexOf("2. When the operator answers"))
+  const [said, denied] = question.split("**What it never publishes:**")
+  for (const phrase of Object.keys(DISCLOSED)) assert.ok(said.includes(phrase), phrase)
+  assert.doesNotMatch(denied.split(". ")[0], /\b(?:dates?|times?|days?|your name)\b/u, "the question never denies what is published")
+  assert.match(denied, /work out which days and hours you work/u)
 })
 
 // --- per-worker bindings: jobs[].agents and refs.prs[].agent ---------------
