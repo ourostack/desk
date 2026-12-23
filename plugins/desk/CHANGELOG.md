@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1461 — 2026-12-23
+
+Agents now run a test themselves before asking you to. A test message that only your own accounts and agents see no longer waits for your approval, so "does my text reach the agent?" gets a sent text and its result. If only you can take a step, the agent names the test it ran, the exact error and the one thing it needs, and it ends by asking for that. Messaging anyone else, spending, deleting or using your secrets still needs an explicit request ([Authority](skills/using-desk/SKILL.md#authority)).
+
+Desk's MCP server now vendors Ouro UI v1.3.1351, moved by Ouro Current.
+
+`factory.js reconcile` again reports `not_bound`, `receipt_too_old` and `own_activity_cut` on a machine where no store has opted in. Since 3.2.291 it left them out and counted that work as matched. `not_bound` now carries the detail `no_consenting_store` there. The daily loop still does nothing on such a machine.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1460 — 2026-12-23
 
 Desk's MCP server now vendors Ouro UI v1.3.1350, moved by Ouro Current.
