@@ -12,7 +12,8 @@
 // 3. Otherwise replay the local commits onto the upstream in a private, temporary worktree under Desk's state folder,
 //    resolving conflicts on Desk's own text files (task cards keep both sides' lines and the newer frontmatter; logs
 //    keep both sides' lines), and push the result. A commit with a conflict Desk cannot resolve is left out and named;
-//    every other commit still lands. A push that loses a race is fetched and replayed again.
+//    every other commit still lands. For a complete direct push, publish that tree as a merge of the original tips so
+//    a writer still on the local history shares a merge base with the remote. A lost push race starts again at fetch.
 // 4. Move the shared checkout to what was pushed only the way `git checkout` would: files that differ are updated, and
 //    a file another session has changed, or an untracked file in the way, stops the move instead of being overwritten.
 //    An untracked file whose content is exactly what is coming in is the one exception: it is replaced by itself.
@@ -535,7 +536,7 @@ function sharedObjectLanded(git, stderr) {
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
-export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) {
+export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead = null }) {
   const added = addWorktree(git, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)
@@ -567,7 +568,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
     }
     return result
   }
-  // Resolution's own writes (`git add` of a merged file) lose the same race; they are safe to run again.
+  // Staging a resolution and writing the final merge can lose the same race. Both writes are safe to retry.
   const resolving = (args, ...rest) => {
     let result = wt(args, ...rest)
     for (let raced = 0; result.status !== 0 && raced < SHARED_OBJECT_RETRIES && sharedObjectLanded(wt, result.stderr); raced++) result = wt(args, ...rest)
@@ -611,7 +612,21 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
     wt(["cherry-pick", "--abort"])
     skipped.push({ commit, paths: unresolved })
   }
-  return { head: wt(["rev-parse", "HEAD"]).stdout.trim(), replayed, skipped }
+  const head = wt(["rev-parse", "HEAD"]).stdout.trim()
+  const built = { head, replayed, skipped }
+  if (mergeHead === null || skipped.length || head === onto || !OBJECT_ID.test(head)) return built
+
+  // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
+  // the pending list omits local merges, equivalent patches and commits covered by earlier receipts.
+  const range = wt(["rev-list", "--reverse", "--boundary", `${onto}..${mergeHead}`], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
+  if (range.status !== 0 || range.error) return { error: scrubGitFailureDetail({ command: "git rev-list", ...readFailureOf(range) }) }
+  const [base, ...local] = lines(range.stdout)
+  if (!base?.startsWith("-") || !OBJECT_ID.test(base.slice(1)) || !isDeepStrictEqual(local, replayed)) return built
+
+  // Use the resolutions and archive checks above, but leave the private cherry-picks out of the published graph.
+  const merged = resolving(["commit-tree", `${head}^{tree}`, "-p", onto, "-p", mergeHead, "-m", "desk: merge local changes with upstream"], undefined, { GIT_AUTHOR_DATE: date })
+  if (merged.status !== 0 || merged.error) return { error: scrubGitFailureDetail({ command: "git commit-tree", ...readFailureOf(merged) }) }
+  return { ...built, head: merged.stdout.trim() }
 }
 
 // A refusal that is neither the network, the credentials, a timeout nor the remote having moved on is a hook or a remote rule.
@@ -1362,7 +1377,8 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     } else {
       fastForward = git(["merge-base", "--is-ancestor", onto, head]).status === 0
       usedWorktree = !fastForward
-      built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix, unread })
+      // Pending publication PRs must stay replayable: recovery cannot rebase a merge commit.
+      built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead: policy === null ? head : null })
     }
 
     const cleanup = () => { if (usedWorktree) removeWorktree(git, paths) }
