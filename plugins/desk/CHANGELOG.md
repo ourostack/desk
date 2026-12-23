@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1462 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1352, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1461 — 2026-12-23
 
 Agents now run a test themselves before asking you to. A test message that only your own accounts and agents see no longer waits for your approval, so "does my text reach the agent?" gets a sent text and its result. If only you can take a step, the agent names the test it ran, the exact error and the one thing it needs, and it ends by asking for that. Messaging anyone else, spending, deleting or using your secrets still needs an explicit request ([Authority](skills/using-desk/SKILL.md#authority)).
