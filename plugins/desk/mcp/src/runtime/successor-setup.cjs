@@ -82,7 +82,8 @@ function concreteModel(model) {
 
 function succession(prompt) {
   if (typeof prompt !== "string") return null;
-  const [header, next] = prompt.trim().split(/\r?\n/u, 2);
+  // Shepherd puts a line in brackets above every message it sends, saying who it is from.
+  const [header, next] = prompt.trim().replace(/^\[[^\]\r\n]*\]\r?\n/u, "").split(/\r?\n/u, 2);
   const id = /^Succeeds:[ \t]+(\S+)[ \t]*$/iu.exec(header)?.[1];
   if (!id) return null;
   const override = /^Operator model override:[ \t]+(\S+)[ \t]*$/iu.exec(next)?.[1];

@@ -10,7 +10,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
-import { readProcessStartSync } from "../readiness/process-start.js"
 import { deskFailure } from "./desk-failure.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -65,7 +64,9 @@ const UNRESUMABLE_MS = 15 * 60_000
  */
 const OVER_CAP = /\bover the [\d.]+ ?[KMG]B resume cap\b/iu
 /** A failed attempt to start a successor is tried again after this long. */
-const RECOVER_RETRY_MS = 10 * 60_000
+// How long a start is repeated under one key. Shepherd never repeats a request the app may have received, so one the app lost, or refused, needs a new key.
+// A loaded Mac has taken 12 minutes to open a session (ourostack/shepherd#1184), and a new key before that would leave a spare one.
+const CREATE_KEY_MS = 30 * 60_000
 const SHEPHERD_MS = 90_000
 /** `gh auth token` reads the keyring, which can be slow or busy under load: three tries, each given this long, with a pause between. */
 const TOKEN_TRIES = 3
@@ -977,7 +978,7 @@ export function ackWake({ paths, repo, wake, error, now }) {
     const session = sessionOf(drain ?? {}, state)
     const gone = SESSION_GONE.test(error) || OVER_CAP.test(error) ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
-    if (gone && state.targetGone && state.targetGone.session === session && (state.starting || state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
+    if (gone && state.targetGone && state.targetGone.session === session && (state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
     // `unconfirmed` names the session the waiting events may have reached: the app lost those sends without saying whether they arrived.
     else if (gone) state.targetGone = { session, at: new Date(now).toISOString(), error: gone, ...(state.unresumable?.session === session ? { unconfirmed: session } : {}) }
     writeStates(paths.state, states)
@@ -985,7 +986,7 @@ export function ackWake({ paths, repo, wake, error, now }) {
   // Any delivery shows the session resumes: a run of refusals starts again from nothing, and a successor not yet started for it is called off.
   if (state && !error && state.unresumable) {
     delete state.unresumable
-    if (state.targetGone?.unconfirmed && !state.starting && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
+    if (state.targetGone?.unconfirmed && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
     writeStates(paths.state, states)
   }
   if (!state || state.pending.length === 0) return { ok: true, changed: false, reason: "nothing is waiting" }
@@ -1025,58 +1026,36 @@ export function successorKickoff({ repo, predecessor, account }) {
   ].join("\n\n")
 }
 
-/** A launch is a candidate until its first reply confirms the requested setup. */
-export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSync, env = process.env, homeDir = os.homedir(), readSetup = sessionSetup } = {}) {
+/**
+ * Starts the successor, or carries on with the start an earlier call with this `key` began: Shepherd makes one session a key and sends its first
+ * message once, however often it is asked and whoever asks. A launch is a candidate until its first reply confirms the requested setup.
+ */
+export function startSuccessor({ repo, predecessor, account, key }, { spawn = spawnSync, env = process.env, homeDir = os.homedir(), readSetup = sessionSetup } = {}) {
   const expected = readSetup(predecessor, env)
   if (!expected) return { ok: false, code: "drain_setup_unverified", error: "Verify the previous drain's root usage, effort and context on its host before starting a successor." }
   const [program, ...lead] = shepherdCommand({ env, homeDir })
-  const create = (project) => {
-    const args = [...lead, "create", "--project", project, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot",
-      "--model", expected.model, "--reasoning-effort", expected.reasoning_effort, "--context-tier", expected.context_tier,
-      "--why", `Desk starts the successor of the archived drain ${predecessor} for ${repo}`, "--json"]
-    const result = spawn(program, args, { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
-    let out = null
-    try {
-      out = JSON.parse(String(result.stdout))
-    } catch {}
-    return { result, out }
-  }
-  let { result, out } = create(repo)
-  // The app names a project by its own title ("CIT shared workspace"), not by its repository, so a repository that names no project is looked up by the repository the app lists on its sessions.
-  if (out?.code === "no-project") {
-    const listed = spawn(program, [...lead, "sessions", "--json"], { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
-    let project = null
-    try {
-      project = JSON.parse(String(listed.stdout)).sessions.find((entry) => entry.project_repo === repo && entry.project_id)?.project_id
-    } catch {}
-    if (project) ({ result, out } = create(project))
-  }
-  if (out?.session_id) return { ok: true, session: String(out.session_id), expected }
-  // On a loaded Mac the app can create the session and still answer too late, so look for it before reporting a failure that would start a second one.
-  // Take only one that got its first message. A session without it never replies, and the drain would wait on it for good.
-  const name = `Drain: ${repo}`
-  const listed = spawn(program, [...lead, "sessions", "--json"], { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
-  let found = null
+  const result = spawn(program, [...lead, "create", "--project", repo, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot",
+    "--model", expected.model, "--reasoning-effort", expected.reasoning_effort, "--context-tier", expected.context_tier, "--idempotency-key", key,
+    "--why", `Desk starts the successor of the archived drain ${predecessor} for ${repo}`, "--json"], { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
+  let out = null
   try {
-    found = JSON.parse(String(listed.stdout)).sessions.find((entry) => entry.name === name && readSetup(entry.id, env, "kickoff")?.id === predecessor)
+    out = JSON.parse(String(result.stdout))
   } catch {}
-  if (found) return { ok: true, session: String(found.id), expected }
-  const why = out?.error || String(result.stderr ?? "").trim().split("\n")[0] || result.error?.message || "shepherd create printed no session"
+  // A session without its first message never replies, and the drain would wait on it for good. When Shepherd can't say, the session's own record does.
+  if (out?.session_id && (out.ok || readSetup(out.session_id, env, "kickoff")?.id === predecessor)) return { ok: true, session: String(out.session_id), expected }
+  // Without the key a repeat could make a second session, and Shepherd refused this call before it sent anything.
+  if (out?.error?.code === "unknown-flag") return { ok: false, code: "shepherd_outdated", error: "Update Shepherd to 0.22.24 or later. The next poll then starts the successor." }
+  const why = out?.error?.message || out?.error || String(result.stderr ?? "").trim().split("\n")[0] || result.error?.message || "shepherd create printed no session"
   return { ok: false, error: String(why).slice(0, 200) }
 }
 
 /**
- * Whether the process a drain's `starting: { pid, start }` names is starting its successor now. Only one that is known to run holds a start back:
- * a start time that is missing, or is another process's, does not (the rule of `ownerState`).
- */
-const beingStarted = ({ pid, start } = {}, startOf) => typeof start === "string" && startOf(pid) === start
-
-/**
  * A drain whose wake failed because its session is archived or gone starts a successor session and sends its wakes there from then on,
  * so nothing waits for a person. The successor's first line says `Succeeds: <old id>`. The drain config stays as it is: the pointer is
- * kept in the drain's state and lapses if the configured session changes. A failed start is tried again after ten minutes.
+ * kept in the drain's state and lapses if the configured session changes. A start that hasn't finished is carried on at every poll, by whichever
+ * process gets there: `recoverAt`, saved before the first try, is when its key was made.
  */
-export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, startOf = readProcessStartSync }) {
+export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
   const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
   let states = readDrainStates(paths.state)
   let state = states[repo]
@@ -1088,17 +1067,17 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, s
     writeStates(paths.state, states)
     return { ok: true, changed: false, reason: "the configured drain session changed" }
   }
-  if (beingStarted(state.starting, startOf)) return { ok: true, changed: false, reason: "another process is starting the successor now" }
-  if (state.recoverAt && now - Date.parse(state.recoverAt) < RECOVER_RETRY_MS) return { ok: true, changed: false, reason: "starting a successor failed a moment ago; trying again later" }
   let started = state.targetGone.candidate
   if (!started) {
-    // Recorded before the start, which can take minutes, so a poll or ack that looks meanwhile sees who is making it and starts no second one.
-    const claimed = { ...state, starting: { pid: process.pid, start: startOf(process.pid) } }
-    if (savePolled(paths.state, states, { ...states, [repo]: claimed }).moved.has(repo)) return { ok: true, changed: false, reason: "another process changed this drain; the next poll looks again" }
-    started = start({ repo, predecessor, account: drain.account })
+    let since = state.recoverAt
+    if (!(now - Date.parse(since) < CREATE_KEY_MS)) {
+      since = new Date(now).toISOString()
+      if (savePolled(paths.state, states, { ...states, [repo]: { ...state, recoverAt: since } }).moved.has(repo)) return { ok: true, changed: false, reason: "another process changed this drain; the next poll looks again" }
+    }
+    started = start({ repo, predecessor, account: drain.account, key: `desk drain ${repo} ${predecessor} ${since}` })
     states = { ...readDrainStates(paths.state) }
-    state = states[repo] ??= claimed
-    delete state.starting
+    state = states[repo]
+    if (state?.recoverAt !== since) return { ok: true, changed: false, reason: "another process finished this start meanwhile" }
     state.targetGone ??= { session: predecessor }
   }
   if (started.ok) {
@@ -1118,7 +1097,6 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, s
     delete state.recoverAt
     delete state.lastError
   } else {
-    state.recoverAt = new Date(now).toISOString()
     state.targetGone.error = `starting its successor failed: ${started.error}`
   }
   writeStates(paths.state, states)
