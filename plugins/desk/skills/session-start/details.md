@@ -127,7 +127,7 @@ Applies only when the operator asks Desk to contribute measurement data, or says
    > Contribute? (yes or no)
 2. When the operator answers, call `desk_doctor` with `{"factory_consent": "yes"}` or `{"factory_consent": "no"}`. Desk finds the account that can open the intake pull requests (it never assumes gh's active account) and records the answer. A no is a decision too and is never asked again.
 3. After a yes, say in one line which account the answer names. If the answer is `not_recorded`, nothing was recorded: follow its `fix`, and a later session asks again. If it is `refused`, the decision is already recorded or the session has no store: say nothing more.
-4. When the operator asks to stop, run `node <Desk plugin folder>/mcp/scripts/factory.js consent --store <store> --contribute no`. A pull request that is already open may still merge, so close it if they want that too.
+4. When the operator asks to stop, run `node "<Desk plugin folder>/mcp/scripts/factory.js" consent --store <store> --contribute no`. A pull request that is already open may still merge, so close it if they want that too.
 
 ## Delivered tasks awaiting sign-off
 
