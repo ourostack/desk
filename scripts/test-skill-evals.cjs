@@ -961,6 +961,8 @@ try {
         sameMessage,
         render(message("", panel), message(answer), completion("panel")),
         render(message("", panel, { toolCallId: "other", name: "view" }), completion("other"), message(answer)),
+        render(message("", panel), completion("never-requested"), message(answer)),
+        render(message("", { ...panel, toolCallId: undefined }), completion(undefined), message(answer)),
       ]) assert.match(early, /\[no completion before final reply\] bash .*node panel\.cjs test/u);
       const claim = "The receiving agent got the test alert.";
       const repeated = render(message(claim, panel), completion("panel"), message(claim));
