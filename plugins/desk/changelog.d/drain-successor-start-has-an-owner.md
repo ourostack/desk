@@ -1,1 +1,1 @@
-When an issue drain's session is gone and the process starting its successor dies partway, the next poll now takes over at once. It used to wait ten minutes on a mark nobody owned. A start that failed is still retried after ten minutes.
+When an issue drain's session is gone and the process starting its successor dies partway, the next poll now takes over at once. It used to wait ten minutes on a mark nobody owned. A start that failed is still retried after ten minutes. Desk also recognizes a handoff message that Shepherd has labelled with who sent it.

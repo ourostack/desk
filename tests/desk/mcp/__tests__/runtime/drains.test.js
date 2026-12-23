@@ -1969,6 +1969,23 @@ test("startSuccessor adopts the session the app created even though it answered 
   assert.equal(start(sessions.slice(0, -1)).ok, false, "only this drain's session with this handoff counts")
 })
 
+test("a handoff is read below the line Shepherd puts above every message", () => {
+  const read = (content) => {
+    const id = randomUUID()
+    const file = path.join(process.env.COPILOT_HOME, "session-state", id, "events.jsonl")
+    replied(id)
+    const [first, ...rest] = readFileSync(file, "utf8").split("\n")
+    writeFileSync(file, [first, JSON.stringify({ type: "user.message", data: { content } }), ...rest].join("\n"))
+    return sessionSetup(id, process.env, "kickoff")
+  }
+  const handoff = successorKickoff({ repo: "a/b", predecessor: DRAIN.session })
+  const labels = ["[From Ouroboros, another agent, not the owner. Answer here, in this session; do not message another session with the answer.]", "[Relayed by Ouroboros at the owner's request]"]
+  for (const label of labels) {
+    assert.equal(read(`${label}\n${handoff}`)?.id, DRAIN.session, label)
+    assert.equal(read(`${label}\nLook at the queue.\n${handoff}`), null, "only the first line of the message counts")
+  }
+})
+
 test("every kind of failed token read names what gh said, or that it stopped", async () => {
   const say = (result) => connectGithub("me", { spawn: () => result, pauseMs: 1 }).catch((error) => error.message)
   assert.match(await say({ status: null, error: new Error("spawnSync gh ETIMEDOUT") }), /ETIMEDOUT/u)
