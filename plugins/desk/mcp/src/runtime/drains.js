@@ -1045,7 +1045,7 @@ export function startSuccessor({ repo, predecessor, account, since }, { spawn = 
   if (since) {
     const earlier = createdSince(Date.parse(since))
     if (earlier) return { ok: true, session: String(earlier), expected }
-    if (earlier === undefined) return { ok: false, error: "the app did not list its sessions, so Desk cannot tell whether an earlier start created one" }
+    if (earlier === undefined) return { ok: false, code: "drain_earlier_start_unknown", error: "Check that the app is running; Desk tries again by itself. The app did not list its sessions, so an earlier start may already have created one." }
   }
   const create = (project) => {
     const args = [...lead, "create", "--project", project, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot",

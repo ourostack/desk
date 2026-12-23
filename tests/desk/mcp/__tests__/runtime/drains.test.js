@@ -1812,12 +1812,12 @@ test("an earlier start's session is used instead of creating another, and nothin
       created += 1
       return { status: 0, stdout: '{"session_id":"fresh"}' }
     } })
-    return [result.session ?? result.error, created]
+    return [result.session ?? result.code, created]
   }
   const before = { id: "before", name: "Drain: a/b", created_at: "2026-11-13T02:59:00Z" }
   assert.deepEqual(run([before, { ...before, id: "made", created_at: "2026-11-13T03:00:40Z" }]), ["made", 0])
   assert.deepEqual(run([before]), ["fresh", 1])
-  assert.deepEqual(run(null), ["the app did not list its sessions, so Desk cannot tell whether an earlier start created one", 0])
+  assert.deepEqual(run(null), ["drain_earlier_start_unknown", 0])
 })
 
 test("a successor lapses when the config names a new session, and an ordinary failure never starts one", async () => {
