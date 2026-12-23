@@ -160,7 +160,11 @@ test("a record is not re-sent within 20 hours or when its bytes are unchanged", 
   github.mergeOpenPr()
   // The default branch holds the bytes: settled, bookkept as the blob, and no more calls follow.
   clock.t = T0 + HOUR
+  const sent = github.calls.length
   assert.equal((await run(env, github, clock)).result, "nothing_pending")
+  const trees = github.calls.slice(sent).map((call) => call.args.at(-1)).filter((url) => url.includes("/git/trees/"))
+  assert.ok(trees.length > 0)
+  assert.equal(new Set(trees).size, trees.length, "each tree is read once")
   const want = expected((await readStatus(env)).coverage, id)
   assert.deepEqual(await capture(env), { blob: want.sha, sent_at: iso(T0), sent_share: sharesOf(want.bytes) })
   const before = github.calls.length

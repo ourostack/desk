@@ -811,8 +811,9 @@ async function treeLookup(client, repo, treeSha, items) {
   const root = await readTree(client, repo, treeSha, listing)
   const facts = await factsOnBranch(client, repo, root, listing)
   const labels = await labelsOnBranch(client, repo, root, items.filter((item) => item.labels).map((item) => item.path), listing)
-  const captures = items.some((item) => item.capture) ? await captureOnBranch((sha) => readTree(client, repo, requireSha(sha), listing), treeSha) : new Map()
-  const contexts = items.some((item) => item.context) ? await contextOnBranch((sha) => readTree(client, repo, requireSha(sha), listing), treeSha) : new Map()
+  const read = (sha) => sha === treeSha ? root : readTree(client, repo, requireSha(sha), listing)
+  const captures = items.some((item) => item.capture) ? await captureOnBranch(read, treeSha) : new Map()
+  const contexts = items.some((item) => item.context) ? await contextOnBranch(read, treeSha) : new Map()
   const at = (item) => (item.context ? contexts.get(item.path) : item.capture ? captures.get(item.path) : item.labels ? labels.get(item.path) : facts.get(item.path.slice("facts/".length))) ?? (listing.truncated ? UNKNOWN : undefined)
   at.facts = facts
   at.rules = `${deskVersion()} ${root.get(".github")?.sha ?? "none"}`
