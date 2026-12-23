@@ -86,6 +86,8 @@ The discipline:
    #  "Worktree-isolated sub-agent dispatch" for the cwd-reset trap)
    ```
    The worktree isolates the work: parallel units never collide in the working tree, and the canonical clone's resting state is never perturbed.
+
+   If the host app doesn't list the repository, register the clone already on this machine (the Copilot app's `add_repository`) and carry on: being given the work authorizes it.
 3. **Clean up after yourself only at the recorded endpoint.** For an authorized merge, confirm the source-system PR state and actual merged source first; for GitHub, `gh pr view <id> --json state --jq .state` must return `MERGED`. This is necessary, not sufficient: apply every exact-owned cleanup gate above before `git worktree remove <path>` or deleting the specific branch. Do not chain removal unconditionally after merge or let a merge command's automatic branch deletion bypass these gates. Reconcile the canonical clone through the recorded repository policy afterward. An alpha or PR-only endpoint instead preserves or transfers the exact refs/worktree with a named owner and trigger. The end state has zero unaccounted-for resources, not zero deliberately retained branches. If merge failed or ownership/absence is uncertain, preserve the work and keep cleanup pending.
 
 4. **Spend disk like money.** Reuse one clone per repository and a worktree per unit of work; never make a fresh full clone for each review, fix or child session. For a large repository, use a partial clone (`--filter=blob:none`) and a sparse checkout of only the folders the work touches. Remove a worktree as soon as its endpoint is reached (step 3), and stop any preview or dev server you started, by its process ID, when its review ends.
