@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1455 — 2026-12-23
+
+- **An archived drain gets one successor even when Shepherd's answer is lost or the start is cut off.** Desk now starts it with Shepherd's `--idempotency-key`, so every later poll finishes the same start instead of making a second session. This needs Shepherd 0.22.24 or later; with an older one, `status` says to update it and the drain's wakes wait.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1454 — 2026-12-23
+
+A shared checkout no longer stays behind forever because of a move that stopped part way. When the index still holds a staged rename, but the file is back at its old name with its committed bytes and the new name is gone from disk, the catch-up keeps the whole index as a commit under `refs/desk/abandoned-index/` and puts back only those renames, then moves the checkout. A staged move whose files are still on disk is someone's work, so it holds the checkout behind as before. On one desk, 271 such entries had kept local `main` from following its remote for nine days, so the session boot reported `local_changes` every time.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1453 — 2026-12-23
 
 Desk's MCP server now vendors Ouro UI v1.3.1346, moved by Ouro Current.
