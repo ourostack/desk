@@ -105,7 +105,7 @@ Before you open a pull request, change its body, mark it ready or ask anyone to 
 4. Every review thread has a reply backed by evidence, and only threads the evidence settles are resolved ([`pr-feedback-on-own-pr`, "Each review item is a hypothesis"](../pr-feedback-on-own-pr/SKILL.md#each-review-item-is-a-hypothesis)).
 5. Required checks are green on a head that includes the current base branch.
 
-Items 1 to 4 hold before the PR is opened or its body changes. Item 5 holds before it is marked ready, sent to a reviewer or merged by hand; auto-merge already waits for it. The check adds no signature or AI credit line: credit stays with the person (`plain-language`).
+Items 1 to 4 hold before the PR is opened or its body changes. Item 5 holds before it is marked ready, sent to a reviewer or merged by hand; auto-merge already waits for it. Where required checks start only once a pull request is ready, mark it ready and ask for review as soon as items 1 to 4 hold; item 5 then holds before it merges. If the merge also needs a result those checks don't enforce, such as a named test passing on its first attempt, ask the reviewer to approve only after reading it. The check adds no signature or AI credit line: credit stays with the person (`plain-language`).
 
 ## PSH-014 — a public repository never tells a real person's story
 
