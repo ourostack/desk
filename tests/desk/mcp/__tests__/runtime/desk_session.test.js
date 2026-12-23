@@ -2562,14 +2562,25 @@ test("the root's own start record begins with admitting, and desk_status points 
   let release
   const loading = new Promise((resolve) => { release = resolve })
   const runtime = fakeRuntime()
-  const { session, base } = await makeSession(t, { loadRuntime: async () => { await loading; return { runtimeServer: runtime, runtimeStatus: { state: "ready" } } } })
+  const { session, base, lines } = await makeSession(t, { loadRuntime: async () => { await loading; return { runtimeServer: runtime, runtimeStatus: { state: "ready" } } } })
   const noRoot = await makeSession(t, { resolveInputs: async () => ({ rootError: { name: "Error", message: "gone", code: "DESK_ROOT_UNAVAILABLE" } }) })
   await noRoot.session.admission.refresh()
   assert.equal(payload(await noRoot.session.callTool({ name: "desk_status", input: { detail: true } })).admission.last_start, path.join(noRoot.base, "state", "last-start.json"), "no root: the shared record")
   const root = path.join(base, "desk")
   const perRoot = path.join(base, "state", "last-start", `${lastStartRootKey(root)}.json`)
   const attempt = session.admission.refresh()
-  await waitUntil(() => existsSync(perRoot))
+  try { await waitUntil(() => existsSync(perRoot)) } catch (error) {
+    const failedWrites = () => lines.filter((line) => line.startsWith("[desk-mcp] could not record last-start.json")).length
+    t.diagnostic(JSON.stringify({ atTimeout: {
+      admissionRunning: session.admission.running, loadingRuntime: session.context.phase?.name === "loading_runtime",
+      rootMatches: session.context.root?.root === root, failedWrites: failedWrites(),
+    } }))
+    // Disposal already waits for these writes. The writer settles even when it logged an error.
+    void session.lastStartWritten().then(() => {
+      t.diagnostic(JSON.stringify({ afterWrites: { perRootExists: existsSync(perRoot), failedWrites: failedWrites() } }))
+    })
+    throw error
+  }
   assert.equal(JSON.parse(readFileSync(perRoot, "utf8")).state, "admitting", "the first state of the root's own record")
   assert.equal(JSON.parse(readFileSync(perRoot, "utf8")).root, root)
   release()
