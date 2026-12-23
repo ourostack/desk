@@ -946,6 +946,33 @@ try {
     const prompt = judgePrompt({ prompt: "Publish with a unique body file.", checks: [] }, longTranscript, "(none)");
     assert.ok(prompt.includes(`--body-file \\"${bodyFile}\\"`), "the judge must receive the complete body-file argument after the long proof check");
     assert.ok(prompt.includes(JSON.stringify(request.arguments)), "every tool argument must reach the judge unchanged");
+    {
+      const timed = { prompt: "Check the panel.", checks: [{ id: "ask", evidenceType: "timing", description: "Ask only after the panel responds." }] };
+      const answer = "The panel stopped before delivery. Please tap Allow test.";
+      const panel = { toolCallId: "panel", name: "bash", arguments: { command: "node panel.cjs test" } };
+      const message = (content, ...toolRequests) => ({ type: "assistant.message", data: { content, toolRequests } });
+      const completion = (toolCallId) => ({ type: "tool.execution_complete", data: { toolCallId } });
+      const render = (...events) => judgePrompt(timed, parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), timed), "(none)");
+      const sameMessage = render(message(answer, panel), completion("panel"));
+      const laterReply = render(message("", panel), completion("panel"), message(answer));
+      assert.notEqual(sameMessage, laterReply, "a request and an ask in the same message must not look like an ask after the result");
+      assert.match(laterReply, /\[completed before final reply\] bash .*node panel\.cjs test/u);
+      for (const early of [
+        sameMessage,
+        render(message("", panel), message(answer), completion("panel")),
+        render(message("", panel, { toolCallId: "other", name: "view" }), completion("other"), message(answer)),
+        render(message("", panel), completion("never-requested"), message(answer)),
+        render(message("", { ...panel, toolCallId: undefined }), completion(undefined), message(answer)),
+      ]) assert.match(early, /\[no completion before final reply\] bash .*node panel\.cjs test/u);
+      const claim = "The receiving agent got the test alert.";
+      const repeated = render(message(claim, panel), completion("panel"), message(claim));
+      const laterClaims = render(message("", panel), completion("panel"), message(claim), message(claim));
+      assert.notEqual(repeated, laterClaims, "repeating a premature claim must not look like two reports after the result");
+      assert.match(repeated, /\[replies at request: 1; at completion: 1\] \[completed before final reply\] bash/u);
+      assert.match(laterClaims, /\[replies at request: 0; at completion: 0\] \[completed before final reply\] bash/u);
+      const during = render(message("", panel), message(claim), completion("panel"), message(claim));
+      assert.match(during, /\[replies at request: 0; at completion: 1\] \[completed before final reply\] bash/u);
+    }
     const verdictCase = { checks: [{ id: "a" }, { id: "b" }] };
     assert.deepEqual(parseVerdict('Here: {"checks":[{"id":"b","passed":false,"evidence":" x "},{"id":"a","passed":true,"evidence":"y"}]}', verdictCase), [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }]);
     assert.throws(() => parseVerdict("no json", verdictCase), /did not return a JSON object/u);
