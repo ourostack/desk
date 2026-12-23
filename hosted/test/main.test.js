@@ -238,7 +238,7 @@ test("pushDesk names every commit it could not push", async (t) => {
   const sha = git("-C", dir, "rev-parse", "HEAD");
   const lines = [];
   const stderr = t.mock.method(process.stderr, "write", (line) => lines.push(String(line)) || true);
-  // A push that does nothing, as when another push worker holds Desk's lock.
+  // A push that does nothing.
   const left = await pushDesk({ dir, args: ["-e", ""], env, git: runGit, timeoutMs: 400, retryMs: 100 });
   stderr.mock.restore();
   assert.deepEqual(left, [sha]);

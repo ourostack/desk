@@ -123,7 +123,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * could; `card` names a live task card (`<track>/<slug>`) that is `paths[0]`, which the card guard lets in only through
  * task_update. Its route is finished from Desk's record of the change when `captureId` names one (see capture-record.js), and
  * held otherwise. So is any change with too many entries for a command line, which this records itself. `deskRoot` is the root a successful call hands `schedulePush`; the publish step uses exactly
- * it, never a nested `root`, because the push worker's lock and delivery state are keyed by it (R6), and Desk tool steps name
+ * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
 export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null }) {

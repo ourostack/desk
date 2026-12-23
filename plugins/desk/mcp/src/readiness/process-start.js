@@ -28,7 +28,7 @@ export function runForText(file, args, { timeout, env }) {
   })
 }
 
-/** The synchronous twin of `runForText`, for callers that cannot await (the status lock). */
+/** The synchronous twin of `runForText`, for callers that cannot await. */
 export function runForTextSync(file, args, { timeout, env }) {
   const result = spawnSync(file, args, { encoding: "utf8", timeout, env, maxBuffer: 16_384, windowsHide: true })
   return result.status === 0 ? result.stdout : null

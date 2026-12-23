@@ -124,7 +124,7 @@ async function runHook({ host, payload, env = process.env, pluginRoot = ownRoot,
     };
     if (!validMarker(marker)) return "invalid";
     // A turn's capture runs detached, so it can land after the session's end is recorded (a session that ends right after a turn,
-    // as every `-p` run does). It must never undo that end: the read and the write share one lock per session, and a capture with
+    // as every `-p` run does). It must never undo that end: the write lands only on the record that was read, and a capture with
     // no end keeps the end already recorded. Later activity in a resumed session still reopens it when derived (session-lifetime).
     // Only a missing record has no end: a record that exists but cannot be read or checked (a failed Windows permission step, a file
     // that changed under the read) may hold one, so that capture leaves it as it is.

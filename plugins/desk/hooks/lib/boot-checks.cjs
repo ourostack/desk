@@ -83,8 +83,7 @@ const INDEX_DRIFT_FIX_ATTEMPT = "not auto-repaired -- staged paths are left as-i
 const MIGRATIONS_FIX_ATTEMPT = "not auto-repaired -- the migration registry itself needs investigation.";
 
 // `root` is the bound desk's canonical identity, its real path, so every
-// spelling of one desk (a symlink alias, its real path) shares one report and
-// one lock.
+// spelling of one desk (a symlink alias, its real path) shares one report.
 function reportPath(root, common) {
   const key = createHash("sha256").update(root).digest("hex").slice(0, 16);
   return path.join(common, `desk-workspace-tidy-${key}.json`);
@@ -187,7 +186,7 @@ async function checkWorkspace({ host, env = process.env, sessionFolder, launch =
     if (bound.error) return "workspace-tidy deferred; binding configuration unreadable; resolve with desk_status.";
     const { inspectWorkspace, tidyLine, canonicalDeskRoot } = await import("../../mcp/src/runtime/workspace-tidy.js");
     // One identity for the bound desk, resolved once: a symlink alias and its
-    // real path are the same desk for the inventory, the report and the lock.
+    // real path are the same desk for the inventory and the report.
     const root = bound.root ? await canonicalDeskRoot(bound.root) : null;
     if (bound.unavailable) return "workspace-tidy skipped; the bound desk is unavailable; see desk_status.";
     // Nothing to tidy without a bound desk, and nothing for the agent to do about it.

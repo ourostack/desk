@@ -85,7 +85,7 @@ export function savesFor({ root, env, now }) {
   return { record: (receipt) => recordUnmerged({ root, env, receipt, at: now() }), clear: (receipt) => clearUnmerged({ root, env, url: receipt.url }) }
 }
 
-// A sync status writer can replace its entire snapshot after a lock timeout. Keep mandatory
+// A sync status writer can replace its entire snapshot. Keep mandatory
 // pre-push evidence in an exclusive per-head file that those writers never replace.
 const linkedRecord = (root, env, head) => `${syncStatusPath({ root, env })}.${head}.checkout`
 
