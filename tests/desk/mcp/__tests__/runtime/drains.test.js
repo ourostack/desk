@@ -1764,60 +1764,58 @@ async function archivedDrain() {
   w.issues.push(issue(2, T(3)))
   w.refuse = ARCHIVED
   await w.poll()
+  w.save = (changes) => writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: { ...w.state(), ...changes } }))
+  w.recover = (start, extra) => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start, ...extra })
   return w
 }
 
-test("a start whose process was killed is taken over at the next look, which is told when it began", async () => {
+test("a start whose process was killed is taken over at the next look", async () => {
   const w = await archivedDrain()
   const source = new URL("../../../../../plugins/desk/mcp/src/runtime/drains.js", import.meta.url).href
   const killed = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { recoverDrainTarget } from ${JSON.stringify(source)}
     recoverDrainTarget({ paths: ${JSON.stringify(w.paths)}, repo: ${JSON.stringify(DRAIN.repo)}, now: ${NOW}, start: () => { process.stdout.write("starting"); process.kill(process.pid, "SIGKILL"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000) } })`], { encoding: "utf8" })
   assert.equal(killed.stdout, "starting", killed.stderr)
-  const asked = []
-  const result = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 1000, start: (input) => { asked.push(input); return replied("12121212-2222-3333-4444-555555555555") } })
+  const result = w.recover(() => replied("12121212-2222-3333-4444-555555555555"), { now: NOW + 1000 })
   assert.equal(result.changed, true, result.reason)
-  assert.equal(asked[0].since, new Date(NOW).toISOString())
   assert.equal(w.state().starting, undefined)
 })
 
-test("a start is left to a process only while that same process runs", async () => {
+test("only a process known to be running holds a start back", async () => {
   const w = await archivedDrain()
-  const as = (start) => writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: { ...w.state(), starting: { since: T(1), pid: process.pid, start } } }))
-  const recover = (start) => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start })
-  as(readProcessStartSync(process.pid))
-  assert.match(recover(() => assert.fail("a second start")).reason, /another process is starting/u)
-  as("an earlier process with this id")
-  assert.equal(recover(() => replied("13131313-2222-3333-4444-555555555555")).changed, true)
+  const mine = readProcessStartSync(process.pid)
+  w.save({ starting: { pid: process.pid, start: mine } })
+  assert.match(w.recover(() => assert.fail("a second start")).reason, /another process is starting/u)
+  for (const [start, startOf] of [["an earlier process with this id", () => mine], [null, () => null], [mine, () => null]]) {
+    w.save({ starting: { pid: process.pid, start }, recoverAt: undefined })
+    let starts = 0
+    w.recover(() => { starts += 1; return { ok: false, error: "no" } }, { startOf })
+    assert.equal(starts, 1, `recorded ${start}, reads ${startOf()}`)
+  }
 })
 
 test("of two processes that both find nobody starting the successor, one starts it", async () => {
   const w = await archivedDrain()
   let raced = false
-  const first = () => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => ({ ok: false, error: "the app is not running" }) })
   const startOf = (pid) => {
-    if (!raced) { raced = true; first() }
+    if (!raced) {
+      raced = true
+      w.recover(() => ({ ok: false, error: "the app is not running" }))
+    }
     return readProcessStartSync(pid)
   }
-  const second = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => assert.fail("a second start"), startOf })
-  assert.match(second.reason, /another process changed this drain/u)
+  assert.match(w.recover(() => assert.fail("a second start"), { startOf }).reason, /another process changed this drain/u)
   assert.match(w.state().targetGone.error, /the app is not running/u)
 })
 
-test("an earlier start's session is used instead of creating another, and nothing is created when the app cannot say", () => {
-  const run = (sessions) => {
-    let created = 0
-    const result = startSuccessor({ repo: "a/b", predecessor: "old", since: "2026-11-13T03:00:00Z" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn: (_program, args) => {
-      if (args.includes("sessions")) return { status: 0, stdout: sessions === null ? "" : JSON.stringify({ sessions }) }
-      created += 1
-      return { status: 0, stdout: '{"session_id":"fresh"}' }
-    } })
-    return [result.session ?? result.code, created]
+test("a wake that fails while the successor is being started or checked keeps what is known about it", async () => {
+  const w = await archivedDrain()
+  const fail = () => ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "late", error: ARCHIVED, now: NOW })
+  for (const field of [{ starting: { pid: 1, start: "x" } }, { targetGone: { session: DRAIN.session, error: "kept", candidate: { ok: true, session: "c" } } }]) {
+    w.save({ starting: undefined, recoverAt: undefined, targetGone: { session: DRAIN.session, error: "kept" }, ...field })
+    fail()
+    assert.equal(w.state().targetGone.error, "kept")
   }
-  const before = { id: "before", name: "Drain: a/b", created_at: "2026-11-13T02:59:00Z" }
-  assert.deepEqual(run([before, { ...before, id: "made", created_at: "2026-11-13T03:00:40Z" }]), ["made", 0])
-  assert.deepEqual(run([before]), ["fresh", 1])
-  assert.deepEqual(run(null), ["drain_earlier_start_unknown", 0])
 })
 
 test("a successor lapses when the config names a new session, and an ordinary failure never starts one", async () => {
@@ -1845,7 +1843,6 @@ test("drain recovery holds wakes through missing evidence and host fallback, wit
   const env = { COPILOT_HOME: await mkTempRoot("drain-history-") }
   const launches = []
   const start = args => launchSuccessor(args, { env, spawn: (_program, argv) => {
-    if (argv.includes("sessions")) return { status: 0, stdout: '{"sessions":[]}' }
     launches.push(argv)
     return { status: 0, stdout: JSON.stringify({ session_id: session }) }
   } })
