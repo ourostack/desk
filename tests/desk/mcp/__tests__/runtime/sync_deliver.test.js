@@ -202,6 +202,52 @@ test("a tracked file whose working-tree bytes differ from the published ones sti
   assert.equal(await fs.readFile(path.join(desk, "notes/shared.md"), "utf8"), "shared notes\nmy own edit\n")
 })
 
+async function stageArchive(root) {
+  await fs.mkdir(path.join(root, "tasks/_archive"), { recursive: true })
+  git(root, ["mv", "tasks/ship.md", "tasks/_archive/ship.md"])
+}
+
+test("a staged move whose files were put back does not hold the checkout behind, and the old index is kept under a ref", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await stageArchive(elsewhere)
+  await commit(elsewhere, "tasks/_archive/ship.md", card({ status: "done", updated: "2026-10-29T09:00:00Z", progress: ["archived"] }), "elsewhere: archive")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+
+  // A move stopped part way: the rename is staged, but the file is back at its old name and the new one is gone.
+  await stageArchive(desk)
+  await fs.rename(path.join(desk, "tasks/_archive/ship.md"), path.join(desk, "tasks/ship.md"))
+  await write(desk, "drafts/untracked.md", "untracked work in progress\n")
+  await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
+
+  const result = deliver({ root: desk })
+
+  assert.equal(result.checkout.state, "caught_up", JSON.stringify(result.checkout))
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), bare(origin, ["rev-parse", "main"]))
+  assert.equal(git(desk, ["status", "--porcelain", "--", "tasks"]), "")
+  assert.equal(await fs.readFile(path.join(desk, "drafts/untracked.md"), "utf8"), "untracked work in progress\n")
+  const kept = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim()
+  assert.match(git(desk, ["ls-tree", "-r", "--name-only", kept, "--", "tasks"]), /tasks\/_archive\/ship\.md/u)
+})
+
+test("a staged move still on disk is someone's work: the checkout stays behind and the index is left as it was", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await stageArchive(elsewhere)
+  git(elsewhere, ["commit", "-q", "-m", "elsewhere: archive"])
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await stageArchive(desk)
+  await write(desk, "tasks/_archive/ship.md", "my own archive edit\n")
+  git(desk, ["add", "--", "tasks/_archive/ship.md"])
+  await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
+  const before = git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"])
+
+  const result = deliver({ root: desk })
+
+  assert.equal(result.checkout.state, "behind")
+  assert.equal(result.checkout.reason, "local_changes")
+  assert.equal(git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"]), before)
+  assert.equal(git(desk, ["for-each-ref", "refs/desk/abandoned-index/"]), "")
+})
+
 test("incident 2: a task card conflict while other files are dirty resolves itself and Desk's commit reaches the remote", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   // The operator signs off on another machine: newer progress line, but an older update time than the desk's own write.
