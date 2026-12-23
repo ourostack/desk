@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1439 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1337, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1438 — 2026-12-23
 
 Desk publishes task context and capture records at the next flush after whatever stopped them is gone. It used to wait a day (a week for a refused capture record), even when the cause had cleared a minute later.
