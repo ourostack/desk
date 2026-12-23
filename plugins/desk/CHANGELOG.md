@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1434 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1333, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1433 — 2026-12-23
 
 If Agency removes the session plugin while Desk waits for the workspace, Desk can now load a verified release in the same session. When no runtime is available, `desk_doctor` reports the failure without claiming Desk is ready, and writes stay blocked.
