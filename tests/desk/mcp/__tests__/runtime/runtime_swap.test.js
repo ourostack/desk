@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { hashCurrentSource, prepareRuntime } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
 import { createRuntimeRefresher, refreshIntervalMs, REFRESH_INTERVAL_MS } from "../../../../../plugins/desk/mcp/src/runtime/runtime-swap.js"
 import { defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -254,6 +255,52 @@ function copyPlugin(dest, version) {
     cpSync(path.join(repoRoot, "plugins", "desk", "mcp", item), path.join(dest, "mcp", item), { recursive: true })
   }
 }
+
+test("a release loader missing at launch blocks only an unpinned runtime, not root resolution or an admitted mirror", { timeout: 120000 }, async () => {
+  const f = await makeIsolatedHome("rs-pin-")
+  const plugin = path.join(f.root, "plugin")
+  copyPlugin(plugin, "3.2.100")
+  const mcpRoot = path.join(plugin, "mcp")
+  const sourceIdentity = `sha256:${hashCurrentSource(mcpRoot)}`
+  const env = isolatedEnv(f, { DESK: undefined, DESK_AUTO_BOOT: "0" })
+  const prepared = prepareRuntime({ mcpRoot, env, sourceIdentity })
+  removeTreeSync(path.join(mcpRoot, "src", "runtime", "newest-release.js"))
+  const config = path.join(f.root, "activation.json")
+  const desk = path.join(f.root, "late")
+  git(f.desk, "init")
+  git(f.desk, "commit", "--allow-empty", "-m", "empty desk")
+  const server = await openSession({
+    command: process.execPath, args: ["--unhandled-rejections=strict", path.join(mcpRoot, "index.js"), "--root", desk, "--activation-config", config],
+    cwd: f.home, env, timeoutMs: 60000,
+  })
+  try {
+    const first = await server.statusUntil(p => p.state !== "admitting")
+    assert.equal(first.code, "root_unavailable", first.admission.summary)
+    writeFileSync(config, "{")
+    renameSync(f.desk, desk)
+    const invalid = await server.statusUntil(p => p.code !== "root_unavailable" && p.state !== "admitting")
+    assert.equal(invalid.code, "activation_config_invalid", invalid.admission.summary)
+    const binding = { schema_version: 1, desk: { root: desk } }
+    writeFileSync(config, JSON.stringify(binding))
+    const blocked = await server.statusUntil(p => p.code !== "activation_config_invalid" && p.state !== "admitting")
+    assert.equal(blocked.code, "admission_exception")
+    assert.equal(blocked.observed.failure_code, "ERR_MODULE_NOT_FOUND")
+    assert.match(blocked.observed.message, /newest-release\.js/u)
+    assert.equal(blocked.admission.writes, "refused")
+    const refused = await server.call("task_create", { track: "ops", slug: "blocked", title: "Blocked" })
+    assert.equal(refused.isError, true)
+    assert.equal(refused.payload.code, blocked.code)
+    assert.equal(existsSync(path.join(desk, "ops", "blocked", "task.md")), false)
+
+    writeFileSync(config, JSON.stringify({ ...binding, activation: { source_identity: sourceIdentity } }))
+    const ready = await server.statusUntil(p => p.state === "ready", { deadlineMs: 60000 })
+    assert.equal(ready.runtime.source_mirror_path, prepared.sourceMirrorPath)
+    assert.equal(ready.runtime.newest_release, undefined)
+    assert.deepEqual(ready.admission.exceptions, [])
+  } finally {
+    await server.close()
+  }
+})
 
 test("a staged server that loses its plugin while waiting for the desk admits a verified release before allowing writes", { timeout: 180000 }, async () => {
   const f = await makeIsolatedHome("rs-late-")

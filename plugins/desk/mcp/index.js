@@ -244,6 +244,7 @@ export async function main({
   const resolveRunner = offload === runInWorker ? createResolveRunner({ fallbackWorkerUrls }) : { run: offload, close() {} }
   let frontDoor = null
   let handshakeMs = null
+  let releaseImport
   // What a later check needs to load a newer runtime the way the first load did; set by the first load.
   const refreshLoad = { options: null, pinned: false }
   const log = (line) => stderr.write(`[desk-mcp] ${line}\n`)
@@ -267,20 +268,28 @@ export async function main({
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
     // Root and activation resolution read files: they run on the admission worker, never on the thread that answers the host.
-    resolveInputs: async () => {
-      // Keep the release loader from the first admission attempt. The host can prune this plugin while Desk waits for its root.
-      if (runtimeImporter === importRuntimeServer) newestRelease ??= (await import("./src/runtime/newest-release.js")).ensureNewestRelease
+    resolveInputs: () => {
+      // The host can prune the plugin while Desk waits for its root. Observe rejection now, but only an unpinned load needs the result.
+      if (runtimeImporter === importRuntimeServer && newestRelease === undefined && releaseImport === undefined) {
+        releaseImport = import("./src/runtime/newest-release.js")
+        void Promise.allSettled([releaseImport])
+      }
       return resolveRunner.run({
         kind: "resolve",
         input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy },
       })
     },
     setupDiagnostic: (error) => createSetupDiagnostic({ pathsTried: error.tried, bindingPath: claudeBindingPath(env) }),
-    loadRuntime: (activation, { onPhase }) => {
+    loadRuntime: async (activation, { onPhase }) => {
+      refreshLoad.pinned = activation.sourceIdentity != null || activation.runtimeCacheDir != null
+      if (!refreshLoad.pinned && releaseImport) {
+        const loading = releaseImport
+        releaseImport = undefined
+        newestRelease = (await loading).ensureNewestRelease
+      }
       const options = { onPhase, activation, env: plainEnv, homeDir, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, newestRelease, fallbackWorkerUrls, launchPluginVersion }
       refreshLoad.options = options
-      refreshLoad.pinned = activation.sourceIdentity != null || activation.runtimeCacheDir != null
-      return loadNewestOrCached(options)
+      return refreshLoad.pinned || newestRelease === undefined ? loadRuntime(options) : loadNewestOrCached(options)
     },
   })
   let kicked = false
@@ -394,9 +403,8 @@ function deferPackVerification() {
 
 // Desk's tools run the newest release when the release channel is ahead of the copy that launched this server (src/runtime/newest-release.js): the server loads a copy of the newer `mcp` folder and falls back to this one, and says so, when that cannot finish in its budget or the copy will not load. Only the shipped importer takes part, and a pinned source or runtime cache (an activation config) is never swapped.
 async function loadNewestOrCached(options) {
-  const { activation, env, homeDir, mcpRoot, newestRelease, launchPluginVersion } = options
+  const { env, homeDir, mcpRoot, newestRelease, launchPluginVersion } = options
   const cached = () => loadRuntime(options)
-  if (newestRelease === undefined || activation.sourceIdentity != null || activation.runtimeCacheDir != null) return cached()
   const pluginRoot = path.resolve(mcpRoot, "..")
   const release = await newestRelease({ env, pluginRoot, running: deskVersion({ DESK_PLUGIN_ROOT: pluginRoot }), homeDir })
   const withRelease = (loaded, { state, running, latest, reason }) => ({ ...loaded, runtimeStatus: { ...loaded.runtimeStatus, newest_release: { state, plugin_copy: running === null ? launchPluginVersion : running, newest: latest, reason } } })
