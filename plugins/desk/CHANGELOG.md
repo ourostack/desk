@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1428 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1326, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1327, moved by Ouro Current.
+
+Session start now says that the factory loop went on beside a run it could not identify, however that run ended. Before, a run that used up its time, or found its status file damaged, left it out. A run that stopped before it took over the other run's job no longer says that it did.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1427 — 2026-12-23
 
 An issue drain whose session's history is over Shepherd's 500 MB resume cap now gets a successor on the first refused wake instead of stalling. Shepherd never resumes such a session, so it refuses every wake with `history is over the 500 MB resume cap`, and the drain used to resend them every poll. Desk now treats that refusal like an archived session: it starts a fresh successor from the drain's brief, never a copy of the oversize history, and the successor inherits the waiting events. Shepherd didn't send the refused wake, so the successor's first wake says the old session may already have seen the events only if earlier `history_preserved` failures left delivery unknown ([docs/issue-drains.md](docs/issue-drains.md)).
