@@ -1,0 +1,1 @@
+- **An archived drain gets one successor even when Shepherd's answer is lost or the start is cut off.** Desk now starts it with Shepherd's `--idempotency-key`, so every later poll finishes the same start instead of making a second session. This needs Shepherd 0.22.24 or later; with an older one, `status` says to update it and the drain's wakes wait.
