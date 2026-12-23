@@ -10,6 +10,8 @@ import { execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { VERSION_CACHE_FILE } from "../../../../../plugins/desk/mcp/src/runtime/stale-desk.js"
 import { indexPath, isolatedEnv, makeIsolatedHome, pluginRoot } from "../launch/_mcp_handshake.js"
 import { openSession } from "../launch/_mcp_session.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -148,7 +150,10 @@ test("boot and tool server in a Crew clone, with a user-wide DESK and no --perso
   const { f, env, clone } = await fixture()
   if (process.platform === "win32") assert.match(readFileSync(path.join(clone, "_meta", "desks.md"), "utf8"), /\r\n/u, "checked out with CRLF")
 
-  const boot = JSON.parse(execFileSync(process.execPath, [BOOT, "--json"], { cwd: clone, env, encoding: "utf8", windowsHide: true, timeout: 120000 }))
+  // The standalone CLI has no NODE_TEST_CONTEXT, so its usual test guard cannot suppress the release lookup.
+  const bootEnv = { ...env, DESK_BOOT_VERSION_CHECK: "0" }
+  const boot = JSON.parse(execFileSync(process.execPath, [BOOT, "--json"], { cwd: clone, env: bootEnv, encoding: "utf8", windowsHide: true, timeout: 120000 }))
+  assert.equal(existsSync(path.join(resolveDeskStateDir({ env }), VERSION_CACHE_FILE)), false, "the offline Crew boot must not check the latest Desk version")
   assert.deepEqual({ path: realpathSync(boot.root.path), source: boot.root.source }, { path: clone, source: "host-project" })
   assert.deepEqual(boot.person, { alias: "pat", source: "crew-roster", identity: "pat_example", write_path: "desks/pat", problem: null })
 
