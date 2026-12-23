@@ -1,0 +1,1 @@
+When a PR's own CI is the only approved way to produce its entire visible result, you can open a draft with a note naming the capture to add. Replace the note with the real image from that run before requesting review or marking the PR ready. Other visible changes still need proof before opening.

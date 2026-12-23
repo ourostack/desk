@@ -16,4 +16,6 @@ To check an existing draft locally without network access or writes:
 node .github/scripts/check-pr-visual-proof.cjs --body /path/to/pr-body.md --visual-change yes
 ```
 
-Exit `0` means accepted presence only; `1` means missing or conflicting proof; `2` means invalid input or a read/parse failure. For wholly nonvisual work, use `--visual-change no` and an accurate standalone `No visual change: ...` line. The CI event path leaves classification unknown and therefore still requires review.
+For the [PSH-010 draft exception](SKILL.md#psh-010--visual-proof-blocks-creation-and-readiness), verify the full diff, approved routes and draft status independently. Use `--visual-change pr-ci-only --draft` on the body. With `--event <file> --visual-change pr-ci-only`, the checker takes draft status only from `pull_request.draft: true` on a draft-compatible event. Never infer classification from the body or hardcode it in a workflow. The example workflow leaves classification unknown, so it stays red on a pending note until the author replaces it with the capture. For readiness or review, check the saved body with `--visual-change yes` and no `--draft`.
+
+Exit `0` means accepted presence for that action only; `1` means missing or conflicting proof; `2` means invalid input or a read/parse failure. For wholly nonvisual work, use `--visual-change no` and an accurate standalone `No visual change: ...` line.

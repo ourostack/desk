@@ -10,12 +10,24 @@ const fs = require("node:fs");
 const checker = path.resolve(__dirname, "../plugins/desk/skills/pr-surface-hygiene/check-visual-proof.cjs");
 const image = "![Parser fixture, not product proof](https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000543)";
 const reason = "No visual change: Only the retry backoff calculation changes; no output or interface changes.";
+const pending = "Visual proof pending: This PR's CI is the only approved way to show the named test annotations. Embed a capture from that run before review.";
 
 function run(body, visualChange = "unknown", args = []) {
   return spawnSync(process.execPath, [checker, "--stdin", "--visual-change", visualChange, ...args], {
     input: body,
     encoding: "utf8",
   });
+}
+
+function runEvent(event, args = []) {
+  const file = path.resolve(__dirname, `../coverage/pr-visual-proof-${process.pid}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(event), { flag: "wx" });
+  try {
+    return spawnSync(process.execPath, [checker, "--event", file, ...args], { encoding: "utf8" });
+  } finally {
+    fs.unlinkSync(file);
+  }
 }
 
 test("GivenMissingProof_WhenPreparing_RefusesPublication", () => {
@@ -93,8 +105,58 @@ test("GivenBodyEdited_WhenRechecked_DoesNotReuseEarlierSuccess", () => {
   assert.equal(run("Removed proof").status, 1);
 });
 
+test("Only a declared PR-CI-only draft can open pending a named capture", () => {
+  const result = run(`${pending}\r\n\r\n## Why\r\nPinpoint failing tests.`, "pr-ci-only", ["--draft"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /draft only.*before review/iu);
+  for (const classification of ["yes", "no", "unknown"]) {
+    assert.equal(run(pending, classification, ["--draft"]).status, 1, classification);
+  }
+  for (const body of [
+    "Visual proof pending: Waiting for CI.",
+    pending.split(". ")[0] + ".",
+    pending.replace("the named test annotations", "<what to capture>"),
+    pending.replace("the named test annotations", "TODO name the result"),
+    pending.replace("the named test annotations", "the result"),
+    pending.replace("the named test annotations", "- -"),
+    `<!-- ${pending} -->`, `\`\`\`\n${pending}\n\`\`\``, `    ${pending}`, `\`${pending}\``,
+    `<details>\n${pending}\n</details>`, `<pre>\n${pending}\n</pre>`,
+    `${pending}\n${pending}`, `${pending}\n${reason}`, reason, "",
+  ]) {
+    assert.equal(run(body, "pr-ci-only", ["--draft"]).status, 1, body);
+  }
+});
+
+test("Readiness needs the image in place of the pending note, even while the PR is still a draft", () => {
+  for (const classification of ["pr-ci-only", "yes", "unknown"]) {
+    for (const body of [pending, `${pending}\n${image}`, `${image}\n${pending}`, `  ${pending}\n${image}`, "Removed pending note"]) {
+      assert.equal(run(body, classification).status, 1, `${classification}: ${body}`);
+    }
+    assert.equal(run(image, classification).status, 0);
+  }
+  assert.equal(run(reason, "pr-ci-only").status, 1);
+});
+
+test("A saved pending note needs both a trusted classification and a draft event, never a ready transition", () => {
+  const args = ["--visual-change", "pr-ci-only"];
+  const opened = { action: "opened", pull_request: { draft: true, body: pending } };
+  assert.equal(runEvent(opened, args).status, 0);
+  assert.equal(runEvent(opened).status, 1);
+  assert.equal(runEvent(opened, ["--visual-change", "yes"]).status, 1);
+  for (const draft of [false, undefined, null, "true", 1]) {
+    assert.equal(runEvent({ action: "edited", pull_request: { draft, body: pending } }, args).status, 1, String(draft));
+  }
+  const ready = { ...opened, action: "ready_for_review" };
+  assert.equal(runEvent(ready, args).status, 1);
+  assert.equal(runEvent({ ...opened, action: undefined }, args).status, 1);
+  assert.equal(runEvent({ ...opened, action: "review_requested" }, args).status, 1);
+  assert.equal(runEvent({ ...ready, pull_request: { draft: false, body: image } }, args).status, 0);
+  assert.equal(runEvent(ready, [...args, "--draft"]).status, 2);
+});
+
 test("GivenInvalidInvocation_WhenChecking_FailsExplicitly", () => {
-  for (const args of [["--unknown"], ["--visual-change", "maybe"], ["--body", "/missing/visual-proof-body.md"]]) {
+  for (const args of [["--unknown"], ["--visual-change", "maybe"], ["--body", "/missing/visual-proof-body.md"],
+    ["--stdin", "--draft", "--draft"], ["--stdin", "--visual-change", "yes", "--visual-change", "pr-ci-only"]]) {
     const result = spawnSync(process.execPath, [checker, ...args], { encoding: "utf8" });
     assert.equal(result.status, 2);
     assert.notEqual(result.stderr.trim(), "");

@@ -596,7 +596,7 @@
       "when": "Checking a pull request body or top-level reply for rot, pipeline noise, invented sections and a missing screenshot, and running the Tim check before a PR reaches GitHub or a reviewer",
       "effect": "read",
       "errors": [
-        { "code": "visual-proof-missing", "means": "The proof checker exited nonzero, or the body has no inline image and no accurate no-visual-change reason.", "fix": "Block publication or readiness, report the gap and correct it within existing authority." },
+        { "code": "visual-proof-missing", "means": "The checker exited nonzero or the proof fails PSH-010 for the intended action. A pending note can clear only a qualifying draft.", "fix": "Block the action, report the gap and correct it within existing authority. Replace a pending note with the capture from this PR's CI run before review." },
         { "code": "safe-proof-unavailable", "means": "Privacy-safe rendered proof cannot be produced.", "fix": "Keep readiness blocked and state what remains unverified." },
         { "code": "tracker-item-unfit", "means": "A cited work item's title or state does not fit its role, or its body is empty.", "fix": "Read the item, pick the right one and fill its body before linking it." },
         { "code": "enforcement-unapproved", "means": "Installing the PR template or CI check lacks the repository owner's approval.", "fix": "Offer the setup once and leave repository workflows and checks unchanged." },

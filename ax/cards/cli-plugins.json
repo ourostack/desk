@@ -916,12 +916,12 @@
     {
       "id": "cli:node plugins/desk/skills/pr-surface-hygiene/check-visual-proof.cjs",
       "group": "desk-cli-local-checks",
-      "when": "Before publishing a pull request, to check its body carries a rendered image or a specific No visual change reason",
+      "when": "Before opening a pull request or requesting review, to check its visual proof, nonvisual reason or draft-only note for a result only that PR's CI can produce",
       "effect": "read",
       "errors": [
-        { "code": "no-visual-proof", "means": "The body has neither a hosted inline image nor a specific No visual change reason, so it exits 1.", "fix": "Add a rendered capture as an inline image, or No visual change: followed by a specific reason." },
-        { "code": "visual-change-contradicts-reason", "means": "The change is marked visual (--visual-change yes) but the body says No visual change, so it exits 1.", "fix": "Capture the changed surface with safe data and drop the No visual change line." },
-        { "code": "usage", "means": "The arguments were wrong: no or several of --stdin, --body and --event, a missing file, or a bad --visual-change value; it exits 2.", "fix": "Pass exactly one of --stdin, --body <file> or --event <file>, and --visual-change yes, no or unknown." },
+        { "code": "no-visual-proof", "means": "Proof is missing or a pending note cannot clear this action, so it exits 1.", "fix": "Replace any pending note with an inline capture. Only a qualifying draft may use the PSH-010 note. For nonvisual work give a specific No visual change: reason." },
+        { "code": "visual-change-contradicts-reason", "means": "The change is marked visual (yes or pr-ci-only) but the body says No visual change, so it exits 1.", "fix": "Capture the changed surface with safe data and drop the No visual change line." },
+        { "code": "usage", "means": "A source is missing, arguments conflict or a value is invalid, so it exits 2.", "fix": "Pass one of --stdin, --body <file> or --event <file>, and --visual-change yes, no, unknown or pr-ci-only. Omit --draft with --event; the event supplies draft status." },
         { "code": "bad-event", "means": "The --event file has no pull_request.body, so it exits 2.", "fix": "Pass the pull_request event JSON the workflow received." },
         { "code": "unreadable-input", "means": "The body or event file could not be read or parsed, so it exits 2.", "fix": "Check the file path and that an --event file is valid JSON." }
       ]
