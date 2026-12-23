@@ -253,7 +253,7 @@ test("a worker record that names no start time stops nobody, is said once and th
   await fs.rm(running)
   assert.equal((await run(ctx, [], {})).result, "completed")
   assert.deepEqual(await fs.readdir(path.dirname(other)), [], "no later read could tell whose it is")
-  assert.equal((await readStatus(ctx.env)).loop.worker.result, "owner_unknown")
+  assert.equal((await readStatus(ctx.env)).loop.worker.owner_unknown, true)
   assert.match(loopWorkerLine({ env: ctx.env }), /^Factory loop: the last run could not tell whether another run was still going/u)
   // What else session start has to say is still said.
   await updateStatus(ctx.env, (current) => ({ ...current, context_evaluation: { given_back: { count: 4, reason: "no_model_turn" } } }))
@@ -283,24 +283,40 @@ test("a worker that cannot read its own start time leaves no record, and says so
   await stop()
 }))
 
-test("a claim that the evaluator step took over from an unidentified process is said at session start", () => scratch(async (ctx) => {
-  const steps = fakes([])
-  const { evaluate } = steps
-  steps.evaluate = async (env, options) => { options.onUnknownOwner(); return evaluate(env, options) }
-  assert.equal((await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: steps })).result, "completed")
-  assert.equal((await readStatus(ctx.env)).loop.worker.result, "owner_unknown")
+test("work taken over from an unidentified process is said at session start however the run ends", () => scratch(async (ctx) => {
+  const unknown = /the last run could not tell whether another run was still going/u
+  for (const [result, own] of [["completed", /^Factory loop: the last run could/u], ["budget_spent", /whole time budget.*\. Also, /u], ["status_unavailable", /status file was damaged.*\. Also, /u]]) {
+    let time = Date.now()
+    let broken = false
+    const steps = fakes([])
+    const { evaluate } = steps
+    steps.evaluate = async (env, options) => {
+      options.onUnknownOwner()
+      if (result === "budget_spent") time += 24 * 3600000
+      if (result === "status_unavailable") broken = true
+      return evaluate(env, options)
+    }
+    await updateStatus(ctx.env, (current) => ({ ...current, loop: {} }))
+    const outcome = await runLoopWorker(ctx.env, {
+      deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: steps, clock: () => time,
+      readStatusImpl: async (env) => { if (broken) throw new Error("PRIVATE"); return readStatus(env) },
+    })
+    assert.equal(outcome.result, result)
+    const { worker } = (await readStatus(ctx.env)).loop
+    assert.deepEqual([worker.result, worker.owner_unknown], [result, true])
+    assert.match(loopWorkerLine({ env: ctx.env }), unknown)
+    assert.match(loopWorkerLine({ env: ctx.env }), own)
+  }
 }))
 
-test("a run that ends with something else to say leaves an empty record for the next one to say", () => scratch(async (ctx) => {
+test("a run that stops early says an empty record too, and removes it", () => scratch(async (ctx) => {
   const other = await otherWorker(await factoryStateRoot(ctx.env), "")
-  let reads = 0
-  await run(ctx, [], { readStatusImpl: async () => { reads += 1; throw new Error("PRIVATE") } })
-  assert.ok(reads > 0)
-  assert.equal((await readStatus(ctx.env)).loop.worker.result, "status_unavailable")
-  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)])
-  await run(ctx, [], {})
-  assert.equal((await readStatus(ctx.env)).loop.worker.result, "owner_unknown")
+  await run(ctx, [], { readStatusImpl: async () => { throw new Error("PRIVATE") } })
+  const { worker } = (await readStatus(ctx.env)).loop
+  assert.deepEqual([worker.result, worker.owner_unknown], ["status_unavailable", true])
   assert.deepEqual(await fs.readdir(path.dirname(other)), [])
+  await run(ctx, [], {})
+  assert.equal((await readStatus(ctx.env)).loop.worker.owner_unknown, undefined, "said once")
 }))
 
 test("a worker's record appears in the folder only once it is whole", (t) => scratch(async (ctx) => {

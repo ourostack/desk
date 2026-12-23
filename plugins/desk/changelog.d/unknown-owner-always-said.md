@@ -1,0 +1,1 @@
+Session start now says that the factory loop went on beside a run it could not identify, however that run ended. Before, a run that used up its time, or found its status file damaged, left it out. A run that stopped before it took over the other run's job no longer says that it did.

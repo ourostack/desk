@@ -10,7 +10,7 @@
 //
 // Safe and detached:
 //   - A worker that finds another one running on this machine answers `busy` (`startWorker`), because the queue is the machine's. Nothing
-//     is held for a worker or a claim whose process cannot be told from a later one: this run goes on and records `owner_unknown`. Nothing is ever matched by name or signalled.
+//     is held for a worker or a claim whose process cannot be told from a later one: this run goes on and records `owner_unknown` beside its result. Nothing is ever matched by name or signalled.
 //   - A fixed time budget: no step starts after `LOOP_BUDGET_MS` (20 minutes); the evaluator step gets a deadline
 //     that leaves `LATER_STEPS_RESERVE_MS` for the later steps; and the process ends itself at the budget plus
 //     `CEILING_GRACE_MS` if a step hangs. The evaluator's facts scan is left out of that budget: the step asks
@@ -153,8 +153,8 @@ export async function runLoopWorker(env, {
   if (isHeadlessFactorySession(env)) return answer("headless_session")
   const root = await factoryStateRoot(env, { create: false })
   // Every run's outcome is recorded where the health record and the session-start line can read it; nothing when there is no state folder.
-  const ended = async (outcome) => {
-    if (root !== null) await recordWorker(env, root, outcome.result, new Date(clock()).toISOString(), updateStatusImpl)
+  const ended = async (outcome, unknownOwner) => {
+    if (root !== null) await recordWorker(env, root, outcome.result, new Date(clock()).toISOString(), updateStatusImpl, unknownOwner)
     return outcome
   }
   if (!isLoopEnabled(env)) return ended(answer("disabled"))
@@ -242,11 +242,9 @@ export async function runLoopWorker(env, {
       outcome.steps[step.name] = read.result
     }
     if (stopped !== null) outcome.result = stopped
-    // Session start tells the person that this run went on beside a process it could not identify. A run that has something else to say leaves the
-    // empty records, so that the next one says it.
-    const sayUnknown = unknownOwner && stopped === null
-    await ended(sayUnknown ? { ...outcome, result: "owner_unknown" } : outcome)
-    if (sayUnknown) for (const file of emptyRecords) await removeEmptyRecord(file)
+    // Session start tells the person that this run went on beside a process it could not identify, whatever else the run has to say.
+    await ended(outcome, unknownOwner)
+    for (const file of emptyRecords) await removeEmptyRecord(file)
   } finally {
     clearTimeout(ceiling)
     await stop()

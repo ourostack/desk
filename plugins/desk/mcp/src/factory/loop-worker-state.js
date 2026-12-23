@@ -1,8 +1,9 @@
 // What the loop worker leaves behind about itself, and the mark a reset status file leaves.
 //
 // The worker's own outcome of every run is `status.json.loop.worker = { at, result, since }` (`since` is when the current result
-// started, so a worker busy for hours shows its age). When the status file cannot be written, the same three fields go to
-// `locks/loop-worker.state.json`. Both hold a code and two times, nothing else. The session-start line and the health record read them here.
+// started, so a worker busy for hours shows its age), with `owner_unknown: true` beside them when the run went on beside a process it could not
+// identify. When the status file cannot be written, the same fields go to
+// `locks/loop-worker.state.json`. Both hold a code, two times and that mark, nothing else. The session-start line and the health record read them here.
 //
 // A damaged `status.json` is moved aside by the reader as `status.json.corrupt-json-<n>` and read as empty; the run that sees it happen stops there.
 //
@@ -31,17 +32,17 @@ export function listStatusAside(root) {
   }
 }
 
-/** A stored `{ at, result, since }` that is well formed, or `null`. */
+/** A stored `{ at, result, since }`, with its `owner_unknown` mark if it has one, that is well formed, or `null`. */
 export function validWorker(value) {
   return isObject(value) && isTime(value.at) && isTime(value.since) && typeof value.result === "string" && RESULT_CODE.test(value.result)
-    ? { at: value.at, result: value.result, since: value.since }
+    ? { at: value.at, result: value.result, since: value.since, ...(value.owner_unknown === true ? { owner_unknown: true } : {}) }
     : null
 }
 
 /** The record for a run that ended with `result` at `at` (ISO): `since` stays while the result stays the same. */
-function nextWorker(previous, result, at) {
+function nextWorker(previous, result, at, unknownOwner) {
   const before = validWorker(previous)
-  return { at, result, since: before !== null && before.result === result && Date.parse(before.since) <= Date.parse(at) ? before.since : at }
+  return { at, result, since: before !== null && before.result === result && Date.parse(before.since) <= Date.parse(at) ? before.since : at, ...(unknownOwner ? { owner_unknown: true } : {}) }
 }
 
 function readFallback(root) {
@@ -61,11 +62,11 @@ export function readWorker(status, root) {
 }
 
 /** Writes the worker's outcome: into the status through `updateStatusImpl`, else into a small file. Never throws. */
-export async function recordWorker(env, root, result, at, updateStatusImpl) {
+export async function recordWorker(env, root, result, at, updateStatusImpl, unknownOwner = false) {
   try {
     await updateStatusImpl(env, (current) => {
       const loop = isObject(current.loop) ? current.loop : {}
-      return { ...current, loop: { ...loop, worker: nextWorker(loop.worker, result, at) } }
+      return { ...current, loop: { ...loop, worker: nextWorker(loop.worker, result, at, unknownOwner) } }
     })
     return
   } catch {
@@ -76,7 +77,7 @@ export async function recordWorker(env, root, result, at, updateStatusImpl) {
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
     const file = path.join(dir, WORKER_STATE_FILE)
     const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`
-    await fsp.writeFile(temporary, JSON.stringify(nextWorker(readFallback(root), result, at)), { mode: 0o600 })
+    await fsp.writeFile(temporary, JSON.stringify(nextWorker(readFallback(root), result, at, unknownOwner)), { mode: 0o600 })
     await fsp.rename(temporary, file)
   } catch {
     // Nowhere to write: the printed line is all there is.
