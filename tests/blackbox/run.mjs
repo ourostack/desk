@@ -16,6 +16,7 @@ import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptT
 import { hookContext, hookEntries, runHook } from "./lib/hooks.mjs"
 import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
+import { linuxProgress } from "./lib/progress.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -75,12 +76,14 @@ const KNOWN = {
 const results = [] // { repeat, host, id, area, ok, ms, error, known }
 const metrics = [] // { repeat, host, name, value, unit }
 const parity = [] // { id, ok, detail }
+const progress = linuxProgress(process.env)
 
 function knownReason(host, id) {
   return KNOWN[`${host}:${id}`] ?? KNOWN[`*:${id}`] ?? null
 }
 
 async function check(ctx, id, area, fn) {
+  progress("check_start", ctx, id)
   const nativeReceiptTrace = ctx.nativeReceiptTrace
   if (nativeReceiptTrace) nativeReceiptTrace.enterCase(ctx, id)
   const started = performance.now()
@@ -94,6 +97,7 @@ async function check(ctx, id, area, fn) {
     error = caught instanceof Error ? caught.message : String(caught)
   }
   const ms = performance.now() - started
+  progress("check_end", ctx, id)
   if (nativeReceiptTrace) nativeReceiptTrace.finishCase(ctx, id, ok)
   const known = knownReason(ctx.host, id)
   results.push({ repeat: ctx.repeat, host: ctx.host, id, area, ok, ms, error, known })
@@ -244,6 +248,7 @@ function resultPaths(response) {
 
 async function hostSession(options, host, repeat, shared) {
   const ctx = { host, repeat }
+  progress("install", ctx)
   if (shared.nativeReceiptTrace) ctx.nativeReceiptTrace = shared.nativeReceiptTrace
   const root = path.join(shared.tempRoot, `r${repeat}-${host}`)
   fs.mkdirSync(root, { recursive: true })
@@ -285,6 +290,7 @@ async function hostSession(options, host, repeat, shared) {
       await deskTools(ctx, world, session, shared, options)
       await bootScript(ctx, world)
     } finally {
+      progress("close_desk", ctx)
       const info = await session.close()
       metric(ctx, "desk_server_peak_rss_mib", session.rss.peakKiB / 1024, "MiB")
       await check(ctx, "desk_server.exits_on_stdin_close", "mcp", () => assert(!info.forced, `the server needed a signal to exit (${JSON.stringify(info)})`))
@@ -301,6 +307,7 @@ async function hostSession(options, host, repeat, shared) {
   })
 
   // Keep the warm caches for the next run.
+  progress("save_cache", ctx)
   if (options.cacheDir && !seeded.model) {
     for (const dir of [path.join(world.desk, ".state"), stateDir]) {
       if (copyTree(path.join(dir, "embedding-model"), path.join(options.cacheDir, "embedding-model"))) break
@@ -892,6 +899,7 @@ async function bootScript(ctx, world) {
 // ---- the browser server ----
 
 async function webServer(ctx, world, options) {
+  progress("start_web", ctx)
   const page = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html")
     response.end("<title>Blackbox page</title><button>Press me</button>")
@@ -942,6 +950,7 @@ async function webServer(ctx, world, options) {
       assertPlainError(await session.call("browser_context", { action: "explode" }), "bad action")
     })
   } finally {
+    progress("close_web", ctx)
     const info = await session.close()
     metric(ctx, "web_server_peak_rss_mib", session.rss.peakKiB / 1024, "MiB")
     await check(ctx, "desk_web.exits_on_stdin_close", "browser", () => assert(!info.forced, `desk-web needed a signal to exit (${JSON.stringify(info)})`))
@@ -1190,6 +1199,7 @@ async function warmUp(options, tempRoot) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
+  progress("setup")
   const tempRoot = makeTempRoot()
   const shared = { tempRoot, pluginsSource: options.plugins, tools: {}, surface: {}, hooks: {}, unpushed: {}, seeded: {}, startedAt: new Date().toISOString() }
   if (nativeReceiptTraceRequested(process.env)) shared.nativeReceiptTrace = new NativeReceiptCollector({ retainPassed: nativeStageTraceRequested(process.env) })
@@ -1202,6 +1212,7 @@ async function main() {
   let leftover = []
   try {
     // One untimed start first, so the first host measured does not alone pay for a cold machine (Node, Git and the disk cache).
+    progress("warm_up")
     await warmUp(options, tempRoot)
     for (let repeat = 1; repeat <= options.repeat; repeat++) {
       // Alternate the order so neither host always runs first on a cold machine.
@@ -1215,8 +1226,10 @@ async function main() {
       }
     }
   } finally {
+    progress("cleanup")
     leftover = await cleanup(tempRoot, options.keep)
   }
+  progress("report")
   parityChecks(shared, options.hosts)
   const summary = summarize(options, shared, performance.now() - started)
   if (shared.nativeReceiptTrace) {
@@ -1242,6 +1255,7 @@ async function main() {
   console.log(`Wrote ${base}.json and ${base}.md`)
   if (leftover.length) console.log(`Processes still running after cleanup: ${leftover.map((p) => p.pid).join(", ")}`)
   process.exitCode = summary.ok ? 0 : 1
+  progress("results_written")
 }
 
 await main()
