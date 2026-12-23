@@ -477,6 +477,17 @@ test("a finished review survives an upgrade, and two versions in turn leave it a
   assert.deepEqual([published.state, published.evaluator], ["published", work.source.evaluator], "the record names the version that did the review")
 }))
 
+test("a context an earlier Desk gave up after three refusals is reviewed again, once", (t) => scratch(async (base) => {
+  const w = await versioned(base, t, "3.2.9")
+  await approve(w)
+  await w.as("3.2.9")
+  await updateTaskContextState(w.env, STORE, w.job, (state) => ({ ...state, phase: "refused", record: null, refusals: 3 }))
+  assert.equal(await w.as("3.2.10"), "candidate")
+  assert.equal((await w.state()).refusals, undefined)
+  await approve(w)
+  assert.equal(await w.as("3.2.11"), "ready")
+}))
+
 test("work an older Desk left unfinished is taken by a newer one once, and never by an older one", (t) => scratch(async (base) => {
   const w = await versioned(base, t, "3.2.9")
   const by = async () => (await listContextWork(w.env, { store: STORE })).map((work) => work.source.evaluator.plugin_version)

@@ -422,7 +422,8 @@ async function prepareContextGroups(env, {
     const before = await stateOf(env, store, group.job)
     within()
     if (before?.basis === basis) { counts.unchanged += 1; return }
-    if (before !== null) {
+    // An earlier Desk gave a context up after three refusals and counted them in `refusals`. Desk no longer does, so that work is done again.
+    if (before !== null && !(before.refusals >= 3)) {
       // The input can be large, so it is read only when the state itself does not say who did the work, or when the card could not be looked up.
       let by = (before.record ?? before.candidate)?.evaluator
       const previous = by === undefined || taskCardStatus === "unavailable" ? await inputOf(env, store, before) : null
