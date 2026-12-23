@@ -286,7 +286,7 @@ function topFields(value) {
 
 // For the structural test: every allowed key carries a real check.
 export const __LABEL_SPECS__ = Object.freeze({
-  top: TOP,
+  top: TOP_V3,
   evaluator: EVALUATOR,
   stretch: { ...STRETCH, ...CAUGHT },
   stretchV2: { ...STRETCH_V2, ...CAUGHT },

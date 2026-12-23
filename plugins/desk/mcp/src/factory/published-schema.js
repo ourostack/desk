@@ -461,13 +461,16 @@ const topFields = (value) => ({
   ...(Object.hasOwn(value, "human_turns") ? { human_turns: humanTurnsField() } : {}),
 })
 
-// For the structural test: every allowed key carries a real check.
+// For the structural test and the consent question's test: every allowed key, the optional ones included, with its check.
 export const __PUBLISHED_SPECS__ = Object.freeze({
-  top: TOP,
+  top: topFields({ outcomes: [], human_turns: [] }),
   session: SESSION,
   plugin: PLUGIN,
   model: MODEL,
-  agent: AGENT,
+  agent: publishedAgentFields({ agent_type: "", requested_model: "" }),
+  tokens: LOCAL_SPECS.tokens,
+  counts: COUNTS_SPEC,
+  segment: LOCAL_SPECS.segment,
   pr: PR,
   commit: commitFields({ at_ms: 0 }, COMMIT),
   private: privateFields({ plugins: 0 }),
@@ -479,8 +482,8 @@ export const __PUBLISHED_SPECS__ = Object.freeze({
   intervalTool: intervalFields({ kind: "tool" }),
   intervalOther: intervalFields({ kind: "turn" }),
   intervalWaitV4: intervalFields({ kind: "human_wait" }, { v4: true }),
-  jobV4: publishedJobFields({}, { v4: true }),
-  prV4: prFieldsPublished({}, { v4: true }),
+  jobV4: publishedJobFields({ agents: [], segments: [] }, { v4: true }),
+  prV4: prFieldsPublished({ agent: 0, at_ms: 0 }, { v4: true }),
   stop: STOP_SPEC,
   outcome: OUTCOME,
   wait: WAIT,

@@ -26,6 +26,8 @@ import {
 } from "../../../../../plugins/desk/mcp/src/factory/published-schema.js"
 import { CATCH_POINTS, RETURN_REASONS, WAIT_CLASSES } from "../../../../../plugins/desk/mcp/src/factory/outcome.js"
 import { ENUMS, LIMITS } from "../../../../../plugins/desk/mcp/src/factory/schema.js"
+import { __LABEL_SPECS__ } from "../../../../../plugins/desk/mcp/src/factory/label-schema.js"
+import { CAPTURE_HOST_KEYS, CAPTURE_TOP_KEYS, CAPTURE_UNCOUNTED_KEYS } from "../../../../../plugins/desk/mcp/src/factory/capture-schema.js"
 import { normalizePublished } from "../../../../../plugins/desk/mcp/src/factory/pipeline/normalize.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -724,30 +726,55 @@ test("every field in every published level spec carries a check function", () =>
   assert.ok(Object.isFrozen(PUBLISHED_LIMITS))
 })
 
-// The operator's yes rests on the consent question, so every key that can carry a date or a time must be in the "What it publishes" part of it.
-// A key belongs here when its check accepts a date or a time of day, or when its name says it holds a time.
-test("the consent question names every date and time the published schema lets through", () => {
-  const FINISH_DAY = /from a private or internal desk, the UTC day each task finished/u
-  const OFFSETS = /when each step and each of your prompts happened, counted from the start of the session/u
-  const DISCLOSED = { duration_ms: /durations/u, window_ms: /durations/u, session_offset_ms: OFFSETS, offset_ms: OFFSETS, at_ms: OFFSETS, start_ms: OFFSETS, end_ms: OFFSETS, finished_on: FINISH_DAY }
-  const accepts = (field, value) => {
-    const errors = []
-    field.check(value, "", errors, {})
-    return errors.length === 0
-  }
-  const timed = new Set()
-  for (const spec of Object.values(__PUBLISHED_SPECS__)) {
-    for (const [name, field] of Object.entries(spec)) {
-      if (/_(?:ms|at|on|day|date|time)$/u.test(name) || ["2026-10-15", "08:30", "2026-10-15T08:30:00Z"].some((value) => accepts(field, value))) timed.add(name)
-    }
-  }
-  assert.deepEqual([...timed].sort(), Object.keys(DISCLOSED).sort(), "a new date or time key needs the consent question to name it")
+// The operator's yes rests on the consent question, so every key that can be published is listed here under the words that disclose it.
+// A new key fails until it is placed: under a phrase the question holds, or under PLAIN when it says nothing about the operator's work by itself.
+const PLAIN = "holds other keys, a format version, a basis or a reason code"
+const DISCLOSED = {
+  [PLAIN]: `top.schema top.session top.plugins top.models top.agents top.intervals top.counts top.refs top.jobs top.unavailable top.outcomes top.human_turns
+    refs.prs refs.commits refs.private job.basis job.transitions job.observed jobV4.basis jobV4.transitions jobV4.observed jobV4.finished_basis
+    model.tokens unavailable.field unavailable.reason intervalWaitV4.stop outcome.wait wait.censored humanTurn.basis
+    outcomeOptional.since outcomeOptional.returns outcomeOptional.returns_truncated label.top.schema label.top.evaluator label.top.stretches label.top.stops
+    label.top.unavailable label.evaluator.rubric capture.schema capture.basis capture.hosts capture.loop capture.host.unverified capture.host.not_counted
+    session.ended session.end_reason session.entrypoint`,
+  "how long things took": "session.duration_ms humanTurn.window_ms",
+  "when each step and each of your prompts happened, counted from the start of the session": `commit.at_ms prV4.at_ms jobV4.segments segment.start_ms segment.end_ms
+    segment.shared humanTurn.at_ms intervalTool.start_ms intervalTool.end_ms intervalOther.start_ms intervalOther.end_ms
+    intervalWaitV4.start_ms intervalWaitV4.end_ms label.stretch.start_ms label.stretch.end_ms label.stretchV2.start_ms label.stretchV2.end_ms
+    intervalTool.kind intervalOther.kind intervalWaitV4.kind`,
+  "how long your prompts and the replies were, as a size range": "humanTurn.prompt_class humanTurn.output_class",
+  "counts, such as tokens, errors and how many agent sessions this machine has": `model.requests private.prs private.commits private.plugins agent.n agent.parent
+    agent.agent_type jobV4.agents prV4.agent intervalTool.agent intervalOther.agent intervalWaitV4.agent
+    capture.host.on_disk capture.host.derived capture.host.held capture.host.frozen capture.host.pending capture.host.not_seen capture.host.not_in_a_desk`,
+  "the kinds of tools used and whether they worked": "intervalTool.tool intervalTool.outcome",
+  "the versions of the agent app, plugins and models": `session.host session.host_version plugin.name plugin.version model.id agent.model agent.requested_model
+    label.evaluator.plugin_version label.evaluator.model label.stretchV2.evaluator_version label.stop.evaluator_version`,
+  "the public pull requests and commits involved": "pr.repo pr.number commit.repo commit.sha prV4.repo prV4.number prV4.created",
+  "each task's status": "transition.to observed.status",
+  "whether you accepted or refused each task, the reason from a fixed list, and roughly how long you took to answer": `outcome.rev outcome.state outcome.verified
+    outcome.reason outcome.deliveries wait.class return.reason return.caught return.counts return.refusal return.refusal_verified outcomeOptional.returns_unreadable`,
+  "automated judgments of where time was wasted and why the agent stopped": `stop.end stop.asks stop.pending_agents
+    label.stretch.class label.stretch.waste label.stretch.mura label.stretch.muri label.stretch.evidence label.stretch.caught
+    label.stretchV2.class label.stretchV2.waste label.stretchV2.mura label.stretchV2.muri label.stretchV2.evidence label.stretchV2.confidence label.stretchV2.caught
+    label.stop.wait label.stop.why label.stop.confidence`,
+  "random IDs that link one machine's sessions and tasks together": "session.id job.job jobV4.job outcome.job label.top.job label.top.session",
+  "If the repository that holds your desk is private or internal, it also publishes the UTC day each task finished": "jobV4.finished_on",
+  "task times counted from when the task was created": "job.session_offset_ms jobV4.session_offset_ms transition.offset_ms observed.offset_ms",
+}
+
+test("the consent question accounts for every key the published facts, labels and capture record can hold", () => {
+  const levels = (specs, prefix = "") => Object.entries(specs).flatMap(([level, spec]) => Object.keys(spec).map((key) => `${prefix}${level}.${key}`))
+  const { counts, tokens, ...facts } = __PUBLISHED_SPECS__
+  assert.ok(Object.keys(counts).length > 0 && Object.keys(tokens).length > 0, "these two levels hold only counts, so their keys need no line")
+  const published = [...levels(facts), ...levels(__LABEL_SPECS__, "label."), ...CAPTURE_TOP_KEYS.map((key) => `capture.${key}`),
+    ...[...CAPTURE_HOST_KEYS, ...CAPTURE_UNCOUNTED_KEYS].map((key) => `capture.host.${key}`)]
+  const listed = Object.values(DISCLOSED).flatMap((keys) => keys.split(/\s+/u))
+  assert.deepEqual(listed.toSorted(), published.toSorted(), "place a new key under the words of the consent question that disclose it, and add the words if there are none")
   const details = readFileSync(path.join(here, "../../../../../plugins/desk/skills/session-start/details.md"), "utf8")
   const question = details.split(/\r?\n/u).find((line) => line.startsWith("1. Ask this:"))
-  const [published, never] = question.split("What it publishes:")[1].split("What it never publishes:")
-  for (const [name, phrase] of Object.entries(DISCLOSED)) assert.match(published, phrase, name)
-  assert.doesNotMatch(never.split(". ")[0], /\b(?:dates?|times?|days?)\b/u, "the question never denies a date or time it publishes")
-  assert.match(question, /work out which days and hours you work/u)
+  const [said, denied] = question.split("What it never publishes:")
+  for (const phrase of Object.keys(DISCLOSED)) if (phrase !== PLAIN) assert.ok(said.includes(phrase), phrase)
+  assert.doesNotMatch(denied.split(". ")[0], /\b(?:dates?|times?|days?|your name)\b/u, "the question never denies what is published")
+  assert.match(denied, /work out which days and hours you work/u)
 })
 
 // --- per-worker bindings: jobs[].agents and refs.prs[].agent ---------------
