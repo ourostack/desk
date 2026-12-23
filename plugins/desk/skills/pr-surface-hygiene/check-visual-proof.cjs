@@ -58,14 +58,15 @@ function checkVisualProof(body, visualChange = "unknown", draft = false) {
   if (typeof body !== "string") throw coded("usage", "PR body must be a string", TypeError);
   validateClassification(visualChange);
   const visible = visibleBody(body);
-  const reasons = [...visible.matchAll(/^No visual change:[ \t]*(.*)$/gmu)].map((match) => match[1].trim());
+  // Ignore Markdown emphasis and list, quote and heading prefixes only when looking for blockers.
+  const markers = visible.replace(/[*_~]/gu, "").replace(/^(?:[ \t>#+-]|\d+[.)][ \t]|\[[ xX]\][ \t])+/gmu, "");
   const visibleChange = visualChange === "yes" || visualChange === "pr-ci-only";
-  if (visibleChange && reasons.length) {
+  if (visibleChange && /^No visual change:/imu.test(markers)) {
     return { ok: false, code: "visual-change-contradicts-reason", message: "A visible change cannot use No visual change; capture the changed surface with safe data." };
   }
 
   // An image elsewhere in the body cannot discharge an outstanding capture.
-  const pending = visible.match(/^ {0,3}Visual proof pending\b/gimu);
+  const pending = markers.match(/^Visual proof pending\b/gimu);
   if (pending) {
     if (draft === true && visualChange === "pr-ci-only" && pending.length === 1 && namesPendingCapture(body)) {
       return { ok: true, message: "Draft only. Replace the note with an inline capture from this PR's CI run before review." };
@@ -85,6 +86,7 @@ function checkVisualProof(body, visualChange = "unknown", draft = false) {
   if (inlineImage || htmlImage || referenceImage) {
     return { ok: true, message: "Inline image present; review its rendered content, privacy and relevance before publication." };
   }
+  const reasons = [...visible.matchAll(/^No visual change:[ \t]*(.+)$/gmu)].map((match) => match[1].trim());
   const reason = reasons.find((value) => !/^(?:<|\[|todo\b|tbd\b|n\/a\b|none\b|reason\b)/iu.test(value) && value.split(/\s+/u).length >= 3);
   if (reason && !visibleChange) {
     return { ok: true, message: "No visual change reason present; review its accuracy against the full diff before publication." };

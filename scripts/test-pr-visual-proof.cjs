@@ -137,6 +137,27 @@ test("Readiness needs the image in place of the pending note, even while the PR 
   assert.equal(run(reason, "pr-ci-only").status, 1);
 });
 
+test("Markdown formatting cannot hide a pending note next to an image", () => {
+  for (const note of [
+    `- ${pending}`, `> ${pending}`, `1. ${pending}`, `- [ ] ${pending}`,
+    pending.replace("Visual proof pending:", "**Visual proof pending:**"),
+    pending.replace("Visual proof pending", "__Visual proof pending__"),
+  ]) {
+    assert.equal(run(`${image}\n\n${note}`, "yes").status, 1, note);
+    assert.equal(run(note, "pr-ci-only", ["--draft"]).status, 1, note);
+  }
+  const examples = `<!-- ${pending} -->\n\`${pending}\`\n\n    ${pending}\n\n~~~md\n- ${pending}\n~~~`;
+  assert.equal(run(`${examples}\n\n${image}`, "yes").status, 0);
+});
+
+test("A rendered nonvisual claim contradicts both a draft note and visible proof", () => {
+  for (const claim of [` ${reason}`, `  ${reason}`, `   ${reason}`, `- **${reason}**`]) {
+    assert.equal(run(`${pending}\n\n${claim}`, "pr-ci-only", ["--draft"]).status, 1, claim);
+    assert.equal(run(`${image}\n\n${claim}`, "yes").status, 1, claim);
+  }
+  assert.equal(run(`${pending}\n\n    ${reason}`, "pr-ci-only", ["--draft"]).status, 0);
+});
+
 test("A saved pending note needs both a trusted classification and a draft event, never a ready transition", () => {
   const args = ["--visual-change", "pr-ci-only"];
   const opened = { action: "opened", pull_request: { draft: true, body: pending } };

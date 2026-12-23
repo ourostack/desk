@@ -57,7 +57,7 @@ List only items that are in the same repo, could have been part of this diff and
 
 ## PSH-008 — use the repo's template and convention
 
-Before opening any PR, look for a template (`.github/PULL_REQUEST_TEMPLATE.md`, `.github/PULL_REQUEST_TEMPLATE/*.md`, a root or `docs/` `pull_request_template.md`, or the host's equivalent) and read the last two or three merged PRs, which show the real convention; if the operator has written PRs in the repo, mirror theirs. Never invent sections (`## Problem`, `## Background`, `## Validation`) where a template or convention exists. Without either, a short `## What` and `## Why` is the safe default. Fill every section the template has, with no placeholders; if you can't tell what a section wants, read how recent merged PRs filled it. A demo or screenshot section gets before and after captures from a working build whenever the change is something a person sees ([`visual-proof`](../visual-proof/SKILL.md)); PSH-010 is the gate.
+Before opening any PR, look for a template (`.github/PULL_REQUEST_TEMPLATE.md`, `.github/PULL_REQUEST_TEMPLATE/*.md`, a root or `docs/` `pull_request_template.md`, or the host's equivalent) and read the last two or three merged PRs, which show the real convention; if the operator has written PRs in the repo, mirror theirs. Never invent sections (`## Problem`, `## Background`, `## Validation`) where a template or convention exists. Without either, a short `## What` and `## Why` is the safe default. Fill every section the template has, with no placeholders; if you can't tell what a section wants, read how recent merged PRs filled it. A demo or screenshot section gets before and after captures from a working build whenever the change is something a person sees ([`visual-proof`](../visual-proof/SKILL.md)). Only for the draft exception in PSH-010, point that section to the opening note until you can add the captures.
 
 ## PSH-009 — one body for human and agent readers
 
@@ -107,13 +107,13 @@ Adapted from Tim Clem's [`pr-author`](https://github.com/tclem/dotfiles/blob/mai
 
 Before you open a pull request, change its body, mark it ready or ask anyone to review it, ask yourself: would Tim Clem approve the shape of this PR? Tim is the engineer whose [Copilot instructions](https://github.com/tclem/dotfiles/tree/main/copilot) PSH-012 and the rules below adapt. Run the check yourself on the current diff and saved body and fix what fails before going on; it is your gate, so never wait for the operator to run it. It passes when:
 
-1. The body passes PSH-012, fills the repository's template (PSH-008) and carries visual proof where a person sees the change (PSH-010).
+1. The body passes PSH-012, fills the repository's template (PSH-008) and meets PSH-010 for the action you're taking. Its pending note covers only opening or updating a qualifying draft.
 2. Every new or changed test catches a concrete regression and fails with the fix reverted ([`evidence-discipline`, "A test earns its place"](../evidence-discipline/SKILL.md#a-test-earns-its-place)).
 3. A fix changes the one place the invariant broke, with no backstop stacked on it ([`runtime-symptom-investigation`, "Fix the one place it broke"](../runtime-symptom-investigation/SKILL.md#fix-the-one-place-it-broke)).
 4. Every review thread has a reply backed by evidence, and only threads the evidence settles are resolved ([`pr-feedback-on-own-pr`, "Each review item is a hypothesis"](../pr-feedback-on-own-pr/SKILL.md#each-review-item-is-a-hypothesis)).
 5. Required checks are green on a head that includes the current base branch.
 
-Items 1 to 4 hold before the PR is opened or its body changes. Item 5 holds before it is marked ready, sent to a reviewer or merged by hand; auto-merge already waits for it. Where required checks start only once a pull request is ready, mark it ready and ask for review as soon as items 1 to 4 hold; item 5 then holds before it merges. If the merge also needs a result those checks don't enforce, such as a named test passing on its first attempt, ask the reviewer to approve only after reading it. The check adds no signature or AI credit line: credit stays with the person (`plain-language`).
+Items 1 to 4 hold before the PR is opened or its body changes. Item 5 holds before it is marked ready, sent to a reviewer or merged by hand; auto-merge already waits for it. Where required checks start only once a pull request is ready, mark it ready and ask for review as soon as items 1 to 4 hold for review, including the real capture for any visible change; item 5 then holds before it merges. If the merge also needs a result those checks don't enforce, such as a named test passing on its first attempt, ask the reviewer to approve only after reading it. The check adds no signature or AI credit line: credit stays with the person (`plain-language`).
 
 ## PSH-014 — a public repository never tells a real person's story
 
