@@ -1,0 +1,1 @@
+If Agency removes the session plugin while Desk waits for the workspace, Desk can now load a verified release in the same session. When no runtime is available, `desk_doctor` reports the failure without claiming Desk is ready, and writes stay blocked.

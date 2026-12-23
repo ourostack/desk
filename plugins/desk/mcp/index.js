@@ -245,12 +245,12 @@ export async function main({
   let frontDoor = null
   let handshakeMs = null
   // What a later check needs to load a newer runtime the way the first load did; set by the first load.
-  const refreshLoad = { options: null, pinned: false, ensureNewestRelease: null }
+  const refreshLoad = { options: null, pinned: false }
   const log = (line) => stderr.write(`[desk-mcp] ${line}\n`)
   // A long-running server (a host keeps one per project folder for days) loads the newest release again in the background and swaps it in between calls: see runtime-swap.js. Only the shipped importer takes part, and a pinned source is never swapped.
   const runtimeRefresher = injectedRefresher !== undefined ? injectedRefresher
     : runtimeImporter === importRuntimeServer || newestRelease !== undefined
-      ? createRuntimeRefresher({ env: plainEnv, log, prepare: ({ running }) => prepareNewerRuntime({ running, refreshLoad, mcpRoot, homeDir, env: plainEnv, newestRelease, launchPluginVersion }) })
+      ? createRuntimeRefresher({ env: plainEnv, log, prepare: ({ running }) => prepareNewerRuntime({ running, refreshLoad }) })
       : null
   session = createDeskSession({
     runtimeRefresher,
@@ -267,13 +267,17 @@ export async function main({
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
     // Root and activation resolution read files: they run on the admission worker, never on the thread that answers the host.
-    resolveInputs: () => resolveRunner.run({
-      kind: "resolve",
-      input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy },
-    }),
+    resolveInputs: async () => {
+      // Keep the release loader from the first admission attempt. The host can prune this plugin while Desk waits for its root.
+      if (runtimeImporter === importRuntimeServer) newestRelease ??= (await import("./src/runtime/newest-release.js")).ensureNewestRelease
+      return resolveRunner.run({
+        kind: "resolve",
+        input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy },
+      })
+    },
     setupDiagnostic: (error) => createSetupDiagnostic({ pathsTried: error.tried, bindingPath: claudeBindingPath(env) }),
     loadRuntime: (activation, { onPhase }) => {
-      const options = { onPhase, activation, env: plainEnv, homeDir, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, newestRelease, fallbackWorkerUrls, refreshLoad }
+      const options = { onPhase, activation, env: plainEnv, homeDir, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, newestRelease, fallbackWorkerUrls, launchPluginVersion }
       refreshLoad.options = options
       refreshLoad.pinned = activation.sourceIdentity != null || activation.runtimeCacheDir != null
       return loadNewestOrCached(options)
@@ -388,21 +392,14 @@ function deferPackVerification() {
   return { ok: true, deferred: true, manifest: null, archiveEntries: [] }
 }
 
-async function loadEnsureNewestRelease({ newestRelease, refreshLoad }) {
-  if (newestRelease !== undefined) return newestRelease
-  refreshLoad.ensureNewestRelease ??= (await import("./src/runtime/newest-release.js")).ensureNewestRelease
-  return refreshLoad.ensureNewestRelease
-}
-
 // Desk's tools run the newest release when the release channel is ahead of the copy that launched this server (src/runtime/newest-release.js): the server loads a copy of the newer `mcp` folder and falls back to this one, and says so, when that cannot finish in its budget or the copy will not load. Only the shipped importer takes part, and a pinned source or runtime cache (an activation config) is never swapped.
 async function loadNewestOrCached(options) {
-  const { activation, env, homeDir, mcpRoot, runtimeImporter, newestRelease, refreshLoad } = options
+  const { activation, env, homeDir, mcpRoot, newestRelease, launchPluginVersion } = options
   const cached = () => loadRuntime(options)
-  if ((runtimeImporter !== importRuntimeServer && newestRelease === undefined) || activation.sourceIdentity != null || activation.runtimeCacheDir != null) return cached()
-  const ensure = await loadEnsureNewestRelease({ newestRelease, refreshLoad })
+  if (newestRelease === undefined || activation.sourceIdentity != null || activation.runtimeCacheDir != null) return cached()
   const pluginRoot = path.resolve(mcpRoot, "..")
-  const release = await ensure({ env, pluginRoot, running: deskVersion({ DESK_PLUGIN_ROOT: pluginRoot }), homeDir })
-  const withRelease = (loaded, { state, running, latest, reason }) => ({ ...loaded, runtimeStatus: { ...loaded.runtimeStatus, newest_release: { state, plugin_copy: running, newest: latest, reason } } })
+  const release = await newestRelease({ env, pluginRoot, running: deskVersion({ DESK_PLUGIN_ROOT: pluginRoot }), homeDir })
+  const withRelease = (loaded, { state, running, latest, reason }) => ({ ...loaded, runtimeStatus: { ...loaded.runtimeStatus, newest_release: { state, plugin_copy: running === null ? launchPluginVersion : running, newest: latest, reason } } })
   if (release.state !== "loaded") return withRelease(await cached(), release)
   options.onPhase("loading_newest_release")
   const newer = await loadRuntime({ ...options, mcpRoot: release.mcpRoot })
@@ -411,13 +408,13 @@ async function loadNewestOrCached(options) {
 }
 
 // A newer runtime, loaded beside the serving one for runtime-swap.js: the newest release's copy, restored and imported as the first load does. `running` is the version serving now. Every outcome other than a loaded runtime leaves the serving one in place and says why.
-async function prepareNewerRuntime({ running, refreshLoad, mcpRoot, homeDir, env, newestRelease, launchPluginVersion }) {
+async function prepareNewerRuntime({ running, refreshLoad }) {
   // The session checks only once a runtime is serving, so the first load has set these.
   const options = refreshLoad.options
   if (refreshLoad.pinned) return { state: "not_applicable", reason: "this session pins its runtime source" }
-  const ensure = await loadEnsureNewestRelease({ newestRelease, refreshLoad })
+  const { mcpRoot, homeDir, env, newestRelease, launchPluginVersion } = options
   const pluginRoot = path.resolve(mcpRoot, "..")
-  const release = await ensure({ env, pluginRoot, running, homeDir })
+  const release = await newestRelease({ env, pluginRoot, running, homeDir })
   if (release.state === "not_applicable") return { state: "not_applicable", reason: release.reason }
   if (release.state === "current") return { state: "current", latest: release.latest }
   if (release.state === "fell_back") return { state: "failed", latest: release.latest, reason: release.reason }

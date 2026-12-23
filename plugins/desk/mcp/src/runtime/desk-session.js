@@ -1333,7 +1333,7 @@ export function createDeskSession(deps) {
     }
     const admitted = withAdmission(payload, snapshot)
     const identity = servingIdentity()
-    const summary = identity.plugin_manifest === "missing"
+    const summary = identity.plugin_manifest === "missing" && snapshot.state === "ready"
       ? `${admitted.summary}\n\nPlugin manifest\n  The serving Desk ${identity.plugin.version} stays ready in memory, though plugin.json is gone from disk; runtime refresh replaces it with a complete release copy on the next check.`
       : admitted.summary
     return jsonResult({
