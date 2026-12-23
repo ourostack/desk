@@ -870,7 +870,7 @@ export async function prepareContextPublication(env, { store, plan, client, ref,
 export async function saveContextSent(env, store, items, pr) {
   for (const item of items) await changePublication(env, store, item.job, (fields) => ({
     ...fields, pr, sent_sha: item.retract ? null : item.sha, sent_basis: item.basis, sent_delete: item.retract === true,
-  }), { sent_asked: items.length === 1 ? item.asked ?? null : null })
+  }), { sent_asked: items.length === 1 ? item.asked : null })
 }
 
 export async function saveContextRefused(env, store, plan, code) {
