@@ -1827,6 +1827,29 @@ function stageIdenticalTracked(git, target, stderr) {
 }
 
 /**
+ * A move stopped part way can leave a staged rename whose files were put back: the index holds the destination, the
+ * working tree still holds the source with exactly `head`'s bytes, and the destination is gone from disk. Nobody's work
+ * lives in the working tree for it, yet every catch-up refuses the stale entry. The index is first kept whole as a commit
+ * under `refs/desk/abandoned-index/`, then only those renames are put back to `head`. Returns how many it put back.
+ */
+function clearAbandonedMoves(git, head) {
+  const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
+  const fields = git(["diff", "--cached", "-M", "--name-status", "-z", head]).stdout.split("\0")
+  const lines = []
+  for (let at = 0; at < fields.length - 1; at += fields[at].startsWith("R") ? 3 : 2) {
+    const [status, from, to] = fields.slice(at, at + 3)
+    if (!status.startsWith("R") || existsSync(path.join(top, to))) continue
+    const [mode, , sha] = git(["ls-tree", "--full-tree", head, "--", from]).stdout.split(/\s/u)
+    if (sha !== git(["hash-object", "--path", from, "--", path.join(top, from)]).stdout.trim()) continue
+    lines.push(`${mode} ${sha}\t${from}`, `0 ${"0".repeat(sha.length)}\t${to}`)
+  }
+  if (lines.length === 0) return 0
+  const kept = git(["commit-tree", git(["write-tree"]).stdout.trim(), "-p", head, "-m", "desk: index before clearing abandoned staged moves"]).stdout.trim()
+  const saved = kept !== "" && git(["update-ref", `refs/desk/abandoned-index/${Date.now()}`, kept]).status === 0
+  return saved && git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status === 0 ? lines.length / 2 : 0
+}
+
+/**
  * Moves the checkout with its upstream only when both name the same branch. A checkout on another branch (a worktree on a
  * feature branch that tracks the default branch) keeps its branch: moving it would move the work it holds.
  */
@@ -1854,8 +1877,11 @@ function catchUp({ git, upstream, head, target }) {
     moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   }
   // `git read-tree -m -u` stops at the first file it refuses, so resolve identical tracked/untracked files until none remain.
-  while (moved.status !== 0 && (stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0)) {
-    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+  for (let cleared = false; moved.status !== 0; moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)) {
+    if (stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0) continue
+    // Once only: a move still refused after clearing is stopped by someone's work.
+    if (cleared || clearAbandonedMoves(git, head) === 0) break
+    cleared = true
   }
   if (moved.status !== 0) {
     const named = [...moved.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
