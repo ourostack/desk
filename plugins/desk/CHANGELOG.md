@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1437 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1335, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1436 — 2026-12-23
 
 When a person gives an agent hours for a piece of work, the agent now uses them. Work called finished isn't, while something it rests on is untried: the agent tries it for real, fixes what fails, then stops. An agent checking on that work holds it to the same bar and sends it back. Finished work still ends at once.
