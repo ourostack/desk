@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1453 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1346, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1452 — 2026-12-23
 
 When a PR's own CI is the only approved way to produce its entire visible result, you can open a draft with a note naming the capture to add. Replace the note with the real image from that run before requesting review or marking the PR ready. Other visible changes still need proof before opening.
