@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1464 — 2026-12-23
+
+Agents now keep the operator's machines and network out of public repositories. [`pr-surface-hygiene`](skills/pr-surface-hygiene/SKILL.md) PSH-014 covered people only, so incident reports still listed LAN and tailnet addresses, root SSH targets, key fingerprints and vault item names. It now says to leave those out, what to write instead, and to replace a comment rather than edit it, because an edit keeps the old text in its history.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1463 — 2026-12-23
 
 The question Desk asks before it contributes to the factory now says everything a yes publishes. It used to say that names, dates and times of day are never published. In fact the store shows the GitHub account's profile name, the day each task finished, when each prompt was sent and whether you accepted each task, and anyone may be able to work out your working hours from it. A new published field now fails a test until the question accounts for it.
