@@ -424,6 +424,8 @@ async function cardFixture() {
   f.facts.jobs[0].job = job
   f.facts.outcomes[0].job = job
   f.entries[0].localJobs = [{ local: job, published: job }]
+  // Fixed answers: a real Git that takes over two seconds, as it can on a loaded Windows runner, leaves the card "unavailable".
+  Object.assign(f.options, { readRemote: () => remote, resolveIdentity: ({ track, slug }) => ({ track, slug }) })
   return { ...f, job, card, original }
 }
 async function withFsFault(t, overrides, body, target = fsNative) {
