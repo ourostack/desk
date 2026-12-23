@@ -2038,6 +2038,49 @@ test("a successor's successor still warns that the first session may have seen t
   assert.match(out.wakes[0].message, new RegExp(`Session ${DRAIN.session} may already have seen`, "u"))
 })
 
+// Shepherd never resumes a session whose history is over its resume cap, and refuses the wake without sending it (`stoppedReason` in its wakes.mjs).
+const OVER_CAP = `session "Drain: acme/widgets" (${DRAIN.session.slice(0, 8)}) history is over the 500 MB resume cap`
+
+test("a drain whose session is over the resume cap is gone on its first refused wake, and a fresh successor gets the waiting events with no warning", async () => {
+  const w = await refusedWakes([0], [OVER_CAP])
+  matches(w.state(), { targetGone: { session: DRAIN.session, error: /resume cap/u } })
+  assert.equal(w.state().targetGone.unconfirmed, undefined, "Shepherd did not send the refused wake")
+  assert.deepEqual(w.state().pending.map((event) => event.number), [2])
+  const session = randomUUID()
+  const launches = []
+  const start = (args) => launchSuccessor(args, { readSetup: () => setup, env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn: (_program, argv) => {
+    launches.push(argv)
+    return { status: 0, stdout: JSON.stringify({ session_id: session }) }
+  } })
+  replied(session)
+  assert.equal(recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + MINUTE, start }).changed, true)
+  // A new session whose only history is the drain's brief: Shepherd's `create` opens a fresh session and sends just the prompt, so nothing of the oversize history is copied.
+  assert.equal(launches.length, 1)
+  assert.equal(launches[0][0], "create")
+  assert.equal(launches[0][launches[0].indexOf("--prompt") + 1], successorKickoff({ repo: DRAIN.repo, predecessor: DRAIN.session, account: "maintainer" }))
+  assert.deepEqual(launches[0].filter((arg) => arg.startsWith("--")), ["--project", "--name", "--prompt", "--mode", "--model", "--reasoning-effort", "--context-tier", "--why", "--json"])
+  const out = await w.poll(NOW + 2 * MINUTE)
+  assert.equal(out.wakes[0].session, session)
+  assert.deepEqual(out.wakes[0].events.map((event) => event.number), [2])
+  assert.doesNotMatch(out.wakes[0].message, /may already have seen/u)
+  assert.equal(w.state().pending.length, 0)
+})
+
+test("an over-cap refusal after history_preserved ones still warns the successor, since those sends' delivery is unknown", async () => {
+  const w = await refusedWakes([0, 7], [UNRESUMABLE, OVER_CAP])
+  matches(w.state(), { targetGone: { session: DRAIN.session, unconfirmed: DRAIN.session, error: /resume cap/u } })
+  recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 8 * MINUTE, start: () => replied("bbbbbbbb-2222-3333-4444-555555555555") })
+  assert.match((await w.poll(NOW + 9 * MINUTE)).wakes[0].message, new RegExp(`Session ${DRAIN.session} may already have seen`, "u"))
+})
+
+test("only the over-cap refusal skips the history_preserved streak: one history_preserved refusal or a size warning gives nothing up", async () => {
+  for (const [error, gone] of [[UNRESUMABLE, false], ["its history is 480 MB (approaching the 500 MB resume cap)", false], [OVER_CAP, true], [`its history is 616 MB, over the 500 MB resume cap`, true]]) {
+    const w = await refusedWakes([0], [error])
+    assert.equal(Boolean(w.state().targetGone), gone, error)
+  }
+  matches((await refusedWakes([0, 7, 15])).state(), { targetGone: { error: /3 wakes in a row over 15m/u } })
+})
+
 // Bot body edits. The fake GitHub keeps one edit history per issue in `w.hist[number]`, answers `editPage` one page at a time in
 // either order and keeps the GraphQL quota in virtual windows of an hour: nothing sleeps and no real quota is spent.
 const BOT = "github-actions[bot]"
