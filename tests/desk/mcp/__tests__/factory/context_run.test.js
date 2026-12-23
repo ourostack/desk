@@ -1272,6 +1272,18 @@ test("a context step that crashed after claiming is taken over the same day, and
   assert.deepEqual([work.state.run, work.state.phase], [null, "privacy"])
 })
 
+test("a context step says it took work over from an unidentified process only once the work is its own", async () => {
+  const f = await fixture()
+  const run = { step: "other-step", host: hostname(), pid: 4242, start: "then", at: NOW }
+  await updateTaskContextState(f.env, STORE, "1".padStart(32, "0"), (state) => ({ ...state, run }))
+  let said = 0
+  const options = { ...f.options, alive: () => true, startOf: async () => null, onUnknownOwner: () => { said += 1 } }
+  assert.equal((await runner.runTaskContextStep(f.env, { ...options, findAgentCli: () => null })).result, "no_agent_cli")
+  assert.equal(said, 0, "nothing was taken over")
+  assert.equal((await runner.runTaskContextStep(f.env, options)).result, "context_ran")
+  assert.equal(said, 1)
+})
+
 test("a context run that meets the usage limit costs no attempt, holds the next launch, and runs later the same day", async () => {
   const f = await fixture()
   const limited = { ...f.options, runHeadless: async () => ({ state: "quota_reached", cost_usd: null }) }

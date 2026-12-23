@@ -34,12 +34,10 @@ export async function asStep({ host, startOf, clock }, work) {
 export const claimIn = (value) => (typeof value?.step === "string" ? value : null)
 
 /**
- * Whether the step that wrote `claim` is seen to be running. A claim whose owner is `unknown` (`ownerState`) does not stand: `onUnknownOwner` hears
- * of it and the work is taken over. Should both run, the one that lost its claim leaves the other's record alone.
+ * Whether the step that wrote `claim` is `running`, has `ended`, or is `unknown` (`ownerState`). Only `running` holds the work. Whoever takes it over
+ * from an `unknown` one calls `onUnknownOwner` once the claim is its own. Should both run, the one that lost its claim leaves the other's record alone.
  */
-export async function claimStands(claim, { onUnknownOwner, ...seams }) {
-  if (claim.pid === process.pid) return stepsHere.has(claim.step)
-  const state = await ownerState(claim, seams)
-  if (state === "unknown") onUnknownOwner?.()
-  return state === "running"
+export async function claimState(claim, seams) {
+  if (claim.pid === process.pid) return stepsHere.has(claim.step) ? "running" : "ended"
+  return ownerState(claim, seams)
 }

@@ -14,7 +14,7 @@
 //     every run.
 //   - Steps may run at the same time. A step claims a job by writing down which step runs it, in the one compare and swap that also reads
 //     it, so one step runs it and the others pass on. The claim goes with the outcome: a step that ended without one holds nothing, and
-//     the next step takes its job over at once, judged by whether that process still runs (`claimStands`). A job labeled between a step's sweep and its
+//     the next step takes its job over at once, judged by whether that process still runs (`claimState`). A job labeled between a step's sweep and its
 //     claim has no brief left, so it is not run again. The day's counts are added to what the status says then.
 //   - No number of runs a day is too many. A run told that the subscription's usage limit is reached stops the step as `quota_reached`, costs its
 //     job no attempt, and holds the next launches for half an hour. A runaway is held too (`launch-guard.js`): `launch_burst` stops the step, and a job that keeps being
@@ -106,7 +106,7 @@ import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { recordStep } from "./loop-status.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
-import { CLAIM_SEAMS, asStep, claimIn, claimStands } from "./run-claim.js"
+import { CLAIM_SEAMS, asStep, claimIn, claimState } from "./run-claim.js"
 
 const MAX_ATTEMPTS = 3
 // The step starts no run that could end after this long since it started, plus the facts scan its caller granted (`extendDeadline`).
@@ -378,13 +378,15 @@ async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, plu
       continue
     }
     // The run is claimed and counted before it starts, so another step passes on and a throw or a killed worker never leaves an uncounted run.
-    const ended = known?.run !== undefined && !(await claimStands(known.run, impl)) ? known.run.step : undefined
+    const owner = known?.run === undefined ? null : await claimState(known.run, impl)
+    const ended = owner === null || owner === "running" ? undefined : known.run.step
     mine = await claimNow()
     const earlier = await save(entry.job, ended)
     if (earlier === null) {
       ledger.deferred += 1
       continue
     }
+    if (owner === "unknown") impl.onUnknownOwner?.()
     // With a `reason`, the attempt is given back for a failure that must be seen.
     const takeBack = (reason) => {
       const back = reason === undefined ? earlier : { ...earlier, given_back: { count: (earlier.given_back?.count ?? 0) + 1, reason } }
