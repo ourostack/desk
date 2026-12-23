@@ -814,6 +814,12 @@ export async function prepareContextPublication(env, { store, plan, client, ref,
   const items = []
   const suspects = []
   const pending = []
+  // A withdrawal goes through this too: one the store keeps refusing must not be sent for ever, nor keep the other jobs from their turn.
+  const send = async (state, item, current) => {
+    const asked = askedOf(item, { current, facts, permissions, rules })
+    if (state.refused?.asked === asked) await publicationStatus(env, store, { code: state.refused.code })
+    else (pending.length === 0 && state.refused?.asked === null ? suspects : items).push({ ...item, asked })
+  }
   if (Number.isSafeInteger(pendingPr)) {
     for (const job of (await listTaskContextJobs(env, store)).slice(0, CARD_LIMIT)) {
       const state = await stateOf(env, store, job)
@@ -836,11 +842,11 @@ export async function prepareContextPublication(env, { store, plan, client, ref,
     }
     if (withdrawn) {
       if (!direct || state.published_sha === null) continue
-      if (current === state.published_sha) items.push({
+      if (current === state.published_sha) await send(state, {
         name: `context/${state.job}.json`, path: `context/${state.job}.json`, job: state.job, basis: state.basis,
-        bytes: Buffer.alloc(0), sha: null, context: true, retract: true,
-      })
-      else if (current === undefined) await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: null, sent_sha: null, sent_basis: null, sent_delete: false, pr: null }))
+        bytes: Buffer.alloc(0), sha: null, context: true, retract: true, source_files: [],
+      }, current)
+      else if (current === undefined) await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: null, sent_sha: null, sent_basis: null, sent_delete: false, pr: null }), { refused: null })
       continue
     }
     const item = groups === null ? plan.ready.find((candidate) => candidate.job === state.job)
@@ -852,11 +858,7 @@ export async function prepareContextPublication(env, { store, plan, client, ref,
     if (current === item.sha) {
       await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: item.sha, pr: null }), { refused: null })
     } else if (current !== undefined && current !== state.published_sha) await publicationStatus(env, store, { code: "context_collision" })
-    else {
-      const asked = askedOf(item, { current, facts, permissions, rules })
-      if (state.refused?.asked === asked) await publicationStatus(env, store, { code: state.refused.code })
-      else (pending.length === 0 && state.refused?.asked === null ? suspects : items).push({ ...item, asked })
-    }
+    else await send(state, item, current)
   }
   if (items.length > 0) return items.slice(0, 8)
   // The store refuses a pull request, not a file. Jobs refused together go again one at a time, so only the one it objects to stays back.

@@ -482,6 +482,40 @@ test("jobs refused together go again one at a time, so only the one the store ob
   assert.equal(refused, 2, "once with the others and once alone, then not again")
 }))
 
+test("a withdrawal the store keeps refusing is not sent for ever, and another job's withdrawal still goes", () => scratch(async (base) => {
+  const w = await onlyContextLeft(base)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await addJob(w, 1)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  await approve(w)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  assert.equal(contexts(w.hub.mainFiles()).length, 2)
+  await fs.writeFile(path.join(w.desk, "_meta", "factory-context.json"), json({ schema_version: 1, stores: { [STORE]: false } }))
+  const bad = `context/${w.job}.json`
+  let refused = 0
+  for (let round = 0; round < 7; round += 1) {
+    await w.run()
+    if (!w.hub.pulls.some((pr) => pr.state === "open")) continue
+    if ((await w.files()).has(bad)) w.hub.mergeOpenPr()
+    else {
+      w.hub.rejectOpenPr("factory-rejected: context_authority")
+      refused += 1
+    }
+  }
+  assert.deepEqual(contexts(w.hub.mainFiles()).map(([name]) => name), [bad])
+  assert.equal(refused, 2, "once with the other and once alone, then not again")
+  assert.equal(await code(w), "context_authority", "what stopped it stays in view")
+  w.hub.setMainFile(RULES, "new rules")
+  await w.run()
+  w.hub.mergeOpenPr()
+  assert.equal(contexts(w.hub.mainFiles()).length, 0, "it goes again once the rules change")
+}))
+
 test("rotating bounded plans keep the actual open intake head unchanged until its batch merges", () => scratch(async (base) => {
   const w = await reviewedBatch(base)
   const sent = await w.run()
