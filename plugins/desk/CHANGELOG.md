@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1426 — 2026-12-23
+
+After go, agents build a design change that your stated requirement needs instead of asking you to approve it. `interaction-style` listed "an architectural / scope decision" and a replacement that "changes architecture" as reasons to stop, so an agent told to write two files together or not at all sometimes stopped to ask about the output layout. `using-superpowers-with-desk` also sent every material design change back to brainstorming, which asks for approval again; one that keeps scope and undoes nothing agreed now goes to planning instead. When the brainstorming or planning skill is missing, the agent writes the design or plan itself and gets it reviewed, for work your go covers, instead of stopping. When the review skill is missing, a fresh subagent that didn't write the change still reviews it, unless a particular reviewer is required. A gap the agent can name between what it built and what you required is closed before it finishes, rather than reported as a limitation. Outside pull request feedback, only a design change that changes scope or undoes something agreed at go now comes back to you, with a recommendation; money, irreversible acts and messages in your name still do too.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1425 — 2026-12-23
 
 Desk's MCP server now vendors Ouro UI v1.3.1325, moved by Ouro Current.
