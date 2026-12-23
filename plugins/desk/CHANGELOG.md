@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1445 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1340, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1444 — 2026-12-23
 
 - [`pr-surface-hygiene`](skills/pr-surface-hygiene/SKILL.md) PSH-013: where required checks start only once a pull request is ready, mark it ready and ask for review first; the checks must still be green before it merges.
