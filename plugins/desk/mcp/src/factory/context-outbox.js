@@ -24,10 +24,10 @@ import { localRecordsPath } from "./copilot-usage.js"
 import { normalizeTimestamp } from "./time.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
-const contextFailure = (code, thing, probably, fix) => new Error(deskFailure({
+const contextFailure = (code, thing, probably, fix) => Object.assign(new Error(deskFailure({
   code, thing, probably, look: "call desk_doctor and read its factory section for the task's context folder",
   keepWorking: "nothing was published from it and the other tasks carry on", fix,
-}))
+})), { code })
 const invalidState = () => contextFailure("context_state_invalid", "task context state", "the state file is damaged or was edited by hand", "delete that task's state.json so the next run prepares it again")
 const invalidDiscovery = () => contextFailure("context_discovery_invalid", "context discovery cursor", "discovery.json is damaged or was edited by hand", "delete that task's discovery.json so discovery starts over")
 const invalidPreparation = () => contextFailure("context_preparation_cursor_invalid", "context preparation cursor", "preparation.json is damaged or was edited by hand", "delete that task's preparation.json so preparation starts over")
@@ -40,7 +40,7 @@ const INDEXED_STATE = "desk.factory.context-state/2"
 const INPUT = "desk.factory.context-input/1"
 const PREPARATION_MS = 2000
 const CARD_LIMIT = 1000
-const deferred = () => Object.assign(contextFailure("context_preparation_deferred", "context preparation", "it used up its time budget", "run again; it resumes where it stopped"), { code: "context_preparation_deferred" })
+const deferred = () => contextFailure("context_preparation_deferred", "context preparation", "it used up its time budget", "run again; it resumes where it stopped")
 const withinBudget = (deadline, clock) => { if (clock() >= deadline) throw deferred() }
 // `deadline` is absolute, in `clock` units. The Git timeout is the budget left, floored so a nearly spent or fake clock still lets a slow process start finish. The deadline still caps each call inside `readDeskRemote` and `resolveJobIdentity`.
 const GIT_TIMEOUT_FLOOR_MS = 2000
@@ -417,7 +417,7 @@ async function prepareContextGroups(env, {
       const bytes = await readTaskContextFile(env, store, group.job, evidence.conversation.file)
       if (bytes === null) await writeTaskContextFile(env, store, group.job, evidence.conversation.file, conversationProjection(observedEvidence[index]))
       else if (createHash("sha256").update(bytes).digest("hex") !== evidence.conversation.projection_sha256)
-        throw Object.assign(contextFailure("context_projection_changed", "conversation projection", "the stored projection differs from what the card now yields", "delete that task's conversation projection file so it is written again"), { code: "context_projection_changed" })
+        throw contextFailure("context_projection_changed", "conversation projection", "the stored projection differs from what the card now yields", "delete that task's conversation projection file so it is written again")
     }
     const before = await stateOf(env, store, group.job)
     within()
@@ -426,7 +426,11 @@ async function prepareContextGroups(env, {
     if (before !== null && !(before.refusals >= 3)) {
       // The input can be large, so it is read only when the state itself does not say who did the work, or when the card could not be looked up.
       let by = (before.record ?? before.candidate)?.evaluator
-      const previous = by === undefined || taskCardStatus === "unavailable" ? await inputOf(env, store, before) : null
+      const previous = by === undefined || taskCardStatus === "unavailable" ? await inputOf(env, store, before).catch((error) => {
+        // A lost or damaged input names nobody, so the work is prepared again and the other jobs carry on.
+        if (["context_input_missing", "context_input_invalid"].includes(error.code)) return null
+        throw error
+      }) : null
       within()
       by ??= previous?.evaluator
       const unchanged = (card, status) => before.basis === basisFor(card, status, by)
