@@ -1,1 +1,0 @@
-- [`pr-surface-hygiene`](skills/pr-surface-hygiene/SKILL.md) PSH-013: where required checks start only once a pull request is ready, mark it ready and ask for review first; the checks must still be green before it merges.
