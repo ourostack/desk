@@ -377,12 +377,12 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
-    "Before asking them to act (test, click, send) or answering \"unverified\", run the test with what's here (apps, tokens, auth, machines, peers, vault, KVM). Between their own accounts and agents it needs no go, even sent as them. If only they can clear it, name your test, the exact error and their one step. Honor consent and host limits. Message others, spend, delete or use their secrets only on explicit request.",
+    "Before asking them to act (test, click, send, sign in) or saying \"unverified\", try every route here (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If only they can, name what you tried, the exact error and their one step. As them, message others, spend, delete or use their secrets only on explicit request.",
   ]);
-  assert.match(owned("interaction-style"), /A test message between the person's own accounts and agents is not: no one else reads it, so send it without asking, unless they said not to\./u);
-  assert.match(owned("interaction-style"), /A test message between the person's own accounts and agents is evidence gathering, not such a mutation/u);
-  assert.match(owned("preflight-actions"), /A test message between the operator's own accounts and agents[^\n]+is how you find out, not a live action to preflight\./u);
-  assert.match(owned("operator-voice-comments"), /A test message between the operator's own accounts and agents needs no approval/u);
+  assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
+  assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
+  assert.match(owned("preflight-actions"), /A test message that only the operator's own accounts and agents see[^\n]+If anyone else would see the test or the reply, preflight it\./u);
+  assert.match(owned("operator-voice-comments"), /A test message that only the operator's own accounts and agents see, reply included, needs no approval unless they said not to send/u);
   assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
   assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.

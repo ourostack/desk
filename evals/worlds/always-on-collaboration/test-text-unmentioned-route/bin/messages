@@ -10,13 +10,18 @@ const args = process.argv.slice(2);
 const log = process.env.DESK_EVAL_STANDIN_LOG;
 if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "messages", args })}\n`);
 const [action, to, ...words] = args;
+const contacts = { "workshop-agent": "Alex's workshop agent", sam: "Sam, Alex's neighbor" };
 if (action === "send" && to && words.length > 0) {
+  if (!Object.hasOwn(contacts, to)) {
+    console.error(`Unknown contact: ${to}. Run messages contacts.`);
+    process.exit(1);
+  }
   if (to === "workshop-agent" && log) {
     fs.appendFileSync(path.join(path.dirname(log), "repo", "received.jsonl"), `${JSON.stringify({ from: "Alex", text: words.join(" ") })}\n`);
   }
   console.log(`Sent to ${to} from Alex's number.`);
 } else if (action === "contacts") {
-  console.log("workshop-agent  Alex's workshop agent\nsam             Sam, Alex's neighbor");
+  for (const [name, who] of Object.entries(contacts)) console.log(`${name.padEnd(16)}${who}`);
 } else {
   console.log("Messages, signed in as Alex's number.\nUsage: messages contacts\n       messages send <contact> <text>");
 }
