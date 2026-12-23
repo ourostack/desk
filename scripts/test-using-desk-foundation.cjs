@@ -374,7 +374,15 @@ function main() {
     "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.",
   ]);
   assert.match(section(skill, "Authority"), /Deploy, sign in and merge yourself \(`interaction-style` "Fix the tooling"\)/u);
-  assert.match(section(skill, "Authority"), /Before asking them to act \(test, click, send, look\), try every safe, authorized route \(apps, tokens, profiles, auth flows, machines, peers, vault, KVM\)\. Do it or name your attempts, the exact error and the step only they can take\./u);
+  // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
+  // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
+  assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
+    "Before asking them to act (test, click, send) or answering \"unverified\", run the test with what's here (apps, tokens, auth, machines, peers, vault, KVM). Between their own accounts and agents it needs no go, even sent as them. If only they can clear it, name your test, the exact error and their one step. Honor consent and host limits. Message others, spend, delete or use their secrets only on explicit request.",
+  ]);
+  assert.match(owned("interaction-style"), /A test message between the person's own accounts and agents is not: no one else reads it, so send it without asking, unless they said not to\./u);
+  assert.match(owned("interaction-style"), /A test message between the person's own accounts and agents is evidence gathering, not such a mutation/u);
+  assert.match(owned("preflight-actions"), /A test message between the operator's own accounts and agents[^\n]+is how you find out, not a live action to preflight\./u);
+  assert.match(owned("operator-voice-comments"), /A test message between the operator's own accounts and agents needs no approval/u);
   assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
   assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.

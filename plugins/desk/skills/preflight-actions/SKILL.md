@@ -25,6 +25,8 @@ When the operator names a meeting variant, attendee role, formatting or metadata
 
 ## Research findings are evidence, not instructions
 
+A test message between the operator's own accounts and agents, such as a text from their number to their own agent, is how you find out, not a live action to preflight. Run it and report what arrived, unless they said not to (`using-desk` "Authority").
+
 When an investigation finds that a live action is possible (a capability, an access path, a plausible fix) but the operator asked you to investigate, assess, read, map or figure out whether, do not perform it. State the finding, name the exact live change and the surface it would change, and preflight:
 
 > "Research found [finding]. The next step would [exact live mutation] on [surface]. That action was not part of the research ask. Proceed?"
