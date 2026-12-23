@@ -43,7 +43,8 @@
 //   card_missing   no readable card (a task with no card is never a job)
 //   not_bound      no bound session, and a real commit that no session bound to another task owns by its receipt's `own_activity`
 //                  (a session that bound no task and recorded its activity does not explain it);
-//                  the detail counts the desk's unbound markers in the window (`unbound_markers_<n>`). A task
+//                  the detail counts the desk's unbound markers in the window (`unbound_markers_<n>`), or is
+//                  `no_consenting_store` when this machine contributes to no store, so none of its sessions can bind. A task
 //                  is never blamed on a marker: nothing ties an unbound marker to a task. A real commit inside
 //                  the own activity of a session bound to another task is `counts.mentioned`, not a mismatch.
 //   not_opted_in, route_changed, held, log_missing   the bound session's marker, pipeline order
@@ -346,7 +347,7 @@ function run({ deskRoot, personPrefix = "", since, until, storeDir = null, env, 
   const dir = factoryStateDir(env)
   const consent = consentRecords(dir)
   if (consent === null) warn("consent_unreadable")
-  const consenting = consent === null || Object.values(consent).some((record) => record !== null && typeof record === "object" && record.contribute === true)
+  const noStore = consent !== null && !Object.keys(consent).some((store) => consentDecision(consent, store) === "yes")
   const status = readState(path.join(dir, "status.json"), {}) ?? (warn("status_unreadable"), {})
   const deliveredCache = new Map()
   const deliveredOf = (slug) => {
@@ -685,10 +686,9 @@ function run({ deskRoot, personPrefix = "", since, until, storeDir = null, env, 
     } else if (task.card === null) push(task, "card_missing", "no_card")
     else {
       if (bound.length === 0) {
-        // With no consenting store no session can be bound, so an unbound task is the expected state and says nothing.
-        if (consenting && unowned > 0) push(task, "not_bound", `unbound_markers_${deskMarkers.length}`)
-        if (consenting && undetermined.size > 0) push(task, "receipt_too_old", `own_activity_not_recorded_${undetermined.size}`)
-        if (consenting && cut.size > 0) push(task, "own_activity_cut", `sessions_${cut.size}`)
+        if (unowned > 0) push(task, "not_bound", noStore ? "no_consenting_store" : `unbound_markers_${deskMarkers.length}`)
+        if (undetermined.size > 0) push(task, "receipt_too_old", `own_activity_not_recorded_${undetermined.size}`)
+        if (cut.size > 0) push(task, "own_activity_cut", `sessions_${cut.size}`)
       } else {
         const problem = taskProblem(bound, storeSessions !== null && storeSessions.length > 0)
         if (problem !== null) push(task, problem.reason, problem.detail)
