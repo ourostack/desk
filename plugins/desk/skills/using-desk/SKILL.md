@@ -53,8 +53,8 @@ Before the first write, verify the checkout matches the task's recorded source. 
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory. Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; read-only children read only. A root-relayed quoted go satisfies a confirm-first rule for its scope only, never a safeguard or denial. The brief carries what it needs (`work-orchestration`); a child never calls task_focus.
+A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; read-only children read only. A go quoted by the root confirms only its scope; denials and safeguards stand. Make briefs self-contained (`work-orchestration`); a child never calls task_focus.
