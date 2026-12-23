@@ -251,6 +251,7 @@ test("refuses every force-push spelling on an open PR branch and names git rm --
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
     assert.equal(out.permissionDecision, "deny", `must deny: ${command}`)
     assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must open with fix: ${command}`)
+    assert.match(out.permissionDecisionReason, /nothing in this shell command ran/iu)
     assert.match(out.permissionDecisionReason, /replacement PR/u, `must name replacement-PR route: ${command}`)
     assert.match(out.permissionDecisionReason, /git rm --cached/u, `must name git rm --cached for stray files: ${command}`)
     assert.match(out.permissionDecisionReason, /#5810/u, `must name open PR: ${command}`)
@@ -268,6 +269,7 @@ test("refuses every force-push spelling on an open PR branch and names git rm --
   })
   assert.equal(claudeOut.hookSpecificOutput.hookEventName, "PreToolUse")
   assert.equal(claudeOut.hookSpecificOutput.permissionDecision, "deny")
+  assert.match(claudeOut.hookSpecificOutput.permissionDecisionReason, /nothing in this shell command ran/iu)
   assert.match(claudeOut.hookSpecificOutput.permissionDecisionReason, /git rm --cached/u)
 
   const pwshWrapper = decide(copilotCall(`pwsh -Command "git push -f origin fix-5810"`, dir, "powershell"), {
