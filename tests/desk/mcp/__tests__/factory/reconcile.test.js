@@ -321,6 +321,8 @@ test("a task with no card is card_missing, a marker with a missing desk root is 
   assert.deepEqual(reasonsOf(result, "kept"), ["not_bound"])
   assert.equal(mismatchOf(result, "kept")[0].detail, "no_consenting_store", "unbound work is named even where no store has opted in")
   assert.equal(result.counts.matched, 0, "and never counts as matched")
+  await setConsent(env, { store: STORE, contribute: false })
+  assert.equal(mismatchOf(reconcile({ deskRoot: desk, since: SINCE, until: UNTIL, env }), "kept")[0].detail, "no_consenting_store", "a no is not a consenting store")
   assert.equal(result.tasks.length, 2, "only task folders are tasks")
   const root = await factoryStateRoot(env)
   await mkdir(path.join(root, "markers"), { recursive: true })
@@ -602,7 +604,7 @@ test("bad local state files are warnings, not failures", () => scratch(async (co
   mkdirSync(path.join(store, "facts"), { recursive: true })
   const result = reconcile({ deskRoot: desk, since: SINCE, until: UNTIL, storeDir: store, env })
   assert.equal(result.ok, true)
-  assert.deepEqual(result.mismatches.map((item) => item.reason), ["not_bound"])
+  assert.deepEqual(result.mismatches.map(({ reason, detail }) => [reason, detail]), [["not_bound", "unbound_markers_0"]], "an unreadable consent file never reads as nobody opted in")
   assert.deepEqual([...result.warnings].sort(), ["consent_unreadable", "machine_secret_unavailable", "marker_unreadable", "outbox_file_unreadable", "status_unreadable", "visibility_unreadable"])
   // A delivery record that cannot be read warns the moment a session needs it.
   const now = await addBoundSession(context)

@@ -87,7 +87,7 @@ import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 
 import { OWN_ACTIVITY_SPANS, checkPersonPrefix, jobId, taskCommitRule } from "./binding.js"
-import { allTasks, consentDecision, consentRecords, factoryStateDir, hasContributingStore, readState } from "./boot-check.js"
+import { allTasks, consentDecision, consentRecords, factoryStateDir, readState } from "./boot-check.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { BINDING_RULES_VERSION, ORPHAN_HUNG_STRIKES } from "./derive-run.js"
 import { deskTimingKept, deskVisibilityOf, freshVisibility, githubRepoOfRemote, visibilityMap } from "./desk-visibility.js"
@@ -347,6 +347,7 @@ function run({ deskRoot, personPrefix = "", since, until, storeDir = null, env, 
   const dir = factoryStateDir(env)
   const consent = consentRecords(dir)
   if (consent === null) warn("consent_unreadable")
+  const noStore = consent !== null && !Object.keys(consent).some((store) => consentDecision(consent, store) === "yes")
   const status = readState(path.join(dir, "status.json"), {}) ?? (warn("status_unreadable"), {})
   const deliveredCache = new Map()
   const deliveredOf = (slug) => {
@@ -685,7 +686,7 @@ function run({ deskRoot, personPrefix = "", since, until, storeDir = null, env, 
     } else if (task.card === null) push(task, "card_missing", "no_card")
     else {
       if (bound.length === 0) {
-        if (unowned > 0) push(task, "not_bound", consent !== null && !hasContributingStore(env) ? "no_consenting_store" : `unbound_markers_${deskMarkers.length}`)
+        if (unowned > 0) push(task, "not_bound", noStore ? "no_consenting_store" : `unbound_markers_${deskMarkers.length}`)
         if (undetermined.size > 0) push(task, "receipt_too_old", `own_activity_not_recorded_${undetermined.size}`)
         if (cut.size > 0) push(task, "own_activity_cut", `sessions_${cut.size}`)
       } else {
