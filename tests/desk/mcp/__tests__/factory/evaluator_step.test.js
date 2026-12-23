@@ -692,6 +692,19 @@ test("a step that loses a job between its look and its claim runs nothing and sa
   assert.deepEqual([entry.attempts, entry.run.step], [2, "third-step"], "the third step keeps the job")
 }))
 
+test("a run never starts when reading process start times used up the time for it", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  await claimedElsewhere(env, job)
+  const before = (await readStatus(env)).loop.evaluate.attempts[job]
+  let clock = 1_000_000
+  let reads = 0
+  const next = seams({ clock: () => clock, alive: () => true, startOf: async () => { reads += 1; clock += HOURS; return null } })
+  assert.deepEqual(await step(env, next), { ok: false, result: "no_time_for_a_run" })
+  assert.ok(reads > 0)
+  assert.equal(next.runHeadless.calls.length, 0)
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[job], before, "the job is neither claimed nor counted")
+}))
+
 test("a claim written under another hostname is judged by its process here: a live writer keeps it, and a dead one does not", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
   // This process's parent is a real live process, read the way Desk reads one.

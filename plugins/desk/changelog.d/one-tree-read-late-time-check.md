@@ -1,0 +1,2 @@
+- A factory flush that looks for a capture record or a task context reads the store's root tree once instead of twice.
+- The evaluator checks its time limit after reading when a process started, not before. That read can take 30 seconds on Windows, so a run could start up to a minute after the check.
