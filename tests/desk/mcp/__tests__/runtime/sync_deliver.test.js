@@ -174,6 +174,83 @@ test("a failed history check or merge write never pushes the private copies (#31
   }
 })
 
+test("a replacement commit can be delivered without exposing the original tree through a merge parent (#3171)", async () => {
+  const { origin, desk } = await mkDiverged({ deskFile: "held.txt", deskContent: "original only\n" })
+  const original = git(desk, ["rev-parse", "HEAD"]).trim()
+  git(desk, ["checkout", "-qb", "replacement", "HEAD^"])
+  await commit(desk, "tasks/allowed.md", "visible\n", "replacement save")
+  git(desk, ["checkout", "-q", "main"])
+  git(desk, ["replace", original, "replacement"])
+
+  const result = deliver({ root: desk })
+  assert.equal(result.state, "delivered", JSON.stringify(result))
+  assert.equal(bare(origin, ["show", "main:tasks/allowed.md"]), "visible\n")
+  assert.equal(bare(origin, ["rev-list", "main"]).includes(original), false)
+  assert.equal(bare(origin, ["log", "--format=%H", "main", "--", "held.txt"]), "")
+})
+
+test("a remote requiring linear history gets one rejected merge, then a checked linear delivery (#3171)", async () => {
+  const { origin, desk, elsewhere } = await mkDiverged()
+  const upstream = bare(origin, ["rev-parse", "main"]).trim()
+  const original = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(elsewhere, "concurrent.md", "concurrent\n", "concurrent edit")
+  const advanced = git(elsewhere, ["rev-parse", "HEAD"]).trim()
+  const before = await dirtyOtherWork(desk)
+  mkdirSync(path.join(origin, "hooks"), { recursive: true })
+  writeFileSync(path.join(origin, "hooks", "pre-receive"), `#!/bin/sh
+read old new ref
+if git rev-list --merges "$old..$new" | grep -q .; then
+  echo "error: GH013: Repository rule violations found for $ref." >&2
+  echo "- This branch must not contain merge commits." >&2
+  exit 1
+fi
+`, { mode: 0o755 })
+  const pushes = []
+  const watch = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push")) {
+      pushes.push(args.at(-1).split(":")[0])
+      if (pushes.length === 1) git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    return result
+  }
+  const flush = () => runPushWorker({ root: desk, clock: instantClock, spawnGit: watch, retryDelaysMs: [], fileProblem: () => assert.fail("policy is not a Desk defect") })
+  assert.deepEqual(await flush(), { result: "ok" })
+  assert.equal(bare(origin, ["show", "main:tasks/mine.md"]), "mine\n")
+  assert.equal(bare(origin, ["rev-list", "--merges", `${upstream}..main`]), "")
+  assert.equal(bare(origin, ["rev-parse", "main^"]).trim(), advanced)
+  assert.deepEqual(await snapshot(desk), before)
+  assert.deepEqual(await flush(), { result: "ok" })
+  assert.equal(pushes.length, 2)
+  assert.equal(git(desk, ["log", "-1", "--format=%P", pushes[0]]).trim(), `${upstream} ${original}`)
+  assert.equal(pushes[1], bare(origin, ["rev-parse", "main"]).trim())
+})
+
+test("a local hook, an unrelated rule or uncertain delivery cannot switch a push to linear history (#3171)", async () => {
+  const { origin, desk } = await mkDiverged()
+  const before = bare(origin, ["rev-parse", "main"])
+  for (const kind of ["local", "other rule", "uncertain", "wrong ref", "partial success"]) {
+    const pushes = []
+    const refuse = (cmd, args, opts) => {
+      if (!args.includes("push")) return spawnSync(cmd, args, opts)
+      const refspec = args.at(-1)
+      pushes.push(refspec)
+      const ref = kind === "wrong ref" ? refspec.replace("heads/main", "heads/other") : refspec
+      const previous = kind === "partial success" ? `To mirror\n \t${refspec}\tupdated\nDone\n` : ""
+      return {
+        status: 1,
+        error: kind === "uncertain" ? { code: "ETIMEDOUT" } : null,
+        stdout: kind === "local" ? "" : `${previous}To origin\n!\t${ref}\t[remote rejected] (pre-receive hook declined)\nDone\n`,
+        stderr: kind === "other rule" ? "remote: - Changes must be made through a pull request.\n" : "remote: - This branch must not contain merge commits.\n",
+      }
+    }
+    assert.equal(deliver({ root: desk, spawnGit: refuse }).state, "failed", kind)
+    assert.equal(new Set(pushes).size, 1, kind)
+    if (kind !== "local") assert.equal(pushes.length, 1, kind)
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  }
+})
+
 for (const [status, row, expected] of [
   ["done", "done", "done"],
   ["processing", "processing", "cancelled"],
