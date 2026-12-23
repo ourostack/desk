@@ -1029,6 +1029,7 @@ export function successorKickoff({ repo, predecessor, account }) {
 export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSync, env = process.env, homeDir = os.homedir(), readSetup = sessionSetup } = {}) {
   const expected = readSetup(predecessor, env)
   if (!expected) return { ok: false, code: "drain_setup_unverified", error: "Verify the previous drain's root usage, effort and context on its host before starting a successor." }
+  const began = Date.now()
   const [program, ...lead] = shepherdCommand({ env, homeDir })
   const create = (project) => {
     const args = [...lead, "create", "--project", project, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot",
@@ -1053,11 +1054,12 @@ export function startSuccessor({ repo, predecessor, account }, { spawn = spawnSy
   }
   if (out?.session_id) return { ok: true, session: String(out.session_id), expected }
   // On a loaded Mac the app can create the session and still answer too late, so look for it before reporting a failure that would start a second one.
+  // An older one is from a start that ended early: nobody may have sent it the first message, and the drain would wait on it for good.
   const name = `Drain: ${repo}`
   const listed = spawn(program, [...lead, "sessions", "--json"], { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
   let found = null
   try {
-    found = JSON.parse(String(listed.stdout)).sessions.find((entry) => entry.name === name && entry.id !== predecessor && Date.parse(entry.created_at) > Date.now() - RECOVER_RETRY_MS)
+    found = JSON.parse(String(listed.stdout)).sessions.find((entry) => entry.name === name && entry.id !== predecessor && Date.parse(entry.created_at) >= began)
   } catch {}
   if (found) return { ok: true, session: String(found.id), expected }
   const why = out?.error || String(result.stderr ?? "").trim().split("\n")[0] || result.error?.message || "shepherd create printed no session"

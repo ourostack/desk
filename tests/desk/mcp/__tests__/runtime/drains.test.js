@@ -1808,6 +1808,22 @@ test("of two processes that both find nobody starting the successor, one starts 
   assert.match(w.state().targetGone.error, /the app is not running/u)
 })
 
+test("a session left by a start that died is never taken for the successor, however soon the next start fails", async () => {
+  const w = await archivedDrain()
+  const sessions = [{ id: "silent", name: `Drain: ${DRAIN.repo}`, created_at: new Date(Date.now() - 60_000).toISOString() }]
+  let slow = true
+  const start = (args) => startSuccessor(args, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn: (_program, argv) => {
+    if (argv.includes("sessions")) return { status: 0, stdout: JSON.stringify({ sessions }) }
+    return slow ? { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' } : { status: 0, stdout: JSON.stringify({ session_id: replied("14141414-2222-3333-4444-555555555555").session }) }
+  } })
+  w.save({ starting: { pid: process.pid, start: "a process that died" } })
+  assert.match(w.recover(start).error, /did not answer in time/u)
+  assert.equal(w.state().targetGone.candidate, undefined)
+  slow = false
+  assert.equal(w.recover(start, { now: NOW + 11 * 60_000 }).changed, true)
+  assert.equal(w.state().successor.to, "14141414-2222-3333-4444-555555555555")
+})
+
 test("a wake that fails while the successor is being started or checked keeps what is known about it", async () => {
   const w = await archivedDrain()
   const fail = () => ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "late", error: ARCHIVED, now: NOW })
@@ -1933,7 +1949,7 @@ test("an archived-session error for a drain no longer in the config is still rec
 })
 
 test("startSuccessor adopts the session the app created even though it answered too late", () => {
-  const recent = new Date().toISOString()
+  const recent = new Date(Date.now() + 1000).toISOString()
   const spawn = (_program, args) => args.includes("sessions")
     ? { status: 0, stdout: JSON.stringify({ sessions: [{ id: "old", name: "Drain: a/b", created_at: recent }, { id: "other", name: "Drain: c/d", created_at: recent }, { id: "stale", name: "Drain: a/b", created_at: "2020-01-01T00:00:00Z" }, { id: "new", name: "Drain: a/b", created_at: recent }] }) }
     : { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' }
