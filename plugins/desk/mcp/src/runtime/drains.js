@@ -58,6 +58,11 @@ const SESSION_GONE = /archived|workspace folder\b[^.]{0,20}\bmissing|no such (?:
 const UNRESUMABLE = /history[_ ]preserved/iu
 const UNRESUMABLE_WAKES = 3
 const UNRESUMABLE_MS = 15 * 60_000
+/**
+ * What Shepherd says when a session's history is over its resume cap ("history is over the 500 MB resume cap"). It never resumes
+ * such a session and refuses the wake without sending it, so the first refusal makes the session gone: no streak, and no delivery to doubt.
+ */
+const OVER_CAP = /\bover the [\d.]+ ?[KMG]B resume cap\b/iu
 /** A failed attempt to start a successor is tried again after this long. */
 const RECOVER_RETRY_MS = 10 * 60_000
 const SHEPHERD_MS = 90_000
@@ -966,10 +971,10 @@ function unresumableStreak(state, session, error, now) {
 export function ackWake({ paths, repo, wake, error, now }) {
   const states = readDrainStates(paths.state)
   const state = states[repo]
-  if (state && error && (SESSION_GONE.test(error) || UNRESUMABLE.test(error))) {
+  if (state && error && (SESSION_GONE.test(error) || OVER_CAP.test(error) || UNRESUMABLE.test(error))) {
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
     const session = sessionOf(drain ?? {}, state)
-    const gone = SESSION_GONE.test(error) ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
+    const gone = SESSION_GONE.test(error) || OVER_CAP.test(error) ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
     if (gone && state.targetGone && state.targetGone.session === session && (state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
     // `unconfirmed` names the session the waiting events may have reached: the app lost those sends without saying whether they arrived.

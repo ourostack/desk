@@ -78,6 +78,8 @@ If a drain's `session` is archived or gone, Desk passes the old session's verifi
 
 A session the app will not resume, so each send is lost (`history_preserved`), counts as gone once its wakes fail that way 3 times in a row over at least 15 minutes with no delivery between; one such failure can pass, and `status` shows the count until then. Its waiting events go to the successor, whose first wake says the old session may already have seen them, since the app could not confirm delivery.
 
+A session whose history is over Shepherd's resume cap (`history is over the 500 MB resume cap`) counts as gone on its first refused wake, since Shepherd never resumes it and the refusal is deterministic. The successor is a fresh session that starts from the drain's brief, never a copy of the oversize history. Shepherd refused the wake without sending it, so the successor's first wake warns only if earlier `history_preserved` failures left delivery unknown.
+
 If the old session resumed but stopped before recording more usage, Desk keeps its last confirmation only when the settings before and after each resume match the root conversation's model, reasoning effort and context tier. A change, missing setting or conflict requires fresh root usage, even if a later resume switches back.
 
 `gh auth token` is read up to three times, so a timeout or a busy keyring is retried; only gh's own "no oauth token" says to sign in.
