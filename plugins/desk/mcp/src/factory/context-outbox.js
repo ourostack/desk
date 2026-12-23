@@ -8,7 +8,7 @@ import {
   serializeTaskContext, taskContextPath, updateStatus, updateTaskContextState, writeTaskContextFile,
 } from "./outbox.js"
 import {
-  checkContextAgainstFacts, CONTEXT_MAX_BYTES, RECOMMENDATION_SCHEMA, contextPayloadHash, contextShare, contextSource, validateContext,
+  checkContextAgainstFacts, CONTEXT_MAX_BYTES, CONTEXT_RUBRIC, RECOMMENDATION_SCHEMA, contextPayloadHash, contextShare, contextSource, validateContext,
 } from "./context-schema.js"
 import { addError, isPlainObject, PATTERNS } from "./schema.js"
 import { stableStringify } from "./pipeline/normalize.js"
@@ -18,6 +18,7 @@ import { walkTasks } from "./boot-check.js"
 import { isTaskSegment, jobId } from "./binding.js"
 import { readDeskRemote, resolveJobIdentity } from "./desk-repo.js"
 import { refusalAnswers, storeAcceptsContext } from "./context-capability.js"
+import { compareVersions } from "./desk-problem-known.js"
 import { readCopilotConversation } from "./copilot-turn-index.js"
 import { localRecordsPath } from "./copilot-usage.js"
 import { normalizeTimestamp } from "./time.js"
@@ -355,6 +356,15 @@ function* taskCardIndex(deskRoot, personPrefix, { wanted, cursor, deadline, cloc
   }
 }
 
+/**
+ * Whether work saved `by` one Desk is done again by another, `mine`, when nothing it judged has changed. Newer rules do that. Under the same rules a finished
+ * review stands whatever version made it, and unfinished work goes to the newer Desk, since a run only takes its own version's. Never to an older one, or two would take turns.
+ */
+export function redoneBy(mine, by, phase) {
+  if (mine.rubric !== by.rubric) return Number(mine.rubric) > Number(by.rubric)
+  return ["candidate", "privacy"].includes(phase) && compareVersions(mine.plugin_version, by.plugin_version) === 1
+}
+
 export async function prepareTaskContexts(env, options) {
   return prepareContextGroups(env, options)
 }
@@ -388,15 +398,16 @@ async function prepareContextGroups(env, {
     const privateEvidence = observedEvidence.map(describeEvidence)
     if (indexed.length > 0) { taskCard = null; taskCardStatus = "scoped_out" }
     within()
-    const basisFor = (card, status) => sha({
+    const evaluator = { plugin_version: pluginVersion, rubric: CONTEXT_RUBRIC }
+    const basisFor = (card, status, { plugin_version } = evaluator) => sha({
       sources: sources.map((facts) => contextSource(facts, group.job)), private_evidence: privateEvidence,
-      task_card: card, ...(status === undefined ? {} : { task_card_status: status }), plugin_version: pluginVersion,
+      task_card: card, ...(status === undefined ? {} : { task_card_status: status }), plugin_version,
     })
     const basis = basisFor(taskCard, taskCardStatus)
     const input = {
       schema: INPUT, basis, job: group.job, local_job: group.local_job, desk_root: group.desk_root,
       person_prefix: group.person_prefix, store,
-      evaluator: { plugin_version: pluginVersion, rubric: "1" }, sources, private_evidence: privateEvidence, task_card: taskCard, task_card_status: taskCardStatus,
+      evaluator, sources, private_evidence: privateEvidence, task_card: taskCard, task_card_status: taskCardStatus,
       ...(indexed.length > 0 ? { source_selection: "indexed_conversation" } : {}),
     }
     if (Buffer.byteLength(serializeTaskContext(input)) > 16 * 1024 * 1024) { counts.held += 1; return }
@@ -411,10 +422,15 @@ async function prepareContextGroups(env, {
     const before = await stateOf(env, store, group.job)
     within()
     if (before?.basis === basis) { counts.unchanged += 1; return }
-    if (taskCardStatus === "unavailable" && before !== null) {
-      const previous = await inputOf(env, store, before)
+    if (before !== null) {
+      // The input can be large, so it is read only when the state itself does not say who did the work, or when the card could not be looked up.
+      let by = (before.record ?? before.candidate)?.evaluator
+      const previous = by === undefined || taskCardStatus === "unavailable" ? await inputOf(env, store, before) : null
       within()
-      if (previous?.task_card && before.basis === basisFor(previous.task_card, previous.task_card_status)) {
+      by ??= previous?.evaluator
+      const unchanged = (card, status) => before.basis === basisFor(card, status, by)
+      if (by !== undefined && !redoneBy(evaluator, by, before.phase) &&
+          (unchanged(taskCard, taskCardStatus) || previous?.task_card && unchanged(previous.task_card, previous.task_card_status))) {
         counts.unchanged += 1
         return
       }

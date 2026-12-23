@@ -2027,6 +2027,31 @@ test("settled publication inventory leaves bounded preparation progress for a ne
     "already-delivered records cannot spend every turn's entire preparation allowance")
 })
 
+test("a finished review is kept across versions without reading its input, and only newer rules do it again", async (t) => {
+  const f = await cardFixture()
+  await queue.prepareTaskContexts(f.env, f.options)
+  const [work] = await queue.listContextWork(f.env, { store: STORE })
+  const accepted = await acceptedCandidate({ ...f, work })
+  await queue.acceptContextPrivacy(f.env, { store: STORE, job: work.job, basis: work.basis, bytes: json(review(accepted.payload_sha256)) })
+  let reads = 0
+  const counts = await withFsFault(t, {
+    readFile: (original, file, ...args) => {
+      if (String(file) === work.input) reads += 1
+      return original(file, ...args)
+    },
+  }, () => queue.prepareTaskContexts(f.env, { ...f.options, pluginVersion: "3.2.0-alpha.2" }), fsNative.promises)
+  assert.deepEqual([counts.prepared, counts.unchanged, reads], [0, 1, 0])
+  const by = (plugin_version, rubric) => ({ plugin_version, rubric })
+  for (const [mine, theirs, phase, redone] of [
+    [by("3.2.10", "2"), by("3.2.9", "1"), "ready", true],
+    [by("3.2.10", "1"), by("3.2.9", "2"), "ready", false],
+    [by("3.2.10", "1"), by("3.2.9", "2"), "candidate", false],
+    [by("3.2.10", "1"), by("3.2.9", "1"), "refused", false],
+    [by("3.2.10", "1"), by("3.2.9", "1"), "privacy", true],
+    [by(null, "1"), by("3.2.9", "1"), "privacy", false],
+  ]) assert.equal(queue.redoneBy(mine, theirs, phase), redone, JSON.stringify([mine, theirs, phase]))
+})
+
 test("preparation starts before a large reviewed input spends the remaining publication turn", async (t) => {
   const f = await cardFixture()
   await queue.prepareTaskContexts(f.env, f.options)
@@ -2035,6 +2060,7 @@ test("preparation starts before a large reviewed input spends the remaining publ
   await queue.acceptContextPrivacy(f.env, {
     store: STORE, job: work.job, basis: work.basis, bytes: json(review(accepted.payload_sha256)),
   })
+  await writeFile(f.card, "---\nstatus: done\n---\nMore observed work.\n")
   let elapsed = 0
   const version = "3.2.0-alpha.2"
   await withFsFault(t, {
