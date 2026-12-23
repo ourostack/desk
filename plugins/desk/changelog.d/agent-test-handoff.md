@@ -1,0 +1,1 @@
+[Desk](skills/using-desk/SKILL.md#authority) now tells agents to run safe, authorized tests themselves. If only you can take a step, the agent should tell you what it tried, what stopped it and what it needs from you. Signing in grants no extra permission.

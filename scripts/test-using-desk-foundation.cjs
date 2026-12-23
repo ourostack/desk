@@ -374,7 +374,8 @@ function main() {
     "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.",
   ]);
   assert.match(section(skill, "Authority"), /Deploy, sign in and merge yourself \(`interaction-style` "Fix the tooling"\)/u);
-  assert.match(section(skill, "Authority"), /before asking them to act, every route \(tokens, profiles, auth flows, machines, peers, vault, KVM\) has failed; the ask carries the exact error only they can clear\. Verify child claims; never paste expiring auth URLs/u);
+  assert.match(section(skill, "Authority"), /Before asking them to act \(test, click, send, look\), try every safe, authorized route \(apps, tokens, profiles, auth flows, machines, peers, vault, KVM\)\. Do it or name your attempts, the exact error and the step only they can take\./u);
+  assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
   assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
   assert.match(section(skill, "Authority"), /ship each small change live as you go \(`work-orchestration`\)/u);
