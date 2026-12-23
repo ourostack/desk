@@ -1085,7 +1085,7 @@ contract("the factory consent question is on demand only: the boot and the skill
   assert.doesNotMatch(source, /factory consent|Factory consent|FACTORY_QUESTION|factoryStatus|improvementBootCheck/u, "the boot says nothing about the factory");
   const details = text("plugins/desk/skills/session-start/details.md");
   const step = details.slice(details.indexOf("## Factory consent"), details.indexOf("## Delivered tasks awaiting sign-off"));
-  const question = step.split("\n").find((line) => line.startsWith("1. Ask this:"));
+  const question = step.slice(step.indexOf("1. Ask this"), step.indexOf("2. When the operator answers"));
   assert.match(question, /a public repository anyone can read/u);
   assert.match(question, /signed-in GitHub accounts[^.]*public pull requests that show that account, its profile name and its commit email/u);
   assert.match(step, /desk_doctor` with `\{"factory_consent": "yes"\}` or `\{"factory_consent": "no"\}`/u);

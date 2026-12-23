@@ -479,6 +479,9 @@ const trueField = () => leaf((value, path, errors) => {
   return true
 })
 
+/** A value that claims to hold every key, so a spec built from it lists every optional key too; `shape` fixes the keys a spec branches on. */
+export const everyKey = (shape = {}) => new Proxy(shape, { getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: undefined }) })
+
 const segmentFields = (value) => (Object.hasOwn(value, "shared") ? { ...SEGMENT_SPEC, shared: trueField() } : SEGMENT_SPEC)
 
 function checkSegments(value, path, errors) {
@@ -828,7 +831,7 @@ export const __SPECS__ = Object.freeze({
   agent: AGENT_SPEC,
   pr: prFields({ agent: 0, at_ms: 0, created: true }),
   stop: STOP_SPEC,
-  segment: segmentFields({ shared: true }),
+  segment: segmentFields(everyKey()),
   commit: commitFields({ at_ms: 0 }),
   refs: REFS_SPEC,
   unresolved: UNRESOLVED_SPEC,

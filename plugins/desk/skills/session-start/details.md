@@ -105,9 +105,29 @@ a missing or failed evaluation never reopens a task, and `done` never waits for 
 
 Applies only when the operator asks Desk to contribute measurement data, or says "factory details" or asks what is sent. Nothing at session start raises it. Never run it unasked, never in a noninteractive session, and never ask more than once. `<store>` is the store from `desk_status`'s `factory` section.
 
-1. Ask this: "Desk can publish measurements of your AI agent sessions to `<store>`, a public repository anyone can read, which builds a report for each task. It covers sessions with or without a task, finished or still running, including earlier ones this machine still has a record of (usually the last 30 days). What it publishes: how long things took; when each step and each of your prompts happened, counted from the start of the session; how long your prompts and the replies were, as a size range; counts, such as tokens, errors and how many agent sessions this machine has; the kinds of tools used and whether they worked; the versions of the agent app, plugins and models; the public pull requests and commits involved; each task's status; whether you accepted or refused each task, the reason from a fixed list, and roughly how long you took to answer; automated judgments of where time was wasted and why the agent stopped; and random IDs that link one machine's sessions and tasks together. If the repository that holds your desk is private or internal, it also publishes the UTC day each task finished, and task times counted from when the task was created. What it never publishes: the text of prompts, replies or tool output, your machine's name, or the names of private repositories. It is not anonymous: one of your signed-in GitHub accounts, which Desk picks and names when you answer, delivers the data in public pull requests that show that account, its profile name and its commit email. Together with the times GitHub shows, anyone may be able to work out which days and hours you work. You can stop at any time, but what was already published stays in the public history. Contribute? (yes or no)"
+1. Ask this, as written:
+
+   > Desk can publish measurements of your AI agent sessions to `<store>`, a public repository anyone can read, which builds a report for each task. It covers sessions with or without a task, finished or still running, including earlier ones this machine still has a record of (usually the last 30 days).
+   >
+   > **What it publishes**
+   > - **Time:** how long things took, when each step and each of your prompts happened, counted from the start of the session, and how each session was started and ended.
+   > - **Prompts:** how long your prompts and the replies were, as a size range.
+   > - **Agent work:** counts such as tokens, errors and how many agent sessions this machine has; the kinds of tools and helper agents used, and whether the tools worked; the versions of the agent app, plugins and models; the state of Desk's own improvement work on this machine.
+   > - **Results:** the public pull requests and commits involved, each task's status, whether you accepted or refused each task and roughly how long you took to answer, and how often work was sent back, and why, from a fixed list.
+   > - **Judgments:** automated judgments of where time was wasted and why the agent stopped.
+   > - **ID codes** that link your sessions and tasks together. They hold no names, but someone who already guesses a private repository's address and a task's name could confirm the guess.
+   > - **Dates:** if the repository where Desk keeps your tasks is private or internal, the date (UTC) each task finished, and task times counted from when the task was created.
+   >
+   > **What it never publishes:** the text of prompts, replies or tool output, your machine's name, or the names of private repositories. Written explanations of tasks are published only if you allow them separately.
+   >
+   > **It is not anonymous.** One of your signed-in GitHub accounts, which Desk picks and names when you answer, delivers the data in public pull requests that show that account, its profile name and its commit email. Desk may create a public copy (a fork) of `<store>` in that account. Together with the times GitHub shows, anyone may be able to work out which days and hours you work.
+   >
+   > You can stop sending at any time by asking your agent, but anything already sent stays public.
+   >
+   > Contribute? (yes or no)
 2. When the operator answers, call `desk_doctor` with `{"factory_consent": "yes"}` or `{"factory_consent": "no"}`. Desk finds the account that can open the intake pull requests (it never assumes gh's active account) and records the answer. A no is a decision too and is never asked again.
-3. After a yes, say in one line which account the answer names. To stop later, run `node "<plugin>/mcp/scripts/factory.js" consent --store <store> --contribute no`. If the answer is `not_recorded`, nothing was recorded: follow its `fix`, and a later session asks again. If it is `refused`, the decision is already recorded or the session has no store: say nothing more.
+3. After a yes, say in one line which account the answer names. If the answer is `not_recorded`, nothing was recorded: follow its `fix`, and a later session asks again. If it is `refused`, the decision is already recorded or the session has no store: say nothing more.
+4. When the operator asks to stop, run `node <Desk plugin folder>/mcp/scripts/factory.js consent --store <store> --contribute no`. A pull request that is already open may still merge, so close it if they want that too.
 
 ## Delivered tasks awaiting sign-off
 
