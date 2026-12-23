@@ -75,18 +75,24 @@ test("macOS: ps -o lstart= -p <pid> as an argument array, in UTC and the C local
   assert.equal(await readProcessStart(7, { platform: "darwin", run: answer("\n") }), null, "an empty answer")
 })
 
-test("Windows: Get-CimInstance Win32_Process CreationDate, in UTC", async () => {
+test("Windows: the process's own start time, else Win32_Process CreationDate, in UTC, with room for a cold PowerShell", async () => {
   const calls = []
   const answer = (text) => async (file, args, options) => { calls.push({ file, args, options }); return text }
   const env = { SystemRoot: "C:\\Windows" }
   assert.equal(await readProcessStart(7, { platform: "win32", env, run: answer("2026-09-25T10:00:00.1234567Z\r\n") }), "win32:2026-09-25T10:00:00.123Z")
   assert.equal(calls[0].file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
   assert.deepEqual(calls[0].args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"])
-  assert.match(calls[0].args[3], /Get-CimInstance Win32_Process -Filter "ProcessId=7".*CreationDate\.ToUniversalTime\(\)/u)
+  assert.match(calls[0].args[3], /GetProcessById\(7\)\.StartTime.*Get-CimInstance Win32_Process -Filter "ProcessId=7"\)\.CreationDate.*ToUniversalTime\(\)/u)
+  assert.ok(calls[0].options.timeout >= 30_000, "a first PowerShell start alone was measured at 5.1 seconds")
   assert.equal(calls[0].options.env, env)
   assert.equal(await readProcessStart(7, { platform: "win32", run: answer("") }), null, "no such process prints nothing")
   assert.equal(await readProcessStart(7, { platform: "win32", run: answer(null) }), null)
   assert.equal(calls[1].options.env, process.env, "the default environment")
+})
+
+test("Windows: the start time is the one Win32_Process reports, which earlier Desks recorded", { skip: process.platform !== "win32" }, async () => {
+  const cim = await runForText(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${process.pid}").CreationDate.ToUniversalTime().ToString("o")`], { timeout: 60_000, env: process.env })
+  assert.equal(await readProcessStart(process.pid), `win32:${new Date(cim.trim()).toISOString()}`)
 })
 
 test("Windows: PowerShell is found from SystemRoot, not PATH, so a trimmed environment still reads the start time", () => {

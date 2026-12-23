@@ -5,7 +5,7 @@
 // The value is an opaque string, compared only for equality and read the same way on every read:
 // - Linux: `linux:<boot id>:<start ticks>`, from /proc/<pid>/stat field 22 (clock ticks after boot) and the kernel's boot id, which is stable where /proc/stat's boot time can shift by a second;
 // - macOS: `darwin:<ISO time>`, from `ps -o lstart= -p <pid>` run with an argument array, in UTC and the C locale so the text never depends on the caller's time zone or language;
-// - Windows: `win32:<ISO time>`, from Get-CimInstance Win32_Process's CreationDate.
+// - Windows: `win32:<ISO time>`, from .NET's Process.StartTime, or from Get-CimInstance Win32_Process's CreationDate for a process this account may not open. Both report the same time to the millisecond.
 // Anything else, or a process that cannot be read, gives null: the caller then falls back to the PID alone.
 //
 // Dependency-free, so the session can run it before and without the runtime pack.
@@ -15,9 +15,8 @@ import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { win32 as winPath } from "node:path"
 
-// A slow Windows read returns null, so the caller falls back to the PID alone instead of waiting.
-const WINDOWS_PROCESS_START_CAP_MS = 5_000
-const EXEC_TIMEOUT_MS = { darwin: 5_000, win32: WINDOWS_PROCESS_START_CAP_MS }
+// A read that hangs ends in null. PowerShell's first start on an idle Windows machine took 2.2 to 5.1 seconds (six GitHub runners, 2026-12-23), so a limit near that made live processes unreadable.
+const EXEC_TIMEOUT_MS = { darwin: 5_000, win32: 30_000 }
 
 /** Run `file args` and resolve with its stdout, or null when it fails, times out or cannot run. */
 export function runForText(file, args, { timeout, env }) {
@@ -104,7 +103,7 @@ function win32StartFrom(text) {
 }
 
 function win32Script(pid) {
-  return `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`
+  return `try { $t = [Diagnostics.Process]::GetProcessById(${pid}).StartTime } catch { $t = $null }; if (-not $t) { $t = (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate }; if ($t) { $t.ToUniversalTime().ToString("o") }`
 }
 
 async function win32Start(pid, { run = runForText, env = process.env } = {}) {
