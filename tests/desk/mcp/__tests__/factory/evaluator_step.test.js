@@ -620,8 +620,8 @@ test("a runner that throws leaves its attempt counted and the job free, so the n
 }))
 
 // A job another process's step claimed and never finished, as a killed worker leaves it.
-async function claimedElsewhere(env, job, { host = os.hostname(), pid = 4242, start = "then", at = Date.now(), attempts = 1 } = {}) {
-  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step: "other-step", host, pid, start, at } } } } } }))
+async function claimedElsewhere(env, job, { host = os.hostname(), pid = 4242, start = "then", at = Date.now(), attempts = 1, step = "other-step" } = {}) {
+  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step, host, pid, start, at } } } } } }))
 }
 
 test("a step crashes after claiming a job: the next step runs that job the same day", () => scratch(async (env, base) => {
@@ -670,6 +670,26 @@ test("a step whose claim was taken over during its run leaves the other step's r
     const entry = (await readStatus(env)).loop.evaluate.attempts[job]
     assert.deepEqual([entry.attempts, entry.run.step], [2, "other-step"], state)
   }
+}))
+
+test("a step that loses a job between its look and its claim runs nothing and says no takeover", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  await claimedElsewhere(env, job)
+  let said = 0
+  let lost = 0
+  // The step looks at the first claim, whose process it cannot identify, then reads its own start time to write its claim: a third step is faster.
+  const startOf = async (pid) => {
+    if (pid !== process.pid) return null
+    lost += 1
+    await claimedElsewhere(env, job, { step: "third-step", attempts: 2 })
+    return "now"
+  }
+  const next = seams({ alive: () => true, startOf, onUnknownOwner: () => { said += 1 } })
+  await step(env, next)
+  assert.equal(lost, 1)
+  assert.deepEqual([next.runHeadless.calls.length, said], [0, 0])
+  const entry = (await readStatus(env)).loop.evaluate.attempts[job]
+  assert.deepEqual([entry.attempts, entry.run.step], [2, "third-step"], "the third step keeps the job")
 }))
 
 test("a claim written under another hostname is judged by its process here: a live writer keeps it, and a dead one does not", () => scratch(async (env, base) => {
