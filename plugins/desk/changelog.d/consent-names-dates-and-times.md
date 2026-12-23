@@ -1,0 +1,1 @@
+The question Desk asks before it contributes to the factory now says that finish days and prompt times are published, and that anyone may be able to work out your working days and hours from them. It used to say that dates and times of day are never published.

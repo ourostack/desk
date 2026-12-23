@@ -1089,7 +1089,7 @@ contract("the factory consent question is on demand only: the boot and the skill
   for (const published of ["durations", "counts", "tool kinds", "plugin and model versions", "public repositories"]) {
     assert.match(question, new RegExp(`What it publishes:[^.]*${published}`, "u"), `the question says it publishes ${published}`);
   }
-  for (const never of ["prompt, assistant or tool content", "names", "dates", "times of day"]) {
+  for (const never of ["prompt, assistant or tool content", "your name", "names of private repositories"]) {
     assert.match(question, new RegExp(`What it never publishes:[^.]*${never}`, "u"), `the question says it never publishes ${never}`);
   }
   assert.match(question, /is a public repository/u);

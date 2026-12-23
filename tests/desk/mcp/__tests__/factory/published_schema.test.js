@@ -724,6 +724,32 @@ test("every field in every published level spec carries a check function", () =>
   assert.ok(Object.isFrozen(PUBLISHED_LIMITS))
 })
 
+// The operator's yes rests on the consent question, so every key that can carry a date or a time must be in the "What it publishes" part of it.
+// A key belongs here when its check accepts a date or a time of day, or when its name says it holds a time.
+test("the consent question names every date and time the published schema lets through", () => {
+  const FINISH_DAY = /from a private or internal desk, the UTC day each task finished/u
+  const OFFSETS = /when each step and each of your prompts happened, counted from the start of the session/u
+  const DISCLOSED = { duration_ms: /durations/u, window_ms: /durations/u, session_offset_ms: OFFSETS, offset_ms: OFFSETS, at_ms: OFFSETS, start_ms: OFFSETS, end_ms: OFFSETS, finished_on: FINISH_DAY }
+  const accepts = (field, value) => {
+    const errors = []
+    field.check(value, "", errors, {})
+    return errors.length === 0
+  }
+  const timed = new Set()
+  for (const spec of Object.values(__PUBLISHED_SPECS__)) {
+    for (const [name, field] of Object.entries(spec)) {
+      if (/_(?:ms|at|on|day|date|time)$/u.test(name) || ["2026-10-15", "08:30", "2026-10-15T08:30:00Z"].some((value) => accepts(field, value))) timed.add(name)
+    }
+  }
+  assert.deepEqual([...timed].sort(), Object.keys(DISCLOSED).sort(), "a new date or time key needs the consent question to name it")
+  const details = readFileSync(path.join(here, "../../../../../plugins/desk/skills/session-start/details.md"), "utf8")
+  const question = details.split(/\r?\n/u).find((line) => line.startsWith("1. Ask this:"))
+  const [published, never] = question.split("What it publishes:")[1].split("What it never publishes:")
+  for (const [name, phrase] of Object.entries(DISCLOSED)) assert.match(published, phrase, name)
+  assert.doesNotMatch(never.split(". ")[0], /\b(?:dates?|times?|days?)\b/u, "the question never denies a date or time it publishes")
+  assert.match(question, /work out which days and hours you work/u)
+})
+
 // --- per-worker bindings: jobs[].agents and refs.prs[].agent ---------------
 
 test("published jobs[].agents and refs.prs[].agent validate when they name real workers", () => {
