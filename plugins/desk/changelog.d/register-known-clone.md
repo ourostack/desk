@@ -1,0 +1,1 @@
+An agent given work in a repository now registers the clone already on the machine with the host app (Copilot's `add_repository`) without stopping for approval. On 2026-12-23 a session waited about 45 minutes for a yes nobody had asked for. New clones and repositories the task does not name still need authorization.
