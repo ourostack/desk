@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.1446 — 2026-12-23
+
+When an issue drain's session is gone and the process starting its successor dies partway, the next poll now takes over at once. It used to wait ten minutes on a mark nobody owned. A start that failed is still retried after ten minutes. Desk also recognizes a handoff message that Shepherd has labelled with who sent it.
+
+- A factory flush that looks for a capture record or a task context reads the store's root tree once instead of twice.
+- The evaluator checks its time limit after reading when a process started, not before. That read can take 30 seconds on Windows, so a run could start up to a minute after the check.
+
+A Desk upgrade no longer throws away finished task-context reviews. The Desk version was part of what made a review current, so every upgrade had each one done again, and two versions on one machine undid each other's at every flush. Meanwhile the published context was replaced by an "unavailable" placeholder.
+
+- A finished review now stands until something it judged changes, or until the review rules get a new number.
+- Work an older Desk left unfinished is taken over by a newer one. An older Desk never takes a newer one's.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1445 — 2026-12-23
 
 Desk's MCP server now vendors Ouro UI v1.3.1340, moved by Ouro Current.
