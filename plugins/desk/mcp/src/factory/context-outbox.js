@@ -655,7 +655,7 @@ async function trustedPublication(env, state) {
   if (fields.published_sha === null && fields.sent_sha === null && fields.pr === null) return true
   return state.publication_seal === await seal(env, "publication", state.job, fields)
 }
-async function changePublication(env, store, job, mutate, unsealed = {}) {
+async function changePublication(env, store, job, mutate, unsealed) {
   const before = await stateOf(env, store, job)
   if (before === null || !await trustedPublication(env, before)) throw invalidReceipt()
   const fields = mutate(publication(before))
@@ -870,7 +870,7 @@ export async function prepareContextPublication(env, { store, plan, client, ref,
 export async function saveContextSent(env, store, items, pr) {
   for (const item of items) await changePublication(env, store, item.job, (fields) => ({
     ...fields, pr, sent_sha: item.retract ? null : item.sha, sent_basis: item.basis, sent_delete: item.retract === true,
-  }), { sent_asked: items.length === 1 ? item.asked : null })
+  }), { sent_asked: items.length === 1 ? item.asked ?? null : null })
 }
 
 export async function saveContextRefused(env, store, plan, code) {
