@@ -17,6 +17,7 @@ import {
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { readProcessStartSync } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
+import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const DRAIN = { repo: "acme/widgets", session: "58fbd57e-e371-4169-b013-2f413ab4a046", account: "maintainer" }
@@ -1808,20 +1809,22 @@ test("of two processes that both find nobody starting the successor, one starts 
   assert.match(w.state().targetGone.error, /the app is not running/u)
 })
 
-test("a session left by a start that died is never taken for the successor, however soon the next start fails", async () => {
-  const w = await archivedDrain()
-  const sessions = [{ id: "silent", name: `Drain: ${DRAIN.repo}`, created_at: new Date(Date.now() - 60_000).toISOString() }]
-  let slow = true
-  const start = (args) => startSuccessor(args, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn: (_program, argv) => {
-    if (argv.includes("sessions")) return { status: 0, stdout: JSON.stringify({ sessions }) }
-    return slow ? { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' } : { status: 0, stdout: JSON.stringify({ session_id: replied("14141414-2222-3333-4444-555555555555").session }) }
-  } })
-  w.save({ starting: { pid: process.pid, start: "a process that died" } })
-  assert.match(w.recover(start).error, /did not answer in time/u)
-  assert.equal(w.state().targetGone.candidate, undefined)
-  slow = false
-  assert.equal(w.recover(start, { now: NOW + 11 * 60_000 }).changed, true)
-  assert.equal(w.state().successor.to, "14141414-2222-3333-4444-555555555555")
+test("a dead start's session that never got its first message is never taken for the successor, whenever it appears", async () => {
+  for (const [name, created] of [["before the next start", -60_000], ["during it", 1000]]) {
+    const w = await archivedDrain()
+    const next = replied("14141414-2222-3333-4444-555555555555").session
+    let slow = true
+    const start = (args) => startSuccessor(args, { env: { ...process.env, DESK_DRAINS_SHEPHERD: "shep" }, readSetup: (id, env, read) => read === "kickoff" ? sessionSetup(id, env, read) : setup, spawn: (_program, argv) => {
+      if (argv.includes("sessions")) return { status: 0, stdout: JSON.stringify({ sessions: [{ id: replied("15151515-2222-3333-4444-555555555555").session, name: `Drain: ${DRAIN.repo}`, created_at: new Date(Date.now() + created).toISOString() }] }) }
+      return slow ? { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' } : { status: 0, stdout: JSON.stringify({ session_id: next }) }
+    } })
+    w.save({ starting: { pid: process.pid, start: "a process that died" } })
+    assert.match(w.recover(start).error, /did not answer in time/u, name)
+    assert.equal(w.state().targetGone.candidate, undefined, name)
+    slow = false
+    assert.equal(w.recover(start, { now: NOW + 11 * 60_000 }).changed, true, name)
+    assert.equal(w.state().successor.to, next, name)
+  }
 })
 
 test("a wake that fails while the successor is being started or checked keeps what is known about it", async () => {
@@ -1948,12 +1951,22 @@ test("an archived-session error for a drain no longer in the config is still rec
   assert.match(w.state().targetGone.error, /archived/u)
 })
 
-test("startSuccessor adopts the session the app created even though it answered too late", () => {
-  const recent = new Date(Date.now() + 1000).toISOString()
-  const spawn = (_program, args) => args.includes("sessions")
-    ? { status: 0, stdout: JSON.stringify({ sessions: [{ id: "old", name: "Drain: a/b", created_at: recent }, { id: "other", name: "Drain: c/d", created_at: recent }, { id: "stale", name: "Drain: a/b", created_at: "2020-01-01T00:00:00Z" }, { id: "new", name: "Drain: a/b", created_at: recent }] }) }
-    : { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' }
-  assert.deepEqual(startSuccessor({ repo: "a/b", predecessor: "old" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn }), { ok: true, session: "new", expected: setup })
+test("startSuccessor adopts the session the app created even though it answered too late", async () => {
+  await archivedDrain()
+  const [old, silent, elsewhere, taken] = [1, 2, 3, 4].map((n) => `${n}6161616-2222-3333-4444-555555555555`)
+  const kickoffs = { [old]: "older", [silent]: null, [elsewhere]: "someone-else", [taken]: old }
+  for (const [id, from] of Object.entries(kickoffs)) {
+    replied(id)
+    const file = path.join(process.env.COPILOT_HOME, "session-state", id, "events.jsonl")
+    const [first, ...rest] = readFileSync(file, "utf8").split("\n")
+    if (from) writeFileSync(file, [first, JSON.stringify({ type: "user.message", data: { content: successorKickoff({ repo: "a/b", predecessor: from }) } }), ...rest].join("\n"))
+  }
+  const sessions = [{ id: taken, name: "Drain: c/d" }, ...Object.keys(kickoffs).map((id) => ({ id, name: "Drain: a/b" }))]
+  const start = (listed) => startSuccessor({ repo: "a/b", predecessor: old }, { env: { ...process.env, DESK_DRAINS_SHEPHERD: "shep" }, readSetup: (id, env, read) => read === "kickoff" ? sessionSetup(id, env, read) : setup, spawn: (_program, args) => args.includes("sessions")
+    ? { status: 0, stdout: JSON.stringify({ sessions: listed }) }
+    : { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' } })
+  assert.deepEqual(start(sessions), { ok: true, session: taken, expected: setup })
+  assert.equal(start(sessions.slice(0, -1)).ok, false, "only this drain's session with this handoff counts")
 })
 
 test("every kind of failed token read names what gh said, or that it stopped", async () => {
