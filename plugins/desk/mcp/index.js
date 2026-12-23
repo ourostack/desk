@@ -432,7 +432,7 @@ async function prepareNewerRuntime({ running, refreshLoad }) {
 }
 
 // Inspect, restore and import the runtime from the offline pack. Returns { runtimeServer, runtimeStatus }, or { outcome } naming the degraded state.
-// With the shipped importer, the inspection (which hashes and unpacks the archive) and the restore (which can wait on another process's publication lock) run on the admission worker; only the final import runs here.
+// With the shipped importer, the inspection (which hashes and unpacks the archive) and the restore run on the admission worker; only the final import runs here.
 async function loadRuntime({ activation, env, mcpRoot, offload, preflight, runtimeImporter, runtimeInspector, onPhase, fallbackWorkerUrls }) {
   const { runtimeCacheDir, sourceIdentity } = activation
   let inspection = null

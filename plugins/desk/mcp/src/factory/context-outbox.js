@@ -17,7 +17,7 @@ import { SESSION_ID_V4, validatePublished } from "./published-schema.js"
 import { walkTasks } from "./boot-check.js"
 import { isTaskSegment, jobId } from "./binding.js"
 import { readDeskRemote, resolveJobIdentity } from "./desk-repo.js"
-import { storeAcceptsContext } from "./context-capability.js"
+import { refusalAnswers, storeAcceptsContext } from "./context-capability.js"
 import { readCopilotConversation } from "./copilot-turn-index.js"
 import { localRecordsPath } from "./copilot-usage.js"
 import { normalizeTimestamp } from "./time.js"
@@ -427,7 +427,7 @@ async function prepareContextGroups(env, {
       candidate: null, candidate_hash: null, record: null, attempts: { candidate: 0, privacy: 0 }, run: current?.run ?? null,
       published_sha: current?.published_sha ?? null, pr: current?.pr ?? null,
       sent_sha: current?.sent_sha ?? null, sent_basis: current?.sent_basis ?? null, sent_delete: current?.sent_delete ?? false,
-      publication_seal: current?.publication_seal ?? null, refusals: 0, hold_until: null,
+      publication_seal: current?.publication_seal ?? null, sent_asked: current?.sent_asked ?? null, refused: current?.refused ?? null,
     }))
     counts.prepared += 1
   }
@@ -655,13 +655,13 @@ async function trustedPublication(env, state) {
   if (fields.published_sha === null && fields.sent_sha === null && fields.pr === null) return true
   return state.publication_seal === await seal(env, "publication", state.job, fields)
 }
-async function changePublication(env, store, job, mutate) {
+async function changePublication(env, store, job, mutate, unsealed) {
   const before = await stateOf(env, store, job)
   if (before === null || !await trustedPublication(env, before)) throw invalidReceipt()
   const fields = mutate(publication(before))
   const proof = await seal(env, "publication", job, fields)
   return updateTaskContextState(env, store, job, (state) => stableStringify(publication(state)) !== stableStringify(publication(before)) ? state : {
-    ...state, ...fields, publication_seal: proof,
+    ...state, ...fields, ...unsealed, publication_seal: proof,
   })
 }
 async function publicationStatus(env, store, patch) {
@@ -683,7 +683,19 @@ async function planningTurn(env, store) {
   return first
 }
 
-/** Local planning only; cached negative readiness never sends an unchanged queue online every start. */
+/**
+ * What a send asks the store: these bytes, against what its default branch holds at their path and for their sessions, sent by an account with these
+ * permissions, judged by these rules. A refusal answers that question only, so the same bytes go again once any part of it has changed, and not before.
+ * This Desk's version stays outside the hash, for `refusalAnswers`.
+ */
+const askedOf = (item, { current, facts, permissions, rules }) => {
+  const [desk, tree] = rules.split(" ")
+  return `${desk} ${createHash("sha256").update(stableStringify({
+    sha: item.sha, current: current ?? null, facts: item.source_files.map((source) => facts.get(source.published) ?? null), permissions, tree,
+  })).digest("hex")}`
+}
+
+/** Local planning only. A job the store has not taken sends the flush online every time: only the store can say whether what stopped it is gone. */
 export async function planContextPublication(env, { store, entries, pluginVersion, now, deadline = Infinity, clock = Date.now, ...readers }) {
   const limit = Math.min(deadline, clock() + PREPARATION_MS)
   if ((await readConsent(env)).stores[store]?.contribute !== true) return { work: false, ready: [], states: [], deferred: false, prs: new Set() }
@@ -775,14 +787,12 @@ export async function planContextPublication(env, { store, entries, pluginVersio
   }
   if (first === "publish") await prepare()
   const cached = (await readStatus(env)).context_publication?.[store]
-  const held = Number.isFinite(cached?.hold_until) && cached.hold_until > now
-  const stale = !Number.isFinite(Date.parse(cached?.checked_at)) || now - Date.parse(cached.checked_at) > DAY_MS
+  const stale = cached?.ready !== true || !Number.isFinite(Date.parse(cached?.checked_at)) || now - Date.parse(cached.checked_at) > DAY_MS
   const prPending = states.some(({ state }) => Number.isSafeInteger(state.pr))
   const retracting = states.some(({ state, withdrawn }) => withdrawn && state.published_sha !== null)
-  const unsent = ready.some((item) => states.some(({ state }) => state.job === item.job &&
-    state.published_sha !== item.sha && !(Number.isFinite(state.hold_until) && state.hold_until > now)))
+  const unsent = ready.some((item) => states.some(({ state }) => state.job === item.job && state.published_sha !== item.sha))
   unfinished ||= states.some(({ state }) => ["candidate", "privacy"].includes(state.phase))
-  return { work: prPending || retracting || (!held && (unsent || (stale && (unfinished || prepared.prepared > 0)))), ready, states, deferred: deferredWork || prepared.deferred.length > 0, prs: new Set(states.map(({ state }) => state.pr).filter(Number.isSafeInteger)) }
+  return { work: prPending || retracting || unsent || (stale && (unfinished || prepared.prepared > 0)), ready, states, deferred: deferredWork || prepared.deferred.length > 0, prs: new Set(states.map(({ state }) => state.pr).filter(Number.isSafeInteger)) }
 }
 
 export async function contextOnBranch(read, tree) {
@@ -796,17 +806,24 @@ export async function contextOnBranch(read, tree) {
 }
 
 /** Only the actual default branch acknowledges a send; only an exact owned blob can be replaced or retracted. */
-export async function prepareContextPublication(env, { store, plan, client, ref, direct, now, readMain, pendingPr = null, entries }) {
+export async function prepareContextPublication(env, { store, plan, client, ref, direct, now, readMain, pendingPr = null, entries, facts = new Map(), permissions = null, rules = "0.0.0 none" }) {
   if (!plan.work && !Number.isSafeInteger(pendingPr)) return []
   const ready = direct && await storeAcceptsContext(client, store, ref)
-  await publicationStatus(env, store, { ready, checked_at: new Date(now).toISOString(), hold_until: ready ? null : now + DAY_MS, code: ready ? null : direct ? "context_store_not_ready" : "context_authority_unavailable" })
+  await publicationStatus(env, store, { ready, checked_at: new Date(now).toISOString(), code: ready ? null : direct ? "context_store_not_ready" : "context_authority_unavailable" })
   const main = await readMain()
   if (main.unknown) {
-    await publicationStatus(env, store, { hold_until: now + DAY_MS, code: "context_main_unknown" })
+    await publicationStatus(env, store, { code: "context_main_unknown" })
     return []
   }
   const items = []
+  const suspects = []
   const pending = []
+  // A withdrawal goes through this too: one the store keeps refusing must not be sent for ever, nor keep the other jobs from their turn.
+  const send = async (state, item, current) => {
+    const asked = askedOf(item, { current, facts, permissions, rules })
+    if (refusalAnswers(state.refused?.asked, asked)) await publicationStatus(env, store, { code: state.refused.code })
+    else (pending.length === 0 && state.refused?.asked === null ? suspects : items).push({ ...item, asked })
+  }
   if (Number.isSafeInteger(pendingPr)) {
     for (const job of (await listTaskContextJobs(env, store)).slice(0, CARD_LIMIT)) {
       const state = await stateOf(env, store, job)
@@ -825,38 +842,42 @@ export async function prepareContextPublication(env, { store, plan, client, ref,
       (!sameStore(route.store, store) || contextPermission(input.desk_root, store) === "not_opted_in")
     const current = main.blobs.get(`context/${state.job}.json`)
     if (typeof state.sent_sha === "string" && current === state.sent_sha) {
-      state = await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: current, pr: null }))
+      state = await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: current, pr: null }), { refused: null })
     }
     if (withdrawn) {
       if (!direct || state.published_sha === null) continue
-      if (current === state.published_sha) items.push({
+      if (current === state.published_sha) await send(state, {
         name: `context/${state.job}.json`, path: `context/${state.job}.json`, job: state.job, basis: state.basis,
-        bytes: Buffer.alloc(0), sha: null, context: true, retract: true,
-      })
-      else if (current === undefined) await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: null, sent_sha: null, sent_basis: null, sent_delete: false, pr: null }))
+        bytes: Buffer.alloc(0), sha: null, context: true, retract: true, source_files: [],
+      }, current)
+      else if (current === undefined) await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: null, sent_sha: null, sent_basis: null, sent_delete: false, pr: null }), { refused: null })
       continue
     }
     const item = groups === null ? plan.ready.find((candidate) => candidate.job === state.job)
       : groups.has(state.job) ? await readyContext(env, store, state, groups.get(state.job)) : null
-    if (!ready || !item || (state.phase !== "ready" && !item.invalidation) || (Number.isFinite(state.hold_until) && state.hold_until > now)) continue
+    if (!ready || !item || (state.phase !== "ready" && !item.invalidation)) continue
     if (state.basis !== item.basis || await inputOf(env, store, state) === null) continue
     if (!item.invalidation && (state.review_seal !== await seal(env, "review", state.basis, state.record) ||
         item.sha !== gitBlobSha(`${JSON.stringify(state.record)}\n`))) continue
     if (current === item.sha) {
-      await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: item.sha, pr: null }))
-    } else if (current === undefined || current === state.published_sha) items.push(item)
-    else await publicationStatus(env, store, { code: "context_collision", hold_until: now + DAY_MS })
+      await changePublication(env, store, state.job, (fields) => ({ ...fields, published_sha: item.sha, pr: null }), { refused: null })
+    } else if (current !== undefined && current !== state.published_sha) await publicationStatus(env, store, { code: "context_collision" })
+    else await send(state, item, current)
   }
-  return items.slice(0, 8)
+  if (items.length > 0) return items.slice(0, 8)
+  // The store refuses a pull request, not a file. Jobs refused together go again one at a time, so only the one it objects to stays back.
+  const alone = suspects.find((item) => item.source_files.every((source) => facts.get(source.published) === source.sha)) ?? suspects[0]
+  return alone === undefined ? [] : [alone]
 }
 
+/** `sent_asked` is kept only for a job sent alone: a refusal of several does not say which one it answers. */
 export async function saveContextSent(env, store, items, pr) {
   for (const item of items) await changePublication(env, store, item.job, (fields) => ({
     ...fields, pr, sent_sha: item.retract ? null : item.sha, sent_basis: item.basis, sent_delete: item.retract === true,
-  }))
+  }), { sent_asked: items.length === 1 ? item.asked ?? null : null })
 }
 
-export async function saveContextRefused(env, store, plan, code, now) {
+export async function saveContextRefused(env, store, plan, code) {
   const refusedPrs = plan.refusedPrs ?? new Set(plan.states.map(({ state }) => state.pr).filter(Number.isSafeInteger))
   for (const job of (await listTaskContextJobs(env, store)).slice(0, CARD_LIMIT)) {
     const before = await stateOf(env, store, job)
@@ -864,16 +885,12 @@ export async function saveContextRefused(env, store, plan, code, now) {
     if (!await trustedPublication(env, before)) throw invalidReceipt()
     const fields = { ...publication(before), pr: null }
     const proof = await seal(env, "publication", job, fields)
-    const after = await updateTaskContextState(env, store, job, (state) => {
-      if (stableStringify(publication(state)) !== stableStringify(publication(before))) return state
-      const cleared = { ...state, ...fields, publication_seal: proof }
-      if (state.sent_basis !== state.basis) return cleared
-      const refusals = (Number.isSafeInteger(state.refusals) ? state.refusals : 0) + 1
-      return { ...cleared, refusals, hold_until: now + DAY_MS, ...(refusals >= 3 ? { phase: "refused", record: null } : {}) }
+    const after = await updateTaskContextState(env, store, job, (state) => stableStringify(publication(state)) !== stableStringify(publication(before)) ? state : {
+      ...state, ...fields, publication_seal: proof, refused: { code, asked: state.sent_asked ?? null },
     })
     if (refusedPrs.has(after.pr)) throw contextFailure("context_publication_changed", "context publication", "another run changed the record while this refusal was being saved", "run again so the refusal is saved against the current record")
   }
-  await publicationStatus(env, store, { code, hold_until: now + DAY_MS })
+  await publicationStatus(env, store, { code })
 }
 
 export async function recordContextError(env, store, code = "context_error") {
@@ -881,5 +898,5 @@ export async function recordContextError(env, store, code = "context_error") {
 }
 
 export async function contextPublisherUnavailable(env, store, now) {
-  await publicationStatus(env, store, { ready: false, checked_at: new Date(now).toISOString(), hold_until: now + DAY_MS, code: "context_authority_unavailable" })
+  await publicationStatus(env, store, { ready: false, checked_at: new Date(now).toISOString(), code: "context_authority_unavailable" })
 }

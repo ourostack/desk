@@ -17,6 +17,6 @@ ensureBootDependencies({ mcpRoot: path.resolve(path.dirname(fileURLToPath(import
 const { runBootCli } = await import("../src/runtime/boot.js")
 
 const code = await runBootCli({ argv: process.argv.slice(2) })
-// The agent's shell waits for this process to end, not for its output. A status write still waiting on the factory's
-// lock, which another session can hold, must not keep it waiting once the boot text is out.
+// The agent's shell waits for this process to end, not for its output. A status write still running
+// must not keep it waiting once the boot text is out.
 process.stdout.write("", () => process.exit(code))

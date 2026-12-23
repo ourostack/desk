@@ -608,7 +608,7 @@ const JOB_FLAG = { type: "string", required: true, placeholder: "<job>", descrip
 const ISSUE_FLAGS = { store: { type: "string", required: true, placeholder: "<directory>", description: "The checked-out store." }, repo: { type: "string", required: true, placeholder: "<owner/repo>", description: "The store's owner/repo." }, author: { type: "string", placeholder: "<login>", description: "The bot login whose comments are the build's own." } }
 const text = (result) => JSON.stringify(result)
 const exitFor = (ok) => (ok ? "ok" : "error")
-// A result that did nothing because the machine has not opted in, or because another process holds the lock, is a refusal: exit 1 so a caller
+// A result that did nothing because the machine has not opted in, or because another worker is running, is a refusal: exit 1 so a caller
 // that checks the status can tell it from work done. A finalize result is refused when any of its jobs was.
 const REFUSED_RESULTS = new Set(["not_opted_in", "busy"])
 const refusedOne = (result) => Object(result).ok === false || REFUSED_RESULTS.has(Object(result).result)

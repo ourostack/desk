@@ -316,7 +316,7 @@ export function deskChildEnv({ config, user, author = authorOf(user), socketPath
 }
 
 // Desk's own push: the script Desk's detached push worker runs, with no
-// debounce. It takes Desk's sync lock and pushes; when origin has moved on, it
+// debounce. It pushes; when origin has moved on, it
 // replays Desk's commits onto origin in a private worktree and pushes those.
 export const deskPushArgs = (config) => [join(config.pluginDir, "mcp", "scripts", "sync-push.js"), "--root", config.cloneDir, "--debounce-ms", "0"];
 
@@ -331,9 +331,8 @@ async function unpushed(dir, git) {
 }
 
 // Runs Desk's own push on the clone until origin has every commit or
-// `timeoutMs` runs out. Desk's push returns at once when another push worker
-// holds its lock, so it runs again while commits remain, `retryMs` apart. A
-// push still running at the deadline is killed. Commits still unpushed then
+// `timeoutMs` runs out. A push can end with commits still local, so it runs
+// again while any remain, `retryMs` apart. A push still running at the deadline is killed. Commits still unpushed then
 // are logged by SHA, because the next start clones origin afresh.
 export async function pushDesk({ dir, args, env, git, timeoutMs = 60_000, retryMs = 2_000 }) {
   const deadline = Date.now() + timeoutMs;

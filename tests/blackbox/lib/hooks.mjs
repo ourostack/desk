@@ -15,9 +15,12 @@ function bashPath() {
     path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe"),
     path.join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Git", "bin", "bash.exe"),
   ]
+  const installed = () => candidates.find((file) => fs.existsSync(file))
+  gitBash = installed()
+  if (gitBash !== undefined) return gitBash
   const where = spawnSync("where.exe", ["git.exe"], { encoding: "utf8", windowsHide: true })
   if (where.status === 0) for (const line of where.stdout.split(/\r?\n/u).filter(Boolean)) candidates.push(path.join(path.dirname(path.dirname(line)), "bin", "bash.exe"))
-  gitBash = candidates.find((file) => fs.existsSync(file)) ?? "bash"
+  gitBash = installed() ?? "bash"
   return gitBash
 }
 
@@ -54,10 +57,11 @@ export function hookEntries({ host, pluginRoot, manifestPath, event }) {
 /** Run one hook command. Resolves to { code, stdout, stderr, ms, timedOut }. */
 export function runHook({ command, shell, timeoutMs }, { env, cwd, payload }) {
   return new Promise((resolve) => {
-    const started = performance.now()
+    // Finding the shell can block for seconds and is the tester's own work, so the hook's clock starts after it.
     const [file, args] = shell === "powershell"
       ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]]
       : [bashPath(), ["-c", command]]
+    const started = performance.now()
     const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
     let stdout = ""
     let stderr = ""

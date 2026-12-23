@@ -3,7 +3,7 @@
 // failing the same way -- a boot check on every session start
 // that hits it -- spawned a fresh `file-desk-problem.js` process every single
 // time, each one doing an account lookup and `gh` calls. The outbox's own
-// fingerprint and named lock already stop a duplicate *issue*; this throttle
+// fingerprint already stops a duplicate *issue*; this throttle
 // stops the local *spawning* storm before it ever reaches that point.
 //
 // `shouldLaunchFiler` fails toward launching: any problem reading or writing

@@ -120,7 +120,7 @@
 // The capture record (`capture-flush.js`, `capture-publish.js`) travels as one more file, `capture/<intake_id>.json`, appended after the batch is
 // taken so it never displaces facts, labels or deletes, and only when the store's `capture.json` holds exactly `{"capture":1}`. A refusal that names it
 // (a `capture_` code other than `capture_check_unavailable`, which is the store's own check failing and is stale like a conflict, or `path` for the pull request that carried it) never quarantines facts: those go again as a stale-class retry, and the
-// record waits a week. Its bookkeeping is `status.capture[store]` and nothing else.
+// record goes again only once its bytes or the store's rules differ. Its bookkeeping is `status.capture[store]` and nothing else.
 
 // An earlier Desk also sent triage batches as `triage/<batch>.json`. A refusal code that names triage (`triage_`) on an intake pull request it sent
 // never quarantines facts: the pull request reads as stale, and the facts go again.
@@ -203,7 +203,7 @@ import {
 } from "./outbox.js"
 import { refreshAndon } from "./andon-watch.js"
 import { carriedAccountFault } from "./flush-health.js"
-import { CHECK_UNAVAILABLE, captureOnBranch, judge, namesRecord, planCapture, prepareCaptureContext, saveCheckUnavailable, saveDropped, saveForgotten, saveInvalid, saveNotReady, saveRefused, saveSent, saveSettled, sentRecord, storeAcceptsCapture } from "./capture-flush.js"
+import { CHECK_UNAVAILABLE, captureOnBranch, judge, namesRecord, planCapture, prepareCaptureContext, refusalOutdated, refusalStands, saveCheckUnavailable, saveDropped, saveForgotten, saveInvalid, saveNotReady, saveRefused, saveSent, saveSettled, sentRecord, storeAcceptsCapture } from "./capture-flush.js"
 import { isTriagePath } from "./triage-schema.js"
 import { validateLabelsBytes } from "./label-schema.js"
 import { labelBinding, releaseReboundLabels, withdrawLabels } from "./label-binding.js"
@@ -780,8 +780,8 @@ async function readTree(client, repo, sha, listing) {
   return treeEntries(json)
 }
 
-async function factsOnBranch(client, repo, treeSha, listing) {
-  const facts = (await readTree(client, repo, treeSha, listing)).get("facts")
+async function factsOnBranch(client, repo, root, listing) {
+  const facts = root.get("facts")
   if (facts?.type !== "tree") return new Map()
   const blobs = new Map()
   for (const [name, entry] of await readTree(client, repo, requireSha(facts.sha), listing)) {
@@ -791,10 +791,10 @@ async function factsOnBranch(client, repo, treeSha, listing) {
 }
 
 /** The blob SHA at each `labels/<job>/<session>.json` of `paths` in the tree, reading only the jobs asked about. */
-async function labelsOnBranch(client, repo, treeSha, paths, listing) {
+async function labelsOnBranch(client, repo, root, paths, listing) {
   const blobs = new Map()
   if (paths.length === 0) return blobs
-  const labels = (await readTree(client, repo, treeSha, listing)).get("labels")
+  const labels = root.get("labels")
   if (labels?.type !== "tree") return blobs
   const jobs = await readTree(client, repo, requireSha(labels.sha), listing)
   for (const job of [...new Set(paths.map((item) => item.split("/")[1]))].sort()) {
@@ -805,15 +805,17 @@ async function labelsOnBranch(client, repo, treeSha, paths, listing) {
   return blobs
 }
 
-/** `(item) -> sha | undefined | UNKNOWN`: what a tree holds at an item's published path, read through `factsOnBranch`, `labelsOnBranch` and `captureOnBranch` with one listing; `.facts` is the facts listing itself. */
+/** `(item) -> sha | undefined | UNKNOWN`: what a tree holds at an item's published path, read through `factsOnBranch`, `labelsOnBranch` and `captureOnBranch` with one listing; `.facts` is the facts listing itself, and `.rules` names what judges a file sent now: this Desk's version (the store runs Desk's newest validator) and the store's own `.github` tree. */
 async function treeLookup(client, repo, treeSha, items) {
   const listing = newListing()
-  const facts = await factsOnBranch(client, repo, treeSha, listing)
-  const labels = await labelsOnBranch(client, repo, treeSha, items.filter((item) => item.labels).map((item) => item.path), listing)
+  const root = await readTree(client, repo, treeSha, listing)
+  const facts = await factsOnBranch(client, repo, root, listing)
+  const labels = await labelsOnBranch(client, repo, root, items.filter((item) => item.labels).map((item) => item.path), listing)
   const captures = items.some((item) => item.capture) ? await captureOnBranch((sha) => readTree(client, repo, requireSha(sha), listing), treeSha) : new Map()
   const contexts = items.some((item) => item.context) ? await contextOnBranch((sha) => readTree(client, repo, requireSha(sha), listing), treeSha) : new Map()
   const at = (item) => (item.context ? contexts.get(item.path) : item.capture ? captures.get(item.path) : item.labels ? labels.get(item.path) : facts.get(item.path.slice("facts/".length))) ?? (listing.truncated ? UNKNOWN : undefined)
   at.facts = facts
+  at.rules = `${deskVersion()} ${root.get(".github")?.sha ?? "none"}`
   return at
 }
 
@@ -934,7 +936,7 @@ async function deliver(env, context) {
   const outdated = await outdatedLabelRecords(env, store)
   // The capture record (`capture-flush.js`): due from local state alone, so a flush with nothing else to do still ends without a network call when it is not.
   const capture = planCapture({ status, consent, store, intakeId: record.intake_id, nowMs: now(), mayBeOpen })
-  if (capture.invalid) await saveInvalid(env, store, now())
+  if (capture.invalid) await saveInvalid(env, store)
   const contextSafely = async (fallback, body) => {
     try { return await body() } catch (error) {
       if (error instanceof Stop) throw error
@@ -1277,15 +1279,15 @@ async function deliver(env, context) {
 
   const main = await client.need("GET", `repos/${store}/branches/${target.branch}`)
   const base = { sha: requireSha(main?.commit?.sha), tree: requireSha(main?.commit?.commit?.tree?.sha) }
-  // The record goes when it is due, or its pull request is still open and must keep carrying it; a refusal naming it is bookkept and it waits a week.
+  // The record goes when it is due, or its pull request is still open and must keep carrying it; a refusal naming it is bookkept.
   let captureItem = null
   let captureHandled = false
   if (rejections.checkUnavailable) await saveCheckUnavailable(env, store)
-  if (rejections.captureRefused !== null) await saveRefused(env, store, rejections.captureRefused, now())
-  else if (capture.work) captureItem = await prepareCaptureContext(env, {
-    client, store, ref: base.sha, record: capture.record, fresh: capture.due, nowMs: now(),
-  })
+  if (rejections.captureRefused !== null) await saveRefused(env, store, rejections.captureRefused)
+  else if (capture.work) captureItem = capture.record
   const onMain = await treeLookup(client, store, base.tree, [...pending, ...retract, ...unrecordedItems, ...(captureItem === null ? [] : [captureItem])])
+  const captureDue = capture.due || refusalOutdated(capture.cap, onMain.rules)
+  if (captureItem !== null) captureItem = await prepareCaptureContext(env, { client, store, ref: base.sha, record: captureItem, fresh: captureDue, nowMs: now() })
   // Each proof copy with no delivery record. Its store file is withdrawn (an orphan delete, which is deleted only where the default branch holds
   // exactly `sha`) when it is this owner's bytes; a file at that path that is not is refused and audited, never deleted. An absent file, or one
   // already checked, settles the copy: nothing to do, and no later flush goes online for it.
@@ -1309,9 +1311,9 @@ async function deliver(env, context) {
     captureHandled = verdict === "settled" || verdict === "forget"
     if (verdict === "settled") await saveSettled(env, store, captureItem)
     else if (verdict === "forget") await saveForgotten(env, store)
-    else if (!capture.due && !hasOpen) verdict = "waits"
+    else if ((!captureDue && !hasOpen) || refusalStands(capture.cap, captureItem, onMain.rules)) verdict = "waits"
     else if (await storeAcceptsCapture(client, store, target.branch)) send = true
-    else await saveNotReady(env, store, now())
+    else await saveNotReady(env, store)
     if (!send) captureItem = null
   }
   // This push rebuilds the branch without the record, which the open pull request carried. If the default branch holds it, it was delivered (its pull
@@ -1326,7 +1328,7 @@ async function deliver(env, context) {
   let contextAccountingFailed = false
   for (const refusal of rejections.contextRefusals) {
     const saved = await contextSafely(false, async () => {
-      await saveContextRefused(env, store, { ...contextPlan, refusedPrs: new Set([refusal.pr]) }, refusal.code, now())
+      await saveContextRefused(env, store, { ...contextPlan, refusedPrs: new Set([refusal.pr]) }, refusal.code)
       return true
     })
     if (!saved) {
@@ -1338,7 +1340,7 @@ async function deliver(env, context) {
     ? await contextSafely(null, () => findOpenPr(client, store, head)) : null
   const contextItems = contextAccountingFailed ? [] : await contextSafely([], () => prepareContextPublication(env, {
     store, plan: contextPlan, client, ref: base.sha, direct: deliveryRoute(account, infoAnswer.json) === "direct", now: now(),
-    pendingPr: pendingContextPr?.number ?? null, entries: contextEntries,
+    pendingPr: pendingContextPr?.number ?? null, entries: contextEntries, facts: onMain.facts, permissions: infoAnswer.json.permissions, rules: onMain.rules,
     readMain: async () => {
       const listing = newListing()
       return { blobs: await contextOnBranch((sha) => readTree(client, store, requireSha(sha), listing), base.tree), unknown: listing.truncated }
@@ -1411,7 +1413,7 @@ async function deliver(env, context) {
     throw error
   }
   progress.intakePrs = [...leftOpen, { number: pr.number, head: head.label }]
-  if (captureItem !== null) await saveSent(env, store, { bytes: captureItem.bytes, fresh: capture.due }, pr.number, now())
+  if (captureItem !== null) await saveSent(env, store, { bytes: captureItem.bytes, rules: onMain.rules, fresh: captureDue }, pr.number, now())
   if (contextBatch.length > 0) await contextSafely(null, () => saveContextSent(env, store, contextBatch, pr.number))
   // The deletes are pushed: those sessions are retracting now, and no longer delivered.
   await markRetracting(env, store, takenDeletes.filter((item) => item.from !== "retracting" && !item.unbound))

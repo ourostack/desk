@@ -359,6 +359,9 @@ function main() {
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
     /Never improve one by shifting avoidable work onto the other/u,
+    // 2026-12-22: given 13 to 14 hours for a plan, a session called it finished after one, with nothing in it tried, and two later checks
+    // agreed. In fresh-agent trials without this sentence neither the worker nor the checker went on; with it both did, and finished work still ended.
+    /Given hours, work called finished, yours or one you check on, isn't while something it rests on is untried: try it for real, fix what fails, then stop\./u,
   ]);
 
   // Pressure-tested 2026-11-09: without this section, fresh agents led status with "on track" meaning the ship date, handed the
@@ -496,8 +499,7 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Cite every factual claim"), "using-desk Cite every factual claim", [
-    "Every factual claim to a human or an agent",
-    "drafts included",
+    "Every factual claim, drafts included,",
     "inline link to its primary source and the why behind any number",
     "labeled inference or unverified",
     "`evidence-discipline`",

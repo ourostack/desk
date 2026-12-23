@@ -1,0 +1,1 @@
+On Windows, Desk no longer mistakes a running background worker for an unidentified one when PowerShell is slow to start. It read a process's start time with a 5-second limit, and PowerShell's first start on an idle machine was measured at up to 5.1 seconds. The read now asks .NET directly, which takes about half as long as the WMI query, and has 30 seconds.

@@ -1961,12 +1961,11 @@ test("a partial plan accounts for every owned member of the refused pull request
   const sent = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
   await queue.saveContextSent(f.env, STORE, sent.ready, 102)
   const partial = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
-  await queue.saveContextRefused(f.env, STORE, { ...partial, refusedPrs: new Set([102]) }, "context_source_changed", 1000)
+  await queue.saveContextRefused(f.env, STORE, { ...partial, refusedPrs: new Set([102]) }, "context_source_changed")
   for (const item of sent.ready) {
     const state = JSON.parse(await readFile(await taskContextPath(f.env, STORE, item.job, "state.json"), "utf8"))
-    assert.equal(state.refusals, 1, "a store-wide rejection watermark cannot skip an omitted batch member")
+    assert.deepEqual(state.refused, { code: "context_source_changed", asked: null }, "a store-wide rejection watermark cannot skip an omitted batch member")
     assert.equal(state.pr, null)
-    assert.equal(state.hold_until, 1000 + 24 * 3600 * 1000)
   }
 })
 
@@ -2286,7 +2285,7 @@ test("an atomic send cannot overwrite a different valid publication receipt writ
   assert.deepEqual([...plan.prs], [102])
 })
 
-test("refusal accounting preserves a newer publication receipt and retries the same PR without double counting", async (t) => {
+test("refusal accounting preserves a newer publication receipt and retries the same PR safely", async (t) => {
   const f = await reviewed()
   await queue.saveContextSent(f.env, STORE, [f.item], 101)
   const before = await storedState(f)
@@ -2295,13 +2294,13 @@ test("refusal accounting preserves a newer publication receipt and retries the s
   await writeFile(await taskContextPath(f.env, STORE, CONTEXT_JOB, "state.json"), json(before))
   const plan = { refusedPrs: new Set([101]) }
   await beforeStateSwap(t, f, winner, () => assert.rejects(
-    queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000),
+    queue.saveContextRefused(f.env, STORE, plan, "context_source_changed"),
     /context_publication_changed/u,
   ))
   assert.deepEqual(await storedState(f), winner)
-  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000)
-  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000)
-  assert.equal((await storedState(f)).refusals, 1)
+  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed")
+  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed")
+  assert.equal((await storedState(f)).refused.code, "context_source_changed")
   assert.equal((await storedState(f)).pr, null)
 })
 
@@ -2351,34 +2350,30 @@ test("a foreign main blob is a collision, never a record this machine can overwr
   assert.equal((await storedState(owned)).published_sha, owned.item.sha)
 })
 
-test("refusals belong to the sent basis and an obsolete refusal cannot punish a new source generation", async () => {
+test("an obsolete refusal cannot punish a new source generation", async () => {
   const f = await reviewed()
   await queue.saveContextSent(f.env, STORE, [f.item], 101)
   const plan = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
   f.facts.session.duration_ms += 1
   await queue.prepareTaskContexts(f.env, f.options)
   const basis = (await storedState(f)).basis
-  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000)
+  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed")
   const after = await storedState(f)
   assert.equal(after.basis, basis)
-  assert.equal(after.refusals, 0)
   assert.equal(after.phase, "candidate")
 })
 
-test("three actual sent-basis refusals hold the record even when the older refusal counter is malformed", async () => {
+test("a repeated refusal never retires a reviewed record", async () => {
   const f = await reviewed()
-  await updateTaskContextState(f.env, STORE, CONTEXT_JOB, (state) => ({ ...state, refusals: null }))
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const now = 1000 + attempt * 86400000
-    await queue.saveContextSent(f.env, STORE, [f.item], 100 + attempt)
-    const plan = await queue.planContextPublication(f.env, { ...f.options, now })
-    await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", now)
-    const state = await storedState(f)
-    assert.equal(state.refusals, attempt)
-    assert.equal(state.hold_until, now + 86400000)
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const [item] = await online(f, { rules: `rules ${attempt}` })
+    await queue.saveContextSent(f.env, STORE, [item], 100 + attempt)
+    f.plan = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
+    await queue.saveContextRefused(f.env, STORE, f.plan, "context_source_changed")
+    assert.deepEqual(await online(f, { rules: `rules ${attempt}` }), [])
   }
-  assert.equal((await storedState(f)).phase, "refused")
-  assert.equal((await storedState(f)).record, null)
+  assert.equal((await storedState(f)).phase, "ready")
+  assert.equal((await online(f, { rules: "rules 5" })).length, 1)
 })
 
 test("a newly refused explanation withdraws prior owned prose without fabricating privacy approval", async () => {
