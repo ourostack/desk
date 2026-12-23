@@ -33,7 +33,7 @@ Record the answer later with task_signoff, never in this turn. A child agent nev
 
 The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Run agent retention unasked; verify space freed. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
-Before asking them to act (test, click, send, sign in) or saying "unverified", try every route (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with what you tried and the exact error. As them, message others, spend, delete or use their secrets only if asked.
+Before asking them to act (test, click, send, sign in) or saying "unverified", try every route (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and exact error. As them, message others, spend, delete or use their secrets only on explicit ask.
 
 ## Cite every factual claim
 
