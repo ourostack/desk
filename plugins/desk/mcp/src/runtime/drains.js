@@ -63,7 +63,6 @@ const UNRESUMABLE_MS = 15 * 60_000
  * such a session and refuses the wake without sending it, so the first refusal makes the session gone: no streak, and no delivery to doubt.
  */
 const OVER_CAP = /\bover the [\d.]+ ?[KMG]B resume cap\b/iu
-/** A failed attempt to start a successor is tried again after this long. */
 // How long a start is repeated under one key. Shepherd never repeats a request the app may have received, so one the app lost, or refused, needs a new key.
 // A loaded Mac has taken 12 minutes to open a session (ourostack/shepherd#1184), and a new key before that would leave a spare one.
 const CREATE_KEY_MS = 30 * 60_000
