@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1443 — 2026-12-23
+
+When Desk refuses a force push before the shell starts, it now tells you that nothing in the command ran, including any earlier commit or preflight check.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1442 — 2026-12-23
 
 Desk's MCP server now vendors Ouro UI v1.3.1339, moved by Ouro Current.
