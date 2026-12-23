@@ -1,0 +1,1 @@
+When a person gives an agent hours for a piece of work, the agent now uses them. Work called finished isn't, while something it rests on is untried: the agent tries it for real, fixes what fails, then stops. An agent checking on that work holds it to the same bar and sends it back. Finished work still ends at once.
