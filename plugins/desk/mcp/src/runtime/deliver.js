@@ -22,7 +22,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
@@ -1834,30 +1834,19 @@ function stageIdenticalTracked(git, target, stderr) {
  */
 function clearAbandonedMoves(git, head) {
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
-  const staged = git(["diff", "--cached", "-M", "--name-status", "-z", head])
-  if (staged.status !== 0 || top === "") return 0
-  const fields = staged.stdout.split("\0")
+  const fields = git(["diff", "--cached", "-M", "--name-status", "-z", head]).stdout.split("\0")
   const lines = []
-  for (let at = 0; at < fields.length - 1;) {
-    const status = fields[at]
-    if (!status.startsWith("R")) {
-      at += 2
-      continue
-    }
-    const [from, to] = [fields[at + 1], fields[at + 2]]
-    at += 3
-    if (existsSync(path.join(top, to)) || lstatSync(path.join(top, from), { throwIfNoEntry: false })?.isFile() !== true) continue
-    const entry = git(["ls-tree", "--full-tree", "-z", head, "--", from]).stdout.split("\t")[0].split(" ")
-    const local = git(["hash-object", "--path", from, "--", path.join(top, from)]).stdout.trim()
-    if (entry.length !== 3 || entry[2] === "" || entry[2] !== local) continue
-    lines.push(`${entry[0]} ${entry[2]}\t${from}`, `0 ${"0".repeat(entry[2].length)}\t${to}`)
+  for (let at = 0; at < fields.length - 1; at += fields[at].startsWith("R") ? 3 : 2) {
+    const [status, from, to] = fields.slice(at, at + 3)
+    if (!status.startsWith("R") || existsSync(path.join(top, to))) continue
+    const [mode, , sha] = git(["ls-tree", "--full-tree", head, "--", from]).stdout.split(/\s/u)
+    if (sha !== git(["hash-object", "--path", from, "--", path.join(top, from)]).stdout.trim()) continue
+    lines.push(`${mode} ${sha}\t${from}`, `0 ${"0".repeat(sha.length)}\t${to}`)
   }
   if (lines.length === 0) return 0
-  const tree = git(["write-tree"]).stdout.trim()
-  const kept = tree === "" ? "" : git(["commit-tree", tree, "-p", head, "-m", "desk: index before clearing abandoned staged moves"]).stdout.trim()
-  if (kept === "" || git(["update-ref", `refs/desk/abandoned-index/${Date.now()}`, kept]).status !== 0) return 0
-  if (git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status !== 0) return 0
-  return lines.length / 2
+  const kept = git(["commit-tree", git(["write-tree"]).stdout.trim(), "-p", head, "-m", "desk: index before clearing abandoned staged moves"]).stdout.trim()
+  const saved = kept !== "" && git(["update-ref", `refs/desk/abandoned-index/${Date.now()}`, kept]).status === 0
+  return saved && git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status === 0 ? lines.length / 2 : 0
 }
 
 /**
@@ -1888,15 +1877,11 @@ function catchUp({ git, upstream, head, target }) {
     moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   }
   // `git read-tree -m -u` stops at the first file it refuses, so resolve identical tracked/untracked files until none remain.
-  let clearedMoves = false
-  while (moved.status !== 0) {
-    const resolved = stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0
-    if (!resolved && (clearedMoves || !/would be (?:overwritten|removed)|not uptodate/u.test(moved.stderr))) break
-    if (!resolved) {
-      clearedMoves = true
-      if (clearAbandonedMoves(git, head) === 0) break
-    }
-    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+  for (let cleared = false; moved.status !== 0; moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)) {
+    if (stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0) continue
+    // Once only: a move still refused after clearing is stopped by someone's work.
+    if (cleared || clearAbandonedMoves(git, head) === 0) break
+    cleared = true
   }
   if (moved.status !== 0) {
     const named = [...moved.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])

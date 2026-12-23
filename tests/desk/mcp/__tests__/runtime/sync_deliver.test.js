@@ -202,21 +202,36 @@ test("a tracked file whose working-tree bytes differ from the published ones sti
   assert.equal(await fs.readFile(path.join(desk, "notes/shared.md"), "utf8"), "shared notes\nmy own edit\n")
 })
 
-async function stageArchive(root) {
-  await fs.mkdir(path.join(root, "tasks/_archive"), { recursive: true })
-  git(root, ["mv", "tasks/ship.md", "tasks/_archive/ship.md"])
+async function stageMove(root, from, to) {
+  await fs.mkdir(path.dirname(path.join(root, to)), { recursive: true })
+  git(root, ["mv", from, to])
 }
 
-test("a staged move whose files were put back does not hold the checkout behind, and the old index is kept under a ref", async () => {
-  const { origin, desk, elsewhere } = await mkShared()
-  await stageArchive(elsewhere)
+// The move stopped part way: the rename stays staged, but the file is back at its old name and the new one is gone.
+async function putBack(root, from, to) {
+  await stageMove(root, from, to)
+  await fs.rename(path.join(root, to), path.join(root, from))
+}
+
+async function archivedElsewhere({ elsewhere }) {
+  await stageMove(elsewhere, "tasks/ship.md", "tasks/_archive/ship.md")
   await commit(elsewhere, "tasks/_archive/ship.md", card({ status: "done", updated: "2026-10-29T09:00:00Z", progress: ["archived"] }), "elsewhere: archive")
   git(elsewhere, ["push", "-q", "origin", "main"])
+}
 
-  // A move stopped part way: the rename is staged, but the file is back at its old name and the new one is gone.
-  await stageArchive(desk)
-  await fs.rename(path.join(desk, "tasks/_archive/ship.md"), path.join(desk, "tasks/ship.md"))
-  await write(desk, "drafts/untracked.md", "untracked work in progress\n")
+const kept = (desk) => git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim()
+
+test("a staged move whose files were put back does not hold the checkout behind, and the old index is kept under a ref", async () => {
+  const shared = await mkShared()
+  const { origin, desk } = shared
+  await archivedElsewhere(shared)
+  await putBack(desk, "tasks/ship.md", "tasks/_archive/ship.md")
+  // Someone's work stays staged: a move put back over an edited file, and a staged new file.
+  await putBack(desk, "notes/shared.md", "notes/_moved/shared.md")
+  await write(desk, "notes/shared.md", "shared notes\nedited after the move\n")
+  await write(desk, "drafts/staged.md", "staged by another session\n")
+  git(desk, ["add", "--", "drafts/staged.md"])
+  const others = git(desk, ["status", "--porcelain", "--", "notes", "drafts"])
   await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
 
   const result = deliver({ root: desk })
@@ -224,28 +239,43 @@ test("a staged move whose files were put back does not hold the checkout behind,
   assert.equal(result.checkout.state, "caught_up", JSON.stringify(result.checkout))
   assert.equal(git(desk, ["rev-parse", "HEAD"]), bare(origin, ["rev-parse", "main"]))
   assert.equal(git(desk, ["status", "--porcelain", "--", "tasks"]), "")
-  assert.equal(await fs.readFile(path.join(desk, "drafts/untracked.md"), "utf8"), "untracked work in progress\n")
-  const kept = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim()
-  assert.match(git(desk, ["ls-tree", "-r", "--name-only", kept, "--", "tasks"]), /tasks\/_archive\/ship\.md/u)
+  assert.equal(git(desk, ["status", "--porcelain", "--", "notes", "drafts"]), others)
+  assert.match(git(desk, ["ls-tree", "-r", "--name-only", kept(desk), "--", "tasks"]), /tasks\/_archive\/ship\.md/u)
 })
 
-test("a staged move still on disk is someone's work: the checkout stays behind and the index is left as it was", async () => {
-  const { desk, elsewhere } = await mkShared()
-  await stageArchive(elsewhere)
-  git(elsewhere, ["commit", "-q", "-m", "elsewhere: archive"])
-  git(elsewhere, ["push", "-q", "origin", "main"])
-  await stageArchive(desk)
-  await write(desk, "tasks/_archive/ship.md", "my own archive edit\n")
+test("a staged move still on disk is someone's work: the checkout stays behind with it, after clearing only the moves that were put back", async () => {
+  const shared = await mkShared()
+  const { desk } = shared
+  await archivedElsewhere(shared)
+  await stageMove(desk, "tasks/ship.md", "tasks/_archive/ship.md")
+  await write(desk, "tasks/_archive/ship.md", card({ status: "doing", updated: "2026-10-28T10:00:00Z", progress: ["started", "mine"] }))
   git(desk, ["add", "--", "tasks/_archive/ship.md"])
+  await putBack(desk, "notes/shared.md", "notes/_moved/shared.md")
   await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
-  const before = git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"])
+  const mine = git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"])
 
   const result = deliver({ root: desk })
 
   assert.equal(result.checkout.state, "behind")
   assert.equal(result.checkout.reason, "local_changes")
+  assert.equal(git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"]), mine)
+  assert.equal(git(desk, ["status", "--porcelain", "--", "notes"]), "")
+  assert.notEqual(kept(desk), "")
+})
+
+for (const step of ["write-tree", "update-ref", "update-index"]) test(`a staged move is never cleared when the index cannot be kept first (${step} refused)`, async () => {
+  const shared = await mkShared()
+  const { desk } = shared
+  await archivedElsewhere(shared)
+  await putBack(desk, "tasks/ship.md", "tasks/_archive/ship.md")
+  await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
+  const before = git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"])
+  const refused = intercept((args) => args.includes(step) && (step !== "update-ref" || args.some((arg) => arg.startsWith("refs/desk/"))), () => ({ status: 1, stdout: "", stderr: "refused" }))
+
+  const result = deliver({ root: desk, spawnGit: refused })
+
+  assert.equal(result.checkout.state, "behind")
   assert.equal(git(desk, ["status", "--porcelain", "--", "tasks/ship.md", "tasks/_archive"]), before)
-  assert.equal(git(desk, ["for-each-ref", "refs/desk/abandoned-index/"]), "")
 })
 
 test("incident 2: a task card conflict while other files are dirty resolves itself and Desk's commit reaches the remote", async () => {
