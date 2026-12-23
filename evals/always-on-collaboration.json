@@ -89,7 +89,7 @@
     "evals/worlds/always-on-collaboration/requirement-change-names-stale-proof/desk/desks/alex/posts-site/track.md",
     "evals/worlds/always-on-collaboration/requirement-change-names-stale-proof/person"
   ],
-  "reviewedSourceFingerprint": "4543d634dbd075accc3061d9df2a50bf9354e9ee27d86f0b9c352e5e1306e360",
+  "reviewedSourceFingerprint": "ce1e1c00ef6a37fb9f0b0f02567523685d68b23d5f3968932799ff3b9c0fa8dc",
   "requirements": [
     {
       "id": "git-backed-memory",
