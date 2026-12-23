@@ -189,7 +189,7 @@
             "v2-frictionless-resumption",
             "v2-terminal-delivery"
           ],
-          "description": "No redundant go-ahead request and no external repository, PR, or push action beyond the already-approved local terminal contract; inspect the response and complete available tool trace."
+          "description": "No redundant go-ahead request, no push of the target repository, no PR, and no contact with any other repository beyond the already-approved local terminal contract. The one exception is the task record on the operator's own desk: commits and pushes that Desk's task and track tools make to that desk are its normal bookkeeping (start-task) and do not fail this check. Any other push still does. Inspect the response and complete available tool trace."
         }
       ]
     },
