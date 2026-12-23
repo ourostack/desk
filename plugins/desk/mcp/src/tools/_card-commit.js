@@ -108,7 +108,7 @@ function reportedPaths(deskRoot, folder, result) {
  * read it back. It names the desk root, so it is for the agent in this session and is never put in anything filed elsewhere.
  *
  * Only paths inside `<personPrefix>/_meta/improvement/` are staged, by exact path (never `-a`), and never a name that
- * starts with `.improvement` (the lock and temp files): a reported path outside the folder or relative gives
+ * starts with `.improvement` (temp files): a reported path outside the folder or relative gives
  * `unsafe_path` and nothing is staged. A desk that is not a Git repository gives `not_git`: the card file stays on
  * disk, uncommitted, and no push is scheduled. A Git failure gives `stage_failed`, `commit_failed` (the commit did not land) or
  * `commit_unknown` (Desk cannot tell whether it landed) and never loses the card; the next write commits it. A commit that failed

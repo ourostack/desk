@@ -370,18 +370,107 @@ test("a store with no context capability keeps reviewed prose out of its intake"
   assert.equal((await readStatus(w.env)).context_publication[STORE].ready, false)
 }))
 
-test("a context refusal is isolated from numerical facts and retries without manual replay", () => scratch(async (base) => {
+const RULES = ".github/workflows/factory-merge.yml"
+const code = async (w) => (await readStatus(w.env)).context_publication[STORE].code
+/** A world whose facts are on the store's main and whose one job is reviewed, so only the context is left to send. */
+async function onlyContextLeft(base, options) {
+  const w = await world(base, options)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  await approve(w)
+  return w
+}
+const held = async (w) => contexts(await w.files() ?? new Map()).length
+
+for (const [cause, stops, clears] of [
+  ["context_store_not_ready", (w) => w.hub.setContextJson(null), (w) => w.hub.setContextJson('{"task_context":1}')],
+  ["context_authority_unavailable", (w) => w.hub.setPush(false), (w) => w.hub.setPush(true)],
+  ["context_main_unknown", (w) => w.hub.setTruncated(() => true), (w) => w.hub.setTruncated(() => false)],
+  ["context_collision", (w) => w.hub.setMainFile(`context/${w.job}.json`, "another owner's"), (w) => w.hub.setMainFile(`context/${w.job}.json`, null)],
+]) test(`${cause}: the next flush publishes once the cause is gone, with no wait`, () => scratch(async (base) => {
+  const w = await onlyContextLeft(base, { forkReadyOnCreate: true })
+  stops(w)
+  await w.run()
+  assert.equal(await held(w), 0)
+  assert.equal(await code(w), cause)
+  clears(w)
+  await w.run()
+  assert.equal(await held(w), 1)
+}))
+
+test("an unfinished context's store is asked again at each flush until it is ready", () => scratch(async (base) => {
+  const w = await world(base, { contextJson: null })
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  w.hub.setContextJson('{"task_context":1}')
+  await w.run()
+  assert.equal((await readStatus(w.env)).context_publication[STORE].ready, true, "evaluation may start as soon as the store takes context")
+}))
+
+test("a refused context costs its facts nothing and is not sent again unchanged, however long it waits", () => scratch(async (base) => {
   const w = await world(base)
   await w.run()
   await approve(w)
   await w.run()
   w.hub.rejectOpenPr("factory-rejected: context_source_changed")
   await w.run()
-  assert.equal(contexts(await w.files()).length, 0)
+  assert.equal(await held(w), 0)
   assert.equal((await readDelivered(w.env, STORE)).quarantined.size, 0)
   assert.equal([...await w.files()].filter(([name]) => name.startsWith("facts/")).length, 1)
-  await w.run({ now: () => T0 + 24 * 3600 * 1000 + 1 })
-  assert.equal(contexts(await w.files()).length, 1)
+  await w.run({ now: () => T0 + 2 * 24 * 3600 * 1000 })
+  assert.equal(await held(w), 0)
+  assert.equal(await code(w), "context_source_changed", "what stopped it stays in view")
+  // The facts it was judged against were not on main yet; now they are.
+  w.hub.mergeOpenPr()
+  await w.run()
+  assert.equal(await held(w), 1)
+}))
+
+for (const [what, change] of [
+  ["the store's rules", (w) => w.hub.setMainFile(RULES, "new rules")],
+  ["the account's permissions", (w) => w.hub.setPermission("maintain", true)],
+]) test(`a refused context goes again at the next flush after ${what} change`, () => scratch(async (base) => {
+  const w = await onlyContextLeft(base)
+  await w.run()
+  assert.equal(await held(w), 1)
+  w.hub.rejectOpenPr("factory-rejected: context_authority")
+  await w.run()
+  w.hub.advanceMain()
+  await w.run()
+  assert.equal(w.hub.pulls.filter((pr) => pr.state === "open").length, 0, "an unrelated merge changes nothing it was judged against")
+  change(w)
+  await w.run()
+  assert.equal(await held(w), 1)
+}))
+
+test("one job's collision does not hold the store's other jobs", () => scratch(async (base) => {
+  const w = await reviewedBatch(base)
+  w.hub.setMainFile(`context/${w.job}.json`, "another owner's")
+  for (let round = 0; round < 3; round += 1) {
+    await w.run()
+    if (w.hub.pulls.some((pr) => pr.state === "open")) w.hub.mergeOpenPr()
+  }
+  assert.equal(contexts(w.hub.mainFiles()).length, 9)
+}))
+
+test("jobs refused together go again one at a time, so only the one the store objects to stays back", () => scratch(async (base) => {
+  const w = await reviewedBatch(base)
+  await w.run()
+  const [bad] = contexts(await w.files())[0]
+  let merged = 0
+  for (let round = 0; round < 24 && merged < 8; round += 1) {
+    const open = w.hub.pulls.some((pr) => pr.state === "open")
+    if (open && (await w.files()).has(bad) && !w.hub.mainFiles().has(bad)) w.hub.rejectOpenPr("factory-rejected: context_source_changed")
+    else if (open) w.hub.mergeOpenPr()
+    merged = contexts(w.hub.mainFiles()).length
+    await w.run()
+  }
+  assert.equal(merged, 8)
+  assert.equal(w.hub.mainFiles().has(bad), false)
+  const refused = w.hub.pulls.filter((pr) => pr.state === "closed" && !pr.merged_at).length
+  assert.equal(refused, 2, "once with the others and once alone")
 }))
 
 test("rotating bounded plans keep the actual open intake head unchanged until its batch merges", () => scratch(async (base) => {
@@ -409,9 +498,8 @@ test("a rejected rotated intake accounts for its complete batch before advancing
   await w.run()
   for (const job of sentJobs) {
     const state = JSON.parse((await readTaskContextFile(w.env, STORE, job, "state.json")).toString("utf8"))
-    assert.equal(state.refusals, 1)
+    assert.deepEqual(state.refused, { code: "context_source_changed", asked: null })
     assert.equal(state.pr, null)
-    assert.equal(state.hold_until, T0 + 24 * 3600 * 1000)
   }
   assert.ok((await readStatus(w.env)).last_flush[STORE].rejections_through >= sent.pr.number)
 }))

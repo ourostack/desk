@@ -12,6 +12,7 @@ import { CAPTURE_INVALID, EMPTY_RECORD, captureFor } from "../../../../../plugin
 import { coverageNow } from "../../../../../plugins/desk/mcp/src/factory/capture-sweep.js"
 import { flush } from "../../../../../plugins/desk/mcp/src/factory/flush.js"
 import { gitBlobSha, readConsent, readStatus, setConsent, writeLocalFacts, writeStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { deskVersion } from "../../../../../plugins/desk/mcp/src/package-metadata.js"
 import { fakeGitHub } from "./_fake_github.js"
 import { STORE, scratch } from "./_session_helpers.js"
 
@@ -55,6 +56,7 @@ async function setup(env, { facts = 0, coverage = coverageAt(iso(T0 - HOUR)), st
   return (await readConsent(env)).stores[STORE].intake_id
 }
 
+const RULES = `${deskVersion()} none`
 const run = (env, github, clock, extra = {}) => flush(env, { store: STORE, runner: github.runner, anonymousLookup: github.anonymousLookup, now: () => clock.t, ...extra })
 const expected = (coverage, intakeId, over = {}) => captureFor(coverage, { store: STORE, intakeId, sentBefore: false, contributing: 1, ...over })
 const apiCalls = (github, method, pattern) => github.calls.filter((call) => call.args[0] === "api" && call.args[call.args.indexOf("--method") + 1] === method && pattern.test(call.args.find((arg) => /^repos\//u.test(arg)) ?? ""))
@@ -95,7 +97,7 @@ test("a changed record is sent in the same intake pull request as facts and unde
   assert.equal([...files.keys()].filter((name) => name.startsWith("facts/")).length, 2)
   assert.equal(github.pulls[0].body, "3", "the file count includes the record")
   const saved = await capture(env)
-  assert.deepEqual(Object.keys(saved).sort(), ["pr", "sent_at", "sent_bytes", "sent_share"])
+  assert.deepEqual(Object.keys(saved).sort(), ["pr", "sent_at", "sent_bytes", "sent_rules", "sent_share"])
   assert.equal(saved.pr, 101)
   assert.equal(saved.sent_at, iso(T0))
   // The default branch's capture.json is the only handshake read, and it names the default branch.
@@ -176,28 +178,18 @@ test("a record is not re-sent within 20 hours or when its bytes are unchanged", 
   assert.equal(github.headFiles(STORE, `intake/${id}`).get(`capture/${id}.json`), expected(next, id).sha)
 }))
 
-test("a store without the capture flag gets no record and is asked again after a day", () => scratch(async ({ env }) => {
+test("a store without the capture flag gets no record, and gets it at the next flush after it has the flag", () => scratch(async ({ env }) => {
   const id = await setup(env, { facts: 1 })
   const github = fakeGitHub({ factoryJson: NOT_READY })
   const clock = { t: T0 }
-  const result = await run(env, github, clock)
-  assert.equal(result.result, "delivered_pr_open")
+  assert.equal((await run(env, github, clock)).result, "delivered_pr_open")
   assert.deepEqual([...github.headFiles(STORE, `intake/${id}`).keys()].filter((name) => !name.startsWith("facts/")), [])
   assert.equal(github.pulls[0].body, "1")
-  assert.deepEqual(await capture(env), { skipped: "store_not_ready", retry_after: iso(T0 + DAY) })
-  // Within the day the record is not even considered: no handshake read.
-  clock.t = T0 + 12 * HOUR
+  assert.deepEqual(await capture(env), { skipped: "store_not_ready" })
+  github.setCaptureJson(READY)
   await run(env, github, clock)
-  assert.equal(apiCalls(github, "GET", /\/contents\/capture\.json/u).length, 1)
-  // After the day it asks again, and a store that now has the flag gets the record.
-  const ready = fakeGitHub({ captureJson: READY })
-  clock.t = T0 + DAY + HOUR
-  await writeStatus(env, { coverage: coverageAt(iso(clock.t - HOUR)) })
-  assert.equal((await run(env, ready, clock)).result, "delivered_pr_open")
-  assert.ok(ready.headFiles(STORE, `intake/${id}`).has(`capture/${id}.json`))
-  const saved = await capture(env)
-  assert.equal(saved.skipped, undefined)
-  assert.equal(saved.retry_after, undefined)
+  assert.ok(github.headFiles(STORE, `intake/${id}`).has(`capture/${id}.json`))
+  assert.equal((await capture(env)).skipped, undefined)
 }))
 
 test("a missing, unreadable or malformed capture.json is a store that is not ready", () => scratch(async ({ env }) => {
@@ -230,12 +222,13 @@ test("a missing, unreadable or malformed capture.json is a store that is not rea
   assert.equal((await capture(env)).skipped, "store_not_ready")
 }))
 
-test("a refusal naming the record leaves facts unquarantined, sends them again without the record and backs off a week", () => scratch(async ({ env }) => {
+test("a refusal naming the record leaves facts unquarantined, sends them again without the record and never repeats the refused bytes", () => scratch(async ({ env }) => {
   const id = await setup(env, { facts: 2 })
   const github = fakeGitHub({ captureJson: READY })
   const clock = { t: T0 }
   assert.equal((await run(env, github, clock)).result, "delivered_pr_open")
   const path = `capture/${id}.json`
+  const sent = expected((await readStatus(env)).coverage, id)
   github.rejectOpenPr("factory-rejected: capture_keys\n\nthe record names a key it must not")
   clock.t = T0 + 3 * HOUR
   const again = await run(env, github, clock)
@@ -244,22 +237,53 @@ test("a refusal naming the record leaves facts unquarantined, sends them again w
   const files = github.headFiles(STORE, `intake/${id}`)
   assert.equal(files.has(path), false, "the record is not in the retried batch")
   assert.equal([...files.keys()].filter((name) => name.startsWith("facts/")).length, 2, "both facts go again")
-  assert.deepEqual(await capture(env), { sent_at: iso(T0), sent_share: { "claude-code": 0.6 }, refused: "capture_keys", retry_after: iso(clock.t + 7 * DAY) })
+  assert.deepEqual(await capture(env), { sent_at: iso(T0), sent_share: { "claude-code": 0.6 }, refused: "capture_keys", refused_sha: sent.sha, refused_rules: RULES })
   assert.equal((await readStatus(env)).last_flush[STORE].rejections_unmatched, undefined, "the record's file is not an unmatched file")
   // No quarantine anywhere.
   const delivered = await import("../../../../../plugins/desk/mcp/src/factory/outbox.js").then((m) => m.readDelivered(env, STORE))
   assert.equal(delivered.quarantined.size, 0)
-  // Within the week it is not sent; after it, it is tried again.
+  // The same bytes never go again under the same rules, however long it takes.
   github.mergeOpenPr()
-  clock.t = T0 + 5 * DAY
+  clock.t = T0 + 8 * DAY
   await writeStatus(env, { coverage: coverageAt(iso(clock.t - HOUR)) })
   await run(env, github, clock)
-  assert.equal(github.mainFiles().has(path), false)
-  clock.t = T0 + 3 * HOUR + 7 * DAY + HOUR
-  await writeStatus(env, { coverage: coverageAt(iso(clock.t - HOUR)) })
+  assert.equal(github.pulls.filter((pr) => pr.state === "open").length, 0)
+  // Other bytes go in their turn.
+  await writeStatus(env, { coverage: coverageAt(iso(clock.t - HOUR), { mine: { derived: 4, not_seen: 2 } }) })
   assert.equal((await run(env, github, clock)).result, "delivered_pr_open")
   assert.ok(github.headFiles(STORE, `intake/${id}`).has(path))
   assert.equal((await capture(env)).refused, undefined)
+}))
+
+test("a refused record goes again at the next flush after the store's rules change, inside the 20 hours", () => scratch(async ({ env }) => {
+  const id = await setup(env)
+  const github = fakeGitHub({ captureJson: READY })
+  const clock = { t: T0 }
+  await run(env, github, clock)
+  github.rejectOpenPr("factory-rejected: capture_keys")
+  await run(env, github, clock)
+  // Other bytes inside the 20 hours wait their turn while the rules are the same.
+  await writeStatus(env, { coverage: coverageAt(iso(T0 - HOUR), { mine: { derived: 31, not_seen: 20 } }) })
+  await run(env, github, clock)
+  assert.equal(github.pulls.filter((pr) => pr.state === "open").length, 0)
+  github.setMainFile(".github/workflows/factory-merge.yml", "new rules")
+  assert.equal((await run(env, github, clock)).result, "delivered_pr_open")
+  assert.ok(github.headFiles(STORE, `intake/${id}`).has(`capture/${id}.json`))
+}))
+
+test("a store that is not ready does not make Desk forget the bytes it refused", () => scratch(async ({ env }) => {
+  await setup(env)
+  const github = fakeGitHub({ captureJson: READY })
+  await run(env, github, { t: T0 })
+  github.rejectOpenPr("factory-rejected: capture_keys")
+  await run(env, github, { t: T0 })
+  const { sha } = sentRecord({ sent_bytes: expected((await readStatus(env)).coverage, (await readConsent(env)).stores[STORE].intake_id).bytes }, "")
+  github.setCaptureJson(null)
+  await writeStatus(env, { coverage: coverageAt(iso(T0 - HOUR), { mine: { derived: 5 } }) })
+  await run(env, github, { t: T0 })
+  const saved = await capture(env)
+  assert.equal(saved.skipped, "store_not_ready")
+  assert.equal(saved.refused_sha, sha)
 }))
 
 test("a path refusal of the pull request that carried the record is a refusal of the record, and of no other pull request", () => scratch(async ({ env }) => {
@@ -421,7 +445,7 @@ test("a failed coverage pass uses the kept coverage only while it is fresh, and 
   })
 })
 
-test("an invalid capture records only the fixed code, sends nothing and tries again after a day", async () => {
+test("an invalid capture records only the fixed code, sends nothing, and goes at the next flush once it is valid", async () => {
   const bad = coverageAt(iso(T0 - HOUR))
   bad.hosts["claude-code"].on_disk += 1
   await scratch(async ({ env }) => {
@@ -430,7 +454,7 @@ test("an invalid capture records only the fixed code, sends nothing and tries ag
     const result = await run(env, github, { t: T0 })
     assert.equal(result.result, "delivered_pr_open")
     assert.equal(github.pulls[0].body, "1", "only the fact travels")
-    assert.deepEqual(await capture(env), { invalid: CAPTURE_INVALID, retry_after: iso(T0 + DAY) })
+    assert.deepEqual(await capture(env), { invalid: CAPTURE_INVALID })
     assert.equal(apiCalls(github, "GET", /\/contents\/capture\.json/u).length, 0)
   })
   await scratch(async ({ env }) => {
@@ -439,13 +463,8 @@ test("an invalid capture records only the fixed code, sends nothing and tries ag
     const clock = { t: T0 }
     assert.equal((await run(env, github, clock)).result, "nothing_pending")
     assert.equal(github.calls.length, 0, "an invalid record alone is not work")
-    assert.deepEqual(await capture(env), { invalid: CAPTURE_INVALID, retry_after: iso(T0 + DAY) })
-    // Within the day nothing is rewritten; once the coverage is valid again and the day has passed, the record goes and the code is dropped.
-    clock.t = T0 + 2 * HOUR
-    await run(env, github, clock)
-    assert.deepEqual(await capture(env), { invalid: CAPTURE_INVALID, retry_after: iso(T0 + DAY) })
-    await writeStatus(env, { coverage: coverageAt(iso(T0 + DAY)) })
-    clock.t = T0 + DAY + 2 * HOUR
+    assert.deepEqual(await capture(env), { invalid: CAPTURE_INVALID })
+    await writeStatus(env, { coverage: coverageAt(iso(T0 - HOUR)) })
     assert.equal((await run(env, github, clock)).result, "delivered_pr_open")
     assert.equal((await capture(env)).invalid, undefined)
   })
@@ -596,11 +615,12 @@ test("a data code on the pull request that carried the record is a refusal of th
   const github = fakeGitHub({ captureJson: READY })
   const clock = { t: T0 }
   await run(env, github, clock)
+  const sent = expected((await readStatus(env)).coverage, id)
   github.rejectOpenPr("factory-rejected: unknown_key")
   clock.t = T0 + HOUR
   const again = await run(env, github, clock)
   assert.equal(again.result, "intake_stale_retried")
-  assert.deepEqual(await capture(env), { sent_at: iso(T0), sent_share: { "claude-code": 0.6 }, refused: "unknown_key", retry_after: iso(clock.t + 7 * DAY) })
+  assert.deepEqual(await capture(env), { sent_at: iso(T0), sent_share: { "claude-code": 0.6 }, refused: "unknown_key", refused_sha: sent.sha, refused_rules: RULES })
   const outbox = await import("../../../../../plugins/desk/mcp/src/factory/outbox.js")
   assert.equal((await outbox.readDelivered(env, STORE)).quarantined.size, 0)
   const files = github.headFiles(STORE, `intake/${id}`)
@@ -821,7 +841,7 @@ test("a record dropped from a rebuilt branch and not on the default branch is re
   assert.equal((await run(env, github, clock)).result, "delivered_pr_open")
   assert.equal(github.headFiles(STORE, `intake/${id}`).has(`capture/${id}.json`), true)
   const resent = await capture(env)
-  assert.deepEqual(Object.keys(resent).sort(), ["pr", "sent_at", "sent_bytes", "sent_share"])
+  assert.deepEqual(Object.keys(resent).sort(), ["pr", "sent_at", "sent_bytes", "sent_rules", "sent_share"])
   assert.equal(resent.sent_at, iso(clock.t))
 }))
 
@@ -848,7 +868,7 @@ test("an empty record that reached the default branch is forgotten, and a pull r
   assert.equal((await capture(env)).dropped, "capture_drop_unconfirmed")
 }))
 
-test("a record is dropped, not lost, when its branch is rebuilt while the store is not ready or a wait is still running", () => scratch(async ({ env }) => {
+test("a record is dropped, not lost, when its branch is rebuilt while the store is not ready", () => scratch(async ({ env }) => {
   const id = await setup(env)
   const sentBytes = expected((await readStatus(env)).coverage, id).bytes
   const open = { last_flush: { [STORE]: { at: iso(T0 - HOUR), result: "delivered_pr_open", intake_pushed: true } } }
@@ -856,11 +876,7 @@ test("a record is dropped, not lost, when its branch is rebuilt while the store 
   await writeStatus(env, { ...open, capture: { [STORE]: { pr: 101, sent_at: iso(T0 - 21 * HOUR), sent_bytes: sentBytes } } })
   await run(env, fakeGitHub({ captureJson: NOT_READY }), { t: T0 })
   const notReady = await capture(env)
-  assert.deepEqual(Object.keys(notReady).sort(), ["dropped", "dropped_at", "retry_after", "skipped"])
-  // A wait still running (retry_after) leaves the record out of the rebuilt branch too.
-  await writeStatus(env, { ...open, capture: { [STORE]: { pr: 102, sent_at: iso(T0 - HOUR), retry_after: iso(T0 + DAY), sent_bytes: sentBytes } } })
-  await run(env, fakeGitHub({ captureJson: READY }), { t: T0 })
-  assert.deepEqual(Object.keys(await capture(env)).sort(), ["dropped", "dropped_at", "retry_after"])
+  assert.deepEqual(Object.keys(notReady).sort(), ["dropped", "dropped_at", "skipped"])
 }))
 
 test("sentRecord says what was pushed, or null when no bytes were kept", () => {
