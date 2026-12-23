@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1432 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1330, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1431 — 2026-12-23
 
 Recovering a checkout after a card was published no longer creates Git's `index.lock`. A recovery that crashed could leave that file behind and block Git in the checkout. Desk now moves the branch only from the commit it recorded, then reads the card's files again: if another writer changed them meanwhile, it keeps their change and says so instead of reporting success.
