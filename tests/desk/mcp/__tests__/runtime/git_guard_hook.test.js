@@ -202,6 +202,13 @@ function fakeGh({ prs = [], upstreamPrs = {}, repoMeta = { fork: false }, graphq
   return { spawnGh, calls, callEnvs }
 }
 
+function assertVisibleForcePushLead(reason) {
+  const [lead] = reason.split("\n")
+  assert.ok(lead.length <= 120, `first line too long (${lead.length} characters)`)
+  assert.match(lead, /^(?:Use a normal push|Run .*--force-with-lease)/u)
+  assert.match(lead, /nothing ran\./iu)
+}
+
 test("hooks.json and copilot-hooks.json register git-guard.cjs for PreToolUse and PostToolUse on shell tools", () => {
   const claude = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"))
   const copilot = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8"))
@@ -251,7 +258,7 @@ test("refuses every force-push spelling on an open PR branch and names git rm --
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
     assert.equal(out.permissionDecision, "deny", `must deny: ${command}`)
     assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must open with fix: ${command}`)
-    assert.match(out.permissionDecisionReason, /nothing in this shell command ran/iu)
+    assertVisibleForcePushLead(out.permissionDecisionReason)
     assert.match(out.permissionDecisionReason, /replacement PR/u, `must name replacement-PR route: ${command}`)
     assert.match(out.permissionDecisionReason, /git rm --cached/u, `must name git rm --cached for stray files: ${command}`)
     assert.match(out.permissionDecisionReason, /#5810/u, `must name open PR: ${command}`)
@@ -269,7 +276,7 @@ test("refuses every force-push spelling on an open PR branch and names git rm --
   })
   assert.equal(claudeOut.hookSpecificOutput.hookEventName, "PreToolUse")
   assert.equal(claudeOut.hookSpecificOutput.permissionDecision, "deny")
-  assert.match(claudeOut.hookSpecificOutput.permissionDecisionReason, /nothing in this shell command ran/iu)
+  assertVisibleForcePushLead(claudeOut.hookSpecificOutput.permissionDecisionReason)
   assert.match(claudeOut.hookSpecificOutput.permissionDecisionReason, /git rm --cached/u)
 
   const pwshWrapper = decide(copilotCall(`pwsh -Command "git push -f origin fix-5810"`, dir, "powershell"), {
@@ -286,6 +293,7 @@ test("treats unavailable PR lookup and unresolved targets conservatively as unkn
     host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ exitCode: 1, stdout: "", stderr: "not logged in" }).spawnGh,
   })
   assert.equal(errOut.permissionDecision, "deny")
+  assertVisibleForcePushLead(errOut.permissionDecisionReason)
   assert.match(errOut.permissionDecisionReason, /open-PR status is unknown/u)
   assert.match(errOut.permissionDecisionReason, /git rm --cached/u)
 
@@ -1291,9 +1299,10 @@ test("refuses unleased, mismatched, or unsafe force pushes on rebase-merge-queue
     }
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
     assert.equal(out.permissionDecision, "deny", `must deny unsafe command: ${command}`)
+    assertVisibleForcePushLead(out.permissionDecisionReason)
     assert.match(out.permissionDecisionReason, new RegExp(`--force-with-lease=fix-2703:${headOid}`, "u"), `must show exact leased push for: ${command}`)
     if (command.includes(" origin ")) {
-      assert.ok(out.permissionDecisionReason.includes(exactCmd), `must include exact command for: ${command}`)
+      assert.ok(out.permissionDecisionReason.split("\n")[0].includes(exactCmd), `must lead with exact command for: ${command}`)
     }
   }
 
@@ -1327,8 +1336,7 @@ test("refuses unleased, mismatched, or unsafe force pushes on rebase-merge-queue
       host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: longPr, graphql: longGraphql }).spawnGh,
     })
     assert.equal(out.permissionDecision, "deny")
-    const firstLine = out.permissionDecisionReason.split("\n")[0]
-    assert.ok(firstLine.length <= 120, `first line too long (${firstLine.length}): ${firstLine}`)
+    assertVisibleForcePushLead(out.permissionDecisionReason)
     assert.match(out.permissionDecisionReason, new RegExp(`Command: git push --force-with-lease=${longBranch}:${headOid} origin ${longBranch}`, "u"))
   }
 })

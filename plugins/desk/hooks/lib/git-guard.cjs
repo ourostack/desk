@@ -96,7 +96,8 @@ const REBASE_QUEUE_PR_QUERY =
   "committer { user { login } email } } } " +
   "} } } }";
 const FORCE_PUSH_FIRST_SENTENCE = "Use a normal push or open a replacement PR from a fresh branch instead of force-pushing.";
-const SHELL_COMMAND_NOT_RUN = "Nothing in this shell command ran. If you meant to commit or run preflight checks first, do that separately.";
+const SHELL_COMMAND_NOT_RUN = "Nothing ran.";
+const SEPARATE_STEPS = "If you meant to commit or run preflight checks first, do that separately.";
 
 const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
 const ASSOC_ARRAY_DENIAL =
@@ -2823,19 +2824,19 @@ function buildLeasedPushGuidanceDenial({ repo, remoteName, branch, prs, headRefO
   const remoteLabel = remoteName || "origin";
   const remoteToken = /\s/u.test(remoteLabel) ? JSON.stringify(remoteLabel) : remoteLabel;
   const cmd = `git push --force-with-lease=${branch}:${headRefOid} ${remoteToken} ${branch}`;
-  const directLead = `Run ${cmd}.`;
+  const directLead = `Run ${cmd}. ${SHELL_COMMAND_NOT_RUN}`;
   const detail =
-    `${SHELL_COMMAND_NOT_RUN} Desk refused this force push to ${targetLabel} (open PR ${prList}) because ${leaseProblem}. ` +
+    `${SEPARATE_STEPS} Desk refused this force push to ${targetLabel} (open PR ${prList}) because ${leaseProblem}. ` +
     `This open PR targets a rebase merge queue and all its commits are yours, so retry with that exact --force-with-lease=<branch>:<head-sha> command matching remote HEAD ${headRefOid}.`;
   if (directLead.length <= 120 && !/\.(?:\s|$)/u.test(cmd)) {
-    return `${directLead} ${detail}`;
+    return `${directLead}\n${detail}`;
   }
-  return `Run the leased push command below with --force-with-lease=<branch>:<head-sha>.\nCommand: ${cmd}\n${detail}`;
+  return `Run the leased push command below with --force-with-lease=<branch>:<head-sha>. ${SHELL_COMMAND_NOT_RUN}\nCommand: ${cmd}\n${detail}`;
 }
 
 function buildForcePushDenial({ repo, branch, prs, unknownDetail, reasonKind, detail }) {
   const targetLabel = repo && branch ? `${repo.repoArg} branch ${branch}` : repo ? repo.repoArg : "an unresolved destination";
-  const refusal = `${FORCE_PUSH_FIRST_SENTENCE} ${SHELL_COMMAND_NOT_RUN} Desk refused this force push to ${targetLabel}`;
+  const refusal = `${FORCE_PUSH_FIRST_SENTENCE} ${SHELL_COMMAND_NOT_RUN}\n${SEPARATE_STEPS} Desk refused this force push to ${targetLabel}`;
   const allowExample = repo && branch ? `${repo.repoArg}:${branch}` : "<owner>/<repo>:<branch>";
   const routes =
     `For a normal update, merge the base branch or add a forward commit and push (to remove a stray committed file without rewriting history, run git rm --cached <path>, commit, and push). ` +
