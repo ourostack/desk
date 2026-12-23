@@ -41,7 +41,7 @@ import { EMPTY_RECORD, captureFor, isCaptureInvalid } from "./capture-publish.js
 import { CAPTURE_PATH, validateCaptureBytes } from "./capture-schema.js"
 import { loopSlotFrom, triageRefreshFrom } from "./loop-slot.js"
 import { gitBlobSha, readStatus, writeStatus } from "./outbox.js"
-import { storeAcceptsContext } from "./context-capability.js"
+import { refusalAnswers, storeAcceptsContext } from "./context-capability.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
 const CAPTURE_FLAG = 1
@@ -201,11 +201,11 @@ export const saveRefused = (env, store, code) => update(env, store, (cap) => ({
   ...without(cap, SIGNALS), refused: code, refused_sha: sentRecord(cap, "")?.sha ?? null, refused_rules: cap.sent_rules ?? null,
 }))
 
-/** Whether the store's refusal was given under other rules than `rules`, so it says nothing about a record sent now. */
-export const refusalOutdated = (cap, rules) => cap.refused !== undefined && cap.refused_rules !== rules
+/** Whether the store's refusal was given under other rules than `rules`, or by an older Desk, so it says nothing about a record sent now. */
+export const refusalOutdated = (cap, rules) => cap.refused !== undefined && !refusalAnswers(cap.refused_rules, rules)
 
 /** Whether the store's refusal still answers this record: the same bytes, under the same rules. */
-export const refusalStands = (cap, item, rules) => cap.refused !== undefined && cap.refused_rules === rules && cap.refused_sha === item.sha
+export const refusalStands = (cap, item, rules) => cap.refused !== undefined && refusalAnswers(cap.refused_rules, rules) && cap.refused_sha === item.sha
 
 /** The store's `capture.json` does not say `{"capture":1}`: nothing is sent, and the next flush asks again. */
 export const saveNotReady = (env, store) => update(env, store, (cap) => ({ ...without(cap, ["invalid", "retry_after"]), skipped: NOT_READY }))

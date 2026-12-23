@@ -7,7 +7,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
-import { captureOnBranch, contributingStores, judge, prepareCaptureContext, sentRecord, sharesOf } from "../../../../../plugins/desk/mcp/src/factory/capture-flush.js"
+import { captureOnBranch, contributingStores, judge, prepareCaptureContext, refusalOutdated, refusalStands, sentRecord, sharesOf } from "../../../../../plugins/desk/mcp/src/factory/capture-flush.js"
 import { CAPTURE_INVALID, EMPTY_RECORD, captureFor } from "../../../../../plugins/desk/mcp/src/factory/capture-publish.js"
 import { coverageNow } from "../../../../../plugins/desk/mcp/src/factory/capture-sweep.js"
 import { flush } from "../../../../../plugins/desk/mcp/src/factory/flush.js"
@@ -270,6 +270,15 @@ test("a refused record goes again at the next flush after the store's rules chan
   assert.equal((await run(env, github, clock)).result, "delivered_pr_open")
   assert.ok(github.headFiles(STORE, `intake/${id}`).has(`capture/${id}.json`))
 }))
+
+test("a refused record goes again under a newer Desk, never under an older one on the same machine", () => {
+  const cap = (version) => ({ refused: "capture_keys", refused_sha: "a", refused_rules: `${version} tree` })
+  for (const [kept, now, stands] of [["3.2.10", "3.2.10", true], ["3.2.10", "3.2.9", true], ["3.2.9", "3.2.10", false], ["3.2.9", "null", true]]) {
+    assert.equal(refusalStands(cap(kept), { sha: "a" }, `${now} tree`), stands, `${kept} then ${now}`)
+    assert.equal(refusalOutdated(cap(kept), `${now} tree`), !stands, `${kept} then ${now}`)
+  }
+  assert.equal(refusalOutdated(cap("3.2.10"), "3.2.9 other"), true, "the store's own rules changed")
+})
 
 test("a refusal of a record an older Desk sent, which kept neither its bytes nor its rules, lets it go once more and then holds", () => scratch(async ({ env }) => {
   await setup(env)

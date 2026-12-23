@@ -482,7 +482,7 @@ test("jobs refused together go again one at a time, so only the one the store ob
   assert.equal(refused, 2, "once with the others and once alone, then not again")
 }))
 
-test("a withdrawal the store keeps refusing is not sent for ever, and another job's withdrawal still goes", () => scratch(async (base) => {
+test("a withdrawal the store keeps refusing is not sent for ever, and another job's withdrawal still goes", (t) => scratch(async (base) => {
   const w = await onlyContextLeft(base)
   await w.run()
   w.hub.mergeOpenPr()
@@ -510,6 +510,19 @@ test("a withdrawal the store keeps refusing is not sent for ever, and another jo
   assert.deepEqual(contexts(w.hub.mainFiles()).map(([name]) => name), [bad])
   assert.equal(refused, 2, "once with the other and once alone, then not again")
   assert.equal(await code(w), "context_authority", "what stopped it stays in view")
+  // Two Desk versions sharing this state folder: the newer asks once more, then neither does.
+  const root = process.env.DESK_PLUGIN_ROOT
+  t.after(() => { if (root === undefined) delete process.env.DESK_PLUGIN_ROOT; else process.env.DESK_PLUGIN_ROOT = root })
+  const sends = []
+  for (const version of ["0.0.1", "999.0.0", "0.0.1", "999.0.0", "0.0.1"]) {
+    process.env.DESK_PLUGIN_ROOT = path.join(w.desk, "..", `desk-${version}`)
+    await fs.mkdir(process.env.DESK_PLUGIN_ROOT, { recursive: true })
+    await fs.writeFile(path.join(process.env.DESK_PLUGIN_ROOT, "plugin.json"), json({ name: "desk", version }))
+    await w.run()
+    sends.push(w.hub.pulls.filter((pr) => pr.state === "open").length)
+    if (sends.at(-1) > 0) w.hub.rejectOpenPr("factory-rejected: context_authority")
+  }
+  assert.deepEqual(sends, [0, 1, 0, 0, 0])
   w.hub.setMainFile(RULES, "new rules")
   await w.run()
   w.hub.mergeOpenPr()

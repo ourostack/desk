@@ -17,7 +17,7 @@ import { SESSION_ID_V4, validatePublished } from "./published-schema.js"
 import { walkTasks } from "./boot-check.js"
 import { isTaskSegment, jobId } from "./binding.js"
 import { readDeskRemote, resolveJobIdentity } from "./desk-repo.js"
-import { storeAcceptsContext } from "./context-capability.js"
+import { refusalAnswers, storeAcceptsContext } from "./context-capability.js"
 import { readCopilotConversation } from "./copilot-turn-index.js"
 import { localRecordsPath } from "./copilot-usage.js"
 import { normalizeTimestamp } from "./time.js"
@@ -686,10 +686,14 @@ async function planningTurn(env, store) {
 /**
  * What a send asks the store: these bytes, against what its default branch holds at their path and for their sessions, sent by an account with these
  * permissions, judged by these rules. A refusal answers that question only, so the same bytes go again once any part of it has changed, and not before.
+ * This Desk's version stays outside the hash, for `refusalAnswers`.
  */
-const askedOf = (item, { current, facts, permissions, rules }) => createHash("sha256").update(stableStringify({
-  sha: item.sha, current: current ?? null, facts: item.source_files.map((source) => facts.get(source.published) ?? null), permissions, rules,
-})).digest("hex")
+const askedOf = (item, { current, facts, permissions, rules }) => {
+  const [desk, tree] = rules.split(" ")
+  return `${desk} ${createHash("sha256").update(stableStringify({
+    sha: item.sha, current: current ?? null, facts: item.source_files.map((source) => facts.get(source.published) ?? null), permissions, tree,
+  })).digest("hex")}`
+}
 
 /** Local planning only. A job the store has not taken sends the flush online every time: only the store can say whether what stopped it is gone. */
 export async function planContextPublication(env, { store, entries, pluginVersion, now, deadline = Infinity, clock = Date.now, ...readers }) {
@@ -802,7 +806,7 @@ export async function contextOnBranch(read, tree) {
 }
 
 /** Only the actual default branch acknowledges a send; only an exact owned blob can be replaced or retracted. */
-export async function prepareContextPublication(env, { store, plan, client, ref, direct, now, readMain, pendingPr = null, entries, facts = new Map(), permissions = null, rules = null }) {
+export async function prepareContextPublication(env, { store, plan, client, ref, direct, now, readMain, pendingPr = null, entries, facts = new Map(), permissions = null, rules = "0.0.0 none" }) {
   if (!plan.work && !Number.isSafeInteger(pendingPr)) return []
   const ready = direct && await storeAcceptsContext(client, store, ref)
   await publicationStatus(env, store, { ready, checked_at: new Date(now).toISOString(), code: ready ? null : direct ? "context_store_not_ready" : "context_authority_unavailable" })
@@ -817,7 +821,7 @@ export async function prepareContextPublication(env, { store, plan, client, ref,
   // A withdrawal goes through this too: one the store keeps refusing must not be sent for ever, nor keep the other jobs from their turn.
   const send = async (state, item, current) => {
     const asked = askedOf(item, { current, facts, permissions, rules })
-    if (state.refused?.asked === asked) await publicationStatus(env, store, { code: state.refused.code })
+    if (refusalAnswers(state.refused?.asked, asked)) await publicationStatus(env, store, { code: state.refused.code })
     else (pending.length === 0 && state.refused?.asked === null ? suspects : items).push({ ...item, asked })
   }
   if (Number.isSafeInteger(pendingPr)) {
