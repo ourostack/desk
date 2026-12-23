@@ -283,6 +283,14 @@ test("a worker that cannot read its own start time leaves no record, and says so
   await stop()
 }))
 
+test("a claim that the evaluator step took over from an unidentified process is said at session start", () => scratch(async (ctx) => {
+  const steps = fakes([])
+  const { evaluate } = steps
+  steps.evaluate = async (env, options) => { options.onUnknownOwner(); return evaluate(env, options) }
+  assert.equal((await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: steps })).result, "completed")
+  assert.equal((await readStatus(ctx.env)).loop.worker.result, "owner_unknown")
+}))
+
 test("a run that ends with something else to say leaves an empty record for the next one to say", () => scratch(async (ctx) => {
   const other = await otherWorker(await factoryStateRoot(ctx.env), "")
   let reads = 0
