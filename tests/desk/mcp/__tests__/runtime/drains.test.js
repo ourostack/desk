@@ -15,6 +15,7 @@ import {
   ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
   readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { readProcessStartSync } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
@@ -1757,6 +1758,68 @@ test("an ack and a poll that both find the drain's session gone start one succes
   matches(w.state(), { openCount: 7, targetGone: { error: /no$/u } })
 })
 
+async function archivedDrain() {
+  const w = await world([issue(1, T(1))])
+  await w.poll()
+  w.issues.push(issue(2, T(3)))
+  w.refuse = ARCHIVED
+  await w.poll()
+  return w
+}
+
+test("a start whose process was killed is taken over at the next look, which is told when it began", async () => {
+  const w = await archivedDrain()
+  const source = new URL("../../../../../plugins/desk/mcp/src/runtime/drains.js", import.meta.url).href
+  const killed = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { recoverDrainTarget } from ${JSON.stringify(source)}
+    recoverDrainTarget({ paths: ${JSON.stringify(w.paths)}, repo: ${JSON.stringify(DRAIN.repo)}, now: ${NOW}, start: () => { process.stdout.write("starting"); process.kill(process.pid, "SIGKILL"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000) } })`], { encoding: "utf8" })
+  assert.equal(killed.stdout, "starting", killed.stderr)
+  const asked = []
+  const result = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW + 1000, start: (input) => { asked.push(input); return replied("12121212-2222-3333-4444-555555555555") } })
+  assert.equal(result.changed, true, result.reason)
+  assert.equal(asked[0].since, new Date(NOW).toISOString())
+  assert.equal(w.state().starting, undefined)
+})
+
+test("a start is left to a process only while that same process runs", async () => {
+  const w = await archivedDrain()
+  const as = (start) => writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: { ...w.state(), starting: { since: T(1), pid: process.pid, start } } }))
+  const recover = (start) => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start })
+  as(readProcessStartSync(process.pid))
+  assert.match(recover(() => assert.fail("a second start")).reason, /another process is starting/u)
+  as("an earlier process with this id")
+  assert.equal(recover(() => replied("13131313-2222-3333-4444-555555555555")).changed, true)
+})
+
+test("of two processes that both find nobody starting the successor, one starts it", async () => {
+  const w = await archivedDrain()
+  let raced = false
+  const first = () => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => ({ ok: false, error: "the app is not running" }) })
+  const startOf = (pid) => {
+    if (!raced) { raced = true; first() }
+    return readProcessStartSync(pid)
+  }
+  const second = recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start: () => assert.fail("a second start"), startOf })
+  assert.match(second.reason, /another process changed this drain/u)
+  assert.match(w.state().targetGone.error, /the app is not running/u)
+})
+
+test("an earlier start's session is used instead of creating another, and nothing is created when the app cannot say", () => {
+  const run = (sessions) => {
+    let created = 0
+    const result = startSuccessor({ repo: "a/b", predecessor: "old", since: "2026-11-13T03:00:00Z" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn: (_program, args) => {
+      if (args.includes("sessions")) return { status: 0, stdout: sessions === null ? "" : JSON.stringify({ sessions }) }
+      created += 1
+      return { status: 0, stdout: '{"session_id":"fresh"}' }
+    } })
+    return [result.session ?? result.error, created]
+  }
+  const before = { id: "before", name: "Drain: a/b", created_at: "2026-11-13T02:59:00Z" }
+  assert.deepEqual(run([before, { ...before, id: "made", created_at: "2026-11-13T03:00:40Z" }]), ["made", 0])
+  assert.deepEqual(run([before]), ["fresh", 1])
+  assert.deepEqual(run(null), ["the app did not list its sessions, so Desk cannot tell whether an earlier start created one", 0])
+})
+
 test("a successor lapses when the config names a new session, and an ordinary failure never starts one", async () => {
   const w = await world([issue(1, "2026-11-13T01:00:00Z")])
   await w.poll()
@@ -1782,6 +1845,7 @@ test("drain recovery holds wakes through missing evidence and host fallback, wit
   const env = { COPILOT_HOME: await mkTempRoot("drain-history-") }
   const launches = []
   const start = args => launchSuccessor(args, { env, spawn: (_program, argv) => {
+    if (argv.includes("sessions")) return { status: 0, stdout: '{"sessions":[]}' }
     launches.push(argv)
     return { status: 0, stdout: JSON.stringify({ session_id: session }) }
   } })
