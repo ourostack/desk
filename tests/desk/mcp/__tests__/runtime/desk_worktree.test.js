@@ -5,6 +5,7 @@ import fsSync, { copyFileSync, existsSync, mkdirSync, mkdtempSync, promises as f
 import { syncBuiltinESMExports } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { PassThrough } from "node:stream"
 import { createInterface } from "node:readline"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
@@ -21,6 +22,7 @@ import { withWorktreePublication } from "../../../../../plugins/desk/mcp/src/run
 import { recordedPublication } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()
+const KILLED_RECOVERY = fileURLToPath(new URL("./_killed_recovery.mjs", import.meta.url))
 const branch = "repairs/cards"
 const url = "https://github.example/sample/desk/pull/17"
 const task = { track: "track", slug: "existing" }
@@ -71,6 +73,7 @@ function fixture(t, companions = false) {
     if (command === "git" && args.includes("get-url")) return { status: 0, stdout: provider.remote ?? "https://github.example/sample/desk.git\n" }
     if (command === "git" && args.includes("ls-remote")) provider.onCheck?.(++provider.remoteChecks)
     if (command === "git" && args.includes("ls-files") && args.at(-1) === "track/existing/log.md") provider.onLogRead?.()
+    if (command === "git" && args.includes("update-ref")) provider.onUpdateRef?.()
     if (command === "git" && args.includes("push")) {
       provider.pushes.push(args.at(-1))
       provider.onPush?.(args.at(-1).split(":")[0])
@@ -318,7 +321,8 @@ async function interruptedArchive(t, companions) {
     assert.equal(provider.pushes.length, 2)
     assert.equal(provider.creates, 1)
   }
-  return { ...f, parent, head, status, recover, saved, pending }
+  const lock = join(git(lane, "rev-parse", "--absolute-git-dir"), "index.lock")
+  return { ...f, parent, head, status, recover, saved, pending, lock, recoveryArgs: recovery.argv.slice(2) }
 }
 
 test("an open linked archive PR reconciles once and admits the next card without replay", async t => {
@@ -435,11 +439,9 @@ test("linked recovery refuses wrong provenance, stale scope, changed files and a
   delete provider.onRead
   delete provider.remote
   const dir = git(lane, "rev-parse", "--absolute-git-dir")
-  for (const file of ["index.lock", "MERGE_HEAD"]) {
-    const marker = join(dir, file)
-    writeFileSync(marker, `${base}\n`, { flag: "wx" })
-    try { await recover(1, /writer|operation|lock/iu) } finally { await fs.unlink(marker) }
-  }
+  const marker = join(dir, "MERGE_HEAD")
+  writeFileSync(marker, `${base}\n`, { flag: "wx" })
+  try { await recover(1, /finish the Git operation/iu) } finally { await fs.unlink(marker) }
   const track = join(lane, "track/track.md")
   const original = readFileSync(track)
   git(lane, "update-index", "--skip-worktree", "track/track.md")
@@ -465,6 +467,62 @@ test("linked recovery refuses wrong provenance, stale scope, changed files and a
   assert.equal(git(lane, "rev-parse", "HEAD"), parent)
   assert.equal(readFileSync(draft, "utf8"), "other writer\n")
   assert.deepEqual(pending(head), saved)
+})
+
+// Desk takes no lock while it recovers, so another writer can act right before the branch moves.
+test("linked recovery keeps a file another writer stages meanwhile, and does not wait for Git's index lock", async t => {
+  const { lane, provider, recover, head, lock } = await interruptedArchive(t)
+  provider.onUpdateRef = () => {
+    writeFileSync(join(lane, "track/draft"), "other writer\n")
+    git(lane, "add", "--sparse", "track/draft")
+    writeFileSync(lock, "another Git writer", { flag: "wx" })
+  }
+  await recover(0, /reconciled/iu)
+  assert.equal(readFileSync(lock, "utf8"), "another Git writer")
+  await fs.unlink(lock)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(git(lane, "status", "--porcelain"), "A  track/draft")
+})
+
+test("linked recovery keeps a commit another writer makes meanwhile, and keeps its record", async t => {
+  const { lane, provider, recover, head, saved, pending } = await interruptedArchive(t)
+  let theirs
+  provider.onUpdateRef = () => {
+    git(lane, "commit", "-qm", "Another writer's commit")
+    theirs = git(lane, "rev-parse", "HEAD")
+  }
+  await recover(1, /branch, checkout or publication record changed/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), theirs)
+  assert.deepEqual(pending(head), saved)
+})
+
+test("linked recovery does not report success over files another writer put back, and finishes once they match again", async t => {
+  const { lane, provider, recover, head, saved, pending } = await interruptedArchive(t)
+  provider.onUpdateRef = () => git(lane, "reset", "-q", "--hard")
+  await recover(1, /index or files differ/iu)
+  delete provider.onUpdateRef
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.notEqual(git(lane, "diff", "--cached", "--name-only"), "", "their change is left alone")
+  assert.deepEqual(pending(head), saved)
+  await recover(1, /index or files differ/iu)
+  git(lane, "reset", "-q", "--hard")
+  await recover(0, /reconciled/iu)
+  assert.equal(pending(head), null)
+})
+
+for (const side of ["before", "after"]) test(`linked recovery killed ${side} it moves the branch leaves no lock, and a rerun finishes it`, async t => {
+  const { lane, provider, recover, head, parent, lock, recoveryArgs, saved, pending, options: { env } } = await interruptedArchive(t)
+  const pull = { url, number: 17, state: "OPEN", baseRefName: provider.base, headRefName: branch, headRefOid: head, isCrossRepository: false }
+  const killed = childProcess.spawnSync(process.execPath, [KILLED_RECOVERY, side, JSON.stringify(pull), ...recoveryArgs], { encoding: "utf8", env: { ...process.env, ...env }, timeout: 60_000 })
+  assert.notEqual(killed.status, 0)
+  assert.equal(killed.stdout + killed.stderr, "")
+  assert.equal(git(lane, "rev-parse", "HEAD"), side === "before" ? parent : head)
+  assert.equal(existsSync(lock), false)
+  git(lane, "update-index", "--refresh")
+  assert.deepEqual(pending(head), saved)
+  await recover(0, /reconciled/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(git(lane, "status", "--porcelain"), "")
 })
 
 test("the PR merge and current default must each preserve the archive paths", async t => {

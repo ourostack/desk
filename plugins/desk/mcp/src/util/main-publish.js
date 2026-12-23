@@ -17,7 +17,7 @@
 // `spawnGit` is a test seam over `spawnSync`; real callers never pass it.
 
 import { spawnSync } from "node:child_process"
-import { closeSync, existsSync, openSync, rmSync } from "node:fs"
+import { existsSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
@@ -109,27 +109,23 @@ export function recoverCardPublication({ save, spawnGit }) {
       git(["diff", "--quiet", head, target]).status !== 0) return local
   const dir = git(["rev-parse", "--absolute-git-dir"])
   if (dir.status !== 0 || !path.isAbsolute(dir.stdout.trim())) return local
-  const lock = path.join(dir.stdout.trim(), "index.lock")
-  let fd
-  try { fd = openSync(lock, "wx") } catch { return "Wait for the Git writer to finish, then retry recovery: Desk could not lock the index." }
-  try {
-    if (operationAnswer(spawnGit, top) || existsSync(path.join(dir.stdout.trim(), "BISECT_LOG"))) return "Run git status and finish the Git operation before retrying recovery."
-    const parent = git(["rev-parse", "--verify", `${head}^`])
-    if (parent.status !== 0 || git(["diff", "--cached", "--quiet", head]).status !== 0 || git(["diff", "--quiet"]).status !== 0) return local
-    // Git's stat cache and clean filters can hide a later edit. Compare the files themselves too.
+  if (operationAnswer(spawnGit, top) || existsSync(path.join(dir.stdout.trim(), "BISECT_LOG"))) return "Run git status and finish the Git operation before retrying recovery."
+  // Git's stat cache and clean filters can hide a later edit. Compare the files themselves too.
+  const matches = (...scope) => {
+    if ([["--cached", head], []].some((args) => git(["--literal-pathspecs", "diff", "--quiet", ...args, ...scope]).status !== 0)) return false
     const hashes = git(["hash-object", "--no-filters", "--", ...paths])
-    const entries = treeLines(spawnGit, top, head, paths)
     const raw = hashes.stdout.trim().split("\n").map((sha, i) => `100644 ${sha}\t${paths[i]}`).sort()
-    if (hashes.status !== 0 || !same(entries, raw) || readCurrentBranch(spawnGit, top).branch !== branch) return local
-    git(["update-ref", "--no-deref", "-m", "desk: reconcile published card", `refs/heads/${branch}`, target, parent.stdout.trim()])
-    const after = git(["rev-parse", "--verify", "HEAD"])
-    if (after.status !== 0 || after.stdout.trim() !== target || readCurrentBranch(spawnGit, top).branch !== branch)
-      return "Run git status and git log -1 before trying anything else: Desk could not confirm the branch update."
-    return null
-  } finally {
-    closeSync(fd)
-    rmSync(lock)
+    return hashes.status === 0 && same(treeLines(spawnGit, top, head, paths), raw)
   }
+  const parent = git(["rev-parse", "--verify", `${head}^`])
+  if (parent.status !== 0 || !matches() || readCurrentBranch(spawnGit, top).branch !== branch) return local
+  // Desk takes no lock: Git moves the branch only from the recorded parent, and what another writer did meanwhile is read afterwards.
+  git(["update-ref", "--no-deref", "-m", "desk: reconcile published card", `refs/heads/${branch}`, target, parent.stdout.trim()])
+  const after = git(["rev-parse", "--verify", "HEAD"])
+  if (after.status !== 0 || after.stdout.trim() !== target || readCurrentBranch(spawnGit, top).branch !== branch)
+    return "Run git status and git log -1 before trying anything else: Desk could not confirm the branch update."
+  return matches("--", ...paths) ? null
+    : `Run git status and preserve all changes: ${branch} is now at the published commit, but another writer changed the index or files of the published card. Retry recovery once they match that commit.`
 }
 
 /**
