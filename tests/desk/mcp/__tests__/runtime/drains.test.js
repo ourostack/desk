@@ -15,7 +15,9 @@ import {
   ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
   readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { readProcessStartSync } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
+import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const DRAIN = { repo: "acme/widgets", session: "58fbd57e-e371-4169-b013-2f413ab4a046", account: "maintainer" }
@@ -1757,6 +1759,84 @@ test("an ack and a poll that both find the drain's session gone start one succes
   matches(w.state(), { openCount: 7, targetGone: { error: /no$/u } })
 })
 
+async function archivedDrain() {
+  const w = await world([issue(1, T(1))])
+  await w.poll()
+  w.issues.push(issue(2, T(3)))
+  w.refuse = ARCHIVED
+  await w.poll()
+  w.save = (changes) => writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: { ...w.state(), ...changes } }))
+  w.recover = (start, extra) => recoverDrainTarget({ paths: w.paths, repo: DRAIN.repo, now: NOW, start, ...extra })
+  return w
+}
+
+test("a start whose process was killed is taken over at the next look", async () => {
+  const w = await archivedDrain()
+  const source = new URL("../../../../../plugins/desk/mcp/src/runtime/drains.js", import.meta.url).href
+  const killed = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { recoverDrainTarget } from ${JSON.stringify(source)}
+    recoverDrainTarget({ paths: ${JSON.stringify(w.paths)}, repo: ${JSON.stringify(DRAIN.repo)}, now: ${NOW}, start: () => { process.stdout.write("starting"); process.kill(process.pid, "SIGKILL"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000) } })`], { encoding: "utf8" })
+  assert.equal(killed.stdout, "starting", killed.stderr)
+  const result = w.recover(() => replied("12121212-2222-3333-4444-555555555555"), { now: NOW + 1000 })
+  assert.equal(result.changed, true, result.reason)
+  assert.equal(w.state().starting, undefined)
+})
+
+test("only a process known to be running holds a start back", async () => {
+  const w = await archivedDrain()
+  const mine = readProcessStartSync(process.pid)
+  w.save({ starting: { pid: process.pid, start: mine } })
+  assert.match(w.recover(() => assert.fail("a second start")).reason, /another process is starting/u)
+  for (const [start, startOf] of [["an earlier process with this id", () => mine], [null, () => null], [mine, () => null]]) {
+    w.save({ starting: { pid: process.pid, start }, recoverAt: undefined })
+    let starts = 0
+    w.recover(() => { starts += 1; return { ok: false, error: "no" } }, { startOf })
+    assert.equal(starts, 1, `recorded ${start}, reads ${startOf()}`)
+  }
+})
+
+test("of two processes that both find nobody starting the successor, one starts it", async () => {
+  const w = await archivedDrain()
+  let raced = false
+  const startOf = (pid) => {
+    if (!raced) {
+      raced = true
+      w.recover(() => ({ ok: false, error: "the app is not running" }))
+    }
+    return readProcessStartSync(pid)
+  }
+  assert.match(w.recover(() => assert.fail("a second start"), { startOf }).reason, /another process changed this drain/u)
+  assert.match(w.state().targetGone.error, /the app is not running/u)
+})
+
+test("a dead start's session that never got its first message is never taken for the successor, whenever it appears", async () => {
+  for (const [name, created] of [["before the next start", -60_000], ["during it", 1000]]) {
+    const w = await archivedDrain()
+    const next = replied("14141414-2222-3333-4444-555555555555").session
+    let slow = true
+    const start = (args) => startSuccessor(args, { env: { ...process.env, DESK_DRAINS_SHEPHERD: "shep" }, readSetup: (id, env, read) => read === "kickoff" ? sessionSetup(id, env, read) : setup, spawn: (_program, argv) => {
+      if (argv.includes("sessions")) return { status: 0, stdout: JSON.stringify({ sessions: [{ id: replied("15151515-2222-3333-4444-555555555555").session, name: `Drain: ${DRAIN.repo}`, created_at: new Date(Date.now() + created).toISOString() }] }) }
+      return slow ? { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' } : { status: 0, stdout: JSON.stringify({ session_id: next }) }
+    } })
+    w.save({ starting: { pid: process.pid, start: "a process that died" } })
+    assert.match(w.recover(start).error, /did not answer in time/u, name)
+    assert.equal(w.state().targetGone.candidate, undefined, name)
+    slow = false
+    assert.equal(w.recover(start, { now: NOW + 11 * 60_000 }).changed, true, name)
+    assert.equal(w.state().successor.to, next, name)
+  }
+})
+
+test("a wake that fails while the successor is being started or checked keeps what is known about it", async () => {
+  const w = await archivedDrain()
+  const fail = () => ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "late", error: ARCHIVED, now: NOW })
+  for (const field of [{ starting: { pid: 1, start: "x" } }, { targetGone: { session: DRAIN.session, error: "kept", candidate: { ok: true, session: "c" } } }]) {
+    w.save({ starting: undefined, recoverAt: undefined, targetGone: { session: DRAIN.session, error: "kept" }, ...field })
+    fail()
+    assert.equal(w.state().targetGone.error, "kept")
+  }
+})
+
 test("a successor lapses when the config names a new session, and an ordinary failure never starts one", async () => {
   const w = await world([issue(1, "2026-11-13T01:00:00Z")])
   await w.poll()
@@ -1871,12 +1951,39 @@ test("an archived-session error for a drain no longer in the config is still rec
   assert.match(w.state().targetGone.error, /archived/u)
 })
 
-test("startSuccessor adopts the session the app created even though it answered too late", () => {
-  const recent = new Date().toISOString()
-  const spawn = (_program, args) => args.includes("sessions")
-    ? { status: 0, stdout: JSON.stringify({ sessions: [{ id: "old", name: "Drain: a/b", created_at: recent }, { id: "other", name: "Drain: c/d", created_at: recent }, { id: "stale", name: "Drain: a/b", created_at: "2020-01-01T00:00:00Z" }, { id: "new", name: "Drain: a/b", created_at: recent }] }) }
-    : { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' }
-  assert.deepEqual(startSuccessor({ repo: "a/b", predecessor: "old" }, { env: { DESK_DRAINS_SHEPHERD: "shep" }, spawn }), { ok: true, session: "new", expected: setup })
+test("startSuccessor adopts the session the app created even though it answered too late", async () => {
+  await archivedDrain()
+  const [old, silent, elsewhere, taken] = [1, 2, 3, 4].map((n) => `${n}6161616-2222-3333-4444-555555555555`)
+  const kickoffs = { [old]: "older", [silent]: null, [elsewhere]: "someone-else", [taken]: old }
+  for (const [id, from] of Object.entries(kickoffs)) {
+    replied(id)
+    const file = path.join(process.env.COPILOT_HOME, "session-state", id, "events.jsonl")
+    const [first, ...rest] = readFileSync(file, "utf8").split("\n")
+    if (from) writeFileSync(file, [first, JSON.stringify({ type: "user.message", data: { content: successorKickoff({ repo: "a/b", predecessor: from }) } }), ...rest].join("\n"))
+  }
+  const sessions = [{ id: taken, name: "Drain: c/d" }, ...Object.keys(kickoffs).map((id) => ({ id, name: "Drain: a/b" }))]
+  const start = (listed) => startSuccessor({ repo: "a/b", predecessor: old }, { env: { ...process.env, DESK_DRAINS_SHEPHERD: "shep" }, readSetup: (id, env, read) => read === "kickoff" ? sessionSetup(id, env, read) : setup, spawn: (_program, args) => args.includes("sessions")
+    ? { status: 0, stdout: JSON.stringify({ sessions: listed }) }
+    : { status: 1, stdout: '{"ok":false,"error":"the app did not answer in time"}' } })
+  assert.deepEqual(start(sessions), { ok: true, session: taken, expected: setup })
+  assert.equal(start(sessions.slice(0, -1)).ok, false, "only this drain's session with this handoff counts")
+})
+
+test("a handoff is read below the line Shepherd puts above every message", () => {
+  const read = (content) => {
+    const id = randomUUID()
+    const file = path.join(process.env.COPILOT_HOME, "session-state", id, "events.jsonl")
+    replied(id)
+    const [first, ...rest] = readFileSync(file, "utf8").split("\n")
+    writeFileSync(file, [first, JSON.stringify({ type: "user.message", data: { content } }), ...rest].join("\n"))
+    return sessionSetup(id, process.env, "kickoff")
+  }
+  const handoff = successorKickoff({ repo: "a/b", predecessor: DRAIN.session })
+  const labels = ["[From Ouroboros, another agent, not the owner. Answer here, in this session; do not message another session with the answer.]", "[Relayed by Ouroboros at the owner's request]"]
+  for (const label of labels) {
+    assert.equal(read(`${label}\n${handoff}`)?.id, DRAIN.session, label)
+    assert.equal(read(`${label}\nLook at the queue.\n${handoff}`), null, "only the first line of the message counts")
+  }
 })
 
 test("every kind of failed token read names what gh said, or that it stopped", async () => {
