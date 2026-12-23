@@ -309,6 +309,8 @@ export async function runRecovery({
     readback: "In requestedRoot, read the exact card/files named in the original JSON. Run git status --short, git rev-parse HEAD, git log -1 --name-status, and git rev-list --left-right --count HEAD...@{upstream} (if configured). Do not retry an uncertain mutation before this readback.",
   }
   let transport
+  // Why closing failed, for a caller in this process: its text never enters the report.
+  let shutdownError
   let payload
   let exitCode = 1
   const startedAt = Date.now()
@@ -475,7 +477,8 @@ export async function runRecovery({
       try {
         await transport.close()
         report.transport.shutdown = "closed"
-      } catch {
+      } catch (error) {
+        shutdownError = error
         report.transport.shutdown = "unknown"
         report.status = report.effects.mutation === "not_dispatched" ? "refused" : "partial"
         report.code = "child_shutdown_unknown"
@@ -483,7 +486,7 @@ export async function runRecovery({
       }
     }
   }
-  return { exitCode, report }
+  return { exitCode, report, shutdownError }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
