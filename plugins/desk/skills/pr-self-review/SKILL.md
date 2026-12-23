@@ -10,8 +10,8 @@ Invoke `desk:using-superpowers-with-desk` and `superpowers:requesting-code-revie
 ## Invariants
 
 1. **Borrowed rules, one method.** Read the repository's `AGENTS.md` or `CLAUDE.md`, code standards and personas, falling back to the baseline rubric below. Preflight, evaluation, fact-check and report feed `superpowers:requesting-code-review`; the same Superpowers owner applies authorized changes and records every finding's disposition.
-2. **Best model for every stage.** A cheap stage contaminates every stage after it.
-3. **Thoroughness over speed.** No latency budget; a huge PR may take days. Narrow the scope (a file, a subsystem) rather than sample the diff or skip fact-check.
+2. **Judgment gets the strong model.** Evaluate and fact-check on one; gathering the bundle needs less.
+3. **Cover what you claim.** Narrow the scope (a file, a subsystem) rather than sample the diff or skip fact-check.
 4. **A finding is a finding.** Output is `feedback.md`-compatible, so `pr-feedback-on-own-pr` handles self-review findings exactly like reviewer threads.
 5. **Stable rule IDs** of the form `<PREFIX>-NNN` (`PSR-` for this skill's baseline, `PSH-` for `pr-surface-hygiene`, a repo prefix for its standards). Never renumber.
 6. **One convergence owner.** `superpowers:requesting-code-review` owns finding disposition and affected re-review, with one implementation owner for all fixes. Nothing here enlarges delegation or turns an intentional alpha endpoint into main promotion.
@@ -42,7 +42,7 @@ One evaluator pass over the bundle; it may re-read cited files for more context.
 
 ## Phase 3: Fact-check
 
-Re-open each cited file at the cited line in the working tree. Keep a finding only if the line exists, the code matches the description and the issue is real in this context; set `grounding_verified: true`. Drop the rest silently. Check each finding independently, even when batched by file, with the best model.
+Re-open each cited file at the cited line in the working tree. Keep a finding only if the line exists, the code matches the description and the issue is real in this context; set `grounding_verified: true`. Drop the rest silently. Check each finding independently, even when batched by file.
 
 ## Phase 4: Report
 
@@ -78,9 +78,9 @@ Write `artifacts/pr-self-review.md` (by file, by severity, fixes inline) and `ar
 When the operator says "ready": run Phases 1 to 4; hand the `auto` findings to `pr-feedback-on-own-pr` in `auto-apply-only` mode (no operator confirmation, no thread replies, only `auto` findings; it returns what it applied, what it skipped and whether code changed); run the repo's local verification gate (`git-hygiene`, "Pre-push gate"); commit and push; repeat. Each pass re-runs every phase on the new diff and re-verifies against the current tree.
 
 - **Pipeline.** After pass N is pushed, start pass N+1's reviewer in the background on that head while you apply fixes. Skip this on a docs-only pass. Early passes may run several reviewers (code quality, security, tests); drop to one or two as findings plateau.
-- **Deferred list.** After each accepted, deferred or left `human` finding is pinned, add one line to `artifacts/deferred-items.md`: what was decided and where its pin lives. Reviewer prompts include it under "known-deferred — do NOT re-flag UNLESS the deferred item's context has materially changed in this iteration's diff". A list entry without a pin is not enough.
+- **Deferred list.** After each accepted, deferred or left `human` finding is pinned, add one line to `artifacts/deferred-items.md`: what was decided and where its pin lives. Reviewer prompts include it under "known-deferred: flag again only if its context has materially changed in this iteration's diff". A list entry without a pin is not enough.
 - **PII is blocking.** User object IDs, emails and user names stored in entity tables or written to logs halt the loop for the operator. Tenant IDs, system IDs and hashed or anonymized identifiers are fine.
 - **Different model.** Prefer a reviewer model other than the one that wrote the code.
 - **Interrupt.** On "pause self-review", "stop the loop" or similar, finish the current pass to a clean tree, stop and report.
 
-The loop stops, and you report which condition fired, what was applied across passes, what remains and any safeguard that came close, when: no findings remain; only `human` findings remain; a pass applied no code change; 10 passes ran (the default cap, tunable); the same `rule_id`, file and line survived two passes in a row; successive passes touch more files or lines than the first (scope creep); a fix broke a test that passed before; or the operator interrupted. A stopped loop is not readiness: unresolved visual-proof findings still block it under PSH-010.
+The loop stops, and you report which condition fired, what was applied across passes, what remains and any safeguard that came close, when: no findings remain; only `human` findings remain; a pass applied no code change; 3 passes ran (the default cap; the operator can raise it); the same `rule_id`, file and line survived two passes in a row; successive passes touch more files or lines than the first (scope creep); a fix broke a test that passed before; or the operator interrupted. A stopped loop is not readiness: unresolved visual-proof findings still block it under PSH-010.

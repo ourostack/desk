@@ -25,9 +25,9 @@ If no authorized reviewer can run, keep review open and name the missing permiss
 
 ## Disposition and re-review
 
-Give each finding a stable identity and a source reference. The implementation owner records whether it is accepted, fixed, rejected with evidence, explicitly deferred under the approved scope, or blocked. A reviewer suggestion is evidence to examine, not permission to broaden the task or change its endpoint.
+Give each finding a stable identity and a source reference. The implementation owner records whether it is accepted, fixed, rejected with evidence, explicitly deferred under the approved scope, or blocked. A finding is a claim to weigh on its evidence: reject one that doesn't hold up, record why, and carry on. It is not permission to broaden the task or change its endpoint.
 
-One implementation owner handles all remediation and re-review findings. Fix accepted in-scope findings through the selected Superpowers method, preserving test-first discipline and the required changed-production coverage. Never run a parallel RoboRev fixer alongside a separate implementation loop.
+One implementation owner handles all remediation and re-review findings. Fix accepted in-scope findings through the selected Superpowers method, preserving test-first discipline and the required changed-production coverage.
 
 Acceptance requires a terminal exact-commit disposition with `source=post_commit` from that same implementation owner; a promised, in-flight, stale-SHA or duplicate result never substitutes for it. Never run `roborev fix` or `roborev refine` as a parallel remediation path, and never open a second fix loop beside the same owner's own loop. `desk:work-orchestration` gates a ready node's acceptance on exactly this disposition before it releases the node's reserved resources and recomputes descendants.
 

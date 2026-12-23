@@ -552,7 +552,7 @@ requires(
 requires(
   "plugins/desk/skills/evidence-discipline/SKILL.md",
   "evidence-discipline owns fixtures or refusal for estimates",
-  /## Fixtures or refusal[\s\S]+cites them[\s\S]+strips the estimate[\s\S]+Inheritance does NOT excuse the estimate/u,
+  /## Fixtures or refusal[\s\S]+cites them[\s\S]+strips the estimate[\s\S]+Inheritance doesn't excuse the estimate/u,
 );
 requires(
   "plugins/desk/skills/evidence-discipline/SKILL.md",
@@ -839,7 +839,7 @@ contract("evidence-discipline owns the citation procedure and the estimate rule"
   for (const pattern of [
     /inline link to its primary source/iu,
     /`file:line`[\s\S]+pull request[\s\S]+commit[\s\S]+CI run[\s\S]+issue[\s\S]+documentation URL[\s\S]+command with its output/iu,
-    /Markdown file MUST have its inline links/u,
+    /Markdown file must have its inline links/u,
     /share a link/iu,
     /source column/iu,
     /inference or unverified/iu,

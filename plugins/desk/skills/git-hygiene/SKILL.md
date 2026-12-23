@@ -20,7 +20,7 @@ These are the actual project repos where implementation happens (paths resolved 
 **Dependency declarations track channels, not commits.** Dependencies between plugins (`agency.json`, plugin manifests, bundle declarations) track their release channel branch, such as `@main`, from the canonical repository, never an exact commit or a fork: a pinned commit silently freezes every consumer downstream and keeps later fixes from reaching them. Record the exact commits that were qualified in the evidence, not in the dependency. Repositories enforce this with a dependency-channel check in CI.
 ```bash
 cd <repo-local-path>
-git fetch origin                          # ALWAYS first — see the stale-status trap below
+git fetch origin                          # first — see the stale-status trap below
 git rev-list --count HEAD..origin/main    # how far behind is the base you'd branch from?
 # If on a feature branch from prior work:
 git rebase origin/main   # or `git merge origin/main`, per repo convention

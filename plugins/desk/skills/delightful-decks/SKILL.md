@@ -41,7 +41,7 @@ Check every slide against this list. The builder's own checks, such as "it fits,
 
 ## The review panel
 
-Before the presenter sees a round, simulate the room. Brief one reviewer per persona with the rendered slides, the audience, the deck's purpose and the bar:
+Before the presenter sees a round, simulate the room, twice at most, the second time with fresh reviewers. Brief one reviewer per persona with the rendered slides, the audience, the deck's purpose and the bar:
 
 - someone non-technical meeting the subject for the first time;
 - a practitioner who will use what's shown;
@@ -64,4 +64,3 @@ Each reviewer reports, slide by slide, what they noticed first, what delighted t
 - **Text in generated images,** or art that leaves no room for the words.
 - **Teaching in a teaser:** step-by-step instructions where the audience needed to know what to expect.
 - **Big-bang delivery:** one large drop after hours of silence, instead of small batches the presenter can steer.
-- **Re-adding cut words** because a reviewer asked for them.

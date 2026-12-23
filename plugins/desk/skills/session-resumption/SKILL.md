@@ -65,12 +65,12 @@ Process monitoring and restart belong outside the worker process to the owning h
 When a session can't continue (its replies keep failing, it was set up wrong, or the operator asks for a new one) and you start a session to take over its work, the new session is the old one again, not a smaller helper:
 
 - **Same place in the tree.** A replaced top-level session stays top-level: create it detached, never as your own child. Only a replaced child is created under its old coordinator.
-- **Same model, context tier and reasoning effort.** Read what the old session actually ran on (the host's usage records for that session) and pass each one explicitly. Never let the new session inherit your own model, and never move it to a cheaper model or a smaller context.
+- **Same model, context tier and reasoning effort.** Read what the old session actually ran on (the host's usage records for that session) and pass each one explicitly. If that model is gone, choose effort afresh for its successor (`work-orchestration`). Never let the new session inherit your own model, and never move it to a cheaper model or a smaller context.
 - **Same workspace and mode.** Use the old session's workspace type (branch or worktree, same repository and checkout) and its mode.
 - **One session for one session.** Two sessions that need replacing get two replacements, unless the operator asks to merge them.
 - **It takes over completely.** Its kickoff names the session it replaces and every session that reported to it, tells each of them where to report now, and has any stopgap that ran in between log its state to the task and stand down.
 
-Then watch the replacement like any other session. Ari, 2026-11-28 22:37 ET, after a stuck Opus lead was replaced by a Sonnet child in a worktree: "when replacing a session, you MUST actually replace it".
+Then watch the replacement like any other session.
 
 ## Bounded execution and recovery
 
