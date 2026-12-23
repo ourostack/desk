@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import fsNative from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
-import { link, mkdtemp, mkdir, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises"
+import { link, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
@@ -2027,6 +2027,57 @@ test("settled publication inventory leaves bounded preparation progress for a ne
     "already-delivered records cannot spend every turn's entire preparation allowance")
 })
 
+test("a lost or damaged input is prepared again and holds no other job up", async (t) => {
+  for (const damage of [(file) => rm(file), (file) => writeFile(file, "{")]) {
+    const f = await fixture()
+    await queue.prepareTaskContexts(f.env, { ...f.options, readRemote: () => null })
+    const [work] = await queue.listContextWork(f.env, { store: STORE })
+    await damage(work.input)
+    const other = structuredClone(f.entries[0])
+    const second = "f".repeat(32)
+    other.facts.session.id = "22bc1234-1234-4abc-8abc-123456789abc"
+    other.facts.jobs[0].job = second
+    other.facts.outcomes[0].job = second
+    other.localJobs = [{ local: second, published: second }]
+    const later = { ...f.options, entries: [...f.entries, other], pluginVersion: "3.2.0-alpha.2", readRemote: () => null }
+    const counts = await queue.prepareTaskContexts(f.env, later)
+    assert.equal(counts.prepared, 2)
+    assert.deepEqual((await queue.listContextWork(f.env, { store: STORE })).map((item) => item.job).sort(), [CONTEXT_JOB, second].sort())
+  }
+  const f = await fixture()
+  await queue.prepareTaskContexts(f.env, { ...f.options, readRemote: () => null })
+  const [work] = await queue.listContextWork(f.env, { store: STORE })
+  await withFsFault(t, { readFile: (original, file, ...args) => {
+    if (String(file) === work.input) throw Object.assign(new Error("synthetic"), { code: "EIO" })
+    return original(file, ...args)
+  } }, () => assert.rejects(queue.prepareTaskContexts(f.env, { ...f.options, pluginVersion: "3.2.0-alpha.2", readRemote: () => null }), { code: "EIO" }), fsNative.promises)
+})
+
+test("a finished review is kept across versions without reading its input, and only newer rules do it again", async (t) => {
+  const f = await cardFixture()
+  await queue.prepareTaskContexts(f.env, f.options)
+  const [work] = await queue.listContextWork(f.env, { store: STORE })
+  const accepted = await acceptedCandidate({ ...f, work })
+  await queue.acceptContextPrivacy(f.env, { store: STORE, job: work.job, basis: work.basis, bytes: json(review(accepted.payload_sha256)) })
+  let reads = 0
+  const counts = await withFsFault(t, {
+    readFile: (original, file, ...args) => {
+      if (String(file) === work.input) reads += 1
+      return original(file, ...args)
+    },
+  }, () => queue.prepareTaskContexts(f.env, { ...f.options, pluginVersion: "3.2.0-alpha.2" }), fsNative.promises)
+  assert.deepEqual([counts.prepared, counts.unchanged, reads], [0, 1, 0])
+  const by = (plugin_version, rubric) => ({ plugin_version, rubric })
+  for (const [mine, theirs, phase, redone] of [
+    [by("3.2.10", "2"), by("3.2.9", "1"), "ready", true],
+    [by("3.2.10", "1"), by("3.2.9", "2"), "ready", false],
+    [by("3.2.10", "1"), by("3.2.9", "2"), "candidate", false],
+    [by("3.2.10", "1"), by("3.2.9", "1"), "refused", false],
+    [by("3.2.10", "1"), by("3.2.9", "1"), "privacy", true],
+    [by(null, "1"), by("3.2.9", "1"), "privacy", false],
+  ]) assert.equal(queue.redoneBy(mine, theirs, phase), redone, JSON.stringify([mine, theirs, phase]))
+})
+
 test("preparation starts before a large reviewed input spends the remaining publication turn", async (t) => {
   const f = await cardFixture()
   await queue.prepareTaskContexts(f.env, f.options)
@@ -2035,6 +2086,7 @@ test("preparation starts before a large reviewed input spends the remaining publ
   await queue.acceptContextPrivacy(f.env, {
     store: STORE, job: work.job, basis: work.basis, bytes: json(review(accepted.payload_sha256)),
   })
+  await writeFile(f.card, "---\nstatus: done\n---\nMore observed work.\n")
   let elapsed = 0
   const version = "3.2.0-alpha.2"
   await withFsFault(t, {

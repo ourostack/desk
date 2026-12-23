@@ -447,6 +447,58 @@ for (const [what, change] of [
   assert.equal(await held(w), 1)
 }))
 
+/** A world whose Desk version `as(version)` sets for the next flush, and how its one context stands after it. */
+async function versioned(base, t, version) {
+  const w = await world(base)
+  const root = process.env.DESK_PLUGIN_ROOT
+  t.after(() => { if (root === undefined) delete process.env.DESK_PLUGIN_ROOT; else process.env.DESK_PLUGIN_ROOT = root })
+  const state = async () => JSON.parse((await readTaskContextFile(w.env, STORE, w.job, "state.json")).toString("utf8"))
+  const as = async (next) => {
+    process.env.DESK_PLUGIN_ROOT = path.join(w.desk, "..", `desk-${next}`)
+    await fs.mkdir(process.env.DESK_PLUGIN_ROOT, { recursive: true })
+    await fs.writeFile(path.join(process.env.DESK_PLUGIN_ROOT, "plugin.json"), json({ name: "desk", version: next }))
+    await w.run()
+    if (w.hub.pulls.some((pr) => pr.state === "open")) w.hub.mergeOpenPr()
+    await w.run()
+    return (await state()).phase
+  }
+  await as(version)
+  return { ...w, as, state }
+}
+
+test("a finished review survives an upgrade, and two versions in turn leave it alone", (t) => scratch(async (base) => {
+  const w = await versioned(base, t, "3.2.9")
+  const work = await approve(w)
+  const phases = []
+  for (const version of ["3.2.9", "3.2.10", "3.2.9", "3.2.10"]) phases.push(await w.as(version))
+  assert.deepEqual(phases, ["ready", "ready", "ready", "ready"])
+  const [[, blob]] = contexts(w.hub.mainFiles())
+  const published = JSON.parse(w.hub.blobs.get(blob))
+  assert.deepEqual([published.state, published.evaluator], ["published", work.source.evaluator], "the record names the version that did the review")
+}))
+
+test("a context an earlier Desk gave up after three refusals is reviewed again, once", (t) => scratch(async (base) => {
+  const w = await versioned(base, t, "3.2.9")
+  await approve(w)
+  await w.as("3.2.9")
+  await updateTaskContextState(w.env, STORE, w.job, (state) => ({ ...state, phase: "refused", record: null, refusals: 3 }))
+  assert.equal(await w.as("3.2.10"), "candidate")
+  assert.equal((await w.state()).refusals, undefined)
+  await approve(w)
+  assert.equal(await w.as("3.2.11"), "ready")
+}))
+
+test("work an older Desk left unfinished is taken by a newer one once, and never by an older one", (t) => scratch(async (base) => {
+  const w = await versioned(base, t, "3.2.9")
+  const by = async () => (await listContextWork(w.env, { store: STORE })).map((work) => work.source.evaluator.plugin_version)
+  const seen = []
+  for (const version of ["3.2.9", "3.2.10", "3.2.9", "3.2.10"]) {
+    await w.as(version)
+    seen.push(...await by())
+  }
+  assert.deepEqual(seen, ["3.2.9", "3.2.10", "3.2.10", "3.2.10"])
+}))
+
 test("one job's collision does not hold the store's other jobs", () => scratch(async (base) => {
   const w = await onlyContextLeft(base)
   w.hub.setMainFile(`context/${w.job}.json`, "another owner's")
