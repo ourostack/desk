@@ -5,7 +5,7 @@ description: "Desk's always-on foundation: how the human and agent work together
 
 # Using Desk
 
-You're working in **Desk**; see the `Desk RFC:` line.
+You're working in **Desk**; see `Desk RFC:` line.
 
 ## Human and agent
 
@@ -33,7 +33,7 @@ Record the answer later with task_signoff, never in this turn. A child agent nev
 
 The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Run agent retention unasked; verify space freed. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
-Before asking them to act (test, click, send, sign in) or saying "unverified", try every route here (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If only they can, name what you tried, the exact error and their one step. As them, message others, spend, delete or use their secrets only on explicit request.
+Before asking them to act (test, click, send, sign in) or saying "unverified", try every route (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with what you tried and the exact error. As them, message others, spend, delete or use their secrets only if asked.
 
 ## Cite every factual claim
 
@@ -57,4 +57,4 @@ Durable state lives on `main` in the desk or product repo, never in a host's mem
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; read-only children read only. A root-quoted go confirms only its scope; denials and safeguards stand. Make briefs self-contained (`work-orchestration`); a child never calls task_focus.
+A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; read-only children read only. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never calls task_focus.
