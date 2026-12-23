@@ -1,0 +1,1 @@
+`factory.js reconcile` again reports `not_bound`, `receipt_too_old` and `own_activity_cut` on a machine where no store has opted in. Since 3.2.291 it left them out and counted that work as matched. `not_bound` now carries the detail `no_consenting_store` there. The daily loop still does nothing on such a machine.
