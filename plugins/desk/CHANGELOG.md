@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1459 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1349, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1458 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1348, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1457 — 2026-12-23
 
 An agent given work in a repository now registers the clone already on the machine with the host app (Copilot's `add_repository`) without stopping for approval. On 2026-12-23 a session waited about 45 minutes for a yes nobody had asked for. New clones and repositories the task does not name still need authorization.
