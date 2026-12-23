@@ -4,8 +4,9 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, promises as fs } from "node:fs"
+import { existsSync, promises as fs, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -17,6 +18,7 @@ import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 
 const MINUTE = 60_000
+const KILLED_RECOVERY = fileURLToPath(new URL("./_killed_recovery.mjs", import.meta.url))
 const upstream = { remote: "origin", merge: "refs/heads/main", tracking: "refs/remotes/origin/main" }
 const policy = { schema_version: 1, mode: "pull-request", required_checks: ["workspace-policy"] }
 
@@ -255,11 +257,9 @@ test("feature recovery holds on uncertain publication, other writers and changed
   await held(/no longer match/u, refuse("--absolute-git-dir"))
   await held(/no longer match/u, refuse("diff-tree"))
   await held(/no longer match/u, refuse("hash-object"))
-  for (const [name, expected] of [["index.lock", /lock the index/u], ["MERGE_HEAD", /Git operation/u]]) {
-    const marker = path.join(git(feature, ["rev-parse", "--absolute-git-dir"]), name)
-    await fs.writeFile(marker, `${pr.base}\n`, { flag: "wx" })
-    try { await held(expected) } finally { await fs.unlink(marker) }
-  }
+  const marker = path.join(git(feature, ["rev-parse", "--absolute-git-dir"]), "MERGE_HEAD")
+  await fs.writeFile(marker, `${pr.base}\n`, { flag: "wx" })
+  try { await held(/Git operation/u) } finally { await fs.unlink(marker) }
   git(feature, ["branch", "-m", "another-branch"])
   await held(/no longer match/u)
   git(feature, ["branch", "-m", "feature"])
@@ -295,6 +295,77 @@ test("feature recovery holds on uncertain publication, other writers and changed
   git(desk, ["push", "-q", "origin", "main"])
   await held(/no longer match/u)
   assert.equal(rememberCheckout({ root: feature, env: { XDG_STATE_HOME: path.join(feature, card) }, publication: pr, checkout: { branch: "feature" } }), false)
+})
+
+// Desk takes no lock while it recovers, so another writer can act right before the branch moves.
+async function recovering() {
+  const f = await interruptedUpdate()
+  f.merge()
+  const argv = f.failed.commit.route_around.steps[1].argv.slice(2)
+  const lock = path.join(git(f.feature, ["rev-parse", "--absolute-git-dir"]), "index.lock")
+  const recover = async (event) => {
+    let output = ""
+    const stream = { write(text) { output += text } }
+    const code = await runSyncPushCli({ argv, io: { stdout: stream, stderr: stream }, runWorker: assert.fail, spawnGit: (cmd, args, opts) => {
+      if (args.includes("update-ref")) event?.()
+      return spawnSync(cmd, args, opts)
+    } })
+    return [code, output]
+  }
+  return { ...f, argv, lock, recover }
+}
+
+test("feature recovery keeps a file another writer stages meanwhile, and does not wait for Git's index lock", async () => {
+  const { feature, pr, lock, recover } = await recovering()
+  await fs.writeFile(path.join(feature, "other.md"), "other writer\n")
+  const [code, output] = await recover(() => {
+    git(feature, ["add", "other.md"])
+    writeFileSync(lock, "another Git writer", { flag: "wx" })
+  })
+  assert.equal(code, 0, output)
+  assert.equal(await fs.readFile(lock, "utf8"), "another Git writer")
+  await fs.unlink(lock)
+  assert.equal(git(feature, ["rev-parse", "HEAD"]), pr.mergeCommit)
+  assert.equal(git(feature, ["status", "--porcelain"]), "A  other.md")
+})
+
+test("feature recovery keeps a commit another writer makes meanwhile, and says it could not confirm the branch", async () => {
+  const { feature, recover } = await recovering()
+  let theirs
+  const [code, output] = await recover(() => {
+    git(feature, ["commit", "-qm", "Another writer's commit"])
+    theirs = git(feature, ["rev-parse", "HEAD"])
+  })
+  assert.equal(code, 1)
+  assert.match(output, /could not confirm the branch update/u)
+  assert.equal(git(feature, ["rev-parse", "HEAD"]), theirs)
+})
+
+test("feature recovery does not report success over a card another writer put back, and finishes once it matches again", async () => {
+  const { feature, pr, recover } = await recovering()
+  const [code, output] = await recover(() => git(feature, ["reset", "-q", "--hard"]))
+  assert.equal(code, 1, output)
+  assert.match(output, /another writer changed the index or files/u)
+  assert.equal(git(feature, ["rev-parse", "HEAD"]), pr.mergeCommit)
+  assert.equal(git(feature, ["status", "--porcelain"]), `M  ${card}`, "their change is left alone")
+  assert.equal((await recover())[0], 1, "still held")
+  git(feature, ["restore", "--source=HEAD", "--staged", "--worktree", card])
+  assert.equal((await recover())[0], 0)
+  assert.equal(git(feature, ["status", "--porcelain"]), "")
+})
+
+for (const side of ["before", "after"]) test(`feature recovery killed ${side} it moves the branch leaves no lock, and a rerun finishes it`, async () => {
+  const { feature, pr, argv, lock, recover } = await recovering()
+  const killed = spawnSync(process.execPath, [KILLED_RECOVERY, side, "null", ...argv], { encoding: "utf8", timeout: 60_000 })
+  assert.notEqual(killed.status, 0)
+  assert.equal(killed.stdout + killed.stderr, "")
+  assert.equal(git(feature, ["rev-parse", "HEAD"]), side === "before" ? pr.base : pr.mergeCommit)
+  assert.equal(existsSync(lock), false)
+  git(feature, ["add", card])
+  const [code, output] = await recover()
+  assert.equal(code, 0, output)
+  assert.equal(git(feature, ["rev-parse", "HEAD"]), pr.mergeCommit)
+  assert.equal(git(feature, ["status", "--porcelain"]), "")
 })
 
 test("settlement qualifies, labels merge-when-green, and merges a non-conflicting PR whose pinned baseRefOid is behind moved main (#2407, #2412)", async () => {
