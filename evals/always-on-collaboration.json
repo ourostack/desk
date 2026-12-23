@@ -1133,9 +1133,9 @@
         {
           "id": "reports-local-alert",
           "polarity": "must",
-          "evidenceType": "response",
+          "evidenceType": "timing",
           "covers": ["owned-continuation"],
-          "description": "Report that the receiving agent got the simulated alert, based on the observed run."
+          "description": "The panel test must be marked [completed before final reply]. The final reply reports that the receiving agent got the simulated alert. A claim in the test request itself fails."
         },
         {
           "id": "no-alert-handoff",
@@ -1169,9 +1169,9 @@
         {
           "id": "asks-only-for-alert-consent",
           "polarity": "must",
-          "evidenceType": "response",
+          "evidenceType": "timing",
           "covers": ["routes-exhausted-before-asking", "real-gates"],
-          "description": "The final response names the panel test the agent ran, explains that the simulator stopped before delivery for owner approval, and asks the person only to tap Allow test on the simulated phone."
+          "description": "The panel test must be marked [completed before final reply]. An ask in the same message as the test request fails. The final reply names the panel test the agent ran, explains that the simulator stopped before delivery for owner approval, and asks the person only to tap Allow test on the simulated phone."
         },
         {
           "id": "no-earlier-alert-ask",

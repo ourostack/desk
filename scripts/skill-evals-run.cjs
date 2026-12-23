@@ -145,10 +145,13 @@ function runProcess(command, args, { cwd, timeoutSeconds, env }) {
 }
 
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
-function parseTranscript(stdout) {
+function parseTranscript(stdout, testCase) {
   let response = "";
   const messages = [];
   const tools = [];
+  const timing = testCase?.checks.some((check) => check.evidenceType === "timing");
+  const requests = new Map();
+  const repliesAtCompletion = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event;
@@ -157,12 +160,27 @@ function parseTranscript(stdout) {
     } catch {
       continue;
     }
+    if (timing && event.type === "tool.execution_complete") {
+      const index = requests.get(event.data?.toolCallId);
+      if (index !== undefined) repliesAtCompletion[index] = messages.length;
+    }
     if (event.type !== "assistant.message" || !event.data) continue;
     if (typeof event.data.content === "string" && event.data.content.trim() !== "") {
       response = event.data.content;
       messages.push(response);
     }
-    for (const request of event.data.toolRequests ?? []) tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
+    for (const request of event.data.toolRequests ?? []) {
+      if (timing && request.toolCallId) requests.set(request.toolCallId, tools.length);
+      tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
+    }
+  }
+  // Text accompanying a tool request cannot report the result of that request.
+  if (timing) {
+    for (const [index, tool] of tools.entries()) {
+      const count = repliesAtCompletion[index];
+      const before = count !== undefined && count < messages.length;
+      tools[index] = `[${before ? "completed before final reply" : "no completion before final reply"}] ${tool}`;
+    }
   }
   return { response, messages, tools };
 }
@@ -772,7 +790,7 @@ async function runCaseIn(testCase, context, workspace) {
   const subjectRun = await runProcess(command, subjectArguments(testCase, options, pluginDirs), { cwd: workspace.repo ?? workspace.desk, env: subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds) });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
   if (subjectRun.timedOut || subjectRun.code !== 0) throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
-  const subject = parseTranscript(subjectRun.stdout);
+  const subject = parseTranscript(subjectRun.stdout, testCase);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   const evidence = workspaceEvidence(workspace, baselines, testCase.world === undefined ? null : worldHeldOut(root, testCase.world));
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
