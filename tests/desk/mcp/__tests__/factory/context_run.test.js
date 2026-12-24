@@ -1254,12 +1254,18 @@ test("a throwing context provider leaves its launch and attempt counted and the 
   assert.equal((await runner.runTaskContextStep(f.env, f.options)).result, "context_ran")
 })
 
+// A fixed PID can match this worker, which checks its own active steps instead of probing the owner.
+const otherContextRun = () => ({ step: "other-step", host: hostname(), pid: process.pid + 1, start: "then", at: NOW })
+
 test("a context step that crashed after claiming is taken over the same day, and a running one is not", async () => {
   const f = await fixture()
   const job = "1".padStart(32, "0")
-  const run = { step: "other-step", host: hostname(), pid: 4242, start: "then", at: NOW }
+  const run = otherContextRun()
   await updateTaskContextState(f.env, STORE, job, (state) => ({ ...state, attempts: { candidate: 1, privacy: 0 }, run }))
-  const running = { ...f.options, alive: () => true, startOf: async () => "then" }
+  const running = {
+    ...f.options, alive: () => true, startOf: async () => "then",
+    reserveAgentLaunch: () => assert.fail("a live owner must prevent a second launch reservation"),
+  }
   assert.equal((await runner.runTaskContextStep(f.env, running)).result, "no_context_waiting")
   // Another step takes the work over between this one's look and its own claim.
   const raced = await runner.runTaskContextStep(f.env, { ...f.options, alive: () => false, reserveAgentLaunch: async () => {
@@ -1268,13 +1274,14 @@ test("a context step that crashed after claiming is taken over the same day, and
   } })
   assert.equal(raced.launched, false)
   assert.equal((await runner.runTaskContextStep(f.env, { ...f.options, alive: () => false })).result, "context_ran")
+  assert.deepEqual(f.phases, ["task_context"])
   const [work] = await listContextWork(f.env, { store: STORE })
   assert.deepEqual([work.state.run, work.state.phase], [null, "privacy"])
 })
 
 test("a context step says it took work over from an unidentified process only once the work is its own", async () => {
   const f = await fixture()
-  const run = { step: "other-step", host: hostname(), pid: 4242, start: "then", at: NOW }
+  const run = otherContextRun()
   await updateTaskContextState(f.env, STORE, "1".padStart(32, "0"), (state) => ({ ...state, run }))
   let said = 0
   const options = { ...f.options, alive: () => true, startOf: async () => null, onUnknownOwner: () => { said += 1 } }

@@ -38,6 +38,18 @@ test("the real browser check runs on Linux and Windows here, and on macOS in the
   assert.ok(jobs["ci-gate"].needs.includes("browser"))
 })
 
+test("each cancelled black-box leg can upload its own progress separately from ordinary results", () => {
+  const { steps } = read("desk-mcp-tests.yml").jobs.blackbox
+  const uploads = steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"))
+  const progress = uploads.find(step => step.with.path === "${{ runner.temp }}/blackbox-progress.jsonl")
+  assert.ok(progress, "upload the progress file even when the tester could not write results")
+  assert.equal(progress.if, "${{ cancelled() }}")
+  assert.equal(progress.with.name, "blackbox-${{ runner.os }}-progress-attempt-${{ github.run_attempt }}")
+  assert.equal(progress["continue-on-error"], true)
+  assert.equal(progress["timeout-minutes"], 1)
+  assert.equal(uploads.find(step => step.id === "keep-results").if, "${{ !cancelled() }}")
+})
+
 test("the Crew member-binding tests run on Linux and Windows here (macOS in the macOS checks job), Windows with CRLF checkouts, and gate main", () => {
   const jobs = read("desk-mcp-tests.yml").jobs
   const job = jobs["crew-member-binding"]

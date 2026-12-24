@@ -85,8 +85,9 @@ function containerEnv(env) {
   return out;
 }
 
-// Cloudflare's words, given to monitor(), when as many containers run as wrangler.jsonc's max_instances allows.
-const NO_ROOM = /no container instance that can be provided/i;
+// How Cloudflare refuses a start when max_instances containers already run. It says so some ten seconds after the start. The second wording is
+// the one its own library (@cloudflare/containers) looks for.
+const NO_ROOM = /maximum number of running container instances exceeded|no container instance that can be provided/i;
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -135,8 +136,9 @@ export async function answerPerson(request, forward) {
   return new Response(body, { status: 503, headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "retry-after": "5", "x-desk-error-code": "starting" } });
 }
 
-// A desk people use gets `makeRoom`, which asks the check's desk to stop when there is no room for another container. The check's own desk gets
-// `givesWay` instead: it stops when asked, or once every run using it says it has finished (DELETE), so it takes up room only while it is used.
+// A desk people use gets `makeRoom`, which ends the check's container before this one starts: Cloudflare takes ten seconds to say there is no
+// room. The check's own desk gets `givesWay` instead: it ends when asked, or once every run using it says it has finished (DELETE), so it takes
+// up room only while it is used. It ends at once, because its saves are made up.
 export function createGateway({ container, storage, env, makeRoom, givesWay = false, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
   const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
@@ -164,8 +166,9 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
         stop("it runs another version");
         return "stopping the version that ran before";
       }
+      if (!container.running) await makeRoom?.();
+      // Asked again, because another look may have started it while this one waited for room.
       if (!container.running) {
-        if (refused) await makeRoom?.();
         container.start(startOptions(env));
         container.monitor().catch((error) => {
           refused = NO_ROOM.test(error?.message ?? error);
@@ -193,11 +196,12 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
   }
 
   // True once the gateway answers, waiting at most `waitMs`. A container that exits
-  // meanwhile (a failed start, another version, or the end of the idle stop below) is started again, unless `gaveWay` says not to.
+  // meanwhile (a failed start, another version, or the end of the idle stop below) is started again, unless `gaveWay` says not to. The check's
+  // own desk doesn't ask twice for room, because a desk people use may be asking for it too.
   async function ready(waitMs, gaveWay) {
     const deadline = Date.now() + waitMs;
     for (;;) {
-      if (await gaveWay()) return false;
+      if ((givesWay && refused) || (await gaveWay())) return false;
       const reason = await Promise.race([problem(), pause(Math.min(PROBE_MS, deadline - Date.now())).then(() => "no answer yet")]);
       if (reason === undefined) return true;
       if (Date.now() + PROBE_EVERY_MS >= deadline) {
@@ -214,7 +218,7 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
   async function finished(run) {
     const { [run]: _, ...others } = await recent("runs");
     await storage.put("runs", others);
-    if (container.running && Object.keys(others).length === 0) stop("the check has finished");
+    if (container.running && Object.keys(others).length === 0) await container.destroy();
     return new Response(null, { status: 204 });
   }
 
@@ -222,7 +226,8 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
     if (!container.running) return;
     await storage.put("gaveWay", { ...(await recent("gaveWay")), ...(await recent("runs")) });
     await storage.put("runs", {});
-    stop("a desk people use needs the room");
+    log("container ended: a desk people use may need the room");
+    await container.destroy();
   }
 
   async function fetch(request) {
@@ -232,6 +237,7 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
     const gaveWay = async () => Boolean(run) && run in (await recent("gaveWay"));
     if (run && !(await gaveWay())) await storage.put("runs", { ...(await recent("runs")), [run]: Date.now() });
     await storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
+    if (givesWay) refused = false;
     if (!(await ready(START_WAIT_MS, gaveWay))) return notReady(url.pathname, givesWay && (refused || (await gaveWay())) ? "busy" : undefined);
     // The port speaks plain HTTP inside the private link; host, path, headers and body pass unchanged.
     url.protocol = "http:";

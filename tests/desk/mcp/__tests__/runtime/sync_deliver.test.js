@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
-import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, replay, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
@@ -1304,6 +1304,94 @@ test("push workers that run at once deliver each commit once, and every one of t
   assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+})
+
+test("another worker installing the same merge just before update-ref is a clean delivery (#3247)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T12:00:00Z", progress: ["started", "here"] }), "first")
+  await commit(desk, "tasks/b.md", "b\n", "second")
+  // Stop the publisher's checkout at the boundary where the other two workers see its merge.
+  const branchUpdate = args => args.includes("update-ref") && args.includes("-m")
+  const published = deliver({ root: desk, spawnGit: intercept(branchUpdate, () => ({ status: 1, stderr: "branch busy" })) })
+  assert.equal(published.state, "delivered")
+  assert.equal(published.checkout.state, "behind")
+  const target = bare(origin, ["rev-parse", "main"])
+  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/sync-push.js", import.meta.url))
+  let lost
+  const spawnGit = (cmd, args, opts) => {
+    if (!branchUpdate(args)) return spawnSync(cmd, args, opts)
+    const sibling = spawnSync(process.execPath, [script, "--root", desk, "--debounce-ms", "0"], { encoding: "utf8" })
+    assert.equal(sibling.status, 0, sibling.stderr)
+    const moved = spawnSync(cmd, args, opts)
+    lost = moved.status
+    return moved
+  }
+  let text = ""
+  const stream = { write(line) { text += line } }
+  const code = await runSyncPushCli({
+    argv: ["--root", desk, "--debounce-ms", "0"], io: { stdout: stream, stderr: stream },
+    runWorker: options => runPushWorker({ ...options, spawnGit, fileProblem: () => assert.fail("must not file") }),
+  })
+  assert.ok(lost > 0, "Git refused the second worker's branch update")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), target)
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.equal(bare(origin, ["rev-list", "--count", "--merges", "main"]).trim(), "1")
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "first", "elsewhere", "seed notes", "seed card"])
+  assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
+  assert.equal(code, 0, text)
+  assert.match(text, /up to date/u)
+  assert.notEqual(readSyncStatus({ root: desk, env: process.env }).checkout?.state, "behind")
+})
+
+for (const [step, race] of [
+  ["merge-base", "early draft"],
+  ["read-tree", "index busy"],
+  ["update-ref", "dirty"],
+  ["update-ref", "branch switch"],
+  ["update-ref", "later fetch"],
+  ["update-ref", "unreadable"],
+]) test(`concurrent checkout readback: ${race} (#3247)`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "first delivery\n", "first delivery")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  const target = git(desk, ["rev-parse", "origin/main"])
+  if (race === "later fetch") {
+    await commit(elsewhere, "notes/shared.md", "later delivery\n", "later delivery")
+    git(elsewhere, ["push", "-q"])
+  }
+  let installed = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!installed && args.includes(step)) {
+      installed = true
+      assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+      if (race === "index busy") return { status: 128, stderr: "fatal: Unable to create index.lock" }
+      if (race === "early draft") writeFileSync(path.join(desk, "another.md"), "untracked\n")
+      if (race === "branch switch") git(desk, ["checkout", "-qb", "other", "--track", "origin/main"])
+      if (race === "later fetch") git(desk, ["fetch", "-q"])
+      if (race === "dirty") {
+        writeFileSync(path.join(desk, "notes/shared.md"), "staged\n")
+        git(desk, ["add", "notes/shared.md"])
+        writeFileSync(path.join(desk, "notes/shared.md"), "draft\n")
+        writeFileSync(path.join(desk, "another.md"), "untracked\n")
+      }
+    }
+    const answer = spawnSync(cmd, args, opts)
+    if (race === "unreadable" && installed && args.includes("status")) answer.error = { code: "ETIMEDOUT" }
+    return answer
+  }
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.ok(installed)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), target)
+  assert.equal(result.state, race === "index busy" ? "current" : "behind")
+  if (race === "dirty") {
+    assert.equal(git(desk, ["show", ":notes/shared.md"]), "staged\n")
+    assert.equal(await fs.readFile(path.join(desk, "notes/shared.md"), "utf8"), "draft\n")
+    assert.equal(await fs.readFile(path.join(desk, "another.md"), "utf8"), "untracked\n")
+  } else if (race === "early draft") assert.equal(git(desk, ["status", "--porcelain"]), "?? another.md\n")
+  else assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
 test("a private pick refused by Git runs again only after that index lock is gone", async (t) => {

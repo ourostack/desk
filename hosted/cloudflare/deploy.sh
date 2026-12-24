@@ -80,7 +80,7 @@ put_back() {
   fi
 }
 
-[ -s ~/.ouro/probe-hosted-check.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
+[ -s ~/.ouro/probe-hosted-check.json ] && [ -s ~/.ouro/hosted-check-crew.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
 # Through a file: tar can stop reading a pipe before git has written it all, which ends the script.
 git archive -o "$build/source.tar" HEAD hosted plugins/desk
 tar -xf "$build/source.tar" -C "$build"

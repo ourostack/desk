@@ -42,7 +42,7 @@ export const pages = {
       return await answer(request, env);
     } catch (error) {
       // The library's refusals: a link that expired, was used already, or came from another browser.
-      if (error?.name === "AuthorizationError") return startAgain("That link has expired, was already used, or was opened in another browser.");
+      if (error?.name === "AuthorizationError") return startAgain("That link has expired, was already used, or was opened in another browser. If you pressed a button twice, start again and press it once.");
       console.error(error);
       await count(env, false, "error_page");
       if (new URL(request.url).pathname.startsWith(ACCOUNT)) return failed();

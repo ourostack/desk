@@ -153,7 +153,7 @@ test("the same address by another way in is told about its desk, and gets neithe
   const page = await web.press(await web.visit((await client(service)).address), "Continue");
   assert.match(page.html, /You already have a desk/);
   service.ouro.person = mail;
-  const back = await web.press(page, "Sign in the other way");
+  const back = await web.press(await web.press(page, "Sign in the other way"), "Connect");
   assert.equal(`${back.left.origin}${back.left.pathname}`, CLAUDE);
   // Skipping the page doesn't help: the form without its button makes nothing.
   service.ouro.person = person("two-ways@example.com");

@@ -1,5 +1,21 @@
 # desk plugin — changelog
 
+## 3.2.1482 — 2026-12-24
+
+After a card pull request is squash-merged, Desk brings a clean Crew checkout up to date once it verifies the published changes. `desk_search` and `desk_recall` warn when a Crew’s local files are behind the last fetch or Desk cannot check them.
+
+Desk's own GitHub reads now stop at the floor by the lower of the two REST counts GitHub keeps for one token. The counts reset at different times, `/rate_limit` shows only one of them, and which one GitHub enforces is not known. Before, the count that reset later hid the other, even when the other was nearly spent. This applies to the spend ledger and to the issue drains, and the `fast-honest-ci` skill says how to read both counts.
+
+When two sync workers finish the same update, Desk now checks that the checkout is clean and matches the fetched branch before reporting success. Previously, one worker could say the checkout was behind even after the other had brought it up to date.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1481 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1359, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1480 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1358, moved by Ouro Current.
