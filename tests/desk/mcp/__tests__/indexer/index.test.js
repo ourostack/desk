@@ -273,3 +273,16 @@ test("a document another session indexed after this one read the index is not re
   const summary = await rebuildIndex(root, { db })
   assert.deepEqual([summary.docs_indexed, summary.docs_skipped], [0, 1])
 })
+
+test("documents outside the archive are searchable before the archive is read", async (t) => {
+  const root = await mkRoot()
+  await w(root, "trackA/_archive/task-1/doing.md", "# Doing\n")
+  await w(root, "trackA/task-2/doing.md", "# Doing\n")
+  await w(root, "trackB/task-3/doing.md", "# Doing\n")
+  const db = openDb(root)
+  t.after(() => closeDb(db))
+  let seen
+  await rebuildIndex(root, { db, onActive: () => { seen = db.prepare("SELECT path FROM docs ORDER BY path").pluck().all() } })
+  assert.deepEqual(seen, ["trackA/task-2/doing.md", "trackB/task-3/doing.md"])
+  assert.equal(db.prepare("SELECT COUNT(*) FROM docs").pluck().get(), 3)
+})

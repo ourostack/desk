@@ -736,3 +736,13 @@ test("Git already ignores .state/ when the index file appears in it", async (t) 
   assert.match(await fs.readFile(path.join(deskRoot, ".git/info/exclude"), "utf8"), /^\.state\/$/mu)
   await searching
 })
+
+test("on a desk read for the first time, a search outside the archive answers before the archive is in", async (t) => {
+  const files = { "food/task-a/task.md": SOUP }
+  for (let i = 0; i < 120; i++) files[`food/_archive/old-${i}/task.md`] = SOUP
+  const engine = engineFor(t, await desk(files), { semantic: "unsupported" })
+  const answered = []
+  const search = (scope) => engine.lexical({ query: "soup", scope, limit: 50 }).then(({ results }) => { answered.push([scope, results.length]) })
+  await Promise.all([search("all"), search("active"), search(undefined)])
+  assert.deepEqual(answered, [["active", 1], [undefined, 1], ["all", 50]])
+})
