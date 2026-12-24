@@ -745,7 +745,8 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   const stillAt = id => matches(["symbolic-ref", "--quiet", "HEAD"], ref) && matches(["rev-parse", "--verify", "HEAD"], id)
   const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
     matches(["diff-files", "--quiet", "--ignore-submodules=none", "--"])
-  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])) return dirty
+  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"]) ||
+      !crewAdditionsClear(root, git, head, target, local)) return dirty
   if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
   const updated = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
   if (updated.status !== 0 || updated.error) return dirty
@@ -761,6 +762,38 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   if (matches(["symbolic-ref", "--quiet", "HEAD"], ref))
     git(["read-tree", "-m", "-u", target, "HEAD"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
   return moved
+}
+
+// read-tree can overwrite ignored files. Check additions against all untracked
+// files, including either side of a file/directory clash, without using pathspecs.
+function crewAdditionsClear(root, git, head, target, local) {
+  const names = args => {
+    const read = git(args, undefined, local)
+    if (read.status !== 0 || read.error || read.signal || read.stderr || read.stdout.includes("\uFFFD")) return null
+    if (!read.stdout) return []
+    if (!read.stdout.endsWith("\0")) return null
+    const paths = read.stdout.slice(0, -1).split("\0")
+    return paths.some(file => !file || file.startsWith("/")) ? null : paths
+  }
+  const added = names(["diff-tree", "-r", "--no-renames", "--no-relative", "--ignore-submodules=none", "--diff-filter=A", "--name-only", "-z", head, target])
+  if (!added?.length) return added !== null
+  const others = names(["ls-files", "--others", "--full-name", "-z"])
+  if (!others?.length) return others !== null
+  const config = git(["config", "--bool", "--default", "false", "core.ignoreCase"], undefined, local)
+  if (config.status !== 0 || config.error || config.signal || config.stderr || !/^(true|false)\r?\n$/u.test(config.stdout)) return false
+  // Git records the volume at clone time. Check the current one too.
+  const ignoreCase = config.stdout.startsWith("true") || existsSync(path.join(root, ".GIT", "HEAD"))
+  const key = file => ignoreCase ? file.normalize("NFC").toUpperCase() : file
+  const overlaps = (files, paths) => {
+    const set = new Set(files.map(key))
+    return paths.some(file => {
+      for (let name = key(file); name !== "."; name = path.posix.dirname(name)) if (set.has(name)) return true
+      return false
+    })
+  }
+  // ls-files reports a nested checkout as a single directory with a trailing slash.
+  const untracked = others.map(file => file.replace(/\/$/u, ""))
+  return !overlaps(added, untracked) && !overlaps(untracked, added)
 }
 
 // ---------------------------------------------------------------------------

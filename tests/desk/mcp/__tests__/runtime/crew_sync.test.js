@@ -167,13 +167,40 @@ test("the worker recognizes the published batch instead of replaying intermediat
   assert.equal(readFileSync(join(root, mine), "utf8"), "Reviewed")
 })
 
-test("an untracked draft after a squash keeps both the worker and CLI from saying up to date (#3229)", async () => {
-  const { root, env } = await crew()
+test("after a squash, search sees the published result and an unrelated draft stays untracked (#3254)", async () => {
+  const { root, peer, env, read } = await crew()
+  const draft = process.platform === "win32" ? "scratch/[draft].bin" : "scratch/[draft]\n.bin"
+  const bytes = Buffer.from([0, 255, 13, 10, 42])
+  write(root, draft, bytes)
+  write(root, ".git/info/exclude", "/scratch/cache\n")
+  write(root, "scratch/cache", bytes)
+  save(peer, "scratch/incoming", "Published")
+  git(peer, "push", "-q")
+  const cli = await pushCli(root, env)
+  assert.equal(cli.code, 0, cli.output)
+  assert.match(cli.output, /up to date/iu)
+  assert.doesNotMatch(cli.output, /scratch|draft/iu)
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  assert.equal(git(root, "ls-files", "--others", "-z"), `${draft}\0scratch/cache\0`)
+  assert.deepEqual(readFileSync(join(root, draft)), bytes)
+  assert.deepEqual(readFileSync(join(root, "scratch/cache")), bytes)
+  assert.equal(readFileSync(join(root, "scratch/incoming"), "utf8"), "Published")
+  for (const [name, input] of [["desk_recall", { topic: "Cobalt" }], ["desk_search", { query: "Cobalt" }]]) {
+    const page = await read(name, input)
+    assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 0)
+    assert.match(page.results[0].snippet, /Cobalt: ready/u)
+  }
+})
+
+test("an untracked draft in the way after a squash keeps both the worker and CLI from saying up to date (#3229)", async () => {
+  const { root, env, peer, read } = await crew()
   const head = git(root, "rev-parse", "HEAD")
+  save(peer, "draft.md", "Published")
+  git(peer, "push", "-q")
   write(root, "draft.md", "Unfinished")
   const worker = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
   const cli = await pushCli(root, env)
-  assert.doesNotMatch(cli.output, /up to date|someone changed the same files/iu)
+  assert.doesNotMatch(cli.output, /up to date|someone changed the same files|draft\.md/iu)
   assert.match(cli.output, /behind.*local changes|behind.*uncommitted/isu)
   assert.equal(cli.code, 1)
   assert.equal(worker.result, "behind")
@@ -181,11 +208,69 @@ test("an untracked draft after a squash keeps both the worker and CLI from sayin
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(git(root, "status", "--porcelain"), "?? draft.md")
   assert.equal(readFileSync(join(root, "draft.md"), "utf8"), "Unfinished")
+  const page = await read("desk_search", { query: "Cobalt" })
+  assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 3)
+  assert.match(page.results[0].snippet, /Cobalt: waiting/u)
   updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: null })
   const held = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
   assert.equal(held.result, "blocked")
   assert.equal(held.reason, "auth_failed")
   assert.equal(held.unpushed, null)
+})
+
+for (const [draft, incoming] of [
+  ["draft", "draft"],
+  ["draft", "DRAFT/file"],
+  ["draft/file", "DRAFT"],
+  ["draft", "DRAFT"],
+]) test(`following a squash preserves an ignored ${draft} in the way of ${incoming} (#3254)`, async () => {
+  const { root, env, peer } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, ".git/info/exclude", "/draft\n/DRAFT\n")
+  write(root, draft, "Same bytes")
+  // A clone moved to a case-insensitive volume can still have core.ignoreCase=false.
+  const moved = draft === "draft" && incoming === "DRAFT" && fs.existsSync(join(root, incoming))
+  git(root, "config", "core.ignoreCase", moved ? "false" : "true")
+  save(peer, incoming, "Same bytes")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  assert.deepEqual(catchUpBehind({ root, env }), { state: "behind", reason: "local_changes", paths: [] })
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(readFileSync(join(root, draft), "utf8"), "Same bytes")
+})
+
+test("an incomplete path list or a draft arriving at checkout stops a squash (#3254)", async () => {
+  const { root, env, peer } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  save(peer, "draft", "Same bytes")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  for (const step of ["--diff-filter=A", "--others", "read-tree"]) {
+    const spawnGit = (cmd, args, opts) => {
+      if (args.includes(step)) {
+        if (step !== "read-tree") return { status: 0, stdout: "truncated" }
+        write(root, "draft", "Same bytes")
+      }
+      return spawnSync(cmd, args, opts)
+    }
+    assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "local_changes")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
+  assert.equal(git(root, "status", "--porcelain"), "?? draft")
+  assert.equal(readFileSync(join(root, "draft"), "utf8"), "Same bytes")
+})
+
+test("both unstaged and staged edits outside the incoming change block a squash (#3254)", async () => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, mine, "In progress")
+  assert.equal(catchUpBehind({ root, env }).reason, "local_changes")
+  assert.equal(readFileSync(join(root, mine), "utf8"), "In progress")
+  git(root, "add", "--", mine)
+  assert.equal(catchUpBehind({ root, env }).reason, "local_changes")
+  assert.equal(git(root, "show", `:${mine}`), "In progress")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
 for (const overlap of [false, true]) test(`a late squash ${overlap ? "leaves a later edit alone" : "catches up"} without another push (#3229)`, async () => {

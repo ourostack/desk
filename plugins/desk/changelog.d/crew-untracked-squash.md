@@ -1,0 +1,1 @@
+After a squash merge, Crew checkouts can catch up without disturbing unrelated untracked files. Desk still stops for staged changes, edits to tracked files or an untracked file in the way, including one Git ignores.
