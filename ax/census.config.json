@@ -48,6 +48,7 @@
     {"id": "desk-skills-tasks", "when": "Opening, filing, moving or closing a unit of work on the desk, with its card and its track's drawer label"},
     {"id": "desk-skills-foundation", "when": "Setting how the person and agents cooperate on a desk: go, authority, delivery, parallel lanes, and handing engineering to the Superpowers methods"},
     {"id": "plain-language-skills", "when": "Writing any reply, document, commit text or text-layout CSS a person reads, so it leads with the answer and stays short"},
+    {"id": "people-skills", "when": "Learning the truth from users or their feedback, and writing to a person when how it lands matters"},
     {"id": "superpowers-skills-design", "when": "Before building, settling what someone wants, the approach, and a step-by-step implementation plan"},
     {"id": "superpowers-skills-execution", "when": "Carrying out an approved plan in an isolated checkout, alone or through helper agents, and integrating the finished branch"},
     {"id": "superpowers-skills-quality", "when": "Proving code works: test-first changes, root-cause debugging, fresh verification runs and code review in both directions"},

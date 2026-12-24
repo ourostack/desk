@@ -48,6 +48,7 @@ test("a bare number belongs to the card's only GitHub repository, and is named a
   const link = [{ owner: "sample", name: "pumps", number: 17 }]
   for (const repo of [{ name: "sample/pumps" }, { name: "pumps", url: "https://github.com/sample/pumps.git" }]) assert.deepEqual(linksIn("PR #17", [repo, null, { name: "elsewhere" }, { name: "sample/taps", url: "https://git.example.com/sample/taps" }]), { links: link, unnamed: [] })
   assert.deepEqual(linksIn("PR #17, #17", [{ name: "sample/pumps" }, { name: "sample/valves" }]), { links: [], unnamed: ["#17"] })
+  for (const repos of [[], [{ name: "sample/valves" }]]) assert.deepEqual(linksIn("#17 is https://github.com/sample/pumps/pull/17", repos), { links: link, unnamed: [] }, "a full link on the card says which repository the number is in")
   assert.deepEqual(linksIn("PR #17"), { links: [], unnamed: ["#17"] })
 })
 
@@ -61,7 +62,7 @@ test("one request says which links merged or closed, leaves out the open ones an
     "sample/pumps#9 closed without merging 2026-02-04T01:02Z",
     "sample/valves#4 issue closed 2026-02-05T01:02Z",
   ])
-  assert.match(said.note, /correct it with task_update/u)
+  assert.match(said.note, /fix it with task_update `correct`/u)
   assert.match(said.not_checked, /sample\/gone#1; the card does not say which repository #55 is in/u)
 })
 

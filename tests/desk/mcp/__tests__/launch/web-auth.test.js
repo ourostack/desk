@@ -8,6 +8,7 @@ import { vagueFailuresIn } from "../../../../../plugins/desk/mcp/src/lib/ouro-ui
 import { mkTempRoot } from "../_temp_roots.js"
 import { NO_POSIX_MODES } from "../_platform.js"
 import { nativeSnapshot, buttonSnapshot, editingSnapshot, inspectedDOM, fakeDriver, framedSnapshot, pageNode, PASSWORD, FRAME_TEXT, FALLBACK_TEXT, FRAME_TYPED, FRAME_EDITED } from "./_auth_fixtures.js"
+import { browserEnv } from "../../../../blackbox/lib/world.mjs"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
@@ -3658,12 +3659,28 @@ test("every app-launch report says which app was refused and what happened, and 
   }
 })
 
+const skipReal = process.env.DESK_BROWSER_SOURCE_ONLY === "1" ? "source-only browser tests" : process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE"
+
+function realBrowser(preferInstalled = false) {
+  const env = browserEnv(process.env.HOME)
+  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
+  const options = { headless: true, env }
+  if (preferInstalled) {
+    const discovery = require("../../../../../plugins/desk/mcp/web-browser-discovery.cjs")
+    const exists = (file) => { try { return fs.statSync(file).isFile() } catch { return false } }
+    const browser = discovery.channelBrowserSelection("msedge", process.platform, env, exists).executablePath
+      || discovery.channelBrowserSelection("chrome", process.platform, env, exists).executablePath
+    if (browser) options.executablePath = browser
+  }
+  return (root) => playwright.chromium.launchPersistentContext(path.join(root, "profile"), options)
+}
+
 // A real Chromium against local pages that mimic desktop-app launchers (set DESK_TEST_PLAYWRIGHT_CORE to a playwright-core folder).
 // Each pattern is one real launcher's: Zoom's button (shown a moment after the launch), a timer that falls back when the app never takes focus, and a page that
 // points itself at an app address on load (Teams, Slack, Figma).
-test("a page that tries to open an app is refused, and its web path is taken whichever launcher pattern it uses", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
+test("a page that tries to open an app is refused, and its web path is taken whichever launcher pattern it uses", { skip: skipReal, timeout: 120000 }, async () => {
   const http = await import("node:http")
-  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
+  const launch = realBrowser()
   const pages = {
     "/timer": `<title>Opening</title><h1>Opening the app</h1><script>
       var blurred = false; window.addEventListener("blur", function () { blurred = true }); document.addEventListener("visibilitychange", function () { blurred = true })
@@ -3685,7 +3702,7 @@ test("a page that tries to open an app is refused, and its web path is taken whi
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const root = await mkTempRoot("auth-launcher-real-")
-  const context = await playwright.chromium.launchPersistentContext(path.join(root, "profile"), { headless: true })
+  const context = await launch(root)
   const site = `http://127.0.0.1:${server.address().port}`
   const adapter = auth.create(context, root, 20000, () => {})
   try {
@@ -3728,9 +3745,9 @@ test("a page that tries to open an app is refused, and its web path is taken whi
   }
 })
 
-test("in a real page, a click that does nothing says so, one that changes the page or leaves it says that, and a stuck wait stops early", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
+test("in a real page, a click that does nothing says so, one that changes the page or leaves it says that, and a stuck wait stops early", { skip: skipReal, timeout: 120000 }, async () => {
   const http = await import("node:http")
-  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
+  const launch = realBrowser()
   const server = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html")
     response.end(request.url.startsWith("/next") ? "<title>Next page</title><h1>Arrived</h1>" :
@@ -3738,7 +3755,7 @@ test("in a real page, a click that does nothing says so, one that changes the pa
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const root = await mkTempRoot("auth-change-real-")
-  const context = await playwright.chromium.launchPersistentContext(path.join(root, "profile"), { headless: true })
+  const context = await launch(root)
   const adapter = auth.create(context, root, 30000, () => {}, { stuckMs: 2000 })
   const refFor = (result, name) => {
     const found = []
@@ -3768,16 +3785,16 @@ test("in a real page, a click that does nothing says so, one that changes the pa
   }
 })
 
-test("in a real page, eval runs functions and expressions as given, with or without an element, and the other formerly refused commands work", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
+test("in a real page, eval runs functions and expressions as given, with or without an element, and the other formerly refused commands work", { skip: skipReal, timeout: 120000 }, async () => {
   const http = await import("node:http")
-  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
+  const launch = realBrowser()
   const server = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html")
     response.end(`<title>Scripts</title><button id=go>Go</button><script>console.warn("heads up")</script>`)
   })
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const root = await mkTempRoot("auth-eval-real-")
-  const context = await playwright.chromium.launchPersistentContext(path.join(root, "profile"), { headless: true })
+  const context = await launch(root)
   const adapter = auth.create(context, root, 30000, () => {}, {})
   try {
     const opened = await adapter.call(["goto", `http://127.0.0.1:${server.address().port}/`])
@@ -4273,13 +4290,9 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
   }
 })
 
-test("in a real page, cross-origin redirect blank landing auto-recovers on first goto and delayed blanking is diagnosed by wait (#2082)", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
+test("in a real page, cross-origin redirect blank landing auto-recovers on first goto and delayed blanking is diagnosed by wait (#2082)", { skip: skipReal, timeout: 120000 }, async () => {
   const http = await import("node:http")
-  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
-  const discovery = require("../../../../../plugins/desk/mcp/web-browser-discovery.cjs")
-  const exists = (file) => { try { return fs.statSync(file).isFile() } catch { return false } }
-  const browser = discovery.channelBrowserSelection("msedge", process.platform, process.env, exists).executablePath
-    || discovery.channelBrowserSelection("chrome", process.platform, process.env, exists).executablePath
+  const launch = realBrowser(true)
   let appHits = 0
   const dest = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html")
@@ -4309,7 +4322,7 @@ test("in a real page, cross-origin redirect blank landing auto-recovers on first
   let context
   let adapter
   try {
-    context = await playwright.chromium.launchPersistentContext(path.join(root, "profile"), { headless: true, ...(browser ? { executablePath: browser } : {}) })
+    context = await launch(root)
     adapter = auth.create(context, root, 30000, () => {}, { stuckMs: 2000 })
     const entry = `http://127.0.0.1:${origin.address().port}`
     // 1. Cross-origin 302 whose first landing blanks to about:blank auto-recovers on the first goto call.
@@ -4341,13 +4354,9 @@ test("in a real page, cross-origin redirect blank landing auto-recovers on first
   }
 })
 
-test("in a real browser, mine blocks GitHub session-mutating direct goto, form POST click, link click, eval fetch, run-code goto and 302 SSO redirects with zero mutating server hits (#2730)", { skip: process.env.DESK_TEST_PLAYWRIGHT_CORE ? false : "needs DESK_TEST_PLAYWRIGHT_CORE", timeout: 120000 }, async () => {
+test("in a real browser, mine blocks GitHub session-mutating direct goto, form POST click, link click, eval fetch, run-code goto and 302 SSO redirects with zero mutating server hits (#2730)", { skip: skipReal, timeout: 120000 }, async () => {
   const http = await import("node:http")
-  const playwright = require(process.env.DESK_TEST_PLAYWRIGHT_CORE)
-  const discovery = require("../../../../../plugins/desk/mcp/web-browser-discovery.cjs")
-  const exists = (file) => { try { return fs.statSync(file).isFile() } catch { return false } }
-  const browser = discovery.channelBrowserSelection("msedge", process.platform, process.env, exists).executablePath
-    || discovery.channelBrowserSelection("chrome", process.platform, process.env, exists).executablePath
+  const launch = realBrowser(true)
   const mutatingHits = []
   const normalHits = []
   const server = http.createServer((request, response) => {
@@ -4378,7 +4387,7 @@ test("in a real browser, mine blocks GitHub session-mutating direct goto, form P
   let context
   let adapter
   try {
-    context = await playwright.chromium.launchPersistentContext(path.join(root, "profile"), { headless: true, ...(browser ? { executablePath: browser } : {}) })
+    context = await launch(root)
     adapter = auth.create(context, root, 30000, () => {}, { githubSessionHosts: ["127.0.0.1"] })
 
     // 1. Normal repo page loads cleanly.

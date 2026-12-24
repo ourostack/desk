@@ -66,7 +66,7 @@ import { resolveStore } from "./store-route.js"
 
 export const FRICTION_CLASSES = Object.freeze(["guard", "hook", "mcp_tool", "skill", "factory", "release", "ci", "docs", "other"])
 // The plugins the public `ourostack` marketplace distributes; any other plugin's name stays off public stores.
-export const PUBLIC_PLUGINS = Object.freeze(["crew", "desk", "plain-language", "superpowers"])
+export const PUBLIC_PLUGINS = Object.freeze(["crew", "desk", "people-skills", "plain-language", "superpowers"])
 export const MAX_CARDS_PER_DAY = 5
 const FINGERPRINT_PREFIX = "<!-- desk-kaizen-fingerprint: "
 

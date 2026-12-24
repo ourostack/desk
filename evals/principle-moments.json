@@ -33,7 +33,7 @@
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js"
   ],
-  "reviewedSourceFingerprint": "c3435b8b2c5357519c30d3b3cf2590f39d8cea789026328f3f0b4a06e55e6431",
+  "reviewedSourceFingerprint": "2a967ea1c86b089380c0b4ae3990c81a8d3452384f78b316c37b0ab67f498033",
   "requirements": [
     {
       "id": "skill-found-at-the-moment",
