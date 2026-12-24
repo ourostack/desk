@@ -1057,7 +1057,7 @@ test("macOS shell guard leaves app isolation, fresh profiles, inert examples and
     edgeCapture.replace("<<'NODE'", `> capture.log app.js <<'NODE'`),
     edgeCapture.replace("<<'NODE'", `'>capture.log' <<'NODE'`),
     edgeCapture.replace("<<'NODE'", `-e 'console.log("example")' > capture.log <<'NODE'`),
-    `HOME=./scratch node -e 'console.log("chromium.launch()") // chromium.launch()'`,
+    "HOME=./scratch node -e 'console.log(\"chromium.launch()\") // chromium.launch()'",
     `HOME=./scratch node --test launch.test.js`,
     `python3 -c 'from Security import SecItemAdd; print("SecItemAdd(item)")'`,
     `python3 -c 'import Security; print(Security.SecItemAdd) # Security.SecItemDelete(query)'`,
