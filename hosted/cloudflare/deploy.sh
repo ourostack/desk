@@ -58,8 +58,13 @@ if ! node hosted/infra/save-check.mjs --real; then
   wrangler versions deploy "$desk_before@100%" --config "$config/wrangler.jsonc" -y
   wrangler versions deploy "$hooks_before@100%" --config "$config/wrangler.hooks.jsonc" -y
   for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" != "$version" ] && break; sleep 5; done
-  # A container started meanwhile runs the bad version until a request reaches it.
-  for desk in "" "x-desk-check: 1"; do curl -sS -m 120 -o /dev/null -H "$desk" https://desk.ouro.bot/healthz || true; done
-  echo "rolled-back: $version can't save, so desk.ouro.bot runs $(live https://desk.ouro.bot/) again" >&2
+  before=$(live https://desk.ouro.bot/)
+  # The restored version's own check also replaces the containers that started on the bad one.
+  git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
+  if node "$build/save-check.mjs" --real; then
+    echo "rolled-back: $version can't save, so desk.ouro.bot runs $before again, which can" >&2
+  else
+    echo "rolled-back-and-down: $version can't save, and neither can $before, which desk.ouro.bot runs again" >&2
+  fi
   exit 1
 fi

@@ -55,6 +55,11 @@
           "code": "rolled-back",
           "means": "The new version went live but could not sign in, save or read a desk, twice, so both addresses run the versions they ran before; exit 1.",
           "fix": "Read the DOWN line above the message for the step that failed, fix the commit, then deploy again."
+        },
+        {
+          "code": "rolled-back-and-down",
+          "means": "The new version failed its check and so did the version put back, so hosted Desk is down; exit 1.",
+          "fix": "Read the DOWN line above for the step that failed and the container's log for why; an older version can be put back with wrangler versions deploy."
         }
       ]
     },

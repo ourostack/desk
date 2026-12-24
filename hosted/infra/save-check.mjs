@@ -5,8 +5,9 @@
 //
 //   node hosted/infra/save-check.mjs [--real] [--watch]
 //
-// --real also opens the desk people use and reads one card there, writing nothing. --watch also compares what is live with main a day ago, and
-// keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good. The sign-in is ~/.ouro/probe-hosted-check.json, made by
+// --real also opens the desk people use and reads one card there, writing nothing. --watch also keeps the time of the last good run in
+// ~/.ouro/hosted-desk-check.last-good, and compares what is live with main a day ago. It prints one line: OK, BEHIND (it works, but is due a
+// deploy) or DOWN (exit 1). The sign-in is ~/.ouro/probe-hosted-check.json, made by
 // `mcp-probe.mjs connect --name hosted-check`; it opens the real desk too. GitHub is read with gh. Nothing a desk holds is printed.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -24,6 +25,7 @@ const SIGN_IN = join(homedir(), ".ouro", "probe-hosted-check.json");
 const args = process.argv.slice(2);
 
 const run = promisify(execFile);
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Tried three times: GitHub being slow to answer this machine says nothing about hosted Desk.
 async function gh(...rest) {
@@ -112,20 +114,24 @@ async function readReal() {
   await step("the real desk, read a card", call("desk_context", { track, slug }));
 }
 
-async function compareWithMain() {
+// Why what is live isn't main of a day ago, or undefined when it is.
+async function behind() {
   const dayAgo = new Date(Date.now() - 24 * 3_600_000).toISOString();
-  const due = (await gh("-X", "GET", "repos/ourostack/desk/commits", "-f", "sha=main", "-f", "per_page=1", "-f", `until=${dayAgo}`, "--jq", ".[0].sha")).trim();
-  for (const url of VERSIONED) {
-    const live = (await fetch(url, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
-    const state = (await gh(`repos/ourostack/desk/compare/${due}...${live}`, "--jq", ".status").catch(() => "unknown")).trim();
-    if (!["ahead", "identical"].includes(state)) throw new Error(`${url} runs ${live}, more than a day behind main; run hosted/cloudflare/deploy.sh`);
+  try {
+    const due = (await gh("-X", "GET", "repos/ourostack/desk/commits", "-f", "sha=main", "-f", "per_page=1", "-f", `until=${dayAgo}`, "--jq", ".[0].sha")).trim();
+    for (const url of VERSIONED) {
+      const live = (await fetch(url, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
+      const state = (await gh(`repos/ourostack/desk/compare/${due}...${live}`, "--jq", ".status")).trim();
+      if (!["ahead", "identical"].includes(state)) return `${url} runs ${live}, more than a day behind main; run hosted/cloudflare/deploy.sh`;
+    }
+  } catch (error) {
+    return `what is live could not be compared with main: ${error.message}`;
   }
 }
 
 const check = async () => {
   await save();
   if (args.includes("--real")) await readReal();
-  if (args.includes("--watch")) await step("deploy", compareWithMain());
 };
 
 const began = Date.now();
@@ -135,9 +141,11 @@ try {
     await check();
   });
   if (args.includes("--watch")) writeFileSync(join(homedir(), ".ouro", "hosted-desk-check.last-good"), `${new Date().toISOString()}\n`);
-  console.log(`OK hosted Desk signed in, saved, and the save is on GitHub (${Math.round((Date.now() - began) / 1000)} s)`);
+  const works = `signed in, saved, and the save is on GitHub (${Math.round((Date.now() - began) / 1000)} s)`;
+  const late = args.includes("--watch") ? await behind() : undefined;
+  console.log(oneLine(late ? `BEHIND hosted Desk ${works}, but ${late}` : `OK hosted Desk ${works}`));
 } catch (error) {
   const code = "desk-not-working";
-  console.log(`DOWN ${code}: ${error.message.replace(/\s+/g, " ").trim()}`);
+  console.log(oneLine(`DOWN ${code}: ${error.message}`));
   process.exitCode = 1;
 }
