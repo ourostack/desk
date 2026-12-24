@@ -61,8 +61,8 @@ A name missing from both reads in one poll counts as removed. Deleting first or 
 - A schedule seen for the first time runs one interval later, not at once.
 - A due schedule is offered once per poll with the same wake id until a delivery lands. Three missed intervals send one prompt, because the next run is counted from the delivery that landed, never from the missed one.
 - If the session is busy, the app is closed or delivery is uncertain, the runner reports the failure with `--error`. The schedule stays due and the same wake comes back with the next poll.
-- Each wake names its prompt as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
-- Each wake also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. The wake `id` changes when the prompt or session is edited inside a slot, but `occurrence` stays the same until an ack moves `nextAt` on, so a runner that delivered a wake and lost the ack can tell the next offer is the same run and not send it twice.
+- Each scheduled prompt names its text as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
+- The prompt also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. The wake `id` changes when the prompt or session is edited inside a slot, but `occurrence` stays the same until an ack moves `nextAt` on, so a runner that delivered a wake and lost the ack can tell the next offer is the same run and not send it twice.
 
 ## When the session is archived or deleted
 
@@ -72,7 +72,9 @@ Desk holds the prompt only when the runner identifies the destination as archive
 
 The alert names the schedule, session, elapsed wait and fix. It goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.d/` and `schedules.json`. To designate a different recipient or run without a keeper, set `"alertSession": "<owner session id>"` on the schedule. If the owner is missing, is the failed session or has also been archived, `schedule status` asks for a reachable recipient. Desk never guesses from a session title.
 
-Use `schedule status` for inspection. `schedule poll` reserves the alert for delivery. If delivery fails, the runner's `--error` report allows another attempt. If the receipt is missing or delivery is uncertain, Desk holds the alert to avoid sending it twice. Check the recipient session. Only if you confirm the alert never arrived, run `schedule ack --name "<schedule>" --wake "<offered>" --error "not delivered"` using the schedule's `offered` value in `schedules-state.json`. If the alert arrived, omit `--error`. Neither acknowledgement spends the scheduled prompt.
+Shepherd uses `occurrence` to remember where to send an alert on another Mac. Desk bases it on the schedule name, the wake that failed and the owner session. Retries to that owner keep the same `occurrence`. After confirmed non-delivery, a replacement owner gets a new one. The waiting prompt keeps its original `occurrence` for the successor.
+
+Use `schedule status` for inspection. `schedule poll` reserves the alert for delivery. If delivery fails, the runner's `--error` report allows another attempt. If the receipt is missing or delivery is uncertain, Desk holds the alert even if you change the owner. Check the original recipient session. Only if you confirm the alert never arrived, run `schedule ack --name "<schedule>" --wake "<offered>" --error "not delivered"` using the schedule's `offered` value in `schedules-state.json`. If the alert arrived, omit `--error`. Neither acknowledgement spends the scheduled prompt.
 
 `schedule status` and the poll's `errors` give the same fix. A digest reading `schedules-state.json` can show `targetGone.fix` when present and measure the wait from `owedAt`. Polling alone cannot change a destination.
 
