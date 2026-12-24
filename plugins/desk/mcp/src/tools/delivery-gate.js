@@ -96,7 +96,7 @@ function hasLocalGhWrapper(localBin, platform) {
 
 // Prepares the child env for repository-scoped `gh api`: leaves all host tokens and controls untouched, and puts `<home>/.local/bin` first
 // on PATH/Path only when an executable operator `gh` wrapper lives there (reading `<home>` only from `env`, never real `os.homedir()`).
-function ghChildEnv(env, platform) {
+export function ghChildEnv(env, platform) {
   const value = (name) => {
     const found = envValue(env, name, platform)
     return typeof found === "string" && found.trim() !== "" ? found : ""
