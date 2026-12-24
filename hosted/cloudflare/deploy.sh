@@ -78,6 +78,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test -czf "$build/code.tgz" 
 # The code has to start before anything goes live: the addresses below answer without it.
 mkdir "$build/try"
 tar -xzf "$build/code.tgz" -C "$build/try"
+: > "$build/try.log"
 PORT=8099 DESK_SIGNING_KEY=$(openssl rand -hex 32) node "$build/try/hosted/src/main.js" 2> "$build/try.log" &
 gateway=$!
 for _ in $(seq 300); do curl -fsS http://127.0.0.1:8099/healthz > "$build/healthz" 2>/dev/null && break; sleep 0.2; done
