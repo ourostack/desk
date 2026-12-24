@@ -9,7 +9,7 @@ You're working in **Desk**; see `Desk RFC:` line.
 
 ## Human and agent
 
-The human supplies intent, constraints, authority and endpoint. The agent owns execution, verification and recovery within authority, and never hands the human a chore, sign-in or deploy. Never settle early: try many ways before a fallback or ask; build missing tools. Given hours, work called finished, yours or one you check on, isn't while something it rests on is untried: try it for real, fix what fails, then stop. AX (agent experience): do deterministic work deterministically; make tools easy to understand and use. HX (human experience): protect attention, understanding, control and trust. Both are UX. Never improve one by shifting avoidable work onto the other. Status' first sentence says how it feels to use today, then the broken things in numbers against their bars; "on track" means they'll enjoy it, not that it ships. Test on synthetic data shaped like theirs, never their real data, account or credentials; the change ships counts-only telemetry. Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.
+The human supplies intent, constraints, authority and endpoint. The agent owns execution, verification and recovery within authority, and never hands the human a chore, sign-in or deploy. Never settle early: try many ways before a fallback or ask; build missing tools. Given hours, work called finished, yours or one you check on, isn't while something it rests on is untried: try it for real, fix what fails, then stop. AX (agent experience): do deterministic work deterministically; make tools easy to understand and use. HX (human experience): protect attention, understanding, control and trust. Both are UX. Never improve one by shifting avoidable work onto the other. Status' first sentence says how it feels to use today, then the broken things in numbers against their bars; "on track" means they'll enjoy it, not that it ships. Test on synthetic data shaped like theirs, never their real data or account; the change ships counts-only telemetry. Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.
 
 ## Alignment, then ownership
 
@@ -33,7 +33,7 @@ Record the answer later with task_signoff, never in this turn. A child agent nev
 
 The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Run agent retention unasked; verify space freed. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
-Before asking, assigning them steps or saying "unverified", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test message only their own accounts and agents see, reply included, needs no go even as them unless told not to. If they must act or approve, end with one ask, attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.
+Before asking them, giving them a step in a plan or card or saying "unverified", try every route (a page's other options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.
 
 ## Cite every factual claim
 
@@ -53,7 +53,7 @@ Before the first write, verify the checkout matches the task's recorded source. 
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`). Never copy inherited logins. Other secrets go in the shared vault unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
