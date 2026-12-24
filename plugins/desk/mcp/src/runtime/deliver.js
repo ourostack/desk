@@ -23,7 +23,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
@@ -32,7 +32,6 @@ import { nextStepText } from "../desk/card-text.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { operationAnswer } from "../util/cas-commit.js"
-import { removeWithRetry } from "../util/remove-retry.js"
 import { replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
 import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
@@ -759,35 +758,61 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   // A competing commit won the branch. The same two-tree check leaves edits
   // in place and refuses to overwrite a changed index or a working file.
   const winner = git(["rev-parse", "--verify", "HEAD"], undefined, local).stdout.trim()
-  if (OBJECT_ID.test(winner) && stillAt(winner)) checkout(target, winner)
+  if (OBJECT_ID.test(winner) && stillAt(winner)) checkout(target, winner, true)
   return moved
 }
 
-// Unlike read-tree, checkout can protect ignored files at the moment Git updates
-// the real index and worktree. Give it a private detached HEAD so it cannot
-// switch the shared branch or bypass the compare-and-swap above.
+// checkout --no-overwrite-ignore checks for drafts before writing the first
+// file, then forcibly replaces files that arrive later. checkout-index without
+// --force creates each addition exclusively, including through a smudge filter.
 function crewCheckout(git, local) {
   const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--shared-index-path"], undefined, local)
   const [top, dir, common, index, end, ...extra] = layout.stdout.split(/\r?\n/u)
   if (layout.status !== 0 || layout.error || layout.signal || layout.stderr || /[\0\uFFFD]/u.test(layout.stdout) ||
       end !== "" || extra.length || !path.isAbsolute(top) || dir !== `${top}/.git` || dir !== common || index !== `${dir}/index`) return null
-  // A private HEAD cannot stand in for worktree-specific configuration, sparse
-  // patterns, a split index or a different ref store.
-  const special = git(["config", "--get-regexp", "^(extensions\\.(worktreeconfig|refstorage)|core\\.(sparsecheckout|splitindex))$", "!^(false|0|no|off|files)$"], undefined, local)
+  // Only use a plain, complete index that can be installed by a single rename.
+  const special = git(["config", "--get-regexp", "^core\\.(sparsecheckout|splitindex)$", "!^(false|0|no|off)$"], undefined, local)
   if (special.status !== 1 || special.error || special.signal || special.stdout || special.stderr) return null
-  return (from, to) => {
-    let temporary
+  const lock = `${index}.lock`
+  const run = (args, input) => git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: lock }, input)
+  const ok = result => result.status === 0 && !result.error && !result.signal
+  const diff = ["diff-index", "--cached", "--no-renames", "--no-relative", "--ignore-submodules=none"]
+  return (from, to, rollback = false) => {
+    let owned = false
     try {
-      temporary = mkdtempSync(path.join(dir, "desk-crew-"))
-      writeFileSync(path.join(temporary, "HEAD"), `${from}\n`, { flag: "wx" })
-      const result = git(["-c", `core.hooksPath=${path.join(temporary, "hooks")}`, "checkout", "--quiet", "--detach", "--no-recurse-submodules", "--no-overwrite-ignore", to], CHECKOUT_TIMEOUT_MS, {
-        ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_DIR: temporary, GIT_COMMON_DIR: common, GIT_WORK_TREE: top, GIT_INDEX_FILE: index,
-      })
-      return result.status === 0 && !result.error && !result.signal
+      copyFileSync(index, lock, constants.COPYFILE_EXCL)
+      owned = true
+      const names = []
+      if (!rollback) {
+        if (!ok(run([...diff, "--quiet", from, "--"]))) return false
+        const additions = run([...diff, "-R", "--raw", "--no-abbrev", "--diff-filter=A", "-z", to, "--"])
+        if (!ok(additions) || additions.stderr || additions.stdout.includes("\uFFFD")) return false
+        const fields = additions.stdout.split("\0")
+        if (fields.pop() !== "" || fields.length % 2) return false
+        const entries = []
+        for (let i = 0; i < fields.length; i += 2) {
+          const entry = /^:000000 (100644|100755|120000) 0+ ([0-9a-f]+) A$/u.exec(fields[i])
+          const file = fields[i + 1]
+          if (!entry || !OBJECT_ID.test(entry[2]) || !file || lstatSync(path.join(top, file), { throwIfNoEntry: false })) return false
+          entries.push(`${entry[1]} ${entry[2]}\t${file}\0`)
+          names.push(`${file}\0`)
+        }
+        if (entries.length && !ok(run(["update-index", "-z", "--index-info"], entries.join("")))) return false
+      }
+      // Never let read-tree create a missing path or roll back another writer's
+      // additions. Its two-tree merge keeps entries already equal to the target.
+      if (!ok(run([...diff, "--quiet", rollback ? "--diff-filter=AD" : "--diff-filter=D", to, "--"]))) return false
+      if (names.length && !ok(run(["-c", "checkout.workers=1", "checkout-index", "-u", "-z", "--stdin"], names.join("")))) return false
+      if (!ok(run(["diff-files", "--quiet", "--ignore-submodules=none", "--"])) ||
+          !ok(run(["read-tree", "-m", "-u", from, to]))) return false
+      renameSync(lock, index)
+      owned = false
+      return true
     } catch {
       return false
     } finally {
-      if (temporary) removeWithRetry(temporary, { recursive: true, force: true })
+      // A partial write may already have been edited. Leave its files untracked.
+      if (owned) unlinkSync(lock)
     }
   }
 }
