@@ -1,0 +1,1 @@
+Before an agent tells someone that work is ready or done, it now compares what they will get, and every gap in its own log, with what they asked for and why. It fixes what differs or says so plainly. This also covers a message someone else drafted.

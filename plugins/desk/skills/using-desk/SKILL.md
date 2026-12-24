@@ -17,7 +17,7 @@ Before go, state the outcome, assumptions, recommended decisions and completion 
 
 ## Delivery and sign-off
 
-After go say only "ready" and "done". When part is usable, say `Ready: <what>, at <where>. I'm continuing.` with a primary-source screenshot; never hold it for CI.
+After go say only "ready" and "done". Before either, even if drafted, hold what they'll meet and logged gaps against each thing they asked for and why; fix or plainly say what differs. When part is usable, say `Ready: <what>, at <where>. I'm continuing.` with a primary-source screenshot; never hold it for CI.
 
 Done is a delivery, not an acceptance. Required format:
 
@@ -31,7 +31,7 @@ Record the answer later with task_signoff, never in this turn. A child agent nev
 
 ## Authority
 
-The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Run agent retention unasked; verify space freed. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
+The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
 Before asking them, giving them a step in a plan or card or saying "unverified", try every route (a page's other options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.
 
@@ -53,8 +53,8 @@ Before the first write, verify the checkout matches the task's recorded source. 
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot; read-only children read only. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never calls task_focus.
+A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never calls task_focus.
