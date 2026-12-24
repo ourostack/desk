@@ -23,7 +23,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
@@ -32,6 +32,7 @@ import { nextStepText } from "../desk/card-text.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { operationAnswer } from "../util/cas-commit.js"
+import { removeWithRetry } from "../util/remove-retry.js"
 import { replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
 import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
@@ -735,8 +736,6 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   if (published !== "published" && published !== "settled") return { state: "diverged", reason: "publication_unverified" }
   const moved = { state: "behind", reason: "moved" }
   const dirty = { state: "behind", reason: "local_changes", paths: [] }
-  // Let Git refresh file stamps in `status`: an editor can restore the original
-  // bytes but leave a stale stamp that would make read-tree refuse every retry.
   const local = { GIT_NO_REPLACE_OBJECTS: "1" }
   const matches = (args, expected = "") => {
     const read = git(args, undefined, local)
@@ -745,12 +744,12 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   const stillAt = id => matches(["symbolic-ref", "--quiet", "HEAD"], ref) && matches(["rev-parse", "--verify", "HEAD"], id)
   const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
     matches(["diff-files", "--quiet", "--ignore-submodules=none", "--"])
-  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"]) ||
-      !crewAdditionsClear(root, git, head, target, local)) return dirty
+  const checkout = crewCheckout(git, local)
+  if (!checkout) return { state: "diverged", reason: "publication_unverified" }
+  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])) return dirty
   if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
-  const updated = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
-  if (updated.status !== 0 || updated.error) return dirty
-  // Finish at the exact commit read-tree installed, even if another fetch has
+  if (!checkout(head, target)) return dirty
+  // Finish at the exact commit Git installed, even if another fetch has
   // since advanced the tracking ref. A later pull can fast-forward from there.
   if (stillAt(head)) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
   if (stillAt(target)) {
@@ -759,41 +758,38 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   }
   // A competing commit won the branch. The same two-tree check leaves edits
   // in place and refuses to overwrite a changed index or a working file.
-  if (matches(["symbolic-ref", "--quiet", "HEAD"], ref))
-    git(["read-tree", "-m", "-u", target, "HEAD"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
+  const winner = git(["rev-parse", "--verify", "HEAD"], undefined, local).stdout.trim()
+  if (OBJECT_ID.test(winner) && stillAt(winner)) checkout(target, winner)
   return moved
 }
 
-// read-tree can overwrite ignored files. Check additions against all untracked
-// files, including either side of a file/directory clash, without using pathspecs.
-function crewAdditionsClear(root, git, head, target, local) {
-  const names = args => {
-    const read = git(args, undefined, local)
-    if (read.status !== 0 || read.error || read.signal || read.stderr || read.stdout.includes("\uFFFD")) return null
-    if (!read.stdout) return []
-    if (!read.stdout.endsWith("\0")) return null
-    const paths = read.stdout.slice(0, -1).split("\0")
-    return paths.some(file => !file || file.startsWith("/")) ? null : paths
-  }
-  const added = names(["diff-tree", "-r", "--no-renames", "--no-relative", "--ignore-submodules=none", "--diff-filter=A", "--name-only", "-z", head, target])
-  if (!added?.length) return added !== null
-  const others = names(["ls-files", "--others", "--full-name", "-z"])
-  if (!others?.length) return others !== null
-  const config = git(["config", "--bool", "--default", "false", "core.ignoreCase"], undefined, local)
-  if (config.status !== 0 || config.error || config.signal || config.stderr || !/^(true|false)\r?\n$/u.test(config.stdout)) return false
-  // Git records the volume at clone time. Check the current one too.
-  const ignoreCase = config.stdout.startsWith("true") || existsSync(path.join(root, ".GIT", "HEAD"))
-  const key = file => ignoreCase ? file.normalize("NFC").toUpperCase() : file
-  const overlaps = (files, paths) => {
-    const set = new Set(files.map(key))
-    return paths.some(file => {
-      for (let name = key(file); name !== "."; name = path.posix.dirname(name)) if (set.has(name)) return true
+// Unlike read-tree, checkout can protect ignored files at the moment Git updates
+// the real index and worktree. Give it a private detached HEAD so it cannot
+// switch the shared branch or bypass the compare-and-swap above.
+function crewCheckout(git, local) {
+  const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--shared-index-path"], undefined, local)
+  const [top, dir, common, index, end, ...extra] = layout.stdout.split(/\r?\n/u)
+  if (layout.status !== 0 || layout.error || layout.signal || layout.stderr || /[\0\uFFFD]/u.test(layout.stdout) ||
+      end !== "" || extra.length || !path.isAbsolute(top) || dir !== `${top}/.git` || dir !== common || index !== `${dir}/index`) return null
+  // A private HEAD cannot stand in for worktree-specific configuration, sparse
+  // patterns, a split index or a different ref store.
+  const special = git(["config", "--get-regexp", "^(extensions\\.(worktreeconfig|refstorage)|core\\.(sparsecheckout|splitindex))$", "!^(false|0|no|off|files)$"], undefined, local)
+  if (special.status !== 1 || special.error || special.signal || special.stdout || special.stderr) return null
+  return (from, to) => {
+    let temporary
+    try {
+      temporary = mkdtempSync(path.join(dir, "desk-crew-"))
+      writeFileSync(path.join(temporary, "HEAD"), `${from}\n`, { flag: "wx" })
+      const result = git(["-c", `core.hooksPath=${path.join(temporary, "hooks")}`, "checkout", "--quiet", "--detach", "--no-recurse-submodules", "--no-overwrite-ignore", to], CHECKOUT_TIMEOUT_MS, {
+        ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_DIR: temporary, GIT_COMMON_DIR: common, GIT_WORK_TREE: top, GIT_INDEX_FILE: index,
+      })
+      return result.status === 0 && !result.error && !result.signal
+    } catch {
       return false
-    })
+    } finally {
+      if (temporary) removeWithRetry(temporary, { recursive: true, force: true })
+    }
   }
-  // ls-files reports a nested checkout as a single directory with a trailing slash.
-  const untracked = others.map(file => file.replace(/\/$/u, ""))
-  return !overlaps(added, untracked) && !overlaps(untracked, added)
 }
 
 // ---------------------------------------------------------------------------

@@ -220,17 +220,13 @@ test("an untracked draft in the way after a squash keeps both the worker and CLI
 
 for (const [draft, incoming] of [
   ["draft", "draft"],
-  ["draft", "DRAFT/file"],
-  ["draft/file", "DRAFT"],
-  ["draft", "DRAFT"],
+  ["draft", "draft/file"],
+  ["draft/file", "draft"],
 ]) test(`following a squash preserves an ignored ${draft} in the way of ${incoming} (#3254)`, async () => {
   const { root, env, peer } = await crew()
   const head = git(root, "rev-parse", "HEAD")
-  write(root, ".git/info/exclude", "/draft\n/DRAFT\n")
+  write(root, ".git/info/exclude", "/draft\n")
   write(root, draft, "Same bytes")
-  // A clone moved to a case-insensitive volume can still have core.ignoreCase=false.
-  const moved = draft === "draft" && incoming === "DRAFT" && fs.existsSync(join(root, incoming))
-  git(root, "config", "core.ignoreCase", moved ? "false" : "true")
   save(peer, incoming, "Same bytes")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
@@ -240,25 +236,47 @@ for (const [draft, incoming] of [
   assert.equal(readFileSync(join(root, draft), "utf8"), "Same bytes")
 })
 
-test("an incomplete path list or a draft arriving at checkout stops a squash (#3254)", async () => {
+for (const scenario of ["late", "nested Crew", "case alias", "Unicode alias"]) test(`an ignored draft survives checkout: ${scenario} (#3254)`, async () => {
   const { root, env, peer } = await crew()
   const head = git(root, "rev-parse", "HEAD")
-  save(peer, "draft", "Same bytes")
+  const draft = scenario === "Unicode alias" ? "ß" : "draft"
+  const incoming = scenario === "Unicode alias" ? "ẞ" : scenario === "case alias" ? "DRAFT" : draft
+  const desk = scenario === "nested Crew" ? join(root, "_shared") : root
+  if (desk !== root) write(desk, "_meta/crew.json", "{}")
+  write(root, ".git/info/exclude", `/${draft}\n/${incoming}\n`)
+  if (scenario !== "late") write(root, draft, "Unfinished")
+  const distinct = incoming !== draft && !fs.existsSync(join(root, incoming))
+  if (scenario === "case alias") git(root, "config", "core.ignoreCase", "false")
+  save(peer, incoming, "Published")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
-  for (const step of ["--diff-filter=A", "--others", "read-tree"]) {
-    const spawnGit = (cmd, args, opts) => {
-      if (args.includes(step)) {
-        if (step !== "read-tree") return { status: 0, stdout: "truncated" }
-        write(root, "draft", "Same bytes")
-      }
-      return spawnSync(cmd, args, opts)
-    }
-    assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "local_changes")
+  const spawnGit = (cmd, args, opts) => {
+    if (scenario === "late" && args.includes("checkout")) write(root, draft, "Unfinished")
+    return spawnSync(cmd, args, opts)
+  }
+  const result = catchUpBehind({ root: desk, env, spawnGit })
+  assert.equal(readFileSync(join(root, draft), "utf8"), "Unfinished", JSON.stringify(result))
+  if (distinct) {
+    assert.equal(result.state, "caught_up")
+    assert.equal(readFileSync(join(root, incoming), "utf8"), "Published")
+  } else {
+    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: [] })
     assert.equal(git(root, "rev-parse", "HEAD"), head)
   }
-  assert.equal(git(root, "status", "--porcelain"), "?? draft")
-  assert.equal(readFileSync(join(root, "draft"), "utf8"), "Same bytes")
+  assert.equal(git(root, "status", "--porcelain", "--untracked-files=no"), "")
+})
+
+test("a private checkout cannot guess the shared index or use another worktree's settings (#3254)", async () => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  for (const read of [{ status: 0, stdout: "truncated" }, { status: 0, stdout: "/bad\uFFFD\0path\n" }, { status: null, error: { code: "ENOBUFS" } }]) {
+    const spawnGit = (cmd, args, opts) => args.includes("--absolute-git-dir") ? read : spawnSync(cmd, args, opts)
+    assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "publication_unverified")
+  }
+  git(root, "config", "extensions.worktreeConfig", "true")
+  assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
 })
 
 test("both unstaged and staged edits outside the incoming change block a squash (#3254)", async () => {
@@ -271,6 +289,26 @@ test("both unstaged and staged edits outside the incoming change block a squash 
   assert.equal(catchUpBehind({ root, env }).reason, "local_changes")
   assert.equal(git(root, "show", `:${mine}`), "In progress")
   assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("a competing commit and an ignored draft survive a refused branch update (#3254)", async () => {
+  const { root, env, peer } = await crew()
+  git(peer, "update-index", "--force-remove", "--", shared)
+  git(peer, "commit", "-qm", "Retire result")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", `/${shared}\n`)
+  let winner
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref")) {
+      winner = save(root, "other", "Another writer")
+      write(root, shared, "New draft")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "moved")
+  assert.equal(git(root, "rev-parse", "HEAD"), winner)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "New draft")
 })
 
 for (const overlap of [false, true]) test(`a late squash ${overlap ? "leaves a later edit alone" : "catches up"} without another push (#3229)`, async () => {
@@ -413,7 +451,7 @@ test("an unreadable range, extra parent or truncated path list never authorizes 
   ]
   for (const [match, stdout] of failures) {
     const spawnGit = (cmd, args, opts) => {
-      assert.ok(!args.includes("read-tree") && !args.includes("update-ref"))
+      assert.ok(!args.includes("checkout") && !args.includes("update-ref"))
       return match(args.slice(2)) ? { status: 0, stdout } : spawnSync(cmd, args, opts)
     }
     assert.notEqual(catchUpBehind({ root, env, spawnGit }).state, "caught_up")
@@ -458,13 +496,17 @@ test("ordinary disjoint Crew saves can still publish after another member advanc
   assert.equal(git(root, "show", `origin/main:${shared}`), "Other member's update")
 })
 
-test("a branch switch after read-tree leaves both branches alone and a stale checkout is not CLI success", async () => {
+test("a branch switch after the index update leaves both branches alone and a stale checkout is not CLI success", async () => {
   const { root, env } = await crew()
   const head = git(root, "rev-parse", "HEAD")
   git(root, "branch", "other", "origin/main")
   const spawnGit = (cmd, args, opts) => {
     const answer = spawnSync(cmd, args, opts)
-    if (args.includes("read-tree")) git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+    if (args.includes("checkout")) {
+      assert.equal(git(root, "symbolic-ref", "HEAD"), "refs/heads/main")
+      assert.equal(git(root, "rev-parse", "HEAD"), head)
+      git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+    }
     return answer
   }
   const checkout = catchUpBehind({ root, env, spawnGit })
@@ -710,7 +752,7 @@ test("a third save cannot replay a squash over a teammate's later edit (#3229)",
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
-for (const [race, step] of [["commit", "update-ref"], ["add", "read-tree"], ["add", "update-ref"]]) test(`a concurrent git ${race} before ${step} survives following a squash (#3229)`, async () => {
+for (const [race, step] of [["commit", "update-ref"], ["add", "checkout"], ["add", "update-ref"]]) test(`a concurrent git ${race} before ${step} survives following a squash (#3229)`, async () => {
   const { root, env } = await crew()
   let raced = false
   let expected = git(root, "rev-parse", "HEAD")
@@ -728,7 +770,7 @@ for (const [race, step] of [["commit", "update-ref"], ["add", "read-tree"], ["ad
   const result = catchUpBehind({ root, env, spawnGit })
   assert.ok(raced)
   assert.equal(result.state, "behind")
-  if (race === "commit" || step === "read-tree") assert.equal(git(root, "rev-parse", "HEAD"), expected)
+  if (race === "commit" || step === "checkout") assert.equal(git(root, "rev-parse", "HEAD"), expected)
   if (race === "commit") {
     assert.equal(git(root, "show", "HEAD:late"), "Late commit")
     assert.equal(git(root, "status", "--porcelain"), "")
