@@ -926,6 +926,47 @@ test("a remote advance during the write holds the card without pushing or adopti
   assert.equal(recordedPublication({ root: lane, env, head: route.publication }), null)
 })
 
+test("a saved checkout can follow another writer's exact PR without sending the commit again", async t => {
+  const { provider, options, lane, origin, base } = fixture(t)
+  const { env } = options
+  const ref = `refs/heads/${branch}`
+  provider.onCheck = pass => { if (pass === 2) git(origin, "update-ref", ref, base) }
+  const result = await wireUpdate(options, lane, finish)
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  const { publication: head, steps } = result.commit.route_around
+  const resume = steps.find(step => step.argv.includes("--publish-saved")).argv
+  const recover = steps.find(step => step.argv.includes("--recover-publication")).argv
+  const ready = () => recordedPublication({ root: lane, env, head, pending: true })
+  assert.equal(ready().head, head)
+  assert.equal(git(origin, "rev-parse", branch), base)
+  Object.assign(provider, { creates: 1, head: branch, base: "main" })
+  await runRoute(recover, env, 1, /pull request/iu)
+  git(lane, "push", "-q", "origin", `${head}:${ref}`)
+  const advice = await runRoute(resume, env, 1, /remote already/iu)
+  provider.override = { isCrossRepository: true }
+  await runRoute(recover, env, 1, /pull request/iu)
+  delete provider.override
+  const original = readFileSync(join(lane, card))
+  writeFileSync(join(lane, card), "later edit\n")
+  await runRoute(recover, env, 1, /index or files/iu)
+  assert.equal(readFileSync(join(lane, card), "utf8"), "later edit\n")
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  assert.equal(ready().head, head)
+  writeFileSync(join(lane, card), original)
+  const reconciled = await runRoute(recover, env, 0, /nothing was pushed/iu)
+  assert.match(advice, new RegExp(`--recover-publication ${head}`, "u"))
+  assert.doesNotMatch(advice, /--publish-saved|run it again/iu)
+  assert.equal(ready(), null)
+  assert.equal(recordedPublication({ root: lane, env, head }), null)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(readSyncStatus({ root: lane, env }).worktree_pr.head, head)
+  await runRoute(resume, env, 1, /no matching/iu)
+  assert.equal(provider.pushes.length, 0)
+  assert.equal(provider.creates, 1)
+  t.diagnostic(`${result.next} ${advice.replaceAll(lane, "<worktree>")}${reconciled}Desk pushes: 0. Existing PRs: 1.`)
+})
+
 test("a second advance holds the commit; a lost saved push cannot be dispatched twice", async t => {
   const f = fixture(t)
   const { options: { env }, provider, origin, lane, base } = f
@@ -942,7 +983,7 @@ test("a second advance holds the commit; a lost saved push cannot be dispatched 
   const resume = steps.find(step => step.argv.includes("--publish-saved")).argv
   const recover = steps.find(step => step.argv.includes("--recover-publication")).argv
   assert.equal(provider.pushes.length, 0)
-  await runRoute(recover, env, 1, /no matching/iu)
+  await runRoute(recover, env, 1, /pull request/iu)
   provider.unreadablePaths = true
   await runRoute(resume, env, 1, /could not verify/iu)
   delete provider.unreadablePaths

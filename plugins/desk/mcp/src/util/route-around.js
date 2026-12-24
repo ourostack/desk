@@ -195,9 +195,7 @@ function beforePushRoute({ root, paths, committed }) {
   const fetch = [...git, "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", `refs/heads/${base}`]
   const scope = paths.length === 1 && paths[0] === "log.md" ? ["log.md", "task.md"] : paths
   const compare = ["git", "-C", root, "diff", "--exit-code", "--no-ext-diff", head, "FETCH_HEAD", "--", ...scope.map(file => `:(literal)${file}`)]
-  const recover = { step: committed.alreadyRemote
-    ? "Verify the matching open or merged pull request without pushing. If there is no matching pull request, preserve the staged files."
-    : "Only if the send lost confirmation, verify the exact open or merged pull request without pushing.", argv: [...sync, "--recover-publication", head] }
+  const recover = { step: "If another writer published this commit or confirmation was lost, verify the matching open or merged pull request without pushing. Keep the staged files if verification fails.", argv: [...sync, "--recover-publication", head] }
   const publish = { step: `Only if the change is missing and the checks agree: publish this exact commit through a pull request to ${base}. Desk rechecks the files and branch before pushing.`, argv: [...sync, "--publish-saved", head] }
   return {
     publication: head, push_attempted: false,

@@ -1214,7 +1214,9 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         if (input["recover-crew"] !== undefined) return recoverCrew({ root, env, spawnGit, input })
         const publishSaved = input["publish-saved"] !== undefined
         if (publishSaved || input["recover-publication"] !== undefined) {
-          const save = recordedPublication({ root, env, head: input["publish-saved"] ?? input["recover-publication"], pending: publishSaved })
+          const head = input["publish-saved"] ?? input["recover-publication"]
+          const ready = recordedPublication({ root, env, head, pending: true })
+          const save = ready ?? (publishSaved ? null : recordedPublication({ root, env, head }))
           const top = run(spawnGit, root, ["rev-parse", "--show-toplevel"])
           const held = (fix, command = "") => new Error(redactCredentialLikeText(deskFailure({
             code: "sync_push_recovery_held", thing: "sync-push.js: feature checkout recovery stopped",
@@ -1230,10 +1232,12 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             let text
             let dispatched = false
             try {
-              text = recoverWorktreePublication({ root, env, save, spawnGit, publishSaved, onDispatch: () => { dispatched = true } })
+              text = recoverWorktreePublication({ root, env, save, spawnGit, publishSaved, pending: Boolean(ready), onDispatch: () => { dispatched = true } })
             } catch (error) {
               // The verified Git object id would look like a secret to the free-text redactor.
-              if (dispatched) throw held("Do not repeat the push or create another pull request. Check the result without pushing",
+              if (dispatched || error.code === "desk_worktree_already_remote") throw held(dispatched
+                ? "Do not repeat the push or create another pull request. Check the result without pushing"
+                : error.message,
                 ` ${redactCredentialLikeText(publicationRecovery(root))} --recover-publication ${save.head}`)
               throw held(error.message)
             }

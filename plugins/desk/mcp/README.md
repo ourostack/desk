@@ -101,7 +101,7 @@ Start the branch at the current remote default (`git fetch origin` and `git remo
 
 If `task_update` returns `commit_failed` with `commit.route_around.push_attempted: false`, **keep the files staged and do not repeat the write**. Desk stopped before pushing, but another writer may have published the commit. Follow `commit.route_around.steps` to check the remote branch, all PR states and the files on the default branch. If the change is missing, the supplied `--publish-saved` command rechecks the checkout and sends only that saved commit for review. It refuses conflicting changes, including a log whose task moved. After merge, run `published_when` to verify the files. If Desk could not save a checkout record, only inspection is available.
 
-If Desk loses confirmation after starting a push, `commit_unknown` means the change may already be on the remote. Use `--recover-publication` from the reply to verify the PR without pushing again.
+If Desk loses confirmation after starting a push, `commit_unknown` means the change may already be on the remote. If another writer published the saved commit or confirmation was lost, use `--recover-publication` from the reply to verify the PR and reconcile the staged checkout without pushing again.
 
 If `task_archive` returns `archive_pending` with `route_around.publication`, **leave the move staged and do not repeat it**. Run the comparison in `route_around.steps`. If it succeeds with no differences, run the supplied `sync-push.js --root … --recover-publication …` command. Stop and preserve the files if either check fails or there is no checkout record. An older release cannot supply a missing record after the push.
 

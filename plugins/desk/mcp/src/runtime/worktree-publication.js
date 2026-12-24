@@ -267,13 +267,12 @@ function recordedPull(gh, { branch, base, head, parent, baseHead, url, repo }, r
   return pr
 }
 
-export function recoverWorktreePublication({ root, env, save, spawnGit, publishSaved, onDispatch }) {
+export function recoverWorktreePublication({ root, env, save, spawnGit, publishSaved, pending, onDispatch }) {
   const { branch, base, baseHead, parent, head, checkout } = save
   const { read, git, repositoryOf, pathsBetween } = checkoutGit(root, spawnGit)
   const ref = `refs/heads/${branch}`
   const local = "Run git status in the original worktree. The branch, checkout or publication record changed."
   const previous = read(["rev-parse", "--verify", "HEAD"])
-  let pending = publishSaved
   const checkLocal = () => {
     const binding = resolveDeskRootWithSource({ explicitRoot: root, env }).worktree
     const repo = repositoryOf()
@@ -299,20 +298,22 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
       requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", ...args, ...scope]).status === 0, changed)
     captureFiles({ root, git, read, paths, expected: checkout.disk })
   }
-  const verifyCheckout = () => {
+  const verifyAndClaim = () => {
     checkUnchanged()
     requireSafe(!read(["ls-files", "--others", "--exclude-standard", "-z"]), changed)
     checkLocal()
-  }
-  if (publishSaved) {
-    requireSafe(!publicationDeferred(env) && previous === parent, local)
-    checkBeforePush({ read, git, gh, save, resuming: true })
-    verifyCheckout()
+    // Consume the send permission before dispatch, or after verifying another writer's PR.
+    if (!pending) return
     requireSafe(!existsSync(path.join(checkout.gitDir, "index.lock")), local)
     try { claimSavedCheckout({ root, env, head }) } catch {
-      requireSafe(false, "Check the checkout receipt and access to Desk’s state folder. This attempt did not push. Verify the remote before retrying the saved commit.")
+      requireSafe(false, "Check the checkout receipt and access to Desk’s state folder. This attempt did not push. Verify the remote before retrying this command.")
     }
     pending = false
+  }
+  if (publishSaved) {
+    requireSafe(pending && !publicationDeferred(env) && previous === parent, local)
+    checkBeforePush({ read, git, gh, save, resuming: true })
+    verifyAndClaim()
     onDispatch()
     pushBranch(git, gh, save)
   }
@@ -334,7 +335,7 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
     for (const commit of [merge, tip]) requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", head, commit, "--", ...scope]).status === 0,
       `Compare the published paths with ${pr.url} and origin/${base}. The merge or default branch differs.`)
   }
-  verifyCheckout()
+  verifyAndClaim()
   // Desk takes no lock: Git moves the branch only from the recorded parent, and what another writer did meanwhile is read afterwards.
   if (previous === parent) requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0, local)
   requireSafe(read(["rev-parse", "--verify", "HEAD"]) === head && read(["symbolic-ref", "--quiet", "HEAD"]) === ref, local)
