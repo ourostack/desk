@@ -21,10 +21,10 @@ export async function whereItIs(env, { id, github }) {
   );
 }
 
-export const how = (env, first = "") =>
+export const how = (env, first = "Nothing moves until you say so at the end.") =>
   show(
     "Move your desk to GitHub",
-    `${first && `<p class="ouro-lede">${first}</p>`}<ol><li><a href="${env.GITHUB_URL}/new?name=my-desk&amp;visibility=private" target="_blank" rel="noopener">Make a new repository</a>. Keep it private, and leave it empty: no README.</li><li>Come back here and choose it for Desk. Pick <strong>Only select repositories</strong>, then that one.</li></ol><div class="ouro-button-row"><a class="ouro-button" href="${env.GITHUB_URL}/apps/${env.GITHUB_APP}/installations/new">Choose it on GitHub</a><a class="ouro-button ouro-button-secondary" href="${GITHUB}">I've already chosen it</a>${back}</div><p>Nothing moves until you say so at the end.</p>`,
+    `<p>${first}</p><ol><li><a href="${env.GITHUB_URL}/new?name=my-desk&amp;visibility=private" target="_blank" rel="noopener">Make a new repository</a>. Keep it private, and leave it empty: no README.</li><li>Come back here and choose it for Desk. Pick <strong>Only select repositories</strong>, then that one.</li></ol><div class="ouro-button-row"><a class="ouro-button" href="${env.GITHUB_URL}/apps/${env.GITHUB_APP}/installations/new">Choose it on GitHub</a><a class="ouro-button ouro-button-secondary" href="${GITHUB}">I've already chosen it</a>${back}</div>`,
   );
 
 /** Where GitHub sends them back to: first when they have chosen a repository, then when they have said who they are. */
@@ -59,7 +59,7 @@ export function use(env, { desk, repositories }, number, headers) {
 export const askToMove = (env, github, yes, headers) =>
   show(
     "Move your desk?",
-    `<p>All your notes and their history go to ${at(env, github)}, and we erase our copy. From then on:</p><ul><li>Whoever can open that repository can read your desk and change it.</li><li>Claude works as it does now, so we still keep a working copy for it.</li><li>Shared spaces stay with us.</li><li>You can move back whenever you like.</li></ul>${form(ACCOUNT, yes, button("Move it", "yes") + back)}`,
+    `<p>All your notes and their history go to ${at(env, github)}, and your desk is kept there from then on.</p><ul><li>Whoever can open that repository can read your desk and change it.</li><li>Claude works as it does now. For that, we still hold a working copy.</li><li>Shared spaces stay with us.</li><li>You can move back whenever you like.</li></ul>${form(ACCOUNT, yes, button("Move it", "yes") + back)}`,
     { headers },
   );
 

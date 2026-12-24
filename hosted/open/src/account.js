@@ -52,10 +52,10 @@ async function whole(env, person, done) {
     "Your desk",
     (done && `<p class="ouro-lede">${done}</p>`) +
       `<h2>Take a copy</h2><p>Every note as a file you can read, with your desk's history. Notes in shared spaces aren't in it.</p>${form(ACCOUNT, [], DOWNLOAD)}` +
-      where +
       `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep. The others' Ouro sign-ins are deleted, unless you use them for something else from Ouro.`}</p><p>To add one, sign in the new way first, then the way you do now. For an address Ouro hasn't seen, choose Create one.</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
       `<h2>Lost a phone or computer?</h2><p>Sign out everywhere, and Claude can't open your desk until you connect it again. Your notes stay.</p>${form(ACCOUNT, [], button("Sign out everywhere", "out", true))}` +
       `<h2>On a shared computer?</h2><p>This page stays signed in for an hour. Claude isn't affected.</p>${form(ACCOUNT, [], button("Sign out here", "here", true))}` +
+      where +
       `<h2>Delete your desk</h2><p>You'll sign in again, and see what goes before anything does.</p>${form(ACCOUNT, [], button("Delete my desk", "delete", true))}`,
   );
 }
