@@ -9,7 +9,7 @@ import { isPathContained } from "../util/paths.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
-import { commitFailure, commitRoute } from "../util/route-around.js"
+import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
 import { stagedArchiveLinks } from "./archive-links.js"
 
@@ -254,7 +254,7 @@ async function publishExpected(git, files, expected, message, move, before) {
   const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
   const updated = before ? await stageRetry(git, before, update).catch(error => ({ status: 1, stderr: error.message })) : update()
-  if (!updated) return { status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) }
+  if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
   if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
   git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
