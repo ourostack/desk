@@ -23,7 +23,7 @@
 // contents (sha256) for dirty-detection, and capture mtime as a fast first
 // pass.
 
-import { promises as fs } from "node:fs"
+import { promises as fs, realpathSync } from "node:fs"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import matter from "gray-matter"
@@ -116,18 +116,24 @@ function memberReads(person) {
 
 /** The absolute path of `rel` when these reads may open it: a real file inside the desk (or the member's folders), through no link and not excluded. Null otherwise. */
 export async function readableFile(deskRoot, rel, { person } = {}) {
-  const parts = typeof rel === "string" ? rel.split("/") : []
-  if (parts.length === 0 || parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\\") || part.includes("\0"))) return null
-  const allowed = memberReads(person)
-  if (allowed && !allowed(rel)) return null
-  if (!inWalk(parts, rel, await loadExclusionRules({ deskRoot, allowed }))) return null
+  if (!(await readablePath(deskRoot, rel, { person }))) return null
+  const parts = rel.split("/")
   let file = deskRoot
   for (const [i, part] of parts.entries()) {
     file = path.join(file, part)
     const stat = await fs.lstat(file).catch(() => null)
     if (i < parts.length - 1 ? !stat?.isDirectory() : !stat?.isFile() || stat.nlink !== 1) return null
   }
-  return file
+  // A disk that ignores letter case would open an excluded file under another spelling.
+  return toDeskPath(path.relative(realpathSync.native(deskRoot), realpathSync.native(file))) === rel ? file : null
+}
+
+/** Whether these reads would open a file at `rel`, going by its name alone: desk_save asks before it writes a shared file nobody could read back. */
+export async function readablePath(deskRoot, rel, { person } = {}) {
+  const parts = typeof rel === "string" ? rel.split("/") : []
+  if (parts.length === 0 || parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\\") || part.includes("\0"))) return false
+  const allowed = memberReads(person)
+  return (!allowed || allowed(rel)) && inWalk(parts, rel, await loadExclusionRules({ deskRoot, allowed }))
 }
 
 /** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */

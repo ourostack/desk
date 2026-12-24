@@ -437,3 +437,20 @@ test("desk_search reads one whole file by path, within the same member and exclu
     await assert.rejects(read(bad), { code: "desk_search_path_not_found" })
   }
 })
+
+test("reading one file says who last changed it and what they changed", async () => {
+  const fixture = await machine(registry + crew)
+  const team = path.join(fixture.env.HOME, "team")
+  await writeFile(team, "_meta/desks.md", roster)
+  await writeFile(team, "desks/red/AGENTS.md", "red")
+  const git = (...args) => execFileSync("git", ["-C", team, "-c", "user.name=blue", "-c", "user.email=blue@example.invalid", ...args])
+  git("init", "-q")
+  for (const text of ["- slate\n", "- slate\n- cinnabar\n"]) {
+    await writeFile(team, "_shared/list.md", text)
+    git("add", ".")
+    git("commit", "-qm", "List")
+  }
+  const { last_change } = await desk_search({ ...fixture, input: { path: "_shared/list.md", desks: ["team"] } })
+  assert.equal(last_change.by, "blue")
+  assert.match(last_change.diff, /^@@.*@@\n?.*\n\+- cinnabar$/u)
+})

@@ -18,7 +18,7 @@
 // written, so a refused call writes nothing.
 
 import * as path from "node:path"
-import { existsSync, statSync, lstatSync, realpathSync, readFileSync, readlinkSync, constants as fsConstants, promises as fs } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync, statSync, lstatSync, realpathSync, readFileSync, readlinkSync, constants as fsConstants, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { personPrefix, isPathContained, resolveWriteTarget } from "../util/paths.js"
 import { otherDeskOwning, otherDeskContaining } from "../util/desk-owner.js"
@@ -32,6 +32,7 @@ import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sy
 import { admitContent, assertCleanContentTarget } from "../desk/content-home.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { handoffReference, isHandoffPath } from "../desk/handoff-reference.js"
+import { readablePath } from "../indexer/discover.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
 // Every field desk_save reads off `input`, kept next to the handler so a
@@ -118,7 +119,7 @@ function inspectTarget(absolute) {
 
 // Every `files` entry, checked before any is written. Returns each entry's absolute target. Containment and symbolic links
 // are resolveWriteTarget's job (the one confined-write helper the other write tools use); the checks here are the ones it lacks.
-async function checkFiles(deskRoot, person, effectiveRoot, files) {
+async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel) {
   const realRoot = realpathSync.native(deskRoot)
   const sharedRoot = path.resolve(deskRoot, "_shared")
   const seen = new Set()
@@ -148,18 +149,39 @@ async function checkFiles(deskRoot, person, effectiveRoot, files) {
     const leads = pathRefusal(path.relative(realRoot, resolved).split(path.sep).join("/"))
     if (leads !== null) throw refuse(`it leads through a symbolic link to a path where ${leads}`, { code: "desk_save_path_via_symlink" })
     if (shared && !isPathContained(path.join(realRoot, "_shared"), resolved)) throw Object.assign(new Error(`desk_save: Pass the real path of ${relativePath}: a symbolic link takes it out of _shared/, so nothing was written`), { code: "desk_save_path_via_symlink" })
-    // Someone else may have changed a shared file since this agent read it, and `content` replaces all of it.
-    if (shared && existing !== undefined && expected_hash === undefined && expected_mtime === undefined && readFileSync(resolved, "utf8") !== content) {
-      throw Object.assign(new Error(`desk_save: Read the file with desk_search {"path":${JSON.stringify(relativePath)}}, keep what others wrote, and pass its \`hash\` as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
-    }
-    checked.push({ absolute, content })
+    if (shared) await checkShared({ deskRoot, person, realRoot, absolute, resolved, existing, content, relativePath, known: [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined) })
+    checked.push({ absolute, content, relativePath, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
   }
   return checked
 }
 
+// Everyone in a Crew edits `_shared/`, and `content` replaces the whole file: it must be one others can read back, and one this agent has read.
+async function checkShared({ deskRoot, person, realRoot, absolute, resolved, existing, content, relativePath, known }) {
+  const rel = path.relative(deskRoot, absolute).split(path.sep).join("/")
+  if (!(await readablePath(deskRoot, rel, { person }))) {
+    throw Object.assign(new Error(`desk_save: Give ${relativePath} a name ending in .md, without words such as "secret" or "private": desk_search leaves such files out, so nobody could read this one back and nothing was written`), { code: "desk_save_shared_file_unreadable" })
+  }
+  if (existing === undefined) return
+  const onDisk = path.relative(realRoot, realpathSync.native(resolved)).split(path.sep).join("/")
+  if (onDisk !== rel) throw Object.assign(new Error(`desk_save: Pass ${onDisk}, the name this file has: ${relativePath} spells it differently, so nothing was written`), { code: "desk_save_shared_file_spelling" })
+  if (!known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath)
+}
+
+const unreadShared = (relativePath) => Object.assign(new Error(`desk_save: Read the file with desk_search {"path":${JSON.stringify(relativePath)}}, keep what others wrote, and pass its \`hash\` as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
+
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
 async function writeFiles(checked) {
-  for (const { absolute, content } of checked) {
+  // Another person's save may have landed since the check. This look and the writes below are one step for this process, with nothing awaited between.
+  for (const { absolute, before, relativePath } of checked) {
+    if (before === undefined) continue
+    const now = existsSync(absolute) ? readFileSync(absolute) : null
+    if (before === null ? now !== null : now === null || !before.equals(now)) throw unreadShared(relativePath)
+  }
+  for (const { absolute, content } of checked.filter((each) => each.before !== undefined)) {
+    mkdirSync(path.dirname(absolute), { recursive: true })
+    writeFileSync(absolute, content, { flag: fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW })
+  }
+  for (const { absolute, content } of checked.filter((each) => each.before === undefined)) {
     await fs.mkdir(path.dirname(absolute), { recursive: true })
     const handle = await fs.open(absolute, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o644)
     try {
@@ -288,7 +310,7 @@ async function saveDesk({ deskRoot, input, person = null, env = process.env, spa
       throw Object.assign(new Error(`desk_save: remove ${relativePath} from \`paths\` and write the task card with task_update, task_create or task_archive, which commit it; to commit a tidy that moved cards, pass tidy: true`), { code: "desk_save_true" })
     }
   }
-  const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files) : []
+  const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files, values) : []
   const expectedRevision = parseExpectedRevision({ tool: "desk_save", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
   if (expectedRevision.hash !== undefined || expectedRevision.mtime_ms !== undefined) {
     const targets = [...new Set([...paths, ...files.map((file) => file.path)])]

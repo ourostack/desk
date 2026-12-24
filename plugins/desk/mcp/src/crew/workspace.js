@@ -311,7 +311,7 @@ const TEMPLATE_FILES = {
 const HOME_README = {
   facts: "# Facts\n\nExternally true facts, each with its source and the date it was checked. One person's view belongs in their own desk, attributed to them.\n",
   decisions: "# Decisions\n\nWhat was actually agreed together, one file per decision, each naming who agreed it and when. Until something is agreed, \"not decided yet\" is the honest answer.\n",
-  meetings: "# Shared meetings\n\nIndex of shared meeting series (such as `weekly/`, `eng/`, `learn-and-share/`) and buckets (`ad-hoc/`, `customers/`). Keep each occurrence in `_shared/meetings/<series-or-bucket>/<YYYY-MM-DD>-<slug>/` so shared prep, recaps, transcripts and visuals stay in one folder and recurring series never mix with one-offs.\n",
+  meetings: "# Shared meetings\n\nIndex of shared meeting series (such as `weekly/`) and buckets (such as `ad-hoc/`). Keep each occurrence in `_shared/meetings/<series-or-bucket>/<YYYY-MM-DD>-<slug>/` so shared prep, recaps, transcripts and visuals stay in one folder and recurring series never mix with one-offs.\n",
 }
 
 // The line ending a file already uses, so text added to it keeps that ending.
@@ -358,7 +358,7 @@ function crewSection({ tooling, outside }) {
   if (tooling?.repo) lines.push(`- **Team tooling**: the team's plugin lives in the separate [${tooling.repo}](https://github.com/${tooling.repo}) repository, not in this one.`)
   else if (tooling?.path) lines.push(`- **Team tooling**: the team's plugin is in \`${tooling.path}/\`.`)
   lines.push("- **Shared writes** (anything outside your own desk) land through a pull request that the writer merges at once; the pull request serializes concurrent writes and is not a review. In a chat with no shell, save with `desk_save` `files` and Desk delivers it.")
-  if (outside.length > 0) lines.push(`- **Not yet in Crew's shape**: ${quoted(outside)}. Their content stays where it is until the team decides to move it into the folders above (Crew's \`start-crew\` says how); until then, read it where it is.`)
+  if (outside.length > 0) lines.push(`- **Not yet in Crew's shape**: ${quoted(outside)}. Their content stays where it is until you agree to move it into the folders above (Crew's \`start-crew\` says how); until then, read it where it is.`)
   lines.push("- **To join**, a new person's agent runs Crew's `join-crew`, which adds their desk and then their roster row.")
   return `${lines.join("\n")}\n`
 }

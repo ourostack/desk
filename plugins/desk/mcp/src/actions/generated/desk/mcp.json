@@ -15,7 +15,7 @@
           },
           "path": {
             "type": "string",
-            "description": "Read this one file in full, with the `hash` desk_save takes as `expected_hash`. Other filters are ignored."
+            "description": "Read this one file in full, with who last changed it and the `hash` desk_save takes as `expected_hash`."
           },
           "newest": {
             "type": "boolean",

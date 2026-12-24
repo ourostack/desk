@@ -4,6 +4,7 @@
 // engine; these rank by BM25, recency, state and the active-iteration pin (util/rank.js).
 
 import { promises as fs } from "node:fs"
+import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { toDeskPath } from "../util/paths.js"
 import { describeDesk } from "../util/desk-owner.js"
@@ -519,12 +520,19 @@ export async function desk_search(context) {
   return acrossDesks(context, desks, newest ? "timeline" : "lexical", request)
 }
 
+// Who last changed the file, when, and what they changed; nothing when Git has no commit for it.
+function lastChange(root, file) {
+  const log = spawnSync("git", ["-C", root, "log", "-1", "--format=%an%x00%aI%x00", "--patch", "--unified=0", "--no-ext-diff", "--", `:(literal)${file}`], { encoding: "utf8", windowsHide: true, timeout: 10_000 })
+  const [by, at, diff] = String(log.stdout ?? "").split("\0")
+  return log.status === 0 && at ? { last_change: { by, at, diff: diff.slice(Math.max(diff.indexOf("\n@@"), 0)).trim() } } : {}
+}
+
 // One file in full, as a hit names it, with the revision desk_save checks before it replaces the file.
 async function readWhole({ deskRoot, env, person, statusContext }, desks, file) {
   const { targets } = readDesks({ deskRoot, env, person, primary: statusContext?.root?.worktree?.primary, desks })
   for (const target of targets) {
     const found = await readableFile(target.path, file, { person: target.person })
-    if (found !== null) return { desk: target.name, path: file, ...(await fileRevision(found)), content: await fs.readFile(found, "utf8") }
+    if (found !== null) return { desk: target.name, path: file, ...(await fileRevision(found)), content: await fs.readFile(found, "utf8"), ...lastChange(target.path, file) }
   }
   throw Object.assign(new Error(`desk_search: Pass \`path\` as a search hit names it: no readable Markdown file is at ${JSON.stringify(file)}. Search for its words, or omit \`path\` and \`query\` to list files.`), { code: "desk_search_path_not_found" })
 }

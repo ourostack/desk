@@ -216,13 +216,15 @@ test("no real plugin skill is listed with an empty or block-indicator descriptio
   }
 })
 
-test("a hosted desk_status first pulls what others saved, and a pull that hangs does not hold it", async () => {
+test("a hosted chat pulls what others saved before it starts, reads a whole file or saves, and a pull that hangs does not hold it", async () => {
   const seen = []
   const wrap = (pull) => withHostedStartup({ callTool: async (call) => { seen.push(call.name); return answer({ state: "ready" }) }, pull, instructions: "RULES", waitMs: 5 })
   const callTool = wrap(async () => { seen.push("pull") })
   await callTool({ name: "desk_search" })
   await callTool({ name: "desk_status" })
-  assert.deepEqual(seen, ["desk_search", "pull", "desk_status"])
+  await callTool({ name: "desk_search", input: { path: "_shared/list.md" } })
+  await callTool({ name: "desk_save" })
+  assert.deepEqual(seen, ["desk_search", "pull", "desk_status", "pull", "desk_search", "pull", "desk_save"])
   await wrap(() => new Promise(() => {}))({ name: "desk_status" })
   assert.equal(seen.at(-1), "desk_status")
 })
