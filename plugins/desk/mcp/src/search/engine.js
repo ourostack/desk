@@ -8,6 +8,7 @@ import { stat } from "node:fs/promises"
 import * as path from "node:path"
 import { openDb, closeDb, indexDbPath } from "../db/init.js"
 import { rebuildIndex } from "../indexer/index.js"
+import { isArchived } from "../indexer/discover.js"
 import { deskPluginRoot } from "../package-metadata.js"
 import { enrichSearchRow, indexedSearch, indexedTimeline, loadTaskContext, makeSnippet, MAX_LIMIT, passesScope } from "../tools/search.js"
 import { loadEmbedder, MODEL } from "./embedder.js"
@@ -380,10 +381,12 @@ export function createSearchEngine(options) {
       const refreshed = refresh()
       await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
       // A refresh that was already running may have listed the desk's files before a save this search follows.
-      if (!joined || !dirty) return
-      if (refreshing !== refreshed) await refresh()
-      // The archive is still being read, so only the saved files are read beside it. They stay listed for the next refresh.
-      else await rebuildIndex(deskRoot, { db, tombstones: { pluginRoot: deskPluginRoot() }, changed: [...changedFiles] })
+      // Of the searches that waited together, the first starts the next refresh and the others join it.
+      const ended = refreshing !== refreshed
+      if (!joined || !(dirty || (ended && refreshing !== null))) return
+      if (ended) await refresh()
+      // The archive is still being read, so only the saved files outside it are read beside it. They stay listed for the next refresh.
+      else await rebuildIndex(deskRoot, { db, tombstones: { pluginRoot: deskPluginRoot() }, changed: [...changedFiles].filter((rel) => !isArchived(rel)) })
     }
   }
 
