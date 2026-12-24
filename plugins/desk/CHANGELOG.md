@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1484 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1360, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1483 — 2026-12-24
 
 Push workers running at once on the same desk now all end well when one of them cleans up. A worker whose private replay worktree could not be added, because a sibling's `git worktree prune` removed Git's emptied worktree folder at that moment, now tries again instead of reporting the publication as blocked.
