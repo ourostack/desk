@@ -1806,6 +1806,8 @@ test("a call whose wait budget is spent refuses as admitting instead of rejoinin
   assert.equal(refused.isError, true)
   assert.equal(payload(refused).code, "admitting")
   assert.equal(gates, 1, "no rejoin once the budget is spent")
+  assert.match(payload(refused).summary, /open but busy/u, "a desk that has opened doesn't say it is opening")
+  assert.match(payload(refused).fix, /same task_focus call again/u)
   assert.deepEqual(runtime.calls, [])
   await session.admission.idle()
 })
