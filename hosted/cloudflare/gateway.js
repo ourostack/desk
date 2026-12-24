@@ -46,16 +46,24 @@ const FORWARDED_ENV_KEYS = [
 ];
 
 // The gateway's code comes with the Worker (deploy.sh puts it among the assets), so one deploy changes both and neither can run beside another
-// version's half. The image supplies Node, Git and gh. A failed download ends the container, and ready() starts it again.
+// version's half. The image supplies Node, Git and gh. The object hands the code over itself: for minutes after a deploy the public address can
+// still answer a container without it. A handover that fails ends the container, and ready() starts it again.
 const RUN_CODE = `set -e
 mkdir -p /tmp/app && cd /tmp/app
-node -e 'fetch(process.env.DESK_CODE_URL, { signal: AbortSignal.timeout(20000) }).then((r) => { if (!r.ok) throw new Error("gateway code: HTTP " + r.status); return require("node:stream/promises").pipeline(r.body, process.stdout); })' > code.tgz
+node -e '
+let taken = false;
+require("node:http").createServer((request, response) => {
+  if (request.method !== "PUT" || taken) return response.writeHead(503, taken ? {} : { "x-desk-needs-code": "1" }).end();
+  taken = true;
+  require("node:stream/promises").pipeline(request, require("node:fs").createWriteStream("code.tgz"), { signal: AbortSignal.timeout(20000) })
+    .then(() => response.writeHead(204, { connection: "close" }).end(() => process.exit(0)), (error) => { console.error("gateway code:", error.message); process.exit(1); });
+}).listen(process.env.PORT)'
 tar -xzf code.tgz
 exec node hosted/src/main.js`;
 
 function startOptions(env) {
   const code = env.DESK_VERSION
-    ? { DESK_VERSION: env.DESK_VERSION, DESK_CODE_URL: `${env.DESK_PUBLIC_URL.replace(/\/+$/, "")}/code/${env.DESK_VERSION}.tgz`, DESK_PLUGIN_DIR: "/tmp/app/plugins/desk" }
+    ? { DESK_VERSION: env.DESK_VERSION, DESK_PLUGIN_DIR: "/tmp/app/plugins/desk" }
     : {};
   return {
     enableInternet: true,
@@ -117,15 +125,13 @@ export function createGateway({ container, storage, env, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
   const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
 
-  // The version to run is the calling Worker's: after a deploy or a rollback this object can outlive its own version, whose code is no longer served.
-  let wanted = env.DESK_VERSION;
   // The version whose code the container runs, kept in storage because it outlives this object. A container that runs another version, after a
   // deploy or a rollback, is stopped the way an idle one is, saves pushed first, and started again with this version's code.
   let started;
   let leaving = false;
   async function runsAnotherVersion() {
     const stored = started ?? (await storage.get("version"));
-    return container.running && (started ?? stored) !== wanted;
+    return container.running && (started ?? stored) !== env.DESK_VERSION;
   }
 
   // One look at the gateway: undefined when it answers, otherwise why it doesn't.
@@ -137,14 +143,20 @@ export function createGateway({ container, storage, env, log = console.log }) {
         return "stopping the version that ran before";
       }
       if (!container.running) {
-        container.start(startOptions({ ...env, DESK_VERSION: wanted }));
+        container.start(startOptions(env));
         leaving = false;
-        started = wanted;
+        started = env.DESK_VERSION;
         log("container starting");
         await storage.put("version", started);
       }
       const probe = await container.getTcpPort(CONTAINER_PORT).fetch("http://container/healthz");
       await probe.body?.cancel();
+      if (probe.headers.has("x-desk-needs-code")) {
+        const code = await env.ASSETS.fetch(`https://assets/code/${env.DESK_VERSION}.tgz`);
+        if (!code.ok) return `gateway code: HTTP ${code.status}`;
+        await container.getTcpPort(CONTAINER_PORT).fetch("http://container/code", { method: "PUT", body: code.body });
+        return "unpacking the gateway's code";
+      }
       if (!probe.ok) return `healthz HTTP ${probe.status}`;
       await keep();
     } catch (error) {
@@ -169,7 +181,6 @@ export function createGateway({ container, storage, env, log = console.log }) {
 
   async function fetch(request) {
     const url = new URL(request.url);
-    wanted = request.headers.get("x-desk-version") ?? wanted;
     await storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
     if (!(await ready(START_WAIT_MS))) return notReady(url.pathname);
     // The port speaks plain HTTP inside the private link; host, path, headers and body pass unchanged.
@@ -177,7 +188,11 @@ export function createGateway({ container, storage, env, log = console.log }) {
     const headers = new Headers(request.headers);
     headers.set("x-forwarded-proto", "https");
     try {
-      return await container.getTcpPort(CONTAINER_PORT).fetch(new Request(url, { method: request.method, headers, body: request.body, redirect: "manual", ...(request.body ? { duplex: "half" } : {}) }));
+      const answer = await container.getTcpPort(CONTAINER_PORT).fetch(new Request(url, { method: request.method, headers, body: request.body, redirect: "manual", ...(request.body ? { duplex: "half" } : {}) }));
+      // The version that answered, so a deploy's check can tell the container was replaced too.
+      const named = new Response(answer.body, answer);
+      if (env.DESK_VERSION) named.headers.set("x-desk-version", env.DESK_VERSION);
+      return named;
     } catch (error) {
       log(`forward failed: ${error?.message ?? error}`);
       return notReady(url.pathname);

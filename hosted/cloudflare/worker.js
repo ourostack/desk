@@ -43,14 +43,10 @@ export default {
   async fetch(request, env) {
     const { hostname, pathname } = new URL(request.url);
     // The object throws when a deploy replaces it in the middle of a request.
-    const gateway = (name) => (sent) => {
-      const named = new Request(sent);
-      if (env.DESK_VERSION) named.headers.set("x-desk-version", env.DESK_VERSION);
-      return env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).fetch(named).catch((error) => {
-        console.log(`forward failed: ${error?.message ?? error}`);
-        return notReady(pathname);
-      });
-    };
+    const gateway = (name) => (sent) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).fetch(sent).catch((error) => {
+      console.log(`forward failed: ${error?.message ?? error}`);
+      return notReady(pathname);
+    });
     if (hostname === env.CREW_HOST) {
       const member = memberAt(pathname, env);
       return member ? gateway(member.object)(new Request(new URL(`/mcp/${member.alias}`, request.url), request)) : new Response("Not found", { status: 404 });
@@ -58,8 +54,6 @@ export default {
     if (request.method === "GET" && pathname === "/") {
       return frontDoorResponse(env);
     }
-    // Gateway code this Worker doesn't have (another version's) is not a request for the container that is asking for it.
-    if (pathname.startsWith("/code/")) return new Response("Not found", { status: 404 });
     // Hosted Desk's own check takes the same path as a person's agent, sign-in included, to a made-up desk in a container of its own.
     const forward = gateway(request.headers.has("x-desk-check") ? "check" : "primary");
     return isPerson(request) ? answerPerson(request, forward) : forward(request);
