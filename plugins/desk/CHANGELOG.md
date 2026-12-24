@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1486 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1361, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1485 — 2026-12-24
 
 Agents try a step themselves before a plan, a card or a message gives it to you, whether it's a sign-in, a setting or something a camera can check. At a password box they open the page's other sign-in options first, and when it can email a code to your mailbox and they already have access to it, they use that code. They still never reset your password, and still ask when only you can do it, such as approving a prompt on your phone.
