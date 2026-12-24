@@ -16,7 +16,7 @@ async function whose(env, key) {
   const { results } = await env.DB.prepare("SELECT name FROM links WHERE account = ? ORDER BY name").bind(id).all();
   const desk = { id, link: true };
   return {
-    account: { ...desk, ours, created, last, github: JSON.parse(github), root: `desks/${person}/` },
+    account: { ...desk, name: person, ours, created, last, github: JSON.parse(github), root: `desks/${person}/` },
     spaces: [{ ...desk, handle: "_shared", title: name ?? "Shared notes", root: "_shared/", people: results.map((one) => ({ name: one.name, you: one.name === person })) }],
   };
 }

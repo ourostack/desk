@@ -45,6 +45,11 @@
           "fix": "Copy a piece from the reply that is there only once and call desk_save again."
         },
         {
+          "code": "wrong-folder",
+          "means": "The folder for a new note isn't plain names with / between them, so nothing was saved.",
+          "fix": "Give a folder such as trips/japan, or leave folder out."
+        },
+        {
           "code": "wrong-input",
           "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
           "fix": "Correct the input the reply names, then call again."
