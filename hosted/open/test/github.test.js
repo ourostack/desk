@@ -213,6 +213,7 @@ test("small changes that waited while GitHub was out of reach are made to what i
   const show = (path) => git(repository.at, "show", `main:notes/${month}/${path}.md`);
   assert.equal(show("list"), "# List\n\n- [x] milk\n- [ ] eggs\n- [ ] tea\n- [ ] bread");
   assert.equal(show("bins"), "---\nstatus: done\n---\n\n# Bins\n\nWednesday.");
+  assert.match((await desk.search({ note })).text, /^last saved: /m);
   // The piece it was to replace is gone, so both are kept.
   assert.match(show("plan"), /11am/);
   assert.match(show("plan-2"), /10am/);

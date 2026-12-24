@@ -77,7 +77,7 @@ test("two people keep a space together, and the rest of each desk stays private"
   // A heading someone else changed can't fill the lists.
   const long = await kit.save({ note: added.note, version: added.version, text: `# ${"Hotel ".repeat(100)}\n\nBy the harbour.` });
   assert.ok(!long.isError);
-  assert.match((await sam.search({ space: "Trip plan" })).text, /: (Hotel ){33}Ho\n[\s\S]*Other people can have written the titles/);
+  assert.match((await sam.search({ space: "Trip plan" })).text, /: (Hotel ){33}Ho \(Kit, [\d-]+\)\n[\s\S]*Other people can have written the titles/);
   assert.doesNotMatch((await sam.search({ space: "Trip plan" })).text, /(Hotel ?){40}/);
 });
 
