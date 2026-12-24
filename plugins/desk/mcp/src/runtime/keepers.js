@@ -6,6 +6,8 @@ import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { stripVTControlCharacters } from "node:util"
+import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { drainsHome } from "./drains.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
@@ -268,25 +270,50 @@ export function beat({ dir, host, now, identity, context }) {
   return file
 }
 
-const git = (repo, args, input) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout: 30_000, windowsHide: true })
+const GIT_TIMEOUT_MS = 30_000
+const git = (repo, args, input) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout: GIT_TIMEOUT_MS, windowsHide: true })
+
+function publicationFailure(step, { status, error, stderr }, input) {
+  // Skip traces and echoed stdin. Spawn errors can include the command, and stdout carries object IDs.
+  const text = stripVTControlCharacters((stderr ?? "").slice(0, 4096))
+    .split(/\r\n?|\n/u)
+    .filter(line => !/\b(?:trace|run_command|packet):/iu.test(line) && !(input && line.includes(input.trim())))
+    // Git can print the destination or a blank hook line before the rejection.
+    .filter(line => !/^\s*(?:To\s+|remote:\s*$)/iu.test(line))
+    .join("\n")
+    .replace(/\b(?:authorization|cookie)\s*[:=].*|\b(?:bearer|basic)\s+\S+/giu, "<redacted>")
+  const message = scrubPublicGitText(text, { maxLength: 200 }) || "Git wrote no error message"
+  return { step, timedOut: error?.code === "ETIMEDOUT", exitCode: status ?? null, message }
+}
+
+function publicationReason({ step, timedOut, exitCode, message }) {
+  const exit = exitCode === null ? "no exit code" : `exit ${exitCode}`
+  const outcome = timedOut ? `timed out after ${GIT_TIMEOUT_MS / 1000} seconds (${exit})` : `failed (${exit}; no timeout)`
+  return `git ${step} ${outcome}: ${message}. Run drains keepers check to retry.`
+}
 
 /** Publishes the heartbeat as a one-file commit on `refs/heartbeats/<host>` of a shared remote (hosts such as GitHub refuse a bare blob there), so a peer reads it with no inbound ssh. Returns whether it landed. */
-export function publish({ repo, host, now, identity, context }) {
-  if (!repo || !identity || !/^[\w.-]+$/u.test(host)) return false
+export function publish(options) {
+  return publishResult(options).shared
+}
+
+function publishResult({ repo, host, now, identity, context }) {
+  if (!repo || !identity || !/^[\w.-]+$/u.test(host)) return { shared: false }
   // Each step reads the one before: the heartbeat's blob, a tree holding it, a commit of that tree, then the push. Any step failing stops the publish.
   const steps = [
-    () => [["hash-object", "-w", "--stdin"], heartbeatBody({ identity, host, now, context })],
-    (blob) => [["mktree"], `100644 blob ${blob}\theartbeat.json\n`],
-    (tree) => [["-c", "user.name=keeper", "-c", "user.email=keeper@localhost", "commit-tree", tree, "-m", `heartbeat ${host}`]],
-    (commit) => [["push", "-q", "origin", `+${commit}:refs/heartbeats/${host}`]],
+    () => ({ step: "hash-object", args: ["-w", "--stdin"], input: heartbeatBody({ identity, host, now, context }) }),
+    (blob) => ({ step: "mktree", args: [], input: `100644 blob ${blob}\theartbeat.json\n` }),
+    (tree) => ({ step: "commit-tree", config: ["-c", "user.name=keeper", "-c", "user.email=keeper@localhost"], args: [tree, "-m", `heartbeat ${host}`] }),
+    (commit) => ({ step: "push", args: ["-q", "origin", `+${commit}:refs/heartbeats/${host}`] }),
   ]
   let out = ""
-  for (const step of steps) {
-    const run = git(repo, ...step(out))
-    if (run.status !== 0) return false
+  for (const next of steps) {
+    const { step, config = [], args, input } = next(out)
+    const run = git(repo, [...config, step, ...args], input)
+    if (run.error || run.status !== 0) return { shared: false, failure: publicationFailure(step, run, input) }
     out = run.stdout.trim()
   }
-  return true
+  return { shared: true }
 }
 
 /** Reads a peer's published heartbeat; null when it cannot be fetched. */
@@ -376,9 +403,15 @@ export async function keepersCheck({ config, heartbeatDir, endings, inputs = nul
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
-  const shared = host !== null && config.repo ? publish({ repo: config.repo, host, now, identity, context: config.context }) : null
+  const { shared, failure } = host !== null && config.repo ? publishResult({ repo: config.repo, host, now, identity, context: config.context }) : { shared: null }
   const read = readSsh ?? ((peer, name) => (peer.ssh ? sshRead(peer, name) : gitRead(config.repo, name)))
-  const own = host !== null && (!identity || shared === false) ? [{ kind: "own_heartbeat_unpublished", card: null, peer: host, why: identity ? `this keeper's signed heartbeat did not reach the shared repo, so its peer cannot see ${host}` : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity` }] : []
+  const own = []
+  if (host !== null && (!identity || shared === false)) {
+    const why = failure
+      ? `While publishing ${host}'s signed heartbeat to the shared repo, ${publicationReason(failure)}`
+      : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity`
+    own.push({ kind: "own_heartbeat_unpublished", card: null, peer: host, why, ...(failure ? { publicationFailure: failure } : {}) })
+  }
   const reconciliation = await reconcileImpl({ config, inputs, now, observe })
   const notices = findings({ endings, inputs, now, lookup, conditionLookup, scoped: Boolean(config.delivery) }).filter((finding) =>
     !["unattended_work", "ready_work_open"].includes(finding.kind) ||
@@ -419,6 +452,7 @@ export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs
     return { at: new Date(now).toISOString(), ...checked, wakes: [], ...result, status: [...checked.status, ...result.status] }
   }
   const state = readStates(paths.state)
+  state.publicationFailure = checked.findings.find(f => f.kind === "own_heartbeat_unpublished")?.publicationFailure
   const wakes = []
   const status = [...checked.status]
   // A connectivity warning may replace an acknowledged batch. Keep its peer receipts until a conclusive check clears them.
