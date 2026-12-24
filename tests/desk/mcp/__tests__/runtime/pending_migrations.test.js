@@ -224,8 +224,10 @@ test("runBlock runs the block from a file, never as a command-line argument Wind
 
 // Test the cleanup callbacks with one native launcher. Git Bash can still be starting sleep.exe when the timeout fires.
 // The Windows child.pid test below exercises a real shell and its descendant.
-const runWindowsTimeout = (options) => runBlock("setTimeout(() => {}, 30_000)", {
+const runWindowsTimeout = ({ spawn: launch = spawn, ...options }) => runBlock("setTimeout(() => {}, 30_000)", {
   env: process.env, cwd: process.cwd(), platform: "win32", bash: process.execPath, ...options,
+  // Node's coverage loader rejects a .sh entry point. Pass the fixture's JavaScript directly.
+  spawn: (command, [file], opts) => launch(command, ["-e", readFileSync(file, "utf8")], opts),
 })
 const processAlive = (pid) => {
   try {
@@ -299,12 +301,14 @@ test("taskkill runs from the Windows folder named by SystemRoot, or from C:\\Win
   const saved = { SystemRoot: process.env.SystemRoot, windir: process.env.windir }
   const files = []
   const recording = (file, args, options, callback) => { files.push(file); process.nextTick(callback, new Error("recorded"), "", ""); return {} }
+  // Only the parent looks up taskkill. The child needs the actual Windows folders to start.
+  const lookup = { env: { ...process.env }, timeoutMs: 100, execFile: recording }
   try {
     delete process.env.windir
     process.env.SystemRoot = "D:\\Windows"
-    await runWindowsTimeout({ timeoutMs: 100, execFile: recording })
+    await runWindowsTimeout(lookup)
     process.env.SystemRoot = "relative"
-    await runWindowsTimeout({ timeoutMs: 100, execFile: recording })
+    await runWindowsTimeout(lookup)
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]
