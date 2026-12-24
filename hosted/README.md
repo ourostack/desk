@@ -48,7 +48,7 @@ The link is an ordinary remote MCP server over streamable HTTP with no sign-in, 
 | [Mistral](https://docs.mistral.ai/vibe/work/connectors/mcp-connectors) | **Connectors**, **+ Add Connector**, **Custom MCP Connector**. Enter a name and the link, **Connect**. | No: needs an account |
 | [Grok](https://docs.x.ai/grok/connectors) | [Connectors](https://grok.com/connectors), **New Connector**, **Custom**, then the link. xAI's page doesn't say whether a server without sign-in works. | No: needs an account |
 | [Open WebUI](https://docs.openwebui.com/features/mcp) | As the admin: **Settings**, **Integrations**, **+** beside **Connectors**, **MCP**. Enter a name and the link, set **Auth** to **None**, **Save**. In a chat: **+**, **Tools**, then switch it on. Open WebUI has notes and a memory of its own, and a small model saved there instead, so under **Models** switch off the model's **Builtin Tools**. | Yes, 0.14.3 with Qwen3.5 4B, a model that runs on the computer |
-| Llama Chat, in [llama.cpp](https://github.com/ggml-org/llama.cpp) | Start `llama-server` with `--ui-mcp-proxy`. In **Settings**, switch on **Enable MCP and browser tools**. Then **MCP**, **Add MCP server**, the link, and switch on **Use llama-server proxy**, **Add**. | Yes, 1.2.0 with the same model |
+| Llama Chat, in [llama.cpp](https://github.com/ggml-org/llama.cpp) | In **Settings**, switch on **Enable MCP and browser tools**. Then **MCP**, **Add MCP server**, the link, **Add**. | Yes, 1.2.0 with the same model |
 
 Only Claude's steps start from a link that fills in the form; for the other apps the person pastes the address.
 
