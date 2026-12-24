@@ -87,7 +87,9 @@ Embeddings are derivative data and may carry privacy risk. Desk keeps them in th
 
 Disposition: `supported-flattened`.
 
-Desk is built into Ouroboros, which binds `$DESK` to `~/AgentBundles/<agent>.ouro/desk/`. There is no host-native-plugin-install: Ouroboros pins a Desk release, and `plugins` in an agent's `agent.json` names any other plugin of this repository whose skills it wants.
+Ouroboros/autonomous-agent bundles do not provide host-native-plugin-install for an independent Desk substrate. The packaging path bundles Desk + Superpowers + Plain Language and binds `$DESK` to `~/AgentBundles/<agent>.ouro/desk/`. This source contract is not native runtime admission.
+
+The bundle owns the agent, skills, and MCP surfaces together. Desk still reads and writes durable workspace data only through the bound `$DESK` root.
 
 ## Generic Stdio
 

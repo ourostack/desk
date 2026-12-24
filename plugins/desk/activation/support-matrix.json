@@ -62,7 +62,7 @@
       "unsupported_primitives": [
         "host-native-plugin-install"
       ],
-      "fallback_behavior": "Desk is built into Ouroboros, which binds $DESK to ~/AgentBundles/<agent>.ouro/desk/; agent.json names any other plugin of this repository"
+      "fallback_behavior": "bundle Desk + Superpowers + Plain Language into the agent bundle and bind $DESK to ~/AgentBundles/<agent>.ouro/desk/; alpha source packaging is not native runtime qualification"
     },
     {
       "host_id": "generic-stdio",

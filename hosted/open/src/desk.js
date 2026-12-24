@@ -6,12 +6,7 @@ import { githubRemote } from "./github.js";
 import { FULL, MAIN, openRepo } from "./repo.js";
 import { zip } from "./zip.js";
 
-// Where new notes go. A note there is called what follows this, without .md; any other Markdown file is called by its whole path.
 const FOLDER = "notes/";
-const pathOf = (name) => (name.endsWith(".md") ? name : `${FOLDER}${name}.md`);
-const nameOf = (path) => { const short = path.slice(FOLDER.length, -3); return pathOf(short) === path ? short : path; };
-// Raised when what `#reindex` makes of a repository changes, so that every desk is indexed again.
-const INDEX = "2";
 const RETRY = 60_000;
 const WHOLE = 5;
 const LISTED = 100;
@@ -65,10 +60,6 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
     // Notes the repository didn't have when this store took what is there, until they are committed on top.
     this.sql.exec("CREATE TABLE IF NOT EXISTS carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)");
-    if (this.#fact("index") !== INDEX) {
-      this.sql.exec("UPDATE facts SET value = '' WHERE name = 'indexed'");
-      this.#fact("index", INDEX);
-    }
     this.repo = openRepo(this.sql);
   }
 
@@ -252,7 +243,7 @@ export class Desk extends DurableObject {
     const name = old?.name ?? this.#free(`${month()}/${slugOf(title ?? titleOf(text))}`);
     // Set before the commit, so a restart at any point after it still sends it.
     await this.ctx.storage.setAlarm(Date.now() + RETRY);
-    const commit = () => this.repo.commit([{ path: pathOf(name), content }], `${forget ? "Forget" : old ? "Change" : "Save"} ${name}`);
+    const commit = () => this.repo.commit([{ path: `${FOLDER}${name}.md`, content }], `${forget ? "Forget" : old ? "Change" : "Save"} ${name}`);
     const head = await commit().catch(async (error) => {
       if (!(await this.#mend(error))) throw error;
       return commit();
@@ -330,9 +321,10 @@ export class Desk extends DurableObject {
     this.sql.exec("DELETE FROM notes");
     // One at a time, so a large desk never sits in memory whole.
     for (const [path, oid] of await this.repo.files(head)) {
+      if (!path.startsWith(FOLDER)) continue;
       const body = await this.repo.read(oid);
       const [title, long] = [titleOf(body), body.length > LONGEST];
-      this.#index(nameOf(path), { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository, and in a copy downloaded from the account page.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
+      this.#index(path.slice(FOLDER.length, -3), { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository, and in a copy downloaded from the account page.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
     }
     this.#fact("indexed", head);
   }

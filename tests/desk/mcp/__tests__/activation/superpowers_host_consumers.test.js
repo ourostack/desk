@@ -49,9 +49,9 @@ function ouroboros() {
     evidenceRows: read("plugins/desk/activation/support-matrix.json").hosts.map((row) => row.host_id === "ouroboros-autonomous-agent" ? {
       ...row,
       source_paths: row.source_paths.map((file) => file.replace("plugins/work-suite/", "plugins/superpowers/")),
-      fallback_behavior: "Desk is built into Ouroboros, which binds $DESK",
+      fallback_behavior: "bundle Desk + Superpowers + companions and bind $DESK",
     } : row),
-    ouroborosReadmeSection: '$DESK = ~/AgentBundles/<agent>.ouro/desk/',
+    ouroborosReadmeSection: 'bundle.json\n```json\n{"plugins":["desk","superpowers","plain-language"]}\n```\n$DESK = ~/AgentBundles/<agent>.ouro/desk/',
     genericStdioReadmeSection: 'DESK=~/desk\nnode "./mcp/index.js" --root "$DESK"\nMCP-only; no worker activation.',
     genericStdioActivationSection: "MCP-only; no worker activation.",
   }
@@ -91,6 +91,18 @@ test("Claude alpha native dependency metadata cannot activate a second lifecycle
 test("Ouroboros selected alpha closure validates without claiming generic-stdio worker activation", () => {
   assert.deepEqual(validateOuroborosStdioPackagingContract(ouroboros()), [])
 })
+test("Ouroboros selected alpha closure rejects a legacy-only bundle", () => {
+  const input = ouroboros()
+  const baseline = validateOuroborosStdioPackagingContract(input)
+  input.ouroborosReadmeSection = input.ouroborosReadmeSection.replace('"superpowers"', '"work-suite"')
+  assert.deepEqual(validateOuroborosStdioPackagingContract(input).filter((error) => !baseline.includes(error)), ["Ouroboros bundle metadata must include superpowers plugin", "Ouroboros alpha bundle must not include work-suite plugin"])
+})
+test("Ouroboros alpha bundle cannot include a second lifecycle", () => {
+  const input = ouroboros()
+  const baseline = validateOuroborosStdioPackagingContract(input)
+  input.ouroborosReadmeSection = input.ouroborosReadmeSection.replace('"superpowers"', '"superpowers","work-suite"')
+  assert.deepEqual(validateOuroborosStdioPackagingContract(input).filter((error) => !baseline.includes(error)), ["Ouroboros alpha bundle must not include work-suite plugin"])
+})
 test("current host source contracts use a distinct alpha evidence document", () => {
   assert.equal(read("plugins/desk/activation/support-matrix.json").generated_from.host_capability_evidence, "plugins/desk/activation/host-capability-evidence.md")
 })
@@ -107,8 +119,10 @@ test("Claude validates an explicitly declared legacy configuration, not the ship
 test("Ouroboros retains its legacy provider route without enabling Superpowers", () => {
   const input = ouroboros()
   input.activationManifest = legacyActivation()
+  input.ouroborosReadmeSection = input.ouroborosReadmeSection.replace('"superpowers"', '"work-suite"')
   const row = input.evidenceRows.find((entry) => entry.host_id === "ouroboros-autonomous-agent")
   row.source_paths = row.source_paths.map((file) => file.replace("plugins/superpowers/", "plugins/work-suite/"))
+  row.fallback_behavior = row.fallback_behavior.replace("Superpowers", "Work Suite")
   assert.deepEqual(validateOuroborosStdioPackagingContract(input), [])
 })
 for (const [surface, mutate, expected] of [

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { json } from "node:stream/consumers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,12 +22,11 @@ async function cutOff(t, after, { health = awake, mcp = awake, args = [], lastGo
   const calls = [];
   const server = createServer((request, response) => {
     calls.push(`${request.method} ${request.url}${request.headers["x-desk-check-if-quiet"] ? " if quiet" : ""}`);
-    request.resume();
     if (request.method === "DELETE") return response.writeHead(204).end();
     if (request.url === "/token") return response.end(JSON.stringify({ access_token: "made-up" }));
     if (request.url === "/mcp" && request.method === "GET") return after(response);
     if (request.url === "/healthz") return health(response);
-    if (request.url === "/mcp") return mcp(response);
+    if (request.url === "/mcp") return json(request).then((message) => mcp(response, message));
     awake(response);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -74,5 +74,16 @@ test("a desk that turns away some of the connections Claude opens at once is dow
   };
   const { said, code } = await cutOff(t, awake, { mcp });
   assert.match(said, /^DOWN desk-not-working: .*connect 8 times at once: initialize answered HTTP 503/);
+  assert.equal(code, 1);
+});
+
+test("a desk that turns away some of 24 calls sent at once is down", async (t) => {
+  const mcp = (response, message) => {
+    const refused = message.params?.arguments?.scope === "all";
+    const text = JSON.stringify(refused ? { code: "admitting" } : {});
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }], isError: refused } }));
+  };
+  const { said, code } = await cutOff(t, awake, { mcp });
+  assert.match(said, /^DOWN desk-not-working: .*24 calls at once: desk_search was refused: admitting/);
   assert.equal(code, 1);
 });

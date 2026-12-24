@@ -30,6 +30,7 @@ export function validateOuroborosStdioPackagingContract(input) {
 }
 
 function validateOuroborosHost({ host, evidence, readmeSection, method }, errors) {
+  const label = method === "superpowers" ? "Superpowers" : "Work Suite"
   if (host === undefined) {
     errors.push("Ouroboros host support row is required")
   } else {
@@ -57,14 +58,31 @@ function validateOuroborosHost({ host, evidence, readmeSection, method }, errors
       errors.push("Ouroboros evidence must mark host-native-plugin-install unsupported")
     }
     const fallbackBehavior = evidence.fallback_behavior ?? ""
-    if (!fallbackBehavior.includes("Desk is built into Ouroboros")) {
-      errors.push("Ouroboros evidence fallback must say Desk is built in")
+    if (!fallbackBehavior.includes(`bundle Desk + ${label}`)) {
+      errors.push(`Ouroboros evidence fallback must describe bundled Desk and ${label}`)
     }
     if (!/\$DESK/u.test(fallbackBehavior)) {
       errors.push("Ouroboros evidence fallback must describe $DESK binding")
     }
   }
 
+  if (!readmeSection.includes("bundle.json")) {
+    errors.push("Ouroboros docs must define bundle.json plugin metadata")
+  }
+  const bundleMetadata = readBundleMetadata(readmeSection)
+  if (bundleMetadata.invalidJson) {
+    errors.push("Ouroboros bundle metadata must be valid JSON")
+  } else {
+    if (!bundleMetadata.plugins.includes("desk")) {
+      errors.push("Ouroboros bundle metadata must include desk plugin")
+    }
+    if (!bundleMetadata.plugins.includes(method)) {
+      errors.push(`Ouroboros bundle metadata must include ${method} plugin`)
+    }
+    if (method === "superpowers" && bundleMetadata.plugins.includes("work-suite")) {
+      errors.push("Ouroboros alpha bundle must not include work-suite plugin")
+    }
+  }
   if (!/\$DESK\s*=\s*~\/AgentBundles\/<agent>\.ouro\/desk\//u.test(readmeSection)) {
     errors.push("Ouroboros preamble must bind $DESK to ~/AgentBundles/<agent>.ouro/desk/")
   }
@@ -169,6 +187,31 @@ function findEvidenceRow(input, hostId) {
     return undefined
   }
   return input.evidenceRows.find((entry) => entry?.host_id === hostId)
+}
+
+function readBundleMetadata(readmeSection) {
+  const block = readmeSection.match(/```json\s*\n(?<json>[\s\S]*?)```/u)
+  if (block === null) {
+    return { invalidJson: false, plugins: [] }
+  }
+  const parsed = parseJson(block.groups.json)
+  if (parsed === undefined) {
+    return { invalidJson: true, plugins: [] }
+  }
+  return {
+    invalidJson: false,
+    plugins: Array.isArray(parsed.plugins)
+      ? parsed.plugins.filter((plugin) => typeof plugin === "string")
+      : [],
+  }
+}
+
+function parseJson(text) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
 }
 
 function claimsGenericStdioWorkerActivation(readmeSection) {

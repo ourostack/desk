@@ -275,15 +275,6 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   assert.match((await sam.save({ title: "Later", text: "still works" })).text, /^Saved\./);
 });
 
-test("a desk indexed by an earlier version of Desk is indexed again", async () => {
-  const sam = await connect(service, person());
-  await sam.save({ title: "Ferry", text: "The numbat sails at nine." });
-  await service.stop();
-  service.damage("numbat", (db) => db.exec("DELETE FROM facts WHERE name = 'index'; INSERT INTO words (words) VALUES ('delete-all'); UPDATE notes SET body = 'numbat, as an earlier version read it'"));
-  await service.start();
-  assert.match((await sam.search({ words: "numbat" })).text, /sails at nine/);
-});
-
 test("a desk put back to an earlier day takes what its repository has, and keeps what is new", async () => {
   const sam = await connect(service, person());
   const trip = await sam.save({ title: "Trip", text: "Pack the axolotl." });

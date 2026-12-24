@@ -30,14 +30,27 @@ Acquisition is ordinary and single-root: select `desk` and let its own declarati
 
 ### Under Ouroboros
 
-Every Ouroboros agent has Desk built in, so there is nothing to install. The agent works at its own desk, `$DESK = ~/AgentBundles/<agent>.ouro/desk/`, and `desks` in its `agent.json` adds others by name. `"desk": false` turns Desk off.
+Select `ourostack/desk:plugins/desk@release` through the host's supported bundle path. `release` of `ourostack/desk` is Desk's release channel; do not substitute a fork, another branch or an exact commit.
 
-Ouroboros pins a Desk release and moves the pin to the newest one twice a day. An agent gets it with its next Ouroboros update.
+The agent's `bundle.json` gains a `plugins[]` entry; the agent's preamble declares `Your desk: ~/AgentBundles/<agent>.ouro/desk/`.
 
-To add the skills of another plugin in this repository, such as Superpowers or People Skills, name it in `agent.json` and run `ouro-v2 restart`. It comes from the same pinned release and moves with it:
+The source bundle carries the three selected roots — Desk, Superpowers and Plain Language — together. Its packaging contract does not establish full runtime qualification:
 
 ```json
-"plugins": ["people-skills"]
+{
+  "plugins": [
+    "desk",
+    "superpowers",
+    "plain-language"
+  ]
+}
+```
+
+The agent preamble binds the placeholder to a concrete workspace path:
+
+```text
+$DESK = ~/AgentBundles/<agent>.ouro/desk/
+Your desk: ~/AgentBundles/<agent>.ouro/desk/
 ```
 
 ### Under Claude Code

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -220,30 +220,6 @@ test("what Desk can't take in from GitHub stays there, and nothing else stops", 
   assert.match((await desk.call("space_share", { title: "Ours", notes: ["long"] })).text, /^Nothing was shared, because long is too long/);
   assert.equal(git(repository.at, "cat-file", "-s", "main:notes/long.md"), "9350014");
   assert.match((await desk.search({ words: "pen" })).text, /Red/);
-});
-
-test("every Markdown file in the repository is a note, in whatever folder it is", async (t) => {
-  const { desk, repository } = await moved("sam/files");
-  edit(t, repository, (copy) => {
-    mkdirSync(join(copy, "house/boiler"), { recursive: true });
-    mkdirSync(join(copy, "2026-12"));
-    writeFileSync(join(copy, "house/boiler/README.md"), "# Boiler\n\nThe engineer is Wrenfield. Parts are in [parts](parts.md).\n");
-    writeFileSync(join(copy, "house/boiler/parts.md"), "# Parts\n\nA valve.\n");
-    writeFileSync(join(copy, "house/list.json"), '{"Wrenfield": 1}');
-    git(copy, "add", ".");
-    git(copy, "commit", "-qm", "From my computer");
-  });
-  await minuteLater();
-  const found = await desk.search({ words: "Wrenfield" });
-  assert.match(found.text, /^note: house\/boiler\/README\.md$/m);
-  assert.doesNotMatch(found.text, /list\.json/);
-  const [, version] = /^version: (\S+)$/m.exec(found.text);
-
-  const changed = await desk.save({ note: "house/boiler/README.md", version, text: "# Boiler\n\nThe engineer is Okafor." });
-  assert.ok(!changed.isError, changed.text);
-  assert.equal(git(repository.at, "show", "main:house/boiler/README.md"), "# Boiler\n\nThe engineer is Okafor.");
-  assert.equal(git(repository.at, "show", "main:house/list.json"), '{"Wrenfield": 1}', "a file that isn't a note stays");
-  assert.match((await desk.search({ note: "house/boiler/parts.md" })).text, /A valve/);
 });
 
 test("a tag called main isn't taken for the branch", async (t) => {
