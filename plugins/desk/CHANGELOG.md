@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1494 — 2026-12-24
+
+Finished tasks no longer sit open waiting for you to accept them: agents close them, and an unanswered delivery is never counted as accepted. When a task says it's waiting on you, agents first check whether you've already answered or the block has cleared, and ask only for what's still missing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1493 — 2026-12-24
 
 Older Crew checkouts can now catch up after a squash even when Desk lost a save record or a teammate edited the published files later. If Desk cannot verify every change, sync explains why. When it offers [local recovery](mcp/README.md), you can keep the old history under a named Git ref and switch to the fetched files without pushing.

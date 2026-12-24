@@ -1,1 +1,0 @@
-Finished tasks no longer sit open waiting for you to accept them: agents close them, and an unanswered delivery is never counted as accepted. When a task says it's waiting on you, agents first check whether you've already answered or the block has cleared, and ask only for what's still missing.
