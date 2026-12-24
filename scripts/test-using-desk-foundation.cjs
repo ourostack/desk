@@ -367,7 +367,7 @@ function main() {
   // Pressure-tested 2026-11-09: without this section, fresh agents led status with "on track" meaning the ship date, handed the
   // human a diagnostic to run on their own account and relayed lanes' unmeasured dates as the plan.
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
-    "Status' first sentence says how it feels to use today, then the broken things in numbers against their bars",
+    "Status: verdict and how it feels today in sentence one. Each miss in numbers vs. target. Release news last.",
     "\"on track\" means they'll enjoy it, not that it ships",
     "Test on synthetic data shaped like theirs, never their real data or account",
     "the change ships counts-only telemetry",

@@ -1,0 +1,1 @@
+Status updates put the problems you'd notice and their measurements before release dates. If an approved deploy fails, the agent tries another authorized route and reports whether the change is queued, live or blocked.
