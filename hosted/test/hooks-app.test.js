@@ -7,6 +7,7 @@ import { createHooksApp } from "../src/hooks/app.js";
 import { createHooksMemoryStore } from "../src/hooks/memory-store.js";
 import { HooksStoreError, MAX_BODY_BYTES } from "../src/hooks/core.js";
 import { hooksKey } from "../src/hooks/seal.js";
+import { sendTrailingBytes } from "./fixtures/trailing-bytes.js";
 
 const KEY = hooksKey("client-key-for-tests");
 const OWNER = { authorization: "Bearer owner" };
@@ -30,7 +31,7 @@ async function serve(t, { store = createHooksMemoryStore(), now = () => Date.now
     } catch {}
     return { status: response.status, body: parsed, headers: response.headers };
   };
-  return { call, logs, store };
+  return { base, call, logs, store };
 }
 
 const standardHeaders = (secret, raw, { id = `msg_${randomBytes(4).toString("hex")}`, timestamp = Math.floor(Date.now() / 1000) } = {}) => ({
@@ -254,4 +255,10 @@ test("a failed rejection note still answers 401", async (t) => {
     throw new Error("store down");
   };
   assert.equal((await call("POST", hook.path, { body: "{}" })).status, 401);
+});
+
+test("bytes after a compressed body's end never stop the receiver", async (t) => {
+  const { base } = await serve(t);
+  await sendTrailingBytes(`${base}/hooks/short`);
+  assert.equal((await fetch(`${base}/healthz`)).status, 200);
 });
