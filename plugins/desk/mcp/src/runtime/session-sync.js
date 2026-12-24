@@ -246,8 +246,10 @@ export async function fetchAhead({ root, env = process.env, now = () => Date.now
     const after = readUpstreamRefs(root)
     let ffReady = null
     if (after !== null && after.head !== after.target) {
-      const ancestor = await spawnGitAsync("git", ["-C", root, "merge-base", "--is-ancestor", after.head, after.target], { windowsHide: true, timeout: GIT_TIMEOUT_MS, env: gitEnv() })
-      if (ancestor.status === 0) ffReady = { head: after.head, target: after.target }
+      const ancestor = await spawnGitAsync("git", ["-C", root, "merge-base", "--is-ancestor", after.head, after.target], {
+        windowsHide: true, timeout: GIT_TIMEOUT_MS, env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1" },
+      })
+      if (ancestor.status === 0 && !ancestor.error && !ancestor.signal) ffReady = { head: after.head, target: after.target, original: true }
     }
     updateSyncStatus(root, env, { fetchedAt: now(), ffReady })
     return "fetched"
@@ -310,13 +312,13 @@ async function runSync({
 
   const refs = read === null ? null : readUpstreamRefs(root)
   if (refs !== null && refs.head === refs.target) return { state: "synced" }
-  // The background fetch (below) may already have proved this checkout is behind and not diverged: a commit's ancestry never changes.
+  // Older fetch workers could have proved ancestry through a replacement commit.
   const recorded = readSyncStatus({ root, env })
   const ready = refs === null ? undefined : recorded?.ffReady
   const delivered = Array.isArray(recorded?.delivered) ? recorded.delivered : []
-  const after = refs === null ? null : { ...refs, ancestor: ready?.head === refs.head && ready?.target === refs.target }
+  const after = refs === null ? null : { ...refs, originalAncestor: ready?.original === true && ready.head === refs.head && ready.target === refs.target }
   const moved = catchUpBehind({ root, env, spawnGit, known: after, delivered })
-  if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved))
+  if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   if (moved.reason === "moved") return unresolved({ root, reason: "checkout_changed", cause: "moved", spawnGit, timeoutMs: GIT_TIMEOUT_MS })
   if (moved.reason === "publication_unverified" || moved.reason === "upstream_changed") {
     return unresolved({ root, reason: moved.reason, cause: "publication_unverified", spawnGit, timeoutMs: GIT_TIMEOUT_MS })

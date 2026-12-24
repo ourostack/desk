@@ -687,6 +687,13 @@ function failure(result, reason) {
   return { state: "failed", reason: NOT_A_DESK_DEFECT.has(cause) ? cause : reason, error, delivered: [], skipped: [] }
 }
 
+// A Crew checkout must not compare one history and then install or publish another.
+function crewHistoryHeld(root, git) {
+  if (!isCrewWorkspace(root)) return false
+  const replacements = git(["replace", "--list"])
+  return replacements.status !== 0 || replacements.error || replacements.stdout !== "" || replacements.stderr !== ""
+}
+
 /**
  * Brings a checkout that is only behind its upstream (everything it holds is already there — either as a strict
  * ancestor or as rebased copies with nothing left undelivered) up to the upstream's last fetched commit, the way
@@ -702,8 +709,8 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   const target = known?.target ?? git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
   if (!OBJECT_ID.test(head) || !OBJECT_ID.test(target)) return { state: "diverged" }
   if (head === target) return { state: "current" }
-  // `known.ancestor` is set when the background fetch already proved `head` is an ancestor of `target`.
-  if (known?.ancestor !== true && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
+  if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified" }
+  if (!known?.originalAncestor && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
     if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered })
     const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target })
     if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
@@ -1337,6 +1344,7 @@ export function deliver(request) {
 
 function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread }) {
   const git = runner(spawnGit, root)
+  if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
   const known = spawnGit === spawnSync ? readUpstreamRefs(root) : null
   const upstream = known ?? upstreamOf(git)

@@ -7,13 +7,26 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { fetchAhead, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
 
 const mine = "desks/red/work/plan/task.md"
 const shared = "_shared/results.md"
+async function statusOf(root, env) {
+  const reply = await callTool({ deskRoot: root, env, person: "red", name: "desk_status", input: { detail: true } })
+  assert.ok(!reply.isError, reply.content[0].text)
+  return JSON.parse(reply.content[0].text).sync
+}
+
+async function pushCli(root, env) {
+  let output = ""
+  const stream = { write(text) { output += text } }
+  const code = await runSyncPushCli({ argv: ["--root", root, "--debounce-ms", "0"], env, io: { stdout: stream, stderr: stream } })
+  return { code, output }
+}
+
 function git(root, ...args) {
   return execFileSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trimEnd()
 }
@@ -145,7 +158,19 @@ for (const overlap of [false, true]) test(`a late squash ${overlap ? "leaves a l
     return spawnSync(cmd, args, opts)
   }
   const result = await runPushWorker({ root, env, spawnGit, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
-  assert.equal(result.result, "ok")
+  const cli = await pushCli(root, env)
+  if (overlap) {
+    assert.equal(cli.code, 1)
+    assert.doesNotMatch(cli.output, /up to date/iu)
+    assert.match(cli.output, /published.*behind|behind.*published/isu)
+    assert.equal(result.result, "behind")
+    assert.equal(result.unpushed, 0)
+    assert.ok((await statusOf(root, env)).behind > 0)
+  } else {
+    assert.equal(result.result, "ok")
+    assert.equal(cli.code, 0)
+    assert.match(cli.output, /up to date/iu)
+  }
   assert.equal(git(root, "rev-parse", "HEAD"), overlap ? head : git(peer, "rev-parse", "HEAD"))
   assert.equal(git(root, "show", `origin/main:${mine}`), overlap ? "Updated elsewhere" : "Reviewed")
 })
@@ -298,6 +323,75 @@ test("a merged single-save PR with an obsolete pending flag and no remaining sav
   assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
   assert.equal(result.state, "synced")
   assert.ok(!readSyncStatus({ root, env }).publication?.pending_checks)
+})
+
+for (const reason of ["publication_blocked", "auth_failed"]) test(`legacy recovery without a pending flag updates desk_status only for its own block: ${reason} (#3229)`, async () => {
+  const { root, env } = await crew({ drafts: ["Reviewed"] })
+  const head = git(root, "rev-parse", "HEAD")
+  updateSyncStatus(root, env, {
+    blocked: true, reason, error: "Earlier block", unpushed: 1, unmerged_saves: [],
+    publication: { head, source_head: head, base: "main", url: "https://github.example/example/team/pull/1" },
+  })
+  assert.equal((await statusOf(root, env)).blocked, true)
+  await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("no new save") })
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  const status = await statusOf(root, env)
+  if (reason === "publication_blocked") {
+    assert.equal(status.blocked, false)
+    assert.equal(status.behind, 0)
+    assert.ok(!status.publication)
+  } else {
+    assert.equal(status.blocked, true)
+    assert.equal(status.reason, reason)
+    assert.equal(status.unpushed, 1)
+  }
+})
+
+test("a newer publication block survives a legacy receipt recovery (#3229)", async () => {
+  const { root, env } = await crew({ drafts: ["Reviewed"] })
+  const head = git(root, "rev-parse", "HEAD")
+  const publication = { head, source_head: head, base: "main", url: "https://github.example/example/team/pull/1" }
+  const newer = { ...publication, url: "https://github.example/example/team/pull/2" }
+  updateSyncStatus(root, env, { blocked: true, reason: "publication_blocked", publication })
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref")) updateSyncStatus(root, env, { publication: newer, error: "Newer block" })
+    return spawnSync(cmd, args, opts)
+  }
+  await syncWorkspace({ root, env, spawnGit, scheduleDelivery: () => assert.fail("no new save") })
+  const status = await statusOf(root, env)
+  assert.equal(status.blocked, true)
+  assert.equal(status.publication.url, newer.url)
+  assert.equal(status.error, "Newer block")
+})
+
+test("a replacement graft cannot qualify an unpublished Crew HEAD for fast-forward (#3229)", async () => {
+  const { root, env } = await crew()
+  const local = save(root, "desks/red/work/other/task.md", "Not published")
+  const target = git(root, "rev-parse", "origin/main")
+  git(root, "replace", "--graft", target, local)
+  git(root, "merge-base", "--is-ancestor", local, target)
+  assert.equal(spawnSync("git", ["-C", root, "--no-replace-objects", "merge-base", "--is-ancestor", local, target]).status, 1)
+  assert.equal(await fetchAhead({ root, env }), "fetched")
+  const prepared = readSyncStatus({ root, env }).ffReady
+  const sync = () => syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("hold the graft") })
+  const first = await sync()
+  assert.equal(git(root, "rev-parse", "HEAD"), local)
+  assert.equal(prepared, null)
+  assert.equal(first.state, "unresolved")
+  // A process from an older installation may have left a false positive in the shared state.
+  updateSyncStatus(root, env, { ffReady: { head: local, target } })
+  assert.equal((await sync()).state, "unresolved")
+  assert.equal(git(root, "rev-parse", "HEAD"), local)
+  assert.equal(readFileSync(join(root, "desks/red/work/other/task.md"), "utf8"), "Not published")
+  assert.equal(git(root, "--no-replace-objects", "status", "--porcelain"), "")
+  const status = await statusOf(root, env)
+  assert.equal(status.ahead, 3)
+  assert.equal(status.behind, 2)
+  const worker = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(worker.result, "blocked")
+  assert.equal(git(root, "rev-parse", "HEAD"), local)
+  assert.equal(git(root, "rev-parse", "origin/main"), target)
+  assert.equal(git(root, "--no-replace-objects", "status", "--porcelain"), "")
 })
 
 test("a third save cannot replay a squash over a teammate's later edit (#3229)", async () => {
