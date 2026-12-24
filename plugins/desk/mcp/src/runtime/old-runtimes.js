@@ -2,13 +2,15 @@
 // packages adds a new `<pack>`. Each session removes, in the background, the copies nothing uses any more.
 //
 // A server marks its pack and its copy with `<cache>/in-use/<pid>-<hash>` before it checks that they are whole, so a cleanup either sees
-// the mark or the server sees the copy missing and unpacks it again. A marked copy stays while its process lives.
+// the mark or the server sees the copy missing and unpacks it again. The copy's own server code marks it once more as it loads, because
+// a server from an older release can switch to a newer copy without marking it. A marked copy stays while its process lives.
 //
 // Releases from before the marks leave none. A copy shows which kind it is: one without this file came from such a release, and it goes
 // only while no running process could be a Desk server that left no mark. That check errs towards keeping. Windows has no list of
 // command lines that is cheap to read, so nothing is removed there.
 
 import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { readdir, readFile, rm } from "node:fs/promises"
 import * as path from "node:path"
@@ -30,8 +32,13 @@ const LAUNCHER = /mcp[\\/]bootstrap\.cjs(?:\s|$)|\s(?:\.[\\/])?bootstrap\.cjs(?:
 const run = async (file, args) => (await promisify(execFile)(file, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout
 const namesIn = (dir) => readdir(dir).catch(() => [])
 
-/** Marks a pack or a copy (by its hash) as used by this process. A cache that can't be written, or isn't laid out as Desk's, is left as it is. */
-export function markInUse(packDir, hash, { pid = process.pid, start = "" } = {}) {
+// This process's start time, once its cleanup has read it: a later mark then keeps it.
+let ownStart = ""
+// A pack's folder name says only which packages it holds, so its mark also covers the version and target.
+const packKey = (packDir) => createHash("sha256").update(path.resolve(packDir).split(path.sep).slice(-3).join("/")).digest("hex")
+
+/** Marks a copy (by its hash), or without a hash the pack itself, as used by this process. A cache that can't be written, or isn't laid out as Desk's, is left as it is. */
+export function markInUse(packDir, hash = packKey(packDir), { pid = process.pid, start = ownStart } = {}) {
   if (!HASH.test(path.basename(packDir)) || !HASH.test(hash)) return
   try {
     const marks = path.join(packDir, "..", "..", "..", "in-use")
@@ -41,6 +48,12 @@ export function markInUse(packDir, hash, { pid = process.pid, start = "" } = {})
   } catch {
     // Nothing to mark yet, or a cache this process can't write and so can't clean either.
   }
+}
+
+/** Marks the copy that `serverFile` (`<copy>/src/server.js`) belongs to; a checkout is no copy and gets no mark. */
+export function markOwnCopy(serverFile) {
+  const copy = path.resolve(serverFile, "..", "..")
+  markInUse(path.resolve(copy, "..", ".."), path.basename(copy))
 }
 
 /** The running processes as `{ pid, command }`, or null where they can't be listed. */
@@ -87,8 +100,8 @@ export async function removeOldRuntimes({ mirrorPath, list = listProcesses, envi
   if (!HASH.test(path.basename(mirrorPath)) || !HASH.test(path.basename(ownPack))) return { removed: 0 }
   const cache = path.resolve(ownPack, "..", "..", "..")
   const marks = path.join(cache, "in-use")
-  const start = await startOf(process.pid) ?? ""
-  for (const dir of [ownPack, mirrorPath]) markInUse(ownPack, path.basename(dir), { start })
+  ownStart = await startOf(process.pid) ?? ""
+  for (const hash of [undefined, path.basename(mirrorPath)]) markInUse(ownPack, hash)
 
   // Drops the marks of processes that ended. Resolves with the hashes running commands name and whether a server without marks may be up; null when that can't be known.
   const look = async () => {
@@ -149,7 +162,7 @@ export async function removeOldRuntimes({ mirrorPath, list = listProcesses, envi
     for (const target of await namesIn(path.join(cache, version))) {
       const dir = path.join(cache, version, target)
       for (const name of await namesIn(dir)) {
-        if (HASH.test(name)) packs.push({ dir: path.join(dir, name), hash: name, leavesMarks: false })
+        if (HASH.test(name)) packs.push({ dir: path.join(dir, name), hash: packKey(path.join(dir, name)), leavesMarks: false })
         else await removeLeftBeside(path.join(dir, name), unused)
       }
     }

@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { listProcesses, markInUse, readEnvironment, removeOldRuntimes } from "../../../../../plugins/desk/mcp/src/runtime/old-runtimes.js"
+import { listProcesses, markInUse, markOwnCopy, readEnvironment, removeOldRuntimes } from "../../../../../plugins/desk/mcp/src/runtime/old-runtimes.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const id = (digit) => digit.repeat(64)
@@ -53,8 +53,10 @@ test("removes copies nothing uses, and keeps its own, marked, named and recent o
   assert.deepEqual(await remove(own, [...idle, { pid: 77, command: `node ${kept[2]}/scripts/sync-push.js` }]), { removed: 5 })
   for (const dir of [...gone, pack("b"), interrupted, interruptedPack]) assert.equal(existsSync(dir), false, dir)
   for (const dir of [...kept, unpacking]) assert.equal(existsSync(dir), true, dir)
-  assert.deepEqual(marks(), [`${process.pid}-${id("1")}`, `${process.pid}-${id("a")}`, `501-${id("3")}`, `502-${id("d")}`, "notes"].sort())
-  assert.equal(readFileSync(path.join(root, "in-use", `${process.pid}-${id("1")}`), "utf8"), `start-${process.pid}`)
+  assert.equal(marks().filter((name) => name.startsWith(`${process.pid}-`)).length, 2, "its copy and its pack")
+  assert.deepEqual(marks().filter((name) => !name.startsWith(`${process.pid}-`)), [`501-${id("3")}`, `502-${id("d")}`, "notes"].sort())
+  markInUse(pack("a"), id("1"))
+  assert.equal(readFileSync(path.join(root, "in-use", `${process.pid}-${id("1")}`), "utf8"), `start-${process.pid}`, "marking again keeps the start time")
 })
 
 test("copies from releases that made no marks stay while a server from one could be running", async () => {
@@ -112,7 +114,7 @@ test("a copy or a pack put to use while it is being removed comes back", async (
       copy("a", "3")
       return [{ pid: 80, command: "node index.js" }]
     }
-    if (looks === 4) mark("b", "b", 501)
+    if (looks === 4) markInUse(pack("b"), undefined, { pid: 501 })
     return idle
   }
   assert.deepEqual(await remove(own, idle, { list }), { removed: 2 })
@@ -187,4 +189,20 @@ test("reads Linux's process files, and lists nothing where it can't", async () =
   writeFileSync(path.join(proc, "12", "environ"), "PATH=/bin\0DESK_MCP_IDLE_MS=0\0")
   assert.deepEqual((await listProcesses({ platform: "linux", proc })).sort((a, b) => a.pid - b.pid), [{ pid: 12, command: "node /x/mcp/index.js " }, { pid: 13, command: "" }])
   assert.equal(await readEnvironment(12, { platform: "linux", proc }), "PATH=/bin DESK_MCP_IDLE_MS=0 ")
+})
+
+test("the server code in a copy marks it, whichever release started it", async () => {
+  const { own, marks } = await cache()
+  markOwnCopy(path.join(own, "src", "server.js"))
+  assert.deepEqual(marks(), [`${process.pid}-${id("1")}`])
+})
+
+test("a pack is told apart from the same packages under another version", async () => {
+  const { root, own, marks } = await cache()
+  const older = path.join(root, "1.3.0", "any-any-node-any", id("a"))
+  mkdirSync(older, { recursive: true })
+  age(older, 3)
+  await remove(own)
+  assert.equal(existsSync(older), false)
+  assert.equal(marks().length, 2)
 })

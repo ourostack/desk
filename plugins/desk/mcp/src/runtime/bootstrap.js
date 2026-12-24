@@ -189,7 +189,7 @@ export function prepareRuntime({
     prodDependencyLockHash: path.basename(packPaths.packDir),
   })
   // Marked before each check, so no other session's cleanup takes it in between (old-runtimes.js).
-  markInUse(resolvedRuntimeCacheDir, path.basename(resolvedRuntimeCacheDir))
+  markInUse(resolvedRuntimeCacheDir)
   onPhase("restoring_runtime_dependencies")
   restoreRuntimeDependencies({
     onPhase,
