@@ -1,5 +1,15 @@
 # desk plugin — changelog
 
+## 3.2.1469 — 2026-12-24
+
+A Crew's `_shared/` folder is now part of each member's searches. `desk_search` with a `path` returns that whole file, who last changed it and its `hash`, and `desk_save` with `files` can write under `_shared/`. Replacing a shared file needs the hash from reading it, so one person's change never erases another's. On hosted Desk, a chat pulls before it starts, reads a whole file or saves, so it works from what the others last saved.
+
+A workspace Crew starts now reads the same for a household or a club as for a team at work, and says where lists and plans kept together go.
+
+Hosted Desk answers however long it has been idle. The gateway signs people in while the desk is still being cloned, and the clone checks out only what Desk reads (Markdown and settings), so a session no longer waits for evidence files that grow every day. Hosted Desk's instructions say which files are left out, and `desk_context` still lists a task's evidence when it isn't on that disk. Commits that can't join `main` before a hosted Desk stops go to a branch on origin instead of being lost.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1468 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1354, moved by Ouro Current.
