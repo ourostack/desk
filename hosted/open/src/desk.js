@@ -34,6 +34,9 @@ function contentOf(text, title, old) {
 const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
 const pairsOf = (terms) => terms.filter((term) => UNSPACED.test(term)).flatMap((term) => { const letters = [...term]; return letters.length < 3 ? [term] : letters.slice(1).map((letter, at) => letters[at] + letter); }).slice(0, 30);
 
+// Cloudflare says a repository isn't there. Any other failure says nothing about it.
+const gone = (error) => /\bNOT_FOUND\b/.test(`${error?.code} ${error?.message}`);
+
 export class Desk extends DurableObject {
   #line = Promise.resolve();
   #token = null;
@@ -117,7 +120,7 @@ export class Desk extends DurableObject {
       // First, so nothing still on its way here can make the repository again.
       this.#fact("erased", "1");
       // It answers false when there was nothing to delete, as for a space nobody wrote in. Anything still there is tried again.
-      if (!(await this.env.ARTIFACTS.delete(`desk-${name}`)) && (await this.env.ARTIFACTS.get(`desk-${name}`).then(() => true, () => false))) throw new Error("The repository is still there");
+      if (!(await this.env.ARTIFACTS.delete(`desk-${name}`)) && (await this.env.ARTIFACTS.get(`desk-${name}`).then(() => true, (error) => { if (gone(error)) return false; throw error; }))) throw new Error("The repository is still there");
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       this.#start();

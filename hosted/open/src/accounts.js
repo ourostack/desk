@@ -25,10 +25,9 @@ const isOurs = (env, email) => (env.OUR_PEOPLE ?? "").toLowerCase().split(",").m
 export async function whoIs(env, { tid, oid, email }) {
   const known = await env.DB.prepare("SELECT account, ours, closed FROM ways_in JOIN accounts ON id = account WHERE tenant = ? AND person = ?").bind(tid, oid).first();
   if (known) return known;
-  const address = email?.trim().toLowerCase();
-  const hidden = address ? await code(env, `email ${address}`) : null;
+  const hidden = await hide(env, email);
   if (hidden && (await env.DB.prepare("SELECT 1 FROM ways_in WHERE email = ?").bind(hidden).first())) return { taken: true };
-  return { newcomer: { tid, oid, email: hidden, ours: Boolean(address) && isOurs(env, address) } };
+  return { newcomer: { tid, oid, email: hidden, ours: Boolean(email) && isOurs(env, email.trim().toLowerCase()) } };
 }
 
 // A sign-in that opens a desk again is not one to delete.
@@ -55,29 +54,33 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
 
 export const waysIn = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM ways_in WHERE account = ?").bind(id).first()).n;
 
-/** Lets a checked Ouro sign-in open the desk `id` too. Answers `added`, `same` when it does already, or `other` when it, or its address, belongs to another desk: two desks are never joined. */
+const hide = async (env, email) => (email ? code(env, `email ${email.trim().toLowerCase()}`) : null);
+
+/** Why this Ouro sign-in can't be another way in to the desk `id`: it is one already (`same`), or it or its address opens another desk (`other`). Null when it can. */
+export async function whyNot(env, { id }, { tid, oid, email }) {
+  const { results } = await env.DB.prepare("SELECT account, tenant = ?1 AND person = ?2 AS them FROM ways_in WHERE (tenant = ?1 AND person = ?2) OR email = ?3").bind(tid, oid, await hide(env, email)).all();
+  if (results.some(({ account }) => account !== id)) return "other";
+  return results.some(({ them }) => them) ? "same" : null;
+}
+
+/** Makes this Ouro sign-in another way in to the desk `id`. False when it can't be. */
 export async function addWay(env, { id, ours }, { tid, oid, email }) {
-  const address = email?.trim().toLowerCase();
-  const hidden = address ? await code(env, `email ${address}`) : null;
   const [{ meta }] = await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO ways_in SELECT ?1, ?2, id, ?3 FROM accounts WHERE id = ?4 AND closed = 0 AND NOT EXISTS (SELECT 1 FROM ways_in WHERE email = ?3 AND account <> ?4)").bind(tid, oid, hidden, id),
+    env.DB.prepare("INSERT OR IGNORE INTO ways_in SELECT ?1, ?2, id, ?3 FROM accounts WHERE id = ?4 AND closed = 0 AND NOT EXISTS (SELECT 1 FROM ways_in WHERE email = ?3 AND account <> ?4)").bind(tid, oid, await hide(env, email), id),
     stays(env, tid, oid),
   ]);
   if (meta.changes) await count(env, ours, "way_added");
-  if (meta.changes) return "added";
-  const known = await env.DB.prepare("SELECT account FROM ways_in WHERE tenant = ? AND person = ?").bind(tid, oid).first();
-  return known?.account === id ? "same" : "other";
+  return meta.changes > 0;
 }
 
-/** Takes away every way in to the desk `id` but this Ouro sign-in. Answers false, and changes nothing, when this one doesn't open it. */
-export async function keepOneWay(env, { id }, { oid }) {
-  const [, , { results }] = await env.DB.batch([
-    env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ?1 FROM ways_in WHERE account = ?2 AND person <> ?3 AND EXISTS (SELECT 1 FROM ways_in WHERE account = ?2 AND person = ?3)").bind(Date.now(), id, oid),
-    env.DB.prepare("DELETE FROM ways_in WHERE account = ?1 AND person <> ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE account = ?1 AND person = ?2)").bind(id, oid),
-    env.DB.prepare("SELECT 1 FROM ways_in WHERE account = ? AND person = ?").bind(id, oid),
-  ]);
-  return results.length > 0;
-}
+/** Whether this Ouro sign-in opens the desk `id`. */
+export const opens = async (env, { id }, { tid, oid }) => Boolean(await env.DB.prepare("SELECT 1 FROM ways_in WHERE account = ? AND tenant = ? AND person = ?").bind(id, tid, oid).first());
+
+/** Takes away every way in to the desk `id` but this Ouro sign-in, if this one opens it. */
+export const keepOneWay = (env, { id }, { oid }) => env.DB.batch([
+  env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ?1 FROM ways_in WHERE account = ?2 AND person <> ?3 AND EXISTS (SELECT 1 FROM ways_in WHERE account = ?2 AND person = ?3)").bind(Date.now(), id, oid),
+  env.DB.prepare("DELETE FROM ways_in WHERE account = ?1 AND person <> ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE account = ?1 AND person = ?2)").bind(id, oid),
+]);
 
 export const signOut = (env, { id }) => env.DB.prepare("UPDATE accounts SET signed_out_at = ? WHERE id = ?").bind(Date.now(), id).run();
 /** Shuts a desk at once. `eraseClosed` (spaces.js) then erases it. */

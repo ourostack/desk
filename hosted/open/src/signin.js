@@ -1,7 +1,7 @@
 // Signing in. Claude's side is Cloudflare's OAuth library; who the person is comes from Ouro's shared sign-in (Microsoft Entra), which offers
 // Apple or an emailed code. Our own pages use the same sign-in, and then remember the person for an hour.
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
-import { ACCOUNT, changeWays, failed } from "./account.js";
+import { ACCOUNT, failed, signedInFor } from "./account.js";
 import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
 import { addToClaude, ALWAYS_ALLOW, button, form, go, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
@@ -40,13 +40,13 @@ async function notWorking(env, headers, back) {
   return show("Signing in isn't working right now", `<p>This is a fault on our side, and nothing changed. If Claude already has your desk, it still works there.</p><p>${back ? "Try again later, from the same page." : "Later, go back to Claude and press <strong>Connect</strong>."}</p>`, { status: 503, headers });
 }
 
-// To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about the ways in to a desk (account.js).
-export async function toSignIn(env, wanted, headers, back, { change, prompt = "create" } = {}) {
+// To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js).
+export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again } = {}) {
   if (!(await answers(env))) return notWorking(env, headers, back);
   await sentToSignIn(env);
   const verifier = random();
   const nonce = random();
-  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back, change }, headers });
+  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back, change, again, sent: Date.now() }, headers });
   const query = { client_id: env.ENTRA_CLIENT, response_type: "code", response_mode: "query", redirect_uri: `${env.PUBLIC_URL}/callback`, scope: SCOPE, prompt, state, nonce, code_challenge: await sha256(verifier), code_challenge_method: "S256" };
   return go(`${env.ENTRA_URL}/oauth2/v2.0/authorize?${new URLSearchParams(query)}`, sent);
 }
@@ -58,7 +58,10 @@ async function identity(env, code, { verifier: proof, nonce }) {
   const { id_token: token } = await response.json();
   const tenantId = env.ENTRA_TENANT;
   verifier ??= createIdTokenVerifier({ issuer: `https://${tenantId}.ciamlogin.com/${tenantId}/v2.0`, clientId: env.ENTRA_CLIENT, tenantId, jwksUri: `${env.ENTRA_URL}/discovery/v2.0/keys`, fetch: (...args) => fetch(...args) });
-  return verifier.verify(token, { nonce });
+  const person = await verifier.verify(token, { nonce });
+  // When they last really signed in: coming back from Microsoft doesn't show that, because it lets a browser it remembers straight through.
+  const { auth_time: signedIn } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(token.split(".")[1], { alphabet: "base64url" })));
+  return { ...person, signedIn: signedIn * 1000 };
 }
 
 export async function cameBack(request, env) {
@@ -72,10 +75,15 @@ export async function cameBack(request, env) {
     await count(env, false, "error_sign_in");
     return startAgain("We couldn't confirm that sign-in.", headers, data.back);
   }
+  // Microsoft lets a browser it remembers straight through, and on a shared computer that can be someone else. So only signing in just now counts, and anyone it let through is asked again. The clocks may differ by a few seconds. Two minutes is the most, so that a sign-in someone gave up on can't be finished later with another person's.
+  const { back, change } = data;
+  if (!(person.signedIn > Math.max(data.sent - 5000, Date.now() - 120_000))) {
+    if (data.again) return startAgain("We couldn't confirm that sign-in.", headers, back);
+    return toSignIn(env, wanted, headers, back, { change, prompt: "login", again: true });
+  }
   await finishedSignIn(env);
-  const { back } = data;
-  if (data.change) {
-    return changeWays(request, env, person, data.change, headers).catch(async (error) => {
+  if (change) {
+    return signedInFor(request, env, person, change, headers).catch(async (error) => {
       console.error(error);
       await count(env, false, "error_page");
       return failed(headers);
@@ -84,7 +92,12 @@ export async function cameBack(request, env) {
   const known = await whoIs(env, person);
   await count(env, known.ours ?? known.newcomer?.ours, "signed_in");
   if (known.closed) return show("This desk is closed", "<p>It was deleted, and is being erased. Within the hour you can start a new one the same way.</p>", { status: 403, headers });
-  if (known.account) return finish(env, wanted, back, known, headers);
+  if (known.account) {
+    if (back) return finish(env, null, back, known, headers);
+    // Asked now, because someone else can have pressed Connect in their own Claude and left Ouro's sign-in waiting on this screen.
+    const { state, headers: sent } = await oauth.beginUpstream(wanted, { data: { known, at: Date.now() }, headers });
+    return show("Connect this desk to Claude?", `<p>That Claude can then find, add and change everything on your desk. If you didn't just press Connect in your own Claude, choose Not now.</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + button("Not now", "no", true))}`, { headers: sent });
+  }
   const { taken, newcomer } = known;
   await count(env, newcomer?.ours, "signed_in_new");
   const next = await oauth.beginUpstream(wanted, { data: { newcomer, back }, headers });
@@ -107,7 +120,15 @@ export async function cameBack(request, env) {
 
 export async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
-  if ((await request.formData()).has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
+  if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
+  const pressed = await request.formData();
+  if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page and go back to Claude.</p>", { headers });
+  if (data.known) {
+    // Signing out everywhere, or deleting the desk, takes this question back too.
+    const still = Date.now() - data.at < 5 * 60_000 && (await openAccount(env, { account: data.known.account, since: data.at }));
+    return still ? finish(env, wanted, null, data.known, headers) : startAgain("That took a while, or the desk was signed out, so nothing was connected.", headers);
+  }
+  if (pressed.has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
   if (!data.newcomer) return startAgain("That page is out of date.", headers);
   const made = await makeDesk(env, data.newcomer, request);
   const { refused } = made;
@@ -126,15 +147,16 @@ async function finish(env, wanted, back, { account, ours }, headers) {
 // Who is looking at our own pages, for an hour: `account.since.code`, where the code is made with KEY.
 const COOKIE = "__Host-desk-person";
 const HOUR = 3600;
+export const FORGET = `${COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
 async function remember(env, account, headers) {
   const said = `${account}.${Date.now()}`;
   headers.append("set-cookie", `${COOKIE}=${said}.${await code(env, `page ${said}`)}; Path=/; Max-Age=${HOUR}; Secure; HttpOnly; SameSite=Lax`);
   return headers;
 }
 
-/** The account of whoever is signed in to our pages in this browser, or null. */
-export async function whoIsHere(request, env) {
+/** The account of whoever signed in to our pages in this browser in the last hour, or the last `seconds`, or null. */
+export async function whoIsHere(request, env, seconds = HOUR) {
   const [, account, since, proof] = new RegExp(`(?:^|; )${COOKIE}=([\\w-]+)\\.(\\d+)\\.(\\w+)`).exec(request.headers.get("cookie") ?? "") ?? [];
-  if (!account || Date.now() - since > HOUR * 1000 || proof !== (await code(env, `page ${account}.${since}`))) return null;
+  if (!account || Date.now() - since > seconds * 1000 || proof !== (await code(env, `page ${account}.${since}`))) return null;
   return openAccount(env, { account, since: Number(since) });
 }
