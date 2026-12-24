@@ -17,6 +17,7 @@ const GIT_MAX_OUTPUT = 64 * 1024 * 1024
 // The finish runs from a shell, not inside a tool call, and a slow hook is what left the commit unfinished: the one commit
 // dispatch gets room for it. A dispatch cut off still ends in the read-back below, never in a second dispatch.
 const COMMIT_TIMEOUT_MS = 600_000
+const ZERO = "0".repeat(40)
 const HOOKS = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]
 // What a Git older than 2.36 says to `git hook run`.
 const NO_HOOK_RUN = /'hook' is not a git command/u
