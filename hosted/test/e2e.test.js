@@ -50,11 +50,10 @@ function git(args) {
 }
 
 const gitSucceeds = (args) => runGit(args).status === 0;
-// The clone's HEAD reflog subjects, oldest first.
-const reflog = (dir) => git(["-C", dir, "reflog", "show", "--format=%gs", "HEAD"]).split("\n").filter(Boolean).reverse();
+// The clone's HEAD reflog, oldest first.
+const reflog = (dir, format = "%gs") => git(["-C", dir, "reflog", "show", `--format=${format}`, "HEAD"]).split("\n").filter(Boolean).reverse();
 
 const originLog = (origin) => git(["--git-dir", origin, "log", "--format=%H %P %s", "main"]).split("\n").filter(Boolean);
-const originSubjects = (origin) => originLog(origin).map((line) => line.split(" ").slice(2).join(" "));
 
 async function until(what, check, { timeoutMs = 30_000, everyMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -304,20 +303,19 @@ describe("hosted Desk end to end", { skip: !ENABLED && "set DESK_E2E=1 to run (n
     await until("the task_update commit on origin", () => git(["--git-dir", origin, "rev-parse", "main"]) === head);
   });
 
-  it("replays onto a commit pushed elsewhere first, and both land on origin", async () => {
+  it("merges the original task update with a commit pushed elsewhere and keeps both edits on origin", async () => {
     const elsewhere = pushFromElsewhere({ scratch, origin, file: "elsewhere.md" });
-    // The gateway's clone has not seen it, so Desk has to replay its commit onto it before pushing.
     assert.equal(gitSucceeds(["-C", cloneDir, "cat-file", "-e", `${elsewhere}^{commit}`]), false);
     const seen = reflog(cloneDir).length;
 
-    const { result, body } = await call("task_update", { track: TRACK, slug: SLUG, note: "Second hosted update, after a push from elsewhere." });
+    const note = "Second hosted update, after a push from elsewhere.";
+    const { result, body } = await call("task_update", { track: TRACK, slug: SLUG, note });
     assert.notEqual(result.isError, true, JSON.stringify(body));
-    await until("the rebased task_update on origin", () => {
-      const [tip] = originLog(origin);
-      const [, parent, ...subject] = tip.split(" ");
-      return parent === elsewhere && subject.join(" ") === `task_update: ${TRACK}/${SLUG}`;
-    });
-    assert.deepEqual(originSubjects(origin).slice(0, 2), [`task_update: ${TRACK}/${SLUG}`, "elsewhere: elsewhere.md"]);
+    await until("the push after task_update", () => git(["--git-dir", origin, "rev-parse", "main"]) !== elsewhere);
+    const hosted = reflog(cloneDir, "%H")[seen];
+    assert.equal(git(["--git-dir", origin, "log", "-1", "--format=%P", "main"]), `${elsewhere} ${hosted}`);
+    assert.equal(git(["--git-dir", origin, "show", "main:elsewhere.md"]), "Written on another machine.");
+    assert.ok(git(["--git-dir", origin, "show", `main:${TRACK}/${SLUG}/task.md`]).includes(note));
     // The clone's reflog since the call: Desk committed on the old tip first,
     // and only then moved the clone to what it delivered. A pull before the
     // commit would put the move first.

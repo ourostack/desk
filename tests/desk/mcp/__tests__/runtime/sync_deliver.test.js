@@ -229,7 +229,7 @@ fi
 test("a local hook, an unrelated rule or uncertain delivery cannot switch a push to linear history (#3171)", async () => {
   const { origin, desk } = await mkDiverged()
   const before = bare(origin, ["rev-parse", "main"])
-  for (const kind of ["local", "other rule", "uncertain", "wrong ref", "partial success"]) {
+  for (const kind of ["local", "other rule", "uncertain", "fatal exit", "wrong ref", "partial success"]) {
     const pushes = []
     const refuse = (cmd, args, opts) => {
       if (!args.includes("push")) return spawnSync(cmd, args, opts)
@@ -238,7 +238,8 @@ test("a local hook, an unrelated rule or uncertain delivery cannot switch a push
       const ref = kind === "wrong ref" ? refspec.replace("heads/main", "heads/other") : refspec
       const previous = kind === "partial success" ? `To mirror\n \t${refspec}\tupdated\nDone\n` : ""
       return {
-        status: 1,
+        // A fatal Git exit cannot confirm rejection, even with a complete-looking status record.
+        status: kind === "fatal exit" ? 128 : 1,
         error: kind === "uncertain" ? { code: "ETIMEDOUT" } : null,
         stdout: kind === "local" ? "" : `${previous}To origin\n!\t${ref}\t[remote rejected] (pre-receive hook declined)\nDone\n`,
         stderr: kind === "other rule" ? "remote: - Changes must be made through a pull request.\n" : "remote: - This branch must not contain merge commits.\n",
