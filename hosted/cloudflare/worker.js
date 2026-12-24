@@ -9,7 +9,8 @@ import { answerPerson, createGateway, isPerson, notReady } from "./gateway.js";
 export class DeskGatewayContainer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env: settingsFor(ctx.id.name, env) });
+    const room = ctx.id.name === "check" ? { givesWay: true } : { makeRoom: () => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName("check")).giveWay() };
+    this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env: settingsFor(ctx.id.name, env), ...room });
     if (ctx.container.running) this.gateway.keep();
   }
 
@@ -19,6 +20,10 @@ export class DeskGatewayContainer extends DurableObject {
 
   alarm() {
     return this.gateway.alarm();
+  }
+
+  giveWay() {
+    return this.gateway.giveWay();
   }
 }
 

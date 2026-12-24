@@ -7,7 +7,8 @@
 //
 // --version is the commit that has to answer; without it, whatever is live. --real also opens the desk people use and reads one card there,
 // writing nothing. --watch also keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good, and compares what is live with main
-// a day ago. It prints one line: OK, BEHIND (it works, but is due a deploy) or DOWN (exit 1). The sign-in is ~/.ouro/probe-hosted-check.json,
+// a day ago. It prints one line: OK, BEHIND (it works, but is due a deploy), DOWN (exit 1), or BUSY (exit 75) when the desks people use have all
+// the room, which says nothing about whether it works: run it again later. The sign-in is ~/.ouro/probe-hosted-check.json,
 // made by `mcp-probe.mjs connect --name hosted-check`; it opens the real desk too. GitHub is read with gh. Nothing a desk holds is printed.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -39,15 +40,20 @@ async function gh(...rest) {
   }
 }
 const step = (name, work) => work.catch((error) => {
-  throw new Error(`${name}: ${error.message}`);
+  throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy });
 });
+async function ask(url, options) {
+  const answer = await fetch(url, options);
+  if (answer.headers.get("x-desk-error-code") === "busy") throw Object.assign(new Error("the desks people use have all the room"), { busy: true });
+  return answer;
+}
 
 // Waits until the container runs the version being checked: for minutes after a deploy Cloudflare still sends some requests to the one before. A
 // container that doesn't start fails at once.
 async function rightVersion(origin, headers) {
   for (const until = Date.now() + 300_000; ; await pause(5_000)) {
     const wanted = args[args.indexOf("--version") + 1 || args.length] ?? (await fetch(origin, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
-    const answer = await fetch(`${origin}/healthz`, { headers, signal: AbortSignal.timeout(120_000) });
+    const answer = await ask(`${origin}/healthz`, { headers, signal: AbortSignal.timeout(120_000) });
     if (!answer.ok) throw new Error(`the container did not start: HTTP ${answer.status}`);
     const answered = answer.headers.get("x-desk-version");
     if (answered === wanted) return;
@@ -60,7 +66,7 @@ async function open(route) {
   const saved = JSON.parse(readFileSync(SIGN_IN, "utf8"));
   const { origin } = new URL(saved.url);
   await rightVersion(origin, route);
-  const signedIn = await fetch(`${origin}/token`, {
+  const signedIn = await ask(`${origin}/token`, {
     method: "POST",
     headers: route,
     body: new URLSearchParams({ grant_type: "refresh_token", client_id: saved.clientInformation.client_id, refresh_token: saved.tokens.refresh_token, resource: saved.url }),
@@ -75,7 +81,7 @@ async function open(route) {
   const headers = { ...route, authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
   let id = 0;
   const post = async (message) => {
-    const answer = await fetch(saved.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }), signal: AbortSignal.timeout(CALL_MS) });
+    const answer = await ask(saved.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }), signal: AbortSignal.timeout(CALL_MS) });
     const text = await answer.text();
     if (!answer.ok) throw new Error(`${message.method} answered HTTP ${answer.status}`);
     if (message.id === undefined) return undefined;
@@ -101,10 +107,10 @@ async function pushMeanwhile(id) {
   await gh("-X", "PUT", path, "-f", "message=Someone else saves", "-f", `content=${Buffer.from(id).toString("base64")}`, ...(sha ? ["-f", `sha=${sha.trim()}`] : []));
 }
 
-async function save() {
+async function save(route) {
   const id = randomUUID();
   const busy = pushMeanwhile(id).catch(() => {});
-  const call = await step("sign in", open({ "x-desk-check": "1" }));
+  const call = await step("sign in", open(route));
   // One section per machine and hour, so the card stays small and two runs don't write over each other.
   const heading = `${hostname()} ${new Date().getUTCHours()}h`;
   await step("save", call("task_update", { track: "checks", slug: "save-check", replace_section: { heading, markdown: id } }));
@@ -140,13 +146,17 @@ async function behind() {
 }
 
 const check = async () => {
-  await save();
+  // Names this run, so the desk stops for the last one to finish, and leaves its room to the desks people use.
+  const route = { "x-desk-check": randomUUID() };
+  const { origin } = new URL(JSON.parse(readFileSync(SIGN_IN, "utf8")).url);
+  await save(route).finally(() => fetch(`${origin}/healthz`, { method: "DELETE", headers: route, signal: AbortSignal.timeout(30_000) }).catch(() => {}));
   if (args.includes("--real")) await readReal();
 };
 
 const began = Date.now();
 try {
   await check().catch(async (error) => {
+    if (error.busy) throw error;
     console.error(`failed once, trying again: ${error.message}`);
     await check();
   });
@@ -155,7 +165,13 @@ try {
   const late = args.includes("--watch") ? await behind() : undefined;
   console.log(oneLine(late ? `BEHIND hosted Desk ${works}, but ${late}` : `OK hosted Desk ${works}`));
 } catch (error) {
-  const code = "desk-not-working";
-  console.log(oneLine(`DOWN ${code}: ${error.message}`));
-  process.exitCode = 1;
+  if (error.busy) {
+    const code = "no-room";
+    console.log(oneLine(`BUSY ${code}: ${error.message}`));
+    process.exitCode = 75;
+  } else {
+    const code = "desk-not-working";
+    console.log(oneLine(`DOWN ${code}: ${error.message}`));
+    process.exitCode = 1;
+  }
 }

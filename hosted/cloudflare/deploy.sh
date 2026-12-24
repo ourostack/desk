@@ -30,6 +30,14 @@ ship() {
   done
 }
 
+# check <save-check.mjs> <version>: exit 75 says the desks people use had all the room, which proves nothing either way, so it asks again.
+check() {
+  until node "$1" --real --version "$2"; do
+    [ $? = 75 ] || return 1
+    sleep 60
+  done
+}
+
 # restore <wrangler config> <version id>: nothing to do when that version still serves. It runs from the EXIT trap, where a bare `return`
 # gives back the deploy's own failure in bash 5.2 and older, so success is said out loud.
 restore() {
@@ -65,7 +73,7 @@ put_back() {
   for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" = "$before" ] && break; sleep 5; done
   # The restored version's own check also replaces the containers that started on the bad one.
   git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
-  if node "$build/save-check.mjs" --real --version "$before"; then
+  if check "$build/save-check.mjs" "$before"; then
     echo "rolled-back: $version did not pass, so desk.ouro.bot runs $before again, which can save" >&2
   else
     echo "rolled-back-and-down: $version did not pass, and $before, which desk.ouro.bot runs again, can't save either" >&2
@@ -73,7 +81,9 @@ put_back() {
 }
 
 [ -s ~/.ouro/probe-hosted-check.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
-git archive HEAD hosted plugins/desk | tar -x -C "$build"
+# Through a file: tar can stop reading a pipe before git has written it all, which ends the script.
+git archive -o "$build/source.tar" HEAD hosted plugins/desk
+tar -xf "$build/source.tar" -C "$build"
 config="$build/hosted/cloudflare"
 npm ci --omit=dev --silent --prefix "$build/hosted"
 npm ci --omit=dev --silent --prefix "$build/plugins/desk/mcp"
@@ -87,7 +97,7 @@ gateway=$!
 for _ in $(seq 300); do curl -fsS http://127.0.0.1:8099/healthz > "$build/healthz" 2>/dev/null && break; sleep 0.2; done
 # -9, because a plain kill that lands before node starts makes the background shell run `finish` and delete the build.
 kill -9 "$gateway" || true
-grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
+grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2 || true; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
 
 mkdir "$build/hosted/public/code"
 mv "$build/code.tgz" "$build/hosted/public/code/$version.tgz"
@@ -100,5 +110,5 @@ before=$(live https://desk.ouro.bot/)
 shipping=1
 ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
-node hosted/infra/save-check.mjs --real --version "$version"
+check hosted/infra/save-check.mjs "$version"
 shipping=

@@ -31,7 +31,7 @@ printf 'x-desk-version: %s\\r\\n' "$runs"`,
   node: `case "$*" in
   *src/main.js*) echo > "$STATE/started";;
   *save-check.mjs*"--version old"*) echo "checked old" >> "$STATE/log"; [ "$FAIL" != both ];;
-  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; esac;;
+  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
 esac`,
 };
 
@@ -51,6 +51,11 @@ test("a version that passes its check stays", (t) => {
   const { status, stderr, hooks, desk, log } = deploy(t);
   assert.equal(status, 0, stderr);
   assert.deepEqual({ hooks, desk, log }, { hooks: "new", desk: "new", log: ["checked new"] });
+});
+
+test("a check that finds no room is asked again, and proves nothing until it answers", (t) => {
+  const { status, desk, log } = deploy(t, "busy");
+  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new", "checked new", "checked new"] });
 });
 
 for (const [fail, says, log] of [
