@@ -1,1 +1,0 @@
-When two sync workers finish the same update, Desk now checks that the checkout is clean and matches the fetched branch before reporting success. Previously, one worker could say the checkout was behind even after the other had brought it up to date.
