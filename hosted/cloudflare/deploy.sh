@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploys the commit checked out here to hooks.ouro.bot, desk.ouro.bot and crew.ouro.bot, and fails unless that commit is what answers at each afterwards.
-# The new version stays only if it can sign in, save and read a desk (../infra/save-check.mjs); otherwise they go back to the versions
-# they ran before. Going back restores the code and settings, not the container's image or a D1 migration.
+# The new version stays only if it can sign in, save and read a desk (../infra/save-check.mjs). If that or any step before it fails, whatever
+# had changed goes back to the version it ran before. Going back restores the code and settings, not the container's image or a D1 migration.
 # Needs CLOUDFLARE_API_TOKEN with Workers Scripts Edit, plus D1 Edit when the commit brings a new D1 migration. The gateway's code travels as
 # a Worker asset, so the container's image (hosted/Dockerfile: Node, Git, gh) is published only when it changes (README.md).
 set -euo pipefail
@@ -9,7 +9,7 @@ cd "$(git rev-parse --show-toplevel)"
 version=$(git rev-parse HEAD)
 # main.js runs only from its real path, and macOS's temporary folder is a symlink.
 build=$(cd "$(mktemp -d)" && pwd -P)
-trap 'rm -rf "$build"' EXIT
+trap finish EXIT
 
 wrangler() { npx --yes wrangler@4.170.0 "$@"; }
 live() { curl -sS -o /dev/null -D - "$1" | tr -d '\r' | sed -n 's/^x-desk-version: //p' || true; }
@@ -30,43 +30,70 @@ ship() {
   done
 }
 
+# restore <wrangler config> <version id>: nothing to do when that version still serves.
+restore() {
+  for _ in 1 2 3 4 5; do
+    if [ "$(serving "$1")" = "$2" ]; then return; fi
+    wrangler versions deploy "$2@100%" --config "$1" -y || sleep 10
+  done
+  [ "$(serving "$1")" = "$2" ]
+}
+
+# Runs however the script ends. `shipping` is set from the first change to the addresses until the new version has passed its check.
+finish() {
+  status=$?
+  set +e
+  if [ -n "${shipping:-}" ]; then put_back; fi
+  rm -rf "$build"
+  exit "$status"
+}
+
+put_back() {
+  if [ "$(serving "$config/wrangler.jsonc")" = "$desk_before" ] && [ "$(serving "$config/wrangler.hooks.jsonc")" = "$hooks_before" ]; then
+    echo "nothing-went-live: both Workers still run what they ran before" >&2
+    return
+  fi
+  restore "$config/wrangler.jsonc" "$desk_before"
+  desk_back=$?
+  if ! restore "$config/wrangler.hooks.jsonc" "$hooks_before" || [ "$desk_back" != 0 ]; then
+    echo "not-rolled-back: Cloudflare did not take the versions from before; put back $desk_before (desk) and $hooks_before (hooks) by hand" >&2
+    return
+  fi
+  for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" = "$before" ] && break; sleep 5; done
+  # The restored version's own check also replaces the containers that started on the bad one.
+  git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
+  if node "$build/save-check.mjs" --real --version "$before"; then
+    echo "rolled-back: $version did not pass, so desk.ouro.bot runs $before again, which can save" >&2
+  else
+    echo "rolled-back-and-down: $version did not pass, and $before, which desk.ouro.bot runs again, can't save either" >&2
+  fi
+}
+
 [ -s ~/.ouro/probe-hosted-check.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
 git archive HEAD hosted plugins/desk | tar -x -C "$build"
 config="$build/hosted/cloudflare"
-if ! git diff --quiet "$(live https://hooks.ouro.bot/healthz)" HEAD -- hosted/cloudflare/migrations; then
-  wrangler d1 migrations apply ouro-desk-hosted --remote --config "$config/wrangler.hooks.jsonc"
-fi
 npm ci --omit=dev --silent --prefix "$build/hosted"
 npm ci --omit=dev --silent --prefix "$build/plugins/desk/mcp"
-hooks_before=$(serving "$config/wrangler.hooks.jsonc")
-desk_before=$(serving "$config/wrangler.jsonc")
-ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
-
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test -czf "$build/code.tgz" -C "$build" hosted plugins
-# The code has to start before it goes live: the address below answers without it.
+# The code has to start before anything goes live: the addresses below answer without it.
 mkdir "$build/try"
 tar -xzf "$build/code.tgz" -C "$build/try"
 PORT=8099 DESK_SIGNING_KEY=$(openssl rand -hex 32) node "$build/try/hosted/src/main.js" 2> "$build/try.log" &
 gateway=$!
 for _ in $(seq 300); do curl -fsS http://127.0.0.1:8099/healthz > "$build/healthz" 2>/dev/null && break; sleep 0.2; done
 kill "$gateway" || true
-grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "gateway-did-not-start: nothing was deployed to desk.ouro.bot" >&2; exit 1; }
+grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
 
 mkdir "$build/hosted/public/code"
 mv "$build/code.tgz" "$build/hosted/public/code/$version.tgz"
-ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
-
-if ! node hosted/infra/save-check.mjs --real --version "$version"; then
-  wrangler versions deploy "$desk_before@100%" --config "$config/wrangler.jsonc" -y
-  wrangler versions deploy "$hooks_before@100%" --config "$config/wrangler.hooks.jsonc" -y
-  for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" != "$version" ] && break; sleep 5; done
-  before=$(live https://desk.ouro.bot/)
-  # The restored version's own check also replaces the containers that started on the bad one.
-  git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
-  if node "$build/save-check.mjs" --real --version "$before"; then
-    echo "rolled-back: $version can't save, so desk.ouro.bot runs $before again, which can" >&2
-  else
-    echo "rolled-back-and-down: $version can't save, and neither can $before, which desk.ouro.bot runs again" >&2
-  fi
-  exit 1
+if ! git diff --quiet "$(live https://hooks.ouro.bot/healthz)" HEAD -- hosted/cloudflare/migrations; then
+  wrangler d1 migrations apply ouro-desk-hosted --remote --config "$config/wrangler.hooks.jsonc"
 fi
+hooks_before=$(serving "$config/wrangler.hooks.jsonc")
+desk_before=$(serving "$config/wrangler.jsonc")
+before=$(live https://desk.ouro.bot/)
+shipping=1
+ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
+ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
+node hosted/infra/save-check.mjs --real --version "$version"
+shipping=

@@ -4,8 +4,8 @@
 // A key has at least 32 letters, digits, dashes or underscores, and stops here: the container is told only the alias.
 const PREFIX = "crew:";
 // What every Crew's container shares: the GitHub App, which mints a token for its one repository, the signing key the gateway needs to
-// start, and the version of the code to run.
-const SHARED = ["DESK_SIGNING_KEY", "DESK_APP_ID", "DESK_APP_KEY_PEM", "DESK_APP_CLIENT_ID", "DESK_APP_CLIENT_SECRET", "DESK_VERSION"];
+// start, and the code to run with its version.
+const SHARED = ["ASSETS", "DESK_SIGNING_KEY", "DESK_APP_ID", "DESK_APP_KEY_PEM", "DESK_APP_CLIENT_ID", "DESK_APP_CLIENT_SECRET", "DESK_VERSION"];
 
 const crewsOf = (env) => JSON.parse(env.CREWS || "{}");
 
