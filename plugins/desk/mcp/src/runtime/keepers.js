@@ -408,7 +408,7 @@ export async function keepersCheck({ config, heartbeatDir, endings, inputs = nul
   const own = []
   if (host !== null && (!identity || shared === false)) {
     const why = failure
-      ? `could not confirm ${host}'s signed heartbeat in the shared repo. ${publicationReason(failure)}`
+      ? `While publishing ${host}'s signed heartbeat to the shared repo, ${publicationReason(failure)}`
       : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity`
     own.push({ kind: "own_heartbeat_unpublished", card: null, peer: host, why, ...(failure ? { publicationFailure: failure } : {}) })
   }
