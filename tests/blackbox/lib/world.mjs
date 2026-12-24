@@ -156,6 +156,17 @@ export function deskStateDir(home) {
   return path.join(home, ".local", "state", "ouroboros-skills", "desk")
 }
 
+// Playwright's CLI socket exceeds macOS's 103-byte limit under the app's TMPDIR.
+const socketRoots = new Set()
+function browserSocketRoot() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pw-"))
+  if (!socketRoots.size) process.once("exit", () => {
+    for (const dir of socketRoots) fs.rmSync(dir, { recursive: true, force: true })
+  })
+  socketRoots.add(root)
+  return root
+}
+
 // Only the browser launcher needs the Mac runner's HOME. Keep npm, Desk state and the test app in the fixture.
 export function browserEnv(home, env, { mine = false, host = process.env } = {}) {
   if (process.platform !== "darwin") return env ?? process.env
@@ -168,7 +179,7 @@ export function browserEnv(home, env, { mine = false, host = process.env } = {})
     throw new Error("Use a disposable Mac runner with its normal home and keychain folder.")
   }
   return {
-    ...(env ?? personEnv(home)), HOME: account.homedir, TMPDIR: home,
+    ...(env ?? personEnv(home)), HOME: account.homedir, TMPDIR: home, PWTEST_SOCKETS_DIR: browserSocketRoot(),
     DESK_BROWSER_STATE_DIR: path.join(deskStateDir(home), "browser"), DESK_RUNTIME_REFRESH: "0",
     npm_config_userconfig: path.join(home, ".npmrc"), npm_config_cache: path.join(home, ".npm"),
   }
