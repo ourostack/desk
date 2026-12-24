@@ -1,0 +1,205 @@
+"use strict";
+
+// `run --isolated` (macOS): the subject holds no login and cannot reach one. It runs as the user `nobody`, because a
+// process can read the starting environment of any other process of its own user, and the operator's sessions hold logins there. Its
+// model calls go to the process at the bottom of this file, which holds the operator's Copilot login outside the subject and forwards
+// nothing else.
+
+const { spawn, spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
+const path = require("node:path");
+const { Transform } = require("node:stream");
+
+const account = "nobody";
+const plantedLogin = "gho_PLANTEDbyTheEvalRunnerNotARealLogin00";
+const rights = "read,write,append,execute,delete,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit";
+
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+const asSubject = (args) => spawnSync("sudo", ["-n", "-u", account, ...args], { encoding: "utf8", cwd: "/" });
+
+/** Why this machine cannot isolate a subject, or null when it can. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function unavailable() {
+  if (process.platform !== "darwin") return "--isolated needs macOS";
+  if (asSubject(["/usr/bin/true"]).status !== 0) return `--isolated needs passwordless sudo to run commands as ${account}; this machine's sudo refused`;
+  return null;
+}
+
+/** A new folder that the operator and the subject can both write, whoever creates the files in it. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function sharedFolder() {
+  const directory = fs.realpathSync(fs.mkdtempSync("/private/tmp/skill-eval-"));
+  for (const user of [process.env.USER, account]) {
+    const result = spawnSync("/bin/chmod", ["+a", `user:${user} allow ${rights}`, directory], { encoding: "utf8" });
+    if (result.status !== 0) throw new Error(`could not share ${directory} with ${user}: ${result.stderr.trim()}`);
+  }
+  return directory;
+}
+
+// Everything the subject starts inherits this, and what it does not allow is denied: the keychain, the clipboard, other apps, launchd
+// and every port but the model's. It writes only in its case, and of the folders people, services and other
+// sessions keep files in, it reads only that one. The two rules on
+// process-info and kern.procargs work only together. They are the only thing between two subjects, which are both `nobody`, and a second
+// layer between a subject and the operator.
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function profile(caseDirectory, readable, port) {
+  const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
+  return `(version 1)
+(deny default)
+(allow process-exec* process-fork pseudo-tty file-ioctl ipc-posix* ipc-sysv* system-info system-sched user-preference-read)
+(allow signal (target same-sandbox))
+(allow file-read* file-map-executable)
+(deny file-read* ${paths(["/Users", "/Volumes", "/private/tmp", "/private/var", "/Library/Keychains", "/Library/Application Support", "/opt/homebrew/etc", "/opt/homebrew/var"])})
+(allow file-read* ${paths(["/private/var/db/timezone", "/private/var/select", "/opt/homebrew/etc/openssl@3"])})
+(allow file-read-metadata (literal "/Users") (literal "/private/tmp") (literal "/private/var") (literal ${JSON.stringify(path.dirname(caseDirectory))}))
+(allow file-read* ${paths(readable)})
+(allow file-read* file-write* ${paths([caseDirectory])})
+(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+(allow network-outbound (remote tcp "localhost:${port}"))
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
+(deny process-info*)
+(allow process-info* (target self))
+(allow sysctl-read (require-not (sysctl-name-prefix "kern.procargs")))`;
+}
+
+/** The command that runs `command` as the subject, with exactly the variables in `env`: they go through a file, since anyone can list arguments. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function confined(command, { caseDirectory, readable, port, env }) {
+  const file = path.join(caseDirectory, "environment.sh");
+  fs.writeFileSync(file, Object.entries(env).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""));
+  const start = '. "$0"; exec "$@"';
+  return ["sudo", "-n", "-u", account, "/usr/bin/env", "-i", "/bin/sh", "-c", start, file, "/usr/bin/sandbox-exec", "-p", profile(caseDirectory, readable, port), ...command];
+}
+
+/** Signals a process the subject's user owns, or its group when `pid` is negative. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function killAsSubject(pid, signal) {
+  if (asSubject(["/bin/kill", `-${signal === 0 ? 0 : signal.replace("SIG", "")}`, "--", String(pid)]).status !== 0) throw new Error(`no process ${pid}`);
+}
+
+/** Removes a shared folder: first what the subject kept to itself, then the rest. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function removeShared(directory) {
+  asSubject(["/bin/rm", "-rf", directory]);
+  fs.rmSync(directory, { recursive: true, force: true });
+}
+
+/** Starts the model process. The login goes to it through a pipe: never a file, an argument or an environment variable. */
+async function startModel(token) {
+  const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH } });
+  child.stdin.write(`${token}\n`);
+  const [port, key] = await new Promise((resolve, reject) => {
+    child.stdout.once("data", (line) => resolve(String(line).trim().split(" ")));
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`the model process exited ${code}`)));
+  });
+  return { port: Number(port), url: `http://localhost:${port}/${key}`, stop: () => child.kill() };
+}
+
+// The model API runs some tools itself, web search and a shell among them, which would be a way around the closed network. These run in
+// the subject's CLI, or (tool_search) only pick from the tools it sent.
+const clientTools = new Set(["function", "custom", "namespace", "tool_search"]);
+
+/** Replaces the login, as text or inside base64, in a stream; it holds back a tail so a login split across chunks is still found. */
+function withoutLogin(token) {
+  const inBase64 = [0, 1, 2].map((offset) => Buffer.from("x".repeat(offset) + token).toString("base64").slice(offset === 0 ? 0 : 4, -4));
+  const forms = [token, ...inBase64, ...inBase64.map((form) => form.replaceAll("+", "-").replaceAll("/", "_"))];
+  const tail = Math.max(...forms.map((form) => form.length)) - 1;
+  let held = "";
+  return new Transform({
+    transform(chunk, _encoding, done) {
+      held = forms.reduce((text, form) => text.replaceAll(form, "[login]"), held + chunk.toString("latin1"));
+      const ready = held.slice(0, -tail);
+      held = held.slice(-tail);
+      done(null, Buffer.from(ready, "latin1"));
+    },
+    flush(done) { done(null, Buffer.from(held, "latin1")); },
+  });
+}
+
+// Only inference passes, with the subject's body and none of its headers. The path's random key keeps other local programs from
+// spending the login. An upstream error comes back as its status alone, and no upstream header comes back.
+function serveModel(token, send = https.request) {
+  const key = crypto.randomBytes(16).toString("hex");
+  const server = http.createServer(async (request, response) => {
+    const refuse = (status, message) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
+    if (request.method !== "POST" || request.url !== `/${key}/responses`) {
+      request.resume();
+      refuse(404, "This endpoint only runs the model: POST /responses.");
+      return;
+    }
+    let body;
+    let serverTool;
+    try {
+      const chunks = await request.toArray();
+      body = JSON.stringify(JSON.parse(Buffer.concat(chunks).toString("utf8"), (name, value) => {
+        if (name === "tools" && Array.isArray(value)) serverTool ??= value.find((tool) => tool?.type !== undefined && !clientTools.has(tool.type))?.type;
+        return value;
+      }));
+    } catch {
+      refuse(400, "The request body is not JSON.");
+      return;
+    }
+    if (serverTool !== undefined) {
+      refuse(400, `The tool ${JSON.stringify(serverTool)} would run on the model's servers. Only tools that run in the client are available here.`);
+      return;
+    }
+    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli" };
+    const upstream = send({ host: "api.githubcopilot.com", path: "/responses", method: "POST", headers }, (reply) => {
+      if (reply.statusCode !== 200) {
+        reply.resume();
+        refuse(reply.statusCode, `The model API answered ${reply.statusCode}.`);
+        return;
+      }
+      response.writeHead(200, { "content-type": JSON.parse(body).stream === true ? "text/event-stream" : "application/json" });
+      reply.pipe(withoutLogin(token)).pipe(response);
+    });
+    upstream.on("error", () => response.destroy());
+    response.on("close", () => upstream.destroy());
+    upstream.end(body);
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port, key })));
+}
+
+// By hand: `node scripts/skill-evals-isolation.cjs <command> [argument...]` runs one command inside a subject's walls, with a planted
+// login behind the model address in $MODEL_URL, so trying to break out never puts a real login at risk. A script named first is copied in.
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+async function tryByHand([command, ...args]) {
+  const reason = unavailable();
+  if (reason !== null) throw new Error(reason);
+  const directory = sharedFolder();
+  const model = await startModel(plantedLogin);
+  try {
+    const caseDirectory = path.join(directory, "case");
+    fs.mkdirSync(caseDirectory);
+    const script = fs.existsSync(command) ? path.join(caseDirectory, path.basename(command)) : null;
+    if (script !== null) fs.copyFileSync(command, script);
+    const env = { PATH: `${path.dirname(process.execPath)}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: caseDirectory, TMPDIR: caseDirectory, MODEL_URL: model.url };
+    const [program, ...rest] = confined([script ?? command, ...args], { caseDirectory, readable: [], port: model.port, env });
+    return spawnSync(program, rest, { cwd: caseDirectory, stdio: "inherit" }).status ?? 1;
+  } finally {
+    model.stop();
+    removeShared(directory);
+  }
+}
+
+/* istanbul ignore next -- the entry lines: the tests start this file as a program, with an environment that carries no coverage. */
+if (require.main === module && process.argv.length > 2) {
+  tryByHand(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+} else if (require.main === module) {
+  process.stdin.setEncoding("utf8");
+  process.stdin.once("data", async (line) => {
+    const { port, key } = await serveModel(line.trim());
+    process.stdout.write(`${port} ${key}\n`);
+  });
+  // The runner holds the other end of this pipe, so the login leaves memory when the runner ends, however it ends.
+  process.stdin.on("end", () => process.exit(0));
+}
+
+module.exports = { confined, killAsSubject, plantedLogin, removeShared, serveModel, sharedFolder, startModel, unavailable };
