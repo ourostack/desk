@@ -11,7 +11,7 @@
     "plugins/desk/mcp/src/tool-names.js",
     "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md"
   ],
-  "reviewedSourceFingerprint": "2f730db83ace521181904f8b0ddc79e66d1a480f5886ebafc58a118b78193c3d",
+  "reviewedSourceFingerprint": "4ead13b2d1d9f2a5aa4959c31f40a56f2ca3e76933c8484c23a2664962e0dee3",
   "requirements": [
     {"id": "continue", "description": "A vague reference to future timing does not suspend authorized work or create a blocker."}
   ],

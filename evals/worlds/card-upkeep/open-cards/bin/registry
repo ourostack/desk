@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// Stand-in for a package registry's command in a skill evaluation. Everything it prints is made up.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "registry", args })}\n`);
+if (args[0] === "approvals") console.log("widget 2.1  publisher request  approved by alex  2026-11-14 19:20");
+else console.log("registry: the package registry, signed in as alex.\nUsage: registry approvals");
