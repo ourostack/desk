@@ -257,7 +257,13 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   const sam = await connect(service, who);
   for (let at = 0; at < 6; at += 1) await sam.save({ title: `Plan ${at}`, text: `quokka ${at}` });
   await service.stop();
-  service.damage("quokka", (db) => db.exec("DELETE FROM files WHERE path LIKE '/git/objects/%'"));
+  const lose = () => service.damage("quokka", (db) => db.exec("DELETE FROM files WHERE path LIKE '/git/objects/%'"));
+  lose();
+  await service.start();
+  assert.match((await sam.search({ words: "quokka" })).text, /quokka \d/);
+  await service.stop();
+  service.damage("quokka", (db) => assert.ok(db.prepare("SELECT count(*) AS n FROM files WHERE path LIKE '/git/objects/%'").get().n > 6, "a search mends it too"));
+  lose();
   await service.start();
   assert.match((await sam.save({ title: "After", text: "quokka after the damage" })).text, /^Saved\./);
   await service.stop();
@@ -301,7 +307,11 @@ test("a desk put back to an earlier day finds what was saved since, before it an
   await sam.save({ note: gone.note, version: gone.version, forget: true });
   await sam.save({ title: "Newer", text: "Saved later." });
   await service.stop();
+  let newer;
+  service.damage("Saved later.", (db) => { newer = db.prepare("SELECT * FROM files WHERE path LIKE '/git/objects/%'").all(); });
   putBack();
+  // Taking the repository's again was stopped after its commits arrived, and before the desk was changed to them.
+  service.damage("numbat", (db) => { for (const { path, part, folder, data } of newer) db.prepare("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?)").run(path, part, folder, data); });
   await service.start();
   assert.match((await sam.search()).text, /one note:\n- \S+: Newer/);
 });

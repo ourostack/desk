@@ -55,7 +55,7 @@ export const deskAccount = defineAction({
   label: "Open the account page",
   description: "Gives the address of the page for the desk itself.",
   agent:
-    "Use when someone says download my notes, I want to take it with me, I lost my phone, sign out everywhere, add another way to sign in, or delete everything. It changes nothing: it gives the address of the page where they do that themselves. To remove one note, use desk_save.",
+    "Use when someone says download my notes, I want to take it with me, put it on my GitHub, I lost my phone, sign out everywhere, add another way to sign in, or delete everything. It changes nothing: it gives the address of the page where they do that themselves. To remove one note, use desk_save.",
   input: {},
   output: {},
 });

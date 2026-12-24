@@ -96,8 +96,8 @@ export const forgetAccount = (env, id) => env.DB.batch([
 
 /** The desk a token is for, or null once it was closed or signed out everywhere after `since`. */
 export async function openAccount(env, { account, since }) {
-  const row = await env.DB.prepare("SELECT ours, created, last, saved, sent, signed_out_at, closed, name FROM accounts WHERE id = ?").bind(account).first();
-  return row && !row.closed && since > row.signed_out_at ? { ...row, id: account } : null;
+  const row = await env.DB.prepare("SELECT ours, created, last, saved, sent, signed_out_at, closed, name, github FROM accounts WHERE id = ?").bind(account).first();
+  return row && !row.closed && since > row.signed_out_at ? { ...row, github: JSON.parse(row.github), id: account } : null;
 }
 
 /** Counts someone back after 1, 7 and 30 days, once each, from the two days on their account. */

@@ -1,8 +1,8 @@
 // The real Worker in Cloudflare's local simulator, a made-up Ouro sign-in, and a client that connects the way Claude does.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, createVerify, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -27,17 +27,88 @@ const freePort = async () => {
   return port;
 };
 
+const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } });
+
+// GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
+function github(folder) {
+  const state = { repositories: [], person: "sam", down: false, halfway: false, asked: [] };
+  const codes = new Set();
+  const git = (request, path, query, body, response) => {
+    const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: String(body.length), HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "" } });
+    const parts = [];
+    child.stdout.on("data", (part) => parts.push(part));
+    child.on("close", () => {
+      const all = Buffer.concat(parts);
+      const end = all.indexOf("\r\n\r\n");
+      const headers = Object.fromEntries(all.subarray(0, end).toString().split("\r\n").map((line) => line.split(": ")));
+      const { Status: status = "200", ...rest } = headers;
+      response.writeHead(parseInt(status, 10), rest).end(all.subarray(end + 4));
+    });
+    child.stdin.end(body);
+  };
+  return {
+    state,
+    /** Makes an empty repository that is chosen for Desk, and returns it with its folder. */
+    make(name, more = {}) {
+      const at = join(folder, `${name}.git`);
+      mkdirSync(at, { recursive: true });
+      execFileSync("git", ["init", "-q", "--bare", "-b", "main", at]);
+      execFileSync("git", ["-C", at, "config", "http.receivepack", "true"]);
+      const one = { id: state.repositories.length + 100, full_name: name, private: true, size: 0, permissions: { push: true }, installation: 7, at, ...more };
+      state.repositories.push(one);
+      return one;
+    },
+    answer(request, url, body, json, response) {
+      const path = url.pathname.replace(/^\/github/, "");
+      const key = request.headers.authorization ?? "";
+      if (state.down) return json({}, 503);
+      if (path === "/login/oauth/authorize") {
+        const code = randomUUID();
+        codes.add(code);
+        return response.writeHead(302, { location: `${url.searchParams.get("redirect_uri")}?${new URLSearchParams({ code, state: url.searchParams.get("state") })}` }).end();
+      }
+      if (path === "/login/oauth/access_token") {
+        const sent = new URLSearchParams(body.toString());
+        return json(codes.delete(sent.get("code")) && sent.get("client_secret") === "made-up-github-secret" ? { access_token: `theirs-${state.person}` } : { error: "bad_verification_code" });
+      }
+      const mine = state.repositories.filter((one) => key === `Bearer theirs-${state.person}` && one.installation);
+      if (path === "/user/installations") return json({ installations: [...new Set(mine.map(({ installation }) => installation))].map((id) => ({ id })) });
+      const [, listed] = /^\/user\/installations\/(\d+)\/repositories$/.exec(path) ?? [];
+      if (listed) return json({ repositories: mine.filter(({ installation }) => installation === Number(listed)) });
+      const [, minted] = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path) ?? [];
+      if (minted) {
+        const [head, claims, signature] = key.replace("Bearer ", "").split(".");
+        if (!createVerify("RSA-SHA256").update(`${head}.${claims}`).verify(app.publicKey, signature, "base64url")) return json({}, 401);
+        const wanted = JSON.parse(body.toString());
+        state.asked.push(wanted);
+        const repositories = state.repositories.filter((one) => one.installation === Number(minted) && wanted.repository_ids.includes(one.id));
+        return repositories.length ? json({ token: `for-${repositories[0].id}`, repositories }, 201) : json({}, 422);
+      }
+      const [, name, rest] = /^\/([\w-]+\/[\w-]+)\.git(\/.*)$/.exec(path) ?? [];
+      const one = state.repositories.find(({ full_name }) => full_name === name);
+      if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
+      // It lists what it has, and then the download fails.
+      if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
+      git(request, `/${name}.git${rest}`, url.search.slice(1), body, response);
+    },
+  };
+}
+
 // Ouro's sign-in: whoever `person` is signs in at once. It also takes the news, and keeps what it was sent.
-async function outside() {
+async function outside(store) {
+  const hub = github(join(store, "github"));
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
   const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
-    let body = "";
-    for await (const part of request) body += part;
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const whole = Buffer.concat(parts);
+    const body = whole.toString();
     const json = (value, status = 200) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (url.pathname.startsWith("/github/")) return hub.answer(request, url, whole, json, response);
     if (state.down && !url.pathname.endsWith("/news")) return json({}, 503);
     if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
     if (url.pathname.endsWith("/authorize")) {
@@ -62,15 +133,15 @@ async function outside() {
     json({ ok: true }, 202);
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { state, server, url: `http://127.0.0.1:${server.address().port}` };
+  return { state, hub, server, url: `http://127.0.0.1:${server.address().port}` };
 }
 
 export async function startService({ signUps = "open" } = {}) {
   const store = mkdtempSync(join(tmpdir(), "desk-open-"));
-  const ouro = await outside();
+  const ouro = await outside(store);
   const port = await freePort();
   const url = `http://localhost:${port}`;
-  const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET };
+  const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
   const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
   execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
   let child;
@@ -110,6 +181,7 @@ export async function startService({ signUps = "open" } = {}) {
     url,
     store,
     ouro: ouro.state,
+    github: ouro.hub,
     log: () => log,
     start,
     stop,
@@ -163,8 +235,8 @@ export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`
     const [, action] = /action="([^"]+)"/.exec(html);
     const fields = [...html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value.replaceAll("&quot;", '"')]);
     const [, attributes] = [...html.matchAll(/<button([^>]*)>([^<]*)</g)].find((one) => one[2] === label);
-    const name = / name="(\w+)"/.exec(attributes)?.[1];
-    return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...Object.entries(typed).filter(([, value]) => value), ...(name ? [[name, "1"]] : [])]), headers: { origin: page.headers.get("referrer-policy") === "no-referrer" ? "null" : service.url } });
+    const [, name, value] = / name="(\w+)" value="([^"]*)"/.exec(attributes) ?? [];
+    return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...Object.entries(typed).filter(([, value]) => value), ...(name ? [[name, value]] : [])]), headers: { origin: page.headers.get("referrer-policy") === "no-referrer" ? "null" : service.url } });
   };
   return { visit, press, cookies };
 }
