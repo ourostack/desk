@@ -189,3 +189,16 @@ test("direct lexical honors the same tombstone ledger as the search engine", asy
   await assert.rejects(directLexicalSearch({ deskRoot: root, query: "quartz" }),
     { code: "artifact_tombstone_ledger_invalid" })
 })
+
+test("a file about the word most matches share outranks one that mentions another word once", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  await writeFile(deskRoot, "portfolio/bio.md", "# Professional bio\n\nThe short bio: a designer. The long bio: a designer of quiet tools.")
+  await writeFile(deskRoot, "portfolio/README.md", "# Portfolio\n\nThe short bio and the long one.")
+  await writeFile(deskRoot, "trips/lisbon.md", "# Lisbon\n\nMy read: go in spring, before the crowds, and stay near the river where the trams run late and the bakeries open early.")
+  for (let i = 0; i < 6; i++) await writeFile(deskRoot, `garden/bed-${i}.md`, `# Bed ${i}\n\nTomatoes and beans, watered on Sunday.`)
+  for (const shortlist of [false, true]) {
+    const { results } = await directLexicalSearch({ deskRoot, query: "my bio", now }, { shortlist })
+    assert.equal(results.length, 3, "a file without either word is counted, never returned")
+    assert.equal(results[0].path, "portfolio/bio.md", `shortlist ${shortlist}`)
+  }
+})
