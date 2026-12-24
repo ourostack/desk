@@ -38,9 +38,15 @@ function startDesk() {
       send({ method: "notifications/initialized" });
     },
     async call(name, args) {
-      const { result, error } = await ask("tools/call", { name, arguments: args });
-      if (error || result.isError) throw new Error(JSON.stringify(error ?? result));
-      return result.content[0].text;
+      for (let refused = 0; ; refused += 1) {
+        const { result, error } = await ask("tools/call", { name, arguments: args });
+        if (result && !result.isError) {
+          if (refused) report("refused while starting", { tool: name, times: refused });
+          return result.content[0].text;
+        }
+        if (!result?.content?.[0]?.text.includes('"admitting"') || refused === 600) throw new Error(JSON.stringify(error ?? result));
+        await pause(500);
+      }
     },
   };
 }
@@ -57,7 +63,7 @@ if (part === "again") {
   const gateway = spawn(process.execPath, ["/app/hosted/src/main.js"], { env: { ...env, PORT: "8080", DESK_SIGNING_KEY: "0".repeat(64) }, stdio: "ignore" });
   const desks = Array.from({ length: Number(sessions) }, startDesk);
   await timed("open", () => Promise.all(desks.map((desk) => desk.open())));
-  await timed("first search", () => desks[0].call("desk_search", { query: "spare key" }));
+  await timed("first search in every chat", () => Promise.all(desks.map((desk) => desk.call("desk_search", { query: "spare key" }))));
   await timed("save", () => desks[0].call("desk_save", { message: "Remember the spare key", files: [{ path: "notes/keys.md", content: "# Keys\n\nThe spare key is with Jo.\n" }] }));
   await timed("saved note reaches storage", async () => {
     let commit = "";

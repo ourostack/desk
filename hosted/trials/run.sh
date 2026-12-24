@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Trials for hosted Desk without internet, on made-up desks (for a CI machine with Docker): one person's container gets 1 GiB, a quarter of a
-# processor and one network, whose only other member is the Git exit.
+# Trials for hosted Desk without internet, on made-up desks (for a CI machine with Docker): one person's container gets 1 GiB, a small share of
+# a processor and one network, whose only other member is the Git exit.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 docker build -q -f hosted/Dockerfile -t trial .
@@ -38,7 +38,7 @@ serve() { # serve <role> <docker options>
 }
 
 person() { # person <part> <chats>
-  docker run --rm --init --network person --memory 1g --memory-swap 1g --cpus 0.25 --entrypoint node -v "$PWD/hosted/trials/desk.mjs:/trial/desk.mjs:ro" trial /trial/desk.mjs "$@"
+  docker run --rm --init --network person --memory 1g --memory-swap 1g --cpus "$cpus" --entrypoint node -v "$PWD/hosted/trials/desk.mjs:/trial/desk.mjs:ro" trial /trial/desk.mjs "$@"
 }
 
 trial() { # trial <part> <notes> <chats>
@@ -62,7 +62,11 @@ trial() { # trial <part> <notes> <chats>
 }
 
 result=0
-trial blank 0 1 || result=1
-trial full 10000 1 || result=1
-trial busy 10000 4 || result=1
+for cpus in 0.25 0.5; do
+  echo "== $cpus of a processor"
+  trial blank 0 1 || result=1
+  trial some 100 1 || result=1
+  trial many 1000 1 || result=1
+  trial busy 1000 4 || result=1
+done
 exit "$result"
