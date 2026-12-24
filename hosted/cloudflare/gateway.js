@@ -85,8 +85,9 @@ function containerEnv(env) {
   return out;
 }
 
-// How Cloudflare refuses a start when max_instances containers already run. It says so some ten seconds after the start.
-const NO_ROOM = /maximum number of running container instances exceeded/i;
+// How Cloudflare refuses a start when max_instances containers already run. It says so some ten seconds after the start. The second wording is
+// the one its own library (@cloudflare/containers) looks for.
+const NO_ROOM = /maximum number of running container instances exceeded|no container instance that can be provided/i;
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -164,8 +165,9 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
         stop("it runs another version");
         return "stopping the version that ran before";
       }
+      if (!container.running && refused) await makeRoom?.();
+      // Asked again, because another look may have started it while this one waited for room.
       if (!container.running) {
-        if (refused) await makeRoom?.();
         container.start(startOptions(env));
         container.monitor().catch((error) => {
           refused = NO_ROOM.test(error?.message ?? error);
