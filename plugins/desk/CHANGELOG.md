@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1490 — 2026-12-24
+
+[Schedule alerts](docs/schedules.md#when-the-session-is-archived-or-deleted) can now reach an owner on another Mac. Shepherd can recognize retries to the same owner and route the alert to a replacement after confirmed non-delivery. The scheduled prompt still waits for the successor.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1489 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1363, moved by Ouro Current.
