@@ -30,6 +30,25 @@
       ]
     },
     {
+      "id": "cli:hosted/cloudflare/deploy.sh",
+      "group": "hosted-cli-provision",
+      "when": "Putting the checked-out commit live at desk.ouro.bot and hooks.ouro.bot, after a merge or to go back to an earlier commit",
+      "effect": "consequential",
+      "confirm": "This replaces what runs at desk.ouro.bot and hooks.ouro.bot with the commit checked out here; go ahead?",
+      "errors": [
+        {
+          "code": "gateway-did-not-start",
+          "means": "The packed gateway did not answer /healthz on this machine within a minute, so desk.ouro.bot was left as it was; exit 1.",
+          "fix": "Read the gateway's own log lines printed above the message, fix the commit, then deploy again."
+        },
+        {
+          "code": "old-version-answers",
+          "means": "An address still names another commit five minutes after its deploy; the line names both; exit 1.",
+          "fix": "Run wrangler deployments list for that Worker to see which version serves, then deploy again."
+        }
+      ]
+    },
+    {
       "id": "cli:hosted/infra/provision.sh",
       "group": "hosted-cli-provision",
       "when": "Standing up or reconciling the gateway Container App (prod, or STAGE=staging), with DRY_RUN=1 first to print every change",
