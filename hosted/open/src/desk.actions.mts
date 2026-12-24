@@ -49,4 +49,15 @@ export const spaceShare = defineAction({
   output: {},
 });
 
-export default defineActions("desk-open", [deskSave, deskSearch, spaceShare], { tool: "desk-open" });
+export const deskAccount = defineAction({
+  id: "desk_account",
+  consent: "read",
+  label: "Open the account page",
+  description: "Gives the address of the page for the desk itself.",
+  agent:
+    "Use when someone says download my notes, I want to take it with me, I lost my phone, sign out everywhere, add another way to sign in, or delete everything. It changes nothing: it gives the address of the page where they do that themselves. To remove one note, use desk_save.",
+  input: {},
+  output: {},
+});
+
+export default defineActions("desk-open", [deskSave, deskSearch, spaceShare, deskAccount], { tool: "desk-open" });

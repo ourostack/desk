@@ -8,7 +8,7 @@ import { count, openAccount, savedNote, visited } from "./accounts.js";
 import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
 const schemas = new CfWorkerJsonSchemaValidator();
-const tools = new Map(generated.tools.map((tool) => [tool.name, { check: schemas.getValidator(tool.inputSchema), run: { desk_save: save, desk_search: search, space_share: share }[tool.name] }]));
+const tools = new Map(generated.tools.map((tool) => [tool.name, { check: schemas.getValidator(tool.inputSchema), run: { desk_save: save, desk_search: search, space_share: share, desk_account: account }[tool.name] }]));
 
 const INSTRUCTIONS =
   "Desk is this person's own private set of notes, kept between chats. They may also share a space of notes with people they chose: start one with space_share, and look in one with desk_search. When they ask you to remember something, save it with desk_save. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words; they don't need note names or versions.";
@@ -184,9 +184,13 @@ async function share({ title, space: called, notes = [] }, context) {
   };
 }
 
+async function account(_args, { env }) {
+  return { text: `They do this themselves, on a page where they sign in. Give them the address: ${env.PUBLIC_URL}/account\nThere they can download everything on their desk, add another way to sign in, sign out everywhere, or delete the desk. Nothing has changed yet.` };
+}
+
 async function run({ name, arguments: args = {} }, context) {
   const tool = tools.get(name);
-  if (!tool) return refuse("unknown_door", `There is no tool called ${name}. Desk has desk_save, desk_search and space_share.`);
+  if (!tool) return refuse("unknown_door", `There is no tool called ${name}. Desk has desk_save, desk_search, space_share and desk_account.`);
   const { valid, errorMessage } = tool.check(args);
   if (!valid) return refuse("wrong_input", `Nothing was done, because an input wasn't right: ${errorMessage}`);
   const began = Date.now();

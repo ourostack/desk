@@ -91,7 +91,7 @@ test("signing out everywhere or closing a desk works at once, for tokens and ref
   assert.equal((await sam.app.refresh(sam.tokens.refresh_token)).error, "invalid_grant");
   const again = await connect(service, who);
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 200);
-  await service.rows(`UPDATE accounts SET closed = 1 WHERE id = (SELECT account FROM ways_in WHERE person = '${who.oid}')`);
+  await service.rows(`UPDATE accounts SET closed = ${Date.now()} WHERE id = (SELECT account FROM ways_in WHERE person = '${who.oid}')`);
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 401);
   await assert.rejects(connect(service, who), /This desk is closed/);
 });
@@ -153,7 +153,7 @@ test("the same address by another way in is told about its desk, and gets neithe
   const page = await web.press(await web.visit((await client(service)).address), "Continue");
   assert.match(page.html, /You already have a desk/);
   service.ouro.person = mail;
-  const back = await web.press(page, "Sign in the other way");
+  const back = await web.press(await web.press(page, "Sign in the other way"), "Connect");
   assert.equal(`${back.left.origin}${back.left.pathname}`, CLAUDE);
   // Skipping the page doesn't help: the form without its button makes nothing.
   service.ouro.person = person("two-ways@example.com");
@@ -180,7 +180,8 @@ test("news is a number, once each, sent again until it arrives, and never about 
   service.ouro.newsDown = false;
   await service.tick();
   await service.tick();
-  const strangers = (await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 0"))[0].n;
+  // Someone who signed up and then deleted their desk still signed up.
+  const strangers = (await counts()).desk_made;
   assert.deepEqual(service.ouro.news.map(({ event, number }) => [event, number]), [[`${strangers} people have signed up`, strangers]]);
   assert.match(service.ouro.news[0].delivery, /^people-\d+$/);
   assert.deepEqual(Object.keys(service.ouro.news[0]).sort(), ["delivery", "event", "number", "what"]);

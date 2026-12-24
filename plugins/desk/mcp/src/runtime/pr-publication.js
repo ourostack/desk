@@ -128,6 +128,30 @@ const REPEAT_PUSH_MS = 330_000
 // GitHub lists at most 250 commits for one pull request, and checks that read a PR's commits fail past that.
 export const MAX_PR_COMMITS = 200
 
+// Compare whole-tree differences as NUL-delimited names: no pathspec setting
+// can reinterpret a name or make a comparison silently select nothing.
+function names(git, command, ...args) {
+  const read = git(["--no-replace-objects", command, "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", ...args])
+  if (read.status !== 0 || read.error || read.signal || read.stdout.includes("\uFFFD")) return null
+  if (!read.stdout) return []
+  return read.stdout.endsWith("\0") ? read.stdout.slice(0, -1).split("\0") : null
+}
+
+// Include both sides of a rename and paths restored to their starting bytes.
+export function batchPaths(git, base, head) {
+  return names(git, "log", "--format=", "--no-show-signature", "-m", `${base}..${head}`)
+}
+
+export function publishedChangesMatch(git, base, head, ...tips) {
+  const changes = batchPaths(git, base, head)
+  if (!changes?.length || !names(git, "diff-tree", "-r", base, head)?.length) return false
+  const touched = new Set(changes)
+  return tips.every(tip => {
+    const different = names(git, "diff-tree", "-r", "-t", head, tip)
+    return different !== null && !different.some(file => touched.has(file))
+  })
+}
+
 /** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it.
  *  A candidate more than MAX_PR_COMMITS ahead of `onto` goes up in ancestry-ordered batches, each its own pull request. */
 export function publishPullRequest(args) {
@@ -149,7 +173,7 @@ export function publishPullRequest(args) {
         candidate = commits[MAX_PR_COMMITS - 1]
       }
     }
-    const published = publishOne({ ...args, head: candidate, onto })
+    const published = publishOne({ ...args, head: candidate, onto, finalBatch: candidate === head })
     if (candidate === head) return published
     // publishOne only returns once the candidate is an ancestor of the upstream, so the next round starts strictly ahead of this one.
     onto = published.head
@@ -171,7 +195,7 @@ export function publicationClient({ repo, root, spawnGit }) {
   }
 }
 
-function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track }) {
+function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock = CLOCK, track, finalBatch }) {
   // Both candidates must be object ids: a head or base that was never read would build a branch name, and a command, with nothing in them.
   if (!OBJECT_ID.test(String(head)) || !OBJECT_ID.test(String(onto))) {
     throw Object.assign(new Error("Run it again: Desk has no readable commit to publish, so nothing was pushed"), { code: "pr_publication_run_it_again_desk_has_no", beforePush: true })
@@ -371,8 +395,20 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
     }
     const fetched = fetchUpstream({ git, upstream, timeout: 60_000, clock })
     if (fetched.status !== 0) throw Object.assign(new Error("Run it again: The PR merge could not be fetched for verification"), { code: "pr_publication_run_it_again_the_pr" })
-    const target = git(["rev-parse", upstream.tracking]).stdout.trim()
-    if (git(["merge-base", "--is-ancestor", head, target]).status !== 0) throw Object.assign(new Error("Run it again once the upstream has caught up: The candidate is not reachable from the actual remote upstream"), { code: "pr_publication_run_it_again_once_the" })
+    const read = git(["rev-parse", upstream.tracking])
+    const target = read.stdout.trim()
+    const ancestor = (from, to, flags = []) => {
+      const result = git([...flags, "merge-base", "--is-ancestor", from, to])
+      return result.error || result.signal ? null : result.status
+    }
+    const reachable = read.status === 0 && !read.error && OBJECT_ID.test(target) ? ancestor(head, target) : null
+    // A relay can squash the exact PR. Only the final batch may lack ancestry: the next batch
+    // needs its predecessor in the graph or it would publish those same commits forever.
+    const merge = pr.mergeCommit?.oid
+    const squashed = reachable === 1 && finalBatch && pr.state === "MERGED" && OBJECT_ID.test(merge) &&
+      [[onto, head], [onto, merge], [merge, target]].every(([from, to]) => ancestor(from, to, ["--no-replace-objects"]) === 0) &&
+      publishedChangesMatch(git, onto, head, merge, target)
+    if (reachable !== 0 && !squashed) throw Object.assign(new Error("Check the pull request and the fetched upstream branch before retrying: the saved commit is not reachable in the verified history and no matching squash merge was confirmed"), { code: "pr_publication_run_it_again_once_the" })
     receipt.merge ??= pr.mergeCommit?.oid ?? target
     // The merge is done with the branch; a failed delete only leaves it behind.
     try { gh(["api", "--hostname", repo.host, "--method", "DELETE", `repos/${repo.name}/git/refs/heads/${branch}`], false) } catch { /* best effort */ }

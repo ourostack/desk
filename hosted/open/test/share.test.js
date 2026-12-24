@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
@@ -127,6 +127,27 @@ test("an invitation works once, can be cancelled, and ends when someone is remov
   const kit = await connect(service, kitIs);
   assert.match((await kit.search()).text, /desk is empty/);
   assert.equal((await web.visit(page)).status, 404);
+});
+
+test("a space left open on a shared computer asks for a sign-in before anything in it changes", async () => {
+  const samIs = person();
+  const sam = await connect(service, samIs);
+  const { web, page } = await open(await trip(sam), samIs);
+  // The same browser, eleven minutes after signing in.
+  const [[name, value]] = [...web.cookies].filter(([one]) => one === "__Host-desk-person");
+  const [account, since] = value.split(".");
+  const earlier = `${account}.${since - 11 * 60_000}`;
+  const old = () => web.cookies.set(name, `${earlier}.${createHmac("sha256", "made-up-key").update(`page ${earlier}`).digest("hex")}`);
+  old();
+  assert.match((await web.visit(page.address)).html, /Erase/, "it still shows who is in it");
+  service.ouro.person = person();
+  for (const [label, happened] of [["Make a link", /Send them this link/], ["Erase", /notes are erased/]]) {
+    old();
+    assert.doesNotMatch((await web.press(page, label, { name: "Sam" })).html, happened);
+  }
+  old();
+  service.ouro.person = samIs;
+  assert.match((await web.press(page, "Erase")).html, /press what you wanted once more[\s\S]*Only you are in it/, "Sam signs in and is back on the page");
 });
 
 test("a space passes on when its keeper leaves, and is erased when the last one does", async () => {

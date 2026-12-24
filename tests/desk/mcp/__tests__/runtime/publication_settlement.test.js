@@ -560,6 +560,29 @@ test("session sync schedules settlement for unconflicted saves stuck past ten mi
   assert.equal(scheduled.length, 1, "a save already marked with a content conflict does not respawn workers on every sync")
 })
 
+test("a pending PR recorded without its source head can settle without another PR (#3229)", async () => {
+  const { origin, desk, env } = await world("legacy-source")
+  await appendTo(desk, "- local save", "save")
+  const head = git(desk, ["rev-parse", "HEAD"])
+  const options = { pending: true }
+  const gh = pinnedBaseGh(origin, options)
+  let retries = 0
+  const clock = { sleep: async ms => {
+    if (ms !== 1) return
+    const { publication } = readSyncStatus({ root: desk, env })
+    if (++retries === 1) updateSyncStatus(desk, env, { publication: { ...publication, source_head: undefined } })
+    else {
+      assert.equal(publication.source_head, head)
+      options.pending = false
+    }
+  } }
+  const result = await runPushWorker({ root: desk, env, spawnGit: gh, debounceMs: 0, retryDelaysMs: [1],
+    publicationClock: clockOf(), clock, fileProblem: () => assert.fail("pending checks are not a Desk defect") })
+  assert.equal(result.result, "ok")
+  assert.equal(gh.prs.size, 1)
+  assert.match(git(origin, ["show", "main:log.md"]), /local save/u)
+})
+
 test("queued local commits wait for the active pending PR without spawning duplicates, use short pending-check sleeps, and drain immediately on merge (#2683)", async () => {
   const { origin, desk, env } = await world("worker-queued-drain")
   await fs.writeFile(path.join(desk, "first.md"), "first\n")

@@ -6,6 +6,7 @@ import { callMe, invite, invitedTo, join, spacesOf, takeOut, uninvite, waiting }
 const signInAgain = (address, label) => form(address, [], button(label, "again", true));
 const nothing = (address) => show("Nothing here", `<p>There's no shared space at this address, or you aren't in it.</p>${address ? `<p>You may be in it with the other way you sign in, Apple or your email.</p>${signInAgain(address, "Sign in the other way")}` : ""}`, { status: 404 });
 const used = (address) => show("This link doesn't work any more", `<p>An invitation works once, for a week, and someone can cancel it. Ask them for a new link.</p>${address ? `<p>If you're the one who used it, sign in to open what's shared.</p>${signInAgain(address, "Sign in")}` : ""}`, { status: 410 });
+const AGAIN = `<p class="ouro-lede">You're signed in again. Nothing has changed yet, so press what you wanted once more.</p>`;
 const back = (handle, label) => `<a class="ouro-button ouro-button-secondary" href="/spaces/${handle}">${label}</a>`;
 const nameField = (name) => `<p><label for="name">Your name, as the people here will see it</label></p><p><input class="ouro-field ouro-focus-ring" id="name" name="name" value="${escapeHtml(name ?? "")}" maxlength="40" autocomplete="name" required></p>`;
 
@@ -17,32 +18,34 @@ export async function people(request, env) {
   // A form on someone else's site can't press our buttons.
   if (post && request.headers.get("origin") !== origin) return nothing();
   const fields = post ? await request.formData() : null;
-  const account = await whoIsHere(request, env);
-  return place === "join" ? joining(env, account, key, fields) : space(env, account, key, fields, searchParams.has("joined"));
+  // These pages can have been left open on a computer other people use, so changing who is in a space needs a sign-in from the last few minutes.
+  const account = await whoIsHere(request, env, fields ? 600 : undefined);
+  return place === "join" ? joining(env, account, key, fields, searchParams.has("signed")) : space(env, account, key, fields, searchParams);
 }
 
-async function joining(env, account, invitation, fields) {
+async function joining(env, account, invitation, fields, signed) {
   const invited = await invitedTo(env, invitation);
   if (!invited) return used();
   const address = `/join/${invitation}`;
-  if (fields?.has("again")) return toSignIn(env, null, undefined, address);
+  if (fields?.has("again")) return toSignIn(env, null, undefined, address, { prompt: "login" });
   if (account && (await spacesOf(env, account)).some(({ id }) => id === invited.id)) return go(`/spaces/${invited.handle}${fields ? "?joined" : ""}`);
   if (invited.used) return used(address);
   // Opening the link does nothing by itself, because messaging apps open it to show a preview.
   if (!account && !fields) return show(`${invited.from ?? "Someone"} is sharing ${invited.title} with you`, `<p>It's a set of notes you can both read and add to, by asking Claude.</p><p>You'll need Claude, and a free account works. Sign in here with Apple or your email, and you'll get a private desk of your own too.</p>${form(address, [], button("Continue"))}`);
-  if (!account) return toSignIn(env, null, undefined, address);
+  // They were on the last page, so they have an account.
+  if (!account) return fields.has("name") ? toSignIn(env, null, undefined, `${address}?signed`, { prompt: "login" }) : toSignIn(env, null, undefined, address);
   const name = String(fields?.get("name") ?? "");
   if (name && (await callMe(env, account, name))) {
     if (await join(env, account, invitation)) return go(`/spaces/${invited.handle}?joined`);
     // Someone used it meanwhile: this person, when they pressed twice.
     return (await spacesOf(env, account)).some(({ id }) => id === invited.id) ? go(`/spaces/${invited.handle}?joined`) : used(address);
   }
-  return show(`Join ${invited.title}`, `<p>Everyone in it can read what's there and change it. The rest of your desk stays private.</p>${form(address, [], button("Join"), nameField(account.name))}`);
+  return show(`Join ${invited.title}`, `${signed ? AGAIN : ""}<p>Everyone in it can read what's there and change it. The rest of your desk stays private.</p>${form(address, [], button("Join"), nameField(account.name))}`);
 }
 
-async function space(env, account, handle, fields, joined) {
+async function space(env, account, handle, fields, arrived) {
   const address = `/spaces/${handle}`;
-  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, address);
+  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, fields && !fields.has("again") ? `${address}?signed` : address, { prompt: account || fields ? "login" : "create" });
   const here = (await spacesOf(env, account)).find((one) => one.handle === handle);
   if (!here) return nothing(address);
   const keeper = here.keeper === account.id;
@@ -66,17 +69,18 @@ async function space(env, account, handle, fields, joined) {
     const now = (await spacesOf(env, account)).find(({ id }) => id === here.id);
     return now ? askFirst(now, now.people.find(({ you }) => you)) : nothing();
   }
-  return whoIsIn(env, account, here, { address, keeper, joined });
+  return whoIsIn(env, account, here, { address, keeper, joined: arrived.has("joined"), signed: arrived.has("signed") });
 }
 
-async function whoIsIn(env, account, here, { address, keeper, joined }) {
+async function whoIsIn(env, account, here, { address, keeper, joined, signed }) {
   const alone = here.people.length === 1;
   const unused = keeper ? await waiting(env, here) : 0;
   const row = ({ account: id, name, you, keeper: kept }) =>
     `<li class="ouro-list-row"><span class="ouro-list-words"><span>${escapeHtml(you ? (account.name ? `${account.name} (you)` : "You") : name)}</span>${kept && !alone ? "<span>Can invite and remove people</span>" : ""}</span>${you || keeper ? form(address, [["out", id]], button(you ? (alone ? "Erase" : "Leave") : `Remove ${name}`, "", true)) : ""}</li>`;
   return show(
     here.title,
-    (joined ? `<p class="ouro-lede">You're in. Add Desk to Claude, then ask it “What's in ${escapeHtml(here.title)}?”</p>${addToClaude(env, true)}<p>${ALWAYS_ALLOW}</p><p>${ONE_CONNECTOR}</p>` : "") +
+    (signed ? AGAIN : "") +
+      (joined ? `<p class="ouro-lede">You're in. Add Desk to Claude, then ask it “What's in ${escapeHtml(here.title)}?”</p>${addToClaude(env, true)}<p>${ALWAYS_ALLOW}</p><p>${ONE_CONNECTOR}</p>` : "") +
       `<h2>${alone ? "Only you are in it" : "Who's in it"}</h2><ul class="ouro-list">${here.people.map(row).join("")}</ul>` +
       (keeper
         ? `<h2>Invite someone</h2><p>Share only with people you trust. Everyone here can read and change these notes, and what they write is read by your Claude too.</p>` +

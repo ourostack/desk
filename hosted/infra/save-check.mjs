@@ -56,7 +56,7 @@ async function ask(url, options) {
 // container that doesn't start fails at once.
 async function rightVersion(url, headers) {
   const { origin } = new URL(url);
-  for (const until = Date.now() + 300_000; ; await pause(5_000)) {
+  for (const until = Date.now() + 600_000; ; await pause(5_000)) {
     const wanted = args[args.indexOf("--version") + 1 || args.length] ?? (await fetch(origin, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
     const answer = await ask(url, { headers, signal: AbortSignal.timeout(120_000) });
     if (answer.status >= 500) throw new Error(`the container did not start: HTTP ${answer.status}`);
