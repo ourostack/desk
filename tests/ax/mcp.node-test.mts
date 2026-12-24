@@ -60,6 +60,12 @@ test("a card from the sidecar is the door's card, and its codes count as raised 
   assert.equal(doors.find((d) => d.id === "mcp:desk_search")!.card, null);
 });
 
+test("a server named in its cards goes into its doors' ids, so two servers can use one tool name", async () => {
+  const { doors, errors } = await walk(options("tool-names.js", { cards: at("named-cards.json"), handlers: [at("handlers")] }));
+  assert.deepEqual(errors, []);
+  assert.deepEqual(doors.map((d) => [d.id, d.name, d.card?.group]), [["mcp:open task_create", "task_create", "desk-tasks"], ["mcp:open desk_search", "desk_search", undefined]]);
+});
+
 test("a code written in upper snake case counts as raised, as desk-web writes its codes and serves them lowercased", async () => {
   const { doors, errors } = await walk(options("catalog.json", { cards: at("web-cards.json"), handlers: [at("web-handlers")] }));
   assert.deepEqual(errors, []);

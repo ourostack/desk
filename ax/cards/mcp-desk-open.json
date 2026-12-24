@@ -1,0 +1,88 @@
+{
+  "server": "open",
+  "errors": [
+    {
+      "code": "unknown-door",
+      "means": "The service has only desk_save and desk_search, and the name called is neither.",
+      "fix": "Call desk_save or desk_search."
+    }
+  ],
+  "doors": [
+    {
+      "id": "mcp:open desk_save",
+      "group": "desk-open-notes",
+      "when": "A person asks their Claude to remember, change or forget something on their private hosted desk at my.ouro.bot",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "needs-version",
+          "means": "A change or removal came without the note's name and version, so nothing changed.",
+          "fix": "Call desk_search for the note, then desk_save again with the note and version it gives."
+        },
+        {
+          "code": "needs-text",
+          "means": "The note had no text, so nothing was saved.",
+          "fix": "Call desk_save again with the whole note in text."
+        },
+        {
+          "code": "needs-title",
+          "means": "A new note had no title, so nothing was saved.",
+          "fix": "Call desk_save again with a few plain words in title."
+        },
+        {
+          "code": "wrong-input",
+          "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
+          "fix": "Correct the input the reply names, then call again."
+        },
+        {
+          "code": "note-changed",
+          "means": "Another chat changed the note after it was read, so nothing changed; the reply has the note as it is now.",
+          "fix": "Make the change to the text in the reply and call desk_save with the version it gives."
+        },
+        {
+          "code": "note-missing",
+          "means": "No note on this person's desk has the name given; the reply lists the newest ones.",
+          "fix": "Pick the note from the list in the reply, or call desk_search with a few words."
+        },
+        {
+          "code": "save-waiting",
+          "means": "The note is on the desk, but its second copy didn't go through, so it isn't safely saved yet.",
+          "fix": "Tell the person it is still being saved. The service retries by itself, so don't save it again."
+        },
+        {
+          "code": "desk-full",
+          "means": "The desk holds as much as it can, so nothing was saved.",
+          "fix": "Tell the person their desk is full and that everything on it can still be found."
+        },
+        {
+          "code": "save-failed",
+          "means": "Something failed inside the service, so the note may or may not be saved.",
+          "fix": "Look for the note with desk_search before saving it again."
+        }
+      ]
+    },
+    {
+      "id": "mcp:open desk_search",
+      "group": "desk-open-notes",
+      "when": "A person asks their Claude about something they may have saved on their private hosted desk at my.ouro.bot in an earlier chat",
+      "effect": "read",
+      "errors": [
+        {
+          "code": "wrong-input",
+          "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
+          "fix": "Correct the input the reply names, then call again."
+        },
+        {
+          "code": "note-missing",
+          "means": "No note on this person's desk has the name given; the reply lists the newest ones.",
+          "fix": "Pick the note from the list in the reply, or call desk_search with a few words."
+        },
+        {
+          "code": "search-failed",
+          "means": "Something failed inside the service, so nothing was searched.",
+          "fix": "Call desk_search once more; if it fails again, tell the person their desk can't be read just now."
+        }
+      ]
+    }
+  ]
+}

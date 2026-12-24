@@ -131,7 +131,7 @@ export function createIdTokenVerifier({ issuer, clientId, tenantId, jwksUri, fet
       if (!(typeof payload.iat === "number" && payload.iat <= nowSec + SKEW_SEC)) throw new IdTokenError("claim_iat");
       if (!sameText(payload.nonce, nonce)) throw new IdTokenError("claim_nonce");
       if (typeof payload.oid !== "string" || payload.oid === "") throw new IdTokenError("claim_oid");
-      return { tid: payload.tid, oid: payload.oid, name: typeof payload.name === "string" ? payload.name : null };
+      return { tid: payload.tid, oid: payload.oid, name: typeof payload.name === "string" ? payload.name : null, email: typeof payload.email === "string" ? payload.email : null };
     },
   };
 }

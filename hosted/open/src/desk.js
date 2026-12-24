@@ -1,0 +1,270 @@
+// One person's desk: their notes, ready to search, and their whole Git repository, in one Durable Object. Every save is a commit, and it
+// counts as saved once the desk's own repository in Cloudflare Artifacts has it too.
+import { DurableObject } from "cloudflare:workers";
+import git from "isomorphic-git";
+import { openRepo } from "./repo.js";
+
+// Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23).
+export const FULL = 50_000_000;
+const FOLDER = "notes/";
+const RETRY = 60_000;
+const WHOLE = 5;
+const LISTED = 100;
+const REPLY = 60_000;
+
+const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
+const versionOf = async (content) => (await blobOf(content)).slice(0, 12);
+const titleOf = (content) => /^#\s+(.+)$/m.exec(content)?.[1].trim() ?? content.trim().split("\n")[0].slice(0, 80);
+const slugOf = (title) => title.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60).replace(/-$/, "").normalize("NFC") || "note";
+const month = () => new Date().toISOString().slice(0, 7);
+
+// The note's whole file. Its title is its first line.
+function contentOf(text, title, old) {
+  let body = text.trim();
+  const heading = /^#\s+(.+)/.exec(body)?.[1].trim();
+  const wanted = title?.replace(/\s+/g, " ").trim() || heading || old?.title;
+  if (heading && heading === old?.title && wanted !== heading) body = body.slice(body.indexOf("\n") + 1 || body.length).trim();
+  return `${!wanted || wanted === heading ? body : `# ${wanted}\n\n${body}`}\n`;
+}
+
+// Writing without spaces between its words is indexed as one long word, so it is matched by its pairs of letters.
+const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
+const pairsOf = (terms) => terms.filter((term) => UNSPACED.test(term)).flatMap((term) => { const letters = [...term]; return letters.length < 3 ? [term] : letters.slice(1).map((letter, at) => letters[at] + letter); }).slice(0, 30);
+
+export class Desk extends DurableObject {
+  #line = Promise.resolve();
+  #token = null;
+
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL)");
+    this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
+    // Notes the repository didn't have when this store was filled from it again, until they are committed on top.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)");
+    this.repo = openRepo(this.sql);
+    if (ctx.id.name && !this.#fact("name")) this.#fact("name", ctx.id.name);
+  }
+
+  /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, stale, missing or full. */
+  save(change) { return this.#next(() => this.#save(change)); }
+
+  /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet. */
+  async search({ words = "", note, known }) {
+    // A save that is being sent doesn't hold this up.
+    if (this.#fact("open") === null || this.#fact("indexed") !== (await this.repo.head()) || (known && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
+    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC")), unsent: this.#fact("sent") !== this.#fact("indexed") };
+  }
+
+  #find(words, note) {
+    const total = this.sql.exec("SELECT count(*) AS n FROM notes").one().n;
+    if (note) {
+      const found = this.#note(note);
+      return found ? { state: "found", notes: [found], others: [], total } : { state: "missing", notes: [], others: this.#names(), total };
+    }
+    const terms = words.match(/[\p{L}\p{N}]+/gu)?.slice(0, 30) ?? [];
+    let found = terms.length
+      ? this.sql.exec("SELECT notes.name, notes.title, notes.body, notes.version FROM words JOIN notes ON notes.id = words.rowid WHERE words MATCH ? ORDER BY bm25(words, 4, 1) LIMIT 30", terms.map((term) => `"${term}"`).join(" OR ")).toArray()
+      : [];
+    const pairs = pairsOf(terms);
+    if (pairs.length) {
+      const names = new Set(found.map(({ name }) => name));
+      found = [...found, ...this.sql.exec(`SELECT name, title, body, version, ${pairs.map(() => "(instr(body, ?) > 0)").join(" + ")} AS hits FROM notes WHERE hits > 0 ORDER BY hits DESC, id DESC LIMIT 30`, ...pairs).toArray().filter(({ name }) => !names.has(name))];
+    }
+    let room = REPLY;
+    const notes = found.filter(({ body }, at) => at < WHOLE && ((room -= body.length) > 0 || at === 0));
+    if (notes.length) return { state: "found", notes, others: found.filter((one) => !notes.includes(one)).map(({ name, title }) => ({ name, title })), total };
+    return { state: terms.length ? "nothing" : "listed", notes: [], others: this.#names(), total };
+  }
+
+  /** Sends what the repository doesn't have yet, again and again until it does. */
+  async alarm() {
+    await this.#next(async () => {
+      // Set before trying, so that no failure ends the tries; #send clears it once everything is sent.
+      await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
+      await this.#ready();
+      await this.#send();
+    });
+  }
+
+  // One at a time: two chats saving together would otherwise build on the same commit and lose one of them.
+  #next(work) {
+    const turn = this.#line.then(work);
+    this.#line = turn.catch(() => {});
+    return turn;
+  }
+
+  #fact(name, value) {
+    if (value === undefined) return this.sql.exec("SELECT value FROM facts WHERE name = ?", name).toArray()[0]?.value ?? null;
+    this.sql.exec("INSERT OR REPLACE INTO facts VALUES (?, ?)", name, value);
+  }
+
+  #note = (name) => this.sql.exec("SELECT name, title, body, version FROM notes WHERE name = ?", name).toArray()[0];
+  #names = () => this.sql.exec("SELECT name, title FROM notes ORDER BY id DESC LIMIT ?", LISTED).toArray();
+
+  async #save({ title, text, note, version, forget, known }) {
+    note = note?.normalize("NFC");
+    await this.#ready(known);
+    const old = note && this.#note(note);
+    if (note && !old) return { state: "missing", others: this.#names() };
+    if (old && old.version !== version) return { state: "stale", note: old };
+    if (!forget && this.sql.databaseSize >= FULL) return { state: "full" };
+
+    let content = null;
+    if (!forget) {
+      content = contentOf(text, title, old);
+      const same = this.sql.exec("SELECT name, version FROM notes WHERE version = ? AND body = ?", await versionOf(content), content).toArray()[0];
+      if (same) return { state: this.#fact("sent") === (await this.repo.head()) ? "same" : "waiting", name: same.name, version: same.version };
+    }
+    const name = old?.name ?? this.#free(`${month()}/${slugOf(title ?? titleOf(text))}`);
+    // Set before the commit, so a restart at any point after it still sends it.
+    await this.ctx.storage.setAlarm(Date.now() + RETRY);
+    const commit = () => this.repo.commit([{ path: `${FOLDER}${name}.md`, content }], `${forget ? "Forget" : old ? "Change" : "Save"} ${name}`);
+    const head = await commit().catch(async (error) => {
+      if (!(await this.#mend(error))) throw error;
+      return commit();
+    });
+    const saved = content && { name, title: titleOf(content), body: content, version: await versionOf(content) };
+    this.ctx.storage.transactionSync(() => {
+      this.#index(name, saved);
+      this.#fact("indexed", head);
+    });
+    const sent = await this.#send();
+    // The repository had a newer one, which stays until they have seen it.
+    if (forget && this.#note(name)) return { state: "stale", note: this.#note(name) };
+    // Joining a repository that had moved on can have given the note another name.
+    const kept = saved && this.sql.exec("SELECT name FROM notes WHERE version = ? AND body = ? ORDER BY name = ? DESC", saved.version, content, name).toArray()[0];
+    return { state: sent ? "saved" : "waiting", name: kept?.name ?? name, version: saved?.version, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
+  }
+
+  #free(name, taken = (one) => this.#note(one)) {
+    for (let at = 1; ; at += 1) {
+      const free = at === 1 ? name : `${name}-${at}`;
+      if (!taken(free)) return free;
+    }
+  }
+
+  // `note` null takes it out of search.
+  #index(name, note) {
+    const old = this.sql.exec("SELECT id, title, body FROM notes WHERE name = ?", name).toArray()[0];
+    if (old) {
+      this.sql.exec("INSERT INTO words (words, rowid, title, body) VALUES ('delete', ?, ?, ?)", old.id, old.title, old.body);
+      this.sql.exec("DELETE FROM notes WHERE id = ?", old.id);
+    }
+    if (!note) return;
+    const { id } = this.sql.exec("INSERT INTO notes (name, title, body, version) VALUES (?, ?, ?, ?) RETURNING id", name, note.title, note.body, note.version).one();
+    this.sql.exec("INSERT INTO words (rowid, title, body) VALUES (?, ?, ?)", id, note.title, note.body);
+  }
+
+  async #ready(known) {
+    // A store with nothing in it is a new desk, or one that was lost: its repository says which. Failing to ask is an error, never "new".
+    if (this.#fact("open") === null || (this.#fact("sent") !== null && !(await this.repo.head()))) await this.#restore();
+    if (known && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());
+    const head = await this.repo.head();
+    if (head && this.#fact("indexed") !== head) await this.#reindex(head);
+  }
+
+  async #reindex(head) {
+    this.#fact("indexed", "");
+    this.sql.exec("INSERT INTO words (words) VALUES ('delete-all')");
+    this.sql.exec("DELETE FROM notes");
+    // One at a time, so a large desk never sits in memory whole.
+    for (const [path, oid] of await this.repo.files(head)) {
+      if (!path.startsWith(FOLDER)) continue;
+      const body = await this.repo.read(oid);
+      this.#index(path.slice(FOLDER.length, -3), { title: titleOf(body), body, version: oid.slice(0, 12) });
+    }
+    this.#fact("indexed", head);
+  }
+
+  // Takes a damaged store's objects from the repository again, when the repository has every commit. True when that was done.
+  async #mend(error) {
+    if (error?.code !== "NotFoundError" || this.#fact("sent") !== (await this.repo.head())) return false;
+    await this.#restore();
+    return true;
+  }
+
+  async #restore() {
+    const remote = await this.#remote();
+    // Open again only when all of it is done (in #carry), so an interruption anywhere starts it over.
+    this.#fact("open", null);
+    this.repo.clear();
+    await this.repo.init();
+    const head = await this.repo.restore(remote);
+    if (head) this.#fact("sent", head);
+    await this.#carry();
+  }
+
+  // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the notes only this store has on top.
+  async #rejoin() {
+    const [before, now] = [await this.repo.files(this.#fact("sent")), await this.repo.files(await this.repo.head())];
+    for (const path of new Set([...before.keys(), ...now.keys()])) {
+      const [was, is] = [before.get(path), now.get(path)];
+      if (was !== is) this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was ?? null, is ? await this.repo.read(is) : null);
+    }
+    await this.#restore();
+    await this.#ready();
+  }
+
+  async #carry() {
+    const carried = this.sql.exec("SELECT path, was, content FROM carried").toArray();
+    if (!carried.length) return this.#fact("open", "1");
+    const there = await this.repo.files(await this.repo.head());
+    const files = [];
+    const keep = async (path, content) => {
+      files.push({ path, content });
+      if (content !== null) there.set(path, await blobOf(content));
+    };
+    for (const { path, was, content } of carried) {
+      const now = there.get(path) ?? null;
+      if (now === (content === null ? null : await blobOf(content))) continue;
+      if (now === was) await keep(path, content);
+      // Changed in both: the other one stays, and this one is kept beside it.
+      else if (content !== null) await keep(`${this.#free(path.slice(0, -3), (one) => there.has(`${one}.md`))}.md`, content);
+    }
+    if (files.length) await this.repo.commit(files, "Keep notes the repository didn't have");
+    // Together: open without them carried, or carried and not open, would lose them.
+    this.ctx.storage.transactionSync(() => {
+      this.#fact("open", "1");
+      this.sql.exec("DELETE FROM carried");
+    });
+  }
+
+  // Where this desk's repository is and a key to it, both good for an hour. It is made when the desk is first used.
+  async #remote() {
+    if (this.#token?.until > Date.now()) return this.#token;
+    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("Artifacts took too long")), 20_000));
+    return (this.#token = await Promise.race([this.#open(), late]));
+  }
+
+  async #open() {
+    const { ARTIFACTS } = this.env;
+    const name = `desk-${this.#fact("name")}`;
+    const open = () => ARTIFACTS.get(name);
+    // Creating one that exists is refused, so an outage here can't start a desk's history again.
+    const repo = await open().catch(async () => { await ARTIFACTS.create(name); return open(); });
+    const [{ remote }, { plaintext }] = await Promise.all([repo.info(), repo.createToken("write", 3600)]);
+    return { url: remote, token: plaintext, until: Date.now() + 3_000_000 };
+  }
+
+  // True when the repository has every commit.
+  async #send() {
+    const head = await this.repo.head();
+    if (this.#fact("sent") !== head) {
+      const push = async () => this.#fact("sent", await this.repo.push(await this.#remote(), { from: this.#fact("sent") }));
+      try {
+        await push().catch(async (error) => {
+          if (error?.code !== "PushRejectedError") throw error;
+          await this.#rejoin();
+          await push();
+        });
+      } catch {
+        this.#token = null;
+        return false;
+      }
+    }
+    await this.ctx.storage.deleteAlarm();
+    return true;
+  }
+}

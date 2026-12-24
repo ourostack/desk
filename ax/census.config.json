@@ -10,6 +10,7 @@
   "sources": [
     { "walker": "desk-mcp", "module": "plugins/desk/mcp/src/tool-names.js", "source": "plugins/desk/mcp/src/tool-names.js", "cards": "ax/cards/mcp-desk.json", "handlers": ["plugins/desk/mcp/src"] },
     { "walker": "desk-mcp", "module": "plugins/desk/mcp/web-catalog.json", "source": "plugins/desk/mcp/web-catalog.json", "cards": "ax/cards/mcp-desk-web.json", "handlers": ["plugins/desk/mcp/web.cjs", "plugins/desk/mcp/web-auth.cjs", "plugins/desk/mcp/web-browser-discovery.cjs", "plugins/desk/mcp/web-launch.cjs"] },
+    { "walker": "desk-mcp", "module": "hosted/open/src/generated/mcp.json", "source": "hosted/open/src/generated/mcp.json", "cards": "ax/cards/mcp-desk-open.json", "handlers": ["hosted/open/src"] },
     { "walker": "desk-cli", "module": "", "source": "plugins", "cards": "ax/cards/cli-plugins.json" },
     { "walker": "desk-cli", "module": "", "source": "hosted", "cards": "ax/cards/cli-hosted.json" },
     { "walker": "desk-skills", "module": "", "source": "plugins", "cards": "ax/cards/skills.json" },
@@ -70,6 +71,7 @@
     {"id": "desk-mcp-records", "when": "Desk's MCP tools that log friction and lessons, commit hand-written desk files, and leave Crew teammates notes"},
     {"id": "desk-mcp-reads", "when": "Desk's MCP tools that search the desk by words or meaning and read its skills, changing nothing"},
     {"id": "desk-mcp-health", "when": "Desk's MCP tools that report whether the session's desk is ready and diagnose or repair the runtime"},
+    {"id": "desk-open-notes", "when": "The two tools a person's own Claude gets from my.ouro.bot, to keep notes on their private hosted desk and find them later"},
     {"id": "desk-web-browser", "when": "Desk's headless browser tools: open a throwaway or profile-copy Edge or Chrome for one agent and drive its pages"},
     {"id": "desk-mcp-improvement", "when": "Desk's MCP tools that open, claim and finish improvement cards kept in the desk's _meta/improvement folder"}
   ],
