@@ -2,7 +2,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -118,6 +118,15 @@ export async function startService({ signUps = "open" } = {}) {
         if (theirs) change(db);
         return theirs;
       }),
+    /** Keeps every desk's store as it is now, and returns what puts them back to it. The service must be stopped for both. */
+    keepStores() {
+      const [stores, kept] = [join(store, "v3/do"), join(store, "kept")];
+      cpSync(stores, kept, { recursive: true });
+      return () => {
+        rmSync(stores, { recursive: true });
+        cpSync(kept, stores, { recursive: true });
+      };
+    },
     async close() {
       await stop();
       ouro.server.close();
@@ -178,7 +187,7 @@ export async function connect(service, who) {
   const web = browser(service);
   service.ouro.person = who;
   let page = await web.press(await web.visit(app.address), "Continue");
-  if (page.html) page = await web.press(page, "Make my desk");
+  if (page.html?.includes("Make my desk")) page = await web.press(page, "Make my desk");
   if (!page.left) throw new Error(`Not connected: ${page.html}`);
   const tokens = await app.exchange(page.left.searchParams.get("code"));
   const call = async (name, args) => {

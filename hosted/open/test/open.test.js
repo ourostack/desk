@@ -93,12 +93,15 @@ test("signing out everywhere or closing a desk works at once, for tokens and ref
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 200);
   await service.rows(`UPDATE accounts SET closed = 1 WHERE id = (SELECT account FROM ways_in WHERE person = '${who.oid}')`);
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 401);
+  await assert.rejects(connect(service, who), /This desk is closed/);
 });
 
 test("a sign-in goes only to Claude's own address", async () => {
-  const web = browser(service);
-  const page = await web.visit((await client(service, "https://claude.ai.example.com/api/mcp/auth_callback")).address);
-  assert.equal(page.status, 400);
+  const other = encodeURIComponent("https://claude.ai.example.com/api/mcp/auth_callback");
+  assert.match((await client(service, decodeURIComponent(other))).address, /client_id=undefined/, "no such app can register");
+  const { address } = await client(service);
+  const page = await browser(service).visit(address.replace(/redirect_uri=[^&]+/, `redirect_uri=${other}`));
+  assert.notEqual(page.status, 200);
   assert.doesNotMatch(page.html, /<form/);
 });
 
@@ -220,6 +223,44 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   assert.match((await sam.save({ title: "Later", text: "still works" })).text, /^Saved\./);
 });
 
+test("a desk put back to an earlier day takes what its repository has, and keeps what is new", async () => {
+  const sam = await connect(service, person());
+  const trip = await sam.save({ title: "Trip", text: "Pack the axolotl." });
+  await service.stop();
+  const putBack = service.keepStores();
+  await service.start();
+  await sam.save({ note: trip.note, version: trip.version, text: "Pack the axolotl and a towel." });
+  await sam.save({ title: "Later", text: "Saved after the copy was taken." });
+  await service.stop();
+  putBack();
+  await service.start();
+  const old = await sam.search({ words: "axolotl" });
+  const both = await sam.save({ note: old.note, version: old.version, text: "Pack the axolotl and a hat." });
+  assert.match(both.text, /^Saved\./);
+  assert.notEqual(both.note, trip.note, "the note changed in both places is kept twice");
+  const found = (await sam.search({ words: "axolotl later" })).text;
+  for (const words of ["and a towel", "and a hat", "after the copy was taken"]) assert.ok(found.includes(words), words);
+  assert.match((await sam.save({ title: "Next", text: "Goes on as before." })).text, /^Saved\./);
+  assert.match((await sam.search()).text, /All 4 of their notes/);
+});
+
+test("notes are found in writing without spaces, and by a name typed either way", async () => {
+  const sam = await connect(service, person());
+  await sam.save({ title: "备用钥匙", text: "备用钥匙在小王家" });
+  assert.match((await sam.search({ words: "钥匙在哪里" })).text, /小王家/);
+  const { note, version } = await sam.save({ title: "여분 열쇠", text: "열쇠는 민수에게 있다" });
+  assert.equal(note, note.normalize("NFC"));
+  assert.match((await sam.save({ note: note.normalize("NFD"), version, forget: true })).text, /^Removed/);
+});
+
+test("a note's title is the one it was given", async () => {
+  const sam = await connect(service, person());
+  const { note, version } = await sam.save({ title: "Spare key", text: "# Keys\nWith Jo." });
+  assert.match((await sam.search({ note })).text, /# Spare key\n\n# Keys/);
+  await sam.save({ note, version, title: "House key", text: "# Spare key\n\nWith Pat." });
+  assert.match((await sam.search({ note })).text, /# House key\n\nWith Pat\./);
+});
+
 test("a save the repository didn't take is not called saved, and is sent later", async () => {
   const sam = await connect(service, person());
   await sam.save(key);
@@ -229,6 +270,7 @@ test("a save the repository didn't take is not called saved, and is sent later",
   const late = await sam.save({ title: "Late", text: "wombat" }).finally(() => { for (const folder of folders) chmodSync(folder, 0o700); });
   assert.ok(late.isError && /isn't safely saved yet/.test(late.text), late.text);
   assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /isn't safely saved yet/);
+  assert.match((await sam.search({ words: "wombat" })).text, /isn't safely saved yet/);
   assert.match((await sam.save({ title: "Next", text: "sends both" })).text, /^Saved\./);
   assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /Already saved/);
   assert.equal((await counts()).save_waiting, 2);

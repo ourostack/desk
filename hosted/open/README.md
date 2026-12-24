@@ -6,9 +6,9 @@ It is one Cloudflare Worker, separate from the gateway at `desk.ouro.bot`.
 
 - **Sign-in** ([src/signin.js](src/signin.js)). `@cloudflare/workers-oauth-provider` is the sign-in Claude talks to. Who the person is comes from Ouro's shared sign-in (Microsoft Entra). A sign-in is tied to the browser that started it and works once, and its result is sent only to an address in `CALLBACKS`.
 - **Tools** ([src/desk.actions.mts](src/desk.actions.mts), [src/tools.js](src/tools.js)). `desk_save` and `desk_search`. After changing the declarations, run `npm run actions`.
-- **A desk** ([src/desk.js](src/desk.js)). One Durable Object for each account holds its notes, a word index and its whole Git repository. A save is a commit, and is called saved once Cloudflare Artifacts, which keeps the second copy, has it. A damaged or lost desk rebuilds itself from that copy.
+- **A desk** ([src/desk.js](src/desk.js)). One Durable Object for each account holds its notes, a word index and its whole Git repository. A save is a commit, and is called saved once Cloudflare Artifacts, which keeps the second copy, has it. A damaged, lost or rolled-back desk rebuilds itself from that copy, with any notes it hadn't sent yet on top.
 - **Accounts and counts** ([src/accounts.js](src/accounts.js), [migrations](migrations)). Counts are a day, a name and a number. No note, title or address is ever stored there, and addresses are kept only as codes made with `KEY`.
-- **News** ([src/news.js](src/news.js)). Every five minutes the Worker sends word of new milestones: the first people, then each doubling, failing saves, and the month's cost. Our own test people never count.
+- **News** ([src/news.js](src/news.js)). Every five minutes the Worker sends word of new milestones: the first people, then each doubling, failing saves, and the month's cost. Our own test people never count, except in the cost, which covers everything.
 
 `SIGN_UPS` decides who can make a desk: `ours` for the people in `OUR_PEOPLE`, `open` for everyone.
 

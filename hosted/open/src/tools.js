@@ -40,6 +40,7 @@ async function save(args, { env, account, desk }) {
     case "same":
       return { text: `Already saved, word for word. Nothing changed.\nnote: ${name}\nversion: ${version}` };
     case "waiting":
+      if (args.forget) return refuse("save_waiting", "It's gone from their desk, but the second copy doesn't show that yet. Desk keeps trying by itself, so don't ask again. Tell them it's still being removed.");
       return refuse("save_waiting", "That isn't safely saved yet. It's on their desk, but the second copy didn't go through. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved.");
     case "stale":
       return refuse("note_changed", `Nothing was changed, because the note has changed since you read it. This is the note now. Make the change to this text and call desk_save again with this version.\n\n${whole(note)}`);
@@ -51,12 +52,13 @@ async function save(args, { env, account, desk }) {
 }
 
 async function search(args, { env, account, desk }) {
-  const { state, notes, others, total } = await desk.search(args);
+  const { state, notes, others, total, unsent } = await desk.search(args);
+  const late = unsent ? "\n\nTheir newest change isn't safely saved yet. Desk is still sending it." : "";
   await count(env, account.ours, "search");
-  if (!total) return { text: "Their desk is empty. Nothing has been saved yet." };
-  if (state === "found") return { text: [...notes.map(whole), others.length && `Also matching. Read one by giving its name as note:\n${list(others)}`].filter(Boolean).join("\n\n---\n\n") };
+  if (!total) return { text: `Their desk is empty.${late}` };
+  if (state === "found") return { text: [...notes.map(whole), others.length && `Also matching. Read one by giving its name as note:\n${list(others)}`].filter(Boolean).join("\n\n---\n\n") + late };
   const intro = { missing: `There is no note called ${args.note}.`, nothing: "No note has those words. Look here for the same thing in other words, and read one by giving its name as note.", listed: "Read one by giving its name as note." }[state];
-  const text = `${intro} ${others.length < total ? `The newest ${others.length} of their ${total} notes` : `All ${total} of their notes`}:\n${list(others)}`;
+  const text = `${intro} ${others.length < total ? `The newest ${others.length} of their ${total} notes` : `All ${total} of their notes`}:\n${list(others)}${late}`;
   return state === "missing" ? refuse("note_missing", text) : { text };
 }
 
@@ -91,6 +93,8 @@ export const api = {
     // Claude answers this by refreshing, which is refused too (index.js), and then asks the person to connect again.
     if (!account) return Response.json({ error: "invalid_token" }, { status: 401, headers: { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${env.PUBLIC_URL}/.well-known/oauth-protected-resource/mcp"` } });
     ctx.waitUntil(visited(env, account));
+    // Every answer is one JSON reply, so there is no stream to open.
+    if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
     const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS, jsonSchemaValidator: schemas });
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: generated.tools }));
     server.setRequestHandler(CallToolRequestSchema, ({ params }) => call(params, { env, account, desk: env.DESK.getByName(account.id) }));

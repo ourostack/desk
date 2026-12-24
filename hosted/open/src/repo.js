@@ -1,11 +1,13 @@
 // One desk's Git repository, without a working tree: every save is one commit, written straight into the object's database and then pushed.
 import git from "isomorphic-git";
-import http from "isomorphic-git/http/web";
+import web from "isomorphic-git/http/web";
 import { sqlFiles } from "./files.js";
 
 const gitdir = "/git";
 const BRANCH = "main";
 const text = new TextEncoder();
+// A stalled request must fail, because everything else on the desk waits behind it.
+const within = (seconds) => ({ request: (options) => web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) }) });
 const AUTHOR = { name: "Desk", email: "desk@users.noreply.ouro.bot" };
 
 export function openRepo(sql) {
@@ -45,27 +47,32 @@ export function openRepo(sql) {
       waiting.reverse();
       for (let next = Math.min(batch, waiting.length); waiting.length; next = Math.min(next + batch, waiting.length)) {
         await git.writeRef({ ...at, ref: "refs/heads/sending", value: waiting[next - 1], force: true });
-        await git.push({ ...at, http, url, ref: "sending", remoteRef: `refs/heads/${BRANCH}`, headers: { authorization: `Bearer ${token}` } });
+        await git.push({ ...at, http: within(20), url, ref: "sending", remoteRef: `refs/heads/${BRANCH}`, headers: { authorization: `Bearer ${token}` } });
         if (next === waiting.length) break;
       }
       return to;
     },
 
-    // Every Markdown file under `folder`, one at a time, so a large desk never sits in memory whole.
-    async *read(folder, tree) {
-      const root = tree ?? (await git.readCommit({ ...at, oid: await head() })).commit.tree;
-      for (const entry of await entries(root)) {
-        const path = folder ? `${folder}/${entry.path}` : entry.path;
-        if (entry.type === "tree") yield* this.read(path, entry.oid);
-        else if (path.endsWith(".md")) yield { path, content: new TextDecoder().decode((await git.readBlob({ ...at, oid: entry.oid })).blob), version: entry.oid };
-      }
+    // The Markdown files in `commit`, as a map of path to blob.
+    async files(commit) {
+      const found = new Map();
+      const walk = async (tree, folder) => {
+        for (const { path, oid, type } of await entries(tree)) {
+          if (type === "tree") await walk(oid, `${folder}${path}/`);
+          else if (path.endsWith(".md")) found.set(folder + path, oid);
+        }
+      };
+      if (commit) await walk((await git.readCommit({ ...at, oid: commit })).commit.tree, "");
+      return found;
     },
+
+    read: async (oid) => new TextDecoder().decode((await git.readBlob({ ...at, oid })).blob),
 
     // Fills an empty store from the desk's repository and returns its last commit, or null when it has none. Git sends one pack, which is taken apart here: reading a single object from a pack means
     // loading all of it, every time.
     async restore({ url, token }) {
       const cache = {};
-      const { fetchHead } = await git.fetch({ ...at, http, url, cache, ref: BRANCH, remoteRef: BRANCH, singleBranch: true, tags: false, headers: { authorization: `Bearer ${token}` } });
+      const { fetchHead } = await git.fetch({ ...at, http: within(120), url, cache, ref: BRANCH, remoteRef: BRANCH, singleBranch: true, tags: false, headers: { authorization: `Bearer ${token}` } });
       if (!fetchHead) return null;
       const files = at.fs.promises;
       const packs = `${gitdir}/objects/pack`;

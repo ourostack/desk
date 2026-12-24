@@ -17,17 +17,17 @@ export function count(env, ours, name) {
 
 const isOurs = (env, email) => (env.OUR_PEOPLE ?? "").toLowerCase().split(",").map((one) => one.trim()).filter(Boolean).some((one) => (one.startsWith("@") ? email.endsWith(one) : email === one));
 
-/** What a checked Ouro sign-in means here: `{ account }` for someone with a desk, `{ taken: true }` when another way in already has this address, or `{ newcomer }` to hand to `makeDesk`. */
+/** What a checked Ouro sign-in means here: `{ account, ours, closed }` for someone with a desk, `{ taken: true }` when another way in already has this address, or `{ newcomer }` to hand to `makeDesk`. */
 export async function whoIs(env, { tid, oid, email }) {
-  const known = await env.DB.prepare("SELECT account FROM ways_in WHERE tenant = ? AND person = ?").bind(tid, oid).first("account");
-  if (known) return { account: known };
+  const known = await env.DB.prepare("SELECT account, ours, closed FROM ways_in JOIN accounts ON id = account WHERE tenant = ? AND person = ?").bind(tid, oid).first();
+  if (known) return known;
   const address = email?.trim().toLowerCase();
   const hidden = address ? await code(env, `email ${address}`) : null;
   if (hidden && (await env.DB.prepare("SELECT 1 FROM ways_in WHERE email = ?").bind(hidden).first())) return { taken: true };
   return { newcomer: { tid, oid, email: hidden, ours: Boolean(address) && isOurs(env, address) } };
 }
 
-/** Makes a newcomer's desk: `{ account }`, or `{ refused }` with `closed` (sign-ups aren't open) or `busy` (too many new desks from one network today). */
+/** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open) or `busy` (too many new desks from one network today). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
   if (env.SIGN_UPS !== "open" && !ours) return { refused: "closed" };
   // A phone network or an office shares one address, and an IPv6 home has 2^64 of them.

@@ -76,8 +76,10 @@ async function cameBack(request, env) {
     await count(env, false, "error_sign_in");
     return startAgain("We couldn't confirm that sign-in.", headers);
   }
-  const { account, taken, newcomer } = await whoIs(env, person);
-  if (account) return connect(env, wanted, account, headers);
+  const known = await whoIs(env, person);
+  if (known.closed) return show("This desk is closed", "<p>It can't be opened any more. Nothing was connected.</p>", { status: 403, headers });
+  if (known.account) return connect(env, wanted, known, headers);
+  const { taken, newcomer } = known;
   await count(env, newcomer?.ours, "signed_in_new");
   const next = await oauth.beginUpstream(wanted, { data: { newcomer }, headers });
   const action = `/start?state=${encodeURIComponent(next.state)}`;
@@ -97,15 +99,16 @@ async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
   if ((await request.formData()).has("other")) return toSignIn(env, wanted, headers);
   if (!data.newcomer) return startAgain("That page is out of date.", headers);
-  const { account, refused } = await makeDesk(env, data.newcomer, request);
+  const made = await makeDesk(env, data.newcomer, request);
+  const { refused } = made;
   if (refused === "closed") return show("Desk isn't open yet", "<p>We're still trying it out, so new desks aren't available. Nothing was connected.</p>", { status: 403, headers });
   if (refused) return show("Too many new desks today", "<p>A lot of desks were made from your network today. Try again tomorrow, or from another connection. Nothing was connected.</p>", { status: 429, headers });
-  return connect(env, wanted, account, headers);
+  return connect(env, wanted, made, headers);
 }
 
-async function connect(env, wanted, account, headers) {
+async function connect(env, wanted, { account, ours }, headers) {
   const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({ request: wanted, userId: account, metadata: {}, scope: wanted.scope, props: { account, since: Date.now() } });
-  await count(env, false, "connected");
+  await count(env, ours, "connected");
   return go(redirectTo, headers);
 }
 
