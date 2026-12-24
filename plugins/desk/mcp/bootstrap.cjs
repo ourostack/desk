@@ -338,6 +338,8 @@ function selectFrom(options) {
   seen[realpath(current.path)] = true;
 
   candidatePaths(options).forEach(function (file) {
+    // PATH entries can be relative to the worktree the proxy is about to leave.
+    file = path.resolve(file);
     var real = realpath(file);
     if (seen[real]) return;
     seen[real] = true;

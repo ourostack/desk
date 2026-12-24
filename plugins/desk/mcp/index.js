@@ -175,13 +175,17 @@ export async function main({
   handoffChannel = process.channel && typeof process.send === "function" ? process : null,
   onClosed = () => {},
 }) {
-  // Only a child of the idle proxy takes its launch folder over the handoff. Neither value belongs to processes this server starts.
+  // Only a child of the idle proxy takes its launch folder and binding over the handoff. Keep them out of the environment its own children inherit.
   const handoffToken = env.DESK_FOCUS_HANDOFF_TOKEN
-  if (handoffChannel && handoffToken && env.DESK_MCP_LAUNCH_CWD) cwd = env.DESK_MCP_LAUNCH_CWD
+  const proxied = handoffChannel && handoffToken && env.DESK_MCP_LAUNCH_CWD
+  if (proxied) cwd = env.DESK_MCP_LAUNCH_CWD
+  let launchBinding = proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined
+  delete env.DESK_MCP_LAUNCH_BINDING
   delete env.DESK_MCP_LAUNCH_CWD
   delete env.DESK_FOCUS_HANDOFF_TOKEN
   // The tools find the installed plugin (its hooks and the plugins beside it) through DESK_PLUGIN_ROOT. Claude's launcher sets it; Copilot's config passes no environment, and the server's code runs from a source mirror with no `hooks/` beside it, so every host gets this entrypoint's own plugin folder here.
   env.DESK_PLUGIN_ROOT = hasText(env.DESK_PLUGIN_ROOT) ? path.resolve(cwd, env.DESK_PLUGIN_ROOT) : path.resolve(mcpRoot, "..")
+  if (hasText(env.CLAUDE_PLUGIN_DATA)) env.CLAUDE_PLUGIN_DATA = path.resolve(cwd, env.CLAUDE_PLUGIN_DATA)
   runtimeInspector = resolveRuntimeInspector({ runtimeImporter, runtimeInspector })
   const serverVersion = resolveMcpServerVersion({ env })
   const startRuntimeDiagnostic = (options) => diagnosticServerStarter({
@@ -273,11 +277,17 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
+    resumedBinding: launchBinding ? JSON.parse(launchBinding) : null,
+    rememberBinding: (binding) => {
+      if (binding === launchBinding) return
+      launchBinding = binding
+      if (proxied) handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "binding", binding }, () => {})
+    },
     // Root and activation resolution read files: they run on the admission worker, never on the thread that answers the host.
     resolveInputs: () => {
       const inputs = resolveRunner.run({
         kind: "resolve",
-        input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy },
+        input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy, launchBinding },
       })
       if (runtimeImporter !== importRuntimeServer || newestRelease !== undefined || releaseImport !== undefined) return inputs
       // The host can prune this plugin as soon as a missing root is reported. Finish both reads first, but only an unpinned load needs the import result.

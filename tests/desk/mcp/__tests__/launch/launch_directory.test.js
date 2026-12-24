@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
+import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { git, makeGitDesk, settled, writeActivation } from "../runtime/_admission_fixtures.js"
 import { waitForProcessesGone } from "../runtime/_controller_exit.js"
@@ -14,6 +15,165 @@ import { openSession } from "./_mcp_session.js"
 
 const preload = fileURLToPath(new URL("./focus_continuity_preload.cjs", import.meta.url))
 const task = { track: "ops", slug: "harbor-lights" }
+
+async function openDesk(t, fixture, cwd, { env = {}, entry = bootstrapPath, args = [] } = {}) {
+  const log = join(fixture.root, "processes.jsonl")
+  const session = await openSession({
+    command: process.execPath,
+    args: [entry, ...args, "--publication", "deferred"],
+    cwd,
+    env: isolatedEnv(fixture, {
+      DESK: undefined, DESK_NEWEST_RELEASE: "0", DESK_MCP_IDLE_MS: "1200", DESK_MCP_LAUNCH_CWD: join(fixture.home, "stale-proxy"),
+      NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_PROCESS_LOG: log, ...env,
+    }),
+  })
+  t.after(async () => assert.equal((await session.close()).code, 0, session.stderr()))
+  const idle = async () => {
+    const server = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)).findLast(row => row.argv1 === indexPath)
+    await waitForProcessesGone([server.pid])
+  }
+  return { session, idle }
+}
+
+const bound = (status) => settled(status) && status.root?.path
+const card = (root) => readFileSync(join(root, "ops", "harbor-lights", "task.md"), "utf8")
+
+test("after a project disappears, a changed or missing saved destination cannot redirect a write", async (t) => {
+  const fixture = await makeGitDesk("desk-lost-binding-")
+  const cwd = join(fixture.root, "project")
+  mkdirSync(cwd)
+  const config = writeActivation(fixture)
+  const original = process.env
+  t.after(() => { process.env = original })
+  process.env = isolatedEnv(fixture, { CLAUDE_PLUGIN_DATA: fixture.root, CLAUDE_PROJECT_DIR: cwd })
+  const input = { args: {}, cwd }
+  const { launchBinding } = resolveAdmissionInputs(input)
+  rmdirSync(cwd)
+  const resume = () => resolveAdmissionInputs({ ...input, launchBinding })
+  assert.equal(resume().root.root, fixture.desk)
+  writeActivation(fixture, { semantic: "unsupported" }, { root: fixture.home })
+  assert.equal(resume().rootError.code, "root_unavailable")
+  renameSync(config, `${config}.old`)
+  assert.equal(resume().rootError.code, "root_unavailable")
+})
+
+test("a new checkout under the same name is not the desk the host opened", async () => {
+  const fixture = await makeGitDesk("desk-replaced-checkout-")
+  const input = { args: {}, cwd: fixture.desk, env: isolatedEnv(fixture, { DESK: undefined }) }
+  const { launchBinding } = resolveAdmissionInputs(input)
+  renameSync(fixture.desk, join(fixture.root, "old"))
+  git(fixture.root, "clone", fixture.origin, fixture.desk)
+  assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).rootError.code, "root_unavailable")
+})
+
+test("a fresh child cannot downgrade a lost saved association even when the project still exists", async (t) => {
+  const fixture = await makeGitDesk("desk-lost-association-")
+  const config = writeActivation(fixture)
+  const env = isolatedEnv(fixture, { CLAUDE_PLUGIN_DATA: fixture.root, DESK: fixture.home, DESK_NEWEST_RELEASE: "0" })
+  const { launchBinding } = resolveAdmissionInputs({ cwd: fixture.root, env, args: {} })
+  renameSync(config, `${config}.old`)
+  const session = await startInProcess({
+    argv: [], cwd: fixture.home,
+    env: { ...env, DESK_MCP_LAUNCH_CWD: fixture.root, DESK_MCP_LAUNCH_BINDING: launchBinding, DESK_FOCUS_HANDOFF_TOKEN: "test" },
+    handoffChannel: Object.assign(new EventEmitter(), { send(_message, done) { done() } }),
+  })
+  t.after(() => session.close())
+  const status = await session.statusUntil(settled)
+  assert.equal(status.state, "degraded:root_unavailable")
+  assert.equal(status.root.path, fixture.desk)
+})
+
+async function ownerDesk() {
+  const fixture = await makeGitDesk("desk-owner-idle-")
+  const work = join(fixture.home, "ms-desk")
+  const personal = join(fixture.home, "desk")
+  const project = join(fixture.root, "project")
+  renameSync(fixture.desk, work)
+  git(fixture.root, "clone", fixture.origin, personal)
+  writeFileSync(join(work, "_meta", "desk.json"), JSON.stringify({ repo_owners: ["team"] }))
+  git(work, "add", "_meta/desk.json")
+  git(work, "commit", "-m", "Associate team projects")
+  git(work, "config", "user.name", "Desk Test")
+  git(work, "config", "user.email", "desk-test@example.invalid")
+  mkdirSync(project)
+  git(project, "init")
+  git(project, "remote", "add", "origin", "https://example.invalid/team/project.git")
+  return { fixture, work, personal, project }
+}
+
+test("the same session keeps the repository owner's desk across repeated rechecks until it is unavailable", async () => {
+  const { fixture, work, project } = await ownerDesk()
+  const input = { args: {}, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
+  const { launchBinding } = resolveAdmissionInputs(input)
+  const resume = () => resolveAdmissionInputs({ ...input, launchBinding })
+  renameSync(project, join(fixture.root, "old"))
+  assert.equal(resume().root.root, work)
+  mkdirSync(project)
+  assert.equal(resume().root.source, "repo_owner_desk")
+  renameSync(join(work, "_meta"), join(work, "old-meta"))
+  assert.equal(resume().rootError.code, "root_unavailable")
+})
+
+for (const mode of ["removed", "empty", "other desk", "bound desk unavailable", "detached HEAD"]) {
+  test(`an idle session keeps the repository owner's desk after project cleanup: ${mode}`, async (t) => {
+    const { fixture, work, personal, project } = await ownerDesk()
+    const { session, idle } = await openDesk(t, fixture, project)
+    const status = await session.statusUntil(bound)
+    assert.equal(status.state, "ready")
+    assert.equal(status.root.path, work)
+    assert.equal(status.root.source, "repo_owner_desk")
+    await idle()
+    renameSync(join(project, ".git"), join(fixture.root, "old-project.git"))
+    rmdirSync(project)
+    if (mode === "empty") mkdirSync(project)
+    if (mode === "other desk") git(fixture.root, "clone", fixture.origin, project)
+    if (mode === "bound desk unavailable") renameSync(work, join(fixture.root, "previous-desk"))
+    if (mode === "detached HEAD") git(work, "switch", "--detach")
+    const before = card(personal)
+    const result = await session.call("task_update", { ...task, note: "Final handoff." })
+    assert.equal(card(personal), before)
+    if (mode === "other desk") assert.equal(card(project), before)
+    if (mode === "bound desk unavailable" || mode === "detached HEAD") {
+      assert.equal(result.isError, true)
+      assert.equal(result.payload.code, mode === "detached HEAD" ? "write_branch_detached" : "root_unavailable")
+      assert.equal(card(mode === "detached HEAD" ? work : join(fixture.root, "previous-desk")), before)
+    } else {
+      assert.equal(result.payload.status, "updated", JSON.stringify(result.payload))
+      assert.match(card(work), /Final handoff\./u)
+    }
+  })
+}
+
+test("a relative Claude binding outranks DESK and a replacement project, and its policy is checked again", async (t) => {
+  const fixture = await makeGitDesk("desk-relative-claude-")
+  writeActivation(fixture)
+  const cwd = join(fixture.root, "project")
+  mkdirSync(cwd)
+  const { session, idle } = await openDesk(t, fixture, cwd, { env: { DESK: fixture.home, CLAUDE_PLUGIN_DATA: "..", CLAUDE_PROJECT_DIR: cwd, DESK_AUTO_BOOT: "0" } })
+  const status = await session.statusUntil(bound)
+  assert.equal(status.root.source, "activation-config")
+  assert.equal(status.root.path, fixture.desk)
+  await idle()
+  rmdirSync(cwd)
+  git(fixture.root, "clone", fixture.origin, cwd)
+  writeActivation(fixture, { semantic: "unsupported", write_authority: "person" })
+  const answer = await session.call("task_update", { ...task, note: "Do not write." })
+  assert.equal(answer.isError, true)
+  assert.equal(answer.payload.code, "authority_invalid")
+  assert.doesNotMatch(card(fixture.desk) + card(cwd), /Do not write/u)
+})
+
+test("a Node selected from a relative PATH runs after the proxy releases its launch folder", { skip: process.platform === "win32" }, async (t) => {
+  const fixture = await makeGitDesk("desk-relative-node-")
+  const bin = join(fixture.root, "tools", "bin")
+  mkdirSync(bin, { recursive: true })
+  const marker = join(fixture.root, "node-started")
+  const executable = join(bin, "node")
+  writeFileSync(executable, `#!/bin/sh\nif [ "$1" = "-e" ]; then echo "v99.0.0 999"; exit 0; fi\necho launched > ${JSON.stringify(marker)}\nexec ${JSON.stringify(process.execPath)} "$@"\n`)
+  chmodSync(executable, 0o755)
+  const { session } = await openDesk(t, fixture, fixture.root, { env: { PATH: "tools/bin:/usr/bin:/bin", DESK: fixture.desk } })
+  assert.equal(existsSync(marker), true, session.stderr())
+})
 
 test("the first reply and both task route checks keep the original launch folder", async () => {
   const cwd = await mkTempRoot("desk-launch-route-")
@@ -45,7 +205,7 @@ test("a proxy child keeps the saved binding ahead of the launch folder and respe
     argv: ["--activation-config", relative(fixture.desk, writeActivation(fixture)), "--degraded", "identity_unavailable"],
     cwd: fixture.root,
     env,
-    handoffChannel: Object.assign(new EventEmitter(), { send() {} }),
+    handoffChannel: Object.assign(new EventEmitter(), { send(_message, done) { done() } }),
   })
   t.after(() => session.close())
   const status = await session.statusUntil(settled)
@@ -66,32 +226,12 @@ for (const entry of [indexPath, bootstrapPath]) {
     git(fixture.desk, "config", "user.email", "desk-test@example.invalid")
     const cwd = join(fixture.root, "project")
     mkdirSync(cwd)
-    const log = join(fixture.root, "processes.jsonl")
-    const session = await openSession({
-      command: process.execPath,
-      args: [entry, "--root", "../desk", "--activation-config", writeActivation(fixture), "--publication", "deferred"],
-      cwd,
-      env: isolatedEnv(fixture, {
-        DESK: undefined,
-        DESK_MCP_LAUNCH_CWD: join(fixture.home, "stale-proxy"),
-        DESK_NEWEST_RELEASE: "0",
-        DESK_MCP_IDLE_MS: "1200",
-        NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
-        DESK_TEST_PROCESS_LOG: log,
-      }),
-    })
-    t.after(async () => {
-      const closed = await session.close()
-      assert.equal(closed.code, 0, session.stderr())
-    })
-    const status = await session.statusUntil(settled)
+    const { session, idle: waitForIdle } = await openDesk(t, fixture, cwd, { entry, args: ["--root", "../desk", "--activation-config", writeActivation(fixture)] })
+    const status = await session.statusUntil(bound)
     assert.equal(status.state, "ready", JSON.stringify(status))
     assert.equal(status.root.path, fixture.desk)
     assert.equal(status.root.source, "explicit-root")
-    if (idle) {
-      const server = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)).find(row => row.argv1 === indexPath)
-      await waitForProcessesGone([server.pid])
-    }
+    if (idle) await waitForIdle()
     rmdirSync(cwd)
     const update = await session.call("task_update", { ...task, status: "cancelled", note: "The ferry no longer runs." })
     assert.equal(update.isError, false, JSON.stringify(update.payload))

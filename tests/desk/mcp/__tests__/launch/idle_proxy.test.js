@@ -37,11 +37,12 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
   let spawns = 0
 
   const launchTokens = []
-  function launchChild(token) {
+  function launchChild(token, binding) {
     launchTokens.push(token)
     spawns += 1
     if (failSpawnAt.includes(spawns)) throw new Error(`spawn ${spawns} failed`)
     const child = new EventEmitter()
+    child.binding = binding
     child.written = []
     child.ended = false
     child.killed = []
@@ -776,6 +777,17 @@ async function resumedAfter(h, first, message = PING) {
 }
 
 const delivered = (child, message) => child.written.filter((line) => JSON.stringify(line) === JSON.stringify(message)).length
+
+test("the next child gets only the authenticated desk binding, even with no declared focus", async () => {
+  const h = harness({ ipc: true })
+  const first = await idleWithFocus(h, { declared: false })
+  first.ipc("binding", { binding: "original" })
+  first.ipc("binding", { binding: "unrelated" }, "wrong-token")
+  first.ipc("binding", { binding: null })
+  const next = await resumedAfter(h, first)
+  assert.equal(next.binding, "original")
+  assert.ok(h.sent.every(line => !line.includes("original")))
+})
 
 test("each server gets its own private token, and nothing of the handoff reaches the host's stream", async () => {
   const h = harness({ ipc: true })
