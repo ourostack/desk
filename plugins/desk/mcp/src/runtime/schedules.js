@@ -6,7 +6,7 @@
 // that an unchanged world costs no model turn. See docs/schedules.md.
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { constants, lstatSync, readdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
@@ -18,10 +18,12 @@ const GATE_OUTPUT_CAP = 2048
 const GATE_STDERR_CAP = 200
 const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
+const DEFAULT_SOURCE = "schedules.json"
+const OWNER_DIR = "schedules.d"
 
 export function schedulePaths(options) {
   const home = drainsHome(options)
-  return { config: path.join(home, "schedules.json"), state: path.join(home, "schedules-state.json") }
+  return { config: path.join(home, DEFAULT_SOURCE), state: path.join(home, "schedules-state.json") }
 }
 
 function problem(code, thing, probably, look, fix) {
@@ -79,15 +81,63 @@ export function parseScheduleConfig(raw, file) {
   })
 }
 
-export function readScheduleConfig(file) {
+function readScheduleFile(file, owner = false) {
   let raw
   try {
-    raw = readFileSync(file, "utf8")
+    if (owner && !lstatSync(file).isFile()) throw new Error("expected a regular file, not a directory or link")
+    raw = readFileSync(file, owner ? { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK } : "utf8")
   } catch (error) {
-    if (error.code !== "ENOENT") throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.code}), probably because its owner or permissions changed`, "check the file's permissions", "fix them and run the command again")
-    return []
+    // Only the original file is optional. A listed owner disappearing mid-read is not an empty schedule list.
+    if (owner) throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.message})`, "check the file and its permissions", "restore a readable regular file and run the command again")
+    if (error.code === "ENOENT") return []
+    throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.code}), probably because its owner or permissions changed`, "check the file's permissions", "fix them and run the command again")
   }
   return parseScheduleConfig(raw, file)
+}
+
+function ownerFiles(folder) {
+  try {
+    const info = lstatSync(folder, { throwIfNoEntry: false })
+    if (!info) return []
+    if (!info.isDirectory()) throw new Error("expected a directory, not a file or link")
+    return readdirSync(folder).filter(name => !name.startsWith(".") && name.endsWith(".json")).sort()
+  } catch (error) {
+    throw problem("desk_schedules_config_unreadable", "schedules config", `${folder} cannot be read (${error.message})`, "check the directory and its permissions", "use a readable directory for schedules.d and run the command again")
+  }
+}
+
+/** Resolve the entire set before running gates or pruning state. A custom filename still selects just that file. */
+export function readScheduleConfig(file) {
+  const schedules = readScheduleFile(file)
+  const base = path.basename(file)
+  if (base !== DEFAULT_SOURCE) return schedules.map(entry => ({ ...entry, source: base }))
+  const folder = path.join(path.dirname(file), OWNER_DIR)
+  let source = OWNER_DIR
+  try {
+    const files = ownerFiles(folder)
+    if (!files.length) return schedules
+    const owners = new Map()
+    for (const entry of schedules) {
+      entry.source = base
+      owners.set(entry.name, base)
+    }
+    for (const name of files) {
+      source = `${OWNER_DIR}/${name}`
+      for (const entry of readScheduleFile(path.join(folder, name), true)) {
+        if (owners.has(entry.name)) {
+          source = `${owners.get(entry.name)} and ${source}`
+          throw problem("desk_schedules_config_invalid", "schedules config", `${source} both use the schedule name ${JSON.stringify(entry.name)}`, "check both files, including schedules named by their session", "keep the name in only one file and run the command again")
+        }
+        entry.source = source
+        owners.set(entry.name, source)
+        schedules.push(entry)
+      }
+    }
+    return schedules
+  } catch (error) {
+    error.scheduleSource = source
+    throw error
+  }
 }
 
 export const readScheduleStates = readStates
@@ -97,10 +147,11 @@ export function scheduleWarning(session, successor, options) {
   try {
     const schedules = readScheduleConfig(schedulePaths(options).config).filter(entry => sameSession(entry.session, session))
     if (!schedules.length) return ""
-    const names = schedules.map(entry => JSON.stringify(entry.name)).join(", ")
-    return `Check ${names} in schedules.json before archiving session ${session}. Confirm any shortened ID, then offer to switch to ${successor ?? "a verified successor"}. If name is missing, set it to the old session value first.`
-  } catch {
-    return "Check schedules.json before archiving this session. Desk could not read its schedules."
+    const groups = Map.groupBy(schedules, entry => entry.source ?? DEFAULT_SOURCE)
+    const names = Array.from(groups, ([file, entries]) => `${entries.map(entry => JSON.stringify(entry.name)).join(", ")} in ${file}`)
+    return `Check ${names.join("; ")} before archiving session ${session}. Confirm any shortened ID, then offer to switch to ${successor ?? "a verified successor"}. If name is missing, set it to the old session value first.`
+  } catch (error) {
+    return `Check ${error.scheduleSource ?? DEFAULT_SOURCE} before archiving this session. Desk could not read its schedules.`
   }
 }
 
@@ -203,12 +254,31 @@ function goneReason(error, session) {
   return match && sameSession(match[1], session) ? match[2] : null
 }
 
-function recordGone(state, session, name) {
+function recordGone(state, session) {
   const reason = goneReason(state.lastError, session)
   if (!reason) return
-  const keepName = name === session ? `Keep the waiting run by setting "name": ${JSON.stringify(name)} first. ` : ""
-  state.targetGone = { session, reason, fix: `${keepName}Change the session in schedules.json to a live successor.` }
+  state.targetGone = { session, reason }
   delete state.offered
+}
+
+// Moving a schedule changes the repair advice, never the reservation for an unconfirmed alert.
+function refreshFix(state, name, source = DEFAULT_SOURCE) {
+  const keepName = name === state.targetGone.session ? `Keep the waiting run by setting "name": ${JSON.stringify(name)} first. ` : ""
+  const fix = `${keepName}Change the session in ${source} to a live successor.`
+  if (state.targetGone.fix !== fix) {
+    state.targetGone = { ...state.targetGone, fix }
+    delete state.targetGone.message
+  }
+}
+
+function receiptSource(paths, name) {
+  try {
+    const schedule = readScheduleConfig(paths.config).find(entry => entry.name === name)
+    if (schedule) return schedule.source
+  } catch {
+    // A config being repaired must not prevent the runner recording a delivery.
+  }
+  return "the schedule file (run schedule status to locate it)"
 }
 
 function clearOffer(state) {
@@ -223,10 +293,12 @@ function clearOffer(state) {
 
 function currentState(schedule, stored) {
   const state = { ...stored }
-  if (!state.owedKey || state.targetGone?.session === schedule.session) return state
-  if (state.owedKey !== scheduleWakeId(schedule, state.nextAt)) clearOffer(state)
-  // Older versions kept just the error. The matching wake id proves which session refused it.
-  else if (state.lastError && !state.offeredSession) recordGone(state, schedule.session, schedule.name)
+  if (state.owedKey && state.targetGone?.session !== schedule.session) {
+    if (state.owedKey !== scheduleWakeId(schedule, state.nextAt)) clearOffer(state)
+    // Older versions kept just the error. The matching wake id proves which session refused it.
+    else if (state.lastError && !state.offeredSession) recordGone(state, schedule.session)
+  }
+  if (state.targetGone) refreshFix(state, schedule.name, schedule.source)
   return state
 }
 
@@ -243,11 +315,11 @@ function alertDestination(paths, schedule) {
   }
 }
 
-function alertStatus(state) {
+function alertStatus(state, source = DEFAULT_SOURCE) {
   const { alertedAt, recipient, needsOwner } = state.targetGone
   if (alertedAt) return "Owner notified."
   if (state.offered) return `Owner alert unconfirmed. Check session ${recipient} before retrying.`
-  if (needsOwner) return "No owner available. Set alertSession in schedules.json to a reachable owner."
+  if (needsOwner) return `No owner available. Set alertSession in ${source} to a reachable owner.`
   return "Owner alert pending."
 }
 
@@ -262,9 +334,9 @@ function alertDeliveryUnknown(error) {
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = currentState(schedule, states[schedule.name])
-    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state)}`
+    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state, schedule.source)}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
-    const head = `schedule ${schedule.name} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
+    const head = `schedule ${schedule.name}${schedule.source ? ` in ${schedule.source}` : ""} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
     const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : "never sent"
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
@@ -281,11 +353,11 @@ export function scheduleStatusLines(schedules, states, now) {
  * queued) leaves exactly one prompt waiting, never a pile. Each wake names its own text as `replaces`, so a runner takes an
  * older copy still queued in the session back before it sends the new one.
  */
-export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gate = runWhenGate }) {
+export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate }) {
   const schedules = readScheduleConfig(paths.config)
   const stored = readScheduleStates(paths.state)
   const nowIso = new Date(now).toISOString()
-  const polled = {}
+  const polled = Object.create(null)
   for (const schedule of schedules) {
     const previous = currentState(schedule, stored[schedule.name])
     const reseed = !previous.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
@@ -301,7 +373,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
   const wakes = new Map()
   for (const schedule of schedules) {
     const state = polled[schedule.name]
-    const done = id => [...ackCommand, "schedule", "ack", "--name", schedule.name, "--wake", id, ...ackFlags]
+    const done = id => [...ackCommand, "schedule", "ack", ...(passConfig ? ["--config", paths.config] : []), "--name", schedule.name, "--wake", id, ...ackFlags]
     if (state.targetGone) {
       // Shepherd discards wake ids. Persist the offer before printing it; no receipt is not a refusal.
       if (state.targetGone.alertedAt || state.offered) continue
@@ -387,12 +459,15 @@ export function ackSchedule({ paths, name, wake, error, now }) {
       state.targetGone.alertedAt = new Date(now).toISOString()
     }
     delete state.offered
+    const source = receiptSource(paths, name)
+    refreshFix(state, name, source)
     writeStates(paths.state, states)
-    return { ok: true, changed: true, reason: alertStatus(state) }
+    return { ok: true, changed: true, reason: alertStatus(state, source) }
   }
   if (error) {
     state.lastError = `the prompt was not delivered: ${error}`
-    if (state.offeredSession) recordGone(state, state.offeredSession, name)
+    if (state.offeredSession) recordGone(state, state.offeredSession)
+    if (state.targetGone) refreshFix(state, name, receiptSource(paths, name))
   } else {
     clearOffer(state)
     states[name] = {

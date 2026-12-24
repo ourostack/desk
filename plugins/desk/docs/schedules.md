@@ -23,7 +23,7 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 
 ## Config
 
-`schedules.json` sits beside the drains' `config.json`, on the machine that runs the poll, and is never committed:
+For one owner, keep using `schedules.json` beside the drains' `config.json` in `<state>/ouroboros-skills/desk/drains/`. Keep the files on the machine that runs the poll and out of Git. Every schedule file has the same format:
 
 ```json
 { "schedules": [
@@ -32,7 +32,21 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would lose work. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique across all files. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll.
+
+### Let each repository own its schedules
+
+Create `schedules.d/` beside `schedules.json`. Give each installer one file, for example `schedules.d/builds.json` or `schedules.d/issues.json`. Write a hidden draft and rename it over that installer's file. Only give trusted installers write access: `when` commands run as the poll user.
+
+One `schedule poll` reads `schedules.json` first if present, then the visible files ending in `.json` directly inside `schedules.d/` in filename order. No original file is required. Desk ignores hidden files, other extensions and nested contents. Use a real directory and regular files: a link in place of the directory or a matching file fails the command. `--config` pointing to another `schedules.json` uses its neighboring `schedules.d/`; a different filename selects only that file. `--state` selects the shared state file.
+
+Run `schedule status` to check the entries and their files. Desk identifies both files for a duplicate name and the file to repair for a broken or unreadable entry. Either error stops `status` and the entire poll before any gate runs, wake goes out or state changes. Fix the named files and run `schedule status` again. The runner can still acknowledge a previous delivery.
+
+### Move a schedule without losing a run
+
+Pause polling and let the current poll finish. Copy the entry to its new file, then remove the old copy. Keep its name (or the same session ID if unnamed) and interval. Check `schedule status` before resuming the same runner. A poll that sees both copies refuses them; a successful poll that sees neither treats the schedule as removed and forgets its state.
+
+Leave `schedules-state.json` in place. Desk tracks the next run, waiting occurrence, retry and cooldown by name. A move keeps the same wake and receipt. The next poll updates any saved repair advice.
 
 ## How a schedule runs
 
@@ -44,11 +58,11 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 
 ## When the session is archived or deleted
 
-Change `session` in `schedules.json` to a live successor. Keep `name` unchanged. If you left it out, set `name` to the old session ID so Desk keeps the waiting run. The next poll checks `when` again and uses the new destination.
+Change `session` in the file named by `schedule status` to a live successor. Keep `name` unchanged. If you left it out, set `name` to the old session ID so Desk keeps the waiting run. The next poll checks `when` again and uses the new destination.
 
 Desk holds the prompt only when the runner identifies the destination as archived or deleted. A session missing from the sidebar can still be live, so `archived or missing` keeps the prompt due for retry.
 
-The alert names the schedule, session, elapsed wait and fix. It goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.json`. To designate a different recipient or run without a keeper, set `"alertSession": "<owner session id>"` on the schedule. If the owner is missing, is the failed session or has also been archived, `schedule status` asks for a reachable recipient. Desk never guesses from a session title.
+The alert names the schedule, session, elapsed wait and fix. It goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.d/` and `schedules.json`. To designate a different recipient or run without a keeper, set `"alertSession": "<owner session id>"` on the schedule. If the owner is missing, is the failed session or has also been archived, `schedule status` asks for a reachable recipient. Desk never guesses from a session title.
 
 Use `schedule status` for inspection. `schedule poll` reserves the alert for delivery. If delivery fails, the runner's `--error` report allows another attempt. If the receipt is missing or delivery is uncertain, Desk holds the alert to avoid sending it twice. Check the recipient session. Only if you confirm the alert never arrived, run `schedule ack --name "<schedule>" --wake "<offered>" --error "not delivered"` using the schedule's `offered` value in `schedules-state.json`. If the alert arrived, omit `--error`. Neither acknowledgement spends the scheduled prompt.
 
