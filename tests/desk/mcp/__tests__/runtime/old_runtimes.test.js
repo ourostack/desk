@@ -40,7 +40,7 @@ test("removes copies nothing uses, and keeps its own, marked, named and recent o
   const gone = [copy("a", "2"), copy("a", "6"), copy("b", "7"), copy("a", "8", { marks: false }), copy("a", "9")]
   const kept = [own, copy("a", "3"), copy("a", "4"), copy("a", "5", { days: 0.5 }), copy("a", "d")]
   mark("a", "3", 501)
-  mark("a", "d", 502, "")
+  mkdirSync(path.join(root, "in-use", `502-${id("d")}`), { recursive: true }) // a mark that can't be read still counts
   mark("a", "6", 999999)
   mark("a", "9", 501, "the start of an earlier process with this PID")
   writeFileSync(path.join(root, "in-use", "notes"), "")
@@ -59,7 +59,7 @@ test("removes copies nothing uses, and keeps its own, marked, named and recent o
   assert.equal(readFileSync(path.join(root, "in-use", `${process.pid}-${id("1")}`), "utf8"), `start-${process.pid}`, "marking again keeps the start time")
 })
 
-test("copies from releases that made no marks stay while a server from one could be running", async () => {
+test("copies from releases that made no marks stay while a server from one could be running", { skip: process.platform === "win32" && "nothing is removed on Windows" }, async () => {
   const { copy, mark, own } = await cache()
   const plugin = async (name) => {
     const root = await mkTempRoot("desk-plugin-")
@@ -177,7 +177,6 @@ test("lists the real processes, and reads this one's settings", { skip: process.
   const self = (await listProcesses()).find(({ pid }) => pid === process.pid)
   assert.match(self.command, /node/u)
   assert.match(await readEnvironment(process.pid), /PATH=/u)
-  assert.equal(await readEnvironment(2 ** 30), "")
 })
 
 test("reads Linux's process files, and lists nothing where it can't", async () => {
@@ -205,4 +204,16 @@ test("a pack is told apart from the same packages under another version", async 
   await remove(own)
   assert.equal(existsSync(older), false)
   assert.equal(marks().length, 2)
+})
+
+test("reads macOS's process list and settings from ps", async () => {
+  const calls = []
+  const run = async (file, args) => { calls.push([file, ...args]); return args[0] === "-axww" ? "    1 /sbin/launchd\n  502 node /x/mcp/index.js --root /desk\n\n" : "node x PATH=/bin\n" }
+  assert.deepEqual(await listProcesses({ platform: "darwin", run }), [{ pid: 1, command: "/sbin/launchd" }, { pid: 502, command: "node /x/mcp/index.js --root /desk" }])
+  assert.equal(await readEnvironment(502, { platform: "darwin", run }), "node x PATH=/bin\n")
+  assert.deepEqual(calls, [["/bin/ps", "-axww", "-o", "pid=,command="], ["/bin/ps", "-Eww", "-o", "command=", "-p", "502"]])
+})
+
+test("the settings of a process that can't be read are empty", async () => {
+  for (const platform of ["darwin", "linux"]) assert.equal(await readEnvironment(2 ** 30, { platform }), "")
 })

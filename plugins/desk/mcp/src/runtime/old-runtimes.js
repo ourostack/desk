@@ -29,7 +29,7 @@ const SERVER_FOLDER = /\s(\/\S*\/mcp)\/index\.js(?:\s|$)/u
 // The launcher holds no copy: it starts the server as its child, unless DESK_MCP_IDLE_MS=0 makes it the server.
 const LAUNCHER = /mcp[\\/]bootstrap\.cjs(?:\s|$)|\s(?:\.[\\/])?bootstrap\.cjs(?:\s|$)|\s-e\s.*DESK_PLUGIN_ROOT/u
 
-const run = async (file, args) => (await promisify(execFile)(file, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout
+const execute = async (file, args) => (await promisify(execFile)(file, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout
 const namesIn = (dir) => readdir(dir).catch(() => [])
 
 // This process's start time, once its cleanup has read it: a later mark then keeps it.
@@ -57,7 +57,7 @@ export function markOwnCopy(serverFile) {
 }
 
 /** The running processes as `{ pid, command }`, or null where they can't be listed. */
-export async function listProcesses({ platform = process.platform, proc = "/proc" } = {}) {
+export async function listProcesses({ platform = process.platform, proc = "/proc", run = execute } = {}) {
   if (platform === "darwin") {
     return (await run("/bin/ps", ["-axww", "-o", "pid=,command="])).split("\n").map((line) => /^\s*(\d+)\s+(.*)$/u.exec(line)).filter(Boolean)
       .map(([, pid, command]) => ({ pid: Number(pid), command }))
@@ -69,7 +69,7 @@ export async function listProcesses({ platform = process.platform, proc = "/proc
 }
 
 /** The environment of process `pid` as text; empty when it can't be read. */
-export async function readEnvironment(pid, { platform = process.platform, proc = "/proc" } = {}) {
+export async function readEnvironment(pid, { platform = process.platform, proc = "/proc", run = execute } = {}) {
   try {
     if (platform === "darwin") return await run("/bin/ps", ["-Eww", "-o", "command=", "-p", String(pid)])
     return (await readFile(path.join(proc, String(pid), "environ"), "utf8")).replaceAll("\0", " ")
