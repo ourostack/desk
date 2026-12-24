@@ -1,1 +1,0 @@
-Desk no longer counts your own session as a neighbour when the startup hook exits before boot finishes. Boot identifies Copilot and Claude Code before detaching and shows the PID and start time of another session in your folder. If Desk cannot tell which session is yours, it says so instead of guessing how many others are there.
