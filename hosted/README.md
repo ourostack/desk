@@ -37,7 +37,7 @@ A few people who trust each other can share a [Crew](../plugins/crew/README.md) 
 2. Add the Crew to the Worker's `CREWS` secret, with a random key of 32 characters or more for each person. [`cloudflare/crews.js`](cloudflare/crews.js) shows its shape.
 3. Send each person their link in the form their app takes, from the table below.
 
-The link is an ordinary remote MCP server over streamable HTTP with no sign-in, so an app that lets someone add a connector by URL should take it. The app has to connect from its own server or a proxy: a browser refuses a web page that connects by itself, because the gateway sends no cross-origin (CORS) headers. "Tried" means someone added a link in that app and saved through it.
+The link is an ordinary remote MCP server over streamable HTTP with no sign-in, so an app that lets someone add a connector by URL should take it. An app that connects from its own web page works too, because the front door allows any site (CORS). "Tried" means someone added a link in that app and saved through it.
 
 | App | Steps | Tried |
 | --- | --- | --- |
