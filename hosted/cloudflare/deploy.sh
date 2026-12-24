@@ -54,14 +54,14 @@ mkdir "$build/hosted/public/code"
 mv "$build/code.tgz" "$build/hosted/public/code/$version.tgz"
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/
 
-if ! node hosted/infra/save-check.mjs --real; then
+if ! node hosted/infra/save-check.mjs --real --version "$version"; then
   wrangler versions deploy "$desk_before@100%" --config "$config/wrangler.jsonc" -y
   wrangler versions deploy "$hooks_before@100%" --config "$config/wrangler.hooks.jsonc" -y
   for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" != "$version" ] && break; sleep 5; done
   before=$(live https://desk.ouro.bot/)
   # The restored version's own check also replaces the containers that started on the bad one.
   git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
-  if node "$build/save-check.mjs" --real; then
+  if node "$build/save-check.mjs" --real --version "$before"; then
     echo "rolled-back: $version can't save, so desk.ouro.bot runs $before again, which can" >&2
   else
     echo "rolled-back-and-down: $version can't save, and neither can $before, which desk.ouro.bot runs again" >&2
