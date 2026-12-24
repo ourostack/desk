@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { ACTION_TOOLS } from "../actions/served.js"
+import { readCrewRoster } from "../desk/crew-roster.js"
 import { TOOL_NAMES } from "../tool-names.js"
 import { readAgentsMd } from "./agents-md.js"
 
@@ -64,11 +65,16 @@ const DESK_STATUS_FIRST = "Start by calling desk_status: it is this session's st
 const LEAD = "Desk keeps this user's work, memory and task state in their desk. Call desk_status first: it is this session's startup status block. Don't use this client's built-in memory; write what lasts through Desk's tools. Never type a password into a page or put a secret in context, a log, a transcript or Git; piping one from a page or the clipboard into its store, unread, is allowed. Skip the session-start procedure (it needs a shell) and the shell-only skills named under \"Hosted Desk\" below."
 const SKILLS = "Desk's skills are its working procedures. When these instructions or a tool answer name a skill, read it with desk_skill (no name lists them all) and follow it; this client cannot load them any other way."
 
-// The gateway names a person (DESK_PERSON) only when they came by private link (hosted/src/links.js).
+// The gateway names a person (DESK_PERSON) only when they came by private link (hosted/src/links.js). That alone doesn't mean they have no
+// GitHub account: the roster row of someone who has one names it, and of someone who doesn't says `<alias>-by-link`.
+const withoutGitHub = (root, person) => {
+  const identity = readCrewRoster(root)?.find((row) => row.alias === person)?.identity
+  return !identity || identity.endsWith("-by-link")
+}
 const PRIVATE_LINK = "The person in this chat joined by private link and may have no GitHub account. Talk about their notes the way you would about a paper note: a save that worked is \"saved\", with nothing about syncing, and a note is named by what it holds, such as \"your grocery list\". Leave out GitHub links (they can't open them), file names and paths, and words such as desk, sync, repository and commit, unless they ask how it works. This replaces the rule to link sources."
 
 /**
- * The MCP instructions a hosted Desk sends with its initialize answer, in place of the session-start hook a hosted chat does not have: a short lead with the rules that matter most, the using-desk foundation (frontmatter stripped), the desk's AGENTS.md, then what this hosted Desk refuses and why, how to talk with `person` when they joined a Crew by private link, ending with the desk_status line.
+ * The MCP instructions a hosted Desk sends with its initialize answer, in place of the session-start hook a hosted chat does not have: a short lead with the rules that matter most, the using-desk foundation (frontmatter stripped), the desk's AGENTS.md, then what this hosted Desk refuses and why, how to talk with `person` when they joined a Crew by private link and have no GitHub account, ending with the desk_status line.
  * Synchronous and built from file reads only, so the handshake never waits. A file that is missing or unreadable is left out.
  */
 export function hostedInstructions({ root, pluginRoot, person }) {
@@ -90,7 +96,7 @@ export function hostedInstructions({ root, pluginRoot, person }) {
     `Skills to skip, because they need a shell:\n${list(HOSTED_SHELL_SKILLS)}`,
     ...leftOutNote(root),
     ...rescuedNote(root),
-    ...(person ? [PRIVATE_LINK] : []),
+    ...(person && withoutGitHub(root, person) ? [PRIVATE_LINK] : []),
     DESK_STATUS_FIRST,
   ].join("\n\n"))
   return `${sections.join("\n\n")}\n`
