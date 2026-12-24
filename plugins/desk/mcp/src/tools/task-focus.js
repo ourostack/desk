@@ -203,7 +203,7 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
     title: typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null,
     recent_progress: recentProgress(card.content, PROGRESS_ENTRIES, PROGRESS_ENTRY_CHARS).map(redactCredentialLikeText),
     next_step: nextStepOf(card.content),
-    ...(turnEnd === undefined ? await settledLinks({ content: card.content, status: card.data.status, env, gh }) : {}),
+    ...(turnEnd === undefined ? await settledLinks({ card, env, gh }) : {}),
   }
   if (turnEnd !== undefined) result.turn_end = turnEnd
   if (card.data.planning_complete === true) result.planning_complete = true

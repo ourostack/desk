@@ -181,7 +181,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   }
 
   const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
-  const settled = await settledLinks({ content: card.content, status: card.data.status, env, gh })
+  const settled = await settledLinks({ card, env, gh })
   const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
@@ -233,7 +233,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   }
   const filesTruncated = boundedFiles.length < rawFiles.length
 
-  const usedChars = Math.min(charBudget, settledUsed + cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
+  const usedChars = settledUsed + Math.min(charBudget - Math.min(charBudget, settledUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
   const anyTruncated = Boolean(
     budgetedBody.truncated ||
     trackContext?.truncated ||
