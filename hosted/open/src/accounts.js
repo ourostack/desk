@@ -19,7 +19,8 @@ export function count(env, ours, name) {
 export const sentToSignIn = (env) => count(env, false, "unfinished");
 export const finishedSignIn = (env) => env.DB.prepare("DELETE FROM counts WHERE name = 'unfinished'").run().catch(console.error);
 
-const isOurs = (env, email) => (env.OUR_PEOPLE ?? "").toLowerCase().split(",").map((one) => one.trim()).filter(Boolean).some((one) => (one.startsWith("@") ? email.endsWith(one) : email === one));
+/** Whether a comma-separated list names `who`, by itself or by an entry such as @example.com. */
+export const listed = (list, who) => (list ?? "").toLowerCase().split(",").map((one) => one.trim()).filter(Boolean).some((one) => (one.startsWith("@") ? who.toLowerCase().endsWith(one) : who.toLowerCase() === one));
 
 /** What a checked Ouro sign-in means here: `{ account, ours, closed }` for someone with a desk, `{ taken: true }` when another way in already has this address, or `{ newcomer }` to hand to `makeDesk`. */
 export async function whoIs(env, { tid, oid, email }) {
@@ -27,7 +28,7 @@ export async function whoIs(env, { tid, oid, email }) {
   if (known) return known;
   const hidden = await hide(env, email);
   if (hidden && (await env.DB.prepare("SELECT 1 FROM ways_in WHERE email = ?").bind(hidden).first())) return { taken: true };
-  return { newcomer: { tid, oid, email: hidden, ours: Boolean(email) && isOurs(env, email.trim().toLowerCase()) } };
+  return { newcomer: { tid, oid, email: hidden, ours: Boolean(email) && listed(env.OUR_PEOPLE, email.trim()) } };
 }
 
 // A sign-in that opens a desk again is not one to delete.

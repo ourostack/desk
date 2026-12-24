@@ -259,8 +259,9 @@ test("a deleted desk is shut at once, then erased with everything only its owner
   // So is a sign-in the other job (leaving.test.js) left lying, or kept because it couldn't tell.
   await service.rows("INSERT INTO leaving VALUES ('t', 'left', 1)");
   await service.rows("INSERT INTO kept VALUES ('unsure', 1)");
+  await service.rows("INSERT INTO removed VALUES ('locked out', 1, 2)");
   await service.tick();
-  for (const said of [/^1 Ouro sign-in has waited over a day/, /^1 Ouro sign-in was kept after a desk was deleted/]) assert.ok(service.ouro.news.some(({ event }) => said.test(event)), said);
+  for (const said of [/^1 Ouro sign-in has waited over three days/, /^1 Ouro sign-in was kept after a desk was deleted/, /^1 person can't sign in to Ouro/]) assert.ok(service.ouro.news.some(({ event }) => said.test(event)), said);
   await service.rows(`UPDATE accounts SET closed = closed - 60000 WHERE id = '${id}'`);
   await service.tick();
   await service.tick();

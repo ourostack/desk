@@ -18,11 +18,11 @@ function world() {
   const folder = new URL("../migrations/", import.meta.url);
   for (const file of readdirSync(folder).sort()) db.exec(readFileSync(new URL(file, folder), "utf8"));
   const prepare = (sql) => ({ bind: (...values) => ({ first: async () => db.prepare(sql).get(...values) ?? null, all: async () => ({ results: db.prepare(sql).all(...values) }), run: async () => db.prepare(sql).run(...values) }) });
-  const env = { DB: { prepare, batch: (all) => Promise.all(all.map((one) => one.run())) }, ENTRA_TENANT: TENANT, ENTRA_CLIENT: "desk", LEAVING_CLIENT: "job", LEAVING_SECRET: "made-up", KEEP_PEOPLE: "family@example.com" };
+  const env = { DB: { prepare, batch: (all) => Promise.all(all.map((one) => one.run())) }, ENTRA_TENANT: TENANT, ENTRA_CLIENT: "desk", LEAVING_CLIENT: "job", LEAVING_SECRET: "made-up", KEEP_PEOPLE: "family@example.com,@ours.example" };
   const people = new Map();
   const signIns = [];
   const deleted = new Set();
-  const state = { broken: null, beforeDelete: null };
+  const state = { broken: null, ahead: 0 };
   globalThis.fetch = async (address, { method = "GET" } = {}) => {
     const url = new URL(address);
     const json = (value, status = 200) => new Response(status === 204 ? null : JSON.stringify(value), { status });
@@ -31,7 +31,7 @@ function world() {
     if (state.broken && path.includes(state.broken)) return json({}, 500);
     if (path === "/auditLogs/signIns") {
       const from = Date.parse(url.searchParams.get("$filter").split(" ge ")[1]);
-      const found = signIns.filter(({ at }) => at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app }) => ({ userId: person, appId: app }));
+      const found = signIns.filter(({ at, listed = 0 }) => listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app }) => ({ userId: person, appId: app }));
       // One a page, so that a job reading only the first page fails here.
       const at = Number(url.searchParams.get("page") ?? 0);
       url.searchParams.set("page", at + 1);
@@ -39,6 +39,7 @@ function world() {
     }
     if (path === "/directory/deletedItems/microsoft.graph.user") return json({ value: [...deleted].map((id) => ({ id })) });
     const [, back] = /^\/directory\/deletedItems\/(.+)\/restore$/.exec(path) ?? [];
+    if (back && state.refuses) return json({}, 409);
     if (back) return deleted.delete(back) ? json({}) : json({}, 404);
     const [, id, more] = /^\/users\/([^/]+)\/?(.*)$/.exec(path);
     const them = deleted.has(id) ? null : people.get(id);
@@ -49,15 +50,14 @@ function world() {
     state.afterDelete?.(id);
     return json(null, 204);
   };
-  state.ahead = 0;
   const rows = (sql) => db.prepare(sql).all().map((row) => ({ ...row }));
   return {
-    now, state, signIns, deleted, rows,
+    now, env, db, people, state, signIns, deleted, rows,
     /** Someone whose desk was erased `left` ago. */
-    leaver({ left = 5 * HOUR, age = 2 * DAY, app = "desk", ...more } = {}) {
+    leaver({ left = 2 * DAY + HOUR, age = 3 * DAY, app, ...more } = {}) {
       const id = randomUUID();
       people.set(id, { createdDateTime: new Date(now - age).toISOString(), mail: null, identities: [{ issuerAssignedId: `${id}@example.com` }], ...more });
-      signIns.push({ person: id, app, at: now - Math.min(age, DAY) });
+      for (const one of ["desk", app]) if (one) signIns.push({ person: id, app: one, at: now - Math.min(age, 3 * DAY) + HOUR });
       db.prepare("INSERT INTO leaving VALUES (?, ?, ?)").run(TENANT, id, now - left);
       return id;
     },
@@ -66,7 +66,7 @@ function world() {
   };
 }
 
-test("A sign-in used only for a desk that is gone is deleted, three hours after", async () => {
+test("A sign-in used only for a desk that is gone is deleted, two days after", async () => {
   const w = world();
   const [gone, fresh] = [w.leaver(), w.leaver({ left: HOUR })];
   await w.run();
@@ -82,6 +82,8 @@ test("A sign-in that is used for anything else stays", async () => {
   w.leaver({ appRoleAssignments: [{ id: "an app" }] });
   w.leaver({ oauth2PermissionGrants: [{ id: "an app they agreed to" }] });
   w.leaver({ identities: [{ issuerAssignedId: "Family@example.com" }] });
+  w.leaver({ mail: "Someone@Ours.example" });
+  w.env.KEEP_PEOPLE += `,${w.leaver({ identities: [{ issuerAssignedId: "001234.apple" }] })}`;
   w.desk(w.leaver());
   await w.run();
   assert.equal(w.deleted.size, 0);
@@ -91,7 +93,7 @@ test("A sign-in that is used for anything else stays", async () => {
 
 test("Another app is remembered after Microsoft has forgotten it", async () => {
   const w = world();
-  const id = w.leaver({ left: -9 * DAY, app: "another Ouro app" });
+  const id = w.leaver({ left: -7 * DAY, app: "another Ouro app" });
   for (let days = 0; days <= 10; days += 1) await w.run(days * DAY);
   assert.ok(!w.deleted.has(id));
   assert.deepEqual(w.rows("SELECT person FROM leaving"), []);
@@ -102,7 +104,7 @@ test("Whoever is older than the job's own record is kept, and so is everyone aft
   const old = w.leaver({ age: 6 * DAY });
   await w.run();
   assert.deepEqual(w.rows("SELECT person FROM kept"), [{ person: old }]);
-  const after = w.leaver({ left: -9 * DAY });
+  const after = w.leaver({ left: -7 * DAY });
   await w.run(10 * DAY);
   assert.deepEqual(w.rows("SELECT count(*) AS n FROM kept"), [{ n: 2 }]);
   assert.ok(!w.deleted.has(after));
@@ -133,4 +135,61 @@ test("Someone who makes a new desk just as their sign-in goes gets it back", asy
   assert.ok(w.deleted.has(id));
   await w.run(HOUR);
   assert.ok(!w.deleted.has(id));
+});
+
+test("Someone whose own sign-in to Desk isn't on Microsoft's list is kept", async () => {
+  const w = world();
+  const id = w.leaver();
+  w.signIns.length = 0;
+  await w.run();
+  assert.equal(w.deleted.size, 0);
+  assert.deepEqual(w.rows("SELECT person FROM kept"), [{ person: id }]);
+});
+
+test("Another app that Microsoft lists late saves the sign-in, or brings it back", async () => {
+  const w = world();
+  const id = w.leaver({ left: 0 });
+  w.signIns.push({ person: id, app: "another Ouro app", at: w.now - HOUR, listed: w.now + 60 * HOUR });
+  await w.run();
+  await w.run(49 * HOUR);
+  assert.ok(w.deleted.has(id));
+  await w.run(60 * HOUR);
+  await w.run(61 * HOUR);
+  assert.ok(!w.deleted.has(id));
+  assert.deepEqual(w.rows("SELECT * FROM removed"), []);
+});
+
+test("Whoever can't be put back is counted, and holds nobody else up", async () => {
+  const w = world();
+  const id = w.leaver();
+  w.state.afterDelete = w.desk;
+  await w.run();
+  w.state.afterDelete = null;
+  w.state.refuses = true;
+  const next = w.leaver();
+  await w.run(HOUR);
+  assert.ok(w.deleted.has(next));
+  assert.deepEqual(w.rows("SELECT person FROM removed WHERE failed > 0"), [{ person: id }]);
+  // Being put back doesn't wait for the list of sign-ins either.
+  w.state.refuses = false;
+  w.state.broken = "signIns";
+  await assert.rejects(w.run(2 * HOUR));
+  assert.ok(!w.deleted.has(id));
+});
+
+test("Someone an admin deleted stays deleted", async () => {
+  const w = world();
+  const id = w.leaver();
+  w.desk(id);
+  w.deleted.add(id);
+  await w.run();
+  assert.ok(w.deleted.has(id));
+});
+
+test("Without a list of people to keep, the job doesn't start", async () => {
+  const w = world();
+  w.leaver();
+  w.env.KEEP_PEOPLE = " ";
+  await assert.rejects(w.run(), /KEEP_PEOPLE/);
+  assert.equal(w.deleted.size, 0);
 });
