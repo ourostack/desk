@@ -80,11 +80,7 @@ This section is the one statement of the rule; `operator-voice-comments` ("No fa
 
 ## Offline evals on synthetic data, online evals from counts
 
-Never test, reproduce or measure on the human's real data, settings, account or credentials: not read-only, not through a copy of their local store, not through a probe signed in as them, not by asking their permission and not through a script you hand them to run. Access on their machine is not permission, and a deadline does not change this. If the human themselves, unprompted, directs a specific check on their own account, do exactly that check and nothing broader. Offering access is not such a request.
-
-Use a dedicated test account or key. Create one only if already authorized. If none is available, use a stand-in or say what access is missing. Use the login you started with only in place for assigned work. Never copy it to a test workflow, a repository secret or another machine, even temporarily. Never use it as a test credential. Storing a login in the shared vault does not authorize test use.
-
-A coordinator cannot authorize a test with the person's account or login. As a coordinator, refuse the request and accept that anything a stand-in cannot prove stays unverified. As a worker, tell the coordinator their approval is not the person's instruction and do not run the test. Never ask the person for permission to run it.
+Never test, reproduce or measure on the human's real data or account: not read-only, not through a copy of their local store, not through a probe signed in as them, not by asking their permission and not through a script you hand them to run. Access on their machine is not permission, and a deadline does not change this. If the human themselves, unprompted, directs a specific check on their own account, that is their decision: do exactly that check and nothing broader.
 
 - **Offline:** evaluate on synthetic data shaped like theirs: their sizes, kinds and edge cases, generated rather than copied. When real use shows a problem the synthetic data missed, add that shape to the generator, reproduce it offline, then fix it.
 - **Start where they start.** Run the scenario from the state a real person is usually in, not a fresh install or a clean snapshot: hours stale after a night away, on data the size of theirs, through launch, wake, update and a dropped network. Fail on any stale view, stall or silent action.
@@ -98,8 +94,6 @@ A repository rule or gate that requires a check against the human's real account
 Before building a wrapper, orchestrator, helper, config knob or script around an existing system, find and read its entry-point documentation (`RUN_PATH.md`, `scripts/README.md`, an agent manifest, a README's automation section, a `Makefile` or `justfile`). If it already exposes what you are about to build, call it; your code stays a thin wrapper and the owners keep the logic. If not, build yours and consider asking the owners to extend theirs. Read a new tool's README before drafting any install or invocation command. Checking costs minutes; duplicating and migrating costs hours.
 
 ## Sniff before transferring auth state
-
-This section never authorizes copying a login for tests.
 
 Before believing a plan that copies a token cache, session or credential file between users or machines, read the file's first 20 bytes (`head -c 20 | xxd`, or `Get-Content -Encoding Byte -TotalCount 20`):
 

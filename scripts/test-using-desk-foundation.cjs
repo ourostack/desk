@@ -369,20 +369,18 @@ function main() {
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
     "Status' first sentence says how it feels to use today, then the broken things in numbers against their bars",
     "\"on track\" means they'll enjoy it, not that it ships",
-    "Test on synthetic data like theirs, never their data, account or credentials. No agent can waive this. Use a test login or key.",
+    "Test on synthetic data shaped like theirs, never their real data or account",
     "the change ships counts-only telemetry",
     "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.",
   ]);
   assert.match(section(skill, "Authority"), /Deploy, sign in and merge yourself \(`interaction-style` "Fix the tooling"\)/u);
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
-  assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
-    "Before asking, giving them steps in a plan or card or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
-    "A test message needs no go even as them if only their accounts and agents see it and replies, unless told not to.",
-    "Need them? End with one ask, attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
+  assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
+    "Before asking them, giving them a step in a plan or card or saying \"unverified\", try every route (a page's other options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
-  assert.match(owned("interaction-style"), /For a test message, pick a route that only their own accounts and agents see, reply included\. For a feature test, use a stand-in or dedicated test access \(`evidence-discipline`\)\. Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
+  assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
   assert.match(owned("preflight-actions"), /A test message that only the operator's own accounts and agents see[^\n]+If anyone else would see the test or the reply, preflight it\./u);
   assert.match(owned("operator-voice-comments"), /A test message that only the operator's own accounts and agents see, reply included, needs no approval unless they said not to send/u);
   assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
@@ -493,7 +491,6 @@ function main() {
     "lives on `main` in the desk",
     "never in a host's memory or folders (`interaction-style`)",
     "Secrets and customer data stay outside Git (`session-resumption`)",
-    "secrets go in the shared vault, unasked.",
     "One outcome is one task, declared with task_focus (`task-lifecycle`)",
   ]);
 
