@@ -6,6 +6,7 @@ import { joined } from "./zip.js";
 
 const gitdir = "/git";
 const BRANCH = "main";
+export const MAIN = `refs/heads/${BRANCH}`;
 const text = new TextEncoder();
 // A stalled request must fail, because everything else on the desk waits behind it.
 const within = (seconds) => ({ request: (options) => web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) }) });
@@ -58,20 +59,26 @@ export function openRepo(sql) {
     },
 
     // Sends every commit `remote` doesn't have. A long history goes `batch` commits at a time, because each push is built in memory.
-    async push({ url, token }, { from = null, batch = 20 } = {}) {
+    async push({ url, authorization }, { from = null, batch = 20 } = {}) {
       const to = await head();
       const waiting = [];
       for (let oid = to; oid && oid !== from; oid = (await git.readCommit({ ...at, oid })).commit.parent[0] ?? null) waiting.push(oid);
       waiting.reverse();
       for (let next = Math.min(batch, waiting.length); waiting.length; next = Math.min(next + batch, waiting.length)) {
         await git.writeRef({ ...at, ref: "refs/heads/sending", value: waiting[next - 1], force: true });
-        await git.push({ ...at, http: within(20), url, ref: "sending", remoteRef: `refs/heads/${BRANCH}`, headers: { authorization: `Bearer ${token}` } }).catch((error) => {
+        await git.push({ ...at, http: within(20), url, ref: "sending", remoteRef: MAIN, headers: { authorization } }).catch((error) => {
           // An earlier try can have landed this batch and later ones. Only the last batch says whether the repository has gone another way.
           if (error.code !== "PushRejectedError" || next === waiting.length) throw error;
         });
         if (next === waiting.length) break;
       }
       return to;
+    },
+
+    /** What `remote` has: each branch and tag, and its commit. */
+    async refs({ url, authorization }) {
+      const all = await git.listServerRefs({ http: within(20), url, protocolVersion: 1, headers: { authorization } });
+      return new Map(all.filter(({ ref }) => ref.startsWith("refs/")).map(({ ref, oid }) => [ref, oid]));
     },
 
     // The Markdown files in `commit`, as a map of path to blob.
@@ -91,9 +98,9 @@ export function openRepo(sql) {
 
     // Fills an empty store from the desk's repository and returns its last commit, or null when it has none. Git sends one pack, which is taken apart here: reading a single object from a pack means
     // loading all of it, every time.
-    async restore({ url, token }) {
+    async restore({ url, authorization }) {
       const cache = {};
-      const { fetchHead } = await git.fetch({ ...at, http: within(120), url, cache, ref: BRANCH, remoteRef: BRANCH, singleBranch: true, tags: false, headers: { authorization: `Bearer ${token}` } });
+      const { fetchHead } = await git.fetch({ ...at, http: within(120), url, cache, ref: BRANCH, remoteRef: BRANCH, singleBranch: true, tags: false, headers: { authorization } });
       if (!fetchHead) return null;
       const files = at.fs.promises;
       const packs = `${gitdir}/objects/pack`;

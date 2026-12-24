@@ -1,8 +1,9 @@
 // One person's desk: their notes, ready to search, and their whole Git repository, in one Durable Object. Every save is a commit, and it
-// counts as saved once the desk's own repository in Cloudflare Artifacts has it too.
+// counts as saved once the desk's own repository has it too: in Cloudflare Artifacts, or on GitHub if they moved it there.
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
-import { openRepo } from "./repo.js";
+import { githubRemote } from "./github.js";
+import { MAIN, openRepo } from "./repo.js";
 import { zip } from "./zip.js";
 
 // Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23).
@@ -42,6 +43,7 @@ export class Desk extends DurableObject {
   #token = null;
   #copies = 0;
   #copied = 0;
+  #looked = 0;
 
   constructor(ctx, env) {
     super(ctx, env);
@@ -65,7 +67,8 @@ export class Desk extends DurableObject {
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet. */
   async search({ words = "", note, known }) {
     // A save that is being sent doesn't hold this up.
-    if (this.#fact("open") === null || this.#fact("indexed") !== (await this.repo.head()) || (known && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
+    if (this.#fact("open") === null || this.#fact("indexed") !== (await this.repo.head()) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
+    if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
     return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC")), unsent: this.#fact("sent") !== this.#fact("indexed") };
   }
 
@@ -111,7 +114,54 @@ export class Desk extends DurableObject {
     for (const [path, read] of history) yield [`Desk/history.git/${path}`, read()];
   }
 
-  /** Erases the desk and its repository for good. Safe to call again. */
+  /** Whether one of someone's GitHub repositories can take this desk: an empty one, the one it is in, or one with nothing but this desk in it, as after a move that stopped halfway. */
+  fits(github) {
+    return this.#next(async () => {
+      await this.#ready();
+      return this.#isIn(github) || this.#fits(await githubRemote(this.env, github));
+    });
+  }
+
+  #isIn = ({ id }) => JSON.parse(this.#fact("github"))?.id === id;
+
+  async #fits(remote) {
+    for (const [ref, commit] of await this.repo.refs(remote)) if (ref !== MAIN || !(await this.repo.has(commit))) return false;
+    return true;
+  }
+
+  /** Whether its repository can be reached now. */
+  reachable() {
+    return this.#next(async () => {
+      await this.#ready();
+      return this.#look();
+    });
+  }
+
+  /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. False when that repository has something else in it. */
+  move(github) {
+    return this.#next(async () => {
+      await this.#ready();
+      // Desk was taken off their repository and put back on it.
+      const same = github && this.#isIn(github);
+      if (!same) {
+        // Anything only the old repository has comes too. Ours is erased afterwards, so it has to be read; theirs stays, so it may be out of reach.
+        if (!(await this.#look()) && !this.#fact("github")) throw new Error("Our repository can't be read");
+        const remote = github ? await githubRemote(this.env, github) : await this.#artifacts();
+        if (github && !(await this.#fits(remote))) return false;
+        const head = await this.repo.push(remote);
+        if (head && (await this.repo.refs(remote)).get(MAIN) !== head) throw new Error("The repository has something else");
+        // Whichever way this ends, the alarm reads where the desk is, and erases ours if it is on GitHub.
+        this.#fact("left", "1");
+        await this.ctx.storage.setAlarm(Date.now() + RETRY);
+      }
+      this.#token = null;
+      await this.env.DB.prepare("UPDATE accounts SET github = ? WHERE id = ?").bind(github && JSON.stringify(github), this.#fact("name")).run();
+      await this.#look();
+      return true;
+    });
+  }
+
+  /** Erases the desk and its repository for good, but never one on GitHub, which is theirs. Safe to call again. */
   erase() {
     return this.#next(async () => {
       // Someone may have pressed Download just before Delete. One that stalls holds this up for half an hour at most.
@@ -119,14 +169,19 @@ export class Desk extends DurableObject {
       const name = this.#fact("name");
       // First, so nothing still on its way here can make the repository again.
       this.#fact("erased", "1");
-      // It answers false when there was nothing to delete, as for a space nobody wrote in. Anything still there is tried again.
-      if (!(await this.env.ARTIFACTS.delete(`desk-${name}`)) && (await this.env.ARTIFACTS.get(`desk-${name}`).then(() => true, (error) => { if (gone(error)) return false; throw error; }))) throw new Error("The repository is still there");
+      await this.#drop();
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       this.#start();
       this.#fact("name", name);
       this.#fact("erased", "1");
     });
+  }
+
+  // It answers false when there was nothing to delete, as for a space nobody wrote in. Anything still there is tried again.
+  async #drop() {
+    const name = `desk-${this.#fact("name")}`;
+    if (!(await this.env.ARTIFACTS.delete(name)) && (await this.env.ARTIFACTS.get(name).then(() => true, (error) => { if (gone(error)) return false; throw error; }))) throw new Error("The repository is still there");
   }
 
   /** Sends what the repository doesn't have yet, again and again until it does. */
@@ -136,6 +191,11 @@ export class Desk extends DurableObject {
       // Set before trying, so that no failure ends the tries; #send clears it once everything is sent.
       await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
       await this.#ready();
+      if (this.#fact("left")) {
+        await this.#remote();
+        if (this.#fact("github")) await this.#drop();
+        this.#fact("left", null);
+      }
       await this.#send();
     });
   }
@@ -158,6 +218,7 @@ export class Desk extends DurableObject {
   async #save({ title, text, note, version, forget, known }) {
     note = note?.normalize("NFC");
     await this.#ready(known);
+    if (this.#fact("github")) await this.#look();
     const old = note && this.#note(note);
     if (note && !old) return { state: "missing", others: this.#names() };
     if (old && old.version !== version) return { state: "stale", note: old };
@@ -213,9 +274,24 @@ export class Desk extends DurableObject {
     if (this.#fact("erased")) throw new Error("This desk was erased");
     // A store with nothing in it is a new desk, or one that was lost: its repository says which. Failing to ask is an error, never "new".
     if (this.#fact("open") === null || (this.#fact("sent") !== null && !(await this.repo.head()))) await this.#restore();
-    if (known && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());
+    if (known && !this.#fact("github") && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());
     const head = await this.repo.head();
     if (head && this.#fact("indexed") !== head) await this.#reindex(head);
+  }
+
+  // On GitHub they can change their notes from anywhere, so this takes what changed there. False when it can't be reached: the desk still works from here.
+  async #look() {
+    this.#looked = Date.now();
+    try {
+      const there = (await this.repo.refs(await this.#remote())).get(MAIN) ?? null;
+      if (there === null) this.#fact("sent", null);
+      else if (there !== this.#fact("sent")) await this.#rejoin();
+      return true;
+    } catch (error) {
+      console.error(error);
+      this.#token = null;
+      return false;
+    }
   }
 
   async #reindex(head) {
@@ -284,21 +360,28 @@ export class Desk extends DurableObject {
     });
   }
 
-  // Where this desk's repository is and a key to it, both good for an hour. It is made when the desk is first used.
+  // Where this desk's repository is and a key to it, both good for an hour.
   async #remote() {
     if (this.#token?.until > Date.now()) return this.#token;
-    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("Artifacts took too long")), 20_000));
+    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("The repository took too long")), 20_000));
     return (this.#token = await Promise.race([this.#open(), late]));
   }
 
   async #open() {
+    const row = await this.env.DB.prepare("SELECT github FROM accounts WHERE id = ?").bind(this.#fact("name")).first();
+    this.#fact("github", row?.github ?? null);
+    return row?.github ? githubRemote(this.env, JSON.parse(row.github)) : this.#artifacts();
+  }
+
+  // Ours is made when the desk is first used.
+  async #artifacts() {
     const { ARTIFACTS } = this.env;
     const name = `desk-${this.#fact("name")}`;
     const open = () => ARTIFACTS.get(name);
     // Creating one that exists is refused, so an outage here can't start a desk's history again.
     const repo = await open().catch(async () => { await ARTIFACTS.create(name); return open(); });
     const [{ remote }, { plaintext }] = await Promise.all([repo.info(), repo.createToken("write", 3600)]);
-    return { url: remote, token: plaintext, until: Date.now() + 3_000_000 };
+    return { url: remote, authorization: `Bearer ${plaintext}`, until: Date.now() + 3_000_000 };
   }
 
   // True when the repository has every commit.
@@ -317,7 +400,7 @@ export class Desk extends DurableObject {
         return false;
       }
     }
-    await this.ctx.storage.deleteAlarm();
+    if (!this.#fact("left")) await this.ctx.storage.deleteAlarm();
     return true;
   }
 }

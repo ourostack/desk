@@ -87,6 +87,7 @@ async function save(args, context) {
       return { text: `Already saved, word for word. Nothing changed.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
     case "waiting":
       if (args.forget) return refuse("save_waiting", "It's gone from their desk, but the second copy doesn't show that yet. Desk keeps trying by itself, so don't ask again. Tell them it's still being removed.");
+      if (account.github && !place.handle) return refuse("github_waiting", `That isn't safely saved yet. It's on their desk, but their GitHub repository didn't take it. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved, and that ${env.PUBLIC_URL}/account shows what to do if GitHub can't be reached.`);
       return refuse("save_waiting", "That isn't safely saved yet. It's on their desk, but the second copy didn't go through. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved.");
     case "stale":
       return refuse("note_changed", `Nothing was changed, because the note has changed since you read it. This is the note now. Make the change to this text and call desk_save again with this version.\n\n${whole(place, rest.note)}`);
@@ -185,7 +186,7 @@ async function share({ title, space: called, notes = [] }, context) {
 }
 
 async function account(_args, { env }) {
-  return { text: `They do this themselves, on a page where they sign in. Give them the address: ${env.PUBLIC_URL}/account\nThere they can download everything on their desk, add another way to sign in, sign out everywhere, or delete the desk. Nothing has changed yet.` };
+  return { text: `They do this themselves, on a page where they sign in. Give them the address: ${env.PUBLIC_URL}/account\nThere they can download everything on their desk, move it to their own GitHub, add another way to sign in, sign out everywhere, or delete the desk. Nothing has changed yet.` };
 }
 
 async function run({ name, arguments: args = {} }, context) {

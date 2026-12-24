@@ -3,6 +3,7 @@
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { ACCOUNT, failed, signedInFor } from "./account.js";
 import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
+import { use } from "./move.js";
 import { addToClaude, ALWAYS_ALLOW, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
 const SCOPE = "openid profile email";
@@ -15,7 +16,7 @@ export const front = (env) =>
     `<p class="ouro-lede">Ask Claude to remember something. Find it again in any chat, on any device.</p>` +
       addToClaude(env) +
       `<h2>Then just ask</h2><ul><li>“Remember that the spare key is with Jo.”</li><li>“Where did I leave the spare key?”</li><li>“Forget that.”</li></ul>` +
-      `<h2>Private by default</h2><p>Nobody else can open your desk, and we don't read it. We run the computers it's on, so please don't keep passwords there.</p><p>You can download it, sign out everywhere or delete it whenever you like, on <a href="${ACCOUNT}">your account page</a>.</p>` +
+      `<h2>Private by default</h2><p>Nobody else can open your desk, and we don't read it. We run the computers it's on, so please don't keep passwords there.</p><p>You can download it, move it to your own GitHub, sign out everywhere or delete it whenever you like, on <a href="${ACCOUNT}">your account page</a>.</p>` +
       `<h2>Good to know</h2><p>${ONE_CONNECTOR}</p>`,
   );
 
@@ -127,6 +128,7 @@ export async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
   if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
   const pressed = await request.formData();
+  if (data.repositories) return use(env, data, pressed.get("repository"), headers);
   if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page and go back to Claude.</p>", { headers });
   const inTime = Date.now() - data.at < 5 * 60_000;
   if (data.known) {
