@@ -38,12 +38,12 @@
       "errors": [
         {
           "code": "gateway-did-not-start",
-          "means": "The packed gateway did not answer /healthz on this machine within a minute, so desk.ouro.bot was left as it was; exit 1.",
+          "means": "The packed gateway did not answer /healthz on this machine within a minute, so nothing was deployed; exit 1.",
           "fix": "Read the gateway's own log lines printed above the message, fix the commit, then deploy again."
         },
         {
           "code": "old-version-answers",
-          "means": "An address still names another commit five minutes after its deploy; the line names both; exit 1.",
+          "means": "An address still names another commit five minutes after its deploy; the line names both, and the versions from before are put back; exit 1.",
           "fix": "Run wrangler deployments list for that Worker to see which version serves, then deploy again."
         },
         {
@@ -52,13 +52,23 @@
           "fix": "Run node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check, approve in the signed-in browser, then deploy again."
         },
         {
+          "code": "nothing-went-live",
+          "means": "Cloudflare refused the first upload or deploy, so both Workers still run what they ran before; exit 1.",
+          "fix": "Read wrangler's error above the message, then deploy again."
+        },
+        {
+          "code": "not-rolled-back",
+          "means": "A step failed after an address changed, and Cloudflare did not take the versions from before, so what is live is unproven; exit 1.",
+          "fix": "Put back the two version ids the message names with wrangler versions deploy <id>@100%, one per Worker, then run hosted/infra/save-check.mjs --real."
+        },
+        {
           "code": "rolled-back",
-          "means": "The new version went live but could not sign in, save or read a desk, twice, so both addresses run the versions they ran before; exit 1.",
-          "fix": "Read the DOWN line above the message for the step that failed, fix the commit, then deploy again."
+          "means": "A step failed after the first address changed, so everything runs the version it ran before, and that version passed the check; exit 1.",
+          "fix": "Read the lines above the message for the step that failed (DOWN is the check), fix it, then deploy again."
         },
         {
           "code": "rolled-back-and-down",
-          "means": "The new version failed its check and so did the version put back, so hosted Desk is down; exit 1.",
+          "means": "The new version was taken back, but the version put back fails its check, so hosted Desk is down; exit 1.",
           "fix": "Read the DOWN line above for the step that failed and the container's log for why; an older version can be put back with wrangler versions deploy."
         }
       ]
