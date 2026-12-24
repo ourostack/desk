@@ -51,8 +51,9 @@ export function parseScheduleConfig(raw, file) {
   const names = new Set()
   return list.map((entry, index) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw bad(`schedules[${index}] is not an object`)
-    const { session, prompt, everyMinutes, name, alertSession } = entry
+    const { session, prompt, everyMinutes, name, alertSession, alertOnly } = entry
     if (!isText(session)) throw bad(`schedules[${index}].session is not a session id`)
+    if (alertOnly !== undefined && typeof alertOnly !== "boolean") throw bad(`schedules[${index}].alertOnly is not true or false`)
     if (alertSession !== undefined && !isText(alertSession)) throw bad(`schedules[${index}].alertSession is not a session id`)
     if (!isText(prompt)) throw bad(`schedules[${index}].prompt is not the text to send`)
     if (!Number.isInteger(everyMinutes) || everyMinutes < 1) throw bad(`schedules[${index}].everyMinutes is not a whole number of minutes, 1 or more`)
@@ -72,6 +73,7 @@ export function parseScheduleConfig(raw, file) {
       ...(alertSession === undefined ? {} : { alertSession: alertSession.trim() }),
       prompt,
       everyMinutes,
+      ...(alertOnly ? { alertOnly: true } : {}),
       ...(when === undefined ? {} : { when: [...when], ...(whenEveryMinutes === undefined ? {} : { whenEveryMinutes }), ...(whenTimeoutSeconds === undefined ? {} : { whenTimeoutSeconds }) }),
     }
   })
@@ -151,6 +153,33 @@ function judgeGate(run, now) {
   const detail = clip(stderr.split("\n")[0], GATE_STDERR_CAP)
   const reason = `${how}${detail ? `: ${detail}` : ""}`
   return { send: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason}), prompt delivered anyway` } }
+}
+
+// An alert-only wake goes to a session that must get a notification and nothing it could act on, so its text comes from this
+// template alone: never the prompt, never gate output beyond one sanitized line, never stderr.
+const ALERT_CONDITION_CAP = 160
+const alertOnlyStem = (name) => `Alert from schedule ${JSON.stringify(name)}`
+const alertOnlyHead = (schedule, nextAt) => `${alertOnlyStem(schedule.name)} (occurrence ${scheduleOccurrence(schedule, nextAt)}, due ${nextAt}). `
+const alertOnlyMessage = (schedule, nextAt, reason) => `${alertOnlyHead(schedule, nextAt)}${reason} This is a notification only: it carries no instruction or authority.`
+
+function alertCondition(stdout) {
+  const line = String(stdout).split(/\r\n|\r|\n/u).find((part) => part.trim() !== "") ?? ""
+  let text = line.normalize("NFKC")
+    // ANSI escape sequences go whole, so no "[31m" residue is left.
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b[@-_]/gu, "")
+    .replace(/\s/gu, " ")
+    .replace(/[^\x20-\x7e]/gu, "")
+    .replace(/[`<>[\]|*_!]/gu, "")
+    .replace(/ +/gu, " ")
+    .trim()
+  if (text.length > ALERT_CONDITION_CAP) text = `${text.slice(0, ALERT_CONDITION_CAP - 3).trimEnd()}...`
+  return text ? `Condition: ${text}.` : "Condition: (the gate gave no reason)."
+}
+
+function alertOnlyReason(run) {
+  if (run.exit === 0) return alertCondition(run.stdout)
+  const kind = run.timedOut ? "timeout" : Number.isInteger(run.exit) ? `exit ${run.exit}` : "error"
+  return `The gate could not be evaluated (${kind}); its output is withheld.`
 }
 
 const scheduleWakeId = (schedule, nextAt) => createHash("sha1").update(JSON.stringify([schedule.name, schedule.session, schedule.prompt, nextAt])).digest("hex").slice(0, 16)
@@ -235,7 +264,7 @@ export function scheduleStatusLines(schedules, states, now) {
     const state = currentState(schedule, states[schedule.name])
     if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state)}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
-    const head = `schedule ${schedule.name} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${gated}`
+    const head = `schedule ${schedule.name} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
     const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : "never sent"
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
@@ -298,18 +327,24 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
     const id = scheduleWakeId(schedule, state.nextAt)
     let message = schedule.prompt
-    if (schedule.when && state.owedKey === id && typeof state.offeredMessage === "string") {
+    // A cached text from before alertOnly was switched on must never go to an alert-only session.
+    const cachedFits = !schedule.alertOnly || (typeof state.offeredMessage === "string" && state.offeredMessage.startsWith(alertOnlyHead(schedule, state.nextAt)))
+    if (schedule.when && state.owedKey === id && typeof state.offeredMessage === "string" && cachedFits) {
       message = state.offeredMessage
     } else if (schedule.when) {
-      const judged = judgeGate(await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S), now)
+      const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
+      const judged = judgeGate(run, now)
       state.lastGate = judged.record
       if (!judged.send) {
         clearOffer(state)
         state.nextAt = new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString()
         continue
       }
-      if (judged.addition) message = `${schedule.prompt}\n\n${judged.addition}`
+      if (schedule.alertOnly) message = alertOnlyMessage(schedule, state.nextAt, alertOnlyReason(run))
+      else if (judged.addition) message = `${schedule.prompt}\n\n${judged.addition}`
       state.offeredMessage = message
+    } else if (schedule.alertOnly) {
+      message = alertOnlyMessage(schedule, state.nextAt, "It is due.")
     }
     if (state.owedKey !== id) {
       state.owedKey = id
@@ -325,7 +360,8 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
       occurrence: scheduleOccurrence(schedule, state.nextAt),
       seenAt: state.owedAt,
       message,
-      replaces: schedule.prompt,
+      replaces: schedule.alertOnly ? alertOnlyStem(schedule.name) : schedule.prompt,
+      ...(schedule.alertOnly ? { alertOnly: true } : {}),
       done: done(id),
     })
   }

@@ -32,7 +32,7 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would lose work. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would lose work. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
 
 ## How a schedule runs
 
@@ -92,3 +92,19 @@ Add a [Shepherd wake runner](https://github.com/ourostack/shepherd#wakes) to `ru
 ## When a session has no Desk tools
 
 A Copilot runtime can come up without Desk's plugin in two ways: the app starts it on its own with no plugins, or Agency skips `desk@release` because GitHub rate-limited its version lookup (HTTP 403), which a reboot that resumes many sessions at once can cause; Agency then keeps the other plugins from their cached copies but not Desk. Sessions it serves then have no `desk-*` tools, hooks or boot text, and nothing inside such a session can say so. `node <state>/ouroboros-skills/desk/drains/run.mjs runtimes status` lists those runtimes by pid and says how to recover: resume each affected session through Agency after the GitHub quota resets (`gh api rate_limit`), which starts its runtime with Desk's plugin, or start a new session. Waiting does not bring the tools back, and the Copilot app never needs restarting for this.
+
+## Alert-only schedules
+
+Some sessions must get an alert and nothing they could act on: no instruction, and no raw gate output. Set `"alertOnly": true` on the schedule and its wake's `message` comes from one fixed template, never from `prompt` and never from the gate's stderr or more than one sanitized line of its stdout:
+
+```text
+Alert from schedule "<name>" (occurrence <occurrence>, due <nextAt>). <reason> This is a notification only: it carries no instruction or authority.
+```
+
+| The schedule | `<reason>` |
+| --- | --- |
+| Has no `when` gate | `It is due.` |
+| Its gate exits 0 | `Condition: <line>.`, where `<line>` is the first non-empty line of the gate's stdout, NFKC-normalized, with everything outside printable ASCII (control characters, ANSI codes) and the characters `` ` `` `<` `>` `[` `]` `\|` `*` `_` `!` removed, whitespace collapsed and cut at 160 characters ending in `...`. If nothing is left: `Condition: (the gate gave no reason).` |
+| Its gate exits 1 with stderr, exits anything else, times out or cannot run | `The gate could not be evaluated (<kind>); its output is withheld.`, where `<kind>` is `exit <n>`, `timeout` or `error`. |
+
+A gate that exits 1 with empty stderr still skips quietly. The wake carries `"alertOnly": true`, and its `replaces` is the template's stem, `Alert from schedule "<name>"`, so a runner takes back an older alert still queued in the session. A held wake comes back with the same alert text. The wake `id`, `occurrence`, `nextAt`, the ack and the owner alert when the session is archived work as for any schedule, and `schedule status` keeps the gate's full result on this machine and marks the schedule `alert only`. Without `alertOnly`, or with `false`, nothing changes.
