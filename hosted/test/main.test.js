@@ -1,8 +1,8 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -234,9 +234,22 @@ test("pushDesk merges the hosted write with the newer remote commit and keeps bo
   assert.equal(git("-C", bare, "log", "-1", "--format=%cn <%ce>", "main"), "Ari Mendelow <16390116+arimendelow@users.noreply.github.com>");
 });
 
-test("pushDesk names every commit it could not push", async (t) => {
-  const { dir, env, git } = deskWithUnpushedWrite(t);
+test("pushDesk saves commits that can't join main to a branch of their own on origin", async (t) => {
+  const { dir, bare, env, git } = deskWithUnpushedWrite(t);
   const sha = git("-C", dir, "rev-parse", "HEAD");
+  const lines = [];
+  const stderr = t.mock.method(process.stderr, "write", (line) => lines.push(String(line)) || true);
+  await pushDesk({ dir, args: ["-e", ""], env, git: runGit, timeoutMs: 400, retryMs: 100 });
+  stderr.mock.restore();
+  const branch = `hosted-unpushed-${sha.slice(0, 12)}`;
+  assert.equal(git("-C", bare, "rev-parse", branch), sha);
+  assert.ok(lines.some((line) => line.includes(branch)), lines.join(""));
+});
+
+test("pushDesk names every commit it could not push anywhere", async (t) => {
+  const { dir, bare, env, git } = deskWithUnpushedWrite(t);
+  const sha = git("-C", dir, "rev-parse", "HEAD");
+  rmSync(bare, { recursive: true });
   const lines = [];
   const stderr = t.mock.method(process.stderr, "write", (line) => lines.push(String(line)) || true);
   // A push that does nothing.
@@ -244,6 +257,14 @@ test("pushDesk names every commit it could not push", async (t) => {
   stderr.mock.restore();
   assert.deepEqual(left, [sha]);
   assert.ok(lines.some((line) => line.includes(`DESK WRITES NOT PUSHED: 1 commit(s) in ${dir}`) && line.includes(sha)), lines.join(""));
+});
+
+test("pushDesk runs Desk's push for a write that isn't committed yet", async (t) => {
+  const { dir, env, git } = deskWithUnpushedWrite(t);
+  git("-C", dir, "reset", "-q", "--soft", "HEAD~1");
+  const ran = join(dir, "..", "ran");
+  await pushDesk({ dir, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(ran)}, "")`], env, git: runGit });
+  assert.ok(existsSync(ran));
 });
 
 test("pushDesk stops a push that runs past its time limit", async (t) => {
@@ -361,6 +382,30 @@ test("main logs fingerprints and never a key", async (t) => {
     output,
   );
   for (const [name, value] of Object.entries(keys)) assert.ok(!output.includes(value), `${name} appears in the gateway's output`);
+});
+
+test("the gateway answers and signs people in while the desk is still being cloned", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "desk-listen-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A git whose clone never ends.
+  writeFileSync(join(root, "git"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const gateway = spawn(process.execPath, [fileURLToPath(new URL("../src/main.js", import.meta.url))], {
+    env: {
+      PATH: `${root}:${process.env.PATH}`, PORT: "0", DESK_PUBLIC_URL: "http://127.0.0.1", DESK_SIGNING_KEY: randomBytes(32).toString("hex"), DESK_REPO: "someone/desk",
+      DESK_ALLOWED_LOGINS: "someone", DESK_CLONE_DIR: join(root, "desk"), DESK_PLUGIN_DIR: PLUGIN_DIR, DESK_APP_ID: "1", DESK_APP_KEY_PEM: privateKey, DESK_APP_CLIENT_ID: "id", DESK_APP_CLIENT_SECRET: "secret",
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+    detached: true,
+  });
+  t.after(() => process.kill(-gateway.pid, "SIGKILL"));
+  let output = "";
+  const listening = await new Promise((resolve) => {
+    gateway.stderr.on("data", (chunk) => (output += chunk).includes("listening on") && resolve(true));
+    gateway.once("exit", () => resolve(false));
+  });
+  assert.ok(listening, output);
+  assert.doesNotMatch(output, /desk clone ready/);
 });
 
 // ---- Ouro accounts (spec items 9 to 13) ----

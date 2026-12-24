@@ -4,6 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
+import { execFileSync } from "node:child_process"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
@@ -221,4 +222,25 @@ test("desk_context handles archived tracks, minimal/missing metadata, hidden fil
   assert.equal(t2b.track_context.truncated, true)
 
   await assert.rejects(() => desk_context({ deskRoot: root }), (err) => err.code === "desk_context_invalid_segment")
+})
+
+test("evidence a hosted desk's sparse checkout leaves off its disk is still listed and still proves a task done", async () => {
+  const root = await mkTempDeskRoot()
+  await track_create({ deskRoot: root, input: { slug: "ops", title: "Ops", scope: "Operations; not products" } })
+  await task_create({ deskRoot: root, input: { track: "ops", slug: "job", title: "A job", body: "## Outcome\n\nDone.\n\n**Next step:** go." } })
+  const evidence = path.join(root, "ops", "job", "evidence")
+  await fs.mkdir(evidence, { recursive: true })
+  await fs.writeFile(path.join(evidence, "notes.md"), "notes\n", "utf8")
+  await fs.writeFile(path.join(evidence, "shot.png"), "png", "utf8")
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" })
+  git("init", "-q")
+  git("add", "-A")
+  git("commit", "-q", "-m", "seed")
+  git("sparse-checkout", "set", "--no-cone", "/*", "!*.*", "*.md")
+  await assert.rejects(fs.access(path.join(evidence, "shot.png")), "left off the disk")
+  const { artifacts } = await desk_context({ deskRoot: root, input: { track: "ops", slug: "job" } })
+  assert.deepEqual(artifacts.files, ["ops/job/evidence/notes.md", "ops/job/evidence/shot.png"])
+  const done = { track: "ops", slug: "job", status: "done", evidence: { kind: "non_code", ref: "ops/job/evidence/shot.png", screenshot: "ops/job/evidence/shot.png" } }
+  await assert.rejects(task_update({ deskRoot: root, input: { ...done, evidence: { ...done.evidence, ref: "ops/job/evidence/none.png" } } }), "a file the desk doesn't have is still refused")
+  await task_update({ deskRoot: root, input: done })
 })

@@ -381,3 +381,25 @@ test("at maxSessions, one account's new session never reaps another account's id
   assert.notEqual(again, a);
   assert.equal(relay.size(), 1);
 });
+
+test("clients that give up while the desk is still being cloned don't use up the session slots", async (t) => {
+  let cloned;
+  const clone = new Promise((resolve) => (cloned = resolve));
+  const { url, spawned } = await start(t, { maxSessions: 1, ready: () => clone });
+  const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  for (let i = 0; i < 3; i += 1) {
+    await assert.rejects(fetch(url, { method: "POST", headers, body: JSON.stringify(init), signal: AbortSignal.timeout(100) }));
+  }
+  const waiting = send(url, init);
+  setTimeout(cloned, 100);
+  assert.equal((await collect(await waiting)).status, 200);
+  assert.equal(spawned.length, 1, "only the client still there got a Desk");
+});
+
+test("a desk that can't be opened answers the session with an error that says to try again", async (t) => {
+  const { url } = await start(t, { ready: () => Promise.reject(new Error("clone failed")) });
+  const { status, messages } = await collect(await send(url, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "t", version: "1" } } }));
+  assert.equal(status, 503);
+  assert.match(messages[0].error.message, /try again shortly/);
+});

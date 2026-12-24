@@ -11,6 +11,7 @@ import { findCard } from "./task-focus.js"
 import { readMarkdown } from "../util/fm.js"
 import { fileRevision } from "../util/revision.js"
 import { deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
+import { leftOutFiles } from "../util/left-out-files.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -83,7 +84,8 @@ async function listArtifactFiles(taskDir, deskRoot) {
     }
   }
   await walk(taskDir)
-  return found
+  const leftOut = (await leftOutFiles(taskDir)).filter((name) => !name.split("/").some((part) => part.startsWith(".")))
+  return [...found, ...leftOut.map((name) => deskRelativePath(deskRoot, path.join(taskDir, name)))].slice(0, MAX_ARTIFACT_FILES)
 }
 
 async function readTrackContext(deskRoot, person, track, trackArchived, maxChars) {

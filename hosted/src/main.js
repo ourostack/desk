@@ -332,12 +332,15 @@ async function unpushed(dir, git) {
 
 // Runs Desk's own push on the clone until origin has every commit or
 // `timeoutMs` runs out. A push can end with commits still local, so it runs
-// again while any remain, `retryMs` apart. A push still running at the deadline is killed. Commits still unpushed then
-// are logged by SHA, because the next start clones origin afresh.
+// again while any remain, `retryMs` apart. A push still running at the deadline is killed. Commits still unpushed then, such as ones that
+// conflict with origin, go to a branch of their own on origin, because the next start clones origin afresh.
 export async function pushDesk({ dir, args, env, git, timeoutMs = 60_000, retryMs = 2_000 }) {
   const deadline = Date.now() + timeoutMs;
   let ahead = await unpushed(dir, git);
-  while (ahead.length > 0 && Date.now() < deadline) {
+  // Desk commits log entries in batches, so a write may still be uncommitted; its push commits it.
+  let dirty = (await git(["-C", dir, "status", "--porcelain"])).trim() !== "";
+  while ((ahead.length > 0 || dirty) && Date.now() < deadline) {
+    dirty = false;
     const push = spawn(process.execPath, args, { stdio: ["ignore", "ignore", "inherit"], env });
     const exited = new Promise((resolve) => {
       push.once("close", resolve);
@@ -356,7 +359,14 @@ export async function pushDesk({ dir, args, env, git, timeoutMs = 60_000, retryM
     if (ahead.length > 0 && Date.now() + retryMs < deadline) await new Promise((resolve) => setTimeout(resolve, retryMs));
     else break;
   }
-  if (ahead.length > 0) log(`DESK WRITES NOT PUSHED: ${ahead.length} commit(s) in ${dir} are not on origin and will be lost: ${ahead.join(" ")}`);
+  if (ahead.length === 0) return ahead;
+  const branch = `hosted-unpushed-${ahead[0].slice(0, 12)}`;
+  try {
+    await git(["-C", dir, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], { timeoutMs: 30_000 });
+    log(`DESK WRITES ON A BRANCH: ${ahead.length} commit(s) could not join main and wait on ${branch}`);
+  } catch (error) {
+    log(`DESK WRITES NOT PUSHED: ${ahead.length} commit(s) in ${dir} are not on origin and will be lost: ${ahead.join(" ")} (${error.message})`);
+  }
   return ahead;
 }
 
@@ -374,6 +384,7 @@ export async function stopGateway({ server, relay, pushDesk: push, closeTokenSoc
 
 export async function main(env = process.env, deps = {}) {
   const config = readConfig(env);
+  if (env.DESK_VERSION) log(`version ${env.DESK_VERSION}`);
   log(keysStartupLine(config));
   for (const line of identityStartupLines(config)) log(line);
   let relay = null;
@@ -398,8 +409,23 @@ export async function main(env = process.env, deps = {}) {
 
     const gitEnv = { ...passedThrough(env), GIT_TERMINAL_PROMPT: "0", DESK_TOKEN_SOCKET: socketPath };
     const git = (args, options) => runGit(args, { ...options, env: gitEnv });
-    await ensureClone({ dir: config.cloneDir, repo: config.repo, git });
-    log(`desk clone ready at ${config.cloneDir}`);
+    // The clone runs beside the gateway, which answers and signs people in without it; only a session waits. A failed clone is tried again by
+    // the session that waited on it, or by the next one.
+    let clone;
+    let cloned = false;
+    const openDesk = () =>
+      (clone ??= ensureClone({ dir: config.cloneDir, repo: config.repo, git }).then(
+        () => {
+          cloned = true;
+          log(`desk clone ready at ${config.cloneDir}`);
+        },
+        (error) => {
+          clone = undefined;
+          log(`clone-failed: ${error.message}`);
+          throw error;
+        },
+      ));
+    openDesk().catch(() => {});
 
     // The shutdown push commits a rebase under the last signed-in user's
     // author. If nobody has signed in since this start, that is the first
@@ -407,6 +433,7 @@ export async function main(env = process.env, deps = {}) {
     // binding's (or a neutral one when it can't be read).
     let lastAuthor = parts ? null : authorOf({ login: config.allowedLogins[0] });
     relay = createRelay({
+      ready: () => openDesk().catch(openDesk),
       spawnDesk: async ({ auth }) => {
         const author = authorFor ? await authorFor(auth.extra.accountId) : authorOf(auth.extra);
         lastAuthor = author;
@@ -420,7 +447,7 @@ export async function main(env = process.env, deps = {}) {
       lastAuthor ??
       (parts.accountIds.length ? await authorFor(parts.accountIds[0]).catch(() => null) : null) ?? { name: "Hosted Desk", email: "hosted-desk@users.noreply.desk.ouro.bot" };
     push = async () =>
-      pushDesk({ dir: config.cloneDir, args: deskPushArgs(config), env: deskChildEnv({ config, author: await shutdownAuthor(), socketPath, baseEnv: env }), git });
+      cloned && pushDesk({ dir: config.cloneDir, args: deskPushArgs(config), env: deskChildEnv({ config, author: await shutdownAuthor(), socketPath, baseEnv: env }), git });
   } else {
     log(NOT_SET_UP);
   }

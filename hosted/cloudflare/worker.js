@@ -1,113 +1,23 @@
 // Cloudflare Worker + Durable Object Container router for Hosted Desk (`ouro-desk-hosted`).
-// Runs the exact `hosted/Dockerfile` gateway on scale-to-zero Cloudflare Containers (bills active seconds only),
-// serves the read-only public front door (`GET /`) directly at the Worker edge without waking the container,
-// and forwards SIGTERM on idle alarm so unpushed desk commits flush cleanly to Git before sleep.
+// Runs the gateway on scale-to-zero Cloudflare Containers (bills active seconds only), with the code this Worker was deployed with, and
+// serves the read-only public front door (`GET /`) and the pages' assets (wrangler.jsonc) at the edge without waking the container.
 import { DurableObject } from "cloudflare:workers";
-import { landingPage } from "../src/auth/pages.js";
-
-const CONTAINER_PORT = 8080;
-const SLEEP_AFTER_MS = 10 * 60 * 1000;
-const READY_TIMEOUT_MS = 45_000;
-
-const FORWARDED_ENV_KEYS = [
-  "DESK_PUBLIC_URL",
-  "DESK_SIGNING_KEY",
-  "DESK_SIGNING_KEY_PREVIOUS",
-  "DESK_SIGNING_KEY_PREVIOUS_UNTIL",
-  "DESK_CLIENT_KEY",
-  "DESK_APP_ID",
-  "DESK_APP_KEY_PEM",
-  "DESK_APP_CLIENT_ID",
-  "DESK_APP_CLIENT_SECRET",
-  "DESK_REPO",
-  "DESK_ALLOWED_LOGINS",
-  "DESK_REDIRECTS",
-  "DESK_MULTI_TENANT",
-  "DESK_SHADOW_DESK_DIR",
-  "DESK_D1_DATABASE_ID",
-  "CLOUDFLARE_ACCOUNT_ID",
-  "CLOUDFLARE_API_TOKEN",
-  "DESK_ENTRA_TENANT_ID",
-  "DESK_ENTRA_SUBDOMAIN",
-  "DESK_ENTRA_CLIENT_ID",
-  "DESK_ENTRA_CLIENT_SECRET",
-  "DESK_ACCOUNTS_ENDPOINT",
-  "DESK_GITHUB_SIGNIN",
-  "DESK_GITHUB_ACCOUNTS",
-  "DESK_GITHUB_LOGINS",
-  "DESK_LEGACY_CUTOFF",
-];
-
-function containerEnv(env) {
-  const out = {
-    NODE_ENV: "production",
-    PORT: String(CONTAINER_PORT),
-    DESK_PLUGIN_DIR: "/app/plugins/desk",
-    DESK_CLONE_DIR: "/data/desk",
-  };
-  for (const key of FORWARDED_ENV_KEYS) {
-    if (typeof env[key] === "string" && env[key].length > 0) out[key] = env[key];
-  }
-  return out;
-}
+import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
+import { answerPerson, createGateway, isPerson, notReady } from "./gateway.js";
 
 export class DeskGatewayContainer extends DurableObject {
-  async ensureReady() {
-    const container = this.ctx.container;
-    const tcp = container.getTcpPort(CONTAINER_PORT);
-    const deadline = Date.now() + READY_TIMEOUT_MS;
-    let lastError = "container not ready";
-    while (Date.now() < deadline) {
-      if (!container.running) {
-        try {
-          container.start({ enableInternet: true, env: containerEnv(this.env) });
-        } catch (error) {
-          lastError = error instanceof Error ? error.message : String(error);
-          await new Promise((resolve) => setTimeout(resolve, 400));
-          continue;
-        }
-      }
-      try {
-        const probe = await tcp.fetch("http://container/healthz");
-        if (probe.ok) {
-          await this.ctx.storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
-          return tcp;
-        }
-        lastError = `healthz HTTP ${probe.status}`;
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : String(error);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    }
-    throw new Error(`Hosted Desk container did not pass /healthz: ${lastError}`);
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env });
+    if (ctx.container.running) this.gateway.keep();
   }
 
-  async alarm() {
-    if (this.ctx.container?.running) {
-      // SIGTERM triggers hosted/src/main.js's graceful shutdown, pushing unpushed desk commits before exit.
-      this.ctx.container.signal(15);
-    }
+  fetch(request) {
+    return this.gateway.fetch(request);
   }
 
-  async fetch(request) {
-    try {
-      const tcp = await this.ensureReady();
-      // Cloudflare Container TCP ports accept plain HTTP inside the private VM link;
-      // rewrite the incoming https:// URL to http:// while preserving host, path, headers, and body.
-      const upstream = new URL(request.url);
-      upstream.protocol = "http:";
-      const headers = new Headers(request.headers);
-      headers.set("x-forwarded-proto", "https");
-      return await tcp.fetch(new Request(upstream.toString(), {
-        method: request.method,
-        headers,
-        body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-        redirect: "manual",
-      }));
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      return new Response(`Hosted Desk container unavailable: ${reason}`, { status: 503, headers: { "content-type": "text/plain" } });
-    }
+  alarm() {
+    return this.gateway.alarm();
   }
 }
 
@@ -123,12 +33,8 @@ export function frontDoorResponse(env) {
   });
   return new Response(html, {
     status,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-      "x-frame-options": "DENY",
-      "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'",
-    },
+    // The deployed commit, so a deploy and the outage watch can tell what is live without waking the container.
+    headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "x-desk-version": env.DESK_VERSION ?? "unknown" },
   });
 }
 
@@ -138,8 +44,14 @@ export default {
     if (request.method === "GET" && pathname === "/") {
       return frontDoorResponse(env);
     }
+    // Gateway code this Worker doesn't have (another version's) is not a request for the container that is asking for it.
+    if (pathname.startsWith("/code/")) return new Response("Not found", { status: 404 });
     const id = env.DESK_GATEWAY.idFromName("primary");
-    const stub = env.DESK_GATEWAY.get(id);
-    return stub.fetch(request);
+    // The object throws when a deploy replaces it in the middle of a request.
+    const forward = (sent) => env.DESK_GATEWAY.get(id).fetch(sent).catch((error) => {
+      console.log(`forward failed: ${error?.message ?? error}`);
+      return notReady(pathname);
+    });
+    return isPerson(request) ? answerPerson(request, forward) : forward(request);
   },
 };

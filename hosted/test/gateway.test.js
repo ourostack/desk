@@ -1,0 +1,139 @@
+// The Hosted Desk Durable Object's logic (cloudflare/gateway.js), against a stand-in container that sleeps, starts slowly and fails.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { answerPerson, createGateway } from "../cloudflare/gateway.js";
+
+const MINUTE = 60_000;
+
+// A container that answers `startMs` after each start; the starts numbered in `fails` exit instead.
+function fakeContainer({ startMs, fails = [] }) {
+  const calls = { starts: 0, keep: [], signals: [], forwarded: [] };
+  let up = 0;
+  const container = {
+    running: false,
+    start(options) {
+      calls.starts += 1;
+      calls.options = options;
+      container.running = true;
+      if (fails.includes(calls.starts)) setTimeout(() => (container.running = false), 1_000);
+      else up = Date.now() + startMs;
+    },
+    setInactivityTimeout: async (ms) => void calls.keep.push(ms),
+    signal: (n) => calls.signals.push(n),
+    getTcpPort: () => ({
+      fetch: async (input) => {
+        if (!up || Date.now() < up) throw new Error("The container is not listening in the TCP address 10.0.0.1:8080");
+        if (typeof input === "string") return new Response("ok");
+        calls.forwarded.push({ url: input.url, method: input.method, proto: input.headers.get("x-forwarded-proto"), body: await input.text() });
+        return new Response("from the gateway", { status: input.url.endsWith("/healthz") ? 200 : 401 });
+      },
+    }),
+  };
+  return { container, calls };
+}
+
+function setup(t, options) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T00:00:00Z") });
+  const { container, calls } = fakeContainer(options);
+  const alarms = [];
+  const gateway = createGateway({ container, storage: { setAlarm: async (at) => void alarms.push(at) }, env: { DESK_REPO: "someone/desk", DESK_PUBLIC_URL: "https://desk.example", DESK_VERSION: "abc123" }, log: () => {} });
+  return { gateway, container, calls, alarms };
+}
+
+// Moves the mocked clock on until `promise` settles.
+async function elapse(t, promise) {
+  let settled = false;
+  promise.then(() => (settled = true), () => (settled = true));
+  const from = Date.now();
+  while (!settled) {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    if (!settled) t.mock.timers.tick(50);
+    if (Date.now() - from > 10 * MINUTE) throw new Error("never settled");
+  }
+  return { value: await promise, ms: Date.now() - from };
+}
+
+const open = (gateway, request) => answerPerson(request, gateway.fetch);
+const person = (path) => new Request(`https://desk.example${path}`, { headers: { accept: "text/html,application/xhtml+xml" } });
+
+test("a person who opens a sleeping desk sees a page that carries on by itself, never an error", async (t) => {
+  const { gateway, calls } = setup(t, { startMs: 50_000 });
+  const opened = await elapse(t, open(gateway, person("/authorize?client_id=c")));
+  assert.ok(opened.ms <= 3_500, `the page came after ${opened.ms} ms`);
+  assert.equal(opened.value.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(opened.value.headers.get("cache-control"), "no-store");
+  const reader = opened.value.body.getReader();
+  const opening = new TextDecoder().decode((await reader.read()).value);
+  assert.match(opening, /Starting Hosted Desk/);
+  assert.doesNotMatch(opening, /refresh|TCP|healthz|unavailable/);
+  const rest = await elapse(t, reader.read());
+  assert.match(new TextDecoder().decode(rest.value.value), /<meta http-equiv="refresh" content="0">/);
+  assert.equal((await reader.read()).done, true);
+  const again = await elapse(t, open(gateway, person("/authorize?client_id=c")));
+  assert.equal(await again.value.text(), "from the gateway");
+  assert.deepEqual(calls.forwarded.map(({ url }) => new URL(url).pathname), ["/healthz", "/healthz", "/authorize"], "a sign-in link, which works once, reaches only an awake gateway");
+});
+
+test("a Durable Object that sends nothing while its container boots doesn't hold up the page", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T00:00:00Z") });
+  const stalled = () => new Promise((resolve) => setTimeout(() => resolve(new Response("ok")), 50_000));
+  const opened = await elapse(t, answerPerson(person("/authorize"), stalled));
+  assert.ok(opened.ms <= 3_500, `the page came after ${opened.ms} ms`);
+  assert.match((await elapse(t, opened.value.text())).value, /content="0"/);
+});
+
+test("the page keeps trying when a start takes longer than the wait", async (t) => {
+  const { gateway } = setup(t, { startMs: 5 * MINUTE });
+  const { value } = await elapse(t, open(gateway, person("/authorize")));
+  const html = (await elapse(t, value.text())).value;
+  assert.match(html, /longer than usual/);
+  assert.match(html, /<meta http-equiv="refresh" content="5">/);
+});
+
+test("a client that calls a sleeping desk is held until it answers, with its request unchanged", async (t) => {
+  const { gateway, calls } = setup(t, { startMs: 50_000 });
+  const request = new Request("https://desk.example/mcp?x=1", { method: "POST", headers: { accept: "application/json, text/event-stream" }, body: "{}" });
+  const { value } = await elapse(t, gateway.fetch(request));
+  assert.equal(value.status, 401);
+  assert.deepEqual(calls.forwarded, [{ url: "http://desk.example/mcp?x=1", method: "POST", proto: "https", body: "{}" }]);
+  assert.equal(calls.starts, 1);
+});
+
+test("a failed start is started again within the same wait", async (t) => {
+  const { gateway, calls } = setup(t, { startMs: 40_000, fails: [1] });
+  const { value } = await elapse(t, gateway.fetch(new Request("https://desk.example/mcp")));
+  assert.equal(value.status, 401);
+  assert.equal(calls.starts, 2);
+});
+
+test("a client whose wait runs out gets an answer in its own protocol that says to try again", async (t) => {
+  const { gateway } = setup(t, { startMs: 5 * MINUTE });
+  const mcp = (await elapse(t, gateway.fetch(new Request("https://desk.example/mcp", { method: "POST", body: "{}" })))).value;
+  assert.equal(mcp.status, 503);
+  assert.equal(mcp.headers.get("retry-after"), "5");
+  assert.equal((await mcp.json()).error.data.code, "starting");
+  const token = (await elapse(t, gateway.fetch(new Request("https://desk.example/token", { method: "POST", body: "a=b" })))).value;
+  assert.equal((await token.json()).error, "temporarily_unavailable");
+});
+
+test("the container is kept past the idle stop, so SIGTERM always reaches it with time to push", async (t) => {
+  const { gateway, container, calls, alarms } = setup(t, { startMs: 1_000 });
+  await gateway.alarm();
+  assert.deepEqual(calls.signals, [], "a stopped container is left alone");
+  await elapse(t, gateway.fetch(new Request("https://desk.example/mcp")));
+  const idle = alarms.at(-1) - Date.now();
+  assert.ok(calls.keep.at(-1) >= idle + 2 * MINUTE, "Cloudflare keeps it for longer than the idle stop plus the shutdown push");
+  assert.equal(container.running, true);
+  await gateway.alarm();
+  assert.deepEqual(calls.signals, [15]);
+});
+
+test("the container runs the code its Worker was deployed with", async (t) => {
+  const { gateway, calls } = setup(t, { startMs: 1_000 });
+  await elapse(t, gateway.fetch(new Request("https://desk.example/mcp")));
+  const { env, entrypoint } = calls.options;
+  assert.equal(env.DESK_CODE_URL, "https://desk.example/code/abc123.tgz");
+  assert.equal(env.DESK_REPO, "someone/desk");
+  assert.match(entrypoint.at(-1), /DESK_CODE_URL[^]*tar -xzf code\.tgz\nexec node hosted\/src\/main\.js$/);
+});

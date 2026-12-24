@@ -1,0 +1,9 @@
+{
+  "tag": "v1.3.1352",
+  "tagCommit": "8c8d365bb66cee2c3f7e0f419d48e8b3e0b2a137",
+  "files": {
+    "hosted/public/assets/ouro/ouro-base.css": "1118a062265886b740a4d22f8207646aec67c9ecfa0bd0cc3c8e388ced2e811d",
+    "hosted/public/assets/ouro/ouro-plain.css": "425ddb3ab4c0f574eb6c6300fbc95791c41d19e370f10df934029009efb5175a",
+    "hosted/public/assets/ouro/ouro-theme.css": "62a779f09eec7ec51b05b3f6d940ba64280494af4961e30a6e1a2afeb13e32ac"
+  }
+}

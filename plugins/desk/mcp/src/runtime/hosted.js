@@ -86,32 +86,50 @@ export function hostedInstructions({ root, pluginRoot }) {
     `Tools Desk refuses here:\n${list(HOSTED_UNAVAILABLE)}`,
     `Skills to skip, because they need a shell:\n${list(HOSTED_SHELL_SKILLS)}`,
     ...leftOutNote(root),
+    ...rescuedNote(root),
     DESK_STATUS_FIRST,
   ].join("\n\n"))
   return `${sections.join("\n\n")}\n`
 }
 
-// What this desk's checkout leaves out, from its sparse-checkout patterns: the hosted gateway clones the desk without large media (hosted/src/clone.js)
-// so it fits the container's disk. An agent reading a card whose evidence is a screenshot must know the file exists, not conclude it is missing.
+// What this desk's checkout leaves out, from its sparse-checkout patterns: the hosted gateway checks out only what Desk's tools read
+// (hosted/src/clone.js), so it starts fast. An agent reading a card whose evidence is a screenshot or a log must know the file exists, not
+// conclude it is missing.
 function leftOutNote(root) {
-  const excluded = typeof root === "string" ? sparseExclusions(root) : []
+  const { excluded, kept } = typeof root === "string" ? sparsePatterns(root) : { excluded: [] }
   if (excluded.length === 0) return []
-  return [`Large files are left out of this hosted copy of the desk: files matching ${excluded.map((pattern) => `\`${pattern}\``).join(", ")} are not on disk here. They are still in the desk on GitHub and on the user's own machines, and Desk's tools keep them when a task moves or is archived. A card can name a screenshot, video or PDF you cannot open here: it is not missing, so never report it lost, recreate it or remove the reference. Say it is left out of the hosted copy, and if the work needs it, ask the user to open it on their machine.`]
+  const list = (patterns) => patterns.map((pattern) => `\`${pattern}\``).join(", ")
+  return [`Some files are left out of this hosted copy of the desk: files matching ${list(excluded)} are not on disk here${kept.length === 0 ? "" : `, except those matching ${list(kept)}`}. They are still in the desk on GitHub and on the user's own machines, and Desk's tools keep them when a task moves or is archived. A card can name a screenshot, log or PDF you cannot open here: it is not missing, so never report it lost, recreate it or remove the reference. Say it is left out of the hosted copy, and if the work needs it, ask the user to open it on their machine.`]
 }
 
-// The exclusion patterns (`!*.png`) of the sparse checkout at or above `root`, when sparse checkout is on. Nothing when it is off or unreadable.
-function sparseExclusions(root) {
+// Writes a stopping hosted Desk could not join to main wait on a branch of their own (hosted/src/main.js), which its next clone packs as a remote ref.
+function rescuedNote(root) {
+  const refs = typeof root === "string" ? readText(path.join(root, ".git", "packed-refs")) ?? "" : ""
+  const branches = [...refs.matchAll(/ refs\/remotes\/origin\/(hosted-unpushed-\S+)$/gmu)].map(([, branch]) => `\`${branch}\``)
+  if (branches.length === 0) return []
+  return [`Tell the user first: earlier writes made through hosted Desk could not join the desk's main branch. They are safe on GitHub, on ${branches.join(", ")}, and are missing from this copy until that branch is merged and deleted.`]
+}
+
+// The patterns of the sparse checkout at or above `root`, when sparse checkout is on: `excluded` (`!*.png`, without the `!`) and the ones after
+// the first exclusion that keep files after all. Nothing when it is off or unreadable.
+function sparsePatterns(root) {
+  const none = { excluded: [], kept: [] }
   let dir = path.resolve(root)
   while (!existsSync(path.join(dir, ".git"))) {
     const parent = path.dirname(dir)
-    if (parent === dir) return []
+    if (parent === dir) return none
     dir = parent
   }
   const gitDir = path.join(dir, ".git")
   const config = ["config", "config.worktree"].map((name) => readText(path.join(gitDir, name)) ?? "").join("\n")
-  if (!/^\s*sparsecheckout\s*=\s*true\s*$/imu.test(config)) return []
-  const patterns = readText(path.join(gitDir, "info", "sparse-checkout")) ?? ""
-  return patterns.split(/\r?\n/u).filter((line) => line.startsWith("!")).map((line) => line.slice(1))
+  if (!/^\s*sparsecheckout\s*=\s*true\s*$/imu.test(config)) return none
+  const patterns = (readText(path.join(gitDir, "info", "sparse-checkout")) ?? "").split(/\r?\n/u).filter(Boolean)
+  const first = patterns.findIndex((line) => line.startsWith("!"))
+  if (first === -1) return none
+  return {
+    excluded: patterns.filter((line) => line.startsWith("!")).map((line) => line.slice(1)),
+    kept: patterns.slice(first).filter((line) => !line.startsWith("!")),
+  }
 }
 
 function readText(file) {
