@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 // desk_save — commits files written directly with Write/Edit, not through a
 // structured Desk tool.
 
@@ -639,4 +640,29 @@ test("ignoredUnder and desk_save commit nothing when Git cannot list ignored pat
   assert.equal(changedDir.status, "commit_failed")
   assert.match(changedDir.commit.reason, /could not tell whether evidence/)
   assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, before, "nothing was committed")
+})
+
+test("a Crew member saves a shared file with `files`, and replaces one only after reading it", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.mkdir(path.join(root, "desks", "bob"), { recursive: true })
+  const save = (file, person = "alex") => desk_save({ deskRoot: root, person, schedulePush() {}, input: { files: [file], message: "m" } })
+  const list = "_shared/home/list.md"
+  assert.equal((await save({ path: list, content: "- tea\n" })).status, "committed")
+  assert.equal((await save({ path: list, content: "- tea\n" })).status, "nothing_to_commit", "the same text loses nothing")
+  await assert.rejects(save({ path: list, content: "- milk\n" }), (error) => {
+    assert.equal(error.code, "desk_save_shared_file_unread")
+    assert.match(error.message, /desk_search \{"path":"_shared\/home\/list\.md"\}/u)
+    return true
+  })
+  const expected_hash = createHash("sha256").update("- tea\n").digest("hex")
+  assert.equal((await save({ path: list, content: "- tea\n- milk\n", expected_hash })).status, "committed")
+  await assert.rejects(save({ path: list, content: "- rice\n", expected_hash }), { code: "revision_conflict" })
+  assert.equal(await fs.readFile(path.join(root, list), "utf8"), "- tea\n- milk\n")
+  for (const bad of ["_shared", "_meta/desks.md", "desks/bob/x.md", "AGENTS.md"]) {
+    await assert.rejects(save({ path: bad, content: "x" }), { code: "desk_save_path_outside_prefix" })
+  }
+  await fs.symlink(path.join(root, "desks", "bob"), path.join(root, "_shared", "link"), "junction")
+  await assert.rejects(save({ path: "_shared/link/x.md", content: "x" }), /desk_save/u)
+  assert.deepEqual(await fs.readdir(path.join(root, "desks", "bob")), [])
 })

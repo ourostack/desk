@@ -303,15 +303,15 @@ async function sessionIn(top, { identity, member, env, memberFn }) {
 // ── Content Crew adds ────────────────────────────────────────────────────────────────────────────────────────────
 
 const TEMPLATE_FILES = {
-  "AGENTS.md": "# {{alias}}'s desk\n\nThis is {{alias}}'s own desk in this Crew workspace. Agents working for {{alias}} read the root `AGENTS.md` first, then this file. Personal preferences and lessons for {{alias}}'s agents go here; a lesson for the whole team goes in the root `AGENTS.md`.\n",
+  "AGENTS.md": "# {{alias}}'s desk\n\nThis is {{alias}}'s own desk in this Crew workspace. Agents working for {{alias}} read the root `AGENTS.md` first, then this file. Personal preferences and lessons for {{alias}}'s agents go here; a lesson for everyone here goes in the root `AGENTS.md`.\n",
   "README.md": "# {{alias}}\n\n{{alias}}'s working desk: tracks, tasks and notes. Everything here is {{alias}}'s own view unless it says otherwise.\n",
   "_meta/friction.md": "# Friction\n\nWhat got in the way of {{alias}}'s agents. Each entry is a file of its own in `_friction/`, beside this one.\n",
 }
 
 const HOME_README = {
-  facts: "# Team facts\n\nExternally true, team-neutral facts, each with its source and the date it was checked. One person's view belongs in their own desk, attributed to them.\n",
-  decisions: "# Team decisions\n\nWhat the team actually agreed, one file per decision, each naming who agreed it and when. Until the team agrees something, \"no team decision yet\" is the honest answer.\n",
-  meetings: "# Team meetings\n\nIndex of shared meeting series (such as `weekly/`, `eng/`, `learn-and-share/`) and buckets (`ad-hoc/`, `customers/`). Keep each occurrence in `_shared/meetings/<series-or-bucket>/<YYYY-MM-DD>-<slug>/` so shared prep, recaps, transcripts and visuals stay in one folder and recurring series never mix with one-offs.\n",
+  facts: "# Facts\n\nExternally true facts, each with its source and the date it was checked. One person's view belongs in their own desk, attributed to them.\n",
+  decisions: "# Decisions\n\nWhat was actually agreed together, one file per decision, each naming who agreed it and when. Until something is agreed, \"not decided yet\" is the honest answer.\n",
+  meetings: "# Shared meetings\n\nIndex of shared meeting series (such as `weekly/`, `eng/`, `learn-and-share/`) and buckets (`ad-hoc/`, `customers/`). Keep each occurrence in `_shared/meetings/<series-or-bucket>/<YYYY-MM-DD>-<slug>/` so shared prep, recaps, transcripts and visuals stay in one folder and recurring series never mix with one-offs.\n",
 }
 
 // The line ending a file already uses, so text added to it keeps that ending.
@@ -319,7 +319,7 @@ const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n")
 const withEol = (text, eol) => (eol === "\n" ? text : text.replace(/\r?\n/gu, eol))
 
 const rosterHeader = () => `| ${ROSTER_COLUMNS.join(" | ")} |\n|${ROSTER_COLUMNS.map(() => "---").join("|")}|\n`
-const rosterFile = () => `# Desks\n\nEach row binds one person's account to their own desk in \`desks/\`. Crew's join-crew adds a row for a new teammate once their desk is in place.\n\n${rosterHeader()}`
+const rosterFile = () => `# Desks\n\nEach row binds one person's account to their own desk in \`desks/\`. Crew's join-crew adds a row for a new person once their desk is in place.\n\n${rosterHeader()}`
 
 function rosterRow(header, { alias, identity, origin }) {
   const values = { alias, identity, path: deskOf(alias), repo: origin ?? "", worker_variant: "crew", write_subtree: deskOf(alias) }
@@ -348,26 +348,27 @@ function crewSection({ tooling, outside }) {
   const lines = [
     "## Crew workspace",
     "",
-    "This repository is also a Crew shared workspace. Each teammate's agents keep their own working state in `desks/<alias>/`; everything outside a person's own desk is shared. `_meta/desks.md` binds each person's account to their desk, and `_meta/crew.json` holds Crew's settings.",
+    "This repository is also a Crew shared workspace. Each person's agents keep their own working state in `desks/<alias>/`; everything outside a person's own desk is shared. `_meta/desks.md` binds each person's account to their desk, and `_meta/crew.json` holds Crew's settings.",
     "",
-    `- **Team facts** go in \`${FACTS}\`: externally true, team-neutral material, each with its source and the date it was checked.`,
-    `- **Agreed team decisions** go in \`${DECISIONS}\`: only what the team actually agreed, with who agreed it and when. One person's view stays in their own desk, attributed to them.`,
+    `- **Facts** go in \`${FACTS}\`: externally true material, each with its source and the date it was checked.`,
+    `- **Agreed decisions** go in \`${DECISIONS}\`: only what was actually agreed together, with who agreed it and when. One person's view stays in their own desk, attributed to them.`,
     `- **Shared meetings** go in \`${MEETINGS}\`: one folder per recurring series (such as \`weekly/\`) or bucket (\`ad-hoc/\`), each with a \`README.md\` and dated \`<YYYY-MM-DD>-<slug>/\` occurrence folders.`,
+    "- **Anything else you keep together**, such as a shopping list or a trip plan, goes in `_shared/<topic>/`, one Markdown file each.",
   ]
   if (tooling?.repo) lines.push(`- **Team tooling**: the team's plugin lives in the separate [${tooling.repo}](https://github.com/${tooling.repo}) repository, not in this one.`)
   else if (tooling?.path) lines.push(`- **Team tooling**: the team's plugin is in \`${tooling.path}/\`.`)
-  lines.push("- **Shared writes** (anything outside your own desk) land through a pull request that the writer merges at once; the pull request serializes concurrent writes and is not a review.")
+  lines.push("- **Shared writes** (anything outside your own desk) land through a pull request that the writer merges at once; the pull request serializes concurrent writes and is not a review. In a chat with no shell, save with `desk_save` `files` and Desk delivers it.")
   if (outside.length > 0) lines.push(`- **Not yet in Crew's shape**: ${quoted(outside)}. Their content stays where it is until the team decides to move it into the folders above (Crew's \`start-crew\` says how); until then, read it where it is.`)
-  lines.push("- **To join**, a new teammate's agent runs Crew's `join-crew`, which adds their desk and then their roster row.")
+  lines.push("- **To join**, a new person's agent runs Crew's `join-crew`, which adds their desk and then their roster row.")
   return `${lines.join("\n")}\n`
 }
 
 function startAgents() {
-  return "# Agents in this workspace\n\nRead the README first. This file holds the team's conventions and lessons for every teammate's agents.\n"
+  return "# Agents in this workspace\n\nRead the README first. This file holds the shared conventions and lessons for everyone's agents.\n"
 }
 
 function startReadme(team) {
-  return `# ${team}\n\nThis repository is the team's shared workspace. Start with \`AGENTS.md\`. Team facts are in \`${FACTS}\`, agreed decisions in \`${DECISIONS}\`, shared meetings in \`${MEETINGS}\`, and each teammate's own desk in \`desks/<alias>/\`.\n`
+  return `# ${team}\n\nThis is a shared workspace. Start with \`AGENTS.md\`. Facts are in \`${FACTS}\`, agreed decisions in \`${DECISIONS}\`, shared meetings in \`${MEETINGS}\`, and each person's own desk in \`desks/<alias>/\`.\n`
 }
 
 const render = (text, { alias, identity }) => text.replaceAll("{{alias}}", alias).replaceAll("{{identity}}", identity)

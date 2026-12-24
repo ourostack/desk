@@ -10,6 +10,8 @@ import { describeDesk } from "../util/desk-owner.js"
 import { searchRouter } from "../search/files-router.js"
 import { readDesks } from "../desk/read-desks.js"
 import { searchFiles } from "../search/read-files.js"
+import { readableFile } from "../indexer/discover.js"
+import { fileRevision } from "../util/revision.js"
 import { objectInput } from "../util/object-input.js"
 import {
   combineScore,
@@ -32,7 +34,7 @@ export const MAX_LIMIT = 50
 const SNIPPET_MAX_CHARS = 280
 
 // tool_schema_parity.test.js checks the fields used by these tools and their indexed backends.
-export const DESK_SEARCH_FIELDS = ["query", "limit", "filters", "scope", "newest", "desks"]
+export const DESK_SEARCH_FIELDS = ["query", "limit", "filters", "scope", "newest", "desks", "path"]
 export const DESK_RECALL_FIELDS = ["topic", "limit", "scope", "desks"]
 /**
  * Read `<deskRoot>/_meta/featured.md` and return the first track slug listed
@@ -503,7 +505,8 @@ function firstChunkText(row) {
  *   { results: [...], search_mode: "lexical", latency_ms: number, query: string }
  */
 export async function desk_search(context) {
-  const { desks, ...request } = context.input ?? {}
+  const { desks, path: file, ...request } = context.input ?? {}
+  if (file !== undefined) return readWhole(context, desks, file)
   // A JSON-string `filters` would otherwise read as no filters at all.
   if (request.filters != null) request.filters = objectInput(request.filters, {
     tool: "desk_search",
@@ -514,6 +517,16 @@ export async function desk_search(context) {
   // No query, or `newest: true`, lists documents by the time they were last updated instead of ranking them; the window is `filters.since` to `filters.until`.
   const newest = request.newest === true || !String(request.query ?? "").trim()
   return acrossDesks(context, desks, newest ? "timeline" : "lexical", request)
+}
+
+// One file in full, as a hit names it, with the revision desk_save checks before it replaces the file.
+async function readWhole({ deskRoot, env, person, statusContext }, desks, file) {
+  const { targets } = readDesks({ deskRoot, env, person, primary: statusContext?.root?.worktree?.primary, desks })
+  for (const target of targets) {
+    const found = await readableFile(target.path, file, { person: target.person })
+    if (found !== null) return { desk: target.name, path: file, ...(await fileRevision(found)), content: await fs.readFile(found, "utf8") }
+  }
+  throw Object.assign(new Error(`desk_search: Pass \`path\` as a search hit names it: no readable Markdown file is at ${JSON.stringify(file)}. Search for its words, or omit \`path\` and \`query\` to list files.`), { code: "desk_search_path_not_found" })
 }
 
 async function acrossDesks(context, desks, kind, input) {

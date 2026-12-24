@@ -401,7 +401,7 @@ export async function readGitTimestampContextAsync(deskRoot, candidatePaths = []
   if (!head) return EMPTY_GIT_CONTEXT
 
   // Never let a large Crew query drop its path restriction, or reuse a different member's history.
-  const roots = person ? [`desks/${person}`, "_meta"] : []
+  const roots = person ? [`desks/${person}`, "_meta", "_shared"] : []
   const key = person ? `${cacheKey(deskRoot, head)}\0${person}` : cacheKey(deskRoot, head)
   let commitTimes = commitTimeCache.get(key)
   if (!commitTimes) {

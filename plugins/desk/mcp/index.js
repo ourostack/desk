@@ -311,9 +311,18 @@ export async function main({
   const hosted = isHosted(env)
   const hostedRoot = hosted && hasText(args.root) ? path.resolve(cwd, args.root) : null
   // Desk's own session-sync CLI, as a detached child: its git calls block, and they must never block the thread that answers the host.
+  // Resolves when the pull ends; a call made while one runs joins it.
+  let pulling = null
   const startHostedSync = () => {
-    if (hostedRoot === null) return
-    const failed = (error) => stderr.write(`[desk-mcp] hosted desk sync failed to start: ${describeError(error)}\n`)
+    if (hostedRoot === null) return Promise.resolve()
+    pulling ??= new Promise((resolve) => spawnHostedSync(resolve)).finally(() => { pulling = null })
+    return pulling
+  }
+  const spawnHostedSync = (done) => {
+    const failed = (error) => {
+      stderr.write(`[desk-mcp] hosted desk sync failed to start: ${describeError(error)}\n`)
+      done()
+    }
     try {
       const child = spawnDetached(process.execPath, [path.join(mcpRoot, "scripts", "session-sync.js"), "--root", hostedRoot, ...publicationArgs(env)], {
         cwd: hostedRoot,
@@ -323,6 +332,7 @@ export async function main({
         env: plainEnv,
       })
       child.on("error", failed)
+      child.on("exit", done)
       child.unref()
     } catch (error) {
       failed(error)
@@ -335,7 +345,7 @@ export async function main({
     serverVersion,
     instructions: hostedInstructionsText,
     serverIcons: hosted && hasText(env.DESK_MCP_ICON_URL) ? [{ src: env.DESK_MCP_ICON_URL }] : undefined,
-    callTool: hosted ? withHostedStartup({ callTool: session.callTool, instructions: hostedInstructionsText }) : withStartupBoot({ callTool: (call) => session.callTool(call), env, stateDir: stateHome ?? resolveDeskStateDir({ env, homeDir }), servingRoot: session.servingPluginRoot }),
+    callTool: hosted ? withHostedStartup({ callTool: session.callTool, pull: startHostedSync, instructions: hostedInstructionsText }) : withStartupBoot({ callTool: (call) => session.callTool(call), env, stateDir: stateHome ?? resolveDeskStateDir({ env, homeDir }), servingRoot: session.servingPluginRoot }),
     onHandshake: () => {
       handshakeMs = Math.round(performance.now())
       kick()

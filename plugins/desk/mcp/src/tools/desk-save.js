@@ -11,7 +11,7 @@
 // `paths` are given relative to the desk root, exactly as every other tool's
 // path-shaped fields are. On a crew desk (`--person <alias>`), each path must
 // resolve inside that alias's `desks/<alias>/` write prefix — desk_save never
-// commits on another participant's behalf.
+// commits on another participant's behalf. `files` may also write the crew's `_shared/`, which belongs to everyone.
 //
 // A client with no filesystem of its own (claude.ai, through hosted Desk) passes `files` instead: each entry's
 // content is written to its desk-relative path and committed with `paths`. Every entry is checked before any is
@@ -120,9 +120,10 @@ function inspectTarget(absolute) {
 // are resolveWriteTarget's job (the one confined-write helper the other write tools use); the checks here are the ones it lacks.
 async function checkFiles(deskRoot, person, effectiveRoot, files) {
   const realRoot = realpathSync.native(deskRoot)
+  const sharedRoot = path.resolve(deskRoot, "_shared")
   const seen = new Set()
   const checked = []
-  for (const { path: relativePath, content } of files) {
+  for (const { path: relativePath, content, expected_hash, expected_mtime } of files) {
     const refuse = (why, { code = "desk_save_files_cannot_write" } = {}) => Object.assign(new Error(`desk_save: Fix or drop that entry in \`files\`: \`files\` cannot write ${relativePath}: ${why}`), { code })
     if (relativePath.includes("\0")) throw refuse("the path holds a NUL character", { code: "desk_save_path_nul" })
     if (path.isAbsolute(relativePath)) throw refuse("give the path relative to the desk root", { code: "desk_save_path_absolute" })
@@ -131,11 +132,13 @@ async function checkFiles(deskRoot, person, effectiveRoot, files) {
     if (given !== null) throw refuse(given)
     if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) throw refuse("the content is over 1 MiB", { code: "desk_save_content_too_large" })
     const absolute = path.resolve(deskRoot, relativePath)
-    if (!isPathContained(effectiveRoot, absolute)) throw refuse("it is outside the resolved write prefix", { code: "desk_save_path_outside_prefix" })
+    const shared = person && isPathContained(sharedRoot, absolute) && absolute !== sharedRoot
+    if (!shared && !isPathContained(effectiveRoot, absolute)) throw refuse("it is outside the resolved write prefix", { code: "desk_save_path_outside_prefix" })
     if (seen.has(absolute)) throw refuse("it is listed twice", { code: "desk_save_path_listed_twice" })
     seen.add(absolute)
     try {
-      await resolveWriteTarget({ deskRoot, person, segments: path.relative(effectiveRoot, absolute).split(path.sep) })
+      const [writer, base] = shared ? [null, deskRoot] : [person, effectiveRoot]
+      await resolveWriteTarget({ deskRoot, person: writer, segments: path.relative(base, absolute).split(path.sep) })
     } catch (error) {
       throw refuse(error.message)
     }
@@ -144,6 +147,11 @@ async function checkFiles(deskRoot, person, effectiveRoot, files) {
     if (existing !== undefined && !existing.isFile()) throw refuse("what is there is not a file", { code: "desk_save_target_not_file" })
     const leads = pathRefusal(path.relative(realRoot, resolved).split(path.sep).join("/"))
     if (leads !== null) throw refuse(`it leads through a symbolic link to a path where ${leads}`, { code: "desk_save_path_via_symlink" })
+    if (shared && !isPathContained(path.join(realRoot, "_shared"), resolved)) throw Object.assign(new Error(`desk_save: Pass the real path of ${relativePath}: a symbolic link takes it out of _shared/, so nothing was written`), { code: "desk_save_path_via_symlink" })
+    // Someone else may have changed a shared file since this agent read it, and `content` replaces all of it.
+    if (shared && existing !== undefined && expected_hash === undefined && expected_mtime === undefined && readFileSync(resolved, "utf8") !== content) {
+      throw Object.assign(new Error(`desk_save: Read the file with desk_search {"path":${JSON.stringify(relativePath)}}, keep what others wrote, and pass its \`hash\` as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
+    }
     checked.push({ absolute, content })
   }
   return checked

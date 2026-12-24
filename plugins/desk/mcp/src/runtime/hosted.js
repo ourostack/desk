@@ -150,8 +150,10 @@ export const HAS_INSTRUCTIONS = "has_instructions"
  * The boundary is the conversation, which only the agent knows: claude.ai reuses one MCP session across chats, so "once per session" would leave every later chat without them.
  * Each answer also waits, up to ten seconds in all, while Desk is still admitting the desk or loading its status detail, so a hosted chat does not start from an answer with an empty root and sync.
  */
-export function withHostedStartup({ callTool, instructions, waitMs = STARTUP_DETAIL_WAIT_MS, pollMs = STARTUP_DETAIL_POLL_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+export function withHostedStartup({ callTool, pull, instructions, waitMs = STARTUP_DETAIL_WAIT_MS, pollMs = STARTUP_DETAIL_POLL_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   return async (call) => {
+    // Someone else's save may have reached the remote since this session last pulled; each conversation starts here.
+    if (pull && call?.name === "desk_status") await Promise.race([pull(), sleep(waitMs)])
     let result = await callTool(call)
     if (call?.name !== "desk_status" || result?.isError) return result
     for (let waited = 0; startupPending(result) && waited < waitMs && !call?.signal?.aborted; waited += pollMs) {

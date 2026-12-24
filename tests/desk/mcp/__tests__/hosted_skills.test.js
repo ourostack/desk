@@ -215,3 +215,14 @@ test("no real plugin skill is listed with an empty or block-indicator descriptio
     assert.doesNotMatch(skill.description, /^[>|]/u, `${skill.name} description starts with a block indicator`)
   }
 })
+
+test("a hosted desk_status first pulls what others saved, and a pull that hangs does not hold it", async () => {
+  const seen = []
+  const wrap = (pull) => withHostedStartup({ callTool: async (call) => { seen.push(call.name); return answer({ state: "ready" }) }, pull, instructions: "RULES", waitMs: 5 })
+  const callTool = wrap(async () => { seen.push("pull") })
+  await callTool({ name: "desk_search" })
+  await callTool({ name: "desk_status" })
+  assert.deepEqual(seen, ["desk_search", "pull", "desk_status"])
+  await wrap(() => new Promise(() => {}))({ name: "desk_status" })
+  assert.equal(seen.at(-1), "desk_status")
+})

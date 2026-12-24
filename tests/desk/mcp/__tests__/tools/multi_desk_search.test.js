@@ -225,7 +225,7 @@ for (const [name, tool, key] of [["desk_search", desk_search, "query"], ["desk_r
     }
   })
 
-  test(`${name} through MCP sees only the signed-in member and shared metadata, even when a different desk is bound`, async () => {
+  test(`${name} through MCP sees only the signed-in member and what the Crew shares, even when a different desk is bound`, async () => {
     const fixture = await machine(registry + crew)
     const team = path.join(fixture.env.HOME, "team")
     await writeFile(team, "_meta/desks.md", roster)
@@ -240,7 +240,7 @@ for (const [name, tool, key] of [["desk_search", desk_search, "query"], ["desk_r
       assert.ok(!reply.isError, reply.content[0].text)
       return JSON.parse(reply.content[0].text)
     }
-    const expected = ["team:_meta/policy.md", "team:desks/red/road/plan/task.md"]
+    const expected = ["team:_meta/policy.md", "team:_shared/wiki.md", "team:desks/red/road/plan/task.md"]
     assert.deepEqual(sources(await read({ env: { ...fixture.env, DESK_PERSON: "blue" } })), expected)
     const stale = async () => ({ results: [{ path: "desks/blue/road/plan/task.md" }] })
     assert.deepEqual(sources(await read({ deskRoot: team, person: "red", statusContext: { search: { lexical: stale, semantic: stale } } })), expected)
@@ -412,5 +412,28 @@ test("equal times and scores are deterministic across desks", async () => {
   for (const newest of [true, false]) {
     const page = await desk_search({ ...fixture, input: { query: "slate", newest, limit: 1 }, opts: { now: Date.parse("2026-03-01") } })
     assert.equal(page.results[0].desk, "field")
+  }
+})
+
+test("desk_search reads one whole file by path, within the same member and exclusion limits as a search", async () => {
+  const fixture = await machine(registry + crew)
+  const team = path.join(fixture.env.HOME, "team")
+  await writeFile(team, "_meta/desks.md", roster)
+  await writeFile(team, "_shared/home/list.md", "# List\n\n- slate\n")
+  await writeFile(team, "desks/red/loose.md", "mine")
+  await writeFile(team, "desks/blue/loose.md", "theirs")
+  await writeFile(team, "_shared/ignored.md", "hidden")
+  await writeFile(team, "_shared/data.txt", "not markdown")
+  await writeFile(team, ".gitignore", "ignored.md\n")
+  await fs.symlink(path.join(team, "desks/blue"), path.join(team, "_shared/link"), "junction")
+  const read = file => desk_search({ ...fixture, input: { path: file, desks: ["team"] } })
+  const list = await read("_shared/home/list.md")
+  assert.equal(list.content, "# List\n\n- slate\n")
+  assert.equal(list.desk, "team")
+  assert.match(list.hash, /^[0-9a-f]{64}$/u)
+  assert.equal((await read("desks/red/loose.md")).content, "mine")
+  assert.equal((await desk_search({ ...fixture, input: { path: "road/plan/task.md" } })).desk, "studio")
+  for (const bad of ["desks/blue/loose.md", "_shared/link/loose.md", "_shared/ignored.md", "_shared/data.txt", "_shared", "_shared/none.md", "_shared/../desks/blue/loose.md", "/etc/hosts", ".git/config", "", 4]) {
+    await assert.rejects(read(bad), { code: "desk_search_path_not_found" })
   }
 })

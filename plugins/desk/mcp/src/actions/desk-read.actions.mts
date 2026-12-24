@@ -35,9 +35,10 @@ export const deskSearch = defineAction({
   consent: "read",
   label: "Search the desk",
   description: "Find documents on the desk by their exact words.",
-  agent: "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all').",
+  agent: "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Pass a hit's `path` to read that whole file.",
   input: {
     query: field.string({ label: "Query", description: "The search query. Omit it to list documents by update time.", optional: true }),
+    path: field.string({ label: "Path", description: "Read this one file in full, with the `hash` desk_save takes as `expected_hash`. Other filters are ignored.", optional: true }),
     newest: field.boolean({ label: "Newest first", description: "Pass true to order by update time, newest first, instead of by match.", optional: true }),
     limit: field.integer({ label: "Limit", description: "Maximum number of results.", optional: true, min: 1 }),
     scope: SCOPE,
