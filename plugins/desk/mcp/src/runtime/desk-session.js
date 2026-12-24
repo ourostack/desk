@@ -1076,8 +1076,16 @@ export function createDeskSession(deps) {
   }
 
   function pendingRefusal(name) {
+    const { state } = admission.snapshot()
+    if (state === "ready") {
+      return jsonResult({
+        status: "degraded", state, tool: name, code: "admitting",
+        summary: `Desk is open but busy: ${name} did not get its turn in time and was not run.`,
+        fix: `Send the same ${name} call again. Nothing was done, and there is nothing to repair.`,
+      }, true)
+    }
     return degradedResult(name, {
-      state: admission.snapshot().state,
+      state,
       code: "admitting",
       fix: "Desk is still admitting or verifying this session's destination in the background. Call desk_status, then retry; no operation was dispatched.",
     }, REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination")
