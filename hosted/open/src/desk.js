@@ -11,6 +11,8 @@ const RETRY = 60_000;
 const WHOLE = 5;
 const LISTED = 100;
 const REPLY = 60_000;
+// Characters. Claude can save less than half of this in one note, but on GitHub they can put a file of any size there.
+const LONGEST = 1_000_000;
 const COPYING = 30 * RETRY;
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
@@ -276,12 +278,19 @@ export class Desk extends DurableObject {
 
   async #ready(known) {
     if (this.#fact("erased")) throw new Error("This desk was erased");
-    if (this.#fact("open") === "carry") await this.#carry();
     // A store with nothing in it is a new desk, or one that was lost: its repository says which. Failing to ask is an error, never "new".
     if (this.#fact("open") === null || (this.#fact("sent") !== null && !(await this.repo.head()))) await this.#restore();
     if (known && !this.#fact("github") && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());
-    const head = await this.repo.head();
-    if (head && this.#fact("indexed") !== head) await this.#reindex(head);
+    const settled = async () => {
+      if (this.#fact("open") === "carry") await this.#carry();
+      const head = await this.repo.head();
+      if (head && this.#fact("indexed") !== head) await this.#reindex(head);
+    };
+    // Something on GitHub that can't be taken in must not outlast its being put right there.
+    await settled().catch(async (error) => {
+      if (!this.#fact("github") || (await this.repo.refs(await this.#remote())).get(MAIN) === this.#fact("sent")) throw error;
+      await this.#rejoin();
+    });
   }
 
   // On GitHub they can change their notes from anywhere, so this takes what changed there. False when it can't be reached: the desk still works from here.
@@ -309,7 +318,9 @@ export class Desk extends DurableObject {
     // One at a time, so a large desk never sits in memory whole.
     for (const [path, oid] of await this.repo.files(head)) {
       if (!path.startsWith(FOLDER)) continue;
-      const body = await this.repo.read(oid);
+      let body = await this.repo.read(oid);
+      // A row holds 8 MB at most, and nobody can read this much in a chat.
+      if (body.length > LONGEST) body = `# ${titleOf(body)}\n\nThis note is too long to read here. All of it is in the desk's repository, and in a copy downloaded from the account page. Don't change this note: that would replace all of it.\n`;
       this.#index(path.slice(FOLDER.length, -3), { title: titleOf(body), body, version: oid.slice(0, 12) });
     }
     this.#fact("indexed", head);

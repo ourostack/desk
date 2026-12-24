@@ -1,5 +1,5 @@
-// The part of Node's fs that isomorphic-git uses, kept in a Durable Object's own database. A file is stored in parts, because one row holds at
-// most 2 MB and a Git pack can be larger.
+// The part of Node's fs that isomorphic-git uses, kept in a Durable Object's own database. A file is stored in parts, because one
+// row can't hold a large Git pack.
 const PART = 1_000_000;
 const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
 

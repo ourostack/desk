@@ -38,7 +38,8 @@ export async function account(request, env) {
   if (pressed.has("delete")) return again("delete");
   if (pressed.has("github")) return how(env, person);
   if (pressed.has("ours")) return move(env, person, null);
-  return whole(env, person, searchParams.has("moved") ? "Done. Your desk is on GitHub now." : searchParams.has("back") ? "Done. We keep your desk again. The repository on GitHub is still there, so delete it there if you don't want it." : searchParams.has("behind") ? "Done. We keep your desk again. GitHub couldn't be read, so anything changed only there isn't here. Check that before you delete the repository." : searchParams.has("added") ? "Done. That way opens this desk too now." : searchParams.has("one") ? "Done. Only the way you just used signs in here now. Claude is still connected." : "");
+  const behind = searchParams.has("behind") && " Where it was before couldn't be read, so anything changed only there isn't here. Check that before you delete that repository.";
+  return whole(env, person, searchParams.has("moved") ? `Done. Your desk is on GitHub now.${behind || ""}` : searchParams.has("back") ? `Done. We keep your desk again.${behind || " The repository on GitHub is still there, so delete it there if you don't want it."}` : searchParams.has("added") ? "Done. That way opens this desk too now." : searchParams.has("one") ? "Done. Only the way you just used signs in here now. Claude is still connected." : "");
 }
 
 // Otherwise the new way they are about to use would open, or make, another desk.

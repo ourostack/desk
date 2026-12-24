@@ -75,6 +75,6 @@ export function askToMove(env, here, github, yes, headers) {
 export async function move(env, person, github) {
   const moved = await env.DESK.getByName(person.id).move(github).catch((error) => { console.error(error); return null; });
   await count(env, person.ours, moved ? (github ? "moved_to_github" : "moved_back") : "move_failed");
-  if (moved) return go(`${ACCOUNT}?${github ? "moved" : moved.read ? "back" : "behind"}`);
+  if (moved) return go(`${ACCOUNT}?${github ? "moved" : "back"}${moved.read ? "" : "&behind"}`);
   return show("Nothing moved", `<p>Your desk is still where it was, with everything on it. ${moved === false ? "That repository isn't empty any more." : `Something went wrong on the way${github ? " to GitHub" : ""}.`}</p>${form(ACCOUNT, [], (github ? again : button("Try again", "ours")) + back)}`, { status: moved === false ? 409 : 503 });
 }

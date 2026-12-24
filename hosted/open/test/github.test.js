@@ -146,7 +146,7 @@ test("when GitHub can't be reached notes are still found and wait here, and the 
   await service.stop();
   await service.start();
   const ours = await web.press(await web.visit(`${service.url}/account`), "Keep it with us again");
-  assert.match(ours.html, /We keep your desk again[\s\S]*Check that before you delete the repository/);
+  assert.match(ours.html, /We keep your desk again[\s\S]*Check that before you delete that repository/);
   assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
   assert.match((await desk.search({ words: "boat" })).text, /Nine/);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 3, "GitHub keeps what it had");
@@ -194,6 +194,46 @@ test("what was saved during a failed download goes to GitHub with what changed t
   assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main").split("\n").length, 4);
   for (const words of ["ferry", "Size", "Blue"]) assert.match((await desk.search({ words })).text, new RegExp(words));
   assert.equal(git(repository.at, "fsck", "--full"), "");
+});
+
+test("what Desk can't take in from GitHub stays there, and nothing else stops", async (t) => {
+  const { desk, repository } = await moved("sam/odd");
+  // A file where the notes folder goes, while a note is waiting; then a note far too long for a chat.
+  const { installation } = repository;
+  repository.installation = 0;
+  await service.stop();
+  await service.start();
+  assert.ok((await desk.save({ title: "Boat", text: "Nine o'clock ferry." })).isError);
+  edit(t, repository, (copy) => { git(copy, "rm", "-rq", "notes"); add("notes", "my own file")(copy); });
+  repository.installation = installation;
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  assert.match((await desk.search({ words: "ferry" })).text, /Nine o'clock/);
+  const theirs = git(repository.at, "ls-tree", "--name-only", "main").split("\n").find((name) => name.startsWith("notes-"));
+  assert.equal(git(repository.at, "show", `main:${theirs}`), "my own file");
+  edit(t, repository, add("notes/long.md", `# Everything\n\n${"All of it. ".repeat(850_000)}`));
+  const saved = await desk.save({ title: "Pen", text: "Red." });
+  assert.ok(!saved.isError, saved.text);
+  assert.match((await desk.search({ note: "long" })).text, /# Everything\s+This note is too long to read here/);
+  assert.match((await desk.search({ words: "pen" })).text, /Red/);
+});
+
+test("a tag called main isn't taken for the branch", async (t) => {
+  const { desk, repository } = await moved("sam/tagged");
+  edit(t, repository, (copy) => { git(copy, "tag", "main"); add("notes/shoes.md", "# Shoes\n\nSize 43.\n")(copy); git(copy, "push", "-q", "origin", "refs/tags/main"); git(copy, "push", "-q", "origin", "refs/heads/main"); git(copy, "tag", "-d", "main"); });
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  assert.match((await desk.search({ words: "shoes" })).text, /Size 43/);
+});
+
+test("moving to another repository says when the first couldn't be read", async (t) => {
+  const { desk, repository, web } = await moved("sam/before");
+  edit(t, repository, add("notes/shoes.md", "# Shoes\n\nSize 43.\n"));
+  repository.installation = 0;
+  await service.stop();
+  await service.start();
+  const next = service.github.make("sam/after");
+  assert.match((await web.press(await choose(web, "sam/after"), "Move it")).html, /on GitHub now\. Where it was before couldn't be read/);
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  assert.equal(git(next.at, "log", "--format=%s", "main").split("\n").length, 2);
 });
 
 test("two people can't keep their desks in one repository", async () => {

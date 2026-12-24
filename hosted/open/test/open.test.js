@@ -301,7 +301,11 @@ test("a desk put back to an earlier day finds what was saved since, before it an
   await sam.save({ note: gone.note, version: gone.version, forget: true });
   await sam.save({ title: "Newer", text: "Saved later." });
   await service.stop();
+  let newer;
+  service.damage("Saved later.", (db) => { newer = db.prepare("SELECT * FROM files WHERE path LIKE '/git/objects/%'").all(); });
   putBack();
+  // Taking the repository's again was stopped after its commits arrived, and before the desk was changed to them.
+  service.damage("numbat", (db) => { for (const { path, part, folder, data } of newer) db.prepare("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?)").run(path, part, folder, data); });
   await service.start();
   assert.match((await sam.search()).text, /one note:\n- \S+: Newer/);
 });
