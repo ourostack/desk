@@ -73,6 +73,7 @@ function createIdleProxy(options) {
   var serverGens = {};
   var retiredServerIds = {};
   var handoff = null;
+  var launchBinding = "";
   var hold = null;
   var nextIpcId = 1;
   var lastTraffic = options.now();
@@ -256,7 +257,7 @@ function createIdleProxy(options) {
     var started;
     var token = options.makeToken();
     try {
-      started = options.launchChild(token);
+      started = options.launchChild(token, launchBinding);
     } catch (error) {
       if (options.onChildStartupFailed && options.onChildStartupFailed(String(error))) {
         return start(isInitial);
@@ -441,6 +442,8 @@ function createIdleProxy(options) {
         g.lateNoted = true;
         sendIpc(g, { op: "restore", id: nextIpcId++, budgetMs: FOCUS_WAIT_MS, unknown: "hello_late" });
       }
+    } else if (message.op === "binding" && typeof message.binding === "string") {
+      launchBinding = message.binding;
     } else if (message.op === "snapshot-result") {
       takeSnapshot(g, message);
     } else if (message.op === "restore-result" && hold !== null && hold.phase === "restoring" && message.id === hold.restoreId) {
@@ -763,9 +766,10 @@ function runIdleProxy(o) {
     makeToken: function () {
       return crypto.randomBytes(16).toString("hex");
     },
-    launchChild: function (token) {
+    launchChild: function (token, binding) {
       var childEnv = Object.assign({}, env);
       childEnv.DESK_FOCUS_HANDOFF_TOKEN = token;
+      childEnv.DESK_MCP_LAUNCH_BINDING = binding;
       // The child's parent is this proxy, not the host: the host's own pid is what "other sessions" must leave out.
       if (!childEnv.DESK_SESSION_HOST_PID) childEnv.DESK_SESSION_HOST_PID = String(process.ppid);
       var indexFile = o.indexFile;

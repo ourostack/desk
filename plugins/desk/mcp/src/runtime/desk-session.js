@@ -235,7 +235,8 @@ export function createDeskSession(deps) {
   const statusReaders = new Set()
   let statusSeq = 0
   let contextGeneration = 0
-  let resolvedInputs = null
+  // An idle child starts with its predecessor's destination for the replacement guard, never its authority.
+  let resolvedInputs = deps.resumedBinding ?? null
   let resolvedOwnershipKey = null
   // Admission may resolve in parallel, but never replaces a destination while
   // an operation is using its authority, search engine, or write branch.
@@ -480,6 +481,7 @@ export function createDeskSession(deps) {
     })
     const key = ownershipKey(inputs)
     const unchanged = !context.resolutionFailed && resolvedOwnershipKey === key
+    if (!inputs.activationError) deps.rememberBinding?.(inputs.launchBinding)
     if (revalidateOnly && unchanged) {
       context.root = inputs.root
       resolvedInputs = inputs

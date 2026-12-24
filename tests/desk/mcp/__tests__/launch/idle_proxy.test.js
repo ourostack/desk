@@ -37,11 +37,12 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
   let spawns = 0
 
   const launchTokens = []
-  function launchChild(token) {
+  function launchChild(token, binding) {
     launchTokens.push(token)
     spawns += 1
     if (failSpawnAt.includes(spawns)) throw new Error(`spawn ${spawns} failed`)
     const child = new EventEmitter()
+    child.binding = binding
     child.written = []
     child.ended = false
     child.killed = []
@@ -544,14 +545,18 @@ test("bootstrap.cjs runs the proxy when its own Node is the right one, index.js 
   const current = { path: process.execPath, version: process.version, abi: process.versions.modules }
   const base = { env: { PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" }, args: ["--root", "/d"], current, mcpRoot: path.dirname(bootstrapPath) }
   const spawns = []
+  let directory = process.cwd()
   const stdin = new PassThrough()
   const proxied = bootstrap.run({
     ...base, stdin, stdout: new PassThrough(), stderr: { write() {} }, signals: new EventEmitter(),
+    chdir: (next) => { directory = next },
     setTimer: () => 1, clearTimer() {}, exit() {}, kill() {},
     spawn: (...call) => { spawns.push(call); return Object.assign(new EventEmitter(), { stdin: new EventEmitter(), stdout: new PassThrough(), kill() {} }) },
   })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(spawns.length, 1)
+  assert.notEqual(directory, process.cwd(), "the proxy must release the host's working folder")
+  assert.equal(spawns[0][2].env.DESK_MCP_LAUNCH_CWD, process.cwd())
   assert.deepEqual(spawns[0][1], ["--max-semi-space-size=4", path.join(path.dirname(bootstrapPath), "index.js"), "--root", "/d"])
   void proxied
 
@@ -772,6 +777,17 @@ async function resumedAfter(h, first, message = PING) {
 }
 
 const delivered = (child, message) => child.written.filter((line) => JSON.stringify(line) === JSON.stringify(message)).length
+
+test("the next child gets only the authenticated desk binding, even with no declared focus", async () => {
+  const h = harness({ ipc: true })
+  const first = await idleWithFocus(h, { declared: false })
+  first.ipc("binding", { binding: "original" })
+  first.ipc("binding", { binding: "unrelated" }, "wrong-token")
+  first.ipc("binding", { binding: null })
+  const next = await resumedAfter(h, first)
+  assert.equal(next.binding, "original")
+  assert.ok(h.sent.every(line => !line.includes("original")))
+})
 
 test("each server gets its own private token, and nothing of the handoff reaches the host's stream", async () => {
   const h = harness({ ipc: true })

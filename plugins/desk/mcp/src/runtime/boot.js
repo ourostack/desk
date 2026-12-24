@@ -85,7 +85,7 @@ import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
-import { resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
+import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
 import { NEW_WORK_INSTRUCTION, NEW_WORK_INSTRUCTION_UNATTENDED, NO_TASK_INSTRUCTION, NO_TASK_INSTRUCTION_TEXT, ROUTE_CHECKED, UNMATCHED_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION_TEXT, formatBootText, lastSyncedAt, notesInstruction, pushRoute, readAgentsMd, shownRepoPath, syncSummary } from "./boot-text.js"
 import { checkStaleDesk } from "./stale-desk.js"
@@ -125,7 +125,8 @@ const DESK_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url
  */
 export function resolveBootRoot({
   env = process.env,
-  cwd = process.cwd(),
+  launch,
+  cwd = launch?.cwd ?? process.cwd(),
   homeDir = env.HOME || os.homedir(),
   readActivationConfig = (file) => readSmallText(file),
 } = {}) {
@@ -133,7 +134,10 @@ export function resolveBootRoot({
   try {
     // The tool server's own resolver: the Copilot session record, CLAUDE_PROJECT_DIR, then this process's folder (a weak
     // hint unless it is a Crew workspace clone), so the boot and the server never name different desks.
-    const resolved = resolveStartupDeskRoot({ args: {}, env, cwd, homeDir, readActivationConfig })
+    const options = { args: launch?.args ?? {}, env, cwd, homeDir, readActivationConfig }
+    const resolved = launch?.launchBinding
+      ? resolveSessionDeskRoot({ ...options, launchBinding: launch.launchBinding, retain: true }).root
+      : resolveStartupDeskRoot(options)
     return {
       status: "ready", path: resolved.root, source: resolved.source, binding_path: bindingPath,
       ...(resolved.worktree ? { worktree: true, primary: resolved.worktree.primary } : {}),
@@ -1444,7 +1448,8 @@ function withinBudget(promise, ms, timeoutValue) {
  */
 export async function bootOnce({
   env = process.env,
-  cwd = process.cwd(),
+  launch,
+  cwd = launch?.cwd ?? process.cwd(),
   now = Date.now,
   budgetMs = DEFAULT_BUDGET_MS,
   syncBudgetMs = SYNC_BUDGET_MS,
@@ -1486,7 +1491,7 @@ export async function bootOnce({
   const gh = ghArg ?? ghRunner({ env })
   const ghAuth = ghAuthArg ?? (ghArg ?? commandRunner("gh", { env }))
   const deadline = now() + budgetMs
-  const host = { ...probeHost({ env, now }), agent: detectAgentHost(env) }
+  const host = { ...probeHost({ env, now, cwd: () => cwd }), agent: detectAgentHost(env) }
 
   const degraded = []
   const pending = []
@@ -1518,7 +1523,7 @@ export async function bootOnce({
   const migrationSummary = migrationEntries.map((entry) => ({ id: entry.id, state: entry.state }))
   const stopForMigration = migrationEntries.some((entry) => entry.state === "restart" || entry.state === "run")
 
-  const root = resolveBootRoot({ env, cwd, homeDir })
+  const root = resolveBootRoot({ env, cwd, homeDir, launch })
   if (root.status === "setup_required") {
     return { ...emptyResult({ status: root.status, degraded, pending, root, host }), migrations: migrationSummary, instructions: [
       "No desk is bound on this host: this is a first run, not an outage. Hand off to desk:first-run-bootstrap Entrance A (or the onboarding path desk_status names in `onboarding_skill`, such as an overlay's own) and skip the rest of session-start.",
@@ -1733,7 +1738,7 @@ export async function bootOnce({
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
   try {
-    if (!root.worktree) await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ env, homeDir }) })
+    if (!root.worktree) await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ args: launch?.args, env, cwd, homeDir }) })
   } catch {
     // Recording is a convenience and never a reason to degrade a boot.
   }
@@ -1860,7 +1865,9 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       const deliverTo = typeof input.deliver === "string" && input.deliver !== "" ? input.deliver : null
       let result
       try {
-        result = await bootFn({ env, taskQuery, taskOnly })
+        const context = env.DESK_MCP_BOOT_CONTEXT
+        delete env.DESK_MCP_BOOT_CONTEXT
+        result = await bootFn({ env, taskQuery, taskOnly, launch: context ? JSON.parse(context) : undefined })
       } catch (error) {
         result = emptyResult({
           status: "degraded",
