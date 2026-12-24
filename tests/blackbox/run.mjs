@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, runHook, searchCounts } from "./lib/hooks.mjs"
-import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
+import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
@@ -933,7 +933,8 @@ async function webServer(ctx, world, options) {
   await new Promise((resolve) => page.listen(0, "127.0.0.1", resolve))
   const url = `http://127.0.0.1:${page.address().port}/`
   const session = await check(ctx, "desk_web.handshake", "browser", async () => {
-    const s = new McpSession({ ...serverLaunch(world, "desk-web"), name: `${world.host} desk-web` })
+    const launch = serverLaunch(world, "desk-web")
+    const s = new McpSession({ ...launch, env: browserEnv(world.home, launch.env, { mine: options.mine }), name: `${world.host} desk-web` })
     await s.handshake(world.host)
     metric(ctx, "web_server_cold_start_ms", s.toolsListMs, "ms")
     const names = s.tools.map((tool) => tool.name).sort()

@@ -17,6 +17,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { different } from "../_file_identity.js"
 import { NO_POSIX_MODES, isWindows } from "../_platform.js"
 import { fakeDriver, PASSWORD } from "./_auth_fixtures.js"
+import { browserEnv } from "../../../../blackbox/lib/world.mjs"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
@@ -161,7 +162,10 @@ async function setup({ cli = true, mode = "", npmMode, platform } = {}) {
     fs.copyFileSync(cliSource, path.join(cliDir, "cli.js"))
   }
   const profiles = path.join(root, "profiles")
+  // Only the stub drivers see this empty directory. It contains no keychain.
+  fs.mkdirSync(path.join(root, "Library", "Keychains"), { recursive: true })
   const env = { ...process.env, DESK_BROWSER_STATE_DIR: state, FAKE_CLI_MODE: mode, FAKE_CLI_SOURCE: cliSource, FAKE_DAEMON_SOURCE: daemonSource, FAKE_BROWSER_SOURCE: browserSource, FAKE_DAEMON_LOG: path.join(root, "daemons.log"), FAKE_NPM_MODE: npmMode ?? "ok", FAKE_FINAL: installDir }
+  env.HOME = root
   const options = {
     env, tmpDir: tmp, npmCli: npm, exists: onlyEdge, platform: platform ?? process.platform,
     authDriver: fakeDriver().driver,
@@ -304,6 +308,60 @@ test("copyProfile leaves cookies encrypted and lists the ones the opened browser
 test("Desk's browser never asks the macOS keychain for anything, which could put a password box on an empty screen", () => {
   const source = fs.readFileSync(new URL("../../../../../plugins/desk/mcp/web.cjs", import.meta.url), "utf8")
   assert.doesNotMatch(source, /find-generic-password|find-internet-password|["']security["']|Safe Storage/)
+})
+
+for (const browser of ["fresh", "mine"]) {
+  test(`macOS refuses ${browser} before launching with a test app's HOME`, async () => {
+    const { root, options, profiles, calls } = await setup({ platform: "darwin" })
+    makeProfile(path.join(profiles, "edge"))
+    const native = fakeDriver()
+    const home = path.join(root, "app-home")
+    fs.mkdirSync(home)
+    const controller = web.createController({ ...options, homeDir: root, env: { ...options.env, HOME: home }, authDriver: native.driver })
+    const result = await controller.call("browser_context", { action: "open", browser })
+    assert.equal(result.isError, true)
+    assert.equal(result.structuredContent.code, "browser_home_unsafe")
+    assert.match(text(result), /HOME.*keychain/i)
+    assert.ok(!text(result).includes(home))
+    assert.deepEqual(calls(), [])
+    assert.deepEqual(native.calls, [])
+  })
+}
+
+test("only macOS needs a Keychains directory in the browser's HOME", async () => {
+  const { root, options } = await setup()
+  const home = path.join(root, "app-home")
+  fs.mkdirSync(path.join(home, "Library"), { recursive: true })
+  fs.writeFileSync(path.join(home, "Library", "Keychains"), "")
+  for (const [platform, HOME, refused] of [["darwin", home, true], ["darwin", "", true], ["darwin", root, false], ["linux", home, false]]) {
+    const controller = web.createController({ ...options, platform, env: { ...options.env, HOME } })
+    const result = await controller.call("browser_context", { action: "open" })
+    assert.equal(result.isError, refused, text(result))
+    await controller.closeAll()
+  }
+})
+
+test("Mac browser tests keep both the app and Desk state isolated and refuse a shared account", async (t) => {
+  const { root } = await setup()
+  const home = path.join(root, "app")
+  const app = { HOME: home, DESK_PLUGIN_ROOT: "fixture" }
+  const host = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" }
+  const account = { username: "runner", homedir: root }
+  t.mock.method(os, "userInfo", () => account)
+  await onMac(() => {
+    assert.throws(() => browserEnv(home, app, { host: {} }), /disposable/)
+    assert.throws(() => browserEnv(home, app, { host, mine: true }), /without --mine/)
+    assert.throws(() => browserEnv(home, app, { host: { ...host, DESK_BROWSER_SOURCE_ONLY: "1" } }), /disposable/)
+    const browser = browserEnv(home, app, { host })
+    assert.equal(browser.HOME, root)
+    assert.equal(app.HOME, home)
+    assert.equal(browser.DESK_PLUGIN_ROOT, app.DESK_PLUGIN_ROOT)
+    for (const key of ["DESK_BROWSER_STATE_DIR", "npm_config_userconfig", "npm_config_cache"]) {
+      assert.ok(browser[key].startsWith(home + path.sep), key)
+    }
+    account.username = "person"
+    assert.throws(() => browserEnv(home, app, { host }), /disposable/)
+  })
 })
 
 test("copyProfile falls back to Default for a missing, unsafe or malformed last_used", async () => {
@@ -2192,7 +2250,7 @@ async function realSetup() {
   const root = await mkTempRoot("desk-web-real-")
   const tmp = path.join(root, "tmp")
   fs.mkdirSync(tmp)
-  const env = { ...process.env, DESK_BROWSER_STATE_DIR: path.join(root, "state") }
+  const env = { ...browserEnv(root), DESK_BROWSER_STATE_DIR: path.join(root, "state") }
   const page = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html")
     if (request.url === "/set") response.setHeader("set-cookie", "desk=signed-in; Max-Age=86400; Path=/")
@@ -2294,6 +2352,26 @@ test("a browser that cannot be reopened after an idle close says why, and the ne
   const again = await controller.call("browser_command", { contextId, args: ["snapshot"] })
   assert.equal(again.isError, false, text(again))
   assert.match(again.content.at(-1).text, /reopened this browser/u)
+  await controller.closeAll()
+})
+
+test("an unsafe HOME on idle reopen returns a refusal without discovery and the same context can retry", async () => {
+  const { options, root, calls } = await setup({ platform: "darwin" })
+  let discoveries = 0
+  const controller = web.createController({ ...options, idleMs: 0, exists(file) { discoveries++; return onlyEdge(file) } })
+  const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+  controller.settings.contexts[contextId].lastUsed = 0
+  await controller.releaseIdle()
+  const before = [discoveries, calls().length]
+  options.env.HOME = path.join(root, "app-home")
+  const snapshot = () => controller.call("browser_command", { contextId, args: ["snapshot"] })
+  const refused = await snapshot()
+  assert.equal(refused.structuredContent.code, "browser_home_unsafe")
+  assert.deepEqual([discoveries, calls().length], before)
+  options.env.HOME = root
+  const retried = await snapshot()
+  assert.equal(retried.isError, false)
+  assert.match(retried.content.at(-1).text, /reopened this browser/u)
   await controller.closeAll()
 })
 
