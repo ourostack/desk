@@ -216,6 +216,7 @@ export function fakeDriver({ packet = nativeSnapshot(), hook, launchError, close
   page.mouse = { wheel: async (...args) => calls.push(["wheel", ...args]) }
   context.pages = () => [page]
   context.newPage = async () => page
+  context.cookies = async () => []
   context.close = async () => {
     calls.push(["context.close"])
     if (closeError) throw closeError
