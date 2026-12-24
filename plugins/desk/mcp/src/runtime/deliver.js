@@ -778,9 +778,10 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     if (published.recovery?.token !== recovery.token) return { state: "diverged", detail: published.detail }
   } else if (published !== "published" && published !== "settled") return published
   const backup = recovery ? `refs/desk/crew-recovery/${head}` : null
-  const moved = { state: "behind", reason: "moved" }
-  const dirty = { state: "behind", reason: "local_changes", paths: [],
+  const behind = { state: "behind", ...(proof.counted ? { counted: proof.counted } : {}),
     ...(proof.confirmed && published === "published" ? { confirmed: proof.confirmed, target } : {}) }
+  const moved = { ...behind, reason: "moved" }
+  const dirty = { ...behind, reason: "local_changes", paths: [] }
   const local = { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
   const matches = (args, expected = "") => {
     const read = git(args, undefined, local)

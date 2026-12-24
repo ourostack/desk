@@ -652,7 +652,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}
       return {
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
-        unpushed: 0, error: null, error_detail: null, pending_read_retry: undefined, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+        unpushed: 0, blocked_count_source: undefined, error: null, error_detail: null, pending_read_retry: undefined,
+        last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout, observed) : {}),
         ...(behind ? { checkout, delivered: deliveredWith(current, published) } : {}),
         ...(checkout.confirmed && current.crew_delivery?.candidate?.head === checkout.confirmed ? {
@@ -732,12 +733,13 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       : undefined
     if (settledPending !== undefined) {
       const publication = { ...settledPending.publication, source_head: tracked.source_head ?? headBeforeDeliver }
-      const unpushed = crewQueue(root, env, spawnGit, statusBefore)?.waiting ?? pending.commits.length
+      const queue = crewQueue(root, env, spawnGit, statusBefore)
+      const unpushed = queue?.waiting ?? pending.commits.length
       let changed
       const after = updateSyncStatus(root, env, current => {
         changed = !isDeepStrictEqual(current, statusBefore)
         return changed ? {} : {
-          blocked: true, reason: "publication_blocked", unpushed,
+          blocked: true, reason: "publication_blocked", unpushed, blocked_count_source: queue?.counted,
           error: settledPending.error, publication,
           ...sloBreachPatch(current, publication),
           at: new Date().toISOString(),
@@ -919,7 +921,7 @@ function recordBlocked({
     changed = observedDelivery && !isDeepStrictEqual(current, observedDelivery)
     if (changed) return {}
     const failure = {
-      blocked: true, reason, unpushed: count, error, error_detail: errorDetail, at: new Date().toISOString(),
+      blocked: true, reason, unpushed: count, blocked_count_source: queue?.counted, error, error_detail: errorDetail, at: new Date().toISOString(),
       pending_read_retry: retryPendingRead || undefined,
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
@@ -1390,9 +1392,10 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
 
   const reason = unknown ? queue.reason : existing?.blocked && typeof existing.reason === "string" ? existing.reason : "unpushed_at_session_end"
   // Decided against the record as it is at the write, so a block another writer just recorded is kept.
+  const counted = { unpushed: count, blocked_count_source: queue?.counted }
   updateSyncStatus(root, env, current => current.blocked
-    ? (queue && isDeepStrictEqual(current, existing) ? { unpushed: count } : {})
-    : { blocked: true, reason, paths: current.paths ?? [], unpushed: count, at: new Date().toISOString() })
+    ? (queue && isDeepStrictEqual(current, existing) ? counted : {})
+    : { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() })
 
   const diagnostic = formatDeskProblem({
     mechanism: "desk-sync",

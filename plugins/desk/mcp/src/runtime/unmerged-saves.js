@@ -147,6 +147,12 @@ export function retireCrewReplays(git, batches) {
     [...refs].map(([ref, id]) => `delete ${ref} ${id}\n`).join(""))
 }
 
+// A reservation or its merge can change without moving either Git tip.
+// Bind the count to the whole checkpoint without storing a second copy.
+export function crewCountSource(delivery, { head, target }, count) {
+  return createHash("sha256").update(JSON.stringify([head, target, count, delivery])).digest("hex")
+}
+
 function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known, proof }) {
   const token = `${head}:${target}`
   const batches = checkpoint ? checkpoint.batches : []
@@ -288,6 +294,12 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
     } }
     const result = crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known: readToolCommits(root, env), proof })
     if (inspectOnly && result.retry) return hold("The previous push ended without confirmation. Run sync to check the fetched branch before retrying")
+    if (checkpoint && result === "published") {
+      // A direct push with a lost reply is confirmed in the same write as the count.
+      const delivery = proof.confirmed ? { ...checkpoint, candidate: { ...checkpoint.candidate, merge: proof.confirmed } } : checkpoint
+      proof.counted = crewCountSource(delivery, { head, target }, 0)
+    }
+    if (checkpoint && inspectOnly && result.waiting !== undefined) result.counted = crewCountSource(checkpoint, { head, target }, result.waiting)
     proof.observed = status
     if (checkpoint && (result === "published" || result.recovery))
       proof.retire = [...checkpoint.batches, ...(checkpoint.candidate ? [checkpoint.candidate] : [])]
