@@ -147,7 +147,7 @@ test("a space left open on a shared computer asks for a sign-in before anything 
   }
   old();
   service.ouro.person = samIs;
-  assert.match((await web.press(page, "Erase")).html, /Only you are in it/, "Sam signs in and is back on the page");
+  assert.match((await web.press(page, "Erase")).html, /press what you wanted once more[\s\S]*Only you are in it/, "Sam signs in and is back on the page");
 });
 
 test("a space passes on when its keeper leaves, and is erased when the last one does", async () => {

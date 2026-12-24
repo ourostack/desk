@@ -23,7 +23,8 @@ async function adding(web, page, who, other) {
   const now = await web.press(page, "Add a way to sign in");
   if (!/One more step/.test(now.html)) return now;
   service.ouro.person = who;
-  return web.press(now, "Continue");
+  const asked = await web.press(now, "Continue");
+  return asked.html.includes("Add it") ? web.press(asked, "Add it") : asked;
 }
 const folder = (t) => {
   const at = mkdtempSync(join(tmpdir(), "desk-zip-"));
@@ -106,12 +107,14 @@ test("a lost way in can be removed by signing in with the one to keep", async ()
   const wrong = await web.press(await web.press(page, "Add a way to sign in"), "Continue");
   assert.match(wrong.html, /That doesn.*t open this desk/);
   service.ouro.person = mail;
-  const both = await web.press(wrong, "Continue");
+  const both = await web.press(await web.press(wrong, "Continue"), "Add it");
   service.ouro.person = person();
   assert.match((await web.press(both, "Keep only one")).html, /nothing changed/);
   assert.match((await web.visit(`${service.url}/account`)).html, /You have 2 ways/);
   service.ouro.person = mail;
-  assert.match((await web.press(both, "Keep only one")).html, /Only the way you just used signs in here[\s\S]*You have one way to sign in/);
+  const ask = await web.press(both, "Keep only one");
+  assert.ok(ask.html.includes(mail.email));
+  assert.match((await web.press(ask, "Keep only this one")).html, /Only the way you just used signs in here[\s\S]*You have one way to sign in/);
   assert.match((await (await connect(service, mail)).search({ words: "key" })).text, /With Jo/);
   const leaving = async () => (await service.rows(`SELECT person FROM leaving WHERE person = '${apple.oid}'`)).length;
   assert.equal(await leaving(), 1);
@@ -147,13 +150,25 @@ test("a page left signed in lets nobody else take the desk or delete it", async 
   // The button for this only shows when there are two ways in, but anyone can send what it sends.
   const keep = () => web.visit(`${service.url}/account`, { method: "POST", body: new URLSearchParams({ one: "1" }), headers: { origin: service.url } });
   assert.match((await keep()).html, /nothing changed/);
-  assert.match((await web.press(await web.press(page, "Delete my desk"), "Delete my desk")).html, /nothing changed/);
+  assert.match((await web.press(page, "Delete my desk")).html, /nothing changed/);
   // Microsoft may answer with the right person, who never signed in again.
   assert.match((await web.press(page, "Download a copy")).html, /nothing changed/);
   service.ouro.person = who;
   service.ouro.wrong = { auth_time: Math.floor(Date.now() / 1000) - 60 };
-  assert.match((await web.press(await web.press(page, "Delete my desk"), "Delete my desk")).html, /confirm that sign-in/);
+  assert.match((await web.press(page, "Delete my desk")).html, /confirm that sign-in/);
   service.ouro.wrong = {};
+  // Someone presses a button and leaves Microsoft's page waiting. The owner signs in there, and is asked.
+  assert.match((await web.press(page, "Delete my desk")).html, /Delete your desk\?/);
+  service.ouro.person = next;
+  const waiting = await web.press(page, "Add a way to sign in");
+  service.ouro.person = who;
+  const asked = await web.press(waiting, "Continue");
+  assert.match(asked.html, /Add this way in/);
+  assert.ok(asked.html.includes(next.email), "it names who could open the desk");
+  // The page's button does what the page said, and not something else.
+  const yes = Object.fromEntries([...asked.html.matchAll(/name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value]));
+  const send = (fields) => web.visit(`${service.url}/account`, { method: "POST", body: new URLSearchParams({ ...yes, ...fields }), headers: { origin: service.url } });
+  for (const other of [{ step: "delete" }, { step: "keep" }, { way: "e30" }, { at: String(Number(yes.at) + 1) }, { at: "" }]) assert.match((await send(other)).html, /That took a while/);
   assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 200);
   assert.match((await web.visit(`${service.url}/account`)).html, /You have one way/);
   service.ouro.person = next;
@@ -195,10 +210,10 @@ test("a deleted desk is shut at once, then erased with everything only its owner
   service.ouro.person = kitIs;
   await kits.press(await kits.press(await kits.visit(link), "Continue"), "Join", { name: "Kit" });
 
+  service.ouro.person = samIs;
   page = await web.press(await web.visit(`${service.url}/account`), "Delete my desk");
   assert.match(page.html, /can't be undone[\s\S]*only you are in it: Just me[\s\S]*You leave Trip plan[\s\S]*Your Ouro sign-in[\s\S]*Download a copy[\s\S]*Delete my desk/);
   assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 200, "asking changes nothing");
-  service.ouro.person = samIs;
   assert.match((await web.press(page, "Delete my desk")).html, /being deleted/);
   assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 401);
   await assert.rejects(connect(service, samIs), /This desk is closed/);
