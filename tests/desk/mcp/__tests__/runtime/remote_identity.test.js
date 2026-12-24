@@ -320,28 +320,25 @@ esac
   return { clone, env, asked }
 }
 
+const lazyGit = (clone, env) => spawnSync("git", ["-C", clone, "write-tree"], { encoding: "utf8", env: remoteIdentityEnv({ root: clone, args: ["write-tree"], env, spawn: spawnSync }) })
+
 test("a missing blob's lazy fetch during write-tree is made with the account that can reach the desk, not the inherited work token", { skip: process.platform === "win32" }, async () => {
-  const { gitText } = {}
-  void gitText
-  const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
   const { clone, env, asked } = await partialCloneFixture()
-  const out = casGit(spawnSync, clone, ["write-tree"], { env })
-  assert.equal(out.ok, false, "the fetch stub always refuses, so write-tree stops there")
+  const out = lazyGit(clone, env)
+  assert.notEqual(out.status, 0, "the fetch stub always refuses, so write-tree stops there")
   assert.deepEqual(await asked(), ["password=secret-personal"], out.stderr)
 })
 
 test("an inherited token that can already reach the desk is kept for a lazy fetch", { skip: process.platform === "win32" }, async () => {
-  const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
   const { clone, env, asked } = await partialCloneFixture()
-  casGit(spawnSync, clone, ["write-tree"], { env: { ...env, GH_TOKEN: "service-token" } })
+  lazyGit(clone, { ...env, GH_TOKEN: "service-token" })
   assert.deepEqual(await asked(), ["password=service-token"])
 })
 
 test("with no signed-in account that can reach the desk, the lazy fetch keeps the inherited credential and fails as before", { skip: process.platform === "win32" }, async () => {
-  const { git: casGit } = await import("../../../../../plugins/desk/mcp/src/util/cas-commit.js")
   const { clone, env, asked } = await partialCloneFixture({ ghAccounts: "stranger" })
-  const out = casGit(spawnSync, clone, ["write-tree"], { env })
-  assert.equal(out.ok, false)
+  const out = lazyGit(clone, env)
+  assert.notEqual(out.status, 0)
   assert.deepEqual(await asked(), ["password=work-token"])
   assert.doesNotMatch(out.stderr, /secret-|work-token/u)
 })

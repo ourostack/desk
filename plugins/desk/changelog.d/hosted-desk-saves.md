@@ -1,0 +1,1 @@
+Saving works on a hosted Desk, and on any partial clone, however large the desk is. To write a commit, Desk made Git check that every file of the desk was on disk, so Git first downloaded the whole desk: on hosted Desk a save never finished, and its tools stopped answering. Desk now skips that check, and a save on a 60,000-file desk takes seconds.

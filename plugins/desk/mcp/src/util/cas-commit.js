@@ -9,7 +9,6 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { fastGitAnswer } from "../runtime/fast-refs.js"
-import { remoteIdentityEnv } from "../runtime/remote-identity.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -22,13 +21,13 @@ const ZERO = "0".repeat(40)
 // What a Git older than 2.36 says to `git hook run`.
 const NO_HOOK_RUN = /'hook' is not a git command/u
 
-// The private-index commands that fetch a partial clone's absent blobs themselves.
-const LAZY_FETCHERS = new Set(["write-tree"])
+// `read-tree` fills a private index with every file of the desk. Without `--missing-ok`, a partial clone then downloads each one it lacks,
+// which is the whole desk, before it writes the tree.
+const WRITE_TREE = ["write-tree", "--missing-ok"]
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
 
 function git(spawnGit, root, args, { env, input, timeout } = {}) {
-  if (env !== undefined && LAZY_FETCHERS.has(args[0])) env = remoteIdentityEnv({ root, args, env, spawn: spawnGit })
   const limit = timeout ?? (spawnGit.budgeted ? COMMIT_TIMEOUT_MS : GIT_TIMEOUT_MS)
   const answer = (isRealGit(spawnGit) ? fastGitAnswer(root, args, input, env) : null) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, timeout: limit, env, input })
   const ok = !answer.error && answer.status === 0
@@ -171,7 +170,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     if (headNow === null) return { state: "unknown", reason: "git rev-parse could not read HEAD: HEAD did not resolve; the branch was not moved" }
     if (headNow !== head)
       return held(`nothing was committed: ${branch} moved after the checks; read back again from the start`, { moved: true })
-    const tree = git(spawnGit, root, ["write-tree"], { env: own })
+    const tree = git(spawnGit, root, WRITE_TREE, { env: own })
     if (!tree.ok) return held(`nothing was committed: git write-tree failed: ${tree.stderr}`)
     // The whole tree built is checked against the capture before anything runs: exactly the captured entries at these paths,
     // and HEAD's own entries everywhere else.
@@ -194,7 +193,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
         : held(`nothing was committed: the repository's ${name} hook refused the commit: ${answer.stderr}`)
     const pre = hook("pre-commit")
     if (!pre.ok) return stopped("pre-commit", pre)
-    const treeAfter = pre.skipped ? tree : git(spawnGit, root, ["write-tree"], { env: own })
+    const treeAfter = pre.skipped ? tree : git(spawnGit, root, WRITE_TREE, { env: own })
     if (!treeAfter.ok) return held(`nothing was committed: git write-tree after pre-commit failed: ${treeAfter.stderr}`)
     if (treeAfter.stdout.trim() !== tree.stdout.trim())
       return held("nothing was committed: the pre-commit hook changed what would be committed; Desk commits only the captured change")

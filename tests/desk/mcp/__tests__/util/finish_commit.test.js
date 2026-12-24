@@ -1449,3 +1449,25 @@ test("#2154: unreadable or empty symbolic-ref and post-check branch/HEAD failure
 
   assertNothingMoved(root, before, "none of the failed checks moved HEAD or touched the index")
 })
+
+test("a commit on a partial, sparse clone downloads none of the files that clone left out", () => {
+  const origin = repo()
+  mkdirSync(path.join(origin, "evidence"))
+  for (const n of [1, 2, 3]) writeFileSync(path.join(origin, "evidence", `shot-${n}.png`), `picture ${n}`)
+  git(origin, ["add", "."])
+  git(origin, ["commit", "-q", "-m", "evidence"])
+  git(origin, ["config", "uploadpack.allowFilter", "true"])
+  git(origin, ["config", "uploadpack.allowAnySHA1InWant", "true"])
+  const root = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "finish-partial-"))), "clone")
+  git(origin, ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, root])
+  for (const args of [["config", "user.name", "t"], ["config", "user.email", "t@example.com"], ["sparse-checkout", "set", "--no-cone", "*.md"], ["checkout", "-q", "main"]]) git(root, args)
+  const missing = () => git(root, ["rev-list", "--objects", "--all", "--missing=print"]).split("\n").filter((line) => line.startsWith("?")).length
+  assert.equal(missing(), 3)
+  writeFileSync(path.join(root, "base.md"), "changed\n")
+  git(root, ["add", "--sparse", "base.md"])
+  const before = head(root)
+  const result = commitIndexPaths(root, ["base.md"], indexEntries(root, ["base.md"], spawnSync), "save the card", spawnSync)
+  assert.notEqual(head(root), before, JSON.stringify(result))
+  assert.equal(missing(), 3, "the pictures are still only on origin")
+  assert.equal(git(root, ["ls-tree", "-r", "--name-only", "HEAD"]).trim().split("\n").length, 4, "and still in the commit")
+})

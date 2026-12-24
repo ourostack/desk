@@ -752,7 +752,7 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
         : indexGit(["update-index", "--add", "--cacheinfo", entry.mode, entry.sha, filePath])
       if (step.status !== 0) return { ok: false }
     }
-    const written = indexGit(["write-tree"])
+    const written = indexGit(["write-tree", "--missing-ok"])
     const tree = written.stdout.trim()
     if (written.status !== 0 || !OBJECT_ID.test(tree)) return { ok: false }
     return { ok: true, tree }
