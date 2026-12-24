@@ -752,8 +752,10 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     return read.status === 0 && !read.error && read.stdout.trimEnd() === expected
   }
   const stillAt = id => matches(["symbolic-ref", "--quiet", "HEAD"], ref) && matches(["rev-parse", "--verify", "HEAD"], id)
+  // Linking a prepared file changes its timestamp. Compare content without
+  // requiring a second index write after the worktree has changed.
   const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
-    matches(["diff-files", "--quiet", "--ignore-submodules=none", "--"])
+    matches(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])
   const checkout = crewCheckout(git, local, ref)
   if (!checkout) return { state: "diverged", reason: "publication_unverified" }
   if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])) return dirty
@@ -869,7 +871,7 @@ function crewCheckout(git, local, ref) {
       if (rollback && !undo) {
         // A competing commit can include new files of its own.
         if (!ok(run([...diff, "--quiet", "--diff-filter=AD", to, "--"])) ||
-            !ok(run(["diff-files", "--quiet", "--ignore-submodules=none", "--"])) ||
+            !ok(run(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])) ||
             !ok(run(["read-tree", "-m", "-u", from, to]))) return false
       } else {
         if (!ok(run([...diff, "--quiet", from, "--"]))) return false
@@ -902,8 +904,6 @@ function crewCheckout(git, local, ref) {
           if (!installCrewFile(top, files, file)) return false
           stamps.set(file, stamp(file))
         }
-        if (names.length && !ok(run([attrs, "update-index", "-q", "--refresh"]))) return false
-        if (!ok(run([attrs, "diff-files", "--quiet", "--ignore-submodules=none", "--"]))) return false
         for (const [file, before] of stamps) if (stamp(file) !== before) return false
         if (!rollback) installed = { from, files: [...stamps] }
       }
