@@ -1,6 +1,8 @@
 // Who a private link (https://<CREW_HOST>/mcp/<key>, hosted/src/links.js) belongs to. Each Crew has its own container
 // and one repository, so nothing it runs can reach another desk. The CREWS secret holds them, which keeps people's names out of
 // this public repository: {"<crew>": {"repo": "<owner>/<repo>", "members": {"<alias>": "<key>"}}}.
+// A Crew that also has "moved": true is answered by the Worker without containers (hosted/open), which knows the same keys by their codes.
+// Taking that out brings it back here. Either counts at once.
 // A key has at least 32 letters, digits, dashes or underscores, and stops here: the container is told only the alias.
 const PREFIX = "crew:";
 // What every Crew's container shares: the GitHub App, which mints a token for its one repository, the signing key the gateway needs to
@@ -12,13 +14,13 @@ const crewsOf = (env) => JSON.parse(env.CREWS || "{}");
 /** The names of the Durable Objects that serve Crews. */
 export const crewNames = (env) => Object.keys(crewsOf(env)).map((crew) => PREFIX + crew);
 
-/** Who a private link's path belongs to, `{ object, alias }` with the Durable Object that serves them, or null when its key is no member's. An unknown key wakes nothing, and a new or removed key counts at once. */
+/** Who a private link's path belongs to, `{ object, alias, moved }` with the Durable Object that serves them and whether their Crew has moved, or null when its key is no member's. An unknown key wakes nothing, and a new or removed key counts at once. */
 export function memberAt(pathname, env) {
   const key = /^\/mcp\/([\w-]{32,})$/.exec(pathname)?.[1];
   if (!key) return null;
-  for (const [crew, { members }] of Object.entries(crewsOf(env))) {
+  for (const [crew, { members, moved = false }] of Object.entries(crewsOf(env))) {
     const alias = Object.keys(members).find((name) => members[name] === key);
-    if (alias) return { object: PREFIX + crew, alias };
+    if (alias) return { object: PREFIX + crew, alias, moved };
   }
   return null;
 }
