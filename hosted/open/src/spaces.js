@@ -1,5 +1,5 @@
 // Shared spaces: who is in which, and invitations. A space's notes are in a desk of its own (desk.js), opened only for someone in `members`.
-import { code, count, NEW_DESKS, timesToday } from "./accounts.js";
+import { code, count, forgetAccount, NEW_DESKS, timesToday } from "./accounts.js";
 
 const WEEK = 7 * 86_400_000;
 export const MOST = 20;
@@ -94,17 +94,15 @@ export async function takeOut(env, { id }, account, erase) {
 /** Erases every desk its owner deleted: takes them out of their spaces, erases their notes, and leaves only which Ouro sign-ins to delete. */
 export async function eraseClosed(env, oauth) {
   // A minute later, so nothing they had already asked for can still add to it.
-  const { results } = await env.DB.prepare("SELECT id, ours FROM accounts WHERE closed BETWEEN 1 AND ? ORDER BY random() LIMIT 50").bind(Date.now() - 60_000).all();
-  await Promise.all(results.map(async ({ id, ours }) => {
+  const { results } = await env.DB.prepare("SELECT id FROM accounts WHERE closed BETWEEN 1 AND ? ORDER BY random() LIMIT 50").bind(Date.now() - 60_000).all();
+  await Promise.all(results.map(async ({ id }) => {
     for (const space of await spacesOf(env, { id })) if (!(await takeOut(env, space, id, space.people.length === 1))) throw new Error("Someone joined or left meanwhile");
     await env.DESK.getByName(id).erase();
-    for (const { id: grant } of (await oauth.listUserGrants(id)).items) await oauth.revokeGrant(grant, id);
-    await env.DB.batch([
-      env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ? FROM ways_in WHERE account = ?").bind(Date.now(), id),
-      env.DB.prepare("DELETE FROM ways_in WHERE account = ?").bind(id),
-      env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(id),
-    ]);
-    await count(env, ours, "desk_deleted");
+    for (let cursor, page; !page || cursor; cursor = page.cursor) {
+      page = await oauth.listUserGrants(id, { cursor });
+      for (const grant of page.items) await oauth.revokeGrant(grant.id, id);
+    }
+    await forgetAccount(env, id);
   }).map((erasing) => erasing.catch(console.error)));
 }
 

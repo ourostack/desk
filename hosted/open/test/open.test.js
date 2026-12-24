@@ -91,7 +91,7 @@ test("signing out everywhere or closing a desk works at once, for tokens and ref
   assert.equal((await sam.app.refresh(sam.tokens.refresh_token)).error, "invalid_grant");
   const again = await connect(service, who);
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 200);
-  await service.rows(`UPDATE accounts SET closed = 1 WHERE id = (SELECT account FROM ways_in WHERE person = '${who.oid}')`);
+  await service.rows(`UPDATE accounts SET closed = ${Date.now()} WHERE id = (SELECT account FROM ways_in WHERE person = '${who.oid}')`);
   assert.equal((await rpc(service, again.tokens.access_token, "tools/list")).status, 401);
   await assert.rejects(connect(service, who), /This desk is closed/);
 });

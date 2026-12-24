@@ -45,6 +45,7 @@ export const pages = {
       if (error?.name === "AuthorizationError") return startAgain("That link has expired, was already used, or was opened in another browser.");
       console.error(error);
       await count(env, false, "error_page");
+      if (new URL(request.url).pathname.startsWith(ACCOUNT)) return show("That didn't work", `<p>Something went wrong on our side. Your account page shows how things are now.</p><p><a class="ouro-button" href="${ACCOUNT}">Open your account page</a></p>`, { status: 503 });
       return show("That didn't work", "<p>Something went wrong on our side, and nothing was connected. Try again in a minute.</p>", { status: 503 });
     }
   },

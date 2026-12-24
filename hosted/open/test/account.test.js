@@ -78,8 +78,38 @@ test("adding a way in needs the browser that asked for it to still be signed in"
   const { web, page } = await open(sam);
   web.cookies.delete("__Host-desk-person");
   service.ouro.person = eve;
-  // The button only starts a sign-in as whoever is there now, who is a newcomer.
-  assert.match((await web.press(page, "Add a way to sign in")).html, /First, a desk of your own/);
+  const first = await web.press(page, "Add a way to sign in");
+  assert.match(first.html, /Sign in the way you already do/);
+  // Signing in the new way after all doesn't quietly make a second desk.
+  assert.match((await web.press(first, "Sign in")).html, /This opens no desk yet[\s\S]*Sign in another way/);
+});
+
+test("a lost way in can be removed by signing in with the one to keep", async () => {
+  const [mail, apple] = [person(), person()];
+  await (await connect(service, mail)).save({ title: "Spare key", text: "With Jo." });
+  const { web, page } = await open(mail);
+  assert.doesNotMatch(page.html, /Keep only one/);
+  service.ouro.person = apple;
+  const both = await web.press(page, "Add a way to sign in");
+  service.ouro.person = person();
+  assert.match((await web.press(both, "Keep only one")).html, /nothing changed/);
+  assert.match((await web.visit(`${service.url}/account`)).html, /You have 2 ways/);
+  service.ouro.person = mail;
+  assert.match((await web.press(both, "Keep only one")).html, /Only the way you signed in just now[\s\S]*You have one way to sign in/);
+  assert.match((await (await connect(service, mail)).search({ words: "key" })).text, /With Jo/);
+  const leaving = async () => (await service.rows(`SELECT person FROM leaving WHERE person = '${apple.oid}'`)).length;
+  assert.equal(await leaving(), 1);
+  assert.match((await (await connect(service, apple)).search()).text, /desk is empty/);
+  assert.equal(await leaving(), 0, "a sign-in that opens a desk again is not deleted");
+});
+
+test("a copy that can't be finished fails, and says it has ended", async () => {
+  let ended = 0;
+  function* broken() { yield ["a", "a"]; throw new Error("gone"); }
+  await assert.rejects(new Response(zip(broken(), () => { ended += 1; })).arrayBuffer(), /gone/);
+  function* endless() { for (;;) yield ["a", "a"]; }
+  await zip(endless(), () => { ended += 1; }).cancel();
+  assert.equal(ended, 2);
 });
 
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {
@@ -117,11 +147,16 @@ test("a deleted desk is shut at once, then erased with everything only its owner
   const [{ account: id }] = await service.rows(`SELECT account FROM ways_in WHERE person = '${samIs.oid}'`);
   await service.tick();
   assert.equal((await service.rows(`SELECT 1 FROM accounts WHERE id = '${id}'`)).length, 1, "not while something they asked for may still be running");
+  // One that stays for more than an hour is news.
+  await service.rows("INSERT INTO accounts (id, ours, created, last, closed) VALUES ('stuck', 1, '2026-01-01', '2026-01-01', 1)");
+  await service.tick();
+  assert.ok(service.ouro.news.some(({ event }) => event === "1 deleted desk was not erased within the hour"));
   await service.rows(`UPDATE accounts SET closed = closed - 60000 WHERE id = '${id}'`);
   await service.tick();
   await service.tick();
   assert.equal((await service.rows(`SELECT id FROM accounts WHERE id = '${id}' UNION ALL SELECT account FROM ways_in WHERE account = '${id}' UNION ALL SELECT account FROM members WHERE account = '${id}' UNION ALL SELECT id FROM spaces WHERE title = 'Just me'`)).length, 0);
-  assert.deepEqual((await service.rows("SELECT person FROM leaving")).map((one) => one.person), [samIs.oid]);
+  assert.equal((await service.rows(`SELECT person FROM leaving WHERE person = '${samIs.oid}'`)).length, 1);
+  assert.equal((await service.rows("SELECT sum(count) AS n FROM counts WHERE ours = 0 AND name = 'desk_deleted'"))[0].n, 1);
   assert.ok(!readdirSync(join(service.store, "v3/artifacts"), { recursive: true }).some((name) => name.includes(id)), "its repository is gone");
   assert.match((await kit.call("space_share", {})).text, /Trip plan, with nobody else yet/);
 

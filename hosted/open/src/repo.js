@@ -31,7 +31,12 @@ export function openRepo(sql) {
     /** The repository as a folder Git can clone, up to `commit`: each file's path, and a function that reads it. */
     folder(commit) {
       const objects = sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ? ORDER BY path", `${gitdir}/objects/%`).toArray();
-      const read = (path) => joined(sql.exec("SELECT data FROM files WHERE path = ? ORDER BY part", path).toArray().map(({ data }) => new Uint8Array(data)));
+      const read = (path) => {
+        const parts = sql.exec("SELECT data FROM files WHERE path = ? ORDER BY part", path).toArray();
+        // Gone since it was listed, so the copy must fail and not look whole.
+        if (!parts.length) throw new Error("The repository changed while it was being copied");
+        return joined(parts.map(({ data }) => new Uint8Array(data)));
+      };
       return [
         ["HEAD", () => `ref: refs/heads/${BRANCH}\n`],
         ["config", () => "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"],

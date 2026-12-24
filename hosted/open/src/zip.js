@@ -26,10 +26,10 @@ export function joined(parts) {
   return all;
 }
 
-function* pieces(files) {
+async function* pieces(files) {
   const index = [];
   let at = 0;
-  for (const [path, content] of files) {
+  for await (const [path, content] of files) {
     const name = text.encode(path);
     const data = typeof content === "string" ? text.encode(content) : content;
     const about = [[2, UTF8], [2, 0], [2, 0], [2, YEAR_1980], [4, crc32(data)], [4, data.byteLength], [4, data.byteLength], [2, name.byteLength], [2, 0]];
@@ -48,16 +48,17 @@ function* pieces(files) {
   yield numbers([4, 0x06054b50], [2, 0], [2, 0], [2, Math.min(count, 0xffff)], [2, Math.min(count, 0xffff)], [4, list.byteLength], [4, at], [2, 0]);
 }
 
-/** A stream of a zip of `files`, an iterable of `[path, text or bytes]`. Each file is read when its turn comes. */
-export function zip(files) {
+/** A stream of a zip of `files`, an iterable of `[path, text or bytes]`. Each file is read when its turn comes. `ended` is called once, when it is finished, fails or is given up. */
+export function zip(files, ended = () => {}) {
   const all = pieces(files);
   return new ReadableStream({
     type: "bytes",
-    pull(controller) {
+    async pull(controller) {
       const ready = [];
       for (let size = 0; size < PIECE; ) {
-        const { value, done } = all.next();
+        const { value, done } = await all.next().catch((error) => { ended(); throw error; });
         if (done) {
+          ended();
           if (ready.length) controller.enqueue(joined(ready));
           controller.close();
           controller.byobRequest?.respond(0);
@@ -68,5 +69,6 @@ export function zip(files) {
       }
       controller.enqueue(joined(ready));
     },
+    cancel: () => ended(),
   });
 }
