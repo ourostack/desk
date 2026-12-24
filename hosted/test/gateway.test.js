@@ -1,13 +1,12 @@
 // The Hosted Desk Durable Object's logic (cloudflare/gateway.js), against a stand-in container that sleeps, starts slowly and fails.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createGateway } from "../cloudflare/gateway.js";
+import { answerPerson, createGateway } from "../cloudflare/gateway.js";
 
 const MINUTE = 60_000;
 
-// A container that answers `startMs` after each start; the starts numbered in `fails` exit instead. With `hangs`, a request to it while it
-// boots waits instead of failing.
-function fakeContainer({ startMs, fails = [], hangs = false }) {
+// A container that answers `startMs` after each start; the starts numbered in `fails` exit instead.
+function fakeContainer({ startMs, fails = [] }) {
   const calls = { starts: 0, keep: [], signals: [], forwarded: [] };
   let up = 0;
   const container = {
@@ -23,11 +22,10 @@ function fakeContainer({ startMs, fails = [], hangs = false }) {
     signal: (n) => calls.signals.push(n),
     getTcpPort: () => ({
       fetch: async (input) => {
-        if (hangs && Date.now() < up) await new Promise((resolve) => setTimeout(resolve, up - Date.now()));
         if (!up || Date.now() < up) throw new Error("The container is not listening in the TCP address 10.0.0.1:8080");
         if (typeof input === "string") return new Response("ok");
         calls.forwarded.push({ url: input.url, method: input.method, proto: input.headers.get("x-forwarded-proto"), body: await input.text() });
-        return new Response("from the gateway", { status: 401 });
+        return new Response("from the gateway", { status: input.url.endsWith("/healthz") ? 200 : 401 });
       },
     }),
   };
@@ -56,11 +54,12 @@ async function elapse(t, promise) {
   return { value: await promise, ms: Date.now() - from };
 }
 
+const open = (gateway, request) => answerPerson(request, gateway.fetch);
 const person = (path) => new Request(`https://desk.example${path}`, { headers: { accept: "text/html,application/xhtml+xml" } });
 
 test("a person who opens a sleeping desk sees a page that carries on by itself, never an error", async (t) => {
-  const { gateway } = setup(t, { startMs: 50_000 });
-  const opened = await elapse(t, gateway.fetch(person("/authorize?client_id=c")));
+  const { gateway, calls } = setup(t, { startMs: 50_000 });
+  const opened = await elapse(t, open(gateway, person("/authorize?client_id=c")));
   assert.ok(opened.ms <= 3_500, `the page came after ${opened.ms} ms`);
   assert.equal(opened.value.headers.get("content-type"), "text/html; charset=utf-8");
   assert.equal(opened.value.headers.get("cache-control"), "no-store");
@@ -71,21 +70,22 @@ test("a person who opens a sleeping desk sees a page that carries on by itself, 
   const rest = await elapse(t, reader.read());
   assert.match(new TextDecoder().decode(rest.value.value), /<meta http-equiv="refresh" content="0">/);
   assert.equal((await reader.read()).done, true);
-  const again = await elapse(t, gateway.fetch(person("/authorize?client_id=c")));
+  const again = await elapse(t, open(gateway, person("/authorize?client_id=c")));
   assert.equal(await again.value.text(), "from the gateway");
+  assert.deepEqual(calls.forwarded.map(({ url }) => new URL(url).pathname), ["/healthz", "/healthz", "/authorize"], "a sign-in link, which works once, reaches only an awake gateway");
 });
 
-test("a booting container that leaves requests hanging doesn't hold up the page", async (t) => {
-  const { gateway } = setup(t, { startMs: 50_000, hangs: true });
-  const opened = await elapse(t, gateway.fetch(person("/authorize")));
-  assert.equal(opened.value.status, 503);
+test("a Durable Object that sends nothing while its container boots doesn't hold up the page", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T00:00:00Z") });
+  const stalled = () => new Promise((resolve) => setTimeout(() => resolve(new Response("ok")), 50_000));
+  const opened = await elapse(t, answerPerson(person("/authorize"), stalled));
   assert.ok(opened.ms <= 3_500, `the page came after ${opened.ms} ms`);
   assert.match((await elapse(t, opened.value.text())).value, /content="0"/);
 });
 
 test("the page keeps trying when a start takes longer than the wait", async (t) => {
   const { gateway } = setup(t, { startMs: 5 * MINUTE });
-  const { value } = await elapse(t, gateway.fetch(person("/authorize")));
+  const { value } = await elapse(t, open(gateway, person("/authorize")));
   const html = (await elapse(t, value.text())).value;
   assert.match(html, /longer than usual/);
   assert.match(html, /<meta http-equiv="refresh" content="5">/);

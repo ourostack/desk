@@ -1,5 +1,6 @@
-// What the Hosted Desk Durable Object does (worker.js wraps it): starts the gateway container when a request finds it asleep, forwards
-// requests to it, and stops it after ten idle minutes. Kept apart from worker.js so Node can test it.
+// How Hosted Desk's container wakes and sleeps (worker.js wires this up). createGateway is what the Durable Object does: it starts the container
+// when a request finds it asleep, forwards requests to it, and stops it after ten idle minutes. answerPerson is what the Worker in front of it
+// does for a browser. Kept apart from worker.js so Node can test it.
 import { PAGE_HEADERS, startingPage } from "../src/auth/pages.js";
 
 const CONTAINER_PORT = 8080;
@@ -7,7 +8,7 @@ const SLEEP_AFTER_MS = 10 * 60_000;
 // Cloudflare evicts an idle Durable Object within minutes and stops its container soon after, unless it is told how long to keep it. This
 // outlasts SLEEP_AFTER_MS, so it is always alarm() that stops the container, with SIGTERM and the time to push desk commits.
 const KEEP_MS = SLEEP_AFTER_MS + 5 * 60_000;
-// A person sees the starting page after the first wait. A client is held for the second, far longer than a start.
+// A person sees the starting page after the first wait. Every request is held for the second, far longer than a start.
 const PAGE_AFTER_MS = 3_000;
 const START_WAIT_MS = 100_000;
 const PROBE_EVERY_MS = 350;
@@ -75,6 +76,31 @@ function containerEnv(env) {
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export const isPerson = (request) => request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
+
+// Answers a browser, showing the starting page while the gateway wakes. `forward` sends a request to the Durable Object. It runs in the Worker,
+// because a Durable Object whose container is booting sends nothing until the boot is over. A health check wakes the gateway, not the person's
+// own request: a sign-in callback works only once, so it is sent only to a gateway that is awake.
+export async function answerPerson(request, forward) {
+  const awake = forward(new Request(new URL("/healthz", request.url))).then((answer) => answer.ok, () => false);
+  if (await Promise.race([awake, pause(PAGE_AFTER_MS)])) return forward(request);
+  const page = startingPage();
+  const text = new TextEncoder();
+  const body = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(text.encode(page.opening));
+      const end = (await awake) ? page.ready : page.late;
+      try {
+        controller.enqueue(text.encode(end));
+        controller.close();
+      } catch {
+        // The person closed the page.
+      }
+    },
+  });
+  return new Response(body, { status: 503, headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "retry-after": "5", "x-desk-error-code": "starting" } });
+}
+
 export function createGateway({ container, storage, env, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
   const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
@@ -110,26 +136,7 @@ export function createGateway({ container, storage, env, log = console.log }) {
     }
   }
 
-  // Sends the starting page now and its end when the container is ready.
-  function showStarting() {
-    const page = startingPage();
-    const text = new TextEncoder();
-    const body = new ReadableStream({
-      async start(controller) {
-        controller.enqueue(text.encode(page.opening));
-        const end = (await ready(START_WAIT_MS)) ? page.ready : page.late;
-        try {
-          controller.enqueue(text.encode(end));
-          controller.close();
-        } catch {
-          // The person closed the page.
-        }
-      },
-    });
-    return new Response(body, { status: 503, headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "retry-after": "5", "x-desk-error-code": "starting" } });
-  }
-
-  // A client's answer when the start outlasted its wait: JSON-RPC for /mcp, OAuth's error shape for the rest.
+  // The answer when the start outlasted its wait: JSON-RPC for /mcp, OAuth's error shape for the rest.
   function notReady(pathname) {
     const message = "Hosted Desk is still starting. Try again in a few seconds.";
     const body = pathname === "/mcp"
@@ -140,9 +147,8 @@ export function createGateway({ container, storage, env, log = console.log }) {
 
   async function fetch(request) {
     const url = new URL(request.url);
-    const person = request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
     await storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
-    if (!(await ready(person ? PAGE_AFTER_MS : START_WAIT_MS))) return person ? showStarting() : notReady(url.pathname);
+    if (!(await ready(START_WAIT_MS))) return notReady(url.pathname);
     // The port speaks plain HTTP inside the private link; host, path, headers and body pass unchanged.
     url.protocol = "http:";
     const headers = new Headers(request.headers);
