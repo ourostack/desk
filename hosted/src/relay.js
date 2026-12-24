@@ -131,7 +131,7 @@ export function createRelay({ spawnDesk, ready = async () => {}, maxSessions = 4
       },
     });
     attachDesk(session, child);
-    session.transport.onmessage = (message) => {
+    session.transport.onmessage = (message, { authInfo }) => {
       // A request can reach a session that closed while the transport was
       // handling it; answer it rather than leave it to the child that is gone.
       if (session.closed) {
@@ -144,6 +144,13 @@ export function createRelay({ spawnDesk, ready = async () => {}, maxSessions = 4
       }
       if (isJSONRPCRequest(message)) session.pending.set(message.id, startDeadline(session, message.id));
       session.child.stdin.write(JSON.stringify(message) + "\n");
+      // The transport and Express keep the request until Desk answers, but only its id is needed from here on.
+      // There is no parsed body when the client hung up before Express read it.
+      for (const sent of [message, authInfo.body ?? []].flat()) {
+        delete sent.params;
+        delete sent.result;
+        delete sent.error;
+      }
     };
     session.transport.onclose = () => closeSession(session, "transport closed");
     sessions.set(session.id, session);
@@ -167,7 +174,8 @@ export function createRelay({ spawnDesk, ready = async () => {}, maxSessions = 4
   }
 
   async function handle(req, res, auth) {
-    req.auth = auth;
+    // The transport hands this to onmessage with each message of the request.
+    req.auth = { ...auth, body: req.body };
     const owner = ownerOf(auth);
     const sessionId = req.headers["mcp-session-id"];
     if (sessionId !== undefined) {
