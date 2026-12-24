@@ -1,0 +1,1 @@
+`sync-push.js` now asks Git before it reports a checkout as still behind. Push workers that run at once share one sync record, so a sibling can leave a "behind" entry there after another worker has already moved the checkout up. A checkout on its upstream's branch that already holds the upstream's fetched tip now ends well instead of exiting with `sync_push_checkout_behind`.
