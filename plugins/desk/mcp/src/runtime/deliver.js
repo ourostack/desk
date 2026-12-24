@@ -1974,6 +1974,18 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
   return catchUp({ git, upstream, head, target })
 }
 
+// Another worker can finish the same checkout before we move the index or the branch.
+// With --no-ahead-behind Git reports +0 -0 only for identical tips and skips the history walk.
+function alreadyInstalled(git, upstream, target) {
+  const status = git(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=normal", "--ignore-submodules=none"],
+    undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
+  const report = lines(status.stdout)
+  return status.status === 0 && !status.error && !status.signal && !status.stderr &&
+    report.includes(`# branch.oid ${target}`) && report.includes(`# branch.head ${upstream.branch}`) &&
+    report.includes(`# branch.upstream ${upstream.tracking.replace(/^refs\/remotes\//u, "")}`) &&
+    report.includes("# branch.ab +0 -0") && report.every(line => line.startsWith("# "))
+}
+
 /**
  * Moves the shared checkout's branch from `head` to `target` the way `git checkout` would, only while the branch still
  * points at `head`: `{ state: "current" | "caught_up" | "behind", paths?, reason? }`. A path another session changed, or
@@ -1983,7 +1995,7 @@ function catchUp({ git, upstream, head, target }) {
   // Moving the checkout writes its files, so Git LFS must smudge them: with the skip on, a changed LFS file would land as its pointer.
   const smudge = { GIT_LFS_SKIP_SMUDGE: "0" }
   const now = git(["rev-parse", "HEAD"]).stdout.trim()
-  if (now === target) return { state: "current" }
+  if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return { state: "current" }
   if (now !== head) return { state: "behind", reason: "moved" }
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.
   let moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
@@ -1999,11 +2011,13 @@ function catchUp({ git, upstream, head, target }) {
     cleared = true
   }
   if (moved.status !== 0) {
+    if (alreadyInstalled(git, upstream, target)) return { state: "current" }
     const named = [...moved.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
     return { state: "behind", reason: "local_changes", paths: [...new Set([...named, ...namedUntrackedPaths(moved.stderr)])] }
   }
   // Through HEAD, so the move is in HEAD's reflog as well as the branch's; the old value makes it a compare-and-swap.
   if (git(["update-ref", "-m", "desk: catch up with delivered commits", "HEAD", target, head]).status === 0) return { state: "caught_up" }
+  if (alreadyInstalled(git, upstream, target)) return { state: "current" }
   // Another commit landed in the moment between: put the files back to match the branch as it now is.
   git(["read-tree", "-m", "-u", target, "HEAD"], CHECKOUT_TIMEOUT_MS, smudge)
   return { state: "behind", reason: "moved" }
