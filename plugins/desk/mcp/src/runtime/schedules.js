@@ -30,6 +30,13 @@ function problem(code, thing, probably, look, fix) {
 
 const isText = (value) => typeof value === "string" && value.trim() !== ""
 
+// Shepherd accepts a full id or an unambiguous prefix of at least eight characters.
+function sameSession(a, b) {
+  const left = a.toLowerCase()
+  const right = b.toLowerCase()
+  return left === right || (Math.min(left.length, right.length) >= 8 && (left.startsWith(right) || right.startsWith(left)))
+}
+
 /** The schedules in a config file's text, validated. A bad entry is an error, never a silent drop: a dropped schedule would stop a safety net. */
 export function parseScheduleConfig(raw, file) {
   const bad = (what) => problem("desk_schedules_config_invalid", "schedules config", `${file} ${what}, probably a hand edit`, "open the file and compare it with docs/schedules.md", "correct the entry and run the command again")
@@ -44,8 +51,9 @@ export function parseScheduleConfig(raw, file) {
   const names = new Set()
   return list.map((entry, index) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw bad(`schedules[${index}] is not an object`)
-    const { session, prompt, everyMinutes, name } = entry
+    const { session, prompt, everyMinutes, name, alertSession } = entry
     if (!isText(session)) throw bad(`schedules[${index}].session is not a session id`)
+    if (alertSession !== undefined && !isText(alertSession)) throw bad(`schedules[${index}].alertSession is not a session id`)
     if (!isText(prompt)) throw bad(`schedules[${index}].prompt is not the text to send`)
     if (!Number.isInteger(everyMinutes) || everyMinutes < 1) throw bad(`schedules[${index}].everyMinutes is not a whole number of minutes, 1 or more`)
     if (name !== undefined && !isText(name)) throw bad(`schedules[${index}].name is not a name`)
@@ -61,6 +69,7 @@ export function parseScheduleConfig(raw, file) {
     return {
       name: key,
       session: session.trim(),
+      ...(alertSession === undefined ? {} : { alertSession: alertSession.trim() }),
       prompt,
       everyMinutes,
       ...(when === undefined ? {} : { when: [...when], ...(whenEveryMinutes === undefined ? {} : { whenEveryMinutes }), ...(whenTimeoutSeconds === undefined ? {} : { whenTimeoutSeconds }) }),
@@ -84,10 +93,10 @@ export const readScheduleStates = readStates
 /** The archive and verified handoff hooks only advise. The operator chooses where the work goes. */
 export function scheduleWarning(session, successor, options) {
   try {
-    const schedules = readScheduleConfig(schedulePaths(options).config).filter(entry => entry.session === session)
+    const schedules = readScheduleConfig(schedulePaths(options).config).filter(entry => sameSession(entry.session, session))
     if (!schedules.length) return ""
     const names = schedules.map(entry => JSON.stringify(entry.name)).join(", ")
-    return `Check ${names} in schedules.json. The destination is still session ${session}. Before archiving it, offer to switch to ${successor ?? "a verified successor"}.`
+    return `Check ${names} in schedules.json before archiving session ${session}. Confirm any shortened ID, then offer to switch to ${successor ?? "a verified successor"}. If name is missing, set it to the old session value first.`
   } catch {
     return "Check schedules.json before archiving this session. Desk could not read its schedules."
   }
@@ -151,18 +160,23 @@ function span(ms) {
   return minutes < 1 ? "under 1m" : minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`
 }
 
-// Only a refusal about the destination counts. A held wake, a closed app or a missing session list proves nothing.
-function recordGone(state, session) {
-  const refusal = state.lastError.replace(/^the prompt was not delivered: (?:Failed to send message: (?:invalid argument: )?)?/iu, "")
+// Shepherd's "archived or missing" can also mean a live session absent from the sidebar.
+function goneReason(error, session) {
   // Shepherd reports a short id, sometimes as `"title" (id, project-session alias)` or `id (project-session alias)`.
-  const target = (/^(?:this |the )?(?:session|workspace) (.+)$/iu.exec(refusal)?.[1] ?? "")
-    .replace(/^".+" \(([^)]+)\) /u, "$1 ")
-    .replace(/^\S+ \(?project-session ([^ )]+)\)? /u, "$1 ")
-  const [id] = target.split(" ", 1)
-  const detail = id === session || id === session.slice(0, 8) ? target.slice(id.length + 1) : target
-  const reason = /^(?:is |was |has been )?(archived(?: or missing)?|deleted|not found|does not exist|no longer exists)(?:[.!]|; fallback|$)/iu.exec(detail)?.[1]
-  if (!reason && !/^no such session\b/iu.test(refusal)) return
-  state.targetGone = { session, reason: reason ?? "not found", fix: "Change the session in schedules.json to a live successor." }
+  const refusal = error.split("; fallback ", 1)[0].replace(/^the prompt was not delivered: /u, "")
+    .replace(/^Failed to send message: (?:invalid argument: )?/iu, "")
+    .replace(/^no such session:? ([\w-]+)\.?$/iu, "session $1 does not exist")
+    .replace(/^session ".+" \(([^)]+)\) /iu, "session $1 ")
+    .replace(/^session \S+ \(?project-session ([^ )]+)\)? /iu, "session $1 ")
+  const match = /^session ([\w-]+) (?:is |was |has been )?(archived|deleted|does not exist|no longer exists)[.!]?$/iu.exec(refusal)
+  return match && sameSession(match[1], session) ? match[2] : null
+}
+
+function recordGone(state, session, name) {
+  const reason = goneReason(state.lastError, session)
+  if (!reason) return
+  const keepName = name === session ? `Keep the waiting run by setting "name": ${JSON.stringify(name)} first. ` : ""
+  state.targetGone = { session, reason, fix: `${keepName}Change the session in schedules.json to a live successor.` }
   delete state.offered
 }
 
@@ -181,35 +195,36 @@ function currentState(schedule, stored) {
   if (!state.owedKey || state.targetGone?.session === schedule.session) return state
   if (state.owedKey !== scheduleWakeId(schedule, state.nextAt)) clearOffer(state)
   // Older versions kept just the error. The matching wake id proves which session refused it.
-  else if (state.lastError && !state.offeredSession) recordGone(state, schedule.session)
+  else if (state.lastError && !state.offeredSession) recordGone(state, schedule.session, schedule.name)
   return state
 }
 
-const alertPrefix = name => `Schedule ${JSON.stringify(name)} has been blocked for `
-
 function alertMessage(name, state, now) {
   const { session, reason, fix } = state.targetGone
-  return `${alertPrefix(name)}${span(now - Date.parse(state.owedAt))}. Session ${session}: ${reason}. ${fix}`
+  return `Schedule ${JSON.stringify(name)} has been blocked for ${span(now - Date.parse(state.owedAt))}. Session ${session}: ${reason}. ${fix}`
 }
 
-function alertDestination(paths, session) {
+function alertDestination(paths, schedule) {
   try {
-    const owner = readKeeperConfig(path.join(path.dirname(paths.config), "keepers.json")).session
-    if (owner && owner !== session) return { session: owner, fallbackRole: "owner" }
+    return schedule.alertSession ?? readKeeperConfig(path.join(path.dirname(paths.config), "keepers.json")).session
   } catch {
-    // Shepherd can still resolve the owner role when keepers.json is unavailable.
+    return null
   }
-  return { role: "owner" }
+}
+
+function alertStatus(state) {
+  const { alertedAt, recipient, needsOwner } = state.targetGone
+  if (alertedAt) return "Owner notified."
+  if (state.offered) return `Owner alert unconfirmed. Check session ${recipient} before retrying.`
+  if (needsOwner) return "No owner available. Set alertSession in schedules.json to a reachable owner."
+  return "Owner alert pending."
 }
 
 /** One line per schedule: its cadence, when it last landed and when it runs next. */
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = currentState(schedule, states[schedule.name])
-    if (state.targetGone) {
-      const alert = state.targetGone.alertedAt ? "Owner notified." : state.targetGone.alertFailed ? "Owner alert failed. Check the owner session in keepers.json." : "Owner alert pending."
-      return `${alertMessage(schedule.name, state, now)} ${alert}`
-    }
+    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state)}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
     const head = `schedule ${schedule.name} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
@@ -250,14 +265,25 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
     const state = polled[schedule.name]
     const done = id => [...ackCommand, "schedule", "ack", "--name", schedule.name, "--wake", id, ...ackFlags]
     if (state.targetGone) {
-      if (!state.targetGone.alertedAt) {
-        const id = `alert-${state.owedKey}`
-        state.offered = id
-        wakes.set(schedule.name, {
-          id, name: `Schedule alert: ${schedule.name}`, ...alertDestination(paths, schedule.session),
-          seenAt: state.owedAt, message: alertMessage(schedule.name, state, now), replaces: alertPrefix(schedule.name), done: done(id),
-        })
+      // Shepherd discards wake ids. Persist the offer before printing it; no receipt is not a refusal.
+      if (state.targetGone.alertedAt || state.offered) continue
+      const gone = { ...state.targetGone }
+      state.targetGone = gone
+      const recipient = alertDestination(paths, schedule)
+      if (!recipient || sameSession(recipient, gone.session) || (gone.deadRecipient && sameSession(recipient, gone.deadRecipient))) {
+        gone.needsOwner = true
+        continue
       }
+      delete gone.needsOwner
+      gone.recipient = recipient
+      gone.message ??= alertMessage(schedule.name, state, now)
+      const id = `alert-${scheduleWakeId({ ...schedule, session: recipient }, state.owedKey)}`
+      state.offered = id
+      wakes.set(schedule.name, {
+        id, name: `Schedule alert: ${schedule.name}`, session: recipient,
+        // Pin the recipient even when the runner has a broad fallback. Shepherd refuses a second send to the same id.
+        fallback: { session: recipient }, seenAt: state.owedAt, message: gone.message, done: done(id),
+      })
       continue
     }
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
@@ -304,18 +330,22 @@ export function ackSchedule({ paths, name, wake, error, now }) {
   const state = states[name]
   if (!state || state.offered !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
   if (state.targetGone) {
-    if (error) state.targetGone.alertFailed = true
-    else {
+    if (error) {
+      if (/delivery is unknown|history_preserved|the app did not answer in time/iu.test(error)) return { ok: true, changed: false, reason: alertStatus(state) }
+      if (goneReason(error, state.targetGone.recipient)) {
+        state.targetGone.deadRecipient = state.targetGone.recipient
+        state.targetGone.needsOwner = true
+      }
+    } else {
       state.targetGone.alertedAt = new Date(now).toISOString()
-      delete state.targetGone.alertFailed
-      delete state.offered
     }
+    delete state.offered
     writeStates(paths.state, states)
-    return { ok: true, changed: true, reason: error ? "owner alert failed; the next poll retries it" : "owner notified; the prompt still needs a live session" }
+    return { ok: true, changed: true, reason: alertStatus(state) }
   }
   if (error) {
     state.lastError = `the prompt was not delivered: ${error}`
-    if (state.offeredSession) recordGone(state, state.offeredSession)
+    if (state.offeredSession) recordGone(state, state.offeredSession, name)
   } else {
     clearOffer(state)
     states[name] = {

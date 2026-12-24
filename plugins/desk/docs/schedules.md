@@ -45,9 +45,13 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 
 Change `session` in `schedules.json` to a live successor. Keep `name` unchanged. If you left it out, set `name` to the old session ID so Desk keeps the waiting run. The next poll checks `when` again and uses the new destination.
 
-When the runner reports that the destination is gone, Desk holds the prompt and offers a separate alert with the schedule, session, elapsed wait and fix. The alert goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.json`. Shepherd resolves the `owner` role if that session is absent, is the failed destination or cannot take the alert. If neither route works, set `session` in `keepers.json` to a reachable owner. Desk retries the alert until the runner acknowledges it. That acknowledgement stops the alert and leaves the original work due.
+Desk holds the prompt only when the runner identifies the destination as archived or deleted. A session missing from the sidebar can still be live, so `archived or missing` keeps the prompt due for retry.
 
-`schedule status` and the poll's `errors` give the same fix. A digest reading `schedules-state.json` should show `targetGone.fix` when present and measure the wait from `owedAt`. Polling alone cannot change a destination.
+The alert names the schedule, session, elapsed wait and fix. It goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.json`. To designate a different recipient or run without a keeper, set `"alertSession": "<owner session id>"` on the schedule. If the owner is missing, is the failed session or has also been archived, `schedule status` asks for a reachable recipient. Desk never guesses from a session title.
+
+Use `schedule status` for inspection. `schedule poll` reserves the alert for delivery. If delivery fails, the runner's `--error` report allows another attempt. If the receipt is missing or delivery is uncertain, Desk holds the alert to avoid sending it twice. Check the recipient session. Only if you confirm the alert never arrived, run `schedule ack --name "<schedule>" --wake "<offered>" --error "not delivered"` using the schedule's `offered` value in `schedules-state.json`. If the alert arrived, omit `--error`. Neither acknowledgement spends the scheduled prompt.
+
+`schedule status` and the poll's `errors` give the same fix. A digest reading `schedules-state.json` can show `targetGone.fix` when present and measure the wait from `owedAt`. Polling alone cannot change a destination.
 
 Before `archive_session`, Desk's Copilot hook names the local schedules that still point to that session. When `get_session` verifies a successor's first reply, Desk offers its ID for the switch. Neither hook edits the schedule.
 

@@ -96,6 +96,7 @@ test("a bad entry is an error naming it, never dropped", () => {
   assert.throws(bad({ prompt: "p", everyMinutes: 5 }), /schedules\[0\]\.session is not a session id/u)
   assert.throws(bad({ session: "s", everyMinutes: 5 }), /schedules\[0\]\.prompt/u)
   assert.throws(bad({ session: "s", prompt: "p", everyMinutes: 0.5 }), /everyMinutes is not a whole number/u)
+  assert.throws(bad({ ...WATCHDOG, alertSession: " " }), /alertSession/u)
   assert.throws(() => parseScheduleConfig(JSON.stringify({ schedules: [{ session: "s", prompt: "a", everyMinutes: 1 }, { session: "s", prompt: "b", everyMinutes: 1 }] }), "f"), /reuses the name s/u)
   assert.throws(() => parseScheduleConfig("{", "f"), /is not valid JSON/u)
   assert.throws(() => parseScheduleConfig("{}", "f"), /no "schedules" array/u)
@@ -114,6 +115,11 @@ test("handover warnings follow edits to the destination even before the next pol
   const pointAt = session => writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, session }] }))
   pointAt(SESSION)
   await pollSchedules({ paths, now: NOW, ackCommand: [] })
+  assert.match(scheduleWarning(SESSION, "replacement", options), /watchdog.*replacement/u)
+  assert.match(scheduleWarning("CFB84353", "replacement", options), /watchdog.*replacement/u)
+  assert.equal(scheduleWarning("cfb8435", "replacement", options), "")
+  assert.equal(scheduleWarning(`${SESSION.slice(0, -1)}0`, "replacement", options), "")
+  pointAt("cfb84353")
   assert.match(scheduleWarning(SESSION, "replacement", options), /watchdog.*replacement/u)
   pointAt("replacement")
   assert.equal(scheduleWarning(SESSION, "replacement", options), "")
@@ -208,11 +214,17 @@ test("an archived session alerts the owner once, without spending the prompt, th
     assert.match(line, /change|set|point/iu)
     assert.doesNotMatch(line, /schedule poll|private gate output|Watchdog: check|last gate: delivered/u)
   }
-  assert.deepEqual((await poll(78)).wakes.map(w => w.id), [alert.id])
+  assert.equal(alert.replaces, undefined)
+  assert.equal(alert.fallbackRole, undefined)
+  const unconfirmed = await poll(78)
+  assert.deepEqual(unconfirmed.wakes, [], "a lost success acknowledgement cannot cause a second send")
+  assert.match(unconfirmed.status.at(-1), /unconfirmed/iu)
+  await run(78, ...alert.done.slice(2), "--error", "the app did not answer in time")
+  assert.deepEqual((await poll(78)).wakes, [])
   await run(78, ...alert.done.slice(2), "--error", "the app is closed")
   const retry = await poll(79)
   assert.equal(retry.wakes[0].id, alert.id)
-  assert.match(retry.status.at(-1), /alert.*failed/iu)
+  assert.equal(retry.wakes[0].message, alert.message)
   assert.equal((await run(79, ...prompt.done.slice(2))).changed, false)
   assert.equal((await run(80, ...alert.done.slice(2))).changed, true)
   assert.equal((await run(81, ...alert.done.slice(2))).changed, false)
@@ -232,13 +244,33 @@ test("an archived session alerts the owner once, without spending the prompt, th
   assert.deepEqual((await poll(181)).wakes, [])
 })
 
-test("saved refusals for deleted or archived destinations reach the live owner role even without a usable keeper", async () => {
+test("a refused alert waits for a replacement owner and never uses a runner's unrelated fallback", async () => {
+  const w = await world([{ ...WATCHDOG, alertSession: "44444444-4444-4444-8444-444444444444" }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  w.ack("watchdog", prompt.id, due, `session ${SESSION} was deleted`)
+  const [alert] = (await w.poll(due + MIN)).wakes
+  assert.deepEqual(alert.fallback, { session: alert.session })
+  const error = 'session "Former recipient" (44444444) is archived; fallback unavailable (session "Former recipient" (44444444) is archived)'
+  w.ack("watchdog", alert.id, due + MIN, error)
+  const held = await w.poll(due + 2 * MIN)
+  assert.deepEqual(held.wakes, [])
+  assert.match(held.status[0], /alertSession/u)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "new-owner" }] }))
+  const [retry] = (await w.poll(due + 3 * MIN)).wakes
+  assert.equal(retry.session, "new-owner")
+  assert.equal(w.ack("watchdog", alert.id, due + 3 * MIN).changed, false)
+  assert.equal(w.ack("watchdog", retry.id, due + 3 * MIN).changed, true)
+})
+
+test("without a distinct keeper, saved refusals wait for an explicitly designated recipient", async () => {
   for (const [error, keeper] of [
     ["session cfb84353 was deleted", undefined],
-    ["session cfb84353 is archived or missing", JSON.stringify({ session: SESSION })],
+    ["session cfb84353 is archived", JSON.stringify({ session: SESSION })],
     ['session "Builds" (12345678, project-session cfb84353) is archived; fallback unavailable (no owner)', undefined],
-    ["Failed to send message: invalid argument: This workspace is archived. Restore it before continuing.", "{"],
-    ["no such session: cfb84353", undefined],
+    [`Failed to send message: invalid argument: session ${SESSION} was deleted.`, "{"],
+    ["no such session: cfb84353", JSON.stringify({ session: "cfb84353" })],
   ]) {
     const w = await world()
     if (keeper) writeFileSync(path.join(w.dir, "keepers.json"), keeper)
@@ -248,9 +280,13 @@ test("saved refusals for deleted or archived destinations reach the live owner r
     delete states.watchdog.offeredSession
     writeFileSync(w.paths.state, JSON.stringify(states))
     w.ack("watchdog", prompt.id, NOW + 60 * MIN, error)
+    const missing = await w.poll(NOW + 119 * MIN)
+    assert.deepEqual(missing.wakes, [], error)
+    assert.match(missing.status[0], /alertSession/u)
+    writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "operator" }] }))
     const [alert] = (await w.poll(NOW + 120 * MIN)).wakes
-    assert.equal(alert.role, "owner", error)
-    assert.equal(alert.session, undefined)
+    assert.equal(alert.session, "operator")
+    assert.equal(alert.role, undefined)
     assert.notEqual(alert.id, prompt.id)
     writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, session: "live", when: gateOf(1) }] }))
     const quiet = await w.poll(NOW + 121 * MIN)
@@ -259,6 +295,22 @@ test("saved refusals for deleted or archived destinations reach the live owner r
     assert.match(quiet.status[0], /last gate: skipped/u)
     assert.equal(w.ack("watchdog", alert.id, NOW + 122 * MIN).changed, false)
   }
+})
+
+test("an unnamed schedule's alert preserves its key so the next poll checks the replacement immediately", async () => {
+  const unnamed = { ...WATCHDOG, name: undefined, alertSession: "operator", when: gateOf(0) }
+  const w = await world([unnamed])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  w.ack(SESSION, prompt.id, due, `session ${SESSION} is archived`)
+  const [alert] = (await w.poll(due + MIN)).wakes
+  assert.match(alert.message, new RegExp(`"name": "${SESSION}"`, "u"))
+  w.ack(SESSION, alert.id, due + MIN)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...unnamed, session: "new", name: SESSION, when: gateOf(0, { out: "now" }) }] }))
+  const [fresh] = (await w.poll(due + 2 * MIN)).wakes
+  assert.equal(fresh.session, "new")
+  assert.match(fresh.message, /Why now: now/u)
 })
 
 test("a refusal saved before the upgrade cannot mark a new destination as gone", async () => {
@@ -286,18 +338,24 @@ test("a busy, closed or uncertain destination keeps the original gated wake and 
   const due = NOW + 60 * MIN
   const [prompt] = (await w.poll(due)).wakes
   writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, when: gateOf(1) }] }))
-  for (const error of ["session is busy", "the app is closed", "unknown session", "delivery is unknown (history_preserved)", "session list not found", "held: cutover target is archived", "session is not archived", "session not archived", "session abcdef00 is archived", "session is busy; fallback unavailable (session x is archived)"]) {
+  for (const error of [
+    "session is busy", "the app is closed", "unknown session", "delivery is unknown (history_preserved)",
+    "session list not found", "held: cutover target is archived", "session is not archived", "session not archived",
+    "session abcdef00 is archived", "session is busy; fallback unavailable (session x is archived)",
+    "no such session: 22222222", "no such session", "session cfb84353 is archived or missing",
+    "session cfb84353 not found", "session is archived", "This workspace is archived. Restore it before continuing.",
+  ]) {
     w.ack("watchdog", prompt.id, due, error)
     assert.deepEqual((await w.poll(due + MIN)).wakes, [prompt], error)
   }
 })
 
 test("an alert acknowledged during another schedule's gate is not sent again", async () => {
-  const w = await world([WATCHDOG, { ...WATCHDOG, name: "other", session: "live", when: gateOf(1) }])
+  const w = await world([{ ...WATCHDOG, alertSession: "operator" }, { ...WATCHDOG, name: "other", session: "live", when: gateOf(1) }])
   await w.poll(NOW)
   const due = NOW + 60 * MIN
   const [prompt] = (await w.poll(due)).wakes
-  w.ack("watchdog", prompt.id, due, `session ${SESSION} not found`)
+  w.ack("watchdog", prompt.id, due, `session ${SESSION} was deleted`)
   const [alert] = (await w.poll(due + MIN)).wakes
   const next = due + 60 * MIN
   const out = await pollSchedules({ paths: w.paths, now: next, ackCommand: [], gate: async () => {
