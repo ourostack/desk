@@ -8,12 +8,15 @@ import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 const issueNumber = n => Number.isSafeInteger(n) && n > 0
 const timestamp = at => typeof at === "string" && Number.isFinite(Date.parse(at))
 const iso = now => new Date(now).toISOString()
-const empty = () => ({ cycle: "unknown", evaluatedAt: null, lastCompleteAt: null, completeStep: 0, lastCheckedAt: null, deferred: [], causes: [], provisional: [], retired: [] })
+const WINDOW = 4
+const empty = () => ({
+  applied: 0, discarded: 0, waiting: [], cycle: "unknown", gap: false, evaluatedAt: null,
+  lastCompleteAt: null, completeStep: 0, lastCheckedAt: null, deferred: [], causes: [], provisional: [], retired: [], retiredBefore: 0,
+})
 const checkedChanges = entry => ["full", "delta", "unchanged"].includes(entry.cycle) && !entry.gap && !entry.deferred.length && entry.lastCompleteAt !== null
 const owner = drain => JSON.stringify([drain.account, drain.session])
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
 const readKey = state => digest([state.lastPollAt, state.lastOkAt, state.cursor, state.syncedAt, state.login, state.openCount])
-const membership = entry => digest([entry.completeStep, entry.causes, entry.provisional, entry.retired, entry.deferred])
 
 // Acks leave this join key alone. A legacy poll can change the read without advancing the step.
 export function stampPoll(drain, state, before, now) {
@@ -33,101 +36,132 @@ export function causeObservation({ full, issues }, deferred) {
     if (!issueNumber(issue.number) || revisions.has(issue.number) || !timestamp(issue.updated_at) || ![undefined, "open", "closed"].includes(issue.state)) return { cycle: "unknown", deferred: left }
     revisions.set(issue.number, { updatedAt: issue.updated_at, closed: issue.state === "closed" })
   }
-  return { cycle: full ? "full" : "delta", revisions, deferred: left }
+  return { cycle: full ? "full" : "delta", revisions: [...revisions], deferred: left }
 }
 
 const byNumber = list => new Map(list.map(item => [item.number, item]))
-const earlier = (a, b) => Date.parse(a) <= Date.parse(b) ? a : b
+const active = entry => entry.lastCompleteAt ? entry.causes : entry.provisional
+const unique = numbers => [...new Set(numbers)].sort((a, b) => a - b)
 
-// Only the winning read may replace the inventory. Every writer can contribute earlier facts about a continuing
-// lifecycle. A retirement fences both old poll steps and old GitHub revisions, including events still awaiting an ack.
-function evaluate(previous, generation, observation, offered, now, seconds) {
-  const { cycle, revisions, deferred = [] } = observation ?? { cycle: "unknown" }
-  const { step } = generation
-  const priorStep = previous.generation?.step ?? 0
-  const late = step < priorStep || (!observation && step === priorStep)
-  const gap = previous.gap || step !== priorStep + 1
-  const next = late ? { ...previous } : { ...previous, generation, gap, cycle, evaluatedAt: iso(now) }
-  const known = byNumber([...previous.causes, ...previous.provisional])
-  const retired = byNumber(previous.retired)
-  const unresolved = new Set(previous.deferred)
-  const retire = (number, updatedAt) => {
-    known.delete(number)
-    retired.set(number, { number, updatedAt, step })
-  }
-  const observe = (number, updatedAt, observedAt) => {
-    const existing = known.get(number)
-    const boundary = retired.get(number) ?? existing?.after
-    if (boundary && (step <= boundary.step || Date.parse(updatedAt) <= Date.parse(boundary.updatedAt))) return
-    if (step <= (existing?.bornAfter ?? previous.completeStep)) return
-    const cause = existing ?? { number, updatedAt, firstOfferDeadline: null, judgedStep: 0, bornAfter: previous.completeStep, after: boundary }
-    cause.firstObservedAt = earlier(cause.firstObservedAt, observedAt)
-    known.set(number, cause)
-    retired.delete(number)
-    return cause
-  }
-  if (revisions) {
+/** Fold only consecutive winning observations. A full read must see the preceding retirements before it can carry a deadline forward. */
+function applyRead(entry, { step, at, read }) {
+  const known = byNumber(active(entry))
+  const retired = byNumber(entry.retired)
+  const unresolved = new Set(entry.deferred)
+  entry.applied = step
+  entry.evaluatedAt = iso(at)
+  entry.cycle = read.cycle
+  if (read.revisions) {
+    const revisions = new Map(read.revisions)
     for (const [number, { updatedAt, closed }] of revisions) {
       const before = known.get(number) ?? retired.get(number)
-      const difference = Date.parse(updatedAt) - Date.parse(before?.updatedAt)
-      if (late) {
-        if (!closed) observe(number, updatedAt, iso(now))
-        continue
-      }
-      if (difference < 0 || (difference === 0 && closed !== retired.has(number))) {
-        next.cycle = "unknown"
+      const difference = Date.parse(updatedAt) - (before ? Date.parse(before.updatedAt) : entry.retiredBefore)
+      if (difference < 0 || (difference === 0 && (!before || closed !== retired.has(number)))) {
+        entry.cycle = "unknown"
         continue
       }
       unresolved.delete(number)
-      if (closed) retire(number, updatedAt)
-      else {
-        const cause = observe(number, updatedAt, next.evaluatedAt)
-        if (cause) {
-          cause.updatedAt = updatedAt
-          cause.judgedStep = step
-        } else next.cycle = "unknown"
+      if (closed) {
+        known.delete(number)
+        retired.set(number, { number, step, updatedAt })
+      } else {
+        retired.delete(number)
+        const cause = known.get(number) ?? { number, born: step, revision: updatedAt, firstObservedAt: entry.evaluatedAt, firstOfferDeadline: null }
+        known.set(number, { ...cause, updatedAt, judged: step })
       }
     }
-    if (!late && next.cycle === "full" && !deferred.length) {
-      next.lastCompleteAt = next.evaluatedAt
-      next.completeStep = step
-      next.gap = false
-      // Each complete absence advances the fence even if the issue was already retired.
-      for (const [number, { updatedAt }] of [...retired, ...known]) if (!revisions.has(number)) {
-        retire(number, iso(Math.max(now, Date.parse(updatedAt))))
+    if (entry.cycle === "full" && !read.deferred.length) {
+      for (const [number, cause] of known) if (!revisions.has(number)) {
+        known.delete(number)
+        retired.set(number, { number, step, updatedAt: cause.updatedAt })
       }
+      for (const closed of retired.values()) closed.updatedAt = iso(Math.max(at, Date.parse(closed.updatedAt)))
+      if (entry.retiredBefore) entry.retiredBefore = Math.max(entry.retiredBefore, at)
+      // A missing generation could have closed and reopened any surviving issue. Membership cannot reconstruct that history.
+      if (entry.discarded > entry.completeStep) {
+        for (const cause of known.values()) cause.uncertain = true
+      }
+      entry.lastCompleteAt = entry.evaluatedAt
+      entry.completeStep = step
+      entry.gap = false
       unresolved.clear()
     }
   }
-  for (const number of deferred) {
-    if (late && (step <= next.completeStep || step < known.get(number)?.judgedStep || retired.has(number))) continue
-    unresolved.add(number)
+  // Compact old tombstones to a conservative revision floor for issues outside the current inventory.
+  for (const [number, closed] of retired) if (step - closed.step >= WINDOW) {
+    entry.retiredBefore = Math.max(entry.retiredBefore, Date.parse(closed.updatedAt))
+    retired.delete(number)
   }
-  next.deferred = [...unresolved].sort((a, b) => a - b)
-  if (next.cycle === "unknown") next.gap = true
-  if (checkedChanges(next)) next.lastCheckedAt = next.evaluatedAt
-  for (const { number, updatedAt, seenAt } of offered) {
-    if (!issueNumber(number) || !timestamp(updatedAt) || !timestamp(seenAt) || retired.has(number)) continue
-    const observed = Math.max(Date.parse(generation.startedAt), Math.min(now, Date.parse(seenAt), Date.parse(next.evaluatedAt)))
-    const cause = observe(number, updatedAt, iso(observed))
-    if (cause && (!cause.firstOfferDeadline || step < cause.offerStep)) {
-      cause.offerStep = step
-      cause.firstOfferDeadline = iso(now + seconds * 1000)
+  entry.retired = [...retired.values()]
+  entry.causes = entry.lastCompleteAt ? [...known.values()] : []
+  entry.provisional = entry.lastCompleteAt ? [] : [...known.values()]
+  entry.deferred = unique([...unresolved, ...(read.deferred ?? [])])
+  if (entry.cycle === "unknown") entry.gap = true
+  if (checkedChanges(entry)) entry.lastCheckedAt = entry.evaluatedAt
+}
+
+/** An offer never supplies a read. Receipts can remove ordinary events while the first offer is still in flight. */
+function applyOffers(entry, { step, offers, supplement }) {
+  const known = byNumber(active(entry))
+  for (const { number, updatedAt, at, deadline } of offers) {
+    const cause = known.get(number)
+    if (!cause || step < cause.born || Date.parse(updatedAt) < Date.parse(cause.revision)) continue
+    if (!cause.firstOfferDeadline || step < cause.offerStep || (step === cause.offerStep && at < cause.offeredAt)) {
+      Object.assign(cause, { offerStep: step, offeredAt: at, firstOfferDeadline: deadline })
     }
   }
-  next.causes = next.lastCompleteAt ? [...known.values()] : []
-  next.provisional = next.lastCompleteAt ? [] : [...known.values()]
-  next.retired = [...retired.values()]
-  next.membership = membership(next)
-  return next
+  // A read that yielded to an ack may add deferrals but cannot certify or replace the inventory.
+  if (supplement && step >= entry.completeStep) {
+    const left = supplement.filter(number => known.get(number)?.judged <= step)
+    if (step === entry.applied || left.length) {
+      entry.cycle = "unknown"
+      entry.gap = true
+      entry.deferred = unique([...entry.deferred, ...left])
+    }
+  }
+}
+
+function reconcile(entry, generation, read, offers, supplement, now) {
+  const { step } = generation
+  if (step <= entry.discarded) return
+  if (step <= entry.applied) {
+    applyOffers(entry, { step, offers, supplement })
+    return
+  }
+  if (step > entry.generation.step) entry.generation = generation
+  if (step - entry.applied > WINDOW) {
+    entry.applied = entry.discarded = step - WINDOW
+    entry.waiting = entry.waiting.filter(slot => slot.step > entry.discarded)
+  }
+  let slot = entry.waiting.find(item => item.step === step)
+  if (!slot) {
+    slot = { step, offers: [] }
+    entry.waiting.push(slot)
+    entry.waiting.sort((a, b) => a.step - b.step)
+  }
+  if (read && !slot.read) Object.assign(slot, { read, at: now })
+  if (supplement) slot.supplement = unique([...(slot.supplement ?? []), ...supplement])
+  const earliest = byNumber(slot.offers)
+  for (const offer of offers) {
+    const prior = earliest.get(offer.number)
+    if (!prior || offer.at < prior.at) earliest.set(offer.number, offer)
+  }
+  slot.offers = [...earliest.values()]
+  while (entry.waiting[0]?.step === entry.applied + 1 && entry.waiting[0].read) {
+    if (entry.waiting[0].at < Date.parse(entry.evaluatedAt)) break
+    const ready = entry.waiting.shift()
+    applyRead(entry, ready)
+    applyOffers(entry, ready)
+  }
 }
 
 function validEntry(entry) {
-  const { generation, evaluatedAt, lastCompleteAt, lastCheckedAt, deferred, causes, provisional, retired } = entry
+  const { checksum, ...record } = entry
+  const { generation, evaluatedAt, lastCompleteAt, lastCheckedAt, deferred, causes, provisional, retired, waiting } = record
   const ordered = (a, b) => timestamp(a) && timestamp(b) && Date.parse(a) <= Date.parse(b)
-  if (!generation || typeof generation.owner !== "string" || typeof generation.epoch !== "string" || typeof generation.read !== "string" || !issueNumber(generation.step) || !ordered(generation.startedAt, evaluatedAt)) return false
+  if (!generation || typeof generation.owner !== "string" || typeof generation.epoch !== "string" || typeof generation.read !== "string" || !issueNumber(generation.step) || (evaluatedAt !== null && !ordered(generation.startedAt, evaluatedAt))) return false
   if (!["full", "delta", "unchanged", "held", "failed", "unknown"].includes(entry.cycle) || typeof entry.gap !== "boolean") return false
-  if (![deferred, causes, provisional, retired].every(Array.isArray) || !deferred.every(issueNumber) || new Set(deferred).size !== deferred.length) return false
+  if (![waiting, deferred, causes, provisional, retired].every(Array.isArray) || waiting.length > WINDOW || !deferred.every(issueNumber) || new Set(deferred).size !== deferred.length) return false
   if (lastCompleteAt === null ? causes.length || lastCheckedAt !== null : provisional.length || !ordered(generation.startedAt, lastCompleteAt) || !ordered(lastCompleteAt, lastCheckedAt) || !ordered(lastCheckedAt, evaluatedAt)) return false
   if (entry.cycle === "full" && !deferred.length && (entry.gap || lastCompleteAt !== evaluatedAt)) return false
   if (checkedChanges(entry) && lastCheckedAt !== evaluatedAt) return false
@@ -136,14 +170,14 @@ function validEntry(entry) {
   if (byNumber(all).size !== all.length || !all.every(item => issueNumber(item.number) && timestamp(item.updatedAt))) return false
   return open.every(c => ordered(generation.startedAt, c.firstObservedAt) && ordered(c.firstObservedAt, evaluatedAt)
     && (c.firstOfferDeadline === null || (timestamp(c.firstOfferDeadline) && Date.parse(c.firstOfferDeadline) > Date.parse(c.firstObservedAt))))
-    && entry.membership === membership(entry)
+    && checksum === digest(record)
 }
 
 // A newer writer's schema or an unreadable file must survive a rollback. Don't treat either as an empty inventory.
 function parse(text) {
-  if (text === null) return { version: 3, drains: {} }
+  if (text === null) return { version: 4, drains: {} }
   const data = JSON.parse(text)
-  if (data.version !== 3 || !data.drains || typeof data.drains !== "object" || Array.isArray(data.drains) || !Object.values(data.drains).every(validEntry)) return null
+  if (data.version !== 4 || !data.drains || typeof data.drains !== "object" || Array.isArray(data.drains) || !Object.values(data.drains).every(validEntry)) return null
   return data
 }
 
@@ -160,16 +194,18 @@ function save(file, stateFile, drains, states, now, { observations, moved, store
     for (const { repo, causeOfferSeconds } of eligible) {
       const generation = states[repo].pollGeneration
       if (!generation || live[repo]?.pollGeneration?.epoch !== generation.epoch || live[repo].pollGeneration.step < generation.step) continue
-      let observation = observations.get(repo) ?? { cycle: "held" }
-      if (moved.has(repo)) {
-        // An ack left the read intact. Another poll won the read, but this caller still offers the saved batch.
-        const ackOnly = JSON.stringify(generation) === JSON.stringify(stored[repo]?.pollGeneration)
-        observation = ackOnly ? { ...observation, cycle: "unknown" } : null
-      }
-      const previous = data.drains[repo]?.generation.epoch === generation.epoch ? data.drains[repo] : empty()
-      const offered = offers.get(repo) ?? []
-      if (Date.parse(previous.evaluatedAt) > now && generation.step >= previous.generation.step) continue
-      data.drains[repo] = evaluate(previous, generation, observation, offered, now, causeOfferSeconds)
+      const entry = data.drains[repo]?.generation.epoch === generation.epoch ? data.drains[repo] : { ...empty(), generation }
+      if (generation.step > entry.applied && Date.parse(entry.evaluatedAt) > now) continue
+      const observation = observations.get(repo) ?? { cycle: "held" }
+      const ackOnly = moved.has(repo) && JSON.stringify(generation) === JSON.stringify(stored[repo]?.pollGeneration)
+      const offered = (offers.get(repo) ?? []).map(({ number, updatedAt, seenAt }) => {
+        const at = Math.max(now, Date.parse(seenAt))
+        return { number, updatedAt, at, deadline: iso(at + causeOfferSeconds * 1000) }
+      })
+      delete entry.checksum
+      reconcile(entry, generation, moved.has(repo) ? null : observation, offered, ackOnly ? observation.deferred ?? [] : null, now)
+      entry.checksum = digest(entry)
+      data.drains[repo] = entry
       changed = true
     }
     return changed ? `${JSON.stringify(data)}\n` : null
@@ -179,8 +215,13 @@ function save(file, stateFile, drains, states, now, { observations, moved, store
 function report(entry, state, now, maxAge, problem) {
   const { cycle, lastCompleteAt, lastCheckedAt, evaluatedAt, deferred } = entry
   const lastOkAt = state?.lastOkAt ?? null
-  const current = !problem && evaluatedAt === lastOkAt && evaluatedAt === state?.lastPollAt && entry.generation?.step === state.pollGeneration?.step
-    && entry.generation.read === readKey(state) && Date.parse(evaluatedAt) <= now && now - Date.parse(lastCompleteAt) < maxAge
+  const linked = entry.applied === state?.pollGeneration?.step && entry.generation.read === readKey(state)
+  const waiting = entry.waiting.length > 0 || (entry.applied > 0 && !linked)
+  const interrupted = entry.discarded > entry.completeStep || entry.causes.some(cause => cause.uncertain)
+  if (waiting) problem ??= "Wait for the missing poll result before relying on deadlines. Desk will check again on the next poll."
+  else if (interrupted) problem ??= "Check the open issues directly. A missing poll left their earlier deadlines unknown until those issues close."
+  const current = !problem && linked && evaluatedAt === lastOkAt && evaluatedAt === state.lastPollAt
+    && Date.parse(evaluatedAt) <= now && now - Date.parse(lastCompleteAt) < maxAge
   const checked = current && lastCheckedAt === evaluatedAt && checkedChanges(entry) && (cycle !== "full" || entry.causes.length === state.openCount)
   const full = checked && cycle === "full" && lastCompleteAt === evaluatedAt
   const source = (at, complete) => ({ coverage: complete ? "complete" : "unknown", ageSeconds: at && Date.parse(at) <= now ? Math.floor((now - Date.parse(at)) / 1000) : null })
@@ -188,7 +229,10 @@ function report(entry, state, now, maxAge, problem) {
   if (full) freshness = "fresh"
   else if (checked) freshness = "partial"
   else if (lastCompleteAt || deferred.length) freshness = "stale"
-  const causes = entry.causes.map(({ number, updatedAt, firstObservedAt, firstOfferDeadline }) => ({ number, updatedAt, firstObservedAt, firstOfferDeadline, overdue: Date.parse(firstOfferDeadline) <= now }))
+  const causes = entry.causes.map(({ number, updatedAt, firstObservedAt, firstOfferDeadline, uncertain }) => {
+    const unknown = waiting || uncertain || entry.discarded > entry.completeStep
+    return { number, updatedAt, firstObservedAt, firstOfferDeadline: unknown ? null : firstOfferDeadline, overdue: unknown ? null : Date.parse(firstOfferDeadline) <= now }
+  })
   return { cycle, evaluatedAt, lastOkAt, lastCompleteAt, freshness, sources: { inventory: source(lastCompleteAt, full), changes: source(lastCheckedAt, checked) }, deferred, causes, ...(problem && { problem }) }
 }
 
@@ -219,6 +263,7 @@ export function causeReport(stateFile, drains, states, now, maxAge, poll) {
 export function causeSummary(state) {
   if (!state) return ""
   const deferred = state.deferred.length ? `, deferred ${state.deferred.map(n => `#${n}`).join(", ")}` : ""
-  const full = state.lastCompleteAt ? `last complete read ${state.lastCompleteAt}, ${state.causes.filter(c => c.overdue).length} overdue` : "no complete read yet"
+  const due = state.causes.some(cause => cause.overdue === null) ? "deadlines unknown" : `${state.causes.filter(c => c.overdue).length} overdue`
+  const full = state.lastCompleteAt ? `last complete read ${state.lastCompleteAt}, ${due}` : "no complete read yet"
   return `, causes: ${state.freshness}, ${full}${deferred}${state.problem ? `. ${state.problem}` : ""}`
 }
