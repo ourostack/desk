@@ -1,0 +1,16 @@
+name: Open Desk trials
+on:
+  push:
+    branches: [arimendelow/open-desk-trials]
+permissions: {}
+jobs:
+  trials:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: hosted/trials/run.sh
