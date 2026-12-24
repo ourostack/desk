@@ -13,7 +13,7 @@ const MINUTE = 60_000;
 // A container that answers `startMs` after each start; the starts numbered in `fails` exit instead.
 // While `room` says there is none, a start is refused the way Cloudflare does it: it looks like a slow one for ten seconds.
 function fakeContainer({ startMs, fails = [], room = () => true }) {
-  const calls = { starts: 0, keep: [], signals: [], forwarded: [] };
+  const calls = { starts: 0, ended: 0, keep: [], signals: [], forwarded: [] };
   let up = 0;
   const container = {
     running: false,
@@ -38,6 +38,10 @@ function fakeContainer({ startMs, fails = [], room = () => true }) {
     signal: (n) => {
       calls.signals.push(n);
       setTimeout(() => (container.running = false), 2_000);
+    },
+    destroy: async () => {
+      calls.ended += 1;
+      container.running = false;
     },
     getTcpPort: () => ({
       fetch: async (input) => {
@@ -191,25 +195,25 @@ function shared(t) {
 test("a desk people use takes the room the check has, and the check hears that it was busy", async (t) => {
   const { check, people, ask, open } = shared(t);
   await elapse(t, ask("one"));
-  const { value: [opened, halfway], ms } = await elapse(t, Promise.all([open(), new Promise((resolve) => setTimeout(resolve, 11_000)).then(() => ask("one"))]));
+  const { value: [opened, halfway], ms } = await elapse(t, Promise.all([open(), new Promise((resolve) => setTimeout(resolve, 500)).then(() => ask("one"))]));
   assert.equal(opened.status, 401, "the gateway answered the person");
-  assert.ok(ms < 20_000, `one refusal, the check's stop and a start, not two refusals: ${ms} ms`);
+  assert.ok(ms < 3_000, `no longer than a start with room to spare: ${ms} ms`);
   assert.equal(halfway.headers.get("x-desk-error-code"), "busy");
-  assert.deepEqual(check.calls.signals, [15], "SIGTERM, so its saves are pushed first");
+  assert.equal(check.calls.ended, 1);
   const { value: next, ms: waited } = await elapse(t, ask("two"));
   assert.ok(waited < 15_000, `it doesn't keep asking for room: ${waited} ms`);
   assert.equal(next.headers.get("x-desk-error-code"), "busy", "a new run finds no room either");
-  assert.deepEqual([people.container.running, people.calls.signals], [true, []], "a desk people use is never stopped");
+  assert.deepEqual([people.container.running, people.calls.signals, people.calls.ended], [true, [], 0], "a desk people use is never stopped");
 });
 
 test("the check's desk stops when the last run using it has finished", async (t) => {
   const { check, ask } = shared(t);
   await elapse(t, Promise.all([ask("one"), ask("two")]));
   assert.equal((await ask("one", "DELETE")).status, 204);
-  assert.deepEqual(check.calls.signals, [], "the other run still uses it");
+  assert.equal(check.calls.ended, 0, "the other run still uses it");
   assert.equal((await elapse(t, ask("two"))).value.status, 401);
   await ask("two", "DELETE");
-  assert.deepEqual(check.calls.signals, [15]);
+  assert.equal(check.calls.ended, 1);
   assert.equal((await elapse(t, ask("three"))).value.status, 401, "and it starts again for the next one");
   assert.equal(check.calls.starts, 2);
 });
