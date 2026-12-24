@@ -355,7 +355,7 @@ function main() {
     /the agent owns execution, verification and recovery within authority/iu,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /never hands the human a chore, sign-in or deploy/u,
-    /Never settle early: try many ways before a weaker fallback or ask/u,
+    /Never settle early: try many ways before a fallback or ask/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
     /Never improve one by shifting avoidable work onto the other/u,
@@ -377,7 +377,7 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
-    "Before any message, plan or card gives them a step, or you say \"unverified\", try every route (a page's other options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Add no bans of your own. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
+    "Before asking them, giving them a step in a plan or card or saying \"unverified\", try every route (a page's other options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);

@@ -5,11 +5,12 @@ A private desk for anyone, inside the Claude they already have. Someone adds `ht
 It is one Cloudflare Worker, separate from the gateway at `desk.ouro.bot`.
 
 - **Sign-in** ([src/signin.js](src/signin.js)). `@cloudflare/workers-oauth-provider` is the sign-in Claude talks to. Who the person is comes from Ouro's shared sign-in (Microsoft Entra). A sign-in is tied to the browser that started it and works once, and its result is sent only to an address in `CALLBACKS`.
-- **Tools** ([src/desk.actions.mts](src/desk.actions.mts), [src/tools.js](src/tools.js)). `desk_save`, `desk_search` and `space_share`. After changing the declarations, run `npm run actions`.
+- **Tools** ([src/desk.actions.mts](src/desk.actions.mts), [src/tools.js](src/tools.js)). `desk_save`, `desk_search`, `space_share` and `desk_account`. After changing the declarations, run `npm run actions`.
 - **A desk** ([src/desk.js](src/desk.js)). One Durable Object for each account holds its notes, a word index and its whole Git repository. A save is a commit, and is called saved once Cloudflare Artifacts, which keeps the second copy, has it. A damaged, lost or rolled-back desk rebuilds itself from that copy, with any notes it hadn't sent yet on top.
 - **Shared spaces** ([src/spaces.js](src/spaces.js), [src/people.js](src/people.js)). A space is a desk of its own with a list of members, checked on every request. People invite and remove each other only on its page, so nothing written in a note can. An invitation works once, for a week. When the last member leaves, the space and its repository are erased.
+- **The account page** ([src/account.js](src/account.js), [src/zip.js](src/zip.js)). Where someone downloads their desk with its Git history, adds another way to sign in or keeps only one, signs out here or everywhere, or deletes the desk. Downloading, and whatever could cost them the desk, asks them to sign in once more. Deleting shuts it at once; the five-minute job then takes them out of their spaces, erases the desk and its repository, and lists their Ouro sign-ins in `leaving`.
 - **Accounts and counts** ([src/accounts.js](src/accounts.js), [migrations](migrations)). Counts are a day, a name and a number. No note or its title is ever stored there, and addresses are kept only as codes made with `KEY`. It does hold the names of shared spaces, and the names people choose to be seen by in them.
-- **News** ([src/news.js](src/news.js)). Every five minutes the Worker sends word of new milestones: the first people, then each doubling, failing saves, and the month's cost. Our own test people never count, except in the cost, which covers everything.
+- **News** ([src/news.js](src/news.js)). Every five minutes the Worker sends word of new milestones: the first people, then each doubling, failing saves, signing in that is down or that nobody finishes, deleted desks that were not erased in time, and the month's cost. Our own test people never count, except in the cost, signing in and late erasing, which cover everyone.
 
 `SIGN_UPS` decides who can make a desk: `ours` for the people in `OUR_PEOPLE`, `open` for everyone.
 
@@ -22,7 +23,7 @@ A desk or space holds 50 MB, history included, because a bigger one can't be reb
 | Name | Meaning |
 | --- | --- |
 | `SIGN_UPS`, `CALLBACKS`, `PUBLIC_URL` | Who can make a desk, the addresses Claude may receive a sign-in at (space-separated), and this service's address. |
-| `ENTRA_URL`, `ENTRA_TENANT`, `ENTRA_CLIENT` | Ouro's sign-in. The `ouro-desk-open` app in each tenant is a public client that uses PKCE, so it has no secret. It asks for `openid profile email`. |
+| `ENTRA_URL`, `ENTRA_TENANT`, `ENTRA_CLIENT` | Ouro's sign-in. The `ouro-desk-open` app in each tenant is a public client that uses PKCE, so it has no secret. It asks for `openid profile email`, and its ID tokens carry the optional claim `auth_time`: only someone who signed in just now gets in, because Microsoft lets a browser it remembers straight through. |
 | `NEWS_URL` | Where news is posted. |
 | `KEY` (secret) | Makes the codes for addresses and networks. It also signs our pages' one-hour sign-in and the invitations. Changing it forgets which addresses already have a desk, signs people out of our pages and cancels unused invitations. |
 | `OUR_PEOPLE` (secret) | Our test people: addresses, or `@domain`, comma-separated. |

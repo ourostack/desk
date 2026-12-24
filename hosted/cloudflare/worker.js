@@ -3,13 +3,19 @@
 // serves the read-only public front door (`GET /`) and the pages' assets (wrangler.jsonc) at the edge without waking the container.
 import { DurableObject } from "cloudflare:workers";
 import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
-import { memberAt, settingsFor } from "./crews.js";
-import { answerPerson, createGateway, isPerson, notReady } from "./gateway.js";
+import { crewNames, memberAt, settingsFor } from "./crews.js";
+import { answerPerson, createGateway, isPerson, notReady, signInFirst } from "./gateway.js";
+
+// The desks only Hosted Desk's own check uses (infra/save-check.mjs): its own, and the Crew called "check" in CREWS.
+const MADE_UP = ["check", "crew:check"];
 
 export class DeskGatewayContainer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env: settingsFor(ctx.id.name, env) });
+    const room = MADE_UP.includes(ctx.id.name)
+      ? { givesWay: true }
+      : { makeRoom: () => Promise.all(MADE_UP.map((name) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).giveWay())) };
+    this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env: settingsFor(ctx.id.name, env), ...room });
     if (ctx.container.running) this.gateway.keep();
   }
 
@@ -20,10 +26,26 @@ export class DeskGatewayContainer extends DurableObject {
   alarm() {
     return this.gateway.alarm();
   }
+
+  giveWay() {
+    return this.gateway.giveWay();
+  }
+
+  awake() {
+    return this.ctx.container.running;
+  }
 }
 
+// Whether a desk people use is awake.
+const inUse = async (env) => {
+  const names = ["primary", ...crewNames(env)].filter((name) => !MADE_UP.includes(name));
+  return (await Promise.all(names.map((name) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).awake()))).includes(true);
+};
+
+const issuerOf = (env) => (env.DESK_PUBLIC_URL || "https://desk.ouro.bot").replace(/\/+$/, "");
+
 export function frontDoorResponse(env) {
-  const issuer = (env.DESK_PUBLIC_URL || "https://desk.ouro.bot").replace(/\/+$/, "");
+  const issuer = issuerOf(env);
   const resource = `${issuer}/mcp`;
   const appReady = Boolean(env.DESK_APP_ID && (env.DESK_APP_KEY_PEM || env.DESK_APP_KEY_FILE) && env.DESK_APP_CLIENT_ID && env.DESK_APP_CLIENT_SECRET);
   const { status, html } = landingPage({
@@ -47,6 +69,9 @@ export default {
       console.log(`forward failed: ${error?.message ?? error}`);
       return notReady(pathname);
     });
+    // The hourly check starts only while everyone's desk is asleep. There are two places, and a desk that opens while the check has the last one
+    // waits some 17 seconds for it, longer than Claude does.
+    if (request.headers.has("x-desk-check-if-quiet") && (await inUse(env))) return notReady(pathname, "busy");
     if (hostname === env.CREW_HOST) {
       const member = memberAt(pathname, env);
       return member ? gateway(member.object)(new Request(new URL(`/mcp/${member.alias}`, request.url), request)) : new Response("Not found", { status: 404, headers: { "x-desk-version": env.DESK_VERSION ?? "unknown" } });
@@ -54,8 +79,11 @@ export default {
     if (request.method === "GET" && pathname === "/") {
       return frontDoorResponse(env);
     }
+    const checking = request.headers.has("x-desk-check");
+    const unsigned = !checking && pathname === "/mcp" && signInFirst(request, `${issuerOf(env)}/mcp`);
+    if (unsigned) return unsigned;
     // Hosted Desk's own check takes the same path as a person's agent, sign-in included, to a made-up desk in a container of its own.
-    const forward = gateway(request.headers.has("x-desk-check") ? "check" : "primary");
+    const forward = gateway(checking ? "check" : "primary");
     return isPerson(request) ? answerPerson(request, forward) : forward(request);
   },
 };

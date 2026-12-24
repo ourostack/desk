@@ -1,28 +1,36 @@
 #!/usr/bin/env node
 // Uses hosted Desk the way a person's agent does, and says whether it works: signs in, saves to a made-up desk (make-check-desk.mjs), and finds
-// the save on GitHub's main. A container that has been asleep starts for it, and someone else pushes to the desk meanwhile. deploy.sh runs it on
-// each new version, and the outage watch every hour.
+// the save on GitHub's main; then does the same in a made-up Crew, by private link. A container that has been asleep starts for each, and
+// someone else pushes to the first desk meanwhile. deploy.sh runs it on each new version, and the outage watch every hour.
 //
 //   node hosted/infra/save-check.mjs [--real] [--watch] [--version <commit>]
 //
 // --version is the commit that has to answer; without it, whatever is live. --real also opens the desk people use and reads one card there,
 // writing nothing. --watch also keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good, and compares what is live with main
-// a day ago. It prints one line: OK, BEHIND (it works, but is due a deploy) or DOWN (exit 1). The sign-in is ~/.ouro/probe-hosted-check.json,
-// made by `mcp-probe.mjs connect --name hosted-check`; it opens the real desk too. GitHub is read with gh. Nothing a desk holds is printed.
+// a day ago. It prints one line: OK, BEHIND (it works, but is due a deploy) or DOWN (exit 1). Two more say nothing about whether it works: BUSY
+// (exit 75) when the desks people use need the room (with --watch, when any of them is awake, unless the last good run is three hours old), and UNREAD (exit 78) when this machine lacks one of two private files. Those are the
+// sign-in, ~/.ouro/probe-hosted-check.json, made by `mcp-probe.mjs connect --name hosted-check`, which opens the real desk too, and the Crew's
+// link, ~/.ouro/hosted-check-crew.json, {"url"}. GitHub is read with gh. Nothing a desk holds is printed.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 const DESK = "arimendelow/hosted-desk-check";
-const CARD = "checks/save-check/task.md";
+// The card each run saves to: in a Crew, a member's cards are under their own desk.
+const CARD = `repos/${DESK}/contents/checks/save-check/task.md`;
+const CREW_CARD = "repos/arimendelow/desk-rehearsal/contents/desks/sam/checks/save-check/task.md";
 const VERSIONED = ["https://desk.ouro.bot/", "https://hooks.ouro.bot/healthz"];
 // MCP clients give up on a call after 60 seconds.
 const CALL_MS = 60_000;
 const SIGN_IN = join(homedir(), ".ouro", "probe-hosted-check.json");
+const CREW_LINK = join(homedir(), ".ouro", "hosted-check-crew.json");
+const LAST_GOOD = join(homedir(), ".ouro", "hosted-desk-check.last-good");
 const args = process.argv.slice(2);
+const overdue = Date.now() - (statSync(LAST_GOOD, { throwIfNoEntry: false })?.mtimeMs ?? 0) > 3 * 3_600_000;
+const ifQuiet = args.includes("--watch") && !overdue ? { "x-desk-check-if-quiet": "1" } : {};
 
 const run = promisify(execFile);
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
@@ -39,28 +47,34 @@ async function gh(...rest) {
   }
 }
 const step = (name, work) => work.catch((error) => {
-  throw new Error(`${name}: ${error.message}`);
+  throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy });
 });
+async function ask(url, options) {
+  const answer = await fetch(url, options);
+  if (answer.headers.get("x-desk-error-code") === "busy") throw Object.assign(new Error("the desks people use need the room"), { busy: true });
+  return answer;
+}
 
 // Waits until the container runs the version being checked: for minutes after a deploy Cloudflare still sends some requests to the one before. A
 // container that doesn't start fails at once.
-async function rightVersion(origin, headers) {
-  for (const until = Date.now() + 300_000; ; await pause(5_000)) {
+async function rightVersion(url, headers, quiet = ifQuiet) {
+  const { origin } = new URL(url);
+  for (const until = Date.now() + 600_000; ; await pause(5_000)) {
     const wanted = args[args.indexOf("--version") + 1 || args.length] ?? (await fetch(origin, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
-    const answer = await fetch(`${origin}/healthz`, { headers, signal: AbortSignal.timeout(120_000) });
-    if (!answer.ok) throw new Error(`the container did not start: HTTP ${answer.status}`);
+    const answer = await ask(url, { headers: { ...headers, ...quiet }, signal: AbortSignal.timeout(120_000) });
+    if (answer.status >= 500) throw new Error(`the container did not start: HTTP ${answer.status}`);
     const answered = answer.headers.get("x-desk-version");
     if (answered === wanted) return;
     if (Date.now() > until) throw new Error(`the container runs ${answered}, not ${wanted}`);
   }
 }
 
-// A session with the desk that `route` picks, signed in afresh. Returns `call(tool, input)`, which resolves with the answer's text.
-async function open(route) {
-  const saved = JSON.parse(readFileSync(SIGN_IN, "utf8"));
+// Signs in afresh and opens a session with the desk that `route` picks.
+async function open(route, quiet) {
+  const saved = secret(SIGN_IN);
   const { origin } = new URL(saved.url);
-  await rightVersion(origin, route);
-  const signedIn = await fetch(`${origin}/token`, {
+  await rightVersion(`${origin}/healthz`, route, quiet);
+  const signedIn = await ask(`${origin}/token`, {
     method: "POST",
     headers: route,
     body: new URLSearchParams({ grant_type: "refresh_token", client_id: saved.clientInformation.client_id, refresh_token: saved.tokens.refresh_token, resource: saved.url }),
@@ -72,10 +86,24 @@ async function open(route) {
   writeFileSync(temporary, JSON.stringify({ ...saved, tokens: { ...saved.tokens, ...tokens } }), { mode: 0o600 });
   renameSync(temporary, SIGN_IN);
 
-  const headers = { ...route, authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+  return session(saved.url, { ...route, authorization: `Bearer ${tokens.access_token}` });
+}
+
+// One of this machine's two private files. The reason leaves out what the file holds.
+function secret(file) {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw Object.assign(new Error(`${file} is missing or unreadable here (${error.code ?? "not JSON"})`), { unread: true });
+  }
+}
+
+// A session at `url`. Returns `call(tool, input)`, which resolves with the answer's text.
+async function session(url, route) {
+  const headers = { ...route, "content-type": "application/json", accept: "application/json, text/event-stream" };
   let id = 0;
   const post = async (message) => {
-    const answer = await fetch(saved.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }), signal: AbortSignal.timeout(CALL_MS) });
+    const answer = await ask(url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }), signal: AbortSignal.timeout(CALL_MS) });
     const text = await answer.text();
     if (!answer.ok) throw new Error(`${message.method} answered HTTP ${answer.status}`);
     if (message.id === undefined) return undefined;
@@ -101,16 +129,16 @@ async function pushMeanwhile(id) {
   await gh("-X", "PUT", path, "-f", "message=Someone else saves", "-f", `content=${Buffer.from(id).toString("base64")}`, ...(sha ? ["-f", `sha=${sha.trim()}`] : []));
 }
 
-async function save() {
+async function save(card, opening) {
   const id = randomUUID();
-  const busy = pushMeanwhile(id).catch(() => {});
-  const call = await step("sign in", open({ "x-desk-check": "1" }));
+  const busy = card === CARD ? pushMeanwhile(id).catch(() => {}) : undefined;
+  const call = await opening;
   // One section per machine and hour, so the card stays small and two runs don't write over each other.
   const heading = `${hostname()} ${new Date().getUTCHours()}h`;
   await step("save", call("task_update", { track: "checks", slug: "save-check", replace_section: { heading, markdown: id } }));
   await busy;
   for (const until = Date.now() + 90_000; ; await pause(3_000)) {
-    if ((await step("read GitHub", gh(`repos/${DESK}/contents/${CARD}?ref=main`, "-H", "accept: application/vnd.github.raw"))).includes(id)) break;
+    if ((await step("read GitHub", gh(`${card}?ref=main`, "-H", "accept: application/vnd.github.raw"))).includes(id)) break;
     if (Date.now() > until) throw new Error("save: it said it saved, but the save did not reach GitHub's main within 90 s");
   }
   if (!(await step("read back", call("desk_context", { track: "checks", slug: "save-check" }))).includes(id)) throw new Error("read back: the desk doesn't show its own save");
@@ -120,7 +148,7 @@ async function readReal() {
   // desk_status answers before the desk has opened, without its tasks; so GitHub names the card, and reading it waits.
   const track = "desk-plugin";
   const slug = (await step("the real desk, list its cards", gh(`repos/arimendelow/desk/contents/${track}`, "--jq", '[.[] | select(.type == "dir" and (.name | test("^[a-z]"))) | .name][0]'))).trim();
-  const call = await step("the real desk, sign in", open({}));
+  const call = await step("the real desk, sign in", open({}, {}));
   await step("the real desk, read a card", call("desk_context", { track, slug }));
 }
 
@@ -140,22 +168,52 @@ async function behind() {
 }
 
 const check = async () => {
-  await save();
+  // Names this run, so each made-up desk stops for the last one to finish, and leaves its room to the desks people use.
+  const route = { "x-desk-check": randomUUID() };
+  const finished = async (url) => {
+    const answer = await fetch(url, { method: "DELETE", headers: route, signal: AbortSignal.timeout(30_000) });
+    if (answer.status !== 204) throw new Error(`the made-up desk keeps its container: HTTP ${answer.status} when told the check has finished`);
+  };
+  const using = async (url, work) => {
+    await work.catch(async (error) => {
+      // A desk people use that needs the room can cut an answer short; only the next call hears that it was busy.
+      const reason = await ask(url, { headers: route, signal: AbortSignal.timeout(10_000) }).then(() => error, (next) => (next.busy ? next : error));
+      await finished(url).catch(() => {});
+      throw reason;
+    });
+    await finished(url);
+  };
+  const [desk, crew] = [SIGN_IN, CREW_LINK].map((file) => secret(file).url);
+  await using(desk, save(CARD, step("sign in", open(route))));
+  // Cloudflare takes some ten seconds to have the place back, so the check never holds both.
+  await pause(15_000);
+  await step("the made-up Crew", using(crew, save(CREW_CARD, rightVersion(crew, route).then(() => session(crew, route)))));
   if (args.includes("--real")) await readReal();
 };
 
 const began = Date.now();
 try {
   await check().catch(async (error) => {
+    if (error.busy || error.unread) throw error;
     console.error(`failed once, trying again: ${error.message}`);
     await check();
   });
-  if (args.includes("--watch")) writeFileSync(join(homedir(), ".ouro", "hosted-desk-check.last-good"), `${new Date().toISOString()}\n`);
+  if (args.includes("--watch")) writeFileSync(LAST_GOOD, `${new Date().toISOString()}\n`);
   const works = `signed in, saved, and the save is on GitHub (${Math.round((Date.now() - began) / 1000)} s)`;
   const late = args.includes("--watch") ? await behind() : undefined;
   console.log(oneLine(late ? `BEHIND hosted Desk ${works}, but ${late}` : `OK hosted Desk ${works}`));
 } catch (error) {
-  const code = "desk-not-working";
-  console.log(oneLine(`DOWN ${code}: ${error.message}`));
-  process.exitCode = 1;
+  if (error.busy) {
+    const code = "no-room";
+    console.log(oneLine(`BUSY ${code}: ${error.message}`));
+    process.exitCode = 75;
+  } else if (error.unread) {
+    const code = "no-private-file";
+    console.log(oneLine(`UNREAD ${code}: ${error.message}`));
+    process.exitCode = 78;
+  } else {
+    const code = "desk-not-working";
+    console.log(oneLine(`DOWN ${code}: ${error.message}`));
+    process.exitCode = 1;
+  }
 }

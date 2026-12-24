@@ -6,6 +6,7 @@
 {
   "name": "ouro-desk-open",
   "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "routes": [{ "pattern": "my.ouro.bot", "custom_domain": true }],
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
@@ -28,7 +29,7 @@
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "desks" }],
-  "d1_databases": [{ "binding": "DB", "database_name": "ouro-desk-open", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "ouro-desk-open", "database_id": "c7111b90-f827-4d97-95cb-c4d6f8909a2c", "migrations_dir": "migrations" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8a6342c074de43ecb02bbcd2dc976f9a" }],
   "triggers": { "crons": ["*/5 * * * *"] }
 }

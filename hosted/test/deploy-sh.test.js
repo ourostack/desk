@@ -18,15 +18,20 @@ case "$*" in
   *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";; esac;;
 esac`,
   npm: "exit 0",
+  // The gateway's signing key is made inside its background job, so a health check that answers at once stops the job while it is still
+  // bash, before it becomes node, and bash runs the deploy's EXIT trap in it. Taking a moment here makes that happen every time.
+  openssl: `[ "$FAIL" = gateway ] || command -p sleep 0.5; echo 00`,
   sleep: "exit 0",
   curl: `for url; do :; done
-case "$url" in *127.0.0.1*) [ "$FAIL" = gateway ] || printf 'ok\\n'; exit 0;; *hooks*) worker=hooks;; *) worker=desk;; esac
+# Like a real gateway, it answers only once it runs: deploy.sh kills it after the answer, and a shell killed before it becomes node cleans up the build.
+case "$url" in *127.0.0.1*) until [ -e "$STATE/started" ]; do :; done; [ "$FAIL" = gateway ] || printf 'ok\\n'; exit 0;; *hooks*) worker=hooks;; *) worker=desk;; esac
 runs=$(cat "$STATE/$worker"); case "$url" in *crew*) [ "$FAIL" = address ] && runs=old;; esac
 [ "$runs" = new ] && runs=$(git rev-parse HEAD)
 printf 'x-desk-version: %s\\r\\n' "$runs"`,
   node: `case "$*" in
+  *src/main.js*) echo > "$STATE/started";;
   *save-check.mjs*"--version old"*) echo "checked old" >> "$STATE/log"; [ "$FAIL" != both ];;
-  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; esac;;
+  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
 esac`,
 };
 
@@ -35,7 +40,7 @@ function deploy(t, fail = "") {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ["bin", "state", ".ouro"]) mkdirSync(join(dir, name));
   for (const [name, body] of Object.entries(FAKES)) writeFileSync(join(dir, "bin", name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  writeFileSync(join(dir, ".ouro", "probe-hosted-check.json"), "{}");
+  for (const name of ["probe-hosted-check.json", "hosted-check-crew.json"]) writeFileSync(join(dir, ".ouro", name), "{}");
   for (const [name, text] of [["hooks", "old\n"], ["desk", "old\n"], ["log", ""]]) writeFileSync(join(dir, "state", name), text);
   const result = spawnSync("bash", [script], { env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, HOME: dir, STATE: join(dir, "state"), FAIL: fail }, encoding: "utf8" });
   const read = (name) => readFileSync(join(dir, "state", name), "utf8").trim();
@@ -46,6 +51,11 @@ test("a version that passes its check stays", (t) => {
   const { status, stderr, hooks, desk, log } = deploy(t);
   assert.equal(status, 0, stderr);
   assert.deepEqual({ hooks, desk, log }, { hooks: "new", desk: "new", log: ["checked new"] });
+});
+
+test("a check that finds no room is asked again, and proves nothing until it answers", (t) => {
+  const { status, desk, log } = deploy(t, "busy");
+  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new", "checked new", "checked new"] });
 });
 
 for (const [fail, says, log] of [
@@ -60,7 +70,7 @@ for (const [fail, says, log] of [
   test(`when it fails at "${fail}", both Workers run what they ran before`, (t) => {
     const result = deploy(t, fail);
     assert.equal(result.status, 1);
-    assert.ok(result.stderr.includes(says), result.stderr);
+    assert.match(result.stderr, new RegExp(`^${says}`, "m"));
     assert.deepEqual({ hooks: result.hooks, desk: result.desk, log: result.log }, { hooks: "old", desk: "old", log });
   });
 }

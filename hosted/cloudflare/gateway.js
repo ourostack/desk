@@ -85,15 +85,30 @@ function containerEnv(env) {
   return out;
 }
 
+// How Cloudflare refuses a start when max_instances containers already run. It says so some ten seconds after the start. The second wording is
+// the one its own library (@cloudflare/containers) looks for.
+const NO_ROOM = /maximum number of running container instances exceeded|no container instance that can be provided/i;
+
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The answer when the gateway can't be reached yet: JSON-RPC for /mcp, OAuth's error shape for the rest.
-export function notReady(pathname) {
-  const message = "Hosted Desk is still starting. Try again in a few seconds.";
+// The answer when the gateway can't be reached yet: JSON-RPC for /mcp, OAuth's error shape for the rest. Only Hosted Desk's own check is told
+// "busy": the desks people use needed the room.
+export function notReady(pathname, code = "starting") {
+  const message = code === "busy" ? "The desks people use have all the room. Try again in a few minutes." : "Hosted Desk is still starting. Try again in a few seconds.";
   const body = pathname.startsWith("/mcp")
-    ? { jsonrpc: "2.0", error: { code: -32000, message, data: { code: "starting" } }, id: null }
+    ? { jsonrpc: "2.0", error: { code: -32000, message, data: { code } }, id: null }
     : { error: "temporarily_unavailable", error_description: message };
-  return Response.json(body, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5", "x-desk-error-code": "starting" } });
+  return Response.json(body, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5", "x-desk-error-code": code } });
+}
+
+// What the gateway says to an MCP call that carries no sign-in, said here so that it wakes nothing: Claude makes such a call each time someone
+// opens it with a connector that needs signing in again. Undefined for a call that carries one, which only the gateway can judge.
+export function signInFirst(request, resource) {
+  if (request.headers.get("authorization")) return undefined;
+  const { origin, pathname } = new URL(resource);
+  const message = "Missing Authorization header";
+  const challenge = `Bearer error="invalid_token", error_description="${message}", resource_metadata="${origin}/.well-known/oauth-protected-resource${pathname}"`;
+  return Response.json({ error: "invalid_token", error_description: message }, { status: 401, headers: { "www-authenticate": challenge } });
 }
 
 export const isPerson = (request) => request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
@@ -121,7 +136,10 @@ export async function answerPerson(request, forward) {
   return new Response(body, { status: 503, headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "retry-after": "5", "x-desk-error-code": "starting" } });
 }
 
-export function createGateway({ container, storage, env, log = console.log }) {
+// A desk people use gets `makeRoom`, which ends the check's container before this one starts: Cloudflare takes ten seconds to say there is no
+// room. The check's own desk gets `givesWay` instead: it ends when asked, or once every run using it says it has finished (DELETE), so it takes
+// up room only while it is used. It ends at once, because its saves are made up.
+export function createGateway({ container, storage, env, makeRoom, givesWay = false, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
   const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
 
@@ -129,6 +147,12 @@ export function createGateway({ container, storage, env, log = console.log }) {
   // deploy or a rollback, is stopped the way an idle one is, saves pushed first, and started again with this version's code.
   let started;
   let leaving = false;
+  let refused = false;
+  function stop(why) {
+    if (!leaving) container.signal(15);
+    leaving = true;
+    log(`container stopping: ${why}`);
+  }
   async function runsAnotherVersion() {
     const stored = started ?? (await storage.get("version"));
     return container.running && (started ?? stored) !== env.DESK_VERSION;
@@ -137,13 +161,19 @@ export function createGateway({ container, storage, env, log = console.log }) {
   // One look at the gateway: undefined when it answers, otherwise why it doesn't.
   async function problem() {
     try {
+      if (container.running && leaving) return "stopping";
       if (await runsAnotherVersion()) {
-        if (!leaving) container.signal(15);
-        leaving = true;
+        stop("it runs another version");
         return "stopping the version that ran before";
       }
+      if (!container.running) await makeRoom?.();
+      // Asked again, because another look may have started it while this one waited for room.
       if (!container.running) {
         container.start(startOptions(env));
+        container.monitor().catch((error) => {
+          refused = NO_ROOM.test(error?.message ?? error);
+          log(`container ended: ${error?.message ?? error}`);
+        });
         leaving = false;
         started = env.DESK_VERSION;
         log("container starting");
@@ -158,6 +188,7 @@ export function createGateway({ container, storage, env, log = console.log }) {
         return "unpacking the gateway's code";
       }
       if (!probe.ok) return `healthz HTTP ${probe.status}`;
+      refused = false;
       await keep();
     } catch (error) {
       return error?.message ?? String(error);
@@ -165,10 +196,12 @@ export function createGateway({ container, storage, env, log = console.log }) {
   }
 
   // True once the gateway answers, waiting at most `waitMs`. A container that exits
-  // meanwhile (a failed start, another version, or the end of the idle stop below) is started again.
-  async function ready(waitMs) {
+  // meanwhile (a failed start, another version, or the end of the idle stop below) is started again, unless `gaveWay` says not to. The check's
+  // own desk doesn't ask twice for room, because a desk people use may be asking for it too.
+  async function ready(waitMs, gaveWay) {
     const deadline = Date.now() + waitMs;
     for (;;) {
+      if ((givesWay && refused) || (await gaveWay())) return false;
       const reason = await Promise.race([problem(), pause(Math.min(PROBE_MS, deadline - Date.now())).then(() => "no answer yet")]);
       if (reason === undefined) return true;
       if (Date.now() + PROBE_EVERY_MS >= deadline) {
@@ -179,10 +212,33 @@ export function createGateway({ container, storage, env, log = console.log }) {
     }
   }
 
+  // The check's runs that use this desk, and those it was taken from, each with the time. A run names itself in x-desk-check.
+  const recent = async (key) => Object.fromEntries(Object.entries((await storage.get(key)) ?? {}).filter(([, at]) => Date.now() - at < SLEEP_AFTER_MS));
+
+  async function finished(run) {
+    const { [run]: _, ...others } = await recent("runs");
+    await storage.put("runs", others);
+    if (container.running && Object.keys(others).length === 0) await container.destroy();
+    return new Response(null, { status: 204 });
+  }
+
+  async function giveWay() {
+    if (!container.running) return;
+    await storage.put("gaveWay", { ...(await recent("gaveWay")), ...(await recent("runs")) });
+    await storage.put("runs", {});
+    log("container ended: a desk people use may need the room");
+    await container.destroy();
+  }
+
   async function fetch(request) {
     const url = new URL(request.url);
+    const run = givesWay ? request.headers.get("x-desk-check") : undefined;
+    if (run && request.method === "DELETE") return finished(run);
+    const gaveWay = async () => Boolean(run) && run in (await recent("gaveWay"));
+    if (run && !(await gaveWay())) await storage.put("runs", { ...(await recent("runs")), [run]: Date.now() });
     await storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
-    if (!(await ready(START_WAIT_MS))) return notReady(url.pathname);
+    if (givesWay) refused = false;
+    if (!(await ready(START_WAIT_MS, gaveWay))) return notReady(url.pathname, givesWay && (refused || (await gaveWay())) ? "busy" : undefined);
     // The port speaks plain HTTP inside the private link; host, path, headers and body pass unchanged.
     url.protocol = "http:";
     const headers = new Headers(request.headers);
@@ -190,21 +246,20 @@ export function createGateway({ container, storage, env, log = console.log }) {
     try {
       const answer = await container.getTcpPort(CONTAINER_PORT).fetch(new Request(url, { method: request.method, headers, body: request.body, redirect: "manual", ...(request.body ? { duplex: "half" } : {}) }));
       // The version that answered, so a deploy's check can tell the container was replaced too.
+      if (!answer.ok && (await gaveWay())) return notReady(url.pathname, "busy");
       const named = new Response(answer.body, answer);
       if (env.DESK_VERSION) named.headers.set("x-desk-version", env.DESK_VERSION);
       return named;
     } catch (error) {
       log(`forward failed: ${error?.message ?? error}`);
-      return notReady(url.pathname);
+      return notReady(url.pathname, (await gaveWay()) ? "busy" : undefined);
     }
   }
 
   // Ten minutes after the last request: SIGTERM has the gateway push the desk before it exits (hosted/src/main.js).
   async function alarm() {
-    if (!container.running) return;
-    container.signal(15);
-    log("container stopping after 10 idle minutes");
+    if (container.running) stop("10 idle minutes");
   }
 
-  return { fetch, alarm, keep };
+  return { fetch, alarm, keep, giveWay };
 }

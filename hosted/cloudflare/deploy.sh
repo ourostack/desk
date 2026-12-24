@@ -30,10 +30,19 @@ ship() {
   done
 }
 
-# restore <wrangler config> <version id>: nothing to do when that version still serves.
+# check <save-check.mjs> <version>: exit 75 says the desks people use had all the room, which proves nothing either way, so it asks again.
+check() {
+  until node "$1" --real --version "$2"; do
+    [ $? = 75 ] || return 1
+    sleep 60
+  done
+}
+
+# restore <wrangler config> <version id>: nothing to do when that version still serves. It runs from the EXIT trap, where a bare `return`
+# gives back the deploy's own failure in bash 5.2 and older, so success is said out loud.
 restore() {
   for _ in 1 2 3 4 5; do
-    if [ "$(serving "$1")" = "$2" ]; then return; fi
+    if [ "$(serving "$1")" = "$2" ]; then return 0; fi
     wrangler versions deploy "$2@100%" --config "$1" -y || sleep 10
   done
   [ "$(serving "$1")" = "$2" ]
@@ -42,6 +51,8 @@ restore() {
 # Runs however the script ends. `shipping` is set from the first change to the addresses until the new version has passed its check.
 finish() {
   status=$?
+  # Bash also runs this trap in a background job stopped before it starts its command (the trial gateway below); only the deploy itself cleans up.
+  [ "${BASHPID:-$$}" = "$$" ] || return 0
   set +e
   if [ -n "${shipping:-}" ]; then put_back; fi
   rm -rf "$build"
@@ -62,15 +73,17 @@ put_back() {
   for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" = "$before" ] && break; sleep 5; done
   # The restored version's own check also replaces the containers that started on the bad one.
   git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
-  if node "$build/save-check.mjs" --real --version "$before"; then
+  if check "$build/save-check.mjs" "$before"; then
     echo "rolled-back: $version did not pass, so desk.ouro.bot runs $before again, which can save" >&2
   else
     echo "rolled-back-and-down: $version did not pass, and $before, which desk.ouro.bot runs again, can't save either" >&2
   fi
 }
 
-[ -s ~/.ouro/probe-hosted-check.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
-git archive HEAD hosted plugins/desk | tar -x -C "$build"
+[ -s ~/.ouro/probe-hosted-check.json ] && [ -s ~/.ouro/hosted-check-crew.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
+# Through a file: tar can stop reading a pipe before git has written it all, which ends the script.
+git archive -o "$build/source.tar" HEAD hosted plugins/desk
+tar -xf "$build/source.tar" -C "$build"
 config="$build/hosted/cloudflare"
 npm ci --omit=dev --silent --prefix "$build/hosted"
 npm ci --omit=dev --silent --prefix "$build/plugins/desk/mcp"
@@ -78,11 +91,13 @@ COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test -czf "$build/code.tgz" 
 # The code has to start before anything goes live: the addresses below answer without it.
 mkdir "$build/try"
 tar -xzf "$build/code.tgz" -C "$build/try"
+: > "$build/try.log"
 PORT=8099 DESK_SIGNING_KEY=$(openssl rand -hex 32) node "$build/try/hosted/src/main.js" 2> "$build/try.log" &
 gateway=$!
 for _ in $(seq 300); do curl -fsS http://127.0.0.1:8099/healthz > "$build/healthz" 2>/dev/null && break; sleep 0.2; done
-kill "$gateway" || true
-grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
+# -9, because a plain kill that lands before node starts makes the background shell run `finish` and delete the build.
+kill -9 "$gateway" || true
+grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2 || true; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
 
 mkdir "$build/hosted/public/code"
 mv "$build/code.tgz" "$build/hosted/public/code/$version.tgz"
@@ -95,5 +110,5 @@ before=$(live https://desk.ouro.bot/)
 shipping=1
 ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
-node hosted/infra/save-check.mjs --real --version "$version"
+check hosted/infra/save-check.mjs "$version"
 shipping=

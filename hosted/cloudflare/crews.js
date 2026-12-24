@@ -9,6 +9,9 @@ const SHARED = ["ASSETS", "DESK_SIGNING_KEY", "DESK_APP_ID", "DESK_APP_KEY_PEM",
 
 const crewsOf = (env) => JSON.parse(env.CREWS || "{}");
 
+/** The names of the Durable Objects that serve Crews. */
+export const crewNames = (env) => Object.keys(crewsOf(env)).map((crew) => PREFIX + crew);
+
 /** Who a private link's path belongs to, `{ object, alias }` with the Durable Object that serves them, or null when its key is no member's. An unknown key wakes nothing, and a new or removed key counts at once. */
 export function memberAt(pathname, env) {
   const key = /^\/mcp\/([\w-]{32,})$/.exec(pathname)?.[1];

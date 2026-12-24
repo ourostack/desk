@@ -13,9 +13,10 @@ import * as path from "node:path"
 import { localMember } from "../desk/crew-member.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { ghLogins } from "../desk/gh-logins.js"
-import { deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
+import { readToolCommits } from "../util/tool-commits.js"
+import { crewHistoryHeld, deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
-import { confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishPullRequest, repository } from "./pr-publication.js"
+import { batchPaths, confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
@@ -30,6 +31,69 @@ const MAX_PENDING_ISOLATIONS = 8
 const NETWORK_TIMEOUT_MS = 60_000
 
 const entries = (record) => (Array.isArray(record?.[KEY]) ? record[KEY].filter((save) => typeof save?.url === "string" && typeof save.since === "string") : [])
+
+// A squash leaves all the original ids on this side of the fork. Walk the *whole* local
+// chain, including commits that cherry-pick would omit, before replacing that history.
+export function publishedCrewBatch({ root, env, git, head, target, branch, delivered }) {
+  const local = { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
+  const fork = git(["merge-base", head, target], undefined, local)
+  const base = fork.stdout.trim()
+  if (fork.status !== 0 || fork.error || !OBJECT_ID.test(base)) return "unverified"
+  if (base === target) return "local"
+  const record = readCheckedObject(syncStatusPath({ root, env }))
+  const status = record.value
+  if (record.state === "unreadable" || status?.partial_delivery || status?.quarantine ||
+      [status?.pending_isolations, status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length))) return "unverified"
+  const range = git(["rev-list", "--parents", `${target}..${head}`], undefined, local)
+  if (range.status !== 0 || range.error || !range.stdout.endsWith("\n")) return "unverified"
+  const commits = new Set()
+  let expected = head
+  for (const row of range.stdout.trimEnd().split(/\r?\n/u)) {
+    const [commit, parent, extra] = row.split(" ")
+    if (commit !== expected || !OBJECT_ID.test(parent) || extra !== undefined) return "unverified"
+    commits.add(commit)
+    expected = parent
+  }
+  if (expected !== base) return "unverified"
+  const receipt = status?.publication
+  // A receipt for a prefix cannot authorize moving or replaying the tail.
+  if ([receipt?.source_head, receipt?.head].some(id => id !== head && commits.has(id))) return "unverified"
+  const matches = tip => publishedChangesMatch(git, base, head, tip)
+  if (receipt?.pending_checks || (receipt?.head === head && !receipt.merge)) {
+    // Older workers forgot the merged PR but left this flag. Require the exact
+    // candidate's entire tree in fetched history, plus its files at today's tip.
+    if (receipt.head !== head || receipt.merge || receipt.base !== branch ||
+        (receipt.source_head && receipt.source_head !== head) || !matches(target)) return "unverified"
+    const tree = git(["rev-parse", "--verify", `${head}^{tree}`], undefined, local)
+    const history = git(["log", "--first-parent", "--format=%T", "--no-show-signature", `${base}..${target}`], undefined, local)
+    return tree.status === 0 && !tree.error && OBJECT_ID.test(tree.stdout.trim()) &&
+      history.status === 0 && !history.error && history.stdout.split(/\r?\n/u).includes(tree.stdout.trim()) ? "settled" : "unverified"
+  }
+  const known = readToolCommits(root, env)
+  for (const id of delivered) known.add(id)
+  const complete = [...commits].every(id => known.has(id))
+  if (receipt?.source_head === head) {
+    const merge = receipt.merge
+    if (!complete || !OBJECT_ID.test(merge) || (receipt.base && receipt.base !== branch)) return "unverified"
+    for (const [from, to] of [[base, merge], [merge, target]]) {
+      const reachable = git(["merge-base", "--is-ancestor", from, to], undefined, local)
+      if (reachable.status !== 0 || reachable.error) return "unverified"
+    }
+    if (!matches(merge)) return "unverified"
+    // Never replay a confirmed save over a later edit to the same file.
+    if (merge !== target && !matches(target)) return "upstream_changed"
+    return "published"
+  }
+  if (complete && matches(target)) return "published"
+  // Unrelated local saves can still go through ordinary delivery. If any path
+  // overlaps, replaying a draft could undo an update on the other machine.
+  if (delivered.some(id => commits.has(id))) return "unverified"
+  const ours = batchPaths(git, base, head)
+  const theirs = batchPaths(git, base, target)
+  if (!ours?.length || !theirs) return "unverified"
+  const touched = new Set(ours)
+  return theirs.some(file => touched.has(file)) ? "unverified" : "local"
+}
 
 /** Pending isolated-candidate receipts waiting for async PR settlement or external relay merge (#2496). */
 export function readPendingIsolations({ root, env }) {
@@ -82,7 +146,7 @@ export function clearPendingIsolation({ root, env, candidate }) {
 
 /** The registry callers hand to `publishPullRequest` for the desk at `root`. */
 export function savesFor({ root, env, now }) {
-  return { record: (receipt) => recordUnmerged({ root, env, receipt, at: now() }), clear: (receipt) => clearUnmerged({ root, env, url: receipt.url }) }
+  return { record: (receipt) => recordUnmerged({ root, env, receipt, at: now() }), clear: (receipt) => clearUnmerged({ root, env, url: receipt.url, receipt }) }
 }
 
 // A sync status writer can replace its entire snapshot. Keep mandatory
@@ -140,9 +204,14 @@ function recordUnmerged({ root, env, receipt, at }) {
 }
 
 /** Forgets a PR that merged or was closed. Never throws. */
-function clearUnmerged({ root, env, url }) {
+function clearUnmerged({ root, env, url, receipt }) {
   try {
-    return updateSyncStatus(root, env, (current) => ({ [KEY]: entries(current).filter((save) => save.url !== url) })) !== null
+    return updateSyncStatus(root, env, (current) => ({
+      [KEY]: entries(current).filter((save) => save.url !== url),
+      ...(receipt && current?.publication?.url === url && current.publication.head === receipt.head && OBJECT_ID.test(receipt.merge)
+        ? { publication: { ...current.publication, pending_checks: false, merge: receipt.merge } }
+        : {}),
+    })) !== null
   } catch {
     // See recordUnmerged.
     return false
@@ -209,7 +278,7 @@ export function hasActionableSave({ root, env, now, spawnGit }) {
 // reads only; anything unreadable is "not proven", so the save stays named.
 function onFetchedMain({ root, save, spawnGit }) {
   try {
-    const git = runner(spawnGit, root)
+    const git = runner(spawnGit, root, { originalObjects: true })
     const upstream = upstreamOf(git)
     if (upstream === null) return false
     const main = git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
@@ -281,7 +350,7 @@ function isForeignSave({ save, scope, root, spawnGit }) {
   if (scope.mode === "crew") {
     if (author !== null && !scope.ownLogins.has(author)) return true
     try {
-      const git = runner(spawnGit, root)
+      const git = runner(spawnGit, root, { originalObjects: true })
       const upstream = upstreamOf(git)
       const main = upstream === null ? "" : git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
       const files = prChangedPaths(git, save.head, main)
@@ -644,10 +713,13 @@ function sizeOf({ git, save, view, root }) {
 
 function settle({ root, env, spawnGit, clock, errors }) {
   const outcome = { closed: [], rebased: [], waiting: [], merged: [], pending: [], errors }
-  const git = runner(spawnGit, root)
+  // Settlement can retire a receipt or close a PR before delivery starts. Check
+  // here, and keep reading original objects if a replacement appears mid-run.
+  const git = runner(spawnGit, root, { originalObjects: true })
+  let list = entries(readSyncStatus({ root, env }))
+  if (crewHistoryHeld(root, git)) return { ...outcome, historyHeld: true, waiting: list.map(save => save.url) }
   const upstream = upstreamOf(git)
   const scope = ownPublicationScope({ root, env })
-  let list = entries(readSyncStatus({ root, env }))
   let repo = null
   if (upstream !== null) {
     try { repo = repository(git(["remote", "get-url", upstream.remote]).stdout.trim()) } catch { repo = null }
@@ -737,13 +809,19 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     return outcome
   }
   let main = git(["rev-parse", upstream.tracking]).stdout.trim()
-  const clearSave = (url) => { if (clearUnmerged({ root, env, url })) resolved(url) }
+  const clearSave = (url, receipt) => { if (clearUnmerged({ root, env, url, receipt })) resolved(url) }
   for (const save of list) {
-    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,mergeStateStatus,baseRefOid,headRefOid,author"])
+    const crew = scope.mode === "crew" && save.local === true
+    const fields = "state,mergeable,mergeStateStatus,baseRefOid,headRefOid,author"
+    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", crew ? `${fields},baseRefName,mergeCommit` : fields])
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
     if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome, previous: save.size }); outcome.waiting.push(save.url); continue }
-    if (view.state !== "OPEN") { clearSave(save.url); continue }
+    if (view.state !== "OPEN") {
+      const merged = crew && view.state === "MERGED" && view.headRefOid === save.head && view.baseRefName === save.base && upstream.merge === `refs/heads/${save.base}`
+      clearSave(save.url, merged ? { head: save.head, merge: view.mergeCommit?.oid } : null)
+      continue
+    }
     if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) git(["fetch", "--quiet", "--no-tags", upstream.remote, `refs/heads/${save.branch}`], NETWORK_TIMEOUT_MS)
     // Drop a non-local entry that belongs to another member (for example adopted by an earlier Desk version) without touching their PR.
     if (save.local !== true && !ownsPublication({ scope, pr: { ...view, headRefOid: save.head }, git, main })) { clearSave(save.url); continue }
@@ -783,7 +861,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   const paths = deliveryPaths({ root, env })
   const prefix = git(["rev-parse", "--show-prefix"]).stdout.trim()
   const unread = []
-  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread })
+  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true })
   removeWorktree(git, paths)
   if (built.error !== undefined) {
     mark([], "could not build rebase worktree")
