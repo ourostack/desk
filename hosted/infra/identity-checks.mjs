@@ -12,6 +12,8 @@
 //         entra-client-secret   the credential the gateway uses (the keyId tagged on entra-client-secret-<env>) ends
 //                               more than 30 days from now
 //         apple-secret-age      the Apple client secret (six months from apple-renewed-at) ends more than 30 days out
+//         azure-credit          (prod only) the subscription both tenants bill to is on, its spending limit is on, and less
+//                               than half the month's credit is spent
 //       Any failure exits 1 with one line on stderr. --alert-file then holds the alert: check names and dates only,
 //       because the issue it becomes is public.
 //   node hosted/infra/identity-checks.mjs --env test|prod --show-apple-key
@@ -80,6 +82,14 @@ export const ALERT_PHRASES = {
     unrecorded: "no renewal or upload date is recorded",
     future: "the recorded renewal date {date} is in the future",
     unreadable: "the renewal date could not be read",
+  },
+  // Both tenants bill to one Visual Studio subscription, which Azure turns off when its monthly credit is spent.
+  "azure-credit": {
+    ok: "the Azure subscription is on, its spending limit is on, and under half the month's credit is spent",
+    off: "the Azure subscription is not on, so Ouro sign-in could stop working",
+    low: "over half the month's Azure credit is spent; when it runs out, Azure turns the subscription off and Ouro sign-in could stop",
+    "no-limit": "the Azure spending limit is off, so going over the monthly credit would be billed",
+    unreadable: "the Azure subscription or its monthly-credit budget could not be read",
   },
   "apple-renewal": {
     renewed: "sent the other key slot on {date}",
@@ -421,6 +431,24 @@ async function showAppleKey(ctx) {
   return { line: `apple-provider: Key ID ${keyId ?? "(none)"} (${slot ? `slot ${slot}` : "neither recorded slot"})`, ok: Boolean(slot) };
 }
 
+// az picks the sign-in from the subscription in the URL, so these two reads are the checks identity's.
+async function checkAzureCredit(ctx) {
+  const read = (path) => azJson(ctx, ["rest", "--method", "get", "--url", `https://management.azure.com/subscriptions/${SUBSCRIPTION}${path}`]);
+  try {
+    const { state, subscriptionPolicies } = await read("?api-version=2022-12-01");
+    if (state !== "Enabled") return result("azure-credit", "off");
+    const { properties } = await read("/providers/Microsoft.Consumption/budgets/monthly-credit?api-version=2023-05-01");
+    const spent = properties.currentSpend.amount / properties.amount;
+    if (!Number.isFinite(spent)) return result("azure-credit", "unreadable");
+    if (spent >= 0.5) return result("azure-credit", "low");
+    // A limit lifted for one billing month comes back when the next one starts, on the 24th. Allow Azure two days for it.
+    const lifted = subscriptionPolicies.spendingLimit === "CurrentPeriodOff" && ![26, 27, 28].includes(new Date(ctx.now).getUTCDate());
+    return result("azure-credit", lifted || subscriptionPolicies.spendingLimit === "On" ? "ok" : "no-limit");
+  } catch (error) {
+    return result("azure-credit", "unreadable", [], detailOf(ctx, error));
+  }
+}
+
 // --- Entry -------------------------------------------------------------------------------------------------------
 
 export async function runChecks({ env, renewApple: renew = false, recordAppleUpload, showAppleKey: show = false, adminApp = false, runner = defaultRunner, fetch = globalThis.fetch, now = Date.now, recordDir = HERE, log = () => {} }) {
@@ -447,6 +475,7 @@ export async function runChecks({ env, renewApple: renew = false, recordAppleUpl
     } else {
       if (renew) results.push(await renewApple(ctx));
       results.push(await checkEntraSecret(ctx), await checkAppleAge(ctx));
+      if (env === "prod") results.push(await checkAzureCredit(ctx));
     }
   }
   return { ok: results.every(({ ok }) => ok), results, now: ctx.now, redact };

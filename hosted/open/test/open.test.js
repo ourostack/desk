@@ -181,9 +181,54 @@ test("news is a number, once each, sent again until it arrives, and never about 
   await service.tick();
   await service.tick();
   const strangers = (await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 0"))[0].n;
-  assert.deepEqual(service.ouro.news.map(({ event, number }) => [event, number]), [["people", strangers]]);
+  assert.deepEqual(service.ouro.news.map(({ event, number }) => [event, number]), [[`${strangers} people have signed up`, strangers]]);
   assert.match(service.ouro.news[0].delivery, /^people-\d+$/);
   assert.deepEqual(Object.keys(service.ouro.news[0]).sort(), ["delivery", "event", "number", "what"]);
+});
+
+test("when Ouro's sign-in is down, people connected already keep their desks, new ones are told plainly, and Slugger hears", async () => {
+  const sam = await connect(service, person());
+  await sam.save(key);
+  const [web, late] = [browser(service), browser(service)];
+  service.ouro.person = person();
+  const asked = await web.visit((await client(service)).address);
+  const halfway = await late.press(await late.visit((await client(service)).address), "Continue");
+  service.ouro.down = true;
+  try {
+    const page = await web.press(asked, "Continue");
+    assert.equal(page.status, 503);
+    assert.match(page.html, /Signing in isn.*?t working right now[\s\S]*it still works there/);
+    assert.equal((await late.press(halfway, "I already have one")).status, 503);
+    assert.match((await sam.search({ words: "spare key" })).text, /with Jo/);
+    const fresh = await sam.app.refresh(sam.tokens.refresh_token);
+    assert.equal(fresh.status, 200);
+    assert.equal((await rpc(service, fresh.access_token, "tools/list")).status, 200);
+    assert.equal((await web.visit((await client(service)).address).then((again) => web.press(again, "Continue"))).status, 503);
+  } finally {
+    service.ouro.down = false;
+  }
+  await service.tick();
+  assert.match(service.ouro.news.find(({ what }) => what === "sign_in_down").event, /did not answer 3 times today/);
+});
+
+test("Slugger hears when people keep going to sign in and none come back, until someone does", async () => {
+  const { address } = await client(service);
+  const news = async () => (await service.tick(), service.ouro.news.find(({ what }) => what === "sign_in_unfinished"));
+  const stuck = async (times) => {
+    service.ouro.stuck = true;
+    for (let time = 0; time < times; time += 1) {
+      const web = browser(service);
+      assert.match((await web.press(await web.visit(address), "Continue")).html, /Microsoft's own page/);
+    }
+    service.ouro.stuck = false;
+  };
+  await connect(service, person());
+  await stuck(5);
+  await connect(service, person());
+  await stuck(5);
+  assert.equal(await news(), undefined);
+  await stuck(1);
+  assert.equal((await news()).event, "6 sign-ins in a row were started and none finished");
 });
 
 test("the database never holds a note or an address", async () => {
@@ -309,12 +354,12 @@ test("a save the repository didn't take is not called saved, and is sent later",
 });
 
 test("a twenty-first new desk from one network in a day is refused, and people with desks still get in", async () => {
-  const known = person();
-  await connect(service, known);
+  const [known, office] = [person(), "192.0.2.1"];
+  await connect(service, known, office);
   await service.rows("UPDATE limits SET count = 20");
-  await assert.rejects(connect(service, person()), /Too many new desks today/);
-  await connect(service, known);
-  await service.rows("DELETE FROM limits");
+  await assert.rejects(connect(service, person(), office), /Too many new desks today/);
+  await connect(service, known, office);
+  await connect(service, person());
 });
 
 test("before opening, only our own people can make a desk", async () => {

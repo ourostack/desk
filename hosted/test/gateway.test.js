@@ -11,12 +11,15 @@ import { answerPerson, createGateway } from "../cloudflare/gateway.js";
 const MINUTE = 60_000;
 
 // A container that answers `startMs` after each start; the starts numbered in `fails` exit instead.
-function fakeContainer({ startMs, fails = [] }) {
+// While `room` says there is none, a start is refused the way Cloudflare does it.
+function fakeContainer({ startMs, fails = [], room = () => true }) {
   const calls = { starts: 0, keep: [], signals: [], forwarded: [] };
   let up = 0;
   const container = {
     running: false,
+    monitor: () => (room() ? new Promise(() => {}) : Promise.reject(new Error("there is no container instance that can be provided to this durable object"))),
     start(options) {
+      if (!room()) return;
       calls.starts += 1;
       calls.options = options;
       container.running = true;
@@ -30,7 +33,7 @@ function fakeContainer({ startMs, fails = [] }) {
     },
     getTcpPort: () => ({
       fetch: async (input) => {
-        if (!up || Date.now() < up) throw new Error("The container is not listening in the TCP address 10.0.0.1:8080");
+        if (!container.running || !up || Date.now() < up) throw new Error("The container is not listening in the TCP address 10.0.0.1:8080");
         if (typeof input === "string") return new Response("ok");
         calls.forwarded.push({ url: input.url, method: input.method, proto: input.headers.get("x-forwarded-proto"), body: await input.text() });
         return new Response("from the gateway", { status: input.url.endsWith("/healthz") ? 200 : 401 });
@@ -160,6 +163,48 @@ test("after a deploy or a rollback, the next request stops the old version's con
   assert.equal(calls.options.env.DESK_VERSION, "def456");
 });
 
+// Two desks and one place: the check's desk, and one that people use.
+function shared(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T00:00:00Z") });
+  const desk = (other, options) => {
+    const made = fakeContainer({ startMs: 1_000, room: () => !other()?.container.running });
+    const kept = new Map();
+    const storage = { setAlarm: async () => {}, get: async (key) => kept.get(key), put: async (key, value) => void kept.set(key, value) };
+    return { ...made, gateway: createGateway({ container: made.container, storage, env: {}, log: () => {}, ...options }) };
+  };
+  let people;
+  const check = desk(() => people, { givesWay: true });
+  people = desk(() => check, { makeRoom: () => check.gateway.giveWay() });
+  const ask = (run, method = "GET") => check.gateway.fetch(new Request("https://desk.example/mcp", { method, headers: { "x-desk-check": run } }));
+  const open = () => people.gateway.fetch(new Request("https://desk.example/mcp"));
+  return { check, people, ask, open };
+}
+
+test("a desk people use takes the room the check has, and the check hears that it was busy", async (t) => {
+  const { check, people, ask, open } = shared(t);
+  await elapse(t, ask("one"));
+  const [opened, halfway] = (await elapse(t, Promise.all([open(), new Promise((resolve) => setTimeout(resolve, 1_500)).then(() => ask("one"))]))).value;
+  assert.equal(opened.status, 401, "the gateway answered the person");
+  assert.equal(halfway.headers.get("x-desk-error-code"), "busy");
+  assert.deepEqual(check.calls.signals, [15], "SIGTERM, so its saves are pushed first");
+  const next = (await elapse(t, ask("two"))).value;
+  assert.equal(next.headers.get("x-desk-error-code"), "busy", "a new run finds no room either");
+  assert.deepEqual([people.container.running, people.calls.signals], [true, []], "a desk people use is never stopped");
+});
+
+test("the check's desk stops when the last run using it has finished", async (t) => {
+  const { check, ask } = shared(t);
+  await elapse(t, Promise.all([ask("one"), ask("two")]));
+  assert.equal((await ask("one", "DELETE")).status, 204);
+  assert.deepEqual(check.calls.signals, [], "the other run still uses it");
+  assert.equal((await elapse(t, ask("two"))).value.status, 401);
+  await ask("two", "DELETE");
+  assert.deepEqual(check.calls.signals, [15]);
+  assert.equal((await elapse(t, ask("three"))).value.status, 401, "and it starts again for the next one");
+  assert.equal(check.calls.starts, 2);
+});
+
+// Last, because it uses the real clock and network, which the tests above replace.
 test("the object hands a started container, a Crew's included, this version's code, and its answers name the version", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "desk-code-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -171,6 +216,7 @@ test("the object hands a started container, a Crew's included, this version's co
   t.after(() => child?.kill());
   const container = {
     running: false,
+    monitor: () => new Promise(() => {}),
     start({ entrypoint, env }) {
       container.running = true;
       const script = entrypoint.at(-1).replaceAll("/tmp/app", join(dir, "app"));
