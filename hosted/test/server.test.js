@@ -5,6 +5,7 @@ import { seal } from "../src/auth/seal.js";
 import { createHash } from "node:crypto";
 import { createProvider } from "../src/auth/provider.js";
 import { createApp, createDeepHealth } from "../src/server.js";
+import { sendTrailingBytes } from "./fixtures/trailing-bytes.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -417,4 +418,12 @@ test("each request logs one line: method, path without its query, status, time a
   assert.match(requests[0], /^request GET \/healthz 200 \d+ms ua="probe\/1\.0 \\"quoted\\""$/);
   assert.ok(!requests.join("\n").includes("secret-code"), "a query string never reaches the log");
   assert.match(requests[1], /^request GET \/no-such-route 404 /);
+});
+
+test("bytes after a compressed body's end never stop the gateway, on any route open to everyone", async (t) => {
+  const { base } = await start(t);
+  for (const [path, type] of [["/authorize", "application/x-www-form-urlencoded"], ["/oauth/consent", "application/x-www-form-urlencoded"], ["/token", "application/x-www-form-urlencoded"], ["/register", "application/json"]]) {
+    await sendTrailingBytes(`${base}${path}`, type);
+    assert.equal((await fetch(`${base}/healthz`)).status, 200, path);
+  }
 });
