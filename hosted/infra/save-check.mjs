@@ -3,11 +3,12 @@
 // the save on GitHub's main. A container that has been asleep starts for it, and someone else pushes to the desk meanwhile. deploy.sh runs it on
 // each new version, and the outage watch every hour.
 //
-//   node hosted/infra/save-check.mjs [--real] [--watch]
+//   node hosted/infra/save-check.mjs [--real] [--watch] [--version <commit>]
 //
-// --real also opens the desk people use and reads one card there, writing nothing. --watch also compares what is live with main a day ago, and
-// keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good. The sign-in is ~/.ouro/probe-hosted-check.json, made by
-// `mcp-probe.mjs connect --name hosted-check`; it opens the real desk too. GitHub is read with gh. Nothing a desk holds is printed.
+// --version is the commit that has to answer; without it, whatever is live. --real also opens the desk people use and reads one card there,
+// writing nothing. --watch also keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good, and compares what is live with main
+// a day ago. It prints one line: OK, BEHIND (it works, but is due a deploy) or DOWN (exit 1). The sign-in is ~/.ouro/probe-hosted-check.json,
+// made by `mcp-probe.mjs connect --name hosted-check`; it opens the real desk too. GitHub is read with gh. Nothing a desk holds is printed.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -24,6 +25,7 @@ const SIGN_IN = join(homedir(), ".ouro", "probe-hosted-check.json");
 const args = process.argv.slice(2);
 
 const run = promisify(execFile);
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Tried three times: GitHub being slow to answer this machine says nothing about hosted Desk.
 async function gh(...rest) {
@@ -40,10 +42,24 @@ const step = (name, work) => work.catch((error) => {
   throw new Error(`${name}: ${error.message}`);
 });
 
+// Waits until the container runs the version being checked: for minutes after a deploy Cloudflare still sends some requests to the one before. A
+// container that doesn't start fails at once.
+async function rightVersion(origin, headers) {
+  for (const until = Date.now() + 300_000; ; await pause(5_000)) {
+    const wanted = args[args.indexOf("--version") + 1 || args.length] ?? (await fetch(origin, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
+    const answer = await fetch(`${origin}/healthz`, { headers, signal: AbortSignal.timeout(120_000) });
+    if (!answer.ok) throw new Error(`the container did not start: HTTP ${answer.status}`);
+    const answered = answer.headers.get("x-desk-version");
+    if (answered === wanted) return;
+    if (Date.now() > until) throw new Error(`the container runs ${answered}, not ${wanted}`);
+  }
+}
+
 // A session with the desk that `route` picks, signed in afresh. Returns `call(tool, input)`, which resolves with the answer's text.
 async function open(route) {
   const saved = JSON.parse(readFileSync(SIGN_IN, "utf8"));
   const { origin } = new URL(saved.url);
+  await rightVersion(origin, route);
   const signedIn = await fetch(`${origin}/token`, {
     method: "POST",
     headers: route,
@@ -51,10 +67,6 @@ async function open(route) {
     signal: AbortSignal.timeout(120_000),
   });
   if (!signedIn.ok) throw new Error(`sign-in answered HTTP ${signedIn.status}`);
-  // The container has to run what is live, or this checks another version.
-  const live = (await fetch(origin, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
-  const answered = signedIn.headers.get("x-desk-version");
-  if (answered !== live) throw new Error(`${answered} answered, but ${live} is live`);
   const tokens = await signedIn.json();
   const temporary = `${SIGN_IN}.${randomUUID()}`;
   writeFileSync(temporary, JSON.stringify({ ...saved, tokens: { ...saved.tokens, ...tokens } }), { mode: 0o600 });
@@ -112,20 +124,24 @@ async function readReal() {
   await step("the real desk, read a card", call("desk_context", { track, slug }));
 }
 
-async function compareWithMain() {
+// Why what is live isn't main of a day ago, or undefined when it is.
+async function behind() {
   const dayAgo = new Date(Date.now() - 24 * 3_600_000).toISOString();
-  const due = (await gh("-X", "GET", "repos/ourostack/desk/commits", "-f", "sha=main", "-f", "per_page=1", "-f", `until=${dayAgo}`, "--jq", ".[0].sha")).trim();
-  for (const url of VERSIONED) {
-    const live = (await fetch(url, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
-    const state = (await gh(`repos/ourostack/desk/compare/${due}...${live}`, "--jq", ".status").catch(() => "unknown")).trim();
-    if (!["ahead", "identical"].includes(state)) throw new Error(`${url} runs ${live}, more than a day behind main; run hosted/cloudflare/deploy.sh`);
+  try {
+    const due = (await gh("-X", "GET", "repos/ourostack/desk/commits", "-f", "sha=main", "-f", "per_page=1", "-f", `until=${dayAgo}`, "--jq", ".[0].sha")).trim();
+    for (const url of VERSIONED) {
+      const live = (await fetch(url, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
+      const state = (await gh(`repos/ourostack/desk/compare/${due}...${live}`, "--jq", ".status")).trim();
+      if (!["ahead", "identical"].includes(state)) return `${url} runs ${live}, more than a day behind main; run hosted/cloudflare/deploy.sh`;
+    }
+  } catch (error) {
+    return `what is live could not be compared with main: ${error.message}`;
   }
 }
 
 const check = async () => {
   await save();
   if (args.includes("--real")) await readReal();
-  if (args.includes("--watch")) await step("deploy", compareWithMain());
 };
 
 const began = Date.now();
@@ -135,9 +151,11 @@ try {
     await check();
   });
   if (args.includes("--watch")) writeFileSync(join(homedir(), ".ouro", "hosted-desk-check.last-good"), `${new Date().toISOString()}\n`);
-  console.log(`OK hosted Desk signed in, saved, and the save is on GitHub (${Math.round((Date.now() - began) / 1000)} s)`);
+  const works = `signed in, saved, and the save is on GitHub (${Math.round((Date.now() - began) / 1000)} s)`;
+  const late = args.includes("--watch") ? await behind() : undefined;
+  console.log(oneLine(late ? `BEHIND hosted Desk ${works}, but ${late}` : `OK hosted Desk ${works}`));
 } catch (error) {
   const code = "desk-not-working";
-  console.log(`DOWN ${code}: ${error.message.replace(/\s+/g, " ").trim()}`);
+  console.log(oneLine(`DOWN ${code}: ${error.message}`));
   process.exitCode = 1;
 }
