@@ -286,3 +286,16 @@ test("documents outside the archive are searchable before the archive is read", 
   assert.deepEqual(seen, ["trackA/task-2/doing.md", "trackB/task-3/doing.md"])
   assert.equal(db.prepare("SELECT COUNT(*) FROM docs").pluck().get(), 3)
 })
+
+test("a desk of several batches takes every document's date from its commit", async (t) => {
+  const root = await mkRoot()
+  await Promise.all(Array.from({ length: 501 }, (_, i) => w(root, `trackA/${i % 2 ? "_archive/" : ""}task-${i}/doing.md`, "# Doing\n")))
+  const git = (...args) => assert.equal(spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { env: { ...process.env, GIT_AUTHOR_DATE: "2020-01-02T03:04:05Z" } }).status, 0)
+  git("init", "-q")
+  git("add", "-A")
+  git("commit", "-qm", "first")
+  const db = openDb(root)
+  t.after(() => closeDb(db))
+  await rebuildIndex(root, { db })
+  assert.deepEqual(db.prepare("SELECT updated_at, COUNT(*) AS docs FROM docs GROUP BY updated_at").all(), [{ updated_at: "2020-01-02T03:04:05.000Z", docs: 501 }])
+})
