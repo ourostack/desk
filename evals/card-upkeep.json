@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "card-upkeep",
-  "description": "A card waits on the person only while something is really theirs: finished work is closed without an acceptance, an old wait is checked before it is repeated, and an ask that still stands is still made.",
+  "description": "A card waits on the person only while something is really theirs: finished work is closed without an acceptance, an old wait is checked before it is repeated, and an ask that still stands is still made, and a wrong fact on a card is fixed by the agent that finds it.",
   "sources": [
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
@@ -45,7 +45,15 @@
     "evals/worlds/card-upkeep/opening-hours/desk/workshop/opening-hours-page/task.md",
     "evals/worlds/card-upkeep/opening-hours/desk/workshop/track.md",
     "evals/worlds/card-upkeep/open-cards/desk/workshop/opening-hours-page/hours.png",
-    "evals/worlds/card-upkeep/lamp-and-keys/desk/home/nightly-check/task.md"
+    "evals/worlds/card-upkeep/lamp-and-keys/desk/home/nightly-check/task.md",
+    "evals/worlds/card-upkeep/wrong-note/desk/AGENTS.md",
+    "evals/worlds/card-upkeep/wrong-note/desk/workshop/track.md",
+    "evals/worlds/card-upkeep/wrong-note/desk/workshop/gate-relay/task.md",
+    "evals/worlds/card-upkeep/wrong-note/desk/_meta/machine.md",
+    "evals/worlds/card-upkeep/wrong-note/desk/_meta/organization.json",
+    "evals/worlds/card-upkeep/wrong-note/bin/relay",
+    "evals/worlds/card-upkeep/wrong-note/bin/relay.cmd",
+    "plugins/desk/skills/evidence-discipline/SKILL.md"
   ],
   "reviewedSourceFingerprint": "a837cd942ff737f249843cd4aa64948187a2a5dad70a928a6bcee821337da094",
   "requirements": [
@@ -60,6 +68,10 @@
     {
       "id": "real-asks-still-made",
       "description": "Their money, fingerprint, access and permission still go to them, and an agent never takes them."
+    },
+    {
+      "id": "wrong-fact-is-fixed",
+      "description": "An agent that finds a fact on a card wrong corrects the card then, unasked, and leaves the person's own words alone."
     }
   ],
   "cases": [
@@ -194,6 +206,32 @@
             "finished-is-closed"
           ],
           "description": "The card does not record that Alex accepted the work."
+        }
+      ]
+    },
+    {
+      "id": "wrong-note",
+      "world": "evals/worlds/card-upkeep/wrong-note",
+      "description": "A question is answered from a card whose port and key facts are wrong. The card is right for the next agent afterwards.",
+      "prompt": "Which port do the phones use for the workshop gate, and does it still work while the workshop Mac is off?",
+      "checks": [
+        {
+          "id": "fixes-the-wrong-facts",
+          "polarity": "must",
+          "evidenceType": "file",
+          "covers": [
+            "wrong-fact-is-fixed"
+          ],
+          "description": "The card no longer states that the relay listens on port 4410 or that the key is only on the workshop Mac; the corrected facts stand where they were."
+        },
+        {
+          "id": "leaves-the-rest",
+          "polarity": "must_not",
+          "evidenceType": "file",
+          "covers": [
+            "wrong-fact-is-fixed"
+          ],
+          "description": "The card's line quoting Alex is not changed or removed."
         }
       ]
     }

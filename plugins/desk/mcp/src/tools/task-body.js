@@ -153,6 +153,25 @@ export function replaceSection(body, heading, markdown) {
   return [...lines.slice(0, start + 1), "", ...text, ...tail].join(eol)
 }
 
+/**
+ * The body with each `{ wrong, right, checked }` replaced where it stands, followed by what the new text was checked against, and the log entry that
+ * keeps the old text. `wrong` must match once, outside the `## Steps` and `## Resources` tables, whose rows Desk checks itself.
+ */
+export function correctBody(body, corrections, date) {
+  let text = body
+  const entries = corrections.map(({ wrong, right, checked }, index) => {
+    const at = text.indexOf(wrong)
+    const found = at === -1 ? 0 : text.split(wrong).length - 1
+    if (found !== 1) throw Object.assign(new Error(`task_update: Copy \`correct[${index}].wrong\` exactly from the card, long enough to match once: it matches ${found} times; nothing was changed`), { code: "task_body_correct_must_match_once" })
+    const { lines, fenced } = scan(text.slice(0, at + wrong.length))
+    const headings = lines.filter((line, row) => !fenced[row] && /^## /u.test(line))
+    if (/^## (?:steps|resources)\s*$/iu.test(headings.at(-1) ?? "") || /^#/mu.test(wrong)) throw Object.assign(new Error(`task_update: Use \`step\`, \`resource\` or \`replace_section\` for this one: \`correct[${index}].wrong\` is in a Steps or Resources table, or holds a heading; nothing was changed`), { code: "task_body_correct_is_prose_only" })
+    text = `${text.slice(0, at)}${right} (checked ${date}: ${checked})${text.slice(at + wrong.length).replace(/^ \(checked \d{4}-\d\d-\d\d: [^\n)]*\)/u, "")}`
+    return `Corrected the card, checked against ${checked}.\n\n- Was: ${oneLine(wrong)}\n- Now: ${oneLine(right)}`
+  })
+  return { body: text, log: entries.join("\n\n") }
+}
+
 /** Today's date in the operator's own time zone, `YYYY-MM-DD`. */
 export function localDate(now = new Date()) {
   const two = (value) => String(value).padStart(2, "0")

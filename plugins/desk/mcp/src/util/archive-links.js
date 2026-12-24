@@ -79,7 +79,7 @@ function relinkDestination(link, { filePath, oldPath, sourcePrefix, destinationP
 }
 
 /**
- * Rewrites every relative link in `text` for a move of `sourcePrefix` to `destinationPrefix`. `filePath` is the file's
+ * Rewrites every relative link and backticked desk path in `text` for a move of `sourcePrefix` to `destinationPrefix`. `filePath` is the file's
  * desk-relative path after the move. Returns `{ text, rewritten, unresolved }`; `text` is the input string when nothing changed.
  */
 export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix }) {
@@ -101,5 +101,12 @@ export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix
   for (const edit of edits.sort((left, right) => right.start - left.start)) {
     next = next.slice(0, edit.start) + edit.text + next.slice(edit.end)
   }
-  return { text: next, rewritten: edits.length, unresolved }
+  // A desk path in backticks (`track/slug/notes.md`, `~/desk/track/slug`) is a pointer too, though Markdown doesn't link it.
+  let paths = 0
+  next = next.replace(/(?<!`)`((?:~\/desk\/|\$DESK\/)?)([^`\s]+)`(?!`)/gu, (span, root, target) => {
+    if (!under(target, sourcePrefix)) return span
+    paths += 1
+    return `\`${root}${moved(target, sourcePrefix, destinationPrefix)}\``
+  })
+  return { text: next, rewritten: edits.length + paths, unresolved }
 }

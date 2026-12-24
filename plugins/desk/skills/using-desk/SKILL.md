@@ -53,7 +53,7 @@ Before the first write, verify the checkout matches the task's recorded source. 
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Disable host memory (`store_memory`/`vote_memory`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix a wrong desk note on sight, unasked (`task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 

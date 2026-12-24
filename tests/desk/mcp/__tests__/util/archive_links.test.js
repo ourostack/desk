@@ -147,3 +147,10 @@ test("archive links leaves a link to the moved folder itself from inside it, and
   assert.equal(odd.text, "[odd](../_archive/slug/100%.md)\n")
   assert.equal(odd.rewritten, 1)
 })
+
+test("archive links follows a desk path in backticks, and nothing that only looks like one", () => {
+  const result = move("notes/x.md", "`track/slug/brief.md` `~/desk/track/slug` `$DESK/track/slug/` `track/slug-two/a.md` `other/track/slug/a.md` `run track/slug/x.sh` ``track/slug``\n")
+  assert.equal(result.text, "`track/_archive/slug/brief.md` `~/desk/track/_archive/slug` `$DESK/track/_archive/slug/` `track/slug-two/a.md` `other/track/slug/a.md` `run track/slug/x.sh` ``track/slug``\n")
+  assert.equal(result.rewritten, 3)
+  assert.equal(move("notes/x.md", result.text).text, result.text)
+})
