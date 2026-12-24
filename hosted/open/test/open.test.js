@@ -354,12 +354,12 @@ test("a save the repository didn't take is not called saved, and is sent later",
 });
 
 test("a twenty-first new desk from one network in a day is refused, and people with desks still get in", async () => {
-  const known = person();
-  await connect(service, known);
+  const [known, office] = [person(), "192.0.2.1"];
+  await connect(service, known, office);
   await service.rows("UPDATE limits SET count = 20");
-  await assert.rejects(connect(service, person()), /Too many new desks today/);
-  await connect(service, known);
-  await service.rows("DELETE FROM limits");
+  await assert.rejects(connect(service, person(), office), /Too many new desks today/);
+  await connect(service, known, office);
+  await connect(service, person());
 });
 
 test("before opening, only our own people can make a desk", async () => {
