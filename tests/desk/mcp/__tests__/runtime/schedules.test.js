@@ -1,7 +1,8 @@
 // Schedules: a prompt due to a session every N minutes, coalesced so a busy or absent session is never replayed missed runs.
 // Every config, state and lock file lives under a temporary root.
 import assert from "node:assert/strict"
-import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -236,6 +237,9 @@ test("schedule discovery refuses a redirected folder or non-file owner instead o
   writeFileSync(path.join(elsewhere, "other.json"), JSON.stringify({ schedules: [{ ...WATCHDOG, name: "other" }] }))
   symlinkSync(elsewhere, folder, "junction")
   await assert.rejects(w.poll(NOW), /schedules\.d.*directory/u)
+  const direct = await cli(["schedule", "status", "--config", path.join(folder, "other.json")], { env: { XDG_STATE_HOME: w.dir } })
+  assert.equal(direct.code, 1)
+  assert.match(direct.err, /schedules\.d.*directory/u)
   renameSync(folder, path.join(w.dir, "unused"))
   mkdirSync(folder)
   symlinkSync(elsewhere, path.join(folder, "linked.json"), "junction")
@@ -265,6 +269,86 @@ test("moving a pending schedule preserves one gated retry and the cooldown after
   renameSync(path.join(w.dir, "schedules.d", "repo.json"), w.paths.config)
   assert.deepEqual((await poll(due + 62 * MIN)).wakes, [])
   assert.deepEqual(readScheduleStates(w.paths.state), delivered)
+})
+
+test("a copy-first move during a poll cannot prune the pending slot, even into a file already read", async t => {
+  const w = await world([])
+  const old = ownerFile(w.dir, "z.json", [WATCHDOG])
+  ownerFile(w.dir, "a.json", [])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [wake] = (await w.poll(due)).wakes
+  w.ack(wake.name, wake.id, due, "held: busy")
+  const pending = readScheduleStates(w.paths.state)
+  const read = fs.readFileSync
+  let move, reads
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (file === old && move && --reads === 0) {
+      ownerFile(w.dir, move, [WATCHDOG])
+      ownerFile(w.dir, "z.json", [])
+      move = null
+    }
+    return read(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  for (const [target, onRead] of [["a.json", 1], ["new.json", 1], ["during-recheck.json", 2]]) {
+    if (onRead === 2) {
+      // A different owner's removal triggers a second read. The moving job is present only on the first.
+      ownerFile(w.dir, "other.json", [{ ...WATCHDOG, name: "other" }])
+      await w.poll(due)
+      ownerFile(w.dir, "other.json", [])
+    }
+    move = target
+    reads = onRead
+    let result = await w.poll(due + MIN)
+    assert.equal(move, null)
+    assert.deepEqual(readScheduleStates(w.paths.state), pending)
+    if (onRead === 2) {
+      assert.deepEqual(result.wakes, [])
+      result = await w.poll(due + MIN)
+    }
+    assert.deepEqual(result.wakes, [wake])
+    assert.ok(result.status[0].includes(`schedules.d/${target}`))
+    ownerFile(w.dir, "z.json", [WATCHDOG])
+    ownerFile(w.dir, target, [])
+  }
+  assert.equal(w.ack(wake.name, wake.id, due + 2 * MIN).changed, true)
+  assert.deepEqual((await w.poll(due + 3 * MIN)).wakes, [])
+  ownerFile(w.dir, "z.json", [])
+  await w.poll(due + 4 * MIN)
+  assert.deepEqual(readScheduleStates(w.paths.state), {}, "genuine removal still forgets the schedule")
+})
+
+test("direct --config selects one owner and the wake's receipt retains its source, state and keeper", async () => {
+  const w = await world()
+  const env = { XDG_STATE_HOME: path.join(w.dir, "xdg") }
+  const owner = ownerFile(w.dir, "schedules.json", [WATCHDOG])
+  ownerFile(w.dir, "other.json", "{")
+  ownerFile(path.dirname(owner), "unrelated.json", "{")
+  writeFileSync(path.join(w.dir, "keepers.json"), JSON.stringify({ session: "owner-session" }))
+  const flags = ["--config", owner, "--state", w.paths.state]
+  const run = async (minute, ...argv) => {
+    const result = await cli(argv, { env, now: () => NOW + minute * MIN })
+    assert.equal(result.code, 0, result.err)
+    return JSON.parse(result.out)
+  }
+  const poll = minute => run(minute, "schedule", "poll", ...flags)
+  assert.match((await run(0, "schedule", "status", ...flags)).status.at(-1), /schedules\.d\/schedules\.json/u)
+  await poll(0)
+  const [wake] = (await poll(60)).wakes
+  const refused = await run(61, ...wake.done.slice(2), "--error", `session ${SESSION} is archived`)
+  assert.match(refused.reason, /schedules\.d\/schedules\.json/u)
+  const [alert] = (await poll(62)).wakes
+  assert.equal(alert.session, "owner-session")
+  assert.match(alert.message, /schedules\.d\/schedules\.json/u)
+  assert.equal((await run(63, ...alert.done.slice(2))).changed, true)
+  const before = readFileSync(w.paths.state, "utf8")
+  renameSync(path.dirname(owner), path.join(w.dir, "offline"))
+  const missing = await cli(["schedule", "poll", ...flags], { env })
+  assert.equal(missing.code, 1)
+  assert.match(missing.err, /schedules\.d.*cannot be read/u)
+  assert.equal(readFileSync(w.paths.state, "utf8"), before)
 })
 
 test("archived-session repairs follow a moved schedule through receipt, status, alert retry and handoff", async () => {

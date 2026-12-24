@@ -20,6 +20,7 @@ const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
 const DEFAULT_SOURCE = "schedules.json"
 const OWNER_DIR = "schedules.d"
+const isOwnerFile = file => path.basename(path.dirname(file)) === OWNER_DIR
 
 export function schedulePaths(options) {
   const home = drainsHome(options)
@@ -87,7 +88,7 @@ function readScheduleFile(file, owner = false) {
     if (owner && !lstatSync(file).isFile()) throw new Error("expected a regular file, not a directory or link")
     raw = readFileSync(file, owner ? { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK } : "utf8")
   } catch (error) {
-    // Only the original file is optional. A listed owner disappearing mid-read is not an empty schedule list.
+    // A listed or explicitly selected owner disappearing is not an empty schedule list.
     if (owner) throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.message})`, "check the file and its permissions", "restore a readable regular file and run the command again")
     if (error.code === "ENOENT") return []
     throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.code}), probably because its owner or permissions changed`, "check the file's permissions", "fix them and run the command again")
@@ -95,11 +96,12 @@ function readScheduleFile(file, owner = false) {
   return parseScheduleConfig(raw, file)
 }
 
-function ownerFiles(folder) {
+function ownerFiles(folder, selected) {
   try {
     const info = lstatSync(folder, { throwIfNoEntry: false })
+    if (info && !info.isDirectory()) throw new Error("expected a directory, not a file or link")
+    if (selected) return [selected]
     if (!info) return []
-    if (!info.isDirectory()) throw new Error("expected a directory, not a file or link")
     return readdirSync(folder).filter(name => !name.startsWith(".") && name.endsWith(".json")).sort()
   } catch (error) {
     throw problem("desk_schedules_config_unreadable", "schedules config", `${folder} cannot be read (${error.message})`, "check the directory and its permissions", "use a readable directory for schedules.d and run the command again")
@@ -108,13 +110,14 @@ function ownerFiles(folder) {
 
 /** Resolve the entire set before running gates or pruning state. A custom filename still selects just that file. */
 export function readScheduleConfig(file) {
-  const schedules = readScheduleFile(file)
   const base = path.basename(file)
-  if (base !== DEFAULT_SOURCE) return schedules.map(entry => ({ ...entry, source: base }))
-  const folder = path.join(path.dirname(file), OWNER_DIR)
+  const selected = isOwnerFile(file) ? base : null
+  const schedules = selected ? [] : readScheduleFile(file)
+  if (!selected && base !== DEFAULT_SOURCE) return schedules.map(entry => ({ ...entry, source: base }))
+  const folder = selected ? path.dirname(file) : path.join(path.dirname(file), OWNER_DIR)
   let source = OWNER_DIR
   try {
-    const files = ownerFiles(folder)
+    const files = ownerFiles(folder, selected)
     if (!files.length) return schedules
     const owners = new Map()
     for (const entry of schedules) {
@@ -309,7 +312,9 @@ function alertMessage(name, state, now) {
 
 function alertDestination(paths, schedule) {
   try {
-    return schedule.alertSession ?? readKeeperConfig(path.join(path.dirname(paths.config), "keepers.json")).session
+    const dir = path.dirname(paths.config)
+    const home = isOwnerFile(paths.config) ? path.dirname(dir) : dir
+    return schedule.alertSession ?? readKeeperConfig(path.join(home, "keepers.json")).session
   } catch {
     return null
   }
@@ -354,10 +359,18 @@ export function scheduleStatusLines(schedules, states, now) {
  * older copy still queued in the session back before it sends the new one.
  */
 export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate }) {
-  const schedules = readScheduleConfig(paths.config)
+  let schedules = readScheduleConfig(paths.config)
   const stored = readScheduleStates(paths.state)
   const nowIso = new Date(now).toISOString()
   const polled = Object.create(null)
+  // A copy-first move can land in a file we already read before we read the old file. Only prune
+  // names absent from both reads; use the newer one for delivery, even if another owner moves meanwhile.
+  const seen = new Set(schedules.map(schedule => schedule.name))
+  const known = Object.keys(stored)
+  if (known.some(name => !seen.has(name))) {
+    for (const name of known) if (seen.has(name)) polled[name] = stored[name]
+    schedules = readScheduleConfig(paths.config)
+  }
   for (const schedule of schedules) {
     const previous = currentState(schedule, stored[schedule.name])
     const reseed = !previous.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes

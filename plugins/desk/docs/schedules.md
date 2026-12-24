@@ -38,15 +38,19 @@ For one owner, keep using `schedules.json` beside the drains' `config.json` in `
 
 Create `schedules.d/` beside `schedules.json`. Give each installer one file, for example `schedules.d/builds.json` or `schedules.d/issues.json`. Write a hidden draft and rename it over that installer's file. Only give trusted installers write access: `when` commands run as the poll user.
 
-One `schedule poll` reads `schedules.json` first if present, then the visible files ending in `.json` directly inside `schedules.d/` in filename order. No original file is required. Desk ignores hidden files, other extensions and nested contents. Use a real directory and regular files: a link in place of the directory or a matching file fails the command. `--config` pointing to another `schedules.json` uses its neighboring `schedules.d/`; a different filename selects only that file. `--state` selects the shared state file.
+One `schedule poll` reads `schedules.json` first if present, then the visible files ending in `.json` directly inside `schedules.d/` in filename order. No original file is required. Desk ignores hidden files, other extensions and nested contents. Use a real directory and regular files: a link in place of the directory or a matching file fails the command.
+
+`--config` pointing to another `schedules.json` uses its neighboring `schedules.d/`. A different filename or a file directly inside `schedules.d/` selects only that file. For example, `schedule status --config <path>/schedules.d/builds.json` inspects just that owner and reports an error if it is missing. If you poll a separate set, give it a separate `--state` file: a poll removes state for schedules outside its set. The wake's `done` command carries any `--config` and `--state` overrides so `schedule ack` can find the current file and record the receipt.
 
 Run `schedule status` to check the entries and their files. Desk identifies both files for a duplicate name and the file to repair for a broken or unreadable entry. Either error stops `status` and the entire poll before any gate runs, wake goes out or state changes. Fix the named files and run `schedule status` again. The runner can still acknowledge a previous delivery.
 
 ### Move a schedule without losing a run
 
-Pause polling and let the current poll finish. Copy the entry to its new file, then remove the old copy. Keep its name (or the same session ID if unnamed) and interval. Check `schedule status` before resuming the same runner. A poll that sees both copies refuses them; a successful poll that sees neither treats the schedule as removed and forgets its state.
+Copy the entry to its new file **before** removing the old copy. Keep its name (or the same session ID if unnamed) and interval. Use the same runner and `schedules-state.json`. Run `schedule status` to check the new location.
 
-Leave `schedules-state.json` in place. Desk tracks the next run, waiting occurrence, retry and cooldown by name. A move keeps the same wake and receipt. The next poll updates any saved repair advice.
+Polling can continue through a copy-first move. A poll that sees both copies reports a duplicate and leaves state untouched for the next poll. If the destination was already read when the entry moved, Desk checks the files again before dropping any saved run. Desk keeps the next run, waiting occurrence, retry and cooldown by name and updates saved repair advice at the next poll.
+
+A name missing from both reads in one poll counts as removed. Deleting first or moving the same schedule repeatedly during one poll can leave it missing on both reads.
 
 ## How a schedule runs
 
