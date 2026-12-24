@@ -61,6 +61,18 @@
         "quality",
         "accessibility"
       ]
+    },
+    {
+      "name": "people-skills",
+      "source": "./plugins/people-skills",
+      "description": "Two skills for dealing with people: learning the truth from users, after Rob Fitzpatrick's The Mom Test, and writing to someone so it lands well, after Dale Carnegie's How to Win Friends and Influence People.",
+      "version": "0.1.0",
+      "category": "productivity",
+      "tags": [
+        "communication",
+        "customer-interviews",
+        "user-feedback"
+      ]
     }
   ]
 }
