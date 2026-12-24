@@ -990,6 +990,95 @@ test("refuses bash associative arrays in Claude Code pre-tool calls only, since 
   assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "declare -A seen" } }, { host: "copilot", phase: "pre" }), {})
 })
 
+const edgeCapture = `HOME="$PWD/browser-home" node --input-type=module <<'NODE'
+import { chromium } from "playwright-core"
+await chromium.launch({ executablePath: "/fixture/Microsoft Edge" })
+NODE`
+const keychainProbe = `python3 - <<'PY'
+import Security
+Security.SecItemCopyMatching(query, None)
+Security.SecItemDelete(query)
+Security.SecItemAdd(item, None)
+PY`
+
+test("macOS shell guard stops inline Playwright launches with a browser HOME override before execution", () => {
+  for (const command of [
+    edgeCapture,
+    `cd fixture && env FOO=1 HOME=./scratch node -e 'require("playwright").chromium.launch()'`,
+    `env HOME=./scratch node --input-type module - <<'JS'\nawait chromium.launch()\nJS`,
+    `node -e 'chromium.launch({args: ["--use-mock-keychain"], env: {...process.env, HOME: folder}})'`,
+    `node --eval='chromium.launch({env: {HOME: process.env.HOME + "/scratch"}})'`,
+    `node <<'JS'\nchromium.launchPersistentContext(profile, { "env": { "HOME": "./capture" } })\nJS`,
+    `python3 -c 'p.chromium.launch(env={"HOME": scratch})'`,
+  ]) {
+    const payload = { ...copilotCall(command), agentId: "reviewer", parentAgentId: "root", toolArgs: JSON.stringify({ command }) }
+    const result = decide(payload, { platform: "darwin" })
+    assert.equal(result.permissionDecision, "deny", command)
+    assert.match(result.permissionDecisionReason, /normal HOME.*temporary profile/iu)
+    assert.match(result.permissionDecisionReason, /temporary HOME.*only.*app/iu)
+    assert.deepEqual(decide(payload, { platform: "linux" }), {})
+    assert.deepEqual(decide(payload, { platform: "darwin", phase: "post" }), {})
+  }
+})
+
+test("macOS shell guard catches direct inline native Keychain probes even without HOME", () => {
+  for (const command of [
+    keychainProbe,
+    `python3 -c 'from Security import SecItemAdd; SecItemAdd(item, None)'`,
+    `python3 -c 'from Security import kSecClass, SecItemAdd; SecItemAdd(item, None)'`,
+    `python3 -c 'from Security import SecItemAdd as add; add(item, None)'`,
+    `python3 -c 'import Security as sec; sec.SecItemUpdate(query, attrs)'`,
+    `python3.9 -c 'import ctypes; sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security"); sec.SecItemDelete(query)'`,
+  ]) {
+    const payload = { ...claudeCall(command), agent_id: "reviewer" }
+    const result = decide(payload, { platform: "darwin" }).hookSpecificOutput
+    assert.equal(result?.permissionDecision, "deny", command)
+    assert.match(result.permissionDecisionReason, /mock.*disposable Mac test account/iu)
+    assert.match(result.permissionDecisionReason, /never.*reset/iu)
+    assert.deepEqual(decide(payload, { platform: "win32" }), {})
+    assert.deepEqual(decide(payload, { platform: "darwin", phase: "post" }), {})
+  }
+})
+
+test("macOS shell guard leaves app isolation, fresh profiles, inert examples and test doubles alone", () => {
+  for (const command of [
+    `HOME=./scratch node app.js & node -e 'chromium.launchPersistentContext("./profile")'`,
+    `HOME="$HOME" node -e 'chromium.launch({env: {...process.env, HOME: process.env.HOME}})'`,
+    `HOME=./scratch node -e 'chromium.launchPersistentContext(profile, {env: {HOME: "/fixture/home"}})'`,
+    `python3 -c 'p.chromium.launch(env={"HOME": os.environ["HOME"]})'`,
+    `HOME=./scratch node -e 'const chromium = { launch() {} }; chromium.launch()'`,
+    `node -e 'spawn("app", [], {env: {HOME: scratch}}); chromium.launch({headless: true})'`,
+    `node -e 'chromium.launch(); spawn("app", [], {env: {HOME: scratch}})'`,
+    `cat <<'DOC'\n${edgeCapture}\n${keychainProbe}\nDOC`,
+    `HOME=./scratch node -e 'console.log("chromium.launch()") // chromium.launch()'`,
+    `HOME=./scratch node --test launch.test.js`,
+    `python3 -c 'from Security import SecItemAdd; print("SecItemAdd(item)")'`,
+    `python3 -c 'import Security; print(Security.SecItemAdd) # Security.SecItemDelete(query)'`,
+    `python3 -c 'import Security; mock.SecItemAdd(item, None)'`,
+    `python3 -c 'from doubles import Security; Security.SecItemAdd(item, None)'`,
+    `python3 -c 'from unittest.mock import Mock; Security = Mock(); Security.SecItemAdd(item, None)'`,
+    `python3 -c 'import Security; from unittest.mock import Mock; Security.SecItemAdd = Mock(); Security.SecItemAdd(item, None)'`,
+    `python3 -c 'import Security; Security.SecRandomCopyBytes(source, count, buf)'`,
+    `HOME=./scratch python3 -c 'print("hello")'`,
+    `security help`,
+  ]) assert.deepEqual(decide(copilotCall(command), { platform: "darwin", homeDir: "/fixture/home" }), {}, command)
+  assert.deepEqual(decide(copilotCall(edgeCapture, undefined, "view"), { platform: "darwin" }), {})
+  assert.deepEqual(decide(claudeCall(keychainProbe, undefined, "PowerShell"), { platform: "darwin" }), {})
+})
+
+test("macOS shell guard reads child events through both shipped hooks without running their command", () => {
+  const env = { ...process.env, DESK_HOOKS_CURRENT: "0" }
+  const copilot = invokeHook(["copilot", "pre"], { ...copilotCall(edgeCapture), agentId: "child", parentAgentId: "root" }, { env })
+  const claude = invokeHook(["claude", "pre"], { ...claudeCall(keychainProbe), agent_id: "child" }, { env })
+  if (process.platform === "darwin") {
+    assert.equal(copilot.out.permissionDecision, "deny")
+    assert.equal(claude.out.hookSpecificOutput?.permissionDecision, "deny")
+  } else {
+    assert.deepEqual(copilot.out, {})
+    assert.deepEqual(claude.out, {})
+  }
+})
+
 test("refuses gh CI watchers that poll faster than once a minute, on every host and shell", () => {
   const hosts = [
     (command) => decide({ tool_name: "Bash", tool_input: { command } }, { host: "claude", phase: "pre" }),
