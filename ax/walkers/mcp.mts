@@ -8,7 +8,8 @@
 // array's elements, or a catalog tool's "name"), which gives each door its line; a name with no literal there is a door
 // with line null.
 //
-// `cards` is the sidecar holding the server's cards: `{ "errors": [ErrorCard], "doors": [DoorCard] }`, where `errors`
+// `cards` is the sidecar holding the server's cards: `{ "server"?, "errors": [ErrorCard], "doors": [DoorCard] }`. A
+// `server` goes into its doors' ids (`mcp:open desk_save`), for a server whose tool names another one also uses. `errors`
 // are the server's own (an `unknown-door` card, the answer to a tool name it doesn't serve). A card whose door the
 // server doesn't list is a census error, so a card can't outlive its tool. `handlers` are the files or folders that
 // raise the tools' error codes: a card's code counts as raised when one of them holds it as a string literal, as written,
@@ -97,13 +98,14 @@ async function readTools(path: string, label: string): Promise<{ tools: Tool[]; 
 }
 
 interface Sidecar {
+  server?: string;
   errors: ErrorCard[];
   doors: DoorCard[];
 }
 
 function readSidecar(root: string, path: string | undefined, errors: string[]): Sidecar {
   if (!path) return { errors: [], doors: [] };
-  let parsed: { errors?: unknown; doors?: unknown };
+  let parsed: { server?: unknown; errors?: unknown; doors?: unknown };
   try {
     parsed = JSON.parse(readFileSync(resolve(root, path), "utf8"));
   } catch (error) {
@@ -112,7 +114,7 @@ function readSidecar(root: string, path: string | undefined, errors: string[]): 
   }
   const doors = Array.isArray(parsed.doors) ? parsed.doors : [];
   if (!Array.isArray(parsed.doors) || doors.some((d) => typeof (d as DoorCard)?.id !== "string")) errors.push(`${path}: doors must be a list of cards, each with an id`);
-  return { errors: Array.isArray(parsed.errors) ? (parsed.errors as ErrorCard[]) : [], doors: doors.filter((d) => typeof (d as DoorCard)?.id === "string") as DoorCard[] };
+  return { server: typeof parsed.server === "string" ? parsed.server : undefined, errors: Array.isArray(parsed.errors) ? (parsed.errors as ErrorCard[]) : [], doors: doors.filter((d) => typeof (d as DoorCard)?.id === "string") as DoorCard[] };
 }
 
 function scriptFiles(path: string): string[] {
@@ -156,7 +158,7 @@ export async function walk(opts: WalkerOptions): Promise<WalkResult> {
   const doors: Door[] = [];
   const seen = new Set<string>();
   for (const tool of tools) {
-    const id = `mcp:${tool.name}`;
+    const id = `mcp:${sidecar.server ? `${sidecar.server} ` : ""}${tool.name}`;
     if (seen.has(id)) {
       errors.push(`${id}: listed twice in ${relative(opts.root, registry)}`);
       continue;

@@ -22,6 +22,7 @@ import { hostname } from "node:os"
 import { loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { BURST_LAUNCHES, finishAgentLaunch, reserveAgentLaunch } from "../../../../../plugins/desk/mcp/src/factory/launch-guard.js"
 import { jobId } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
+import { readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { DatabaseSync } from "node:sqlite"
 
 const runner = await import("../../../../../plugins/desk/mcp/src/factory/context-run.js").catch((error) => {
@@ -1271,6 +1272,18 @@ test("a context step that crashed after claiming is taken over the same day, and
   assert.deepEqual([work.state.run, work.state.phase], [null, "privacy"])
 })
 
+test("a context step says it took work over from an unidentified process only once the work is its own", async () => {
+  const f = await fixture()
+  const run = { step: "other-step", host: hostname(), pid: 4242, start: "then", at: NOW }
+  await updateTaskContextState(f.env, STORE, "1".padStart(32, "0"), (state) => ({ ...state, run }))
+  let said = 0
+  const options = { ...f.options, alive: () => true, startOf: async () => null, onUnknownOwner: () => { said += 1 } }
+  assert.equal((await runner.runTaskContextStep(f.env, { ...options, findAgentCli: () => null })).result, "no_agent_cli")
+  assert.equal(said, 0, "nothing was taken over")
+  assert.equal((await runner.runTaskContextStep(f.env, options)).result, "context_ran")
+  assert.equal(said, 1)
+})
+
 test("a context run that meets the usage limit costs no attempt, holds the next launch, and runs later the same day", async () => {
   const f = await fixture()
   const limited = { ...f.options, runHeadless: async () => ({ state: "quota_reached", cost_usd: null }) }
@@ -1430,7 +1443,7 @@ for (const damage of ["input", "state"]) {
     await assert.rejects(listContextWork(f.env, { store: STORE }), /context_(?:input_missing|state_invalid)/u)
     const workers = join(await factoryStateRoot(f.env), "workers")
     await mkdir(workers)
-    await writeFile(join(workers, String(process.pid)), "")
+    await writeFile(join(workers, String(process.ppid)), await readProcessStart(process.ppid))
     const second = await kickLoop(f.env, { now: NOW, scope, spawn: () => assert.fail("a worker is running") })
     assert.equal(second.kicked, false)
     assert.equal(second.reason, "worker_running")

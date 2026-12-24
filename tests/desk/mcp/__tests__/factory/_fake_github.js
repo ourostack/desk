@@ -383,6 +383,10 @@ export function fakeGitHub({
     setPush(value) {
       storeRepo().meta.permissions.push = value
     },
+    /** One of the account's permissions on the store changes. */
+    setPermission(name, value) {
+      storeRepo().meta.permissions = { ...storeRepo().meta.permissions, [name]: value }
+    },
     /** Another account is signed in and answers for the token from now on; the old account's fork stays as it was. */
     setAccount(name) {
       account = name
@@ -405,6 +409,13 @@ export function fakeGitHub({
       root.set(`NOTE-${commits.size}.md`, { type: "blob", sha: "b".repeat(40) })
       storeRepo().refs.set("heads/main", putCommit(putTree([...root]), [main], "other"))
     },
+    /** Another pull request changes one file of the store's main: `text` is its new content, or `null` to delete it. */
+    setMainFile(name, text) {
+      const main = storeRepo().refs.get("heads/main")
+      const { tree } = commits.get(main)
+      if (text !== null) blobs.set(gitBlobSha(text), text)
+      storeRepo().refs.set("heads/main", putCommit(text === null ? withoutPath(tree, name.split("/")) : withPath(tree, name.split("/"), gitBlobSha(text)), [main], "other"))
+    },
     /** Merges the open intake PR into the store's main, as the store's merge workflow would. */
     mergeOpenPr() {
       const pr = pulls.find((item) => item.state === "open")
@@ -419,6 +430,9 @@ export function fakeGitHub({
       pr.state = "closed"
       pr.merged_at = "merged"
       return pr
+    },
+    setCaptureJson(value) {
+      captureJson = value
     },
     setContextJson(value) {
       contextJson = value

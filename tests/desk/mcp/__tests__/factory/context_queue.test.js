@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import fsNative from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
-import { link, mkdtemp, mkdir, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises"
+import { link, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
@@ -424,6 +424,8 @@ async function cardFixture() {
   f.facts.jobs[0].job = job
   f.facts.outcomes[0].job = job
   f.entries[0].localJobs = [{ local: job, published: job }]
+  // Fixed answers: a real Git that takes over two seconds, as it can on a loaded Windows runner, leaves the card "unavailable".
+  Object.assign(f.options, { readRemote: () => remote, resolveIdentity: ({ track, slug }) => ({ track, slug }) })
   return { ...f, job, card, original }
 }
 async function withFsFault(t, overrides, body, target = fsNative) {
@@ -1961,12 +1963,11 @@ test("a partial plan accounts for every owned member of the refused pull request
   const sent = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
   await queue.saveContextSent(f.env, STORE, sent.ready, 102)
   const partial = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
-  await queue.saveContextRefused(f.env, STORE, { ...partial, refusedPrs: new Set([102]) }, "context_source_changed", 1000)
+  await queue.saveContextRefused(f.env, STORE, { ...partial, refusedPrs: new Set([102]) }, "context_source_changed")
   for (const item of sent.ready) {
     const state = JSON.parse(await readFile(await taskContextPath(f.env, STORE, item.job, "state.json"), "utf8"))
-    assert.equal(state.refusals, 1, "a store-wide rejection watermark cannot skip an omitted batch member")
+    assert.deepEqual(state.refused, { code: "context_source_changed", asked: null }, "a store-wide rejection watermark cannot skip an omitted batch member")
     assert.equal(state.pr, null)
-    assert.equal(state.hold_until, 1000 + 24 * 3600 * 1000)
   }
 })
 
@@ -2028,6 +2029,57 @@ test("settled publication inventory leaves bounded preparation progress for a ne
     "already-delivered records cannot spend every turn's entire preparation allowance")
 })
 
+test("a lost or damaged input is prepared again and holds no other job up", async (t) => {
+  for (const damage of [(file) => rm(file), (file) => writeFile(file, "{")]) {
+    const f = await fixture()
+    await queue.prepareTaskContexts(f.env, { ...f.options, readRemote: () => null })
+    const [work] = await queue.listContextWork(f.env, { store: STORE })
+    await damage(work.input)
+    const other = structuredClone(f.entries[0])
+    const second = "f".repeat(32)
+    other.facts.session.id = "22bc1234-1234-4abc-8abc-123456789abc"
+    other.facts.jobs[0].job = second
+    other.facts.outcomes[0].job = second
+    other.localJobs = [{ local: second, published: second }]
+    const later = { ...f.options, entries: [...f.entries, other], pluginVersion: "3.2.0-alpha.2", readRemote: () => null }
+    const counts = await queue.prepareTaskContexts(f.env, later)
+    assert.equal(counts.prepared, 2)
+    assert.deepEqual((await queue.listContextWork(f.env, { store: STORE })).map((item) => item.job).sort(), [CONTEXT_JOB, second].sort())
+  }
+  const f = await fixture()
+  await queue.prepareTaskContexts(f.env, { ...f.options, readRemote: () => null })
+  const [work] = await queue.listContextWork(f.env, { store: STORE })
+  await withFsFault(t, { readFile: (original, file, ...args) => {
+    if (String(file) === work.input) throw Object.assign(new Error("synthetic"), { code: "EIO" })
+    return original(file, ...args)
+  } }, () => assert.rejects(queue.prepareTaskContexts(f.env, { ...f.options, pluginVersion: "3.2.0-alpha.2", readRemote: () => null }), { code: "EIO" }), fsNative.promises)
+})
+
+test("a finished review is kept across versions without reading its input, and only newer rules do it again", async (t) => {
+  const f = await cardFixture()
+  await queue.prepareTaskContexts(f.env, f.options)
+  const [work] = await queue.listContextWork(f.env, { store: STORE })
+  const accepted = await acceptedCandidate({ ...f, work })
+  await queue.acceptContextPrivacy(f.env, { store: STORE, job: work.job, basis: work.basis, bytes: json(review(accepted.payload_sha256)) })
+  let reads = 0
+  const counts = await withFsFault(t, {
+    readFile: (original, file, ...args) => {
+      if (String(file) === work.input) reads += 1
+      return original(file, ...args)
+    },
+  }, () => queue.prepareTaskContexts(f.env, { ...f.options, pluginVersion: "3.2.0-alpha.2" }), fsNative.promises)
+  assert.deepEqual([counts.prepared, counts.unchanged, reads], [0, 1, 0])
+  const by = (plugin_version, rubric) => ({ plugin_version, rubric })
+  for (const [mine, theirs, phase, redone] of [
+    [by("3.2.10", "2"), by("3.2.9", "1"), "ready", true],
+    [by("3.2.10", "1"), by("3.2.9", "2"), "ready", false],
+    [by("3.2.10", "1"), by("3.2.9", "2"), "candidate", false],
+    [by("3.2.10", "1"), by("3.2.9", "1"), "refused", false],
+    [by("3.2.10", "1"), by("3.2.9", "1"), "privacy", true],
+    [by(null, "1"), by("3.2.9", "1"), "privacy", false],
+  ]) assert.equal(queue.redoneBy(mine, theirs, phase), redone, JSON.stringify([mine, theirs, phase]))
+})
+
 test("preparation starts before a large reviewed input spends the remaining publication turn", async (t) => {
   const f = await cardFixture()
   await queue.prepareTaskContexts(f.env, f.options)
@@ -2036,6 +2088,7 @@ test("preparation starts before a large reviewed input spends the remaining publ
   await queue.acceptContextPrivacy(f.env, {
     store: STORE, job: work.job, basis: work.basis, bytes: json(review(accepted.payload_sha256)),
   })
+  await writeFile(f.card, "---\nstatus: done\n---\nMore observed work.\n")
   let elapsed = 0
   const version = "3.2.0-alpha.2"
   await withFsFault(t, {
@@ -2286,7 +2339,7 @@ test("an atomic send cannot overwrite a different valid publication receipt writ
   assert.deepEqual([...plan.prs], [102])
 })
 
-test("refusal accounting preserves a newer publication receipt and retries the same PR without double counting", async (t) => {
+test("refusal accounting preserves a newer publication receipt and retries the same PR safely", async (t) => {
   const f = await reviewed()
   await queue.saveContextSent(f.env, STORE, [f.item], 101)
   const before = await storedState(f)
@@ -2295,13 +2348,13 @@ test("refusal accounting preserves a newer publication receipt and retries the s
   await writeFile(await taskContextPath(f.env, STORE, CONTEXT_JOB, "state.json"), json(before))
   const plan = { refusedPrs: new Set([101]) }
   await beforeStateSwap(t, f, winner, () => assert.rejects(
-    queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000),
+    queue.saveContextRefused(f.env, STORE, plan, "context_source_changed"),
     /context_publication_changed/u,
   ))
   assert.deepEqual(await storedState(f), winner)
-  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000)
-  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000)
-  assert.equal((await storedState(f)).refusals, 1)
+  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed")
+  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed")
+  assert.equal((await storedState(f)).refused.code, "context_source_changed")
   assert.equal((await storedState(f)).pr, null)
 })
 
@@ -2351,34 +2404,30 @@ test("a foreign main blob is a collision, never a record this machine can overwr
   assert.equal((await storedState(owned)).published_sha, owned.item.sha)
 })
 
-test("refusals belong to the sent basis and an obsolete refusal cannot punish a new source generation", async () => {
+test("an obsolete refusal cannot punish a new source generation", async () => {
   const f = await reviewed()
   await queue.saveContextSent(f.env, STORE, [f.item], 101)
   const plan = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
   f.facts.session.duration_ms += 1
   await queue.prepareTaskContexts(f.env, f.options)
   const basis = (await storedState(f)).basis
-  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", 1000)
+  await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed")
   const after = await storedState(f)
   assert.equal(after.basis, basis)
-  assert.equal(after.refusals, 0)
   assert.equal(after.phase, "candidate")
 })
 
-test("three actual sent-basis refusals hold the record even when the older refusal counter is malformed", async () => {
+test("a repeated refusal never retires a reviewed record", async () => {
   const f = await reviewed()
-  await updateTaskContextState(f.env, STORE, CONTEXT_JOB, (state) => ({ ...state, refusals: null }))
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const now = 1000 + attempt * 86400000
-    await queue.saveContextSent(f.env, STORE, [f.item], 100 + attempt)
-    const plan = await queue.planContextPublication(f.env, { ...f.options, now })
-    await queue.saveContextRefused(f.env, STORE, plan, "context_source_changed", now)
-    const state = await storedState(f)
-    assert.equal(state.refusals, attempt)
-    assert.equal(state.hold_until, now + 86400000)
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const [item] = await online(f, { rules: `rules ${attempt}` })
+    await queue.saveContextSent(f.env, STORE, [item], 100 + attempt)
+    f.plan = await queue.planContextPublication(f.env, { ...f.options, now: 1000 })
+    await queue.saveContextRefused(f.env, STORE, f.plan, "context_source_changed")
+    assert.deepEqual(await online(f, { rules: `rules ${attempt}` }), [])
   }
-  assert.equal((await storedState(f)).phase, "refused")
-  assert.equal((await storedState(f)).record, null)
+  assert.equal((await storedState(f)).phase, "ready")
+  assert.equal((await online(f, { rules: "rules 5" })).length, 1)
 })
 
 test("a newly refused explanation withdraws prior owned prose without fabricating privacy approval", async () => {

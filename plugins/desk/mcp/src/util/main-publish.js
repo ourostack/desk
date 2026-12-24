@@ -17,7 +17,7 @@
 // `spawnGit` is a test seam over `spawnSync`; real callers never pass it.
 
 import { spawnSync } from "node:child_process"
-import { closeSync, existsSync, openSync, rmSync } from "node:fs"
+import { existsSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
@@ -109,27 +109,23 @@ export function recoverCardPublication({ save, spawnGit }) {
       git(["diff", "--quiet", head, target]).status !== 0) return local
   const dir = git(["rev-parse", "--absolute-git-dir"])
   if (dir.status !== 0 || !path.isAbsolute(dir.stdout.trim())) return local
-  const lock = path.join(dir.stdout.trim(), "index.lock")
-  let fd
-  try { fd = openSync(lock, "wx") } catch { return "Wait for the Git writer to finish, then retry recovery: Desk could not lock the index." }
-  try {
-    if (operationAnswer(spawnGit, top) || existsSync(path.join(dir.stdout.trim(), "BISECT_LOG"))) return "Run git status and finish the Git operation before retrying recovery."
-    const parent = git(["rev-parse", "--verify", `${head}^`])
-    if (parent.status !== 0 || git(["diff", "--cached", "--quiet", head]).status !== 0 || git(["diff", "--quiet"]).status !== 0) return local
-    // Git's stat cache and clean filters can hide a later edit. Compare the files themselves too.
+  if (operationAnswer(spawnGit, top) || existsSync(path.join(dir.stdout.trim(), "BISECT_LOG"))) return "Run git status and finish the Git operation before retrying recovery."
+  // Git's stat cache and clean filters can hide a later edit. Compare the files themselves too.
+  const matches = (...scope) => {
+    if ([["--cached", head], []].some((args) => git(["--literal-pathspecs", "diff", "--quiet", ...args, ...scope]).status !== 0)) return false
     const hashes = git(["hash-object", "--no-filters", "--", ...paths])
-    const entries = treeLines(spawnGit, top, head, paths)
     const raw = hashes.stdout.trim().split("\n").map((sha, i) => `100644 ${sha}\t${paths[i]}`).sort()
-    if (hashes.status !== 0 || !same(entries, raw) || readCurrentBranch(spawnGit, top).branch !== branch) return local
-    git(["update-ref", "--no-deref", "-m", "desk: reconcile published card", `refs/heads/${branch}`, target, parent.stdout.trim()])
-    const after = git(["rev-parse", "--verify", "HEAD"])
-    if (after.status !== 0 || after.stdout.trim() !== target || readCurrentBranch(spawnGit, top).branch !== branch)
-      return "Run git status and git log -1 before trying anything else: Desk could not confirm the branch update."
-    return null
-  } finally {
-    closeSync(fd)
-    rmSync(lock)
+    return hashes.status === 0 && same(treeLines(spawnGit, top, head, paths), raw)
   }
+  const parent = git(["rev-parse", "--verify", `${head}^`])
+  if (parent.status !== 0 || !matches() || readCurrentBranch(spawnGit, top).branch !== branch) return local
+  // Desk takes no lock: Git moves the branch only from the recorded parent, and what another writer did meanwhile is read afterwards.
+  git(["update-ref", "--no-deref", "-m", "desk: reconcile published card", `refs/heads/${branch}`, target, parent.stdout.trim()])
+  const after = git(["rev-parse", "--verify", "HEAD"])
+  if (after.status !== 0 || after.stdout.trim() !== target || readCurrentBranch(spawnGit, top).branch !== branch)
+    return "Run git status and git log -1 before trying anything else: Desk could not confirm the branch update."
+  return matches("--", ...paths) ? null
+    : `Run git status and preserve all changes: ${branch} is now at the published commit, but another writer changed the index or files of the published card. Retry recovery once they match that commit.`
 }
 
 /**
@@ -193,10 +189,11 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
 /**
  * Commits `relPaths` (staged in the checkout at `root`) with `message` on top of `defaultBranch` on the remote, and publishes
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
+ * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD" }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -221,6 +218,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const indexGit = runner(spawnGit, top, { ...env, GIT_INDEX_FILE: indexFile })
   const git = runner(spawnGit, top, env)
   const wanted = [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
+  if (expectedEntries && !same(wanted, expectedEntries))
+    return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const updating = message.startsWith("task_update: ")
   const baseline = requireUnchanged || updating ? treeLines(spawnGit, top, cardBase, full) : null
@@ -257,7 +256,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
       if (indexGit(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, input).status !== 0)
         return fail(relPaths, `Desk could not stage the captured paths for ${defaultBranch}`, "git update-index failed", `git -C ${root} status`, "nothing was written; retry the write")
-      const tree = indexGit(["write-tree"]).stdout.trim()
+      const tree = indexGit(["write-tree", "--missing-ok"]).stdout.trim()
       if (tree === "") return fail(relPaths, "Desk could not write the tree", "git write-tree failed", `git -C ${root} status`, "nothing was written; retry the write")
       if (JSON.stringify(treeLines(spawnGit, top, tree, full)) !== JSON.stringify(wanted))
         return fail(relPaths, "the built tree differs from the captured files", "Git did not build the requested paths", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the write")

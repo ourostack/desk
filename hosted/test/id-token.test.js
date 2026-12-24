@@ -32,7 +32,7 @@ async function refused(promise, reason) {
 test("a valid ID token yields its tid, oid and name", async () => {
   const { tenant, verifier } = await setup();
   const token = await tenant.idToken(tenant.claimsFor({ oid: OID, nonce: NONCE }));
-  assert.deepEqual(await verifier.verify(token, { nonce: NONCE }), { tid: TENANT_ID, oid: OID, name: "Ari Mendelow" });
+  assert.deepEqual(await verifier.verify(token, { nonce: NONCE }), { tid: TENANT_ID, oid: OID, name: "Ari Mendelow", email: null });
   assert.equal(tenant.calls.jwks, 1);
 });
 

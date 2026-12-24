@@ -18,7 +18,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "
 import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -50,11 +50,10 @@ function git(args) {
 }
 
 const gitSucceeds = (args) => runGit(args).status === 0;
-// The clone's HEAD reflog subjects, oldest first.
-const reflog = (dir) => git(["-C", dir, "reflog", "show", "--format=%gs", "HEAD"]).split("\n").filter(Boolean).reverse();
+// The clone's HEAD reflog, oldest first.
+const reflog = (dir, format = "%gs") => git(["-C", dir, "reflog", "show", `--format=${format}`, "HEAD"]).split("\n").filter(Boolean).reverse();
 
 const originLog = (origin) => git(["--git-dir", origin, "log", "--format=%H %P %s", "main"]).split("\n").filter(Boolean);
-const originSubjects = (origin) => originLog(origin).map((line) => line.split(" ").slice(2).join(" "));
 
 async function until(what, check, { timeoutMs = 30_000, everyMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -98,14 +97,17 @@ async function seedDesk({ scratch, origin }) {
 }
 
 // Another machine's clone, which pushes a commit straight to origin.
-function pushFromElsewhere({ scratch, origin, file }) {
+function pushFromElsewhere({ scratch, origin, file, files = { [file]: "Written on another machine.\n" } }) {
   const other = join(scratch, `elsewhere-${randomUUID()}`);
   git(["clone", "-q", origin, other]);
   git(["-C", other, "config", "user.email", "elsewhere@example.com"]);
   git(["-C", other, "config", "user.name", "Elsewhere"]);
-  writeFileSync(join(other, file), "Written on another machine.\n");
-  git(["-C", other, "add", file]);
-  git(["-C", other, "commit", "-q", "-m", `elsewhere: ${file}`]);
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(other, name)), { recursive: true });
+    writeFileSync(join(other, name), text);
+  }
+  git(["-C", other, "add", ...Object.keys(files)]);
+  git(["-C", other, "commit", "-q", "-m", `elsewhere: ${Object.keys(files)[0]}`]);
   git(["-C", other, "push", "-q", "origin", "main"]);
   return git(["-C", other, "rev-parse", "HEAD"]);
 }
@@ -115,7 +117,7 @@ const parse = (result) => JSON.parse(result.content.find((item) => item.type ===
 // Seeds a scratch desk and its bare origin, and starts the gateway on it: `entry` (src/main.js by default) with the
 // stub GitHub preloaded, the hermetic Git config and `env` (or `env(scratch)`) added to the common settings. Returns the scratch paths,
 // the gateway process, its base URL, its signing key and `log()`, the gateway's stderr so far.
-async function launch({ entry = MAIN, env: extra = {} } = {}) {
+async function launch({ entry = MAIN, env: extra = {}, seeded } = {}) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "desk-hosted-e2e-")));
   const origin = join(scratch, "origin.git");
   const cloneDir = join(scratch, "clone");
@@ -144,6 +146,7 @@ async function launch({ entry = MAIN, env: extra = {} } = {}) {
   }
   try {
     await seedDesk({ scratch, origin });
+    seeded?.({ scratch, origin });
   } finally {
     for (const [name, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[name];
@@ -304,20 +307,19 @@ describe("hosted Desk end to end", { skip: !ENABLED && "set DESK_E2E=1 to run (n
     await until("the task_update commit on origin", () => git(["--git-dir", origin, "rev-parse", "main"]) === head);
   });
 
-  it("replays onto a commit pushed elsewhere first, and both land on origin", async () => {
+  it("merges the original task update with a commit pushed elsewhere and keeps both edits on origin", async () => {
     const elsewhere = pushFromElsewhere({ scratch, origin, file: "elsewhere.md" });
-    // The gateway's clone has not seen it, so Desk has to replay its commit onto it before pushing.
     assert.equal(gitSucceeds(["-C", cloneDir, "cat-file", "-e", `${elsewhere}^{commit}`]), false);
     const seen = reflog(cloneDir).length;
 
-    const { result, body } = await call("task_update", { track: TRACK, slug: SLUG, note: "Second hosted update, after a push from elsewhere." });
+    const note = "Second hosted update, after a push from elsewhere.";
+    const { result, body } = await call("task_update", { track: TRACK, slug: SLUG, note });
     assert.notEqual(result.isError, true, JSON.stringify(body));
-    await until("the rebased task_update on origin", () => {
-      const [tip] = originLog(origin);
-      const [, parent, ...subject] = tip.split(" ");
-      return parent === elsewhere && subject.join(" ") === `task_update: ${TRACK}/${SLUG}`;
-    });
-    assert.deepEqual(originSubjects(origin).slice(0, 2), [`task_update: ${TRACK}/${SLUG}`, "elsewhere: elsewhere.md"]);
+    await until("the push after task_update", () => git(["--git-dir", origin, "rev-parse", "main"]) !== elsewhere);
+    const hosted = reflog(cloneDir, "%H")[seen];
+    assert.equal(git(["--git-dir", origin, "log", "-1", "--format=%P", "main"]), `${elsewhere} ${hosted}`);
+    assert.equal(git(["--git-dir", origin, "show", "main:elsewhere.md"]), "Written on another machine.");
+    assert.ok(git(["--git-dir", origin, "show", `main:${TRACK}/${SLUG}/task.md`]).includes(note));
     // The clone's reflog since the call: Desk committed on the old tip first,
     // and only then moved the clone to what it delivered. A pull before the
     // commit would put the move first.
@@ -480,5 +482,71 @@ describe("hosted Desk end to end with Ouro sign-in", { skip: !ENABLED && "set DE
     for (const secret of [TENANT_CLIENT_SECRET, launched.invite, tokens.access_token, tokens.refresh_token]) {
       assert.ok(!launched.log().includes(secret), "the gateway's log carries no secret, invite or token");
     }
+  });
+});
+
+describe("a Crew reached by private links", { skip: !ENABLED && "set DESK_E2E=1 to run" }, () => {
+  const LIST = "_shared/home/list.md";
+  let launched;
+  const open = [];
+
+  async function join(alias) {
+    const client = new Client({ name: `e2e-${alias}`, version: "0.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`/mcp/${alias}`, launched.baseUrl)));
+    open.push(client);
+    const call = async (name, args = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      return { failed: result.isError === true, body: parse(result) };
+    };
+    const status = await until(`${alias}'s desk`, async () => {
+      const { body } = await call("desk_status");
+      return body.state === "ready" && body;
+    });
+    return { call, status };
+  }
+
+  before(async () => {
+    launched = await launch({
+      env: { DESK_CREW: "on" },
+      seeded: (at) => pushFromElsewhere({ ...at, files: {
+        "_meta/crew.json": "{}\n",
+        "_meta/desks.md": "| alias | identity | path |\n|---|---|---|\n| alex | alex | desks/alex |\n| sam | sam | desks/sam |\n",
+        "desks/alex/AGENTS.md": "# alex\n\nmarigold is private\n",
+        "desks/sam/AGENTS.md": "# sam\n",
+        [LIST]: "# List\n\n- milk\n",
+      } }),
+    });
+  });
+  after(async () => {
+    await Promise.all(open.map((client) => client.close().catch(() => {})));
+    if (launched) await stop(launched);
+  });
+
+  it("serves only its members: the plain address and every sign-in route are not found", async () => {
+    for (const path of ["/mcp", "/mcp/", "/authorize", "/register", "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"]) {
+      const response = await fetch(new URL(path, launched.baseUrl), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      assert.equal(response.status, 404, path);
+    }
+  });
+
+  it("lets each person find, read and change what they share, as themselves, and never the other's own desk", async () => {
+    const sam = await join("sam");
+    assert.equal(sam.status.write_scope.person, "sam");
+    assert.deepEqual((await sam.call("desk_search", { query: "milk" })).body.results.map((hit) => hit.path), [LIST]);
+    const read = (await sam.call("desk_search", { path: LIST })).body;
+    const saved = await sam.call("desk_save", { message: "Add tea", files: [{ path: LIST, content: `${read.content}- tea\n`, expected_hash: read.hash }] });
+    assert.equal(saved.body.status, "committed", JSON.stringify(saved.body));
+    await until("sam's change on origin", () => git(["--git-dir", launched.origin, "show", `main:${LIST}`]).includes("- tea"));
+    assert.equal(git(["--git-dir", launched.origin, "log", "-1", "--format=%an <%ae>", "main"]), "sam <sam@127.0.0.1>");
+
+    const alex = await join("alex");
+    assert.match((await alex.call("desk_search", { path: LIST })).body.content, /- tea/);
+    assert.equal((await sam.call("desk_search", { path: "desks/alex/AGENTS.md" })).failed, true);
+    assert.deepEqual((await sam.call("desk_search", { query: "marigold" })).body.results, []);
+    assert.equal((await sam.call("desk_save", { message: "no", files: [{ path: "desks/alex/x.md", content: "x" }] })).failed, true);
+
+    // Something saved on another machine reaches a chat that was already open.
+    pushFromElsewhere({ ...launched, files: { "_shared/home/trip.md": "# Trip\n\nPack boots\n" } });
+    assert.match((await sam.call("desk_search", { path: "_shared/home/trip.md" })).body.content, /boots/);
   });
 });

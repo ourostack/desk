@@ -1,13 +1,13 @@
 ---
 name: pr-surface-hygiene
-description: Use before drafting, opening, or editing a PR description, marking a PR ready or requesting review, or publishing top-level PR comments.
+description: Use before drafting, opening, or editing a PR description, marking a PR ready or requesting review, publishing top-level PR comments, or writing an issue, commit message or test in a public repository about something that happened to a real person or on a real machine or network.
 ---
 
 # PR surface hygiene
 
 People who did not watch a PR get written read its description and comments, often long after. Content that rots faster than anyone refreshes it misleads them, and content a pipeline already enforces is noise. Findings from `pr-self-review` and other evaluators cite these rules as `PSH-NNN`.
 
-In scope: the PR description, top-level PR comments and replies not inside a reviewer thread. "PR ready" chat posts follow their own section below. Out of scope: replies inside a reviewer's thread (the thread anchors the location), commit messages (the spirit still applies), doing logs and task cards.
+In scope: the PR description, top-level PR comments and replies not inside a reviewer thread. PSH-014 covers everything a public repository holds. "PR ready" chat posts follow their own section below. Out of scope: replies inside a reviewer's thread (the thread anchors the location), commit messages (the spirit still applies), doing logs and task cards.
 
 ## PSH-001 — pipeline-enforced signals belong to the pipeline
 
@@ -57,7 +57,7 @@ List only items that are in the same repo, could have been part of this diff and
 
 ## PSH-008 — use the repo's template and convention
 
-Before opening any PR, look for a template (`.github/PULL_REQUEST_TEMPLATE.md`, `.github/PULL_REQUEST_TEMPLATE/*.md`, a root or `docs/` `pull_request_template.md`, or the host's equivalent) and read the last two or three merged PRs, which show the real convention; if the operator has written PRs in the repo, mirror theirs. Never invent sections (`## Problem`, `## Background`, `## Validation`) where a template or convention exists. Without either, a short `## What` and `## Why` is the safe default. Fill every section the template has, with no placeholders; if you can't tell what a section wants, read how recent merged PRs filled it. A demo or screenshot section gets before and after captures from a working build whenever the change is something a person sees ([`visual-proof`](../visual-proof/SKILL.md)); PSH-010 is the gate.
+Before opening any PR, look for a template (`.github/PULL_REQUEST_TEMPLATE.md`, `.github/PULL_REQUEST_TEMPLATE/*.md`, a root or `docs/` `pull_request_template.md`, or the host's equivalent) and read the last two or three merged PRs, which show the real convention; if the operator has written PRs in the repo, mirror theirs. Never invent sections (`## Problem`, `## Background`, `## Validation`) where a template or convention exists. Without either, a short `## What` and `## Why` is the safe default. Fill every section the template has, with no placeholders; if you can't tell what a section wants, read how recent merged PRs filled it. A demo or screenshot section gets before and after captures from a working build whenever the change is something a person sees ([`visual-proof`](../visual-proof/SKILL.md)). Only for the draft exception in PSH-010, point that section to the opening note until you can add the captures.
 
 ## PSH-009 — one body for human and agent readers
 
@@ -65,7 +65,7 @@ Anything both people and agents read (PR descriptions, bug reports, runbooks, st
 
 ## PSH-010 — visual proof blocks creation and readiness
 
-Before opening a PR (including a draft), marking it ready or saying it is ready for review, read the full diff and classify whether it changes anything a person sees, including rendered documents, replies, errors and settings. The PR body must contain an inline image of the actual changed result, or a standalone `No visual change: <specific accurate reason>` for wholly nonvisual work. A link to an image, a comment elsewhere, a terminal success line or a promise to add proof later does not satisfy this gate. A visible change cannot use the reason as a bypass; privacy is not a no-visual-change reason.
+Before opening a PR (including a draft), marking it ready or saying it is ready for review, read the full diff. If anything a person sees changes, including rendered documents, replies, errors or settings, put an inline image of the actual changed result in the body. A link, comment, terminal success line or general promise to add proof later does not count. Only wholly nonvisual work can use a standalone `No visual change: <specific accurate reason>` and `--visual-change no`. Privacy is not a no-visual-change reason.
 
 Run the bundled checker against the exact body to publish, using the actual loaded skill directory and an existing body file:
 
@@ -73,9 +73,17 @@ Run the bundled checker against the exact body to publish, using the actual load
 node <loaded-desk-plugin>/skills/pr-surface-hygiene/check-visual-proof.cjs --body <pr-body-file> --visual-change yes
 ```
 
-Use `--visual-change no` only after confirming the full diff is nonvisual. A nonzero exit blocks publication or readiness. The checker accepts HTTPS Markdown images, reference images and quoted HTML `<img src="...">` images; it rejects common comment/code examples, placeholders and URLs that need a repository sign-in to load (`github.com/.../blob/` or `/raw/`, `raw.githubusercontent.com`, tokenised or `jwt`-signed `githubusercontent.com`, including `private-user-images`, which are temporary renderer URLs rather than the stored attachment reference; canonical `github.com/user-attachments/assets/...` URLs pass the checker). It cannot tell whether any other URL loads for the reader. It is a conservative presence check, not a Markdown renderer or proof that a URL loads, a capture is genuine or a reason is true. Inspect the rendered body, open the images with the intended reviewer access and check their relevance and privacy. Badges, unrelated images, hidden markup and stale captures do not count even if the checker passes. Replace unsupported markup with a plain inline image; do not skip the check.
+**When the picture needs the draft.** You may open a draft without the image only if the repository allows it, the PR's own CI runs on drafts and it is the only approved way to produce the entire visible result. Check for an approved local or synthetic-data run first. Ordinary and mixed visible changes still need images before opening. For the exception, use `--visual-change pr-ci-only --draft` instead of `--visual-change yes`. Start the body with this exact line, replacing `the named test annotations` with the specific result to capture in two or more plain words:
 
-After authorized creation or a body update, read the saved body back from the PR, rerun the same check and inspect its rendering. Repeat against the current diff and saved body immediately before a ready transition or review announcement; earlier success does not cover later edits. If published proof is missing or invalid, block the readiness claim, report the gap and correct it only within existing authority. This gate never grants permission to create, edit or change a PR's state.
+```text
+Visual proof pending: This PR's CI is the only approved way to show the named test annotations. Embed a capture from that run before review.
+```
+
+After authorized creation or a body update, read back the saved body and draft status, rerun the check and inspect the rendering. Use `--draft` only for draft creation or a confirmed draft readback. As soon as the result appears, replace the note with a real inline capture from this PR's own CI run. Check it against the run for the current head. If the check only runs after readiness or safe proof is unavailable, report the gap and stop.
+
+**Before marking ready, requesting review or saying it is ready**, recheck the current diff and saved body without `--draft`, even if the PR is still a draft. Use `--visual-change yes` for all visible work. A pending note blocks review even alongside an image. A nonzero exit blocks the action. Correct gaps only within existing authority. This gate never grants permission to create, edit or change a PR's state.
+
+The checker accepts HTTPS Markdown images, reference images and quoted HTML `<img src="...">` images; it rejects common comment/code examples, placeholders and URLs that need a repository sign-in to load (`github.com/.../blob/` or `/raw/`, `raw.githubusercontent.com`, tokenised or `jwt`-signed `githubusercontent.com`, including `private-user-images`, which are temporary renderer URLs rather than the stored attachment reference; canonical `github.com/user-attachments/assets/...` URLs pass the checker). It checks presence only. Verify the classification and approved routes yourself, inspect the rendered body, open the images with the intended reviewer access and check their source, relevance and privacy. Badges, unrelated images, hidden markup and stale captures do not count even if the checker passes. Replace unsupported markup with a plain inline image; do not skip the check.
 
 For private captures, use [`visual-proof`, "Privacy-safe rendered proof"](../visual-proof/SKILL.md#privacy-safe-rendered-proof). If safe proof cannot be produced, keep readiness blocked and state what remains unverified.
 
@@ -99,13 +107,21 @@ Adapted from Tim Clem's [`pr-author`](https://github.com/tclem/dotfiles/blob/mai
 
 Before you open a pull request, change its body, mark it ready or ask anyone to review it, ask yourself: would Tim Clem approve the shape of this PR? Tim is the engineer whose [Copilot instructions](https://github.com/tclem/dotfiles/tree/main/copilot) PSH-012 and the rules below adapt. Run the check yourself on the current diff and saved body and fix what fails before going on; it is your gate, so never wait for the operator to run it. It passes when:
 
-1. The body passes PSH-012, fills the repository's template (PSH-008) and carries visual proof where a person sees the change (PSH-010).
+1. The body passes PSH-012, fills the repository's template (PSH-008) and meets PSH-010 for the action you're taking. Its pending note covers only opening or updating a qualifying draft.
 2. Every new or changed test catches a concrete regression and fails with the fix reverted ([`evidence-discipline`, "A test earns its place"](../evidence-discipline/SKILL.md#a-test-earns-its-place)).
 3. A fix changes the one place the invariant broke, with no backstop stacked on it ([`runtime-symptom-investigation`, "Fix the one place it broke"](../runtime-symptom-investigation/SKILL.md#fix-the-one-place-it-broke)).
 4. Every review thread has a reply backed by evidence, and only threads the evidence settles are resolved ([`pr-feedback-on-own-pr`, "Each review item is a hypothesis"](../pr-feedback-on-own-pr/SKILL.md#each-review-item-is-a-hypothesis)).
 5. Required checks are green on a head that includes the current base branch.
 
-Items 1 to 4 hold before the PR is opened or its body changes. Item 5 holds before it is marked ready, sent to a reviewer or merged by hand; auto-merge already waits for it. The check adds no signature or AI credit line: credit stays with the person (`plain-language`).
+Items 1 to 4 hold before the PR is opened or its body changes. Item 5 holds before it is marked ready, sent to a reviewer or merged by hand; auto-merge already waits for it. Where required checks start only once a pull request is ready, mark it ready and ask for review as soon as items 1 to 4 hold for review, including the real capture for any visible change; item 5 then holds before it merges. If the merge also needs a result those checks don't enforce, such as a named test passing on its first attempt, ask the reviewer to approve only after reading it. The check adds no signature or AI credit line: credit stays with the person (`plain-language`).
+
+## PSH-014 — a public repository never tells a real person's story or maps their machines
+
+Bugs are often found through a real person: a relative who couldn't sign in, an owner who was travelling. Before you write anything a public repository will hold (a description, issue, comment, commit message, test, fixture or screenshot), check its visibility with `gh repo view --json visibility`, then tell the story with a made-up person: "someone who signed up with a hidden email", not who it was. Leave out who they are to the operator, where they are or when they travel, who is home, how they sign in, and their messages, numbers and health. Keep the real case on the private desk card and don't link it. A public credit a person already has, such as an artist's name in a README, can stay.
+
+An incident or setup report maps someone's machines the same way. Say what was proven and what each machine is for: "a second Mac has its own root SSH, checked with the first one off". Leave out LAN and tailnet addresses, `root@` targets, key and certificate fingerprints, the names of vault and Keychain items, and how an employer manages the Mac. For an example address use `192.0.2.10`. The exact values go on the private card, where the next agent will look for them.
+
+Get it right before the first push. Editing a description leaves the old text in its edit history, a removed commit still opens by its SHA, and a squash can carry commit messages to `main`. If something does get out, reword what is live (for a comment, post the reworded one, repoint links to it and delete the old one), then tell the operator what was visible, for how long and what remains. The `private-details` check in ourostack/.github catches only phone numbers and coordinates, so a pass says nothing about names, whereabouts or machines.
 
 ## Allowed specifics
 

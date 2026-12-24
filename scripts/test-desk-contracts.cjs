@@ -48,7 +48,7 @@ contract("delivery has a literal three-line response contract", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
   assert.match(foundation, /Asked: <[\s\S]+Delivered: <[\s\S]+Accept or send back\?/u);
   assert.match(foundation, /Required format, not an optional follow-up/iu);
-  assert.match(foundation, /Put evidence in Delivered/iu);
+  assert.match(foundation, /Delivered: <result and proof>/u);
 });
 contract("delivery owners preserve the packet labels rather than paraphrasing its shape", () => {
   const lifecycle = text("plugins/desk/skills/task-lifecycle/SKILL.md");
@@ -1085,15 +1085,9 @@ contract("the factory consent question is on demand only: the boot and the skill
   assert.doesNotMatch(source, /factory consent|Factory consent|FACTORY_QUESTION|factoryStatus|improvementBootCheck/u, "the boot says nothing about the factory");
   const details = text("plugins/desk/skills/session-start/details.md");
   const step = details.slice(details.indexOf("## Factory consent"), details.indexOf("## Delivered tasks awaiting sign-off"));
-  const question = step.split("\n").find((line) => line.startsWith("1. Ask this:"));
-  for (const published of ["durations", "counts", "tool kinds", "plugin and model versions", "public repositories"]) {
-    assert.match(question, new RegExp(`What it publishes:[^.]*${published}`, "u"), `the question says it publishes ${published}`);
-  }
-  for (const never of ["prompt, assistant or tool content", "names", "dates", "times of day"]) {
-    assert.match(question, new RegExp(`What it never publishes:[^.]*${never}`, "u"), `the question says it never publishes ${never}`);
-  }
-  assert.match(question, /is a public repository/u);
-  assert.match(question, /signed-in GitHub account[^.]*appears as the author of the intake pull requests/u);
+  const question = step.slice(step.indexOf("1. Ask this"), step.indexOf("2. When the operator answers"));
+  assert.match(question, /a public repository anyone can read/u);
+  assert.match(question, /signed-in GitHub accounts[^.]*public pull requests that show that account, its profile name and its commit email/u);
   assert.match(step, /desk_doctor` with `\{"factory_consent": "yes"\}` or `\{"factory_consent": "no"\}`/u);
   assert.match(step, /A no is a decision too and is never asked again/u);
   assert.match(step, /Nothing at session start raises it/u);
@@ -1202,7 +1196,7 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   const read = (name) => text(`plugins/desk/skills/${name}`);
   assert.match(read("archive-workflow/SKILL.md"), /^## Archiving a delivered task$/mu);
   assert.match(read("archive-workflow/SKILL.md"), /does not accept it[^\n]+`task_signoff` still finds it[^\n]+`unarchive: true`/u);
-  assert.match(read("interaction-style/SKILL.md"), /^### The sign-off ask is the one closing question$/mu);
+  assert.match(read("interaction-style/SKILL.md"), /^### The sign-off ask closes a delivered task$/mu);
   assert.match(read("interaction-style/SKILL.md"), /three lines[^\n]+ask it once, carry on without waiting[^\n]+`task_signoff` in a later turn/u);
   assert.match(read("session-resumption/SKILL.md"), /A task found at `done` is delivered[^\n]+Do not treat it as accepted[^\n]+`task_signoff` in a later turn/u);
   assert.match(read("session-start/SKILL.md"), /\*\*Delivered, awaiting sign-off\.\*\*[^\n]+`details\.md`/u);
@@ -1211,6 +1205,15 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   assert.match(read("using-superpowers-with-desk/SKILL.md"), /`Never call task_signoff\.`[^\n]+always there[^\n]+a child never calls `task_signoff`/u);
   assert.match(read("work-orchestration/SKILL.md"), /re-dispatch it or finish in the root/u);
   assert.match(read("using-desk/SKILL.md"), /A child agent never asks for acceptance or calls task_signoff\./u);
+});
+contract("an investigation that names a fix ends with the line that starts it", () => {
+  const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
+  const style = read("interaction-style");
+  assert.match(style, /recommend a fix or a purchase they haven't approved, end the message with the line that starts it: "Say go and I'll /u);
+  assert.match(style, /Leave the line out when they only wanted to understand something \(section 4\)[^\n]+Go covers what the line names and its routine bookkeeping/u);
+  assert.match(style, /A decision only they can make is not an offer:[^\n]+"Say go and I'll …" line/u);
+  assert.match(read("preflight-actions"), /its last line is the one action you recommend: "Say go and I'll /u);
+  assert.match(read("runtime-symptom-investigation"), /the last line is `Say go and I'll /u);
 });
 contract("the store playbook states the outcome report keys as fact", () => {
   const playbook = text("plugins/desk/docs/factory-store-playbook.md");
@@ -1406,9 +1409,9 @@ contract("a task with no plan routes to writing-plans or brainstorming, never to
   const skill = text("plugins/desk/skills/using-superpowers-with-desk/SKILL.md");
   const rows = skill.split("\n").filter((line) => line.startsWith("| ") && /`superpowers:/u.test(line));
   const rowFor = (skillName) => rows.find((line) => line.includes(`| \`superpowers:${skillName}\``));
-  assert.match(rowFor("brainstorming") ?? "", /No approved design/u);
+  assert.match(rowFor("brainstorming") ?? "", /No approved design or outcome, a new outcome, or a design change that alters scope or undoes something agreed at go/u);
   assert.match(rowFor("writing-plans") ?? "", /\*\*no plan\*\*/u);
-  assert.match(rowFor("writing-plans") ?? "", /task card/u);
+  assert.match(rowFor("writing-plans") ?? "", /task card; `planPath` would be `null`\), or a design change that keeps scope and undoes nothing agreed and is not in the plan yet \(update the existing plan if there is one\)/u);
   assert.match(rowFor("subagent-driven-development") ?? "", /An approved plan.*a subagent tool is available.*did not choose inline/u);
   assert.match(rowFor("executing-plans") ?? "", /^\| An approved plan, and there is no subagent tool or the human chose inline/u);
   assert.match(skill, /never the entry for a task with no plan/u);
@@ -1665,7 +1668,8 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /where a host offers several authorized accounts, a resident balancer reads each account's remaining allowance from the source the host's own usage view reads, moves work to an account with allowance left before the current one runs out[\s\S]*?It changes only the account that pays for inference, never the one that pushes, and only within each account's permitted repositories\./u, "Waiting for children"],
     ["work-orchestration", /Never cap pace, parallelism or the number of active lanes to save money, and never enforce a spending limit by parking work; priorities decide what runs\. A hard limit the host enforces, such as a quota or rate limit that would fail requests, is a separate case: when one is hit, switch to another account or provider where you can, rather than wait it out\. Switch only to an account or provider already authorized for the same task, repository and data, keeping the personal and work routing and the host's controls; a quota or rate error on its own never permits switching identity, tenant or credentials\. Where you can't, run fewer children in parallel near that limit so requests don't fail\. Prefer one child per independent unit, and resume an existing child with its context rather than spawning a fresh one/u, "Waiting for children"],
     ["work-orchestration", /If a repository will let you merge, merge when confident[\s\S]+does not by itself require their approval[\s\S]+unless the repository or platform itself enforces a human approval[\s\S]+exact reviewed head and status and resume after it[\s\S]+prepare the PR, wait for checks, review, merge, deploy, smoke, clean up, and never report completion while the PR remains open/u, "Merging and the terminal state"],
-    ["work-orchestration", /\*\*Walk every flow, end to end\.\*\*[\s\S]+\*\*Give private data a home\.\*\*[\s\S]+phone-size simulator/u, "Product pass"],
+    ["work-orchestration", /\*\*Walk every flow, end to end\.\*\*[\s\S]+\*\*Give private data a home\.\*\*[\s\S]+at phone size, plus iPhone Duo/u, "Product pass"],
+    ["work-orchestration", /\*\*Sit in each seat\*\*[\s\S]+\*\*Draft at least three versions\*\*[\s\S]+\*\*Walk it for real\*\*/u, "Every seat"],
     ["factory-work", /Lean is the starting point for every question about the factory, not a lens applied when the operator asks/u],
     ["factory-work", /Every factory review brief also asks whether the change breaks a Lean principle or the terrarium/u],
     ["curator", /invoke `factory-work` first: lean is the starting point, every factory design and plan carries a "lean reading" section/iu],
@@ -1691,7 +1695,8 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["interaction-style", /Unless recorded standing authority \(above\) names it, an irreversible action affecting shared systems[^\n]+\n- A live shared-state\/configuration mutation that the operator did not ask for/u],
     ["interaction-style", /Treat the operator's ideas as thinking out loud, not settled specs[\s\S]+name what they are missing/u],
     ["interaction-style", /Your own discomfort is not a stop either[\s\S]+reach the same outcome another way in the same turn[\s\S]+A security prompt or other genuine safety signal[\s\S]+is a safeguard, not discomfort: never click through it or route around it on your own judgment[\s\S]+Use another route only when it removes the risk the signal flags/u],
-    ["interaction-style", /The operator delegates outcomes, not steps: after go, when an approach fails, step back and try a different one[\s\S]+a replacement that reverses a decision agreed at go or changes architecture or scope is a stop/u],
+    ["interaction-style", /The operator delegates outcomes, not steps: after go, when an approach fails, step back and try a different one[\s\S]+a replacement that reverses a decision agreed at go or changes scope is a stop under "Ask only when blocked", raised with your recommendation\./u],
+    ["interaction-style", /- A change of scope, or a reversal of something agreed at go\. How the agreed outcome is built is yours, architecture included: when a requirement they stated needs a different design that undoes nothing they agreed[^\n]+their go already covers it, so build it and say what changed\. When you can name a gap between what you built and what they required, close it before you finish, unless closing it meets a stop in this list/u],
     ["interaction-style", /A grant can also authorize a credential harness for test tenants the operator owns[\s\S]+never hand the operator a sign-in[\s\S]+keeps it only in the operating system's credential store[\s\S]+registers a software TOTP authenticator[\s\S]+never covers the operator's own corporate or personal credentials[\s\S]+ever appears in chat, logs, task cards, repositories or screenshots/u],
     ["work-orchestration", /\*\*Keep the root for coordination\.\*\*/u],
     ["work-orchestration", /recorded a model preference for a kind of work/u],
@@ -1731,7 +1736,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /In autopilot or autonomous coordinator and worker runs, never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u, "Waiting for children"],
     ["interaction-style", /before anything goes to them, try many different routes, and keep going when the first ones fail: probe every credential and tool path already on the host unread[\s\S]+COPILOT_GH_ACCOUNT_\*[\s\S]+git credential helpers[\s\S]+carries the exact error from a real attempt, and that error names something only they can do[\s\S]+not to the person\.[\s\S]+Never paste short-lived or expiring auth links[\s\S]+authorization_request=/u],
     ["work-orchestration", /A merge hold on a shared repository[\s\S]+names who lifts it and when\. Whoever lifts it restores everything the hold changed/u, "Merging and the terminal state"],
-    ["using-desk", /Use plain chat, no question forms\. Answer a question; don't act on it\./u],
+    ["using-desk", /Use plain chat, no question forms\. Answer a question, testing safely; don't act on it\./u],
     ["visual-proof", /## Measure what a check can measure\n\nNever check by eye what code can measure[\s\S]+Write the check as code[\s\S]+Look by eye only for what no check can judge/u],
     ["work-orchestration", /Think it through before you ask for go\. Read the actual source material and write the whole plan; for non-trivial, uncertain or risky designs, have an independent reviewer[\s\S]+skip that intermediate review on straightforward, low-risk scoped tasks[\s\S]+Never drip-feed half-plans/u, "Align new work before go"],
     ["work-orchestration", /\*\*A coordinator delegates\.\*\*[\s\S]+real investigation, fixes and builds to lanes[\s\S]+quick direct reads, status checks or tiny inline routing edits \(1–3 calls\)/u, "Parallelize and fast-follow"],

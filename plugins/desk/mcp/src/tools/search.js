@@ -4,12 +4,15 @@
 // engine; these rank by BM25, recency, state and the active-iteration pin (util/rank.js).
 
 import { promises as fs } from "node:fs"
+import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { toDeskPath } from "../util/paths.js"
 import { describeDesk } from "../util/desk-owner.js"
 import { searchRouter } from "../search/files-router.js"
 import { readDesks } from "../desk/read-desks.js"
 import { searchFiles } from "../search/read-files.js"
+import { readableFile } from "../indexer/discover.js"
+import { fileRevision } from "../util/revision.js"
 import { objectInput } from "../util/object-input.js"
 import {
   combineScore,
@@ -32,7 +35,7 @@ export const MAX_LIMIT = 50
 const SNIPPET_MAX_CHARS = 280
 
 // tool_schema_parity.test.js checks the fields used by these tools and their indexed backends.
-export const DESK_SEARCH_FIELDS = ["query", "limit", "filters", "scope", "newest", "desks"]
+export const DESK_SEARCH_FIELDS = ["query", "limit", "filters", "scope", "newest", "desks", "path"]
 export const DESK_RECALL_FIELDS = ["topic", "limit", "scope", "desks"]
 /**
  * Read `<deskRoot>/_meta/featured.md` and return the first track slug listed
@@ -503,7 +506,8 @@ function firstChunkText(row) {
  *   { results: [...], search_mode: "lexical", latency_ms: number, query: string }
  */
 export async function desk_search(context) {
-  const { desks, ...request } = context.input ?? {}
+  const { desks, path: file, ...request } = context.input ?? {}
+  if (file !== undefined) return readWhole(context, desks, file)
   // A JSON-string `filters` would otherwise read as no filters at all.
   if (request.filters != null) request.filters = objectInput(request.filters, {
     tool: "desk_search",
@@ -516,11 +520,30 @@ export async function desk_search(context) {
   return acrossDesks(context, desks, newest ? "timeline" : "lexical", request)
 }
 
+// Who last changed the file, when, and what they changed; nothing when Git has no commit for it.
+function lastChange(root, file) {
+  const log = spawnSync("git", ["-C", root, "log", "-1", "--format=%an%x00%aI%x00", "--patch", "--unified=0", "--no-ext-diff", "--", `:(literal)${file}`], { encoding: "utf8", windowsHide: true, timeout: 10_000 })
+  const [by, at, diff] = String(log.stdout).split("\0")
+  return log.status === 0 && at ? { last_change: { by, at, diff: diff.slice(Math.max(diff.indexOf("\n@@"), 0)).trim() } } : {}
+}
+
+const desksToRead = ({ deskRoot, env, person, statusContext }, desks) => readDesks({ deskRoot, env, person, primary: statusContext?.root?.worktree?.primary, desks })
+
+// One file in full, as a hit names it, with the revision desk_save checks before it replaces the file.
+async function readWhole(context, desks, file) {
+  const { targets } = desksToRead(context, desks)
+  for (const target of targets) {
+    const found = await readableFile(target.path, file, { person: target.person })
+    if (found !== null) return { desk: target.name, path: file, ...(await fileRevision(found)), content: await fs.readFile(found, "utf8"), ...lastChange(target.path, file) }
+  }
+  throw Object.assign(new Error(`desk_search: Pass \`path\` as a search hit names it: no readable Markdown file is at ${JSON.stringify(file)}. Search for its words, or omit \`path\` and \`query\` to list files.`), { code: "desk_search_path_not_found" })
+}
+
 async function acrossDesks(context, desks, kind, input) {
   const started = Date.now()
   const { deskRoot, env, person, statusContext, opts, search, queryRouter, signal } = context
   signal?.throwIfAborted()
-  const { targets, skipped } = readDesks({ deskRoot, env, person, primary: statusContext?.root?.worktree?.primary, desks })
+  const { targets, skipped } = desksToRead(context, desks)
   const current = targets.find(target => target.current && !target.person && !search?.filesOnly)
   const others = targets.filter(target => target !== current)
   const recall = kind === "recall"

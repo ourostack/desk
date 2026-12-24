@@ -113,6 +113,14 @@ test("hostedInstructions skips a missing AGENTS.md, a missing foundation or a mi
   assert.ok(bare.trimEnd().endsWith(DESK_STATUS_LINE))
 })
 
+test("hostedInstructions asks for everyday words, and no GitHub links, only for someone who came by private link", async () => {
+  const { desk, pluginRoot } = await scratchDesk({ agents: null })
+  assert.doesNotMatch(hostedInstructions({ root: desk, pluginRoot }), /private link/u)
+  const text = hostedInstructions({ root: desk, pluginRoot, person: "sam" })
+  assert.match(text, /Leave out GitHub links/u)
+  assert.ok(text.trimEnd().endsWith(DESK_STATUS_LINE))
+})
+
 test("hostedInstructions leaves out an AGENTS.md it cannot read, and takes no paths at all", async () => {
   const { desk, pluginRoot } = await scratchDesk({ agents: null })
   mkdirSync(path.join(desk, "AGENTS.md"))
@@ -316,7 +324,7 @@ test("hostedInstructions names the files a sparse checkout leaves out, and says 
   const { desk, pluginRoot } = await scratchDesk()
   const git = (...args) => spawnSync("git", ["-C", desk, ...args], { encoding: "utf8" })
   git("init", "-q", "-b", "main")
-  const leftOut = /Large files are left out of this hosted copy/u
+  const leftOut = /Some files are left out of this hosted copy/u
   assert.doesNotMatch(hostedInstructions({ root: desk, pluginRoot }), leftOut, "a full checkout has nothing left out")
   assert.equal(git("sparse-checkout", "set", "--no-cone", "/*", "!*.png", "!*.mp4").status, 0)
   mkdirSync(path.join(desk, "track", "job"), { recursive: true })
@@ -325,10 +333,20 @@ test("hostedInstructions names the files a sparse checkout leaves out, and says 
   assert.match(text, /files matching `\*\.png`, `\*\.mp4` are not on disk here/u)
   assert.match(text, /never report it lost, recreate it or remove the reference/u)
   assert.ok(text.trimEnd().endsWith(DESK_STATUS_LINE))
+  assert.equal(git("sparse-checkout", "set", "--no-cone", "/*", "!*.*", "*.md", "/_meta/").status, 0)
+  assert.match(hostedInstructions({ root: desk, pluginRoot }), /files matching `\*\.\*` are not on disk here, except those matching `\*\.md`, `\/_meta\/`\./u)
   assert.equal(git("sparse-checkout", "disable").status, 0)
   assert.doesNotMatch(hostedInstructions({ root: desk, pluginRoot }), leftOut, "a disabled sparse checkout keeps its pattern file but leaves nothing out")
   const bare = (await scratchDesk()).desk
   mkdirSync(path.join(bare, ".git"))
   writeFileSync(path.join(bare, ".git", "config"), "[core]\n\tsparseCheckout = true\n")
   assert.doesNotMatch(hostedInstructions({ root: bare, pluginRoot }), leftOut, "sparse checkout on with no pattern file names nothing")
+})
+
+test("hostedInstructions names the branches that hold writes an earlier hosted Desk could not join to main", async () => {
+  const { desk, pluginRoot } = await scratchDesk()
+  assert.doesNotMatch(hostedInstructions({ root: desk, pluginRoot }), /could not join/u)
+  mkdirSync(path.join(desk, ".git"), { recursive: true })
+  writeFileSync(path.join(desk, ".git", "packed-refs"), `${"a".repeat(40)} refs/remotes/origin/hosted-unpushed-0123456789ab\n${"b".repeat(40)} refs/remotes/origin/main\n`)
+  assert.match(hostedInstructions({ root: desk, pluginRoot }), /safe on GitHub, on `hosted-unpushed-0123456789ab`,/u)
 })

@@ -3,7 +3,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs"
 import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { resolveDeskRootWithSource } from "../util/paths.js"
@@ -235,34 +235,29 @@ export function recoverWorktreePublication({ root, env, save, spawnGit }) {
     for (const commit of [merge, tip]) requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", head, commit, "--", ...scope]).status === 0,
       `Compare the published paths with ${pr.url} and origin/${base}. The merge or default branch differs.`)
   }
-  const lock = path.join(checkout.gitDir, "index.lock")
-  let fd
-  try { fd = openSync(lock, "wx") } catch {
-    requireSafe(false, "Wait for the Git writer to finish, then retry recovery. Desk could not lock the index.")
-  }
-  try {
-    requireSafe(git(["diff", "--cached", "--quiet", "--ignore-submodules=none", head]).status === 0 &&
-      git(["diff", "--quiet", "--ignore-submodules=none"]).status === 0 &&
-      !read(["ls-files", "--others", "--exclude-standard", "-z"]), changed)
+  const checkUnchanged = (...scope) => {
+    for (const args of [["--cached", head], []])
+      requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", ...args, ...scope]).status === 0, changed)
     captureFiles({ root, git, read, paths, expected: checkout.disk })
-    checkLocal()
-    if (previous === parent) requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0, local)
-    requireSafe(read(["rev-parse", "--verify", "HEAD"]) === head && read(["symbolic-ref", "--quiet", "HEAD"]) === ref, local)
-    recordToolCommit(root, process.env, head)
-    try {
-      updateSyncStatus(root, env, { worktree_pr: { branch, base, head, url: pr.url } })
-      clearCheckout({ root, env, save })
-    } catch {
-      requireSafe(false, "The branch already matches the publication. Restore access to Desk’s state folder and retry this recovery command.")
-    }
-    const next = merged || tip !== baseHead
-      ? `For the next change, run git fetch origin and git switch -c <unused-branch> origin/${base}.`
-      : "Continue with the next change on this branch."
-    return `sync-push.js: reconciled ${branch} with ${head} on the ${merged ? "merged" : "open"} pull request ${pr.url}. Nothing was pushed. ${next}`
-  } finally {
-    closeSync(fd)
-    unlinkSync(lock)
   }
+  checkUnchanged()
+  requireSafe(!read(["ls-files", "--others", "--exclude-standard", "-z"]), changed)
+  checkLocal()
+  // Desk takes no lock: Git moves the branch only from the recorded parent, and what another writer did meanwhile is read afterwards.
+  if (previous === parent) requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0, local)
+  requireSafe(read(["rev-parse", "--verify", "HEAD"]) === head && read(["symbolic-ref", "--quiet", "HEAD"]) === ref, local)
+  recordToolCommit(root, process.env, head)
+  checkUnchanged("--", ...paths)
+  try {
+    updateSyncStatus(root, env, { worktree_pr: { branch, base, head, url: pr.url } })
+    clearCheckout({ root, env, save })
+  } catch {
+    requireSafe(false, "The branch already matches the publication. Restore access to Desk’s state folder and retry this recovery command.")
+  }
+  const next = merged || tip !== baseHead
+    ? `For the next change, run git fetch origin and git switch -c <unused-branch> origin/${base}.`
+    : "Continue with the next change on this branch."
+  return `sync-push.js: reconciled ${branch} with ${head} on the ${merged ? "merged" : "open"} pull request ${pr.url}. Nothing was pushed. ${next}`
 }
 
 export async function withWorktreePublication(root, binding, env, invoke) {

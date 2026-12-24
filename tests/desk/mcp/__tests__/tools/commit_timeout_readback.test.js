@@ -15,8 +15,6 @@ import { lesson_add as lessonAdd } from "../../../../../plugins/desk/mcp/src/too
 import { task_create, task_update, stageAndCommitCard } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
-import { frictionFileName } from "../../../../../plugins/desk/mcp/src/desk/friction-rollup.js"
-import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { writeCardCommitted } from "../../../../../plugins/desk/mcp/src/tools/_card-commit.js"
@@ -108,7 +106,8 @@ const cases = [
   },
   {
     name: "friction_add",
-    rel: `_meta/_friction/${frictionFileName("## 2026-05-22 — onboarding hurts\n\nFoo.", { date: today(), title: "onboarding hurts" })}`,
+    // The folder, not the file: its name has the day it is written, which can differ from the day this test file loaded.
+    rel: "_meta/_friction",
     run: (root, spawnGit, schedulePush) => friction_add({ deskRoot: root, input: { body: "## 2026-05-22 — onboarding hurts\n\nFoo." }, spawnGit, schedulePush }),
   },
   {

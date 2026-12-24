@@ -1,6 +1,6 @@
 // Admission work that can block, run on a worker thread so the thread that answers the host never waits for it.
 //
-// Two jobs: "resolve" (the desk root, the session's Crew member, the activation config, the readiness policy and the state branch, all synchronous file reads) and "runtime" (inspecting the offline runtime pack, which hashes and unpacks its archive, and restoring it into the runtime cache, which can wait up to 30 s on another process's publication lock). A runtime job runs in a fresh worker; resolve jobs share one worker that stays up between them (`createResolveRunner`). A result is plain data, and errors come back as plain objects with their code and fields.
+// Two jobs: "resolve" (the desk root, the session's Crew member, the activation config, the readiness policy and the state branch, all synchronous file reads) and "runtime" (inspecting the offline runtime pack, which hashes and unpacks its archive, and restoring it into the runtime cache). A runtime job runs in a fresh worker; resolve jobs share one worker that stays up between them (`createResolveRunner`). A result is plain data, and errors come back as plain objects with their code and fields.
 //
 // The worker imports only dependency-free modules and never loads a native addon: a worker that ended with better-sqlite3 or sqlite-vec loaded on it crashed the whole server (SIGSEGV in the worker's teardown on macOS, 0xC0000005 on Windows). It never imports index.js, which would start Desk inside the worker.
 
@@ -11,8 +11,8 @@ import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { inspectRuntimeDependencyPack, prepareRuntime } from "./bootstrap.js"
 import { localMember } from "../desk/crew-member.js"
 import {
+  resolveSessionDeskRoot,
   resolveStartupActivationContext,
-  resolveStartupDeskRoot,
   resolveStartupReadinessPolicy,
   resolveStartupRuntimeCacheDir,
   resolveStartupSourceIdentity,
@@ -20,17 +20,18 @@ import {
 } from "./startup-resolve.js"
 
 /** The root and activation inputs of one admission attempt. Failures are returned, not thrown: `rootError` stops admission, `activationError` stops it after the root. */
-export function resolveAdmissionInputs({ args, env, cwd, homeDir, injectedReadinessPolicy }) {
-  let root
+export function resolveAdmissionInputs({ args, env = process.env, cwd, homeDir, injectedReadinessPolicy, launchBinding }) {
+  let destination
   try {
-    root = resolveStartupDeskRoot({ args, env, homeDir, cwd })
+    destination = resolveSessionDeskRoot({ args, env, homeDir, cwd, launchBinding })
   } catch (error) {
     return { rootError: serializeError(error) }
   }
+  const { root } = destination
   try {
     const activationStatus = resolveStartupActivationContext({ args, cwd, env, homeDir })
     return {
-      root,
+      ...destination,
       // Who this session writes as in a Crew workspace, from what is on this machine; admission asks GitHub only when this cannot tell.
       member: localMember({ deskRoot: root.root, person: args?.person ?? null, env, ...(homeDir === undefined ? {} : { homeDir }) }),
       activation: {
@@ -89,7 +90,7 @@ export function attachAdmissionWorker(port, data) {
   port[data.persistent === true ? "on" : "once"]("message", (job) => {
     let reply
     try {
-      // A phase goes to the thread that answers the host as soon as it is posted, even while this thread then blocks on a lock wait.
+      // A phase goes to the thread that answers the host as soon as it is posted, even while this thread then blocks on the restore.
       reply = { ok: true, value: runAdmissionJob(job, { onPhase: (phase) => port.postMessage({ phase }) }) }
     } catch (error) {
       reply = { ok: false, error: serializeError(error) }

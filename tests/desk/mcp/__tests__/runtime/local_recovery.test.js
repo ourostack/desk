@@ -79,10 +79,13 @@ async function launch(options) {
 }
 async function recover(root, value = update, extra = [], launcher = launch, operation) {
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
-  return runRecovery({
+  const result = await runRecovery({
     argv: [...args(root, operation), ...extra], env: env(), cwd: root,
     input: input(value), launch: launcher, timeoutMs: 15000,
   })
+  // A session that failed to close fails the test with its own error, not with the code the report gives it.
+  if (result.shutdownError) throw result.shutdownError
+  return result
 }
 
 test("local recovery is a maintained entry point", async () => {

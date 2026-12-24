@@ -186,7 +186,7 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "A runner cycle collecting timed prompts now due and running each schedule's when gate",
+      "when": "A runner cycle collecting timed prompts, checking gates and alerting the owner when a schedule's session is gone",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "schedules.json is not valid JSON or one schedule entry is malformed", "fix": "Correct the schedule the message names against docs/schedules.md and poll again" },
@@ -196,7 +196,7 @@
     {
       "id": "cli:drains schedule ack",
       "group": "drains-schedule",
-      "when": "After a runner hands over a scheduled prompt, to move the schedule's next run on or keep it due",
+      "when": "After a runner tries to deliver a scheduled prompt or an owner alert, to record the result and advance only a delivered prompt",
       "effect": "write",
       "errors": [
         { "code": "missing-flag", "means": "--name or --wake was left out, so the schedule keeps its current state and stays due", "fix": "Run the done command from the wake exactly as schedule poll printed it" }
@@ -205,7 +205,7 @@
     {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
-      "when": "Seeing each timed prompt's next run, last delivery and gate result without moving anything",
+      "when": "Seeing each timed prompt's next run, last delivery and gate result, or how to replace an archived destination",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "A schedule entry in schedules.json is malformed, so no lines were listed", "fix": "Repair that schedule entry, then list the schedules again" },
@@ -244,7 +244,7 @@
     {
       "id": "cli:drains lanes plan",
       "group": "drains-lanes",
-      "when": "A dry run listing which lanes on this host are delivered and could end, and why every other lane is held",
+      "when": "A dry run listing which lanes on this host are finished, by a done card their desk pushed, and could end, and why every other lane is held",
       "effect": "read",
       "errors": [
         { "code": "process-list-failed", "means": "ps refused to list this host's processes, so no lane was judged", "fix": "Run the ps command the message names yourself to see why, then plan again" }
@@ -916,12 +916,12 @@
     {
       "id": "cli:node plugins/desk/skills/pr-surface-hygiene/check-visual-proof.cjs",
       "group": "desk-cli-local-checks",
-      "when": "Before publishing a pull request, to check its body carries a rendered image or a specific No visual change reason",
+      "when": "Before opening a pull request or requesting review, to check its visual proof, nonvisual reason or draft-only note for a result only that PR's CI can produce",
       "effect": "read",
       "errors": [
-        { "code": "no-visual-proof", "means": "The body has neither a hosted inline image nor a specific No visual change reason, so it exits 1.", "fix": "Add a rendered capture as an inline image, or No visual change: followed by a specific reason." },
-        { "code": "visual-change-contradicts-reason", "means": "The change is marked visual (--visual-change yes) but the body says No visual change, so it exits 1.", "fix": "Capture the changed surface with safe data and drop the No visual change line." },
-        { "code": "usage", "means": "The arguments were wrong: no or several of --stdin, --body and --event, a missing file, or a bad --visual-change value; it exits 2.", "fix": "Pass exactly one of --stdin, --body <file> or --event <file>, and --visual-change yes, no or unknown." },
+        { "code": "no-visual-proof", "means": "Proof is missing or a pending note cannot clear this action, so it exits 1.", "fix": "Replace any pending note with an inline capture. Only a qualifying draft may use the PSH-010 note. For nonvisual work give a specific No visual change: reason." },
+        { "code": "visual-change-contradicts-reason", "means": "The change is marked visual (yes or pr-ci-only) but the body says No visual change, so it exits 1.", "fix": "Capture the changed surface with safe data and drop the No visual change line." },
+        { "code": "usage", "means": "A source is missing, arguments conflict or a value is invalid, so it exits 2.", "fix": "Pass one of --stdin, --body <file> or --event <file>, and --visual-change yes, no, unknown or pr-ci-only. Omit --draft with --event; the event supplies draft status." },
         { "code": "bad-event", "means": "The --event file has no pull_request.body, so it exits 2.", "fix": "Pass the pull_request event JSON the workflow received." },
         { "code": "unreadable-input", "means": "The body or event file could not be read or parsed, so it exits 2.", "fix": "Check the file path and that an --event file is valid JSON." }
       ]

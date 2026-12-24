@@ -287,6 +287,7 @@ test("closing a session unsuccessfully cannot leave success-shaped completion", 
   assert.equal(result.exitCode, 2)
   assert.equal(result.report.transport.shutdown, "unknown")
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/u)
+  assert.equal(result.shutdownError.message, "PRIVATE_SHUTDOWN_SENTINEL", "a caller in this process still gets the cause")
 })
 
 test("bootstrap spawn failure is an explicit closed transport", async () => {

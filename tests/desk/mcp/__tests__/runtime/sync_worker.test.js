@@ -368,17 +368,19 @@ test("runPushWorker pushes a real ahead commit, records last_push_at, and preser
   assert.equal(status2.last_push_at, status.last_push_at, "a later no-op must not erase the last recorded push")
 })
 
-test("runPushWorker replays a diverged commit onto the remote and pushes it, and the checkout follows", async () => {
+test("runPushWorker merges diverged commits and the checkout follows", async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   const cloneB = await mkClone(origin, "b", { trackMain: true })
   await writeAndCommit(cloneB, "from-b.md", "b\n", "from b")
   git(cloneB, ["push", "-q", "origin", "main"])
 
   await writeAndCommit(cloneA, "from-a.md", "a\n", "from a") // diverges from origin, but touches a different file
+  const tips = [cloneB, cloneA].map(root => git(root, ["rev-parse", "HEAD"]).trim())
 
   const result = await runPushWorker({ root: cloneA, env: process.env, clock: instantClock })
   assert.deepEqual(result, { result: "ok" })
-  assert.equal(originCommitCount(origin), 3, "seed + from-b + from-a all landed")
+  assert.equal(originCommitCount(origin), 4, "seed, both edits and one merge")
+  assert.equal(git(origin, ["log", "-1", "--format=%P", "main"]).trim(), tips.join(" "))
   assert.equal(git(cloneA, ["rev-parse", "HEAD"]), git(origin, ["rev-parse", "main"]), "the checkout moved to what was pushed")
   assert.equal(existsSync(path.join(cloneA, ".git", "rebase-merge")), false)
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).checkout.state, "caught_up")
@@ -397,7 +399,7 @@ test("runPushWorker keeps both sides of a conflicting Desk card, pushes, and nev
   const result = await runPushWorker({ root: cloneA, env: process.env, clock: instantClock, fileProblem: () => assert.fail("nothing to file") })
   assert.deepEqual(result, { result: "ok" })
   assert.equal(git(origin, ["show", "main:seed.md"]), "seed\nfrom b\nfrom a\n")
-  assert.equal(originCommitCount(origin), 3, "b's edit is still there under a's")
+  assert.equal(originCommitCount(origin), 4, "both edits and their resolution are in the history")
   assert.equal(spawnSync("git", ["-C", cloneA, "status", "--porcelain"], { encoding: "utf8" }).stdout, "")
 })
 

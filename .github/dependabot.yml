@@ -1,0 +1,19 @@
+# Security fixes only: Dependabot opens one pull request for them when GitHub reports an alert. The limit of 0 turns
+# off ordinary version updates, and security fixes ignore it. dependabot-bundle.yml adds the rebuilt package bundle
+# and the changelog note, and ourostack/.github's rearm-merges job merges the labelled pull request once it is green.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories:
+      - /plugins/desk/mcp
+      - /hosted
+      - /ax
+      - /tools/unused-code
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    labels: [merge-when-green]
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]

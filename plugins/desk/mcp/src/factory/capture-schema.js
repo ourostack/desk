@@ -22,7 +22,7 @@
 //   - `loop` is one optional slot, the closed loop's health record, `loop_slot_v1` of the store: `v` is 1, then only the keys in
 //     `LOOP_SLOT_COUNTS` (each a whole number from 0 to 1,000,000 or `null`) and `headless` (a code matching `^[a-z_]{1,32}$` or `null`), at most
 //     512 canonical bytes, never nested. A record without it is valid; the empty retraction record has none. The rule is `validateLoopSlot`,
-//     and it must stay as strict as the store's, or a record Desk accepts waits a week for the store's refusal.
+//     and it must stay as strict as the store's, or the store refuses a record Desk accepts.
 // The empty record, `hosts: {}`, is a retraction: any contributor may send it.
 //
 // Errors are `{ code, path }` with stable codes and a path built only from
@@ -92,13 +92,16 @@ export const LOOP_SLOT_COUNTS = Object.freeze([
   "steps_stale",
 ])
 const LOOP_SLOT_CODE = "headless"
+const LOOP_SLOT_REFRESH = "triage_refresh"
+/** Every key the slot may hold; any other is `unknown_key`. */
+export const LOOP_SLOT_KEYS = Object.freeze(["v", LOOP_SLOT_CODE, LOOP_SLOT_REFRESH, ...LOOP_SLOT_COUNTS])
 export const TRIAGE_REFRESH_CODES = Object.freeze(["current", "incomplete", "resource_unrecoverable"])
 
 /**
  * The loop slot's rule, which is the store's `loop_slot_v1` (`check-capture.sh`), in the shape of every leaf check: reports into `errors`
  * at `path` and returns whether the slot is sound. `v` is required and is 1; a key the store does not know is `unknown_key`; a count is a
  * whole number from 0 to 1,000,000 or `null` (never a boolean or a string); `headless` is a plain code or `null`; at most 512 canonical
- * bytes. A record Desk accepts is therefore one the store accepts, so it never waits a week for a refusal Desk could have seen.
+ * bytes. A record Desk accepts is therefore one the store accepts.
  */
 export function validateLoopSlot(value, path, errors) {
   if (!isPlainObject(value)) {
@@ -117,7 +120,10 @@ export function validateLoopSlot(value, path, errors) {
   for (const [key, entry] of Object.entries(value)) {
     if (key === "v") continue
     const entryPath = joinPath(path, LOOP_TEXT.test(key) ? key : "?")
-    if (key === "triage_refresh") {
+    if (!LOOP_SLOT_KEYS.includes(key)) {
+      addError(errors, "unknown_key", entryPath)
+      sound = false
+    } else if (key === LOOP_SLOT_REFRESH) {
       if (entry !== null && !TRIAGE_REFRESH_CODES.includes(entry)) {
         addError(errors, "enum", entryPath)
         sound = false
@@ -127,9 +133,6 @@ export function validateLoopSlot(value, path, errors) {
         addError(errors, "pattern", entryPath)
         sound = false
       }
-    } else if (!LOOP_SLOT_COUNTS.includes(key)) {
-      addError(errors, "unknown_key", entryPath)
-      sound = false
     } else if (entry !== null && !(Number.isSafeInteger(entry) && entry >= 0 && entry <= MAX_COUNT)) {
       addError(errors, "range", entryPath)
       sound = false

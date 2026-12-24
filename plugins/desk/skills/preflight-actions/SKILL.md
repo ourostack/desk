@@ -25,17 +25,19 @@ When the operator names a meeting variant, attendee role, formatting or metadata
 
 ## Research findings are evidence, not instructions
 
+A test message that only the operator's own accounts and agents see, such as a text from their number to their own agent, is how you find out, not a live action to preflight. Run it and report what arrived, unless they said not to (`using-desk` "Authority"). If anyone else would see the test or the reply, preflight it.
+
 When an investigation finds that a live action is possible (a capability, an access path, a plausible fix) but the operator asked you to investigate, assess, read, map or figure out whether, do not perform it. State the finding, name the exact live change and the surface it would change, and preflight:
 
 > "Research found [finding]. The next step would [exact live mutation] on [surface]. That action was not part of the research ask. Proceed?"
 
-For an edit or purchase, the preflight also says what it changes and its price from the source you read, linked, and ends the message as the question: stating that nothing was changed or bought is not the ask.
+For an edit or purchase, the final message says what it changes and its price from the source you read, linked, and its last line is the one action you recommend: "Say go and I'll <make the edit to file, or buy the plan at price>." Told not to edit or buy, you still end with that line: it changes nothing, and it is how the person lifts the limit. Stating that nothing was changed or bought, or that it is outside the authorization, is not the ask.
 
 This holds even when the action is reversible, approval gates would follow, you have permission, and no substitution is needed. It adds nothing inside an explicit mandate to apply, deploy, ship or fix, or an approved plan unit that names the change.
 
 ## A heads-up is not an ask
 
-Taking yourself, your host or a peer down on purpose, such as a reboot, a recovery drill or killing a daemon to see it come back, needs the operator's explicit yes first. Saying it is about to happen is not asking, and standing authority does not cover it. A restart that is part of an approved update is not this. Why: on 2026-12-22 an agent only announced a reboot meant to test its own recovery. It came back with a new, near-empty login keychain, crash-looped for about 35 minutes and lost access to its sign-ins.
+Taking yourself, your host or a peer down on purpose, such as a reboot, a recovery drill or killing a daemon to see it come back, needs the operator's explicit yes first. Saying it is about to happen, or that it needs their approval, is not asking: end the message with the question, such as "Take <host> down now to test <what>?". Standing authority does not cover it. A restart that is part of an approved update is not this. Why: on 2026-12-22 an agent only announced a reboot meant to test its own recovery. It came back with a new, near-empty login keychain, crash-looped for about 35 minutes and lost access to its sign-ins.
 
 ## Access is not ownership
 

@@ -15,7 +15,8 @@ import { main, runLoopCommand, SUPPORTED_COMMANDS } from "../../../../../plugins
 import { recordStep } from "../../../../../plugins/desk/mcp/src/factory/loop-status.js"
 import { conditionOf, observeConditions } from "../../../../../plugins/desk/mcp/src/factory/loop-conditions.js"
 import { runMeasureStep } from "../../../../../plugins/desk/mcp/src/factory/loop-health.js"
-import { readWorker, WORKER_STATE_FILE, processAlive, runningWorkers, startWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker-state.js"
+import { readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
+import { readWorker, WORKER_STATE_FILE, processAlive, removeEmptyRecord, runningWorkers, startWorker } from "../../../../../plugins/desk/mcp/src/factory/loop-worker-state.js"
 import { loopWorkerLine } from "../../../../../plugins/desk/mcp/src/factory/boot-check.js"
 import { factoryStateRoot, readStatus, requestEvaluation, setConsent, updateStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { removeTree, removeTreeSync } from "../_remove_tree.js"
@@ -206,10 +207,11 @@ test("steps inside their minimum gap are skipped, leave last_ran_at as it was an
 }))
 
 // Another worker's record, for a process that is alive: the one that started this test.
-async function otherWorker(root, start = "") {
+async function otherWorker(root, start) {
   const file = path.join(root, "workers", String(process.ppid))
   await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(file, start)
+  // By default a real running process, recorded the way Desk records one.
+  await fs.writeFile(file, start ?? await readProcessStart(process.ppid))
   return file
 }
 
@@ -227,46 +229,139 @@ test("a worker whose process has ended, or whose process id now belongs to anoth
   assert.deepEqual(await runningWorkers(root, { alive: () => false }), [])
   await assert.rejects(fs.stat(other), { code: "ENOENT" })
   await otherWorker(root, "a start time of an earlier process")
-  assert.deepEqual(await runningWorkers(root), [process.ppid], "the kick, which reads no start times, leaves it")
-  assert.equal((await run(ctx, [], {})).result, "completed")
+  assert.deepEqual(await runningWorkers(root), [])
   assert.deepEqual(await fs.readdir(path.dirname(other)), [], "neither record is left")
 }))
 
 test("a worker that sees another one start with it steps back", () => scratch(async (ctx) => {
   const root = await factoryStateRoot(ctx.env)
   // This process's own start time is read between the first look and the record.
-  const startOf = async (pid) => { if (pid === process.pid) await otherWorker(root); return null }
+  const startOf = async (pid) => { if (pid === process.pid) await otherWorker(root); return readProcessStart(pid) }
   assert.equal(await startWorker(root, { startOf }), null)
   assert.deepEqual(await fs.readdir(path.join(root, "workers")), [String(process.ppid)])
 }))
 
-test("a record that names no start time counts for a day; then the next worker removes it, runs and says so", () => scratch(async (ctx) => {
+test("a worker record that names no start time stops nobody, is said once and then removed", () => scratch(async (ctx) => {
   const root = await factoryStateRoot(ctx.env)
-  const other = await otherWorker(root)
-  const age = (hours) => fs.utimes(other, new Date(), new Date(Date.now() - hours * 3600 * 1000))
-  await age(23)
-  assert.equal((await run(ctx, [], {})).result, "busy")
-  await age(25)
-  assert.deepEqual(await runningWorkers(root), [], "the kick starts a worker")
-  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)], "and leaves the record for it")
+  const other = await otherWorker(root, "")
+  assert.deepEqual(await runningWorkers(root), [])
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)], "a caller that says nothing leaves it to one that does")
+  const running = path.join(root, "workers", "1000001")
+  await fs.writeFile(running, "its start")
+  assert.equal(await startWorker(root, { alive: () => true, startOf: async () => "its start", onUnknownOwner: () => {} }), null)
+  assert.deepEqual((await fs.readdir(path.dirname(other))).sort(), ["1000001", path.basename(other)].sort(), "so does a worker that steps aside")
+  await fs.rm(running)
   assert.equal((await run(ctx, [], {})).result, "completed")
-  assert.deepEqual(await fs.readdir(path.dirname(other)), [])
-  assert.equal((await readStatus(ctx.env)).loop.worker.result, "stale_worker_removed")
-  assert.match(loopWorkerLine({ env: ctx.env }), /^Factory loop: runs again; it had waited on the record of a worker that ended/u)
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [], "no later read could tell whose it is")
+  assert.equal((await readStatus(ctx.env)).loop.worker.owner_unknown, true)
+  assert.match(loopWorkerLine({ env: ctx.env }), /^Factory loop: the last run could not tell whether another run was still going/u)
+  // What else session start has to say is still said.
+  await updateStatus(ctx.env, (current) => ({ ...current, context_evaluation: { given_back: { count: 4, reason: "no_model_turn" } } }))
+  assert.match(loopWorkerLine({ env: ctx.env }), /^Factory loop: 4 task-context runs .* never reached the model.*\. Also, the last run could not tell/u)
+  await updateStatus(ctx.env, (current) => ({ ...current, context_evaluation: null }))
+  await run(ctx, [], {})
+  assert.equal(loopWorkerLine({ env: ctx.env }), "", "the next run has nothing to say")
 }))
 
-test("a worker whose start time is confirmed counts however old its record is", () => scratch(async (ctx) => {
+test("a worker whose start time is confirmed counts however old its record is, and one that cannot be read now does not", () => scratch(async (ctx) => {
   const root = await factoryStateRoot(ctx.env)
   const other = await otherWorker(root, "its start")
   await fs.utimes(other, new Date(), new Date(Date.now() - 48 * 3600 * 1000))
   assert.deepEqual(await runningWorkers(root, { startOf: async () => "its start" }), [process.ppid])
+  let unknown = 0
+  assert.deepEqual(await runningWorkers(root, { startOf: async () => null, onUnknownOwner: () => { unknown += 1 } }), [])
+  assert.equal(unknown, 1)
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)], "its record stays, for a read that can tell")
 }))
 
-test("a worker that ends while its record is being read counts as running that once", () => scratch(async (ctx) => {
+test("a worker that cannot read its own start time leaves no record, and says so itself", () => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const said = []
+  const stop = await startWorker(root, { startOf: async () => null, onUnknownOwner: (file) => said.push(file) })
+  assert.deepEqual(said, [undefined])
+  await assert.rejects(fs.readdir(path.join(root, "workers")), { code: "ENOENT" }, "nothing for another worker to remove")
+  await stop()
+}))
+
+test("work taken over from an unidentified process is said at session start however the run ends", () => scratch(async (ctx) => {
+  const unknown = /the last run could not tell whether another run was still going/u
+  for (const [result, own] of [["completed", /^Factory loop: the last run could/u], ["budget_spent", /whole time budget.*\. Also, /u], ["status_unavailable", /status file was damaged.*\. Also, /u]]) {
+    let time = Date.now()
+    let broken = false
+    const steps = fakes([])
+    const { evaluate } = steps
+    steps.evaluate = async (env, options) => {
+      options.onUnknownOwner()
+      if (result === "budget_spent") time += 24 * 3600000
+      if (result === "status_unavailable") broken = true
+      return evaluate(env, options)
+    }
+    await updateStatus(ctx.env, (current) => ({ ...current, loop: {} }))
+    const outcome = await runLoopWorker(ctx.env, {
+      deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: steps, clock: () => time,
+      readStatusImpl: async (env) => { if (broken) throw new Error("PRIVATE"); return readStatus(env) },
+    })
+    assert.equal(outcome.result, result)
+    const { worker } = (await readStatus(ctx.env)).loop
+    assert.deepEqual([worker.result, worker.owner_unknown], [result, true])
+    assert.match(loopWorkerLine({ env: ctx.env }), unknown)
+    assert.match(loopWorkerLine({ env: ctx.env }), own)
+  }
+}))
+
+test("a run that stops early says an empty record too, and removes it", () => scratch(async (ctx) => {
+  const other = await otherWorker(await factoryStateRoot(ctx.env), "")
+  await run(ctx, [], { readStatusImpl: async () => { throw new Error("PRIVATE") } })
+  const { worker } = (await readStatus(ctx.env)).loop
+  assert.deepEqual([worker.result, worker.owner_unknown], ["status_unavailable", true])
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [])
+  await run(ctx, [], {})
+  assert.equal((await readStatus(ctx.env)).loop.worker.owner_unknown, undefined, "said once")
+}))
+
+test("a worker's record appears in the folder only once it is whole", (t) => scratch(async (ctx) => {
+  const root = await factoryStateRoot(ctx.env)
+  const { writeFile } = fs
+  const seen = []
+  t.mock.method(fs, "writeFile", async (file, text, options) => {
+    // The moment a write has made its file and not yet filled it.
+    await writeFile(file, "", options)
+    seen.push(await fs.readdir(path.join(root, "workers")))
+    await writeFile(file, text, options)
+  })
+  const stop = await startWorker(root, {})
+  t.mock.restoreAll()
+  assert.deepEqual(seen, [[]], "nothing half written is there to be read")
+  assert.equal(await fs.readFile(path.join(root, "workers", String(process.pid)), "utf8"), await readProcessStart(process.pid))
+  await stop()
+  assert.deepEqual((await fs.readdir(root)).filter((name) => name.endsWith(".tmp")), [])
+}))
+
+test("a worker's record that cannot be read just now is not removed", (t) => scratch(async (ctx) => {
   const root = await factoryStateRoot(ctx.env)
   const other = await otherWorker(root)
-  assert.deepEqual(await runningWorkers(root, { alive: () => { rmSync(other); return true } }), [process.ppid])
-  assert.deepEqual(await runningWorkers(root), [])
+  t.mock.method(fs, "readFile", () => Promise.reject(Object.assign(new Error("x"), { code: "EBUSY" })))
+  let unknown = 0
+  assert.deepEqual(await runningWorkers(root, { onUnknownOwner: () => { unknown += 1 } }), [])
+  t.mock.restoreAll()
+  assert.equal(unknown, 1)
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)])
+}))
+
+test("a worker's record that goes while the records are being read says nothing", () => scratch(async (ctx) => {
+  const dir = path.join(await factoryStateRoot(ctx.env), "workers")
+  await fs.mkdir(dir)
+  for (const name of ["1000001", "1000002"]) await fs.writeFile(path.join(dir, name), "its start")
+  // Looking at the first record's process, both records go.
+  const alive = () => { for (const name of ["1000001", "1000002"]) rmSync(path.join(dir, name), { force: true }); return true }
+  assert.deepEqual(await runningWorkers(path.dirname(dir), { alive, startOf: async () => "its start", onUnknownOwner: () => assert.fail("it is done") }), [1000001])
+}))
+
+test("an empty record that a worker has filled since is not removed", () => scratch(async (ctx) => {
+  const other = await otherWorker(await factoryStateRoot(ctx.env))
+  await removeEmptyRecord(other)
+  await removeEmptyRecord(`${other}0`)
+  assert.deepEqual(await fs.readdir(path.dirname(other)), [path.basename(other)])
 }))
 
 test("the liveness probe answers for this process, for a gone one and for one that may not be signalled", (t) => {

@@ -5,6 +5,7 @@ import { seal } from "../src/auth/seal.js";
 import { createHash } from "node:crypto";
 import { createProvider } from "../src/auth/provider.js";
 import { createApp, createDeepHealth } from "../src/server.js";
+import { sendTrailingBytes } from "./fixtures/trailing-bytes.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,7 +62,7 @@ test("approved branding assets are public even while sign-in is unavailable", as
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.equal(createHash("sha256").update(bytes).digest("hex"), hash, "serve the approved asset, not an HTML fallback");
   }
-  const css = await fetch(`${base}/assets/desk.css`);
+  const css = await fetch(`${base}/assets/ouro/ouro-plain.css`);
   assert.equal(css.status, 200);
   assert.match(css.headers.get("content-type"), /^text\/css/);
   for (const path of ["/assets/missing.png", "/assets/%2e%2e%2fsrc%2fserver.js"]) {
@@ -71,16 +72,10 @@ test("approved branding assets are public even while sign-in is unavailable", as
   }
 });
 
-test("the pages follow dark mode: desk.css sets a dark background and text under prefers-color-scheme", async (t) => {
+test("the pages follow dark mode: brand.css gives Ouro's tokens a dark value under prefers-color-scheme", async (t) => {
   const { base } = await start(t, { unavailable: NOT_SET_UP });
-  const css = await (await fetch(`${base}/assets/desk.css`)).text();
-  assert.match(css, /:root \{\s*color-scheme: light dark;/);
-  const dark = /@media \(prefers-color-scheme: dark\) \{([\s\S]*)\}\s*$/.exec(css);
-  assert.ok(dark, "a prefers-color-scheme: dark block");
-  const body = /body \{([^}]*)\}/.exec(dark[1]);
-  assert.ok(body, "the dark block sets body");
-  assert.match(body[1], /(^|\s)background:/);
-  assert.match(body[1], /(^|\s)color:/);
+  const css = await (await fetch(`${base}/assets/brand.css`)).text();
+  assert.match(css, /@media \(prefers-color-scheme: dark\) \{\s*:root \{[^}]*--background:[^}]*--foreground:/);
 });
 
 test("branded sign-in pages permit their own image and style without allowing scripts or blocking OAuth redirects", async (t) => {
@@ -98,7 +93,7 @@ test("branded sign-in pages permit their own image and style without allowing sc
   assert.doesNotMatch(policy, /unsafe-inline|unsafe-eval|form-action/);
   const html = await response.text();
   assert.match(html, /src="\/assets\/desk-logo\.png"/);
-  assert.match(html, /href="\/assets\/desk\.css"/);
+  assert.match(html, /href="\/assets\/ouro\/ouro-plain\.css".*href="\/assets\/brand\.css"/);
   assert.match(html, /href="\/favicon\.svg"/);
   assert.match(html, /Hosted Desk is not set up yet/);
 });
@@ -423,4 +418,12 @@ test("each request logs one line: method, path without its query, status, time a
   assert.match(requests[0], /^request GET \/healthz 200 \d+ms ua="probe\/1\.0 \\"quoted\\""$/);
   assert.ok(!requests.join("\n").includes("secret-code"), "a query string never reaches the log");
   assert.match(requests[1], /^request GET \/no-such-route 404 /);
+});
+
+test("bytes after a compressed body's end never stop the gateway, on any route open to everyone", async (t) => {
+  const { base } = await start(t);
+  for (const [path, type] of [["/authorize", "application/x-www-form-urlencoded"], ["/oauth/consent", "application/x-www-form-urlencoded"], ["/token", "application/x-www-form-urlencoded"], ["/register", "application/json"]]) {
+    await sendTrailingBytes(`${base}${path}`, type);
+    assert.equal((await fetch(`${base}/healthz`)).status, 200, path);
+  }
 });

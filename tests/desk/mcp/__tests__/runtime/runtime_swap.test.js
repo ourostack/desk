@@ -3,18 +3,22 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { EventEmitter } from "node:events"
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import * as path from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
-import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { resolveAdmissionInputs, runInWorker } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { hashCurrentSource, prepareRuntime } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
 import { createRuntimeRefresher, refreshIntervalMs, REFRESH_INTERVAL_MS } from "../../../../../plugins/desk/mcp/src/runtime/runtime-swap.js"
 import { defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
+import { isolatedEnv, makeIsolatedHome } from "../launch/_mcp_handshake.js"
+import { openSession } from "../launch/_mcp_session.js"
+import { git } from "./_admission_fixtures.js"
 
 const require = createRequire(import.meta.url)
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
@@ -244,18 +248,161 @@ test("a fetch or load that fails keeps the serving runtime and says so in runtim
   await finish()
 })
 
+function copyPlugin(dest, version) {
+  mkdirSync(path.join(dest, "mcp"), { recursive: true })
+  writeFileSync(path.join(dest, "plugin.json"), JSON.stringify({ name: "desk", version }))
+  for (const item of ["index.js", "package.json", "package-lock.json", "src", "artifacts"]) {
+    cpSync(path.join(repoRoot, "plugins", "desk", "mcp", item), path.join(dest, "mcp", item), { recursive: true })
+  }
+}
+
+test("a missing root becomes observable only after the staged release loader has settled", { timeout: 60000 }, async () => {
+  const f = await makeIsolatedHome("rs-slow-")
+  const plugin = path.join(f.root, "plugin")
+  copyPlugin(plugin, "3.2.100")
+  const mcp = path.join(plugin, "mcp")
+  const gate = path.join(mcp, "src", "runtime", "gate.js")
+  writeFileSync(gate, "export const started = Promise.withResolvers(), resume = Promise.withResolvers()")
+  appendFileSync(path.join(mcp, "src", "runtime", "newest-release.js"), `
+    import { started, resume } from "./gate.js"
+    started.resolve()
+    await resume.promise
+  `)
+  const { started, resume } = await import(pathToFileURL(gate).href)
+  const { main: stagedMain } = await import(pathToFileURL(path.join(mcp, "index.js")).href)
+  const resolved = Promise.withResolvers()
+  const input = new PassThrough()
+  const handle = await stagedMain({
+    argv: ["--root", path.join(f.root, "missing")], cwd: f.home, homeDir: f.home, env: isolatedEnv(f),
+    input, output: new PassThrough(), stderr: { write: () => true },
+    offload: async job => {
+      const result = await runInWorker(job)
+      resolved.resolve(result)
+      return result
+    },
+  })
+  try {
+    const admission = handle.session.start()
+    await started.promise
+    assert.equal((await resolved.promise).rootError.code, "DESK_ROOT_UNAVAILABLE")
+    // Give the worker reply a full turn to reach status while the loader is still held.
+    await new Promise(setImmediate)
+    const status = payload(await handle.session.callTool({ name: "desk_status", input: { detail: true } }))
+    assert.equal(status.state, "admitting")
+    resume.resolve()
+    await admission
+    assert.equal(handle.admission.snapshot().code, "root_unavailable")
+  } finally {
+    resume.resolve()
+    input.end()
+    await handle.closed
+  }
+})
+
+test("a release loader missing at launch blocks only an unpinned runtime, not root resolution or an admitted mirror", { timeout: 120000 }, async () => {
+  const f = await makeIsolatedHome("rs-pin-")
+  const plugin = path.join(f.root, "plugin")
+  copyPlugin(plugin, "3.2.100")
+  const mcpRoot = path.join(plugin, "mcp")
+  const sourceIdentity = `sha256:${hashCurrentSource(mcpRoot)}`
+  const env = isolatedEnv(f, { DESK: undefined, DESK_AUTO_BOOT: "0" })
+  const prepared = prepareRuntime({ mcpRoot, env, sourceIdentity })
+  removeTreeSync(path.join(mcpRoot, "src", "runtime", "newest-release.js"))
+  const config = path.join(f.root, "activation.json")
+  const desk = path.join(f.root, "late")
+  git(f.desk, "init")
+  git(f.desk, "commit", "--allow-empty", "-m", "empty desk")
+  const server = await openSession({
+    command: process.execPath, args: ["--unhandled-rejections=strict", path.join(mcpRoot, "index.js"), "--root", desk, "--activation-config", config],
+    cwd: f.home, env, timeoutMs: 60000,
+  })
+  try {
+    const first = await server.statusUntil(p => p.state !== "admitting")
+    assert.equal(first.code, "root_unavailable", first.admission.summary)
+    writeFileSync(config, "{")
+    renameSync(f.desk, desk)
+    const invalid = await server.statusUntil(p => p.code !== "root_unavailable" && p.state !== "admitting")
+    assert.equal(invalid.code, "activation_config_invalid", invalid.admission.summary)
+    const binding = { schema_version: 1, desk: { root: desk } }
+    writeFileSync(config, JSON.stringify(binding))
+    const blocked = await server.statusUntil(p => p.code !== "activation_config_invalid" && p.state !== "admitting")
+    assert.equal(blocked.code, "admission_exception")
+    assert.equal(blocked.observed.failure_code, "ERR_MODULE_NOT_FOUND")
+    assert.match(blocked.observed.message, /newest-release\.js/u)
+    assert.equal(blocked.admission.writes, "refused")
+    const refused = await server.call("task_create", { track: "ops", slug: "blocked", title: "Blocked" })
+    assert.equal(refused.isError, true)
+    assert.equal(refused.payload.code, blocked.code)
+    assert.equal(existsSync(path.join(desk, "ops", "blocked", "task.md")), false)
+
+    writeFileSync(config, JSON.stringify({ ...binding, activation: { source_identity: sourceIdentity } }))
+    const ready = await server.statusUntil(p => p.state === "ready", { deadlineMs: 60000 })
+    assert.equal(ready.runtime.source_mirror_path, prepared.sourceMirrorPath)
+    assert.equal(ready.runtime.newest_release, undefined)
+    assert.deepEqual(ready.admission.exceptions, [])
+  } finally {
+    await server.close()
+  }
+})
+
+test("a staged server that loses its plugin while waiting for the desk admits a verified release before allowing writes", { timeout: 180000 }, async () => {
+  const f = await makeIsolatedHome("rs-late-")
+  const plugin = path.join(f.root, "plugins", "sessions", "agency-plugin-test", "root-1", "desk")
+  copyPlugin(plugin, "3.2.100")
+  const release = path.join(f.cache, "ouroboros-skills", "desk", "release-copies", "3.2.101")
+  copyPlugin(release, "3.2.101")
+  const offline = path.join(f.root, "offline.mjs")
+  writeFileSync(offline, `globalThis.fetch = async () => { throw new Error("offline") }`)
+  const desk = path.join(f.root, "late")
+  for (const dir of ["_meta", "_archive"]) mkdirSync(path.join(f.desk, dir))
+  git(f.desk, "init")
+  git(f.desk, "config", "user.name", "Fixture")
+  git(f.desk, "config", "user.email", "fixture@example.invalid")
+  git(f.desk, "commit", "--allow-empty", "-m", "empty desk")
+  const server = await openSession({
+    command: process.execPath, args: ["--import", pathToFileURL(offline).href, path.join(plugin, "mcp", "index.js"), "--root", desk],
+    cwd: f.home, env: isolatedEnv(f, { DESK: undefined, AGENCY_ENGINE: "copilot", DESK_AUTO_BOOT: "0" }), timeoutMs: 60000,
+  })
+  try {
+    await server.statusUntil(p => p.code === "root_unavailable")
+    removeTreeSync(plugin)
+    renameSync(f.desk, desk)
+    const blocked = await server.statusUntil(p => p.state !== "admitting" && p.code !== "root_unavailable")
+    assert.equal(blocked.code, "artifact_integrity_invalid", blocked.admission.summary)
+    assert.equal(blocked.admission.writes, "refused")
+    const doctor = (await server.call("desk_doctor", { format: "full" })).payload
+    assert.equal(doctor.runtime.plugin.version, "3.2.100")
+    assert.equal(doctor.runtime.plugin_manifest, "missing")
+    assert.equal(doctor.runtime.loaded, false)
+    assert.doesNotMatch(doctor.summary, /stays ready|undefined/u)
+    const task = { track: "ops", slug: "first", title: "First task" }
+    const card = path.join(desk, "ops", "first", "task.md")
+    const refused = await server.call("task_create", task)
+    assert.equal(refused.isError, true)
+    assert.equal(refused.payload.code, blocked.code)
+    assert.equal(existsSync(card), false)
+
+    // Only a complete release can replace the missing session plugin.
+    writeFileSync(path.join(release, ".complete.json"), JSON.stringify({ version: "3.2.101" }))
+    const ready = await server.statusUntil(p => p.state === "ready" && p.admission.writes === "available", { deadlineMs: 60000 })
+    assert.equal(ready.runtime.loaded, true)
+    assert.equal(ready.runtime.plugin.version, "3.2.101")
+    assert.equal(ready.runtime.plugin_root, release)
+    assert.equal(ready.runtime.plugin_manifest, undefined)
+    assert.equal(ready.runtime.newest_release.plugin_copy, "3.2.100")
+    const created = await server.call("task_create", task)
+    assert.equal(created.isError, false, JSON.stringify(created.payload))
+    assert.match(git(desk, "show", "HEAD:ops/first/task.md"), /First task/u)
+  } finally {
+    await server.close()
+  }
+})
+
 test("when a live serving copy's plugin directory is pruned, doctor retains its version and runtime refresh heals cleanly without Cannot find module", async () => {
   const base = await mkTempRoot("rs-p-")
   const deskRoot = path.join(base, "d")
   mkdirSync(path.join(deskRoot, "_meta"), { recursive: true })
   mkdirSync(path.join(deskRoot, "_archive"), { recursive: true })
-  const copyPlugin = (dest, version) => {
-    mkdirSync(path.join(dest, "mcp"), { recursive: true })
-    writeFileSync(path.join(dest, "plugin.json"), JSON.stringify({ name: "desk", version }))
-    for (const item of ["index.js", "package.json", "package-lock.json", "src", "artifacts"]) {
-      cpSync(path.join(repoRoot, "plugins", "desk", "mcp", item), path.join(dest, "mcp", item), { recursive: true })
-    }
-  }
   const livePlugin = path.join(base, "plugins", "sessions", "agency-plugin-1", "desk")
   const newerCopy = path.join(base, "c", "ouroboros-skills", "desk", "release-copies", "3.2.1199")
   copyPlugin(livePlugin, "3.2.1198")

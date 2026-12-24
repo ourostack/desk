@@ -330,7 +330,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
         required: ["path", "content"],
         additionalProperties: false,
       },
-      description: "For a client with no filesystem: files to write, then commit with `paths`. A refused entry (outside the desk or write prefix, in .git, .state/ or .github/workflows/, a task card or link) refuses the call before anything is written. Not with `tidy: true`. Required unless `paths` is given.",
+      description: "For a client with no filesystem: files to write, then commit with `paths`. In a Crew, write to your own desk or `_shared/`. A refused entry (outside the desk or write prefix, in .git, .state/ or .github/workflows/, a task card or link) refuses the call before anything is written. Not with `tidy: true`. Required unless `paths` is given.",
     },
     ...REVISION_GUARD,
     message: text("The commit message."),

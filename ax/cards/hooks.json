@@ -187,7 +187,7 @@
     {
       "id": "hook:desk copilot postToolUse copilot-safety-net.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "After Copilot spawns parallel lanes or checks their state: verifies successor replies on get_session, nudges safety-net setup and reconciles cleanup",
+      "when": "After Copilot spawns parallel lanes or checks their state: verifies successor replies on get_session, offers to move affected schedules, nudges safety-net setup and reconciles cleanup",
       "effect": "write",
       "errors": [
         {
@@ -231,7 +231,7 @@
     {
       "id": "hook:desk copilot preToolUse copilot-lane-model.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot's create_session, open_issue_session or open_pr_session runs: checks a successor against its predecessor's usage or fills missing defaults for a new lane",
+      "when": "Before Copilot creates a lane or archives a session: checks a successor against its predecessor's usage, fills missing lane defaults or warns about schedules still using the session",
       "effect": "write",
       "errors": [
         {

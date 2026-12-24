@@ -464,3 +464,9 @@ test("a no-review-required verdict can never carry a published explanation", () 
   value.privacy.reviewer = null
   refuses(value, "inconsistent")
 })
+
+test("the review rules and their number are changed together", () => {
+  const skill = readFileSync(new URL("../../../../../plugins/desk/skills/factory-task-context/SKILL.md", import.meta.url), "utf8").replaceAll("\r\n", "\n")
+  assert.deepEqual([context.CONTEXT_RUBRIC, createHash("sha256").update(skill).digest("hex")], ["1", "3a31e70dd3d5c5549afb1964f319061dd1f1989391cff082238baf45251f6803"],
+    "The review skill changed. If a review could now decide differently, add the next number to RUBRICS in context-schema.js, which has every finished review done again once. Then record the new hash here.")
+})

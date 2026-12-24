@@ -9,7 +9,7 @@ import { isPathContained } from "../util/paths.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
-import { commitFailure, commitRoute } from "../util/route-around.js"
+import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { setTaskArchiveLinks } from "./track-row.js"
 import { stagedArchiveLinks } from "./archive-links.js"
 
@@ -189,6 +189,8 @@ function assertGitState(git) {
       gitBoolean(git.root, "core.symlinks", git.spawnGit) !== git.symlinks)
     throw Object.assign(new Error("task_archive: Run it again: Git mode/type policy changed after preflight"), { code: "task_archive_git_mode_type_policy_changed" })
 }
+const byPath = entries => new Map(entries.map(entry => [entry.path, entry]))
+const entryLines = entries => [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
 function entriesAgree(entries, expected) {
   return entries.every((entry) =>
     entry.stage === "0" && expected.get(entry.path)?.sha === entry.sha && expected.get(entry.path)?.mode === entry.mode)
@@ -210,13 +212,38 @@ function differsRoute(git, paths, message) {
 function admittedRoute(git, paths, expected, message) {
   const branch = git.spawnGit("git", ["-C", git.root, "symbolic-ref", "--short", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
-  const capture = name && git.head ? { before: git.head, branch: name, expected: [...expected].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort() } : null
+  const capture = name && git.head ? { before: git.head, branch: name, expected: entryLines(expected) } : null
   return commitRoute({ root: git.root, paths, message, readback: "absent", deskRoot: git.deskRoot, capture })
+}
+// A writer can stage a file between the last two index reads. Hold Git's lock across one final comparison and the replacement.
+// Git updates a copy of the current index, so even unrelated work staged during preflight survives.
+async function stageRetry(git, before, update) {
+  // Ask Git itself: GIT_INDEX_FILE can select a different index even in a plain checkout.
+  const args = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
+  const index = gitOutput(args, git.spawnGit("git", ["-C", git.root, ...args],
+    { windowsHide: true, encoding: "utf8", timeout: 10000 })).replace(/\r?\n$/u, "")
+  if (!path.isAbsolute(index)) return null
+  const lock = `${index}.lock`
+  const handle = await fs.open(lock, "wx")
+  let installed = false
+  try {
+    await handle.close()
+    if (!indexMatches(indexEntries(git.root, git.scope, git.spawnGit), before)) return null
+    await fs.copyFile(index, lock)
+    const result = update({ ...process.env, GIT_INDEX_FILE: lock })
+    if (result.status === 0) {
+      await fs.rename(lock, index)
+      installed = true
+    }
+    return result
+  } finally {
+    if (!installed) await fs.unlink(lock)
+  }
 }
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every
 // entry in `expected` goes in as admitted. No `git add` runs, so a tracked file a .gitignore pattern matches moves like any other.
 // `files` can be tens of thousands, too many for a command line, so Git is given the paths that hold them (`git.scope`) instead.
-async function publishExpected(git, files, expected, message, move) {
+async function publishExpected(git, files, expected, message, move, before) {
   assertGitState(git)
   const paths = git.scope
   const none = "0".repeat([...expected.values()][0].sha.length)
@@ -224,8 +251,10 @@ async function publishExpected(git, files, expected, message, move) {
     const entry = expected.get(file)
     return entry ? `${entry.mode} ${entry.sha}\t${file}\0` : `0 ${none}\t${file}\0`
   }).join("")
-  const updated = git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
-    { windowsHide: true, encoding: "utf8", timeout: 10000, input })
+  const update = env => git.spawnGit("git", ["-C", git.root, "update-index", "-z", "--index-info"],
+    { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
+  const updated = before ? await stageRetry(git, before, update).catch(error => ({ status: 1, stderr: error.message })) : update()
+  if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
   if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
   git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
@@ -238,7 +267,8 @@ async function publishExpected(git, files, expected, message, move) {
   const target = defaultBranchForPublication(git.root, git.spawnGit)
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
-    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit, keepLocal: true, requireUnchanged: true, cardBase: String(git.head) })
+    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit,
+      keepLocal: true, requireUnchanged: true, cardBase: String(git.head), expectedEntries: entryLines(expected) })
     if (!published.ok) return commitFailure({ root: git.root, paths, message, committed: published, deskRoot: git.deskRoot })
     git.published = {
       commit: published.commit,
@@ -265,7 +295,7 @@ async function matchingLogRetry(git, move) {
         operationAnswer(spawnGit, root)) return null
     const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
     await retry.atUse()
-    if (retry.git.head !== current || retry.git.branch !== git.branch) return null
+    if (!retry.stagedRelocation || retry.git.head !== current || retry.git.branch !== git.branch) return null
     return { head: current, branch: git.branch, log, paths: retry.git.scope, track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
   } catch {
     return null
@@ -323,14 +353,19 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: the task folder's index state is unavailable; nothing was moved"), { code: "task_archive_source_index_state_is_unavailable" })
     if (entries.some((entry) => entry.stage !== "0" || entry.mode === "160000"))
       throw Object.assign(new Error("task_archive: Remove the unsupported entry from the task folder, then run it again: source index conflicts/submodules cannot be admitted; nothing was moved"), { code: "task_archive_source_index_conflicts_submodules_cannot" })
-    const baseline = new Map(headEntries(git, srcDir).map((entry) => [entry.path, entry]))
-    sourceIndex = new Map(entries.map((entry) => [entry.path, entry]))
-    if (relocated && entries.length === 0 && baseline.size > 0) {
-      destinationIndex = new Map([...baseline].map(([file, entry]) =>
+    const baseline = byPath(headEntries(git, srcDir))
+    sourceIndex = byPath(entries)
+    if (relocated) {
+      stagedRelocation = entries.length === 0
+      if (!baseline.size || (!stagedRelocation && !indexMatches(entries, baseline)))
+        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
+      const moved = new Map([...baseline].map(([file, entry]) =>
         [`${destination}${file.slice(source.length)}`, entry]))
-      if (!stagedDestinationMatches())
-        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted staged move does not exactly match the source HEAD; preserve the index and archive before retrying"), { code: "task_archive_the_interrupted_staged_move_does" })
-      stagedRelocation = true
+      // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
+      const published = headEntries(git, archiveDir)
+      destinationIndex = stagedRelocation ? moved : byPath(published)
+      if (!entriesAgree(published, moved) || !destinationIndexMatches())
+        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: archived entries must match the source in HEAD and the move must be fully staged or fully unstaged"), { code: "task_archive_the_interrupted_staged_move_does" })
     } else destinationVacant(git, archiveDir)
     originals = stagedRelocation ? baseline : sourceIndex
     tracked = [...originals.keys()]
@@ -348,9 +383,6 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved"), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
-      if (!stagedRelocation && (entries.length === 0 || entries.length !== baseline.size ||
-          entries.some((entry) => baseline.get(entry.path)?.sha !== entry.sha || baseline.get(entry.path)?.mode !== entry.mode)))
-        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
       const hashRelocated = relocatedHasher(git, baseline)
       let verified = 0
       for (const [key, entry] of snapshot) {
@@ -375,7 +407,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       if (changes.some((file) => file !== card && !ignoredNames.has(file.slice(source.length + 1))))
         throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: dirty, staged, or untracked companion bytes cannot be adopted; nothing was moved"), { code: "task_archive_dirty_staged_or_untracked_companion" })
     }
-    if (stagedRelocation && trackFile) {
+    // A completed link rewrite leaves no work for the disk-based planner. Derive it from HEAD even when the index was restored.
+    if (relocated && trackFile && (stagedRelocation || !trackPlan)) {
       const key = gitPath(git, trackFile)
       const held = headEntries(git, trackFile)
       if (held.length === 1 && ["100644", "100755"].includes(held[0].mode)) {
@@ -383,12 +416,16 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const after = setTaskArchiveLinks(before, slug)
         if (after !== null) {
           const stat = await fs.lstat(trackFile)
-          const expected = { mode: held[0].mode, sha: cleanHash(git, trackFile, Buffer.from(after)), path: key, stage: "0" }
-          if (!stat.isFile() || gitMode({ kind: "file", mode: stat.mode & 0o777 }, held[0], git) !== held[0].mode ||
-              await fs.readFile(trackFile, "utf8") !== after ||
+          const written = stat.isFile() && await fs.readFile(trackFile, "utf8")
+          const sha = cleanHash(git, trackFile, Buffer.from(after))
+          const expected = stagedRelocation ? { ...held[0], sha } : held[0]
+          // Allow only line-ending differences that Git also normalizes. Keep the actual bytes for the later disk checks.
+          if (!written || gitMode({ kind: "file", mode: stat.mode & 0o777 }, held[0], git) !== held[0].mode ||
+              written.replaceAll("\r\n", "\n") !== after.replaceAll("\r\n", "\n") ||
+              (written !== after && cleanHash(git, trackFile, Buffer.from(written)) !== sha) ||
               !indexMatches(indexEntries(git.root, [key], spawnGit), new Map([[key, expected]])))
             throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted track link update differs from its source HEAD; outside edits were retained"), { code: "task_archive_the_interrupted_track_link_update" })
-          trackPlan = { file: trackFile, before: after, after }
+          trackPlan = { file: trackFile, before: written, after: written }
           trackEntry = expected
           recoveredTrack = true
         }
@@ -412,7 +449,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const held = indexEntries(git.root, [gitPath(git, track.file)], spawnGit)
       if (held === null || held.length !== 1 || held[0].stage !== "0" || !["100644", "100755"].includes(held[0].mode))
         throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: the track's regular Git file state could not be qualified"), { code: "task_archive_the_track_s_regular_git" })
-      if (recoveredTrack && !indexMatches(held, new Map([[trackEntry.path, trackEntry]])))
+      if (relocated && !indexMatches(held, byPath(recoveredTrack ? [trackEntry] : headEntries(git, track.file))))
         throw Object.assign(new Error("task_archive: Run it again: interrupted track index changed during preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_track_index_changed_during" })
       trackEntry = held[0]
     }
@@ -423,33 +460,34 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     if (identity(stat) !== track.identity || !Buffer.from(await fs.readFile(track.file)).equals(Buffer.from(track.before)))
       throw Object.assign(new Error("task_archive: Run it again: the track changed after preflight; outside edits were retained"), { code: "task_archive_the_track_changed_after_preflight" })
   }
+  async function assertOtherPathAbsent() {
+    if (await present(relocated ? srcDir : archiveDir))
+      throw Object.assign(new Error("task_archive: Run it again: the other archive path appeared before publication"), { code: "task_archive_the_other_archive_path_appeared" })
+  }
   function assertSourceIndex() {
     if (!indexMatches(indexEntries(git.root, [gitPath(git, srcDir)], spawnGit), sourceIndex))
       throw Object.assign(new Error("task_archive: Run it again: source index changed after preflight; outside staged bytes were retained"), { code: "task_archive_source_index_changed_after_preflight" })
   }
-  // Another writer can commit part of the move (such as log.md). HEAD may hold a matching subset, but the stage must hold the entire move.
-  function stagedDestinationMatches() {
-    return entriesAgree(headEntries(git, archiveDir), destinationIndex) &&
-      indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex)
+  function destinationIndexMatches() {
+    return indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex)
   }
   function assertDestinationIndex() {
-    if (!stagedRelocation) return destinationVacant(git, archiveDir)
-    if (!stagedDestinationMatches())
+    if (!relocated) return destinationVacant(git, archiveDir)
+    if (!destinationIndexMatches())
       throw Object.assign(new Error("task_archive: Run it again: interrupted destination index changed after preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_destination_index_changed_after" })
     if (track && !indexMatches(indexEntries(git.root, [gitPath(git, track.file)], spawnGit),
       new Map([[trackEntry.path, trackEntry]])))
       throw Object.assign(new Error("task_archive: Run it again: interrupted track index changed after preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_track_index_changed_after" })
   }
   return {
-    git, snapshot, fence, trackPlan,
+    git, snapshot, fence, trackPlan: recoveredTrack ? null : trackPlan, stagedRelocation,
     stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
     async atUse() {
       await fence.assert()
       await assertTrack()
       if (!sameTree(await tree(relocated ? archiveDir : srcDir), snapshot))
         throw Object.assign(new Error("task_archive: Run it again: source changed after preflight"), { code: "task_archive_source_changed_after_preflight" })
-      if (await present(relocated ? srcDir : archiveDir))
-        throw Object.assign(new Error("task_archive: Run it again: the other archive path appeared before publication"), { code: "task_archive_the_other_archive_path_appeared" })
+      await assertOtherPathAbsent()
       if (git) {
         assertDestinationIndex()
         assertSourceIndex()
@@ -503,8 +541,6 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           !(await fs.readFile(track.file)).equals(Buffer.from(track.after))))
         throw Object.assign(new Error("task_archive: Run it again: track changed before publication"), { code: "task_archive_track_changed_before_publication" })
       if (!git) return undefined
-      assertDestinationIndex()
-      assertSourceIndex()
       const expected = new Map()
       const source = gitPath(git, srcDir)
       const destination = gitPath(git, archiveDir)
@@ -519,8 +555,13 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       for (const [key, entry] of inbound) expected.set(key, { sha: cleanHash(git, entry.file, Buffer.from(entry.after)), mode: entry.mode })
       if (track) expected.set(gitPath(git, track.file),
         { sha: cleanHash(git, track.file, Buffer.from(track.after)), mode: gitMode({ kind: "file", mode: track.mode }, trackEntry, git) })
+      if (relocated) await assertOtherPathAbsent()
+      assertDestinationIndex()
+      assertSourceIndex()
+      const before = relocated ? new Map([...sourceIndex, ...destinationIndex]) : null
+      if (before && track) before.set(trackEntry.path, trackEntry)
       return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message,
-        relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug })
+        relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug }, before)
     },
   }
 }

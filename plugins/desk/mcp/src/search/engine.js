@@ -47,21 +47,22 @@ function tidyRepository(root) {
   })
 }
 
-// SQLite can wait for disk when switching a new index to WAL and when the last connection checkpoints it.
-// A short-lived connection takes those two turns off the answering thread. Never recreate a missing file on close.
+// The first schema writes can stall the answering thread even after the switch to WAL.
+// Keep the worker's connection open through handoff so the last close also checkpoints off-thread.
 const JOURNAL_SOURCE = `
-  const { parentPort, workerData: { sqlite, file, opening, identity } } = require("node:worker_threads")
+  const { parentPort, workerData: { sqlite, init, file, deskRoot, identity } } = require("node:worker_threads")
+  const opening = deskRoot !== undefined
   const stillOurs = () => {
     const stat = require("node:fs").statSync(file, { bigint: true, throwIfNoEntry: false })
     return stat && [stat.dev, stat.ino].join(":") === identity
   }
-  import(sqlite).then(({ default: Database }) => {
-    if (opening) require("node:fs").mkdirSync(require("node:path").dirname(file), { recursive: true })
-    else if (!stillOurs()) return
-    const db = new Database(opening ? file : require("node:url").pathToFileURL(file).href + "?mode=rw")
+  import(opening ? init : sqlite).then(({ openDb, default: Database }) => {
+    if (!opening && !stillOurs()) return
+    const db = opening
+      ? openDb(deskRoot, { dbPath: file, failFast: true })
+      : new Database(require("node:url").pathToFileURL(file).href + "?mode=rw")
     try {
-      if (opening) db.pragma("journal_mode = WAL")
-      else {
+      if (!opening) {
         if (!stillOurs()) return db.close()
         db.prepare("PRAGMA schema_version").get()
       }
@@ -74,11 +75,16 @@ const JOURNAL_SOURCE = `
   })
 `
 
-async function withIndexJournal(file, opening, operation, identity) {
+async function withIndexJournal(file, operation, { deskRoot, identity }) {
   let workerExited
   const release = await new Promise((resolve, reject) => {
     const worker = new Worker(JOURNAL_SOURCE, {
-      eval: true, workerData: { file, opening, identity, sqlite: new URL("../db/sqlite.js", import.meta.url).href },
+      eval: true,
+      workerData: {
+        file, deskRoot, identity,
+        init: new URL("../db/init.js", import.meta.url).href,
+        sqlite: new URL("../db/sqlite.js", import.meta.url).href,
+      },
     })
     workerExited = new Promise(done => worker.once("exit", done))
     worker.once("error", reject)
@@ -319,7 +325,7 @@ export function createSearchEngine(options) {
         const generation = recoveryGeneration
         // A busy index or a full disk leaves what is stored sound; after any other failure every file is read again.
         const reread = rereadAll || (restoring && !/^SQLITE_(?:BUSY|LOCKED|FULL)/u.test(indexFailure))
-        const index = db === null && !inMemory && !existsSync(indexFile) ? await withIndexJournal(indexFile, true, ensureDb) : ensureDb()
+        const index = db === null && !inMemory && !existsSync(indexFile) ? await withIndexJournal(indexFile, ensureDb, { deskRoot }) : ensureDb()
         await rebuildIndex(deskRoot, {
           db: index, tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, ...(scanAll || reread ? {} : { changed: files }),
         })
@@ -603,7 +609,7 @@ export function createSearchEngine(options) {
             const retiring = db
             db = null
             if (inMemory) closeDb(retiring)
-            else await withIndexJournal(indexFile, false, () => closeDb(retiring), openedFile)
+            else await withIndexJournal(indexFile, () => closeDb(retiring), { identity: openedFile })
           }
         } finally {
           model = null

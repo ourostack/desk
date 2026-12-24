@@ -484,7 +484,7 @@ const result = (state, cost_usd = null, detail = null) => ({ state, cost_usd, de
  * already-computed `probeSignIn` result; the environment is checked first
  * whatever it says, and an unknown state counts as `sign_in_unknown`. Without
  * it the runner probes. `onChild(pid)` and `onChildExit(pid)` report each
- * child it starts (the probe's too), for the caller's lock file.
+ * child it starts (the probe's too).
  */
 export async function runHeadless({
   env,

@@ -123,7 +123,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * could; `card` names a live task card (`<track>/<slug>`) that is `paths[0]`, which the card guard lets in only through
  * task_update. Its route is finished from Desk's record of the change when `captureId` names one (see capture-record.js), and
  * held otherwise. So is any change with too many entries for a command line, which this records itself. `deskRoot` is the root a successful call hands `schedulePush`; the publish step uses exactly
- * it, never a nested `root`, because the push worker's lock and delivery state are keyed by it (R6), and Desk tool steps name
+ * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
 export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null }) {
@@ -172,13 +172,18 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   // proof, and later bytes may be another session's. The route reads, stops and says so; it never commits, saves, updates a
   // card or publishes. The next write of the same thing commits it through the tool, with every protection the tool has.
   const look = { step: `Read what these paths hold beyond HEAD, and the last commit that touched them. ${READS_ONLY}`, argv: [["git", "-C", root, "diff", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%H %s", "--", ...paths]] }
+  if (message.startsWith("task_archive: ")) {
+    // An archived log can match HEAD on disk while another writer has staged different bytes.
+    look.step = `Compare the index and working tree with HEAD separately, then read the last commit that touched these paths. ${READS_ONLY}`
+    look.argv.unshift(["git", "-C", root, "diff", "--cached", "HEAD", "--", ...paths])
+  }
   const what = card === null ? "the same write" : `a task_update for ${card}`
   return {
     summary: readback === "absent"
       ? "Desk's commit did not happen, and Desk could not capture the exact change, so no step here can commit it safely. Read where the paths stand, change nothing, and report."
       : "Desk cannot tell whether its commit landed, and it could not capture the exact change before dispatching it, so no step here can commit it safely. Read where the paths stand, change nothing, and report.",
     steps: [look, { step: `Stop here: change nothing, and report what step 1 showed together with the tool's failure. Whatever it shows is not proof that this call's change is or is not committed, and it may be another session's work. Once the tool's failure is fixed, ${what} commits the change through Desk, with every protection the tool has.` }],
-    committed_locally_when: { argv: [["git", "-C", root, "diff", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%H %s", "--", ...paths]], expect: "no read here proves this call's commit: Desk did not capture the change, so report what these show and let a person or the next write settle it" },
+    committed_locally_when: { argv: look.argv, expect: "no read here proves this call's commit: Desk did not capture the change, so report what these show and let a person or the next write settle it" },
     held: true,
   }
 }
@@ -231,7 +236,11 @@ export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
   if (kind === UNFINISHED.PULL_REQUEST) return `The change is on a pull request that has not merged: run ${where}.steps now, in order, then read back that it merged.`
   if (kind === UNFINISHED.UNOPENED_CARD) return `The lesson is recorded but its improvement card isn't written yet: run ${where}.steps now, in order, then read back that the card is open.`
   if (kind === UNFINISHED.UNPUBLISHED) return `The change was not published: no pull request for it has opened. Run ${where}.steps now, in order, then read back that it landed.`
-  if (route.held) return `The change is on disk but not committed, and Desk will not finish it from here: read back with ${where}.steps step 1 (it only reads), then report its JSON together with the tool's failure.`
+  if (route.held) {
+    const first = route.steps[0].argv[0]
+    const output = (Array.isArray(first) ? first[0] : first) === "git" ? "the Git output" : "its JSON"
+    return `The change is on disk but not committed, and Desk will not finish it from here: read back with ${where}.steps step 1 (it only reads), then report ${output} together with the tool's failure.`
+  }
   return `The change is on disk but not committed or on the remote yet: run ${where}.steps now, in order, then read back the remote.`
 }
 

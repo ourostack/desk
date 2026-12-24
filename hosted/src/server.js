@@ -101,7 +101,7 @@ export function createApp({ provider, relay, githubCallback, issuer, resource, u
     });
     next();
   });
-  app.use("/assets", express.static(PUBLIC_DIR, {
+  app.use("/assets", express.static(`${PUBLIC_DIR}assets`, {
     index: false,
     dotfiles: "deny",
     maxAge: "1h",

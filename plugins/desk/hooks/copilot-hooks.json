@@ -34,7 +34,7 @@
     "preToolUse": [
       {
         "type": "command",
-        "matcher": "create_session|open_issue_session|open_pr_session",
+        "matcher": "create_session|open_issue_session|open_pr_session|archive_session",
         "bash": "node \"${PLUGIN_ROOT}/hooks/copilot-lane-model.cjs\"",
         "powershell": "node \"${PLUGIN_ROOT}/hooks/copilot-lane-model.cjs\"",
         "timeoutSec": 5

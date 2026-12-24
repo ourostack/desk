@@ -143,7 +143,9 @@ test("the Desk adapter reads existing state and selects one provider entry", () 
   assert.match(text, /Pass: task path, design\/plan\/progress pointers, authority and endpoint\./u)
   assert.match(text, /Return: selected provider entry and mapped context\./u)
   for (const [condition, entry] of [
-    ["new/material design", "superpowers:brainstorming"],
+    ["a new outcome's design or a design change outside the go", "superpowers:brainstorming"],
+    ["a design change that alters scope or undoes something agreed at go", "superpowers:brainstorming"],
+    ["a design change that keeps scope and undoes nothing agreed", "superpowers:writing-plans"],
     ["approved unplanned design", "superpowers:writing-plans"],
     ["this approved plan", "superpowers:subagent-driven-development"],
     ["same ready-set sequential fallback", "superpowers:executing-plans"],
@@ -151,6 +153,10 @@ test("the Desk adapter reads existing state and selects one provider entry", () 
     assert.ok(text.includes(entry), `the adapter must name ${entry}`)
     assert.ok(text.includes(condition), `the adapter must state the ${entry} condition: ${condition}`)
   }
+})
+
+test("a missing design or planning skill does not stop approved work", () => {
+  assert.match(read(adapter), /If `superpowers:brainstorming` or `superpowers:writing-plans` is missing, work the go covers does not stop: write the design or plan yourself, get it the review it still needs, say so, and carry on\. If `superpowers:requesting-code-review` or a review launcher is missing, follow `independent-review`: unless it rules that out, the main agent briefs a fresh subagent that didn't write the change\. An approval the operator kept for themselves still applies\./u)
 })
 
 test("the Desk adapter maps existing artifacts instead of creating a second lifecycle tree", () => {
@@ -221,7 +227,7 @@ test("the independent-review skill ships with valid named frontmatter", () => {
 test("the adapter preserves prior approval, delegation, alpha endpoint and a single remediation owner", () => {
   const contract = read(adapter)
   for (const invariant of [
-    "Prior approval remains valid; do not reopen it without a scope change.",
+    "Prior approval remains valid; do not reopen it unless scope changes or something agreed at go must be undone.",
     "Delegation remains limited by the recorded authority.",
     "An intentional alpha or PR-only delivery endpoint does not authorize main promotion.",
     "One implementation owner handles all remediation and re-review findings.",

@@ -359,6 +359,9 @@ function main() {
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
     /Never improve one by shifting avoidable work onto the other/u,
+    // 2026-12-22: given 13 to 14 hours for a plan, a session called it finished after one, with nothing in it tried, and two later checks
+    // agreed. In fresh-agent trials without this sentence neither the worker nor the checker went on; with it both did, and finished work still ended.
+    /Given hours, work called finished, yours or one you check on, isn't while something it rests on is untried: try it for real, fix what fails, then stop\./u,
   ]);
 
   // Pressure-tested 2026-11-09: without this section, fresh agents led status with "on track" meaning the ship date, handed the
@@ -371,7 +374,16 @@ function main() {
     "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.",
   ]);
   assert.match(section(skill, "Authority"), /Deploy, sign in and merge yourself \(`interaction-style` "Fix the tooling"\)/u);
-  assert.match(section(skill, "Authority"), /before asking them to act, every route \(tokens, profiles, auth flows, machines, peers, vault, KVM\) has failed; the ask carries the exact error only they can clear\. Verify child claims; never paste expiring auth URLs/u);
+  // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
+  // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
+  assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
+    "Before asking them to act (test, click, send, sign in) or saying \"unverified\", try every route (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and exact error. As them, message others, spend, delete or use their secrets only on explicit ask.",
+  ]);
+  assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
+  assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
+  assert.match(owned("preflight-actions"), /A test message that only the operator's own accounts and agents see[^\n]+If anyone else would see the test or the reply, preflight it\./u);
+  assert.match(owned("operator-voice-comments"), /A test message that only the operator's own accounts and agents see, reply included, needs no approval unless they said not to send/u);
+  assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
   assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
   assert.match(section(skill, "Authority"), /ship each small change live as you go \(`work-orchestration`\)/u);
@@ -496,8 +508,7 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Cite every factual claim"), "using-desk Cite every factual claim", [
-    "Every factual claim to a human or an agent",
-    "drafts included",
+    "Every factual claim, drafts included,",
     "inline link to its primary source and the why behind any number",
     "labeled inference or unverified",
     "`evidence-discipline`",

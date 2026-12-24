@@ -15,9 +15,12 @@ function bashPath() {
     path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe"),
     path.join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Git", "bin", "bash.exe"),
   ]
+  const installed = () => candidates.find((file) => fs.existsSync(file))
+  gitBash = installed()
+  if (gitBash !== undefined) return gitBash
   const where = spawnSync("where.exe", ["git.exe"], { encoding: "utf8", windowsHide: true })
   if (where.status === 0) for (const line of where.stdout.split(/\r?\n/u).filter(Boolean)) candidates.push(path.join(path.dirname(path.dirname(line)), "bin", "bash.exe"))
-  gitBash = candidates.find((file) => fs.existsSync(file)) ?? "bash"
+  gitBash = installed() ?? "bash"
   return gitBash
 }
 
@@ -54,10 +57,11 @@ export function hookEntries({ host, pluginRoot, manifestPath, event }) {
 /** Run one hook command. Resolves to { code, stdout, stderr, ms, timedOut }. */
 export function runHook({ command, shell, timeoutMs }, { env, cwd, payload }) {
   return new Promise((resolve) => {
-    const started = performance.now()
+    // Finding the shell can block for seconds and is the tester's own work, so the hook's clock starts after it.
     const [file, args] = shell === "powershell"
       ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]]
       : [bashPath(), ["-c", command]]
+    const started = performance.now()
     const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
     let stdout = ""
     let stderr = ""
@@ -68,7 +72,8 @@ export function runHook({ command, shell, timeoutMs }, { env, cwd, payload }) {
     child.on("error", (error) => { stderr += `spawn error: ${error.message}` })
     child.on("close", (code) => {
       clearTimeout(timer)
-      resolve({ code, stdout, stderr, ms: performance.now() - started, timedOut, overBudget: performance.now() - started > timeoutMs })
+      const ms = performance.now() - started
+      resolve({ code, stdout, stderr, ms, timedOut, overBudget: ms > timeoutMs })
     })
     child.stdin.on("error", () => {})
     child.stdin.end(payload === undefined ? "" : typeof payload === "string" ? payload : JSON.stringify(payload))
@@ -76,13 +81,76 @@ export function runHook({ command, shell, timeoutMs }, { env, cwd, payload }) {
 }
 
 /** The context text a hook handed the host, in either host's output shape. */
-export function hookContext(stdout) {
+export function hookContext(stdout, { jsonOnly = false } = {}) {
   const text = stdout.trim()
   if (text === "") return ""
   try {
     const parsed = JSON.parse(text)
     return parsed.hookSpecificOutput?.additionalContext ?? parsed.additionalContext ?? parsed.additional_context ?? ""
   } catch {
+    if (jsonOnly) throw new Error("Hook returned invalid JSON")
     return text
+  }
+}
+
+// Only the public search counts cross into the artifact. Missing or contradictory data is not an idle index.
+export function searchCounts(search) {
+  const { state, sections_ready: ready, sections_total: total } = search ?? {}
+  if (!Number.isSafeInteger(ready) || !Number.isSafeInteger(total) || ready < 0 || ready > total) return null
+  if (state !== (ready === total ? "ready" : "preparing")) return null
+  return { ready, total }
+}
+
+function skillFailure(sample, stdout) {
+  if (!sample.applies) return sample.hook === 0 ? "does not match skill" : undefined
+  if (sample.timedOut) return `timed out after ${Math.round(sample.ms)} ms`
+  if (sample.code !== 0) return `exited ${sample.code}`
+  if (sample.overBudget) return `took ${Math.round(sample.ms)} ms, over its ${sample.limitMs} ms manifest timeout`
+  if (sample.hook !== 0) return
+  let context
+  try { context = hookContext(stdout, { jsonOnly: true }) } catch { return "returned invalid JSON" }
+  sample.intake = typeof context === "string" && /intake/iu.test(context)
+  if (sample.input === "match" && !sample.intake) return "brainstorming gave no intake context"
+  if (sample.input === "other" && context !== "") return "another skill got the intake context"
+}
+
+function observedProgress(sample) {
+  const { before, after } = sample ?? {}
+  return before && after && before.total === after.total && after.ready > before.ready
+}
+
+/** Keep both events even if an early hook failed. The controls isolate the matching intake hook. */
+export async function measureSkillIntake({ repeat, samples, entries, launch, status, phase = "normal", initial }) {
+  if (!entries.length) throw new Error("Missing Copilot postToolUse intake hook")
+  const observe = async () => {
+    try { return searchCounts(await status()) } catch { return null }
+  }
+  const normal = phase === "normal"
+  let before = normal ? await observe() : searchCounts(initial)
+  const failures = []
+  const measured = normal ? entries : entries.slice(0, 1)
+  for (const input of normal ? ["match", "other"] : ["match"]) {
+    for (const [hook, entry] of measured.entries()) {
+      const { ms, timedOut, overBudget, code, stdout } = await launch(entry, input === "match" ? "brainstorming" : "other")
+      const after = await observe()
+      const applies = !entry.matcher || new RegExp(`^(?:${entry.matcher})$`, "u").test("skill")
+      const sample = { repeat, phase, input, hook, applies, ms, limitMs: entry.timeoutMs, timedOut, overBudget, code, before, after }
+      samples.push(sample)
+      before = after
+      const failure = skillFailure(sample, stdout)
+      if (failure) failures.push(`postToolUse ${phase} ${input} #${hook} ${failure}`)
+    }
+  }
+  if (failures.length) throw new Error(failures.join("; "))
+  if (normal) return
+  const control = samples.at(-1)
+  if (phase === "reindex" && !observedProgress(control)) throw new Error("No indexing progress observed around the intake hook")
+  if (phase === "idle") {
+    const { before: start, after: end } = control
+    if (!start || !end || start.total !== end.total || start.ready !== start.total || end.ready !== end.total) {
+      throw new Error("Search did not stay ready around the intake hook")
+    }
+    const busy = samples.findLast(s => s.repeat === repeat && s.phase === "reindex")
+    if (!observedProgress(busy) || busy.before.total !== start.total) throw new Error("Cannot pair idle with indexing progress on the same section count")
   }
 }

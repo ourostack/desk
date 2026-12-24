@@ -21,6 +21,7 @@ import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { commitWaitingLogs } from "./append-lane.js"
 import { axCli } from "./ax-cli.js"
+import { isHosted } from "./hosted.js"
 
 const GIT_TIMEOUT_MS = 10_000
 // The whole sequence's own wall-clock budget: session start cannot afford an unbounded sync step, so each git call gets
@@ -285,7 +286,8 @@ async function runSync({
   if (remaining() <= 0) return deadline()
 
   const stamp = read === null ? undefined : readSyncStatus({ root, env })?.fetchedAt
-  const fresh = typeof stamp === "number" && now() - stamp >= 0 && now() - stamp < FETCH_FRESH_MS
+  // Someone else may have saved seconds ago, and a hosted chat has only this pull to see it.
+  const fresh = !isHosted(env) && typeof stamp === "number" && now() - stamp >= 0 && now() - stamp < FETCH_FRESH_MS
   const fetched = fresh ? { status: 0 } : await fetchUpstream(root, upstream, spawnPull, Math.min(GIT_TIMEOUT_MS, remaining()))
   if (!fresh && fetched.status === 0 && read !== null) updateSyncStatus(root, env, { fetchedAt: now() })
   if (fetched.status !== 0) {

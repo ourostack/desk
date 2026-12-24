@@ -12,7 +12,8 @@
 // 3. Otherwise replay the local commits onto the upstream in a private, temporary worktree under Desk's state folder,
 //    resolving conflicts on Desk's own text files (task cards keep both sides' lines and the newer frontmatter; logs
 //    keep both sides' lines), and push the result. A commit with a conflict Desk cannot resolve is left out and named;
-//    every other commit still lands. A push that loses a race is fetched and replayed again.
+//    every other commit still lands. For a complete direct push, publish that tree as a merge of the original tips so
+//    a writer still on the local history shares a merge base with the remote. A lost push race starts again at fetch.
 // 4. Move the shared checkout to what was pushed only the way `git checkout` would: files that differ are updated, and
 //    a file another session has changed, or an untracked file in the way, stops the move instead of being overwritten.
 //    An untracked file whose content is exactly what is coming in is the one exception: it is replaced by itself.
@@ -535,18 +536,26 @@ function sharedObjectLanded(git, stderr) {
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
-export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) {
+export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead = null }) {
+  // Git can show a replacement's tree under the original ID, but a push transmits the original object.
+  // Keep such replays linear. Otherwise pin the original view for the whole merge, even if a ref appears mid-pick.
+  if (mergeHead !== null) {
+    const replacements = git(["replace", "--list"])
+    if (replacements.status !== 0 || replacements.error || replacements.stdout || replacements.stderr) mergeHead = null
+  }
+  const view = mergeHead === null ? {} : { GIT_NO_REPLACE_OBJECTS: "1" }
+  const read = args => git(args, undefined, view)
   const added = addWorktree(git, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
-  const date = sourceDate(git, onto, commits.at(-1), unread)
-  const wt = (args, timeout, env) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { GIT_COMMITTER_DATE: date, ...env })
+  const date = sourceDate(read, onto, commits.at(-1), unread)
+  const wt = (args, timeout, env) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
   // A pattern no file matches keeps the list from ever being empty, which some Git versions refuse.
-  const files = touchedPaths(git, commits)
+  const files = touchedPaths(read, commits)
   const hasArchive = files === null || files.some(file => file.includes("/_archive/"))
   writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
@@ -567,7 +576,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
     }
     return result
   }
-  // Resolution's own writes (`git add` of a merged file) lose the same race; they are safe to run again.
+  // Staging a resolution and writing the final merge can lose the same race. Both writes are safe to retry.
   const resolving = (args, ...rest) => {
     let result = wt(args, ...rest)
     for (let raced = 0; result.status !== 0 && raced < SHARED_OBJECT_RETRIES && sharedObjectLanded(wt, result.stderr); raced++) result = wt(args, ...rest)
@@ -579,7 +588,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
   for (const commit of commits) {
     let archivedSlug
     if (hasArchive) {
-      const listed = git(["diff-tree", "--root", "--no-relative", "--no-commit-id", "-r", "--no-renames", "--name-only", "-z", commit])
+      const listed = read(["diff-tree", "--root", "--no-relative", "--no-commit-id", "-r", "--no-renames", "--name-only", "-z", commit])
       if (listed.status !== 0) return { code: "replay_failed", error: `Run git diff-tree --root -r ${commit} before retrying delivery. Git returned no reliable list of paths to check for live readers.` }
       const changed = listed.stdout.split("\0")
       const held = protectedArchivePaths(wt, "HEAD", changed, prefix)
@@ -611,21 +620,45 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread }) 
     wt(["cherry-pick", "--abort"])
     skipped.push({ commit, paths: unresolved })
   }
-  return { head: wt(["rev-parse", "HEAD"]).stdout.trim(), replayed, skipped }
+  const head = wt(["rev-parse", "HEAD"]).stdout.trim()
+  const built = { head, replayed, skipped }
+  if (mergeHead === null || skipped.length || head === onto || !OBJECT_ID.test(head)) return built
+
+  // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
+  // the pending list omits local merges, equivalent patches and commits covered by earlier receipts.
+  const range = wt(["rev-list", "--reverse", "--boundary", `${onto}..${mergeHead}`])
+  if (range.status !== 0 || range.error) return { error: scrubGitFailureDetail({ command: "git rev-list", ...readFailureOf(range) }) }
+  const [base, ...local] = lines(range.stdout)
+  if (!base?.startsWith("-") || !OBJECT_ID.test(base.slice(1)) || !isDeepStrictEqual(local, replayed)) return built
+
+  // Use the resolutions and archive checks above, but leave the private cherry-picks out of the published graph.
+  const merged = resolving(["commit-tree", `${head}^{tree}`, "-p", onto, "-p", mergeHead, "-m", "desk: merge local changes with upstream"], undefined, { GIT_AUTHOR_DATE: date })
+  if (merged.status !== 0 || merged.error) return { error: scrubGitFailureDetail({ command: "git commit-tree", ...readFailureOf(merged) }) }
+  return { ...built, head: merged.stdout.trim(), merged: true }
 }
 
 // A refusal that is neither the network, the credentials, a timeout nor the remote having moved on is a hook or a remote rule.
-const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, timedOut: pushed.status === null }) === "other" && !/\[rejected\]/u.test(pushed.stderr)
+const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, timedOut: pushed.status === null }) === "other" && !/\[rejected\]/u.test(pushed.stderr) && !/^!\t/mu.test(pushed.stdout)
+
+// Only Git's completed, single-ref rejection plus an explicit remote rule permits a different history.
+// A hook message, transport error or partial success across push URLs is not that proof.
+function requiresLinearHistory(pushed, refspec) {
+  if (pushed.status !== 1 || pushed.error || pushed.signal) return false
+  const records = pushed.stdout.split(/\r?\n/u).filter(Boolean)
+  if (records.length !== 3 || !records[0].startsWith("To ") || records[2] !== "Done") return false
+  if (!records[1].startsWith(`!\t${refspec}\t[remote rejected] (`) || !records[1].endsWith(")")) return false
+  return lines(pushed.stderr).some(line => /^remote:\s*(?:(?:error:|-)\s*)?(?:this branch must not contain merge commits|linear history (?:is )?(?:required|only)|merge commits (?:are )?not allowed)\.?$/iu.test(line))
+}
 
 // Pushes the rebuilt commit from a full checkout of it, so a pre-push hook sees the tree that would land. Returns `fallback`, the
 // first push's result, when that checkout cannot be made. Always removes its temporary worktree before returning so it never leaks.
-function pushFromCandidate({ git, spawnGit, paths, upstream, built, onto, fallback }) {
+function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback }) {
   try {
-    const added = addWorktree(git, paths, built.head)
+    const added = addWorktree(git, paths, candidateHead)
     if (added.status !== 0) return fallback
     const inTree = runner(spawnGit, paths.tree)
     if (inTree(["-c", `core.hooksPath=${paths.hooks}`, "read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS).status !== 0) return fallback
-    return inTree(["push", "--quiet", upstream.remote, `${built.head}:${upstream.merge}`], NETWORK_TIMEOUT_MS, lfsSkipEnv(git, onto, built.head))
+    return push(inTree)
   } finally {
     removeWorktree(git, paths)
   }
@@ -719,7 +752,7 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
         : indexGit(["update-index", "--add", "--cacheinfo", entry.mode, entry.sha, filePath])
       if (step.status !== 0) return { ok: false }
     }
-    const written = indexGit(["write-tree"])
+    const written = indexGit(["write-tree", "--missing-ok"])
     const tree = written.stdout.trim()
     if (written.status !== 0 || !OBJECT_ID.test(tree)) return { ok: false }
     return { ok: true, tree }
@@ -826,7 +859,7 @@ function admissionDiagnostic({ root, blocking, partial = false, deliveredPathsCo
   return `Resolve ${fixTarget}, then run ${publicationRecovery(root)}: ${body}`
 }
 
-function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidateHead, onto, fastForward, publicationClock, env }) {
+function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidateHead, onto, fastForward, merged = false, publicationClock, env }) {
   if (policy !== null) {
     try {
       const published = publishPullRequest({
@@ -845,14 +878,21 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
       return { ok: false, pushRefused: false, error }
     }
   }
-  let pushed = git(["push", "--quiet", upstream.remote, `${candidateHead}:${upstream.merge}`], NETWORK_TIMEOUT_MS, lfsSkipEnv(git, onto, candidateHead))
+  const refspec = `${candidateHead}:${upstream.merge}`
+  const flags = merged ? ["--porcelain"] : []
+  const pushEnv = { ...lfsSkipEnv(git, onto, candidateHead), ...(merged ? { LC_ALL: "C" } : {}) }
+  const push = run => {
+    const result = run(["push", "--quiet", ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
+    return merged && (result.signal || result.error) ? { ...result, status: null } : result
+  }
+  let pushed = push(git)
   // Strict local admission refusals must be recognized BEFORE generic prose classification so path words such as
   // `conflict`, `diverg`, or `timed out` never suppress isolation or invoke an unnecessary working-tree push retry.
   let structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   // A repository's own pre-push hook tests the tree it runs in. After a replay that tree is the shared checkout, which has not
   // received the commits already on the remote, so it can refuse a push the rebuilt tree would pass (#1680).
   if (pushed.status !== 0 && !fastForward && !structuredRefusal && refusedByHook(pushed)) {
-    pushed = pushFromCandidate({ git, spawnGit, paths, upstream, built: { head: candidateHead }, onto, fallback: pushed })
+    pushed = pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: pushed })
     structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   }
   if (pushed.status === 0) return { ok: true, target: candidateHead, publication: null }
@@ -1265,6 +1305,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   }
   // Pull requests a rebuild replaced: closed once what replaced them is on main, with the evidence.
   const abandoned = []
+  let linearOnly = false
   for (let attempt = 1; ; attempt += 1) {
     const fetched = fetchUpstream({ git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock })
     if (fetched.status !== 0) return failure(fetched, "fetch_failed")
@@ -1362,7 +1403,8 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     } else {
       fastForward = git(["merge-base", "--is-ancestor", onto, head]).status === 0
       usedWorktree = !fastForward
-      built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix, unread })
+      // Pending publication PRs must stay replayable: recovery cannot rebase a merge commit.
+      built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead: policy === null && !linearOnly ? head : null })
     }
 
     const cleanup = () => { if (usedWorktree) removeWorktree(git, paths) }
@@ -1477,7 +1519,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       })
     } else {
       initial = pushCandidate({
-        git, spawnGit, root, paths, upstream, policy, candidateHead: built.head, onto, fastForward, publicationClock, env,
+        git, spawnGit, root, paths, upstream, policy, candidateHead: built.head, onto, fastForward, merged: built.merged, publicationClock, env,
       })
     }
 
@@ -1780,9 +1822,16 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     if (policy !== null) {
       return failedPublication({ root, error: initial.error, activeQuarantine, promoted })
     }
-    // Rejected because the remote moved on while this ran: fetch and replay again, a bounded number of times.
+    // Re-fetch and recheck policy and admission on every retry, including a confirmed linear-only branch.
     const failed = failure(initial.pushed, "push_rejected")
     if (failed.reason !== "push_rejected" || attempt >= PUSH_ATTEMPTS) return { ...failed, ...promotedMeta(activeQuarantine, promoted) }
+    if (built.merged) {
+      if (requiresLinearHistory(initial.pushed, `${built.head}:${upstream.merge}`)) linearOnly = true
+      // A hook or branch rule already rejected this merge. A ref-update race still gets the usual retry.
+      else if (/\t\[remote rejected\] \((?:pre-receive hook declined|protected branch hook declined|push declined due to repository rule violations)\)$/mu.test(initial.pushed.stdout)) {
+        return { ...failed, ...promotedMeta(activeQuarantine, promoted) }
+      }
+    }
   }
 }
 
@@ -1827,6 +1876,29 @@ function stageIdenticalTracked(git, target, stderr) {
 }
 
 /**
+ * A move stopped part way can leave a staged rename whose files were put back: the index holds the destination, the
+ * working tree still holds the source with exactly `head`'s bytes, and the destination is gone from disk. Nobody's work
+ * lives in the working tree for it, yet every catch-up refuses the stale entry. The index is first kept whole as a commit
+ * under `refs/desk/abandoned-index/`, then only those renames are put back to `head`. Returns how many it put back.
+ */
+function clearAbandonedMoves(git, head) {
+  const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
+  const fields = git(["diff", "--cached", "-M", "--name-status", "-z", head]).stdout.split("\0")
+  const lines = []
+  for (let at = 0; at < fields.length - 1; at += fields[at].startsWith("R") ? 3 : 2) {
+    const [status, from, to] = fields.slice(at, at + 3)
+    if (!status.startsWith("R") || existsSync(path.join(top, to))) continue
+    const [mode, , sha] = git(["ls-tree", "--full-tree", head, "--", from]).stdout.split(/\s/u)
+    if (sha !== git(["hash-object", "--path", from, "--", path.join(top, from)]).stdout.trim()) continue
+    lines.push(`${mode} ${sha}\t${from}`, `0 ${"0".repeat(sha.length)}\t${to}`)
+  }
+  if (lines.length === 0) return 0
+  const kept = git(["commit-tree", git(["write-tree"]).stdout.trim(), "-p", head, "-m", "desk: index before clearing abandoned staged moves"]).stdout.trim()
+  const saved = kept !== "" && git(["update-ref", `refs/desk/abandoned-index/${Date.now()}`, kept]).status === 0
+  return saved && git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status === 0 ? lines.length / 2 : 0
+}
+
+/**
  * Moves the checkout with its upstream only when both name the same branch. A checkout on another branch (a worktree on a
  * feature branch that tracks the default branch) keeps its branch: moving it would move the work it holds.
  */
@@ -1854,8 +1926,11 @@ function catchUp({ git, upstream, head, target }) {
     moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   }
   // `git read-tree -m -u` stops at the first file it refuses, so resolve identical tracked/untracked files until none remain.
-  while (moved.status !== 0 && (stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0)) {
-    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+  for (let cleared = false; moved.status !== 0; moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)) {
+    if (stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0) continue
+    // Once only: a move still refused after clearing is stopped by someone's work.
+    if (cleared || clearAbandonedMoves(git, head) === 0) break
+    cleared = true
   }
   if (moved.status !== 0) {
     const named = [...moved.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])

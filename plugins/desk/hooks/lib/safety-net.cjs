@@ -251,7 +251,10 @@ async function checkSafetyNet(payload, { env = process.env, homeDir = os.homedir
       const expected = expectedSetup(handoff, env);
       if (!expected) return { additionalContext: "Hold the handoff. Verify the predecessor's root usage on its host." };
       const problem = firstReplyProblem(id, expected, env);
-      return { additionalContext: problem ?? `Verified the successor's first reply on ${expected.model}, ${expected.reasoning_effort} effort, ${expected.context_tier} context.` };
+      if (problem) return { additionalContext: problem };
+      const { scheduleWarning } = require("../../mcp/src/runtime/schedules.js");
+      const warning = scheduleWarning(handoff.id, id, { env, homeDir });
+      return { additionalContext: `Verified the successor's first reply on ${expected.model}, ${expected.reasoning_effort} effort, ${expected.context_tier} context. ${warning}`.trimEnd() };
     }
   }
   const home = env.COPILOT_HOME || path.join(env.HOME || homeDir, ".copilot");

@@ -296,7 +296,7 @@ describe("Public front door & Cloudflare config", () => {
     assert.equal(hcfg.d1.databaseId, "eda54708-ec25-4735-974f-ffd9f4c76658");
   });
 
-  test("wrangler configs bind custom domains desk.ouro.bot and hooks.ouro.bot and map the live D1 account", () => {
+  test("wrangler configs bind custom domains desk.ouro.bot, crew.ouro.bot and hooks.ouro.bot and map the live D1 account", () => {
     const parseJsonc = (relPath) =>
       JSON.parse(
         readFileSync(new URL(relPath, import.meta.url), "utf8")
@@ -306,7 +306,8 @@ describe("Public front door & Cloudflare config", () => {
       );
 
     const hosted = parseJsonc("../cloudflare/wrangler.jsonc");
-    assert.deepEqual(hosted.routes, [{ pattern: "desk.ouro.bot", custom_domain: true }]);
+    assert.deepEqual(hosted.routes.map((route) => route.pattern), ["desk.ouro.bot", hosted.vars.CREW_HOST]);
+    assert.equal(hosted.vars.CREW_HOST, "crew.ouro.bot");
     assert.equal(hosted.vars.DESK_PUBLIC_URL, "https://desk.ouro.bot");
 
     const hooks = parseJsonc("../cloudflare/wrangler.hooks.jsonc");

@@ -2,18 +2,22 @@
 // Reuses `hosted/Dockerfile` with scale-to-zero billing (only active container seconds are billed).
 // Secrets (set with `wrangler secret put`):
 //   DESK_SIGNING_KEY, DESK_CLIENT_KEY, DESK_APP_ID, DESK_APP_KEY_PEM,
-//   DESK_APP_CLIENT_ID, DESK_APP_CLIENT_SECRET, CLOUDFLARE_API_TOKEN (when D1 accounts are enabled).
+//   DESK_APP_CLIENT_ID, DESK_APP_CLIENT_SECRET, CLOUDFLARE_API_TOKEN (when D1 accounts are enabled),
+//   CREWS (small Crews reached by private link, crews.js).
 {
   "name": "ouro-desk-hosted",
   "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
   "main": "worker.js",
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
-  "routes": [{ "pattern": "desk.ouro.bot", "custom_domain": true }],
+  "routes": [{ "pattern": "desk.ouro.bot", "custom_domain": true }, { "pattern": "crew.ouro.bot", "custom_domain": true }],
+  "assets": { "directory": "../public", "binding": "ASSETS" },
   "observability": { "enabled": true },
   "vars": {
     "DESK_PUBLIC_URL": "https://desk.ouro.bot",
+    "CREW_HOST": "crew.ouro.bot",
     "DESK_REPO": "arimendelow/desk",
+    "DESK_CHECK_REPO": "arimendelow/hosted-desk-check",
     "DESK_ALLOWED_LOGINS": "arimendelow",
     "DESK_D1_DATABASE_ID": "eda54708-ec25-4735-974f-ffd9f4c76658",
     "CLOUDFLARE_ACCOUNT_ID": "4b157323bc7b08c0f6b0dc9c23b1e2b1"

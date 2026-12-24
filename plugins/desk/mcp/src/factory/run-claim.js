@@ -1,6 +1,6 @@
 // Which step runs a piece of work now. A step writes its claim down with the work, in the compare and swap that reads it, before the run, and takes it
 // away with the outcome. A claim is never waited out: the next step asks whether the process that wrote it still runs, and takes over at once from
-// one that ended without an outcome. The claim is `{ step, host, pid, start, at }`. `pid` and `start` decide; `host` and `at` are
+// one that ended without an outcome, or that it cannot tell from a later process. The claim is `{ step, host, pid, start, at }`. `pid` and `start` decide; `host` and `at` are
 // there to be read by a person. The factory state is local to one machine, so another `host` means that this machine's name changed, as a Mac's does
 // with its network, or that the folder was copied here, and the process answers both. No claim ends by its age.
 
@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto"
 import { hostname } from "node:os"
 
 import { readProcessStart } from "../readiness/process-start.js"
-import { processAlive } from "./loop-worker-state.js"
+import { ownerState, processAlive } from "./loop-worker-state.js"
 
 // The steps running in this process now.
 const stepsHere = new Set()
@@ -34,12 +34,10 @@ export async function asStep({ host, startOf, clock }, work) {
 export const claimIn = (value) => (typeof value?.step === "string" ? value : null)
 
 /**
- * Whether the step that wrote `claim` has ended: its process is gone, or a later process has its id. Where a start time cannot be read, the claim
- * stands until no process has that id.
+ * Whether the step that wrote `claim` is `running`, has `ended`, or is `unknown` (`ownerState`). Only `running` holds the work. Whoever takes it over
+ * from an `unknown` one calls `onUnknownOwner` once the claim is its own. Should both run, the one that lost its claim leaves the other's record alone.
  */
-export async function claimEnded({ step, pid, start }, { alive, startOf }) {
-  if (pid === process.pid) return !stepsHere.has(step)
-  if (!alive(pid)) return true
-  const now = await startOf(pid)
-  return now !== null && typeof start === "string" && now !== start
+export async function claimState(claim, seams) {
+  if (claim.pid === process.pid) return stepsHere.has(claim.step) ? "running" : "ended"
+  return ownerState(claim, seams)
 }

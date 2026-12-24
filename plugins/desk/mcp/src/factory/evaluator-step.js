@@ -14,7 +14,7 @@
 //     every run.
 //   - Steps may run at the same time. A step claims a job by writing down which step runs it, in the one compare and swap that also reads
 //     it, so one step runs it and the others pass on. The claim goes with the outcome: a step that ended without one holds nothing, and
-//     the next step takes its job over at once, judged by whether that process still runs (`claimEnded`). A job labeled between a step's sweep and its
+//     the next step takes its job over at once, judged by whether that process still runs (`claimState`). A job labeled between a step's sweep and its
 //     claim has no brief left, so it is not run again. The day's counts are added to what the status says then.
 //   - No number of runs a day is too many. A run told that the subscription's usage limit is reached stops the step as `quota_reached`, costs its
 //     job no attempt, and holds the next launches for half an hour. A runaway is held too (`launch-guard.js`): `launch_burst` stops the step, and a job that keeps being
@@ -106,7 +106,7 @@ import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { recordStep } from "./loop-status.js"
 import { factoryStateRoot, readStatus, updateStatus } from "./outbox.js"
-import { CLAIM_SEAMS, asStep, claimEnded, claimIn } from "./run-claim.js"
+import { CLAIM_SEAMS, asStep, claimIn, claimState } from "./run-claim.js"
 
 const MAX_ATTEMPTS = 3
 // The step starts no run that could end after this long since it started, plus the facts scan its caller granted (`extendDeadline`).
@@ -271,14 +271,17 @@ async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, plu
   const runnable = (entry) => live.has(entry.job) && !labeledHere.has(entry.job) && supportedBriefs(entry.briefs).paths.length > 0 && (ledger.attempts[entry.job]?.attempts ?? 0) < MAX_ATTEMPTS
 
   // Adds this step's news to the status as it is now. With `claim`, also claims that job, and answers with its record before that, or with null when
-  // it has none left or another step runs it; `ended` is the step whose claim on it was seen to have ended.
-  async function save(claim, { ended, run } = {}) {
+  // it has none left or another step runs it; `ended` is the step whose claim on it no longer stands.
+  let mine
+  async function save(claim, ended) {
     let free = true
     let earlier
     await updateStatus(env, (current) => {
       const today = readDay(current.evaluator, ledger.day)
       const attempts = readAttempts(current, live)
       for (const [job, entry] of unsaved.attempts) {
+        // Once another step has taken the job over, its record is no longer this step's to write.
+        if (attempts[job]?.run?.step !== mine.step) continue
         if (entry === undefined) delete attempts[job]
         else attempts[job] = entry
       }
@@ -286,7 +289,7 @@ async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, plu
         const last = attempts[claim] ?? { attempts: 0 }
         earlier = { attempts: last.attempts, ...givenBackIn(last.given_back) }
         free = earlier.attempts < MAX_ATTEMPTS && (last.run === undefined || last.run.step === ended)
-        if (free) attempts[claim] = { ...earlier, attempts: earlier.attempts + 1, run }
+        if (free) attempts[claim] = { ...earlier, attempts: earlier.attempts + 1, run: mine }
       }
       const jobs = Math.max(0, today.jobs + unsaved.jobs + (claim !== undefined && free ? 1 : 0))
       Object.assign(ledger, { day: today.day, jobs, attempts })
@@ -368,19 +371,23 @@ async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, plu
       workDir = path.join(root, "scratch", "evaluator")
       await fsp.mkdir(workDir, { recursive: true, mode: 0o700 })
     }
-    // The probe and the folder work took time: check the limit again right before the run.
+    const owner = known?.run === undefined ? null : await claimState(known.run, impl)
+    const claim = await claimNow()
+    // The probe, the folder work and reading when a process started took time: check the limit again right before the run.
     if (impl.clock() + HEADLESS_TIMEOUT_MS > limitMs) {
       ledger.deferred += 1
       ledger.deferredForTime += 1
       continue
     }
     // The run is claimed and counted before it starts, so another step passes on and a throw or a killed worker never leaves an uncounted run.
-    const ended = known?.run !== undefined && await claimEnded(known.run, impl) ? known.run.step : undefined
-    const earlier = await save(entry.job, { ended, run: await claimNow() })
+    const ended = owner === null || owner === "running" ? undefined : known.run.step
+    mine = claim
+    const earlier = await save(entry.job, ended)
     if (earlier === null) {
       ledger.deferred += 1
       continue
     }
+    if (owner === "unknown") impl.onUnknownOwner?.()
     // With a `reason`, the attempt is given back for a failure that must be seen.
     const takeBack = (reason) => {
       const back = reason === undefined ? earlier : { ...earlier, given_back: { count: (earlier.given_back?.count ?? 0) + 1, reason } }
@@ -444,8 +451,8 @@ async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, plu
     if (unsaved.cost === null) unsaved.unreported = 1
     await save()
     const accepted = await acceptEvaluations(env, { job: entry.job, pluginVersion })
-    const mine = accepted.sessions.filter((session) => plan.sessions.has(session.session))
-    const allAccepted = mine.length > 0 && mine.every((session) => session.result === "accepted")
+    const own = accepted.sessions.filter((session) => plan.sessions.has(session.session))
+    const allAccepted = own.length > 0 && own.every((session) => session.result === "accepted")
     // An accepted run starts the job's attempts, and the count of those given back, again: a session that runs on and is labeled again as its facts change never reaches the limit.
     if (allAccepted) {
       unsaved.accepted = 1
@@ -475,7 +482,7 @@ async function execute(env, { impl, claimNow, root, nowMs, limitMs, maxRuns, plu
       pluginVersion, now: nowMs + (impl.clock() - clockStart), deadline: limitMs,
       clock: impl.clock, runHeadless: impl.runHeadless, probeSignIn: impl.probeSignIn, findAgentCli: impl.findAgentCli,
       qualifyHeadlessSource: impl.qualifyHeadlessSource,
-      reserveAgentLaunch: impl.reserveAgentLaunch, finishAgentLaunch: impl.finishAgentLaunch, onChild, onChildExit,
+      onUnknownOwner: impl.onUnknownOwner, reserveAgentLaunch: impl.reserveAgentLaunch, finishAgentLaunch: impl.finishAgentLaunch, onChild, onChildExit,
     })
     if (context.result !== "no_context_waiting") {
       await recordStep(env, "evaluate", { ok: context.ok, result: context.result, now: nowMs })

@@ -50,9 +50,18 @@ If a torn or incomplete latest checkpoint exists, use the previous complete gene
 
 Private payloads follow "Protected evidence" above. A same-host copy is not an off-host backup; state which durability boundary was actually achieved. Do not delete the originals merely because an archive exists.
 
+## Continue a stalled PR from another machine
+
+If the old machine is unreachable and you have independent authority, continue clearly stalled work in a separate checkout on another machine. Leave the old process and worktree alone. You can continue the task without proof that the remote writer stopped, a handoff manifest or a shared lock.
+
+1. Check the current task card, PR and pushed branch. Look for an unfinished step and evidence of interruption, such as a failed job with no retry scheduled. Quiet or lost contact alone does not establish a stall. A failed read leaves the state unknown. Do not take over from an active owner or resume through a hold, pause or wait for a check or a person.
+2. Fetch the PR branch and take the next authorized step from its pushed tip. Report work that existed only on the lost machine as missing. Pause only steps that need it.
+3. Test and, when authorized, push normally to the same branch. If Git rejects a non-fast-forward push, fetch, integrate the newer work with yours, retest and push normally. Never force-push, even with a lease.
+4. Before merging, releasing or sending a message, check the destination for that action. Proceed only if you confirm it hasn't happened.
+
 ## Fresh-process recovery
 
-Read the current task and ready checkpoint generation before starting any replacement writer. Revalidate the recorded authority, source, result and publication claims against current state. A cached session label or PID alone is not ownership: the host must establish the exact prior process generation and its owned descendants, including delegated agents, MCP/command children and keep-awake processes, and confirm that the entire writer tree is released. A root PID's exit is not writer release: a surviving delegated writer leaves the replacement non-ready, with no second writer on that worktree. An unobservable or unresolved remote writer is not a released writer. If release cannot be established, do not start a competing writer. Host cleanup uses exact resource ownership and absence evidence through `desk:git-hygiene`, never process-name patterns.
+Before replacing a writer on the same host or reusing a worktree, read the current task and ready checkpoint generation. Revalidate the recorded authority, source, result and publication claims against current state. A cached session label or PID alone is not ownership: the host must establish the exact prior process generation and its owned descendants, including delegated agents, MCP/command children and keep-awake processes, and confirm that the entire writer tree is released. A root PID's exit is not writer release: a surviving delegated writer leaves the replacement non-ready, with no second writer on that worktree. An unobservable remote writer is not a released writer: never reuse its worktree. Host cleanup uses exact resource ownership and absence evidence through `desk:git-hygiene`, never process-name patterns.
 
 Start a fresh process with a bounded handoff from the canonical record; do not replay the exhausted transcript or restore its entire conversation as a substitute for state reconciliation. Keep the work item, commitments and accounting continuous while allowing a new runtime/session identity. Read a specific retained transcript segment only when a missing fact requires it, bounded by the relevant owner and event range.
 
@@ -125,7 +134,7 @@ if the iteration doc has no `required_mcps:` field, there is nothing to check he
 
 ## Re-enter the right phase
 
-Only after writer release, source and effect reconciliation, current authority and required capabilities are established, invoke the adapter once at `reconciled-resume` for an authorized active task. Pass the same mapped progress/rulings and next expected step; do not invoke it again at each state row. A paused, blocked or human-gated task does not enter until its specific gate is satisfied. Resume scheduling through `desk:work-orchestration` and review through `superpowers:requesting-code-review`, consuming their existing ready-set, current-candidate, finding-disposition and affected re-review contract without resetting attempts or opening another fix loop.
+Only after sole writer ownership of your checkout (including writer release on the same host or worktree), source and effect reconciliation, current authority and required capabilities are established, invoke the adapter once at `reconciled-resume` for an authorized active task. Pass the same mapped progress/rulings and next expected step; do not invoke it again at each state row. A paused, blocked or human-gated task does not enter until its specific gate is satisfied. Resume scheduling through `desk:work-orchestration` and review through `superpowers:requesting-code-review`, consuming their existing ready-set, current-candidate, finding-disposition and affected re-review contract without resetting attempts or opening another fix loop.
 
 | Status | Resume action |
 |--------|---------------|

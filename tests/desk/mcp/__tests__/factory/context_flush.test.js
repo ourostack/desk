@@ -75,20 +75,21 @@ async function approve(w) {
   assert.equal((await acceptContextPrivacy(w.env, { store: STORE, job: work.job, basis: work.basis, bytes: json(review) })).result, "context_accepted")
   return work
 }
+async function addJob(w, index) {
+  const local = structuredClone(w.local)
+  local.session.id = `${String(index).padStart(8, "0")}-1234-4abc-8abc-123456789abc`
+  local.jobs[0].job = String(index).repeat(32)
+  const written = await writeLocalFacts(w.env, STORE, local)
+  assert.equal(written.written, true)
+  await updateStatus(w.env, (status) => ({
+    ...status, derivations: { ...status.derivations, [written.name]: {
+      store: STORE, checked_route: STORE, desk_root: w.desk, desk_repo: "synthetic/context-desk",
+    } },
+  }))
+}
 async function reviewedBatch(base) {
   const w = await world(base)
-  for (let index = 1; index < 9; index += 1) {
-    const local = structuredClone(w.local)
-    local.session.id = `${String(index).padStart(8, "0")}-1234-4abc-8abc-123456789abc`
-    local.jobs[0].job = String(index).repeat(32)
-    const written = await writeLocalFacts(w.env, STORE, local)
-    assert.equal(written.written, true)
-    await updateStatus(w.env, (status) => ({
-      ...status, derivations: { ...status.derivations, [written.name]: {
-        store: STORE, checked_route: STORE, desk_root: w.desk, desk_repo: "synthetic/context-desk",
-      } },
-    }))
-  }
+  for (let index = 1; index < 9; index += 1) await addJob(w, index)
   await w.run()
   w.hub.mergeOpenPr()
   await w.run()
@@ -370,18 +371,214 @@ test("a store with no context capability keeps reviewed prose out of its intake"
   assert.equal((await readStatus(w.env)).context_publication[STORE].ready, false)
 }))
 
-test("a context refusal is isolated from numerical facts and retries without manual replay", () => scratch(async (base) => {
+const RULES = ".github/workflows/factory-merge.yml"
+const code = async (w) => (await readStatus(w.env)).context_publication[STORE].code
+/** A world whose facts are on the store's main and whose one job is reviewed, so only the context is left to send. */
+async function onlyContextLeft(base, options) {
+  const w = await world(base, options)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  await approve(w)
+  return w
+}
+/** How many contexts an open pull request carries now. */
+const held = async (w) => w.hub.pulls.some((pr) => pr.state === "open") ? contexts(await w.files()).length : 0
+
+for (const [cause, stops, clears] of [
+  ["context_store_not_ready", (w) => w.hub.setContextJson(null), (w) => w.hub.setContextJson('{"task_context":1}')],
+  ["context_authority_unavailable", (w) => w.hub.setPush(false), (w) => w.hub.setPush(true)],
+  ["context_main_unknown", (w) => w.hub.setTruncated(() => true), (w) => w.hub.setTruncated(() => false)],
+  ["context_collision", (w) => w.hub.setMainFile(`context/${w.job}.json`, "another owner's"), (w) => w.hub.setMainFile(`context/${w.job}.json`, null)],
+]) test(`${cause}: the next flush publishes once the cause is gone, with no wait`, () => scratch(async (base) => {
+  const w = await onlyContextLeft(base, { forkReadyOnCreate: true })
+  stops(w)
+  await w.run()
+  assert.equal(await held(w), 0)
+  assert.equal(await code(w), cause)
+  clears(w)
+  await w.run()
+  assert.equal(await held(w), 1)
+}))
+
+test("an unfinished context's store is asked again at each flush until it is ready", () => scratch(async (base) => {
+  const w = await world(base, { contextJson: null })
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  w.hub.setContextJson('{"task_context":1}')
+  await w.run()
+  assert.equal((await readStatus(w.env)).context_publication[STORE].ready, true, "evaluation may start as soon as the store takes context")
+}))
+
+test("a refused context costs its facts nothing and is not sent again unchanged, however long it waits", () => scratch(async (base) => {
   const w = await world(base)
   await w.run()
   await approve(w)
   await w.run()
   w.hub.rejectOpenPr("factory-rejected: context_source_changed")
   await w.run()
-  assert.equal(contexts(await w.files()).length, 0)
+  assert.equal(await held(w), 0)
   assert.equal((await readDelivered(w.env, STORE)).quarantined.size, 0)
   assert.equal([...await w.files()].filter(([name]) => name.startsWith("facts/")).length, 1)
-  await w.run({ now: () => T0 + 24 * 3600 * 1000 + 1 })
-  assert.equal(contexts(await w.files()).length, 1)
+  await w.run({ now: () => T0 + 2 * 24 * 3600 * 1000 })
+  assert.equal(await held(w), 0)
+  assert.equal(await code(w), "context_source_changed", "what stopped it stays in view")
+  // The facts it was judged against were not on main yet; now they are.
+  w.hub.mergeOpenPr()
+  await w.run()
+  assert.equal(await held(w), 1)
+}))
+
+for (const [what, change] of [
+  ["the store's rules", (w) => w.hub.setMainFile(RULES, "new rules")],
+  ["the account's permissions", (w) => w.hub.setPermission("maintain", true)],
+]) test(`a refused context goes again at the next flush after ${what} change`, () => scratch(async (base) => {
+  const w = await onlyContextLeft(base)
+  await w.run()
+  assert.equal(await held(w), 1)
+  w.hub.rejectOpenPr("factory-rejected: context_authority")
+  await w.run()
+  w.hub.advanceMain()
+  await w.run()
+  assert.equal(await held(w), 0, "an unrelated merge changes nothing it was judged against")
+  change(w)
+  await w.run()
+  assert.equal(await held(w), 1)
+}))
+
+/** A world whose Desk version `as(version)` sets for the next flush, and how its one context stands after it. */
+async function versioned(base, t, version) {
+  const w = await world(base)
+  const root = process.env.DESK_PLUGIN_ROOT
+  t.after(() => { if (root === undefined) delete process.env.DESK_PLUGIN_ROOT; else process.env.DESK_PLUGIN_ROOT = root })
+  const state = async () => JSON.parse((await readTaskContextFile(w.env, STORE, w.job, "state.json")).toString("utf8"))
+  const as = async (next) => {
+    process.env.DESK_PLUGIN_ROOT = path.join(w.desk, "..", `desk-${next}`)
+    await fs.mkdir(process.env.DESK_PLUGIN_ROOT, { recursive: true })
+    await fs.writeFile(path.join(process.env.DESK_PLUGIN_ROOT, "plugin.json"), json({ name: "desk", version: next }))
+    await w.run()
+    if (w.hub.pulls.some((pr) => pr.state === "open")) w.hub.mergeOpenPr()
+    await w.run()
+    return (await state()).phase
+  }
+  await as(version)
+  return { ...w, as, state }
+}
+
+test("a finished review survives an upgrade, and two versions in turn leave it alone", (t) => scratch(async (base) => {
+  const w = await versioned(base, t, "3.2.9")
+  const work = await approve(w)
+  const phases = []
+  for (const version of ["3.2.9", "3.2.10", "3.2.9", "3.2.10"]) phases.push(await w.as(version))
+  assert.deepEqual(phases, ["ready", "ready", "ready", "ready"])
+  const [[, blob]] = contexts(w.hub.mainFiles())
+  const published = JSON.parse(w.hub.blobs.get(blob))
+  assert.deepEqual([published.state, published.evaluator], ["published", work.source.evaluator], "the record names the version that did the review")
+}))
+
+test("a context an earlier Desk gave up after three refusals is reviewed again, once", (t) => scratch(async (base) => {
+  const w = await versioned(base, t, "3.2.9")
+  await approve(w)
+  await w.as("3.2.9")
+  await updateTaskContextState(w.env, STORE, w.job, (state) => ({ ...state, phase: "refused", record: null, refusals: 3 }))
+  assert.equal(await w.as("3.2.10"), "candidate")
+  assert.equal((await w.state()).refusals, undefined)
+  await approve(w)
+  assert.equal(await w.as("3.2.11"), "ready")
+}))
+
+test("work an older Desk left unfinished is taken by a newer one once, and never by an older one", (t) => scratch(async (base) => {
+  const w = await versioned(base, t, "3.2.9")
+  const by = async () => (await listContextWork(w.env, { store: STORE })).map((work) => work.source.evaluator.plugin_version)
+  const seen = []
+  for (const version of ["3.2.9", "3.2.10", "3.2.9", "3.2.10"]) {
+    await w.as(version)
+    seen.push(...await by())
+  }
+  assert.deepEqual(seen, ["3.2.9", "3.2.10", "3.2.10", "3.2.10"])
+}))
+
+test("one job's collision does not hold the store's other jobs", () => scratch(async (base) => {
+  const w = await onlyContextLeft(base)
+  w.hub.setMainFile(`context/${w.job}.json`, "another owner's")
+  await w.run()
+  assert.equal(await code(w), "context_collision")
+  await addJob(w, 1)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  const { job } = await approve(w)
+  await w.run()
+  assert.equal(await held(w), 2, "main's own file and the new job's")
+  assert.equal((await w.files()).has(`context/${job}.json`), true)
+}))
+
+test("jobs refused together go again one at a time, so only the one the store objects to stays back", () => scratch(async (base) => {
+  const w = await reviewedBatch(base)
+  await w.run()
+  const [bad] = contexts(await w.files())[0]
+  let refused = 0
+  const settle = async () => {
+    const open = w.hub.pulls.some((pr) => pr.state === "open")
+    if (open && (await w.files()).has(bad)) {
+      w.hub.rejectOpenPr("factory-rejected: context_source_changed")
+      refused += 1
+    } else if (open) w.hub.mergeOpenPr()
+    await w.run()
+  }
+  for (let round = 0; round < 24 && (refused < 2 || contexts(w.hub.mainFiles()).length < 8); round += 1) await settle()
+  for (let round = 0; round < 3; round += 1) await settle()
+  assert.equal(contexts(w.hub.mainFiles()).length, 8)
+  assert.equal(w.hub.mainFiles().has(bad), false)
+  assert.equal(refused, 2, "once with the others and once alone, then not again")
+}))
+
+test("a withdrawal the store keeps refusing is not sent for ever, and another job's withdrawal still goes", (t) => scratch(async (base) => {
+  const w = await onlyContextLeft(base)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await addJob(w, 1)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  await approve(w)
+  await w.run()
+  w.hub.mergeOpenPr()
+  await w.run()
+  assert.equal(contexts(w.hub.mainFiles()).length, 2)
+  await fs.writeFile(path.join(w.desk, "_meta", "factory-context.json"), json({ schema_version: 1, stores: { [STORE]: false } }))
+  const bad = `context/${w.job}.json`
+  let refused = 0
+  for (let round = 0; round < 7; round += 1) {
+    await w.run()
+    if (!w.hub.pulls.some((pr) => pr.state === "open")) continue
+    if ((await w.files()).has(bad)) w.hub.mergeOpenPr()
+    else {
+      w.hub.rejectOpenPr("factory-rejected: context_authority")
+      refused += 1
+    }
+  }
+  assert.deepEqual(contexts(w.hub.mainFiles()).map(([name]) => name), [bad])
+  assert.equal(refused, 2, "once with the other and once alone, then not again")
+  assert.equal(await code(w), "context_authority", "what stopped it stays in view")
+  // Two Desk versions sharing this state folder: the newer asks once more, then neither does.
+  const root = process.env.DESK_PLUGIN_ROOT
+  t.after(() => { if (root === undefined) delete process.env.DESK_PLUGIN_ROOT; else process.env.DESK_PLUGIN_ROOT = root })
+  const sends = []
+  for (const version of ["0.0.1", "999.0.0", "0.0.1", "999.0.0", "0.0.1"]) {
+    process.env.DESK_PLUGIN_ROOT = path.join(w.desk, "..", `desk-${version}`)
+    await fs.mkdir(process.env.DESK_PLUGIN_ROOT, { recursive: true })
+    await fs.writeFile(path.join(process.env.DESK_PLUGIN_ROOT, "plugin.json"), json({ name: "desk", version }))
+    await w.run()
+    sends.push(w.hub.pulls.filter((pr) => pr.state === "open").length)
+    if (sends.at(-1) > 0) w.hub.rejectOpenPr("factory-rejected: context_authority")
+  }
+  assert.deepEqual(sends, [0, 1, 0, 0, 0])
+  w.hub.setMainFile(RULES, "new rules")
+  await w.run()
+  w.hub.mergeOpenPr()
+  assert.equal(contexts(w.hub.mainFiles()).length, 0, "it goes again once the rules change")
 }))
 
 test("rotating bounded plans keep the actual open intake head unchanged until its batch merges", () => scratch(async (base) => {
@@ -409,14 +606,13 @@ test("a rejected rotated intake accounts for its complete batch before advancing
   await w.run()
   for (const job of sentJobs) {
     const state = JSON.parse((await readTaskContextFile(w.env, STORE, job, "state.json")).toString("utf8"))
-    assert.equal(state.refusals, 1)
+    assert.deepEqual(state.refused, { code: "context_source_changed", asked: null })
     assert.equal(state.pr, null)
-    assert.equal(state.hold_until, T0 + 24 * 3600 * 1000)
   }
   assert.ok((await readStatus(w.env)).last_flush[STORE].rejections_through >= sent.pr.number)
 }))
 
-for (const missingWatermark of [false, true]) test(`failed refusal accounting preserves the watermark and a repaired retry counts the refusal once${missingWatermark ? " without a saved watermark" : ""}`, () => scratch(async (base) => {
+for (const missingWatermark of [false, true]) test(`failed refusal accounting preserves the watermark and a repaired retry records the refusal${missingWatermark ? " without a saved watermark" : ""}`, () => scratch(async (base) => {
   const w = await world(base)
   await w.run()
   w.hub.mergeOpenPr()
@@ -438,7 +634,7 @@ for (const missingWatermark of [false, true]) test(`failed refusal accounting pr
   await w.run()
   await w.run()
   const repaired = JSON.parse((await readTaskContextFile(w.env, STORE, w.job, "state.json")).toString("utf8"))
-  assert.equal(repaired.refusals, 1)
+  assert.deepEqual(repaired.refused, { code: "context_source_changed", asked: before.sent_asked })
   assert.equal(repaired.pr, null)
   assert.ok((await readStatus(w.env)).last_flush[STORE].rejections_through >= sent.pr.number)
 }))
@@ -453,7 +649,7 @@ test("a refused receipt race holds context replay keys while numerical delivery 
   const file = await taskContextPath(w.env, STORE, w.job, "state.json")
   const before = JSON.parse(await fs.readFile(file, "utf8"))
   const through = (await readStatus(w.env)).last_flush[STORE].rejections_through ?? 0
-  await saveContextSent(w.env, STORE, [{ job: w.job, basis: before.basis, sha: "e".repeat(40) }], sent.pr.number)
+  await saveContextSent(w.env, STORE, [{ job: w.job, basis: before.basis, sha: "e".repeat(40), asked: before.sent_asked }], sent.pr.number)
   const winner = JSON.parse(await fs.readFile(file, "utf8"))
   await fs.writeFile(file, json(before))
   w.hub.rejectOpenPr("factory-rejected: context_source_changed")
@@ -488,7 +684,7 @@ test("a refused receipt race holds context replay keys while numerical delivery 
   await w.run()
   await w.run()
   const after = JSON.parse(await fs.readFile(file, "utf8"))
-  assert.equal(after.refusals, 1)
+  assert.deepEqual(after.refused, { code: "context_source_changed", asked: before.sent_asked })
   assert.equal(after.pr, null)
   assert.ok((await readStatus(w.env)).last_flush[STORE].rejections_through >= sent.pr.number)
 }))
@@ -517,7 +713,7 @@ for (const contextRefused of [false, true]) test(`mixed intake keeps numeric qua
   const delivered = await readDelivered(w.env, STORE)
   assert.equal(delivered.quarantined.has(written.name), true, "the numeric refusal must quarantine the rejected facts")
   const state = JSON.parse((await readTaskContextFile(w.env, STORE, work.job, "state.json")).toString("utf8"))
-  assert.equal(state.refusals, contextRefused ? 1 : 0)
+  assert.equal(state.refused?.code, contextRefused ? "context_source_changed" : undefined)
 }))
 
 for (const stores of [

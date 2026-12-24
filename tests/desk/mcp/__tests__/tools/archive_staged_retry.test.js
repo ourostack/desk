@@ -190,7 +190,7 @@ test("the returned repair cannot overwrite an archive commit from an independent
   assert.equal((await retry(f)).status, "archive_pending")
 })
 
-for (const fault of ["different log", "switched branch"]) test(`a log-only commit does not advise retry after a ${fault}`, async () => {
+for (const fault of ["different log", "switched branch", "restored index"]) test(`a log-only commit does not advise staged retry after a ${fault}`, async () => {
   const f = await archiveFixture()
   const log = "t/_archive/mode-proof/log.md"
   await fs.writeFile(path.join(f.source, "log.md"), "original\n")
@@ -203,7 +203,8 @@ for (const fault of ["different log", "switched branch"]) test(`a log-only commi
         if (fault === "different log") commitOutside(f, log)
         else {
           git(f.root, "commit", "-qm", "save log", "--", log)
-          git(f.root, "switch", "-qc", "elsewhere")
+          if (fault === "switched branch") git(f.root, "switch", "-qc", "elsewhere")
+          else git(f.root, "restore", "--staged", "--", "t/mode-proof", "t/_archive/mode-proof")
         }
         winner = git(f.root, "rev-parse", "HEAD")
       }
@@ -681,6 +682,6 @@ test("an archive whose metadata could not be staged, on a checkout Git no longer
   assert.equal(result.status, "archive_pending")
   const route = result.route_around
   assert.equal(route.held, true, "no capture, so the route is held")
-  assert.deepEqual(route.steps[0].argv.map((argv) => argv.slice(3, 5)), [["diff", "HEAD"], ["log", "-1"]], "it reads the paths and stops")
+  assert.deepEqual(route.steps[0].argv.map((argv) => argv.slice(3, 5)), [["diff", "--cached"], ["diff", "HEAD"], ["log", "-1"]], "it reads the index, working tree and last commit, then stops")
   assert.equal(JSON.stringify(route).includes("finish-commit"), false, "no finish step without a capture")
 })

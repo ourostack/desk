@@ -620,8 +620,8 @@ test("a runner that throws leaves its attempt counted and the job free, so the n
 }))
 
 // A job another process's step claimed and never finished, as a killed worker leaves it.
-async function claimedElsewhere(env, job, { host = os.hostname(), pid = 4242, start = "then", at = Date.now(), attempts = 1 } = {}) {
-  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step: "other-step", host, pid, start, at } } } } } }))
+async function claimedElsewhere(env, job, { host = os.hostname(), pid = 4242, start = "then", at = Date.now(), attempts = 1, step = "other-step" } = {}) {
+  await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step, host, pid, start, at } } } } } }))
 }
 
 test("a step crashes after claiming a job: the next step runs that job the same day", () => scratch(async (env, base) => {
@@ -633,28 +633,76 @@ test("a step crashes after claiming a job: the next step runs that job the same 
   assert.deepEqual((await readStatus(env)).loop.evaluate.attempts, {}, "labeled, and no claim is left")
 }))
 
-test("a claim is taken over only from a step seen to have ended, and a job that keeps crashing is still given up", () => scratch(async (env, base) => {
+test("a claim stands only while its step is seen running, and a job that keeps crashing is still given up", () => scratch(async (env, base) => {
   const job = await seedJob(env, base, 1)
   const old = Date.now() - 25 * HOURS
-  for (const [claim, now, runs, alive = true] of [
+  // `unknown`: the claim's process runs, and nothing tells it from a later one. The step goes on, and says so.
+  for (const [claim, now, runs, { alive = true, unknown = 0 } = {}] of [
     [{}, "then", 0],
     [{}, "later", 1],
-    [{}, null, 0],
-    [{ start: null }, "then", 0],
-    // No claim ends by its age: with no start time to compare, it stands until its process is gone.
-    [{ at: old }, null, 0],
-    [{ at: old }, null, 1, false],
+    [{}, null, 1, { unknown: 1 }],
+    [{ start: null }, "then", 1, { unknown: 1 }],
+    [{ at: old }, null, 1, { alive: false }],
+    // No claim ends by its age.
     [{ at: old }, "then", 0],
     [{ attempts: 3 }, "later", 0],
   ]) {
     await claimedElsewhere(env, job, claim)
-    const next = seams({ alive: () => alive, startOf: async () => now, runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null })), reserveAgentLaunch: async () => ({ state: "reserved", token: { id: "x", job } }) })
+    let said = 0
+    const next = seams({ alive: () => alive, startOf: async () => now, onUnknownOwner: () => { said += 1 }, runHeadless: fakeRunner(() => ({ state: "failed", cost_usd: null })), reserveAgentLaunch: async () => ({ state: "reserved", token: { id: "x", job } }) })
     await step(env, next)
-    assert.equal(next.runHeadless.calls.length, runs, JSON.stringify([claim, now]))
+    assert.deepEqual([next.runHeadless.calls.length, said], [runs, unknown], JSON.stringify([claim, now]))
     const entry = (await readStatus(env)).loop.evaluate.attempts[job]
     if (runs === 0) assert.equal(entry.run.step, "other-step", "a claim that stands is left as it was")
     else assert.deepEqual(entry, { attempts: 2 })
   }
+}))
+
+test("a step whose claim was taken over during its run leaves the other step's record as it is", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  for (const state of ["failed", "quota_reached"]) {
+    await claimedElsewhere(env, job)
+    const next = seams({ alive: () => false, runHeadless: async () => {
+      await claimedElsewhere(env, job, { attempts: 2 })
+      return { state, cost_usd: null }
+    } })
+    await step(env, next)
+    const entry = (await readStatus(env)).loop.evaluate.attempts[job]
+    assert.deepEqual([entry.attempts, entry.run.step], [2, "other-step"], state)
+  }
+}))
+
+test("a step that loses a job between its look and its claim runs nothing and says no takeover", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  await claimedElsewhere(env, job)
+  let said = 0
+  let lost = 0
+  // The step looks at the first claim, whose process it cannot identify, then reads its own start time to write its claim: a third step is faster.
+  const startOf = async (pid) => {
+    if (pid !== process.pid) return null
+    lost += 1
+    await claimedElsewhere(env, job, { step: "third-step", attempts: 2 })
+    return "now"
+  }
+  const next = seams({ alive: () => true, startOf, onUnknownOwner: () => { said += 1 } })
+  await step(env, next)
+  assert.equal(lost, 1)
+  assert.deepEqual([next.runHeadless.calls.length, said], [0, 0])
+  const entry = (await readStatus(env)).loop.evaluate.attempts[job]
+  assert.deepEqual([entry.attempts, entry.run.step], [2, "third-step"], "the third step keeps the job")
+}))
+
+test("a run never starts when reading process start times used up the time for it", () => scratch(async (env, base) => {
+  const job = await seedJob(env, base, 1)
+  await claimedElsewhere(env, job)
+  const before = (await readStatus(env)).loop.evaluate.attempts[job]
+  let clock = 1_000_000
+  let reads = 0
+  const next = seams({ clock: () => clock, alive: () => true, startOf: async () => { reads += 1; clock += HOURS; return null } })
+  assert.deepEqual(await step(env, next), { ok: false, result: "no_time_for_a_run" })
+  assert.ok(reads > 0)
+  assert.equal(next.runHeadless.calls.length, 0)
+  assert.deepEqual((await readStatus(env)).loop.evaluate.attempts[job], before, "the job is neither claimed nor counted")
 }))
 
 test("a claim written under another hostname is judged by its process here: a live writer keeps it, and a dead one does not", () => scratch(async (env, base) => {

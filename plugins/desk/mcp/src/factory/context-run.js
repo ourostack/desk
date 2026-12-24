@@ -16,7 +16,7 @@ import {
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { finishAgentLaunch, reserveAgentLaunch } from "./launch-guard.js"
 import { dueStep } from "./loop-status.js"
-import { CLAIM_SEAMS, asStep, claimEnded, claimIn } from "./run-claim.js"
+import { CLAIM_SEAMS, asStep, claimIn, claimState } from "./run-claim.js"
 import { PATTERNS } from "./schema.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 
@@ -36,11 +36,12 @@ function due(work) {
   return Number.isSafeInteger(attempts) && attempts < 3
 }
 
-// Whether no step runs this work now; `ended` is the step whose claim on it was seen to have ended.
+// This work when no step is seen running it, else null; `ended` is the step whose claim on it no longer stands, `unknownOwner` whether that step may still run.
 async function unclaimed(work, seams) {
   const claim = claimIn(work.state.run)
   if (claim === null) return { ...work, ended: null }
-  return await claimEnded(claim, seams) ? { ...work, ended: claim.step } : null
+  const state = await claimState(claim, seams)
+  return state === "running" ? null : { ...work, ended: claim.step, unknownOwner: state === "unknown" }
 }
 
 async function runnableContextWork(env, status, now, { requested = false, seams = { ...CLAIM_SEAMS, clock: Date.now } } = {}) {
@@ -282,6 +283,7 @@ async function runContextStep(env, options, requestPolicy, { seams, claimNow }) 
         }
       })
       if (claimIn(claimed.run)?.step !== claim.step) continue
+      if (work.unknownOwner) impl.onUnknownOwner?.()
       const outputName = `${token}.${phase}.json`
       const input = structuredClone(work.source)
       const outline = await evidenceOutline(env, work)

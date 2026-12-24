@@ -389,12 +389,17 @@ export function loopWorkerLine({ env = process.env, now = Date.now() } = {}) {
   const unreached = isGivenBack(back) ? `Factory loop: ${back.count} task-context ${back.count === 1 ? "run" : "runs"} since the last accepted one never reached the model, last ${back.reason}; the work cost no attempt and is still tried` : ""
   const held = heldUntil === null ? unreached : `Factory loop: starts no agent until ${new Date(heldUntil).toISOString().slice(11, 16)}Z because this subscription's usage limit was reached; the work waits and goes on by itself`
   const worker = readWorker(status, dir)
-  if (worker === null) return held
-  if (worker.result === "busy") return `Factory loop: has not run for ${Math.max(0, Math.floor((now - Date.parse(worker.since)) / HOUR_MS))} hours because another worker is running`
-  if (worker.result === "status_reset" || worker.result === "status_unavailable") return "Factory loop: stopped because its status file was damaged and was set aside; the next run goes on with a new one"
-  if (worker.result === "stale_worker_removed") return "Factory loop: runs again; it had waited on the record of a worker that ended over a day ago, which is now removed"
-  if (worker.result === "budget_spent") return "Factory loop: the last run used its whole time budget before every step started"
-  return held
+  const line = resultLine(worker, now) ?? held
+  if (worker?.owner_unknown !== true) return line
+  return `${line === "" ? "Factory loop:" : `${line}. Also,`} the last run could not tell whether another run was still going, because a process's start time could not be read. It went on, so some work may have been done twice`
+}
+
+// What the last run's own result says to the person, or null when it was a normal run or none is recorded.
+function resultLine(worker, now) {
+  if (worker?.result === "busy") return `Factory loop: has not run for ${Math.max(0, Math.floor((now - Date.parse(worker.since)) / HOUR_MS))} hours because another worker is running`
+  if (worker?.result === "status_reset" || worker?.result === "status_unavailable") return "Factory loop: stopped because its status file was damaged and was set aside; the next run goes on with a new one"
+  if (worker?.result === "budget_spent") return "Factory loop: the last run used its whole time budget before every step started"
+  return null
 }
 
 export function labelsBootCheck({ env = process.env, now = Date.now() } = {}) {

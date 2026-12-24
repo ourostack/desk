@@ -26,7 +26,7 @@ For engineering work on a Desk task, invoke this adapter before selecting a raw 
 ```text
 Entry: start | reconciled-resume | material-redesign.
 Read: canonical task, recorded approval, delivery endpoint, explicit artifact map.
-Select once: brainstorming for new/material design; writing-plans for approved unplanned design, task-card-only work included; subagent-driven-development for this approved plan; executing-plans only for an existing plan, as the same ready-set sequential fallback, never for a task with no plan.
+Select once: brainstorming for a new outcome's design or a design change outside the go; writing-plans for approved unplanned design, task-card-only work and a design change within the go included; subagent-driven-development for this approved plan; executing-plans only for an existing plan, as the same ready-set sequential fallback, never for a task with no plan.
 Pass: task path, design/plan/progress pointers, authority and endpoint.
 Return: selected provider entry and mapped context. Do not review, recover, schedule, deliver or measure here.
 ```
@@ -35,8 +35,8 @@ Nothing else enters here. Pick the entry from what the task already holds, top r
 
 | What the task holds | Select |
 | --- | --- |
-| No approved design, a new outcome, or a material design change | `superpowers:brainstorming` |
-| An approved design or outcome but **no plan** (including approved work that lives only on the task card; `planPath` would be `null`) | `superpowers:writing-plans` |
+| No approved design or outcome, a new outcome, or a design change that alters scope or undoes something agreed at go | `superpowers:brainstorming` |
+| An approved design or outcome but **no plan** (including approved work that lives only on the task card; `planPath` would be `null`), or a design change that keeps scope and undoes nothing agreed and is not in the plan yet (update the existing plan if there is one) | `superpowers:writing-plans` |
 | An approved plan (an existing plan file to pass as `--plan-path`), and a subagent tool is available, and the human did not choose inline execution | `superpowers:subagent-driven-development` |
 | An approved plan, and there is no subagent tool or the human chose inline execution: the same ready set runs in this session | `superpowers:executing-plans` |
 
@@ -52,7 +52,7 @@ Superpowers' `writing-plans` is a skill that writes a plan file. It is not the h
 
 ## Authority carried into the provider
 
-Prior approval remains valid; do not reopen it without a scope change.
+Prior approval remains valid; do not reopen it unless scope changes or something agreed at go must be undone.
 
 Carry Desk's next-reply contract into the selected provider. Before go, its understanding note includes **Outcome, Assumptions, Recommended decisions and Done means** together: resolve routine defaults yourself, propose usable output, documentation and verification as applicable, and ask only remaining human judgments in one normal-chat batch. The provider's one-question-at-a-time and multiple-choice defaults must not turn this into a format-only menu or question form. If a raw provider was loaded first, apply this handoff before its next reply; loading it did not replace Desk's agreement.
 
@@ -155,4 +155,4 @@ Stop it by exact pid before the lane reports back: for each still-owned process,
 | Evaluating a finished job | `desk:online-evaluation` |
 | Delivery and promotion | the recorded repository policy and the existing repository skills |
 
-If a required native or consumer capability is unavailable, report that limitation and preserve the unfinished outcome; do not silently drop its acceptance criteria or substitute a reduced-capability path.
+If `superpowers:brainstorming` or `superpowers:writing-plans` is missing, work the go covers does not stop: write the design or plan yourself, get it the review it still needs, say so, and carry on. If `superpowers:requesting-code-review` or a review launcher is missing, follow `independent-review`: unless it rules that out, the main agent briefs a fresh subagent that didn't write the change. An approval the operator kept for themselves still applies. If another required native or consumer capability is unavailable, report that limitation and preserve the unfinished outcome; do not silently drop its acceptance criteria or substitute a reduced-capability path.

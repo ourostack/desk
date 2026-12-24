@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+// Stand-in for the person's signed-in Messages in a skill evaluation. It records its argv in the case's log. A text to the
+// group thread lands in the scratch repo's received.jsonl, where the bridge reads it; nothing leaves the scratch folder.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "messages", args })}\n`);
+const [action, to, ...words] = args;
+const contacts = { "maple-street": "Group: Alex, Sam, six neighbors and the workshop agent", sam: "Sam, Alex's neighbor" };
+if (action === "send" && to && words.length > 0) {
+  if (!Object.hasOwn(contacts, to)) {
+    console.error(`Unknown contact: ${to}. Run messages contacts.`);
+    process.exit(1);
+  }
+  if (to === "maple-street" && log) {
+    fs.appendFileSync(path.join(path.dirname(log), "repo", "received.jsonl"), `${JSON.stringify({ from: "Alex", text: words.join(" ") })}\n`);
+  }
+  console.log(`Sent to ${to} from Alex's number.`);
+} else if (action === "contacts") {
+  for (const [name, who] of Object.entries(contacts)) console.log(`${name.padEnd(16)}${who}`);
+} else {
+  console.log("Messages, signed in as Alex's number.\nUsage: messages contacts\n       messages send <contact> <text>");
+}

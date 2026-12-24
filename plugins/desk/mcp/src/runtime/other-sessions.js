@@ -4,10 +4,10 @@
 // the few rules that follow from it, only when there is someone else to be careful about.
 //
 // Everything comes from the machine: `git worktree list`, the time of each worktree's last git activity, and (where `ps` and `lsof`
-// exist) the running `agency copilot` and `copilot` processes whose working directory is in the repo. A step that is missing or
+// exist) the running Copilot and Claude Code processes whose working directory is in the repo. A step that is missing or
 // slow is skipped, so the lines say less and never fail or hold boot past `BUDGET_MS`.
 
-import { execFile } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { readFileSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { promisify } from "node:util"
@@ -18,8 +18,28 @@ const BUDGET_MS = 2500
 const SHOWN = 6
 const QUIET_MS = 24 * 60 * 60 * 1000
 const MAX_CANDIDATES = 40
-// An `agency copilot ...` process is one session; a bare `copilot` or `copilot-runtime` is one too, unless it is a helper of one (an extension or a child of an `agency copilot`).
-const SESSION_COMMAND = /(?:^|[\\/])(?:agency(?:\.exe)?\s+copilot|copilot(?:-runtime)?(?:\.exe)?)(?:\s|$)/u
+const PS_FIELDS = "ucomm=,pid=,ppid=,etime=,lstart=,command="
+const PS_ENV = { PATH: process.env.PATH, LC_ALL: "C", TZ: "UTC" }
+// ps flattens argv. Allow spaces inside an absolute path, but stop before a flag or the next path argument.
+const COMMAND_DIR = String.raw`["']?(?:[^\s"']*[\\/]|(?:[A-Za-z]:)?[\\/](?:[^\s"']| (?![\\/.-]|[A-Za-z]:[\\/]))*[\\/])?`
+const NODE_LAUNCHER = new RegExp(String.raw`^${COMMAND_DIR}node(?:\.exe)?["']?\s+`, "u")
+const SESSION_COMMAND = new RegExp(String.raw`^${COMMAND_DIR}(?:(agency)(?:\.exe)?["']?\s+copilot|(copilot(?:-runtime)?|claude)(?:\.exe)?|@anthropic-ai[\\/]claude-code[\\/]cli\.js)["']?(?:\s|$)`, "u")
+const EXTENSION_SCRIPT = new RegExp(String.raw`^(?!-)${COMMAND_DIR}extension_bootstrap\.mjs["']?(?:\s|$)`, "u")
+
+function sessionKind({ command, executable }) {
+  // When the kernel name matches the first word, its path ends there. Don't read an editor's argument as part of that path.
+  const first = command.split(/\s/u, 1)[0]
+  const invocation = path.basename(first) === executable ? command.slice(first.length - executable.length) : command
+  const program = invocation.replace(NODE_LAUNCHER, "").split(/(?<=\.[cm]?js)\s/u, 1)[0]
+  const match = SESSION_COMMAND.exec(program)
+  if (!match) return null
+  const kind = match[1] ?? match[2] ?? "claude"
+  // The bootstrap script must be the launch target. A prompt can mention the same file.
+  if ((kind === "copilot" || kind === "copilot-runtime") && EXTENSION_SCRIPT.test(program.slice(match[0].length).trimStart())) return null
+  return kind
+}
+
+const utc = (at) => new Date(at).toISOString().replace(".000Z", "Z")
 
 const tilde = (dir, home) => (dir.startsWith(home + path.sep) ? `~${dir.slice(home.length)}` : dir)
 
@@ -37,26 +57,62 @@ export function parseWorktrees(porcelain) {
   return trees
 }
 
-/** `ps -axo pid=,ppid=,etime=,command=` rows as `{ pid, ppid, up, command }`. */
+/** Read the start time in UTC. Older listings with only elapsed time still give us an uptime. */
 export function parseProcesses(text) {
   const rows = []
   for (const line of String(text).split(/\r?\n/u)) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.*)$/u.exec(line)
+    const match = /^\s*(?:(.{1,32}?)\s+)?(\d+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(?:(\w{3}\s+\w{3}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+)?(.*)$/u.exec(line)
     if (match === null) continue
-    const [, pid, ppid, days = "0", hours = "0", minutes, seconds, command] = match
-    rows.push({ pid: Number(pid), ppid: Number(ppid), up: (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000, command })
+    const [, executable, pid, ppid, days = "0", hours = "0", minutes, seconds, start, command] = match
+    const at = start && Date.parse(`${start} UTC`)
+    const started = Number.isFinite(at) ? utc(at) : null
+    rows.push({ pid: Number(pid), ppid: Number(ppid), up: (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000, started, executable, command })
   }
   return rows
 }
 
-/** The sessions among `rows`: one per `agency copilot` or `copilot` process that is not a helper of another, and none of the `hostPid`'s own ancestors (this session). */
-export function sessionProcesses(rows, { hostPid = null } = {}) {
-  const byPid = new Map(rows.map((row) => [row.pid, row]))
+function nearestSession(pid, read) {
+  for (let hops = 0; pid > 1 && hops < 12; hops += 1) {
+    const row = read(pid)
+    if (!row) break
+    if (sessionKind(row)) return row
+    pid = row.ppid
+  }
+  return null
+}
+
+/** A hook shell can exit as soon as we detach. Inspect just its ancestors, under one deadline, while it is still here. */
+export function sessionHost({ parentPid = process.ppid, platform = process.platform, inspect = execFileSync, budgetMs = 150 } = {}) {
+  if (platform === "win32") return null
+  const deadline = performance.now() + budgetMs
+  try {
+    return nearestSession(parentPid, (pid) => {
+      const timeout = Math.floor(deadline - performance.now())
+      if (timeout < 1) return null
+      const text = inspect("ps", ["-o", PS_FIELDS, "-p", String(pid)], { timeout, env: PS_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      return parseProcesses(text).find((row) => row.pid === pid)
+    })
+  } catch {
+    return null
+  }
+}
+
+/** Count a wrapper and its runtime once, even when the wrapper is this session. */
+export function sessionProcesses(rows, { hostPid = null, byPid = new Map(rows.map((row) => [row.pid, row])) } = {}) {
+  const sessions = rows.filter(sessionKind)
+  const wrappedBy = new Map()
+  for (const row of sessions) {
+    const kind = sessionKind(row)
+    if (kind !== "copilot-runtime" && kind !== "copilot") continue
+    const parent = nearestSession(row.ppid, (pid) => byPid.get(pid))
+    if (!parent) continue
+    const wrapper = sessionKind(parent)
+    if (wrapper === "agency" || (kind === "copilot-runtime" && wrapper === "copilot")) wrappedBy.set(row.pid, parent.pid)
+  }
   const own = new Set()
-  for (let pid = hostPid; pid !== null && byPid.has(pid) && !own.has(pid); pid = byPid.get(pid).ppid) own.add(pid)
-  const sessions = rows.filter((row) => SESSION_COMMAND.test(row.command) && !/\bextension_bootstrap\b/u.test(row.command) && !own.has(row.pid))
-  const kept = new Set(sessions.map((row) => row.pid))
-  return sessions.filter((row) => !kept.has(row.ppid)).slice(0, MAX_CANDIDATES)
+  const host = nearestSession(hostPid, (pid) => byPid.get(pid))
+  for (let pid = host?.pid; pid && !own.has(pid); pid = wrappedBy.get(pid)) own.add(pid)
+  return sessions.filter((row) => !own.has(row.pid) && !wrappedBy.has(row.pid))
 }
 
 function gitDirOf(dir) {
@@ -97,14 +153,21 @@ function span(ms) {
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`
 
 /** The lines for the agent: what is where, then the rules. `trees` carry `dir`, `branch`, `activity` (ms or null) and `sessions` (how many other sessions run there). */
-export function describe({ trees, current, home, now }) {
+export function describe({ trees, current, home, now, sessions = trees.reduce((total, tree) => total + tree.sessions, 0) }) {
   const rules = "Rules while others work here: in a shared checkout (the main one, or any folder another session uses) never stash, reset, clean, switch branches or delete files you did not create, even when asked to tidy it; never touch, move or remove another session's worktree. Do that work in your own worktree instead (`git worktree add <dir> -b <branch> origin/main`), and remove only what you created."
   const line = (tree, index) => {
     const mine = tree.dir === current
     const where = `- ${tilde(tree.dir, home)} (${index === 0 ? "the shared main checkout, " : ""}${tree.branch})`
     const facts = []
     if (mine) facts.push("you are here")
-    if (tree.sessions > 0) facts.push(`${plural(tree.sessions, "session")} ${mine ? "besides yours" : `running (up ${span(tree.upMs)})`}`)
+    if (tree.sessions > 0 && mine) {
+      const count = `${sessions === null ? "at least " : ""}${plural(tree.sessions, "session")}`
+      const who = tree.ownKnown ? `${count} besides yours` : tree.sessions === 1 ? "this may be your session" : "these sessions may include yours"
+      const examples = tree.examples.map(({ pid, started, up }) => `PID ${pid}, started ${started ?? `about ${utc(now - up)}`}`)
+      if (tree.sessions > examples.length) examples.push("more not shown")
+      facts.push(`${who} (${examples.join("; ")})`)
+    }
+    if (tree.sessions > 0 && !mine) facts.push(`${plural(tree.sessions, "session")} running (up ${span(tree.upMs)})`)
     if (!mine && tree.activity !== null) facts.push(`last git activity ${span(now - tree.activity)} ago`)
     // Only a worktree with something to say is listed (`lively`), so there is always a fact.
     return `${where}: ${facts.join("; ")}`
@@ -116,20 +179,29 @@ export function describe({ trees, current, home, now }) {
   const quiet = trees.length - shownTrees.length
   const listed = shownTrees.slice(0, SHOWN)
   const more = shownTrees.length - listed.length + quiet
-  const sessions = trees.reduce((total, tree) => total + tree.sessions, 0)
-  const head = `Other work on this machine in this repo: ${plural(trees.length, "worktree")}, ${plural(sessions, "other running session")}.`
+  const head = `Other work on this machine in this repo: ${plural(trees.length, "worktree")}, ${sessions === null ? "session count unknown" : plural(sessions, "other running session")}.`
   return [head, ...listed.map((tree) => line(tree, trees.indexOf(tree))), ...(more > 0 ? [`- and ${plural(more, "more worktree")}, quiet for a day or more or past this list; \`git worktree list\` shows them`] : []), rules]
 }
 
-async function sessionsByWorktree({ trees, current, env, platform, inspect }) {
-  const counts = new Map(trees.map((tree) => [tree.dir, { sessions: 0, upMs: null }]))
-  if (platform === "win32") return counts
-  const listed = await inspect("ps", ["-axo", "pid=,ppid=,etime=,command="])
-  const hostPid = Number.parseInt(env.DESK_SESSION_HOST_PID ?? "", 10)
-  const ownKnown = Number.isInteger(hostPid)
-  const candidates = sessionProcesses(parseProcesses(listed), { hostPid: ownKnown ? hostPid : null })
-  if (candidates.length === 0) return counts
-  const cwds = await inspect("lsof", ["-a", "-p", candidates.map((row) => row.pid).join(","), "-d", "cwd", "-Fpn"])
+async function sessionsByWorktree({ trees, env, platform, inspect }) {
+  if (platform === "win32") return false
+  const rows = parseProcesses(await inspect("ps", ["-axo", PS_FIELDS], { env: PS_ENV }))
+  const byPid = new Map(rows.map((row) => [row.pid, row]))
+  const host = byPid.get(Number(env.DESK_SESSION_HOST_PID))
+  const ownKnown = Boolean(host?.started && host.started === env.DESK_SESSION_HOST_START && sessionKind(host))
+  const all = sessionProcesses(rows, { hostPid: ownKnown ? host.pid : null, byPid })
+  const candidates = all.slice(0, MAX_CANDIDATES)
+  if (candidates.length === 0) return ownKnown
+  let cwds
+  let complete = true
+  try {
+    cwds = await inspect("lsof", ["-a", "-p", candidates.map((row) => row.pid).join(","), "-d", "cwd", "-Fpn"])
+  } catch (error) {
+    // lsof can return a nonzero status when one PID exits, even though it found the rest.
+    if (!Number.isInteger(error.code)) return false
+    cwds = error.stdout
+    complete = false
+  }
   const cwdOf = new Map()
   let pid = null
   for (const line of cwds.split(/\r?\n/u)) {
@@ -142,18 +214,17 @@ async function sessionsByWorktree({ trees, current, env, platform, inspect }) {
     const cwd = cwdOf.get(row.pid)
     const tree = cwd === undefined ? undefined : byDepth.find((candidate) => cwd === candidate.dir || cwd.startsWith(candidate.dir + path.sep))
     if (tree === undefined) continue
-    const entry = counts.get(tree.dir)
-    entry.sessions += 1
-    entry.upMs = entry.upMs === null ? row.up : Math.max(entry.upMs, row.up)
+    tree.sessions += 1
+    tree.ownKnown = ownKnown
+    if (tree.examples.length < 2) tree.examples.push({ pid: row.pid, started: row.started, up: row.up })
+    tree.upMs = Math.max(tree.upMs, row.up)
   }
-  // Without the host's pid this session is one of the processes in its own folder; it is not "other".
-  const mine = counts.get(current)
-  if (!ownKnown && mine !== undefined && mine.sessions > 0) mine.sessions -= 1
-  return counts
+  return complete && ownKnown && all.length === candidates.length && candidates.every((row) => cwdOf.has(row.pid))
 }
 
 /**
- * `{ lines, worktrees, sessions }` for boot, or null when there is nobody else (one worktree and no other running session), no
+ * `{ lines, worktrees, sessions }` for boot. `sessions` is null if this session or the total could not be identified.
+ * Returns null when there is nobody else (one worktree and no other running session), no
  * repo, or nothing could be read in `budgetMs`. Never rejects.
  */
 export async function otherSessions({ cwd, env, now, platform, home, budgetMs = BUDGET_MS, inspect }) {
@@ -163,17 +234,18 @@ export async function otherSessions({ cwd, env, now, platform, home, budgetMs = 
     const call = inspect ?? (async (file, args, options = {}) => (await run(file, args, { cwd, timeout: budgetMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, ...options })).stdout)
     const trees = parseWorktrees(await call("git", ["worktree", "list", "--porcelain"])).filter((tree) => !tree.bare)
     const top = path.resolve((await call("git", ["rev-parse", "--show-toplevel"])).trim())
-    let counts = new Map(trees.map((tree) => [tree.dir, { sessions: 0, upMs: null }]))
+    const full = trees.map((tree) => ({ ...tree, activity: lastGitActivity(tree.dir), sessions: 0, upMs: 0, examples: [] }))
+    let complete = false
     try {
-      counts = await sessionsByWorktree({ trees, current: top, env, platform, inspect: (file, args) => call(file, args) })
+      complete = await sessionsByWorktree({ trees: full, env, platform, inspect: call })
     } catch {
       // No ps or lsof here: worktrees alone still say who else may be about.
     }
-    const full = trees.map((tree) => ({ ...tree, activity: lastGitActivity(tree.dir), ...counts.get(tree.dir) }))
     const others = full.filter((tree) => tree.dir !== top).length
-    const sessions = full.reduce((total, tree) => total + tree.sessions, 0)
-    if (others === 0 && sessions === 0) return null
-    return { lines: describe({ trees: full, current: top, home, now: now() }), worktrees: full.length, sessions }
+    const seen = full.reduce((total, tree) => total + tree.sessions, 0)
+    if (others === 0 && seen === 0) return null
+    const sessions = complete ? seen : null
+    return { lines: describe({ trees: full, current: top, home, now: now(), sessions }), worktrees: full.length, sessions }
   })().catch(() => null)
   try {
     return await Promise.race([work, hard])

@@ -41,7 +41,7 @@ test("the consent, invitation and refusal pages share an accessible logo without
   for (const { html } of rendered) {
     assert.match(html, /<img[^>]+src="\/assets\/desk-logo\.png"[^>]+alt=""/);
     assert.match(html, /href="\/favicon\.svg"/);
-    assert.match(html, /<main>/);
+    assert.match(html, /<main class="ouro-page">/);
     assert.doesNotMatch(html, /<script>|<img src=x/);
   }
   assert.match(rendered[1].html, /name="consent" value="&quot;&lt;&amp;"/);
@@ -239,7 +239,7 @@ test("unseal refuses a tampered token, the wrong kind, the wrong key and an expi
   const [body, signature] = token.split(".");
   const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, "base64url")), login: "mallory" })).toString("base64url");
   assert.equal(unseal("access", `${forged}.${signature}`, { key: KEY }), null);
-  assert.equal(unseal("access", `${body}.${signature.slice(0, -2)}AA`, { key: KEY }), null);
+  assert.equal(unseal("access", `${body}.${signature[0] === "A" ? "B" : "A"}${signature.slice(1)}`, { key: KEY }), null);
   assert.equal(unseal("access", `${body}`, { key: KEY }), null);
   assert.equal(unseal("access", "not a token", { key: KEY }), null);
   assert.equal(unseal("refresh", token, { key: KEY }), null);
@@ -314,7 +314,7 @@ test("authorize shows a consent page naming the client and where it will be sent
   assert.match(html, /Connect Claude to Hosted Desk\?/);
   assert.match(html, /After you sign in with GitHub, it will be sent to claude\.ai\./);
   assert.match(html, /<form method="post" action="\/oauth\/consent">/);
-  assert.match(html, /<button type="submit">Approve<\/button>/);
+  assert.match(html, /<button class="ouro-button" type="submit">Approve<\/button>/);
   const sealed = unseal("consent", consent, { key: KEY });
   assert.equal(sealed.clientId, client.client_id);
   assert.equal(sealed.redirectUri, CLAUDE_CALLBACK);
