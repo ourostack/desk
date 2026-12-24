@@ -222,7 +222,11 @@ test("runBlock runs the block from a file, never as a command-line argument Wind
   assert.equal(existsSync(path.dirname(runs[1].args[0])), false, "and when bash cannot start")
 })
 
-const WINDOWS_TIMEOUT = { env: process.env, cwd: process.cwd(), platform: "win32", bash: "bash" }
+// Test the cleanup callbacks with one native launcher. Git Bash can still be starting sleep.exe when the timeout fires.
+// The Windows child.pid test below exercises a real shell and its descendant.
+const runWindowsTimeout = (options) => runBlock("setTimeout(() => {}, 30_000)", {
+  env: process.env, cwd: process.cwd(), platform: "win32", bash: process.execPath, ...options,
+})
 const processAlive = (pid) => {
   try {
     process.kill(pid, 0)
@@ -231,9 +235,8 @@ const processAlive = (pid) => {
     return false
   }
 }
-// Stands in for taskkill: it ends the process tree named by `/PID`, then reports to `callback` after `delayMs` (`null` reports before any output close).
-// On Windows it runs the real taskkill, because Git Bash's `exec sleep` leaves sleep.exe holding the pipes after bash is ended.
-const fakeTaskkill = (delayMs) => (file, args, options, callback) => {
+// End the process with the real taskkill on Windows. Only the timing of its report is controlled.
+const fakeTaskkill = (schedule) => (file, args, options, callback) => {
   const pid = Number(args[1])
   let error = null
   try {
@@ -243,42 +246,51 @@ const fakeTaskkill = (delayMs) => (file, args, options, callback) => {
     // taskkill fails when the tree is already gone, which is not a refusal.
     if (process.platform !== "win32" || processAlive(pid)) error = killed
   }
-  if (delayMs === null) process.nextTick(callback, error, "", "")
-  else setTimeout(callback, delayMs, error, "", "")
+  schedule(() => callback(error, "", ""))
   return {}
 }
 
 test("a timed-out Windows block whose tree cleanup is confirmed resolves as timed out, with no cleanup note", async () => {
-  // `exec sleep` makes the sleep the launcher, so ending it ends the block.
-  const seen = []
-  const recording = (file, args, options, callback) => { seen.push(args); return fakeTaskkill(null)(file, args, options, callback) }
-  const before = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 200, execFile: recording })
-  assert.deepEqual(before, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false })
-  assert.equal(seen.length, 1)
-  assert.deepEqual(seen[0].slice(0, 1), ["/PID"])
-  assert.deepEqual(seen[0].slice(2), ["/T", "/F"])
-  // Here the launcher's output closes before taskkill reports, so the result waits for the report.
-  const late = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 200, execFile: fakeTaskkill(100) })
-  assert.deepEqual(late, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false })
+  for (const late of [false, true]) {
+    const seen = []
+    const order = []
+    let child
+    const taskkill = fakeTaskkill((report) => {
+      const confirm = () => { order.push("report"); report() }
+      if (late) child.once("close", () => setImmediate(confirm))
+      else process.nextTick(confirm)
+    })
+    const result = await runWindowsTimeout({
+      timeoutMs: 200,
+      spawn: (...args) => {
+        child = spawn(...args)
+        return child.once("close", () => order.push("close"))
+      },
+      execFile: (file, args, options, callback) => { seen.push(args); return taskkill(file, args, options, callback) },
+    })
+    assert.deepEqual(result, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false })
+    assert.deepEqual(seen, [["/PID", String(child.pid), "/T", "/F"]])
+    assert.deepEqual(order, late ? ["close", "report"] : ["report", "close"])
+  }
 })
 
 test("a Windows tree cleanup that is slow, refused or cannot start resolves as timed out with an unqualified note, and never rejects", async () => {
   const unqualified = { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false, cleanup: "unqualified" }
   // The budget runs out first; the late result must change nothing.
-  const slow = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 50, treeBudgetMs: 100, execFile: fakeTaskkill(300) })
+  const slow = await runWindowsTimeout({ timeoutMs: 50, treeBudgetMs: 100, execFile: fakeTaskkill((report) => setTimeout(report, 300)) })
   assert.deepEqual(slow, unqualified)
   const refused = (file, args, options, callback) => {
     process.nextTick(callback, new Error("Access is denied."), "", "")
     return {}
   }
-  assert.deepEqual(await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: refused }), unqualified)
+  assert.deepEqual(await runWindowsTimeout({ timeoutMs: 100, execFile: refused }), unqualified)
   const cannotStart = () => { throw new Error("spawn EINVAL") }
-  assert.deepEqual(await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: cannotStart }), unqualified)
+  assert.deepEqual(await runWindowsTimeout({ timeoutMs: 100, execFile: cannotStart }), unqualified)
 })
 
 test("a read-only caller stops waiting for a slow Windows tree cleanup after its own wait, well before the cleanup's budget", async () => {
   const started = performance.now()
-  const result = await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 50, treeBudgetMs: 30_000, treeWaitMs: 100, execFile: fakeTaskkill(2_000) })
+  const result = await runWindowsTimeout({ timeoutMs: 50, treeBudgetMs: 30_000, treeWaitMs: 100, execFile: fakeTaskkill((report) => setTimeout(report, 2_000)) })
   assert.deepEqual(result, { status: null, stdout: "", stderr: "", timedOut: true, unavailable: false, cleanup: "unqualified" })
   assert.ok(performance.now() - started < 1_000, "the result did not wait for the 2 s cleanup")
 })
@@ -290,9 +302,9 @@ test("taskkill runs from the Windows folder named by SystemRoot, or from C:\\Win
   try {
     delete process.env.windir
     process.env.SystemRoot = "D:\\Windows"
-    await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: recording })
+    await runWindowsTimeout({ timeoutMs: 100, execFile: recording })
     process.env.SystemRoot = "relative"
-    await runBlock("exec sleep 30", { ...WINDOWS_TIMEOUT, timeoutMs: 100, execFile: recording })
+    await runWindowsTimeout({ timeoutMs: 100, execFile: recording })
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]
