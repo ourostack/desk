@@ -1,0 +1,64 @@
+name: Hosted Desk live check
+
+# Twice a day, starts Hosted Desk as an MCP client does and compares what is live with main. The minute-by-minute outage watch opens only the
+# front page, which answers even when the container can't start: opening more keeps the container awake, which costs money.
+# A failed run opens one issue labelled hosted-desk-alert, and the next good run closes it.
+
+on:
+  schedule:
+    - cron: "17 3,15 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: hosted-live-check
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Hosted Desk starts, and runs main
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # The Worker waits up to 100 s for the container. 401 is the gateway asking the client to sign in.
+      - name: Start it
+        run: |
+          status=$(curl -sS -m 120 -o /dev/null -w '%{http_code} %{time_total}' -X POST https://desk.ouro.bot/mcp \
+            -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' || true)
+          echo "POST /mcp: $status s"
+          case "$status" in 401\ *) ;; *) echo "::error::desk.ouro.bot/mcp answered $status, not 401."; exit 1 ;; esac
+
+      - name: Compare what is live with main a day ago
+        if: always()
+        run: |
+          due=$(gh api -X GET "repos/$GH_REPO/commits" -f sha=main -f per_page=1 -f until="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)" --jq '.[0].sha')
+          for url in https://desk.ouro.bot/ https://hooks.ouro.bot/healthz; do
+            live=$(curl -fsS -m 60 -o /dev/null -D - "$url" | tr -d '\r' | sed -n 's/^x-desk-version: //p' || true)
+            state=$(gh api "repos/$GH_REPO/compare/$due...${live:-none}" --jq .status || echo unknown)
+            echo "$url runs ${live:-nothing}; main a day ago was $due: $state"
+            case "$state" in ahead|identical) ;; *) echo "::error::$url is more than a day behind main."; failed=1 ;; esac
+          done
+          exit "${failed:-0}"
+
+      - name: Open or close the alert
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          open=$(gh issue list --label hosted-desk-alert --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = success ]; then
+            if [ -n "$open" ]; then gh issue close "$open" --comment "Good again: $RUN_URL"; fi
+          elif [ -z "$open" ]; then
+            gh label create hosted-desk-alert --color B60205 --force
+            gh issue create --label hosted-desk-alert --title "Hosted Desk doesn't start, or isn't running main" --body "The run says which: $RUN_URL. To put main live, run hosted/cloudflare/deploy.sh (hosted/cloudflare/README.md)."
+          fi
