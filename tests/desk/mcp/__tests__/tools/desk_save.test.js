@@ -679,7 +679,7 @@ test("of two saves of one shared file at the same moment, one lands and the othe
   const root = await mkTempDeskRoot()
   initGit(root)
   const save = (content, expected_hash) => desk_save({ deskRoot: root, person: "alex", schedulePush() {}, input: { files: [{ path: "_shared/list.md", content, ...(expected_hash ? { expected_hash } : {}) }], message: "m" } })
-  const both = async (...args) => (await Promise.allSettled([save("- a\n", ...args), save("- b\n", ...args)]))
+  const both = async (...args) => (await Promise.allSettled([save(`- a${args.length}\n`, ...args), save(`- b${args.length}\n`, ...args)]))
   for (const outcomes of [await both(), await both(createHash("sha256").update(await fs.readFile(path.join(root, "_shared/list.md"))).digest("hex"))]) {
     const lost = outcomes.filter((each) => each.status === "rejected")
     assert.equal(lost.length, 1)
